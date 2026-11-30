@@ -36,8 +36,13 @@ const validateUserLogin = [
 ];
 
 // Client profile validation
+// Partial update, like validatePsychologistProfile below: only the fields that are
+// actually sent are checked. The account screen saves one setting at a time — a time
+// zone, a language, a reminder switch — and required first_name/phone_number made every
+// one of those saves fail with "First name must be between 1 and 50 characters".
 const validateClientProfile = [
   body('first_name')
+    .optional()
     .trim()
     .isLength({ min: 1, max: 50 })
     .withMessage('First name must be between 1 and 50 characters'),
@@ -47,8 +52,17 @@ const validateClientProfile = [
     .isLength({ max: 50 })
     .withMessage('Last name must be at most 50 characters'),
   body('phone_number')
+    .optional()
     .matches(/^\+?[\d\s\-\(\)]+$/)
     .withMessage('Please provide a valid phone number'),
+  body('preferred_language')
+    .optional({ nullable: true, checkFalsy: true })
+    .isIn(['Malayalam', 'English', 'Hindi', 'Tamil'])
+    .withMessage('Please choose one of the languages offered'),
+  body('time_zone')
+    .optional({ nullable: true, checkFalsy: true })
+    .isLength({ max: 64 })
+    .withMessage('That time zone is not one we recognise'),
   // Child fields removed — not part of Koott therapy platform.
   // Any child_name/child_age in the request body is silently ignored downstream.
   handleValidationErrors

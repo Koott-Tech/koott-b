@@ -615,6 +615,11 @@ app.get('/api/public/psychologists/:psychologistId/details', cachePublic(10 * 60
       ...require('./utils/profileLists').profileLists(psychologist)
     });
 
+    // The design's two numbers and its reviews (tracker K-165, K-171), counted from
+    // completed sessions. This answer is cached for ten minutes, so the counting runs
+    // at most that often per therapist.
+    Object.assign(formattedPsychologist, await require('./utils/therapistStats').profileStats(psychologistId));
+
     res.json({
       success: true,
       data: {

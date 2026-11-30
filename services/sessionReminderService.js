@@ -6,6 +6,27 @@ const dayjs = require('dayjs');
 const utc = require('dayjs/plugin/utc');
 const timezone = require('dayjs/plugin/timezone');
 
+/**
+ * Does this client still want session reminders on WhatsApp? (migration 0034)
+ * Anything we cannot read — no row, no column — answers yes, which is how this behaved
+ * before the setting existed.
+ */
+async function clientWantsWhatsapp(clientId) {
+  if (!clientId) return true;
+  try {
+    const { schemaReady } = require('../utils/schemaReady');
+    if (!(await schemaReady('clients', 'reminder_whatsapp'))) return true;
+    const { supabaseAdmin } = require('../config/supabase');
+    const { data } = await supabaseAdmin
+      .from('clients').select('reminder_whatsapp').eq('id', clientId).maybeSingle();
+    return data?.reminder_whatsapp !== false;
+  } catch (_) {
+    return true;
+  }
+}
+
+
+
 dayjs.extend(utc);
 dayjs.extend(timezone);
 
@@ -268,7 +289,11 @@ class SessionReminderService {
       // transient failure (Interakt hiccup, missing phone, etc.) means the client never
       // gets a reminder at all.
       let reminderDelivered = false;
-      if (client.phone_number) {
+      // A client who has turned WhatsApp reminders off on their account is not sent one
+      // (migration 0034). The setting is read separately, so a database without 0034 yet
+      // simply carries on sending, exactly as before.
+      const wantsWhatsapp = await clientWantsWhatsapp(client.id);
+      if (client.phone_number && wantsWhatsapp) {
         try {
           const result = await interaktService.sendSessionReminder(client.phone_number, {
             clientName,

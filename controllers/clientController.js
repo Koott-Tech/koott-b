@@ -206,6 +206,8 @@ const updateProfile = async (req, res) => {
     // platform; any such fields in the request body are silently dropped.
     // client_message is what the booking flow's "Notes to your therapist" sheet
     // writes: a line the client wants their therapist to read before the session.
+    // time_zone, preferred_language and the two reminder switches are what the Koott 2.0
+    // account screen offers (migration 0034); each is checked below before it is saved.
     const allowedFields = ['first_name', 'last_name', 'phone_number', 'client_message'];
     const updateData = {};
     allowedFields.forEach(field => {
@@ -213,6 +215,45 @@ const updateProfile = async (req, res) => {
         updateData[field] = req.body[field];
       }
     });
+
+    // A zone we cannot resolve is refused rather than stored: every session time on the
+    // client's screens is drawn in it, so a bad value would mis-state appointments.
+    if (req.body.time_zone !== undefined) {
+      const zone = String(req.body.time_zone || '').trim();
+      if (zone) {
+        try {
+          new Intl.DateTimeFormat('en-US', { timeZone: zone });
+        } catch (_) {
+          return res.status(400).json(errorResponse('That time zone is not one we recognise.'));
+        }
+        updateData.time_zone = zone;
+      } else {
+        updateData.time_zone = null;   // back to following the browser
+      }
+    }
+
+    if (req.body.preferred_language !== undefined) {
+      const LANGUAGES = ['Malayalam', 'English', 'Hindi', 'Tamil'];
+      const want = String(req.body.preferred_language || '').trim();
+      if (!want) updateData.preferred_language = null;
+      else {
+        const match = LANGUAGES.find((l) => l.toLowerCase() === want.toLowerCase());
+        if (!match) return res.status(400).json(errorResponse('Please choose one of the languages offered.'));
+        updateData.preferred_language = match;
+      }
+    }
+
+    ['reminder_whatsapp', 'reminder_email'].forEach((field) => {
+      if (req.body[field] !== undefined) updateData[field] = req.body[field] !== false && req.body[field] !== 'false';
+    });
+
+    // Migration 0034 may not have been run yet. Rather than fail the whole save, the
+    // three columns it adds are dropped from the update until they are there.
+    const newIn0034 = ['preferred_language', 'reminder_whatsapp', 'reminder_email'];
+    if (newIn0034.some((f) => updateData[f] !== undefined)) {
+      const ready = await require('../utils/schemaReady').schemaReady('clients', newIn0034.join(', '));
+      if (!ready) newIn0034.forEach((f) => delete updateData[f]);
+    }
 
     // Handle optional last_name - allow clearing it
     if (updateData.last_name !== undefined) {
@@ -350,6 +391,13 @@ const updateProfile = async (req, res) => {
         )
       );
     }
+
+    // The signed-in user is cached for a few minutes (middleware/auth.js), and
+    // getProfile answers from that copy — so without this, a setting the client just
+    // saved reads back as the old one until the cache expires.
+    try {
+      require('../utils/cache').globalCache.delete(`auth_user:${userId}`);
+    } catch (_) { /* a cache miss is not worth failing the save over */ }
 
     res.json(
       successResponse(client, 'Profile updated successfully')
@@ -3104,7 +3152,7 @@ const submitSessionFeedback = async (req, res) => {
   try {
     const userId = req.user.id;
     const { sessionId } = req.params;
-    const { feedback, rating } = req.body;
+    const { feedback, rating, tags } = req.body;
 
     console.log(`📝 User ${userId} submitting feedback for session ${sessionId}`);
 
@@ -3198,6 +3246,15 @@ const submitSessionFeedback = async (req, res) => {
       feedback: feedback,
       updated_at: new Date().toISOString()
     };
+
+    // The short tags the client tapped ("Felt heard", "Non-judgmental") — what the
+    // therapist profile's reviews are built from (migration 0034). Dropped silently if
+    // the column is not there yet; the rating and the words still save.
+    const cleanTags = (Array.isArray(tags) ? tags : String(tags || '').split(','))
+      .map((t) => String(t).trim())
+      .filter(Boolean)
+      .slice(0, 6);
+    if (cleanTags.length) updateData.feedback_tags = cleanTags.join(', ');
     
     // Try to include rating (may not exist in all database schemas)
     let { data: updatedSession, error: updateError } = await supabaseAdmin
@@ -3223,6 +3280,16 @@ const submitSessionFeedback = async (req, res) => {
         .eq('id', sessionId)
         .select('id, feedback, updated_at')
         .single());
+      // Before migration 0034 there is no feedback_tags column either; the words still save.
+      if (updateError && (updateError.code === 'PGRST204' || /feedback_tags/.test(updateError.message || ''))) {
+        delete updateData.feedback_tags;
+        ({ data: updatedSession, error: updateError } = await supabaseAdmin
+          .from('sessions')
+          .update(updateData)
+          .eq('id', sessionId)
+          .select('id, feedback, updated_at')
+          .single());
+      }
     }
 
     if (updateError) {

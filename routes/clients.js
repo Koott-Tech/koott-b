@@ -53,6 +53,15 @@ router.put('/assessments/sessions/:assessmentSessionId/reschedule', assessmentBo
 
 // Get client packages
 router.get('/packages', clientController.getClientPackages);
+// The Koott 2.0 account screens: a session in their calendar, what they have paid, and
+// the offers they can use (controllers/clientExtrasController.js).
+const clientExtras = require('../controllers/clientExtrasController');
+router.get('/sessions/:sessionId/calendar.ics', clientExtras.sessionCalendar);
+router.get('/sessions/:sessionId/calendar', clientExtras.sessionCalendarLink);
+router.get('/payments', clientExtras.getPayments);
+router.get('/coupons', clientExtras.getCoupons);
+router.get('/follow-up', clientExtras.getFollowUp);
+
 // The client's own refunds, read-only (the admin queue lives at /refunds).
 router.get('/refunds', clientController.getClientRefunds);
 
