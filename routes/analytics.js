@@ -16,6 +16,14 @@ const analytics = require('../analytics/analytics.service');
 
 const router = express.Router();
 
+// Helmet's default Cross-Origin-Resource-Policy (same-origin) makes the browser block the
+// response to a cross-origin sendBeacon (ERR_BLOCKED_BY_RESPONSE.NotSameOrigin). These
+// endpoints are public and return nothing sensitive, so allow cross-origin reads here only.
+router.use((req, res, next) => {
+  res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+  next();
+});
+
 const limiter = (max) => rateLimit({
   windowMs: 60 * 1000,
   max,
