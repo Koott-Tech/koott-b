@@ -62,3 +62,20 @@ service role key, so it needs no policy.
 
 `sessions.locally_modified` is vestigial — it existed only for the removed Wix sync. It
 is kept because some code still writes it, and can be dropped once those writes go.
+
+## Local (Docker)
+
+From the koott-b root (`config.toml` has `[db.migrations]` off: two files share version 0003):
+
+    supabase start
+    for f in $(ls supabase/migrations/0*.sql | sort); do
+      docker exec -i supabase_db_koott-b psql -U postgres -d postgres -v ON_ERROR_STOP=1 -q < "$f" \
+        || { echo "FAILED: $f"; break; }
+    done
+
+Then create the six buckets above (public), set `.env` to the URL and keys that
+`supabase status` prints, and run the seed scripts (`seed-initial-data.js`,
+`seedDemoTherapists.js`, `seedDemoAvailability.js`, `seedDemoUsers.js`).
+
+`supabase db reset` wipes everything — schema, buckets and seeded rows — and
+re-applies nothing, so after a reset redo all three steps.
