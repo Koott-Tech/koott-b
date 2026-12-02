@@ -19,6 +19,7 @@ const { recordBookingAttribution } = require('../analytics/analytics.service');
 const couponService = require('../services/couponService');
 const { isValidZone, saveClientTimeZone } = require('../utils/clientTimeZone');
 const { normalizePhone, phoneFromToken } = require('../utils/phoneVerification');
+const { classifyFailedAttempt } = require('../utils/paymentAttempts');
 
 // Where "booking failed after payment" / risk-check alerts go (set in .env).
 const PAYMENT_ALERT_EMAIL = process.env.PAYMENT_ALERT_EMAIL || process.env.COMPANY_ADMIN_EMAIL;
@@ -3076,19 +3077,19 @@ const handlePaymentFailure = async (req, res) => {
       });
     }
 
-    // Razorpay (and some clients) may POST /payment/failure multiple times for one order.
-    // Check before verbose logging so duplicate retries do not spam logs or re-send admin email.
-    if (paymentRecord.status === 'failed') {
-      const extraPayId = error?.metadata?.payment_id;
+    // A failed attempt is not a failed order: Razorpay lets the client retry on the
+    // same order, so the payment stays pending and the slot stays held until the hold
+    // expires (utils/paymentAttempts.js). Paid / already-final payments are left alone.
+    const verdict = classifyFailedAttempt(paymentRecord, params);
+    if (verdict !== 'record') {
       console.log(
-        'ℹ️ Duplicate payment failure callback ignored (already failed):',
-        `${String(razorpay_order_id).slice(0, 16)}…`,
-        extraPayId ? `attempt payment_id=${extraPayId}` : ''
+        `ℹ️ Payment failure callback ignored (${verdict === 'final' ? `payment ${paymentRecord.status}` : 'attempt already recorded'}):`,
+        `${String(razorpay_order_id).slice(0, 16)}…`
       );
       return res.status(200).json({
         success: true,
         duplicate: true,
-        message: 'Payment failure was already recorded',
+        message: verdict === 'final' ? 'Payment is no longer pending' : 'Payment attempt was already recorded',
         data: {
           transactionId: paymentRecord.transaction_id,
           orderId: razorpay_order_id
@@ -3096,8 +3097,7 @@ const handlePaymentFailure = async (req, res) => {
       });
     }
 
-    // First failure for this order: full diagnostic logging
-    console.log('Razorpay Failure Response:', JSON.stringify(params, null, 2));
+    console.log('Razorpay failed attempt (order stays open for retry):', JSON.stringify(params, null, 2));
     if (error?.reason === 'payment_risk_check_failed') {
       console.warn('⚠️ Payment Risk Check Failed:', {
         orderId: razorpay_order_id,
@@ -3109,68 +3109,14 @@ const handlePaymentFailure = async (req, res) => {
       });
     }
 
-    // Update payment status to failed
-    // Note: error_message column may not exist in all schemas, so we only update if column exists
-    const updateData = {
-      status: 'failed',
-      razorpay_response: params,
-      failed_at: new Date().toISOString()
-    };
-    
-    // Only include error_message if it exists (will be stored in razorpay_response anyway)
-    // Remove error_message field to avoid schema errors
-    
-    const { error: paymentFailedUpdateError } = await supabaseAdmin
+    // Record the attempt only (status stays 'pending'; slot lock untouched).
+    const { error: attemptUpdateError } = await supabaseAdmin
       .from('payments')
-      .update(updateData)
-      .eq('id', paymentRecord.id);
-
-    if (paymentFailedUpdateError) {
-      console.error('Error updating payment status to failed:', paymentFailedUpdateError);
-      // If update fails due to missing column, try without optional fields
-      if (paymentFailedUpdateError.message?.includes('error_message')) {
-        console.log('⚠️ Retrying without error_message column');
-        const { error: retryError } = await supabaseAdmin
-          .from('payments')
-          .update({
-            status: 'failed',
-            razorpay_response: params,
-            failed_at: new Date().toISOString()
-          })
-          .eq('id', paymentRecord.id);
-        if (retryError) {
-          console.error('Error on retry:', retryError);
-        }
-      }
-    }
-
-    // Release slot lock if it exists
-    try {
-      const { releaseSlotLock } = require('../services/slotLockService');
-      const releaseResult = await releaseSlotLock(razorpay_order_id);
-      if (releaseResult.success && releaseResult.released) {
-        console.log('✅ Slot lock released due to payment failure');
-      } else if (releaseResult.notFound) {
-        console.log('ℹ️ Slot lock not found (may have been already released)');
-      }
-    } catch (releaseError) {
-      console.error('⚠️ Failed to release slot lock:', releaseError);
-    }
-
-    // Release session slot if exists
-    if (paymentRecord.session_id) {
-    const { error: sessionError } = await supabaseAdmin
-      .from('sessions')
-      .update({
-        status: 'available',
-        client_id: null,
-        updated_at: new Date().toISOString()
-      })
-      .eq('id', paymentRecord.session_id);
-
-    if (sessionError) {
-      console.error('Error releasing session:', sessionError);
-      }
+      .update({ razorpay_response: params })
+      .eq('id', paymentRecord.id)
+      .eq('status', 'pending');
+    if (attemptUpdateError) {
+      console.error('Error recording failed payment attempt:', attemptUpdateError);
     }
 
     // Determine user-friendly error message based on error type

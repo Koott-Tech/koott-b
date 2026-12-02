@@ -101,6 +101,17 @@ const holdSlot = async ({ psychologistId, clientId, scheduledDate, scheduledTime
       if (replaceError) {
         console.warn('⚠️ Could not replace the client\'s earlier hold:', replaceError.message);
       } else {
+        // Their unpaid orders are now abandoned: close the payments still pending on
+        // them (a failed attempt leaves its payment pending — utils/paymentAttempts.js).
+        const staleOrderIds = ownStaleLocks.map((lock) => lock.order_id).filter(Boolean);
+        if (staleOrderIds.length > 0) {
+          const { error: stalePayError } = await supabaseAdmin
+            .from('payments')
+            .update({ status: 'failed', completed_at: new Date().toISOString() })
+            .in('razorpay_order_id', staleOrderIds)
+            .eq('status', 'pending');
+          if (stalePayError) console.warn('⚠️ Could not close the replaced order\'s payment:', stalePayError.message);
+        }
         const replaced = new Set(ownStaleLocks.map((lock) => lock.id));
         for (let i = activeLocks.length - 1; i >= 0; i -= 1) {
           if (replaced.has(activeLocks[i].id)) activeLocks.splice(i, 1);

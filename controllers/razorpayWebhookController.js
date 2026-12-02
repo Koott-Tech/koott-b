@@ -16,7 +16,8 @@
 const { supabaseAdmin } = require('../config/supabase');
 const { recordRazorpayFee } = require('../utils/paymentChannel');
 const { getRazorpayConfig, verifyWebhookSignature } = require('../config/razorpay');
-const { getSlotLockByOrderId, updateSlotLockStatus, releaseSlotLock } = require('../services/slotLockService');
+const { getSlotLockByOrderId, updateSlotLockStatus } = require('../services/slotLockService');
+const { classifyFailedAttempt } = require('../utils/paymentAttempts');
 const { createSessionFromSlotLock } = require('../services/sessionCreationService');
 const userInteractionLogger = require('../utils/userInteractionLogger');
 
@@ -25,7 +26,7 @@ const userInteractionLogger = require('../utils/userInteractionLogger');
  * 
  * Webhook events we handle:
  * - payment.captured: Payment successful, create session
- * - payment.failed: Payment failed, mark as failed
+ * - payment.failed: one attempt failed; recorded only, the order stays open for retry
  * 
  * @param {Object} req - Express request
  * @param {Object} res - Express response
@@ -699,28 +700,28 @@ const handlePaymentFailed = async (payload, eventId, res) => {
       error: payment?.error_description
     });
 
+    // A failed attempt is not a failed order: Razorpay lets the client retry on the
+    // same order, so the slot stays held and the payment stays pending. The expiry
+    // job fails the order once the hold lapses unpaid (utils/paymentAttempts.js).
     if (orderId) {
-      // Release slot lock immediately (mark as FAILED)
-      const releaseResult = await releaseSlotLock(orderId);
-      if (releaseResult.success && releaseResult.released) {
-        console.log('✅ Slot lock released due to payment failure');
-      } else if (releaseResult.notFound) {
-        console.log('ℹ️ Slot lock not found (may have been already released)');
-      }
-
-      // Update payment record
-      await supabaseAdmin
+      const { data: paymentRecord } = await supabaseAdmin
         .from('payments')
-        .update({
-          status: 'failed',
-          completed_at: new Date().toISOString()
-        })
-        .eq('razorpay_order_id', orderId);
+        .select('id, status, razorpay_response')
+        .eq('razorpay_order_id', orderId)
+        .maybeSingle();
+      const params = { razorpay_order_id: orderId, error: { ...(payment?.error_code ? { code: payment.error_code } : {}), description: payment?.error_description, reason: payment?.error_reason, metadata: { payment_id: payment?.id, order_id: orderId } } };
+      if (classifyFailedAttempt(paymentRecord, params) === 'record') {
+        await supabaseAdmin
+          .from('payments')
+          .update({ razorpay_response: params })
+          .eq('id', paymentRecord.id)
+          .eq('status', 'pending');
+      }
     }
 
     return res.status(200).json({
       success: true,
-      message: 'Payment failure recorded and slot released'
+      message: 'Payment attempt failure recorded; order stays open for retry'
     });
   } catch (error) {
     console.error('❌ Exception in handlePaymentFailed:', error);
