@@ -154,11 +154,13 @@ const getPayments = async (req, res) => {
       .from('payments')
       .select('*')
       .eq('client_id', clientId)
+      // Unpaid rows are left out before the limit, so they cannot crowd real payments out.
+      .not('status', 'in', `(${[...NOT_PAID].join(',')})`)
       .order('created_at', { ascending: false })
       .limit(100);
     if (error) throw error;
 
-    const rows = (payments || []).filter(wasPaid);
+    const rows = (payments || []).filter(wasPaid); // second guard (e.g. a status in another case)
     const ids = rows.map((p) => p.id).filter(Boolean);
 
     // Their refunds, so a payment can say what came back. A missing table or column

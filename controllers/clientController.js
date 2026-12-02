@@ -3266,6 +3266,11 @@ const submitSessionFeedback = async (req, res) => {
       updateError.message?.includes('column') && updateError.message?.includes('does not exist') ||
       updateError.message?.includes('rating')
     )) {
+      // A one-tap rating has no words to fall back to: nothing would be stored, so say so.
+      if (!parsed.feedback) {
+        console.error('Rating could not be saved and there is no feedback to save instead:', updateError);
+        return res.status(500).json(errorResponse('Failed to save your rating'));
+      }
       console.log('⚠️ Rating column not found or error with rating, updating feedback only');
       ({ data: updatedSession, error: updateError } = await supabaseAdmin
         .from('sessions')

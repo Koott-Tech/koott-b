@@ -13,6 +13,7 @@ const chain = (table) => {
     select: () => q,
     eq: () => q,
     in: () => q,
+    not: () => q,
     order: () => q,
     limit: () => q,
     single: async () => result(),
