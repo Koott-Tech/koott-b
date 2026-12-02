@@ -417,6 +417,27 @@ const updateProfile = async (req, res) => {
   }
 };
 
+/* 0035 adds psychologists.office_address / office_maps_url, where an in-person
+   session is held. The client session endpoints ask for them through the
+   psychologist join; until 0035 is run that select fails with 42703 (undefined
+   column), and the handlers retry without them so the request never fails. */
+const OFFICE_COLUMNS = `,
+            office_address,
+            office_maps_url`;
+const isMissingColumn = (error) => error?.code === '42703';
+
+// An in-person session with an office address carries it as `location`.
+const withLocation = (session) => {
+  const address = session?.psychologist?.office_address;
+  if (session?.session_place === 'in_person' && typeof address === 'string' && address.trim()) {
+    session.location = {
+      address: address.trim(),
+      maps_url: session.psychologist.office_maps_url?.trim() || null
+    };
+  }
+  return session;
+};
+
 // Get client sessions
 const getSessions = async (req, res) => {
   try {
@@ -432,58 +453,62 @@ const getSessions = async (req, res) => {
     // Check if sessions table exists and has proper relationships
     // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
     try {
-      let query = supabaseAdmin
-        .from('sessions')
-        .select(`
-          *,
-          client:clients(
-            id,
-            first_name,
-            last_name,
-            child_name,
-            child_age,
-            phone_number,
-            user:users(
-              email
-            )
-          ),
-          psychologist:psychologists!sessions_psychologist_id_fkey(
-            id,
-            first_name,
-            last_name,
-            area_of_expertise,
-            designation,
-            profile_picture_url
-          )
-        `)
-        .eq('client_id', clientId);
-
       // Handle "upcoming" and "pending" status specially (requires date/time filtering)
       const isUpcomingFilter = status === 'upcoming';
       const isPendingFilter = status === 'pending';
-      
-      if (status && !isUpcomingFilter && !isPendingFilter) {
-        // Regular status filter
-        query = query.eq('status', status);
-      } else if (isUpcomingFilter) {
-        // For upcoming: exclude completed/cancelled/no_show statuses
-        query = query.not('status', 'in', '(completed,cancelled,no_show,noshow)');
-        // Also filter by date: only sessions from today onwards
-        const today = new Date().toISOString().split('T')[0]; // YYYY-MM-DD
-        query = query.gte('scheduled_date', today);
-      } else if (isPendingFilter) {
-        // For pending: sessions that are expired but not marked as completed/cancelled/no_show
-        // Include booked, scheduled, rescheduled, reschedule_requested statuses
-        query = query.in('status', ['booked', 'scheduled', 'rescheduled', 'reschedule_requested']);
-      }
 
-      // Ordering: upcoming sessions by nearest first, others by most recent first
-      if (isUpcomingFilter) {
-        query = query.order('scheduled_date', { ascending: true })
-                     .order('scheduled_time', { ascending: true });
-      } else {
-        query = query.order('scheduled_date', { ascending: false });
-      }
+      // Built as a function so the select can be retried without the 0035 columns.
+      const buildQuery = (officeColumns) => {
+        let query = supabaseAdmin
+          .from('sessions')
+          .select(`
+            *,
+            client:clients(
+              id,
+              first_name,
+              last_name,
+              child_name,
+              child_age,
+              phone_number,
+              user:users(
+                email
+              )
+            ),
+            psychologist:psychologists!sessions_psychologist_id_fkey(
+              id,
+              first_name,
+              last_name,
+              area_of_expertise,
+              designation,
+              profile_picture_url${officeColumns}
+            )
+          `)
+          .eq('client_id', clientId);
+
+        if (status && !isUpcomingFilter && !isPendingFilter) {
+          // Regular status filter
+          query = query.eq('status', status);
+        } else if (isUpcomingFilter) {
+          // For upcoming: exclude completed/cancelled/no_show statuses
+          query = query.not('status', 'in', '(completed,cancelled,no_show,noshow)');
+          // Also filter by date: only sessions from today onwards
+          const today = new Date().toISOString().split('T')[0]; // YYYY-MM-DD
+          query = query.gte('scheduled_date', today);
+        } else if (isPendingFilter) {
+          // For pending: sessions that are expired but not marked as completed/cancelled/no_show
+          // Include booked, scheduled, rescheduled, reschedule_requested statuses
+          query = query.in('status', ['booked', 'scheduled', 'rescheduled', 'reschedule_requested']);
+        }
+
+        // Ordering: upcoming sessions by nearest first, others by most recent first
+        if (isUpcomingFilter) {
+          query = query.order('scheduled_date', { ascending: true })
+                       .order('scheduled_time', { ascending: true });
+        } else {
+          query = query.order('scheduled_date', { ascending: false });
+        }
+        return query;
+      };
 
       // For upcoming and pending, fetch a larger batch to filter properly, then paginate client-side
       // For regular queries, use standard pagination
@@ -491,7 +516,11 @@ const getSessions = async (req, res) => {
       if (isUpcomingFilter || isPendingFilter) {
         // Fetch larger batch for upcoming (configurable to avoid silent truncation)
         const fetchLimit = parseInt(process.env.SESSIONS_UPCOMING_FETCH_LIMIT, 10) || 500;
-        const { data: allSessions, error } = await query.limit(fetchLimit);
+        let { data: allSessions, error } = await buildQuery(OFFICE_COLUMNS).limit(fetchLimit);
+        if (isMissingColumn(error)) {
+          console.warn('⚠️ psychologists.office_address/office_maps_url missing — run migration 0035; sessions load without a location');
+          ({ data: allSessions, error } = await buildQuery('').limit(fetchLimit));
+        }
 
         if (error) {
           throw error;
@@ -584,8 +613,11 @@ const getSessions = async (req, res) => {
         
         // Then get paginated results
         const offset = (page - 1) * limit;
-        query = query.range(offset, offset + limit - 1);
-        const { data: fetchedSessions, error } = await query;
+        let { data: fetchedSessions, error } = await buildQuery(OFFICE_COLUMNS).range(offset, offset + limit - 1);
+        if (isMissingColumn(error)) {
+          console.warn('⚠️ psychologists.office_address/office_maps_url missing — run migration 0035; sessions load without a location');
+          ({ data: fetchedSessions, error } = await buildQuery('').range(offset, offset + limit - 1));
+        }
         
         if (error) {
           throw error;
@@ -749,6 +781,7 @@ const getSessions = async (req, res) => {
       
       // Attach package data + session_number to sessions
       const sessionsWithPackages = (sessions || []).map(session => {
+        withLocation(session);
         if (session.package_id && packagesMap[session.package_id]) {
           session.package = { ...packagesMap[session.package_id] };
           if (sessionNumberMap[session.id]) {
@@ -2994,7 +3027,7 @@ const getSession = async (req, res) => {
     // Get session with psychologist details, but exclude session_notes
     // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
     // Note: Can't join packages directly due to no FK relationship, so we'll fetch it separately
-    const { data: session, error: sessionError } = await supabaseAdmin
+    const fetchSession = (officeColumns) => supabaseAdmin
       .from('sessions')
       .select(`
         *,
@@ -3013,12 +3046,18 @@ const getSession = async (req, res) => {
           id,
           first_name,
           last_name,
-          area_of_expertise
+          area_of_expertise${officeColumns}
         )
       `)
       .eq('id', sessionId)
       .eq('client_id', clientId)
       .single();
+
+    let { data: session, error: sessionError } = await fetchSession(OFFICE_COLUMNS);
+    if (isMissingColumn(sessionError)) {
+      console.warn('⚠️ psychologists.office_address/office_maps_url missing — run migration 0035; session loads without a location');
+      ({ data: session, error: sessionError } = await fetchSession(''));
+    }
 
     if (sessionError) {
       console.error('Error fetching session:', sessionError);
@@ -3033,6 +3072,7 @@ const getSession = async (req, res) => {
         session.client.user.email = req.user.email;
       }
     }
+    withLocation(session);
 
     // If session has a package_id, fetch package and calculate progress
     // Note: Can't join packages table directly, so fetch separately
