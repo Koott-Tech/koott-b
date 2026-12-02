@@ -3156,19 +3156,12 @@ const submitSessionFeedback = async (req, res) => {
 
     console.log(`📝 User ${userId} submitting feedback for session ${sessionId}`);
 
-    // Validate required fields
-    if (!feedback || !rating) {
-      return res.status(400).json(
-        errorResponse('Feedback and rating are required')
-      );
+    // A rating is required; the written feedback is optional, so a one-tap star rating saves.
+    const parsed = require('../utils/sessionFeedback').parseSessionFeedback({ feedback, rating });
+    if (parsed.error) {
+      return res.status(400).json(errorResponse(parsed.error));
     }
-
-    // Validate rating range
-    if (rating < 1 || rating > 5) {
-      return res.status(400).json(
-        errorResponse('Rating must be between 1 and 5')
-      );
-    }
+    const ratingNum = parsed.rating;
 
     // Get client ID from user_id
     // Use client_id if available (new system), otherwise fall back to req.user.id (old system)
@@ -3230,11 +3223,11 @@ const submitSessionFeedback = async (req, res) => {
     // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
     const { data: existingFeedback } = await supabaseAdmin
       .from('sessions')
-      .select('feedback')
+      .select('*')
       .eq('id', sessionId)
       .single();
 
-    if (existingFeedback?.feedback) {
+    if (existingFeedback?.feedback || existingFeedback?.rating) {
       return res.status(400).json(
         errorResponse('Feedback has already been submitted for this session')
       );
@@ -3243,9 +3236,9 @@ const submitSessionFeedback = async (req, res) => {
     // Update session with feedback and rating
     // Try with rating first, fallback to feedback only if rating column doesn't exist
     let updateData = {
-      feedback: feedback,
       updated_at: new Date().toISOString()
     };
+    if (parsed.feedback) updateData.feedback = parsed.feedback;
 
     // The short tags the client tapped ("Felt heard", "Non-judgmental") — what the
     // therapist profile's reviews are built from (migration 0034). Dropped silently if
@@ -3261,7 +3254,7 @@ const submitSessionFeedback = async (req, res) => {
       .from('sessions')
       .update({
         ...updateData,
-        rating: rating
+        rating: ratingNum
       })
       .eq('id', sessionId)
       .select('id, feedback, rating, updated_at')

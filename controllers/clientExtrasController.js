@@ -83,10 +83,67 @@ const METHOD_LABEL = {
   emi: 'EMI', paylater: 'Pay later', bank_transfer: 'Bank transfer',
 };
 
+/** Payment rows that never took money — an order opened but not paid, or an attempt that failed. */
+const NOT_PAID = new Set(['pending', 'created', 'failed', 'failure', 'cancelled', 'canceled', 'expired', 'abandoned']);
+
+/** True when a payment row is money the client actually paid. */
+const wasPaid = (p) => !NOT_PAID.has(String(p?.status || '').toLowerCase().trim());
+
+/**
+ * "3 session pack", "1 session", "1 couple session" — what was bought (the wording of
+ * Figma 8074:13442), from the package when there is one, else from the payment row.
+ */
+function planLabelOf(p, pkg) {
+  const count = Number(pkg?.session_count ?? p?.session_count) || 1;
+  const type = String(pkg?.package_type || p?.package_type || p?.session_type || '').toLowerCase();
+  const kind = type.includes('couple') ? 'couple' : type.includes('psychiatr') ? 'psychiatry' : '';
+  if (count > 1) return `${count} session ${kind ? `${kind} ` : ''}pack`;
+  return `1 ${kind ? `${kind} ` : ''}session`;
+}
+
+/**
+ * One payment as the Payments screen shows it. `refunds` are that payment's refund
+ * requests, `pkg` its package row and `therapist` its psychologist row (either may be null).
+ */
+function shapePayment(p, refunds = [], pkg = null, therapist = null) {
+  const back = refunds.reduce((sum, r) => sum + (Number(r.amount_refunded) || 0), 0);
+  const pending = refunds.some((r) => !['completed', 'processed', 'failed', 'rejected'].includes(String(r.status || '').toLowerCase()));
+  const method = String(p.payment_method || p.method || '').toLowerCase();
+  const amount = Number(p.amount) || 0;
+  const markedRefunded = String(p.status || '').toLowerCase() === 'refunded';
+  const name = therapist ? [therapist.first_name, therapist.last_name].filter(Boolean).join(' ').trim() : '';
+  return {
+    id: p.id,
+    at: p.created_at,
+    amount,
+    currency: p.currency || 'INR',
+    method: METHOD_LABEL[method] || (method ? method : null),
+    status: p.status || null,
+    order_id: p.razorpay_order_id || p.order_id || null,
+    session_id: p.session_id || null,
+    refunded: back,
+    refund_pending: pending,
+    therapist_name: name || null,
+    plan_label: planLabelOf(p, pkg),
+    // "Paid", "Refunded", "Partly refunded", "Refund on its way"
+    state: pending ? 'refund_pending'
+      : back <= 0 ? (markedRefunded ? 'refunded' : 'paid')
+        : back >= amount ? 'refunded' : 'part_refunded',
+  };
+}
+
+/** id -> row for one batched `in` lookup; an error or a missing table gives an empty map. */
+async function rowsById(table, columns, ids) {
+  const unique = [...new Set(ids.filter(Boolean))];
+  if (!unique.length) return new Map();
+  const { data } = await supabaseAdmin.from(table).select(columns).in('id', unique);
+  return new Map((data || []).map((r) => [r.id, r]));
+}
+
 /**
  * What the client paid and what came back, newest first — the design's Payments list
- * (amount, method, paid or refunded, and the invoice). Built from the payments the
- * client's own sessions carry, with their refunds attached.
+ * (amount, plan · therapist, paid or refunded). Only money that was actually taken is
+ * listed: an unpaid order or a failed attempt is not a payment.
  */
 const getPayments = async (req, res) => {
   try {
@@ -101,47 +158,36 @@ const getPayments = async (req, res) => {
       .limit(100);
     if (error) throw error;
 
-    const rows = payments || [];
+    const rows = (payments || []).filter(wasPaid);
     const ids = rows.map((p) => p.id).filter(Boolean);
 
     // Their refunds, so a payment can say what came back. A missing table or column
-    // must not take the list down — the payments still matter.
+    // must not take the list down — the payments still matter. Same for the package
+    // and therapist names: one batched lookup each.
     let refundsBy = new Map();
-    if (ids.length) {
-      const { data: refunds } = await supabaseAdmin
-        .from('refund_requests')
-        .select('id, payment_id, session_id, status, amount_refunded, amount_suggested, amount_paid, created_at, refunded_at')
-        .in('payment_id', ids);
-      refundsBy = (refunds || []).reduce((m, r) => {
-        const list = m.get(r.payment_id) || [];
-        list.push(r);
-        m.set(r.payment_id, list);
-        return m;
-      }, new Map());
-    }
+    const [refundsRes, packages, therapists] = await Promise.all([
+      ids.length
+        ? supabaseAdmin
+          .from('refund_requests')
+          .select('id, payment_id, session_id, status, amount_refunded, amount_suggested, amount_paid, created_at, refunded_at')
+          .in('payment_id', ids)
+        : { data: [] },
+      rowsById('packages', 'id, session_count, package_type, name', rows.map((p) => p.package_id)),
+      rowsById('psychologists', 'id, first_name, last_name', rows.map((p) => p.psychologist_id)),
+    ]);
+    refundsBy = (refundsRes?.data || []).reduce((m, r) => {
+      const list = m.get(r.payment_id) || [];
+      list.push(r);
+      m.set(r.payment_id, list);
+      return m;
+    }, new Map());
 
-    const out = rows.map((p) => {
-      const mine = refundsBy.get(p.id) || [];
-      const back = mine.reduce((sum, r) => sum + (Number(r.amount_refunded) || 0), 0);
-      const pending = mine.some((r) => !['completed', 'processed', 'failed', 'rejected'].includes(String(r.status || '').toLowerCase()));
-      const method = String(p.payment_method || p.method || '').toLowerCase();
-      return {
-        id: p.id,
-        at: p.created_at,
-        amount: Number(p.amount) || 0,
-        currency: p.currency || 'INR',
-        method: METHOD_LABEL[method] || (method ? method : null),
-        status: p.status || null,
-        order_id: p.razorpay_order_id || p.order_id || null,
-        session_id: p.session_id || null,
-        refunded: back,
-        refund_pending: pending,
-        // "Paid", "Refunded", "Partly refunded", "Refund on its way"
-        state: pending ? 'refund_pending'
-          : back <= 0 ? 'paid'
-            : back >= (Number(p.amount) || 0) ? 'refunded' : 'part_refunded',
-      };
-    });
+    const out = rows.map((p) => shapePayment(
+      p,
+      refundsBy.get(p.id) || [],
+      packages.get(p.package_id) || null,
+      therapists.get(p.psychologist_id) || null,
+    ));
 
     return res.json(successResponse({ payments: out }, 'Payments retrieved'));
   } catch (e) {
@@ -271,4 +317,8 @@ const getFollowUp = async (req, res) => {
   }
 };
 
-module.exports = { sessionCalendar, sessionCalendarLink, getPayments, getCoupons, getFollowUp };
+module.exports = {
+  sessionCalendar, sessionCalendarLink, getPayments, getCoupons, getFollowUp,
+  // for tests
+  wasPaid, planLabelOf, shapePayment,
+};
