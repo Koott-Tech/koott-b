@@ -324,7 +324,7 @@ const getFollowUp = async (req, res) => {
 
 const NOTE_MAX = 1000;
 // A session that has happened or will not happen takes no note.
-const NOTE_CLOSED = ['completed', 'cancelled', 'no_show', 'noshow'];
+const NOTE_CLOSED = ['completed', 'cancelled', 'canceled', 'no_show', 'noshow', 'refunded'];
 
 /**
  * The note as it will be stored: trimmed, empty → null (clears it).
@@ -367,6 +367,7 @@ const saveSessionNote = async (req, res) => {
       .update({ client_note: cleaned.value, updated_at: new Date().toISOString() })
       .eq('id', session.id)
       .eq('client_id', clientId)
+      .not('status', 'in', `(${NOTE_CLOSED.join(',')})`)   // closed since the check above → 404
       .select('id, client_note')
       .maybeSingle();
     if (saveError) throw saveError;

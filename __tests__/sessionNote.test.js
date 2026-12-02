@@ -9,8 +9,11 @@ let failNext = false;
 let lastUpdate = null;
 const chain = (table) => {
   const filters = [];
+  const exclusions = [];
   let patch = null;
-  const match = () => (table === 'sessions' ? rows : []).filter((r) => filters.every(([k, v]) => r[k] === v));
+  const match = () => (table === 'sessions' ? rows : [])
+    .filter((r) => filters.every(([k, v]) => r[k] === v))
+    .filter((r) => exclusions.every(([k, list]) => !list.includes(r[k])));
   const finish = () => {
     if (failNext) { failNext = false; return { data: null, error: new Error('db down') }; }
     const hit = match();
@@ -21,6 +24,8 @@ const chain = (table) => {
     select: () => q,
     update: (p) => { patch = p; return q; },
     eq: (k, v) => { filters.push([k, v]); return q; },
+    // .not(col, 'in', '(a,b)') — leave out rows whose value is in the list.
+    not: (k, op, v) => { if (op === 'in') exclusions.push([k, String(v).replace(/[()"]/g, '').split(',')]); return q; },
     maybeSingle: async () => finish(),
   };
   return q;
@@ -49,6 +54,7 @@ beforeEach(() => {
     { id: 's2', client_id: 'c2', status: 'booked', notes: null, client_note: null },
     { id: 's3', client_id: 'c1', status: 'completed', notes: null, client_note: null },
     { id: 's4', client_id: 'c1', status: 'cancelled', notes: null, client_note: null },
+    { id: 's5', client_id: 'c1', status: 'canceled', notes: null, client_note: null },
   ];
 });
 
@@ -87,6 +93,11 @@ describe('saving a note on a session', () => {
     expect((await call('s3', { note: 'hi' })).statusCode).toBe(409);
     expect((await call('s4', { note: 'hi' })).statusCode).toBe(409);
     expect(rows[2].client_note).toBeNull();
+  });
+
+  it('answers 409 for the "canceled" spelling too', async () => {
+    expect((await call('s5', { note: 'hi' })).statusCode).toBe(409);
+    expect(rows[4].client_note).toBeNull();
   });
 
   it('answers 500 when the database fails', async () => {
