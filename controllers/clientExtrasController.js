@@ -4,10 +4,11 @@
  *   GET /api/clients/sessions/:sessionId/calendar.ics   add this session to a calendar (K-177)
  *   GET /api/clients/payments                           what was paid, how, and what came back (K-188)
  *   GET /api/clients/coupons                            the offers this client can use (K-155)
+ *   PUT /api/clients/sessions/:sessionId/note           a note to the therapist before the session
  *
- * All three are read-only and scoped to the signed-in client: every one of them starts by
- * resolving the caller's own client row, and every query is filtered by it. A client can
- * never read another client's session, payment or redemption history here.
+ * All of them are scoped to the signed-in client: every one starts by resolving the caller's
+ * own client row, and every query is filtered by it. A client can never read or write another
+ * client's session, payment or redemption history here. The note is the only write.
  */
 
 const { supabaseAdmin } = require('../config/supabase');
@@ -319,8 +320,67 @@ const getFollowUp = async (req, res) => {
   }
 };
 
+/* ── a note to the therapist ─────────────────────────────────────────────── */
+
+const NOTE_MAX = 1000;
+// A session that has happened or will not happen takes no note.
+const NOTE_CLOSED = ['completed', 'cancelled', 'no_show', 'noshow'];
+
+/**
+ * The note as it will be stored: trimmed, empty → null (clears it).
+ * Returns `{ ok: true, value }` or `{ ok: false, status, message }`.
+ */
+function cleanNote(raw) {
+  if (typeof raw !== 'string') return { ok: false, status: 400, message: 'The note must be text.' };
+  const value = raw.trim();
+  if (!value) return { ok: true, value: null };
+  if (value.length > NOTE_MAX) return { ok: false, status: 400, message: `Keep the note to ${NOTE_MAX} characters or fewer.` };
+  return { ok: true, value };
+}
+
+/**
+ * Save or clear the caller's note on their own upcoming session (sessions.client_note).
+ * Never touches sessions.notes, which staff edit.
+ */
+const saveSessionNote = async (req, res) => {
+  try {
+    const cleaned = cleanNote(req.body?.note);
+    if (!cleaned.ok) return res.status(cleaned.status).json(errorResponse(cleaned.message));
+
+    const clientId = await clientIdOf(req);
+    if (!clientId) return res.status(404).json(errorResponse('Client profile not found'));
+
+    const { data: session, error } = await supabaseAdmin
+      .from('sessions')
+      .select('id, status')
+      .eq('id', req.params.sessionId)
+      .eq('client_id', clientId)          // their own session, or nothing
+      .maybeSingle();
+    if (error) throw error;
+    if (!session) return res.status(404).json(errorResponse('Session not found'));
+    if (NOTE_CLOSED.includes(String(session.status || '').toLowerCase())) {
+      return res.status(409).json(errorResponse('This session is over, so it can no longer take a note.'));
+    }
+
+    const { data: saved, error: saveError } = await supabaseAdmin
+      .from('sessions')
+      .update({ client_note: cleaned.value, updated_at: new Date().toISOString() })
+      .eq('id', session.id)
+      .eq('client_id', clientId)
+      .select('id, client_note')
+      .maybeSingle();
+    if (saveError) throw saveError;
+    if (!saved) return res.status(404).json(errorResponse('Session not found'));
+
+    return res.json(successResponse({ id: saved.id, client_note: saved.client_note }, cleaned.value ? 'Note saved' : 'Note cleared'));
+  } catch (e) {
+    console.error('❌ clients/sessions/:id/note:', e.message);
+    return res.status(500).json(errorResponse('Could not save the note just now.'));
+  }
+};
+
 module.exports = {
-  sessionCalendar, sessionCalendarLink, getPayments, getCoupons, getFollowUp,
+  sessionCalendar, sessionCalendarLink, getPayments, getCoupons, getFollowUp, saveSessionNote,
   // for tests
-  wasPaid, planLabelOf, shapePayment,
+  wasPaid, planLabelOf, shapePayment, cleanNote,
 };

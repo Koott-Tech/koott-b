@@ -61,6 +61,8 @@ router.get('/sessions/:sessionId/calendar', clientExtras.sessionCalendarLink);
 router.get('/payments', clientExtras.getPayments);
 router.get('/coupons', clientExtras.getCoupons);
 router.get('/follow-up', clientExtras.getFollowUp);
+// A note from the client to their therapist, on their own upcoming session (sessions.client_note).
+router.put('/sessions/:sessionId/note', clientExtras.saveSessionNote);
 
 // The client's own refunds, read-only (the admin queue lives at /refunds).
 router.get('/refunds', clientController.getClientRefunds);

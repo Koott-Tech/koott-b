@@ -24,7 +24,7 @@ const chain = (table) => {
 };
 jest.mock('../config/supabase', () => ({ supabaseAdmin: { from: (t) => chain(t) }, supabase: {} }));
 
-const { wasPaid, planLabelOf, shapePayment, getPayments } = require('../controllers/clientExtrasController');
+const { wasPaid, planLabelOf, shapePayment, getPayments, cleanNote } = require('../controllers/clientExtrasController');
 const { parseSessionFeedback } = require('../utils/sessionFeedback');
 
 const res = () => {
@@ -100,5 +100,27 @@ describe('session rating rule', () => {
     expect(parseSessionFeedback({ rating: 6 }).error).toBeTruthy();
     expect(parseSessionFeedback({ rating: 0 }).error).toBeTruthy();
     expect(parseSessionFeedback({ rating: 2.5 }).error).toBeTruthy();
+  });
+});
+
+describe('client note before a session', () => {
+  it('trims the note', () => {
+    expect(cleanNote('  Feeling low  ')).toEqual({ ok: true, value: 'Feeling low' });
+  });
+  it('clears on empty or whitespace', () => {
+    expect(cleanNote('')).toEqual({ ok: true, value: null });
+    expect(cleanNote('   \n ')).toEqual({ ok: true, value: null });
+  });
+  it('takes 1000 characters and refuses 1001', () => {
+    expect(cleanNote('a'.repeat(1000))).toEqual({ ok: true, value: 'a'.repeat(1000) });
+    expect(cleanNote('a'.repeat(1001))).toMatchObject({ ok: false, status: 400 });
+  });
+  it('counts length after trimming', () => {
+    expect(cleanNote(`  ${'a'.repeat(1000)}  `).ok).toBe(true);
+  });
+  it('refuses anything that is not text', () => {
+    expect(cleanNote(5)).toMatchObject({ ok: false, status: 400 });
+    expect(cleanNote(undefined)).toMatchObject({ ok: false, status: 400 });
+    expect(cleanNote(null)).toMatchObject({ ok: false, status: 400 });
   });
 });
