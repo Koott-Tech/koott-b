@@ -11,12 +11,15 @@
  *   node scripts/seedDemoAvailability.js            next 45 days
  *   node scripts/seedDemoAvailability.js --days 60
  *   node scripts/seedDemoAvailability.js --remove   delete what this wrote
+ *   node scripts/seedDemoAvailability.js --domain @therapists.koott.invalid
+ *        the same for the therapists importKoottTherapists.js brought in
  */
 
 require('dotenv').config();
 const { supabaseAdmin } = require('../config/supabase');
 
-const DEMO_DOMAIN = '@demo.koott.invalid';
+const domainArg = process.argv.indexOf('--domain');
+const DEMO_DOMAIN = domainArg > -1 ? process.argv[domainArg + 1] : '@demo.koott.invalid';
 
 // Slot menus, picked per weekday so different days offer different times.
 const MENUS = [

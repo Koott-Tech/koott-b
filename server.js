@@ -334,7 +334,9 @@ const formatPublicPsychologist = (psych) => {
   // OPTIMIZED: Removed languages_json processing (not displayed on frontend)
   // Default languages for all psychologists (if needed in future)
   const defaultLanguages = ['English', 'Malayalam'];
-  const mergedLanguagesJson = JSON.stringify(defaultLanguages);
+  // The therapist's own languages (migration 0020) when they are filled in.
+  const languages = Array.isArray(psych.languages) && psych.languages.length ? psych.languages : null;
+  const mergedLanguagesJson = JSON.stringify(languages || defaultLanguages);
 
   return {
     id: psych.id,
@@ -346,7 +348,8 @@ const formatPublicPsychologist = (psych) => {
     personality_traits: [],
     experience_years: psych.experience_years || 0,
     designation: psych.designation || '',
-    languages_json: mergedLanguagesJson, // Keep for backward compatibility, but uses defaults only
+    languages_json: mergedLanguagesJson,
+    languages: languages || defaultLanguages,
     description: psych.description || 'Professional psychologist dedicated to helping clients achieve mental wellness.',
     card_intro: psych.card_intro || '',
     profile_picture_url: null,
@@ -384,6 +387,7 @@ const formatPublicPsychologistCard = (psych) => {
     area_of_expertise: full.area_of_expertise || [],
     specialist_category: full.specialist_category ?? null,
     session_modes: full.session_modes,
+    languages: full.languages,
   };
 };
 
@@ -422,7 +426,8 @@ app.get('/api/public/psychologists', cachePublic(10 * 60 * 1000), async (req, re
         designation,
         specialist_category,
         better_parent_pricing,
-        session_modes
+        session_modes,
+        languages
       `;
     const fetchList = (columns) => supabaseAdmin
       .from('psychologists')
@@ -935,6 +940,8 @@ app.use('/api/payment', paymentRoutes);
 app.use('/api/email-verification', emailVerificationLimiter, emailVerificationRoutes);
 // Booking flow: WhatsApp code for the client's mobile number
 app.use('/api/phone-verification', require('./routes/phoneVerification'));
+// Database hooks: the listing trigger (migration 0037) → refresh the cached home list
+app.use('/api/internal', require('./routes/internal'));
 app.use('/api', oauthRoutes);
 app.use('/api/psychologists/google-calendar', googleCalendarRoutes);
 app.use('/api/event-pages', eventPagesRoutes);
