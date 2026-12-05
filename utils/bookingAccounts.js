@@ -116,7 +116,7 @@ async function updateClient(clientId, fields) {
  *   { found: false }              — new visitor, kept as a lead
  *   { ok: false, status, message } on a conflict
  */
-async function afterVerified(phone, { signedInUserId = null, psychologistId = null, trusted = true } = {}) {
+async function afterVerified(phone, { signedInUserId = null, psychologistId = null } = {}) {
   if (signedInUserId) {
     const { data: me } = await supabaseAdmin
       .from('clients').select('id, first_name, last_name').eq('user_id', signedInUserId).maybeSingle();
@@ -139,10 +139,8 @@ async function afterVerified(phone, { signedInUserId = null, psychologistId = nu
     }
   }
 
+  // An existing number always signs straight in, the testing-phase code included.
   const client = await findClientByPhone(phone);
-  // Testing-phase dummy code: not proof of the number, so no sign-in to the account
-  // holding it (and no name back) — they sign in with their password instead.
-  if (client && !trusted) return { found: true, signInRequired: true };
   if (client) {
     updateClient(client.id, { phone_verified_at: now() });
     const name = displayName(client);
@@ -157,23 +155,36 @@ async function afterVerified(phone, { signedInUserId = null, psychologistId = nu
   return { found: false };
 }
 
+const MIN_AGE = 16;
+const MAX_AGE = 120;
+
+/**
+ * Age from the About form: a year of birth (preferred) or an age. Returns
+ * { age, birthYear } with age in MIN_AGE..MAX_AGE, or null when missing or out of range.
+ */
+function resolveAge({ age, yearOfBirth } = {}) {
+  const thisYear = new Date().getFullYear();
+  const year = Number(yearOfBirth);
+  const birthYear = yearOfBirth != null && yearOfBirth !== '' && Number.isInteger(year) ? year : null;
+  const given = age != null && age !== '' && Number.isInteger(Number(age)) ? Number(age) : null;
+  const ageNum = birthYear != null ? thisYear - birthYear : given;
+  if (ageNum == null || ageNum < MIN_AGE || ageNum > MAX_AGE) return null;
+  return { age: ageNum, birthYear };
+}
+
 /**
  * Create the client account for a verified number from "About yourself" and sign
- * them in. Returns { auth, created } or { conflict: 'email' }.
+ * them in. Returns { auth, created }, { conflict: 'email' } or { invalid: 'age' }.
  */
 async function createAccount({
-  phone, name, email, age, emergency, gender, yearOfBirth, psychologistId, trusted = true,
+  phone, name, email, age, emergency, gender, yearOfBirth, psychologistId,
 }) {
   const cleanEmail = String(email).trim().toLowerCase();
   const cleanName = String(name).trim().slice(0, 120);
-  // The login sheet asks for a year of birth rather than an age (migration 0032); the
-  // booking flow still sends an age. Either one fills `age`, which the rest of the app reads.
-  const thisYear = new Date().getFullYear();
-  const year = Number(yearOfBirth);
-  const birthYear = Number.isInteger(year) && year >= 1900 && year <= thisYear ? year : null;
-  const fromYear = birthYear ? thisYear - birthYear : null;
-  const given = Number.isInteger(Number(age)) && Number(age) > 0 && Number(age) < 130 ? Number(age) : null;
-  const ageNum = given ?? fromYear;
+  // Age is required (16–120), from a year of birth (migration 0032) or an age.
+  const resolved = resolveAge({ age, yearOfBirth });
+  if (!resolved) return { invalid: 'age' };
+  const { age: ageNum, birthYear } = resolved;
   const cleanGender = String(gender || '').trim().slice(0, 40) || null;
   const emergencyContact = String(emergency || '').trim().slice(0, 40) || null;
   const leadDetails = {
@@ -183,7 +194,6 @@ async function createAccount({
 
   // Someone may have created the account for this number meanwhile — just sign in.
   const holder = await findClientByPhone(phone);
-  if (holder && !trusted) return { signInRequired: true };
   if (holder) {
     saveLead(phone, { ...leadDetails, status: 'account', client_id: holder.id, existing_account: true });
     return { auth: signIn(holder), created: false };
@@ -270,4 +280,4 @@ async function createAccount({
   return { auth: signIn({ ...client, user }), created: true };
 }
 
-module.exports = { findClientByPhone, afterVerified, createAccount, saveLead, markLeadBooked };
+module.exports = { findClientByPhone, afterVerified, createAccount, saveLead, markLeadBooked, resolveAge, MIN_AGE, MAX_AGE };

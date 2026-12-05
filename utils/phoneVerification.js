@@ -13,18 +13,22 @@
  *
  * TEST NUMBERS — TEMPORARY, REMOVE BEFORE LAUNCH. Numbers listed in
  * PHONE_OTP_TEST_NUMBERS skip WhatsApp entirely and take PHONE_OTP_TEST_CODE
- * (default 1234) as their code, so the booking flow can be walked end to end
+ * (default 123456, six digits like a real code) as their code, so the booking flow can be walked end to end
  * while the Interakt template is still in review. Deliberately a short list of
- * reserved numbers rather than "any number with 1234": a verified number signs
+ * reserved numbers rather than "any number with 123456": a verified number signs
  * the client straight into the account holding it, so a blanket code would let
  * anyone type someone else's number and land inside their account. Unset the
  * variable and the bypass does not exist.
  *
  * TESTING PHASE — PHONE_OTP_ANY_NUMBER=true: every number skips WhatsApp and takes
- * PHONE_OTP_TEST_CODE, so testers can book with their own numbers. Because anyone
- * could type anyone's number, a number verified this way is marked "dummy" and is
- * never used to sign into an account that already holds it (the verify and
- * create-account steps ask for a password sign-in instead). Turn it off before launch.
+ * PHONE_OTP_TEST_CODE, so testers can book with their own numbers. A number verified
+ * this way is marked "dummy" but still signs straight into the account holding it
+ * (demo decision: anyone who knows a number and the test code can open that
+ * account). Turn it off before launch.
+ *
+ * CHANNELS — /send takes channel 'whatsapp' (default) or 'sms'. SMS has no provider
+ * yet: test numbers and the testing phase take the test code as usual, and any
+ * other number gets 503 SMS_UNAVAILABLE.
  */
 
 const crypto = require('crypto');
@@ -55,7 +59,7 @@ function normalizePhone(raw) {
 /** Reserved numbers that take the fixed code instead of one sent on WhatsApp. */
 const testNumbers = () => String(process.env.PHONE_OTP_TEST_NUMBERS || '')
   .split(',').map((n) => normalizePhone(n)).filter(Boolean);
-const testCode = () => String(process.env.PHONE_OTP_TEST_CODE || '1234').trim();
+const testCode = () => String(process.env.PHONE_OTP_TEST_CODE || '123456').trim();
 const isTestNumber = (phone) => testNumbers().includes(phone);
 const anyNumber = () => process.env.PHONE_OTP_ANY_NUMBER === 'true';
 
@@ -63,7 +67,11 @@ const hashCode = (phone, code) => crypto.createHmac('sha256', secret()).update(`
 
 const fail = (status, message, extra = {}) => ({ ok: false, status, message, ...extra });
 
-async function sendCode(rawPhone) {
+const CHANNELS = ['whatsapp', 'sms'];
+
+async function sendCode(rawPhone, rawChannel = 'whatsapp') {
+  const channel = rawChannel == null || rawChannel === '' ? 'whatsapp' : String(rawChannel).toLowerCase();
+  if (!CHANNELS.includes(channel)) return fail(400, 'Please choose WhatsApp or SMS.');
   const phone = normalizePhone(rawPhone);
   if (!phone) return fail(400, 'Please enter a valid mobile number.');
 
@@ -78,6 +86,7 @@ async function sendCode(rawPhone) {
       resendAfter: 0,
       devCode: testCode(),
       testNumber: true,
+      channel,
     };
   }
   // Testing phase: any number, the fixed code, nothing sent.
@@ -89,7 +98,13 @@ async function sendCode(rawPhone) {
       resendAfter: 0,
       devCode: testCode(),
       testNumber: true,
+      channel,
     };
+  }
+
+  // No SMS provider yet.
+  if (channel === 'sms') {
+    return fail(503, 'Text messages are not available yet. Please use WhatsApp.', { code: 'SMS_UNAVAILABLE' });
   }
 
   const hourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
@@ -140,6 +155,7 @@ async function sendCode(rawPhone) {
     phone,
     expiresAt,
     resendAfter: RESEND_GAP_SECONDS,
+    channel,
     ...(devEcho && !sent.success ? { devCode: code } : {})
   };
 }
@@ -150,13 +166,13 @@ async function verifyCode(rawPhone, rawCode) {
   if (!phone) return fail(400, 'Please enter a valid mobile number.');
 
   if (isTestNumber(phone)) {
-    if (code !== testCode()) return fail(400, 'That code is not right.');
+    if (code !== testCode()) return fail(400, 'That code does not match. Retry again.');
     console.warn(`⚠️  OTP bypass accepted for test number ${phone}`);
     return { ok: true, phone, token: jwt.sign({ purpose: TOKEN_PURPOSE, phone }, secret(), { expiresIn: TOKEN_TTL }) };
   }
   if (anyNumber()) {
-    if (code !== testCode()) return fail(400, 'That code is not right.');
-    // Not proof the person holds the number: marked so it never signs into an account.
+    if (code !== testCode()) return fail(400, 'That code does not match. Retry again.');
+    // Not proof the person holds the number; marked, but it still signs in (demo decision).
     return { ok: true, phone, dummy: true, token: jwt.sign({ purpose: TOKEN_PURPOSE, phone, dummy: true }, secret(), { expiresIn: TOKEN_TTL }) };
   }
 
@@ -183,7 +199,7 @@ async function verifyCode(rawPhone, rawCode) {
     await supabaseAdmin.from('phone_verifications').update({ attempts: row.attempts + 1 }).eq('id', row.id);
     const left = MAX_ATTEMPTS - row.attempts - 1;
     return fail(400, left > 0
-      ? `That code is not right. ${left} ${left === 1 ? 'try' : 'tries'} left.`
+      ? `That code does not match. ${left} ${left === 1 ? 'try' : 'tries'} left.`
       : 'Too many wrong attempts. Please ask for a new code.');
   }
 

@@ -2,17 +2,19 @@
  * Public phone verification for the booking flow (utils/phoneVerification.js,
  * utils/bookingAccounts.js).
  *
- *   POST /api/phone-verification/send            { phone }
- *        -> { phone, expiresAt, resendAfter }
+ *   POST /api/phone-verification/send            { phone, channel?: 'whatsapp' | 'sms' }
+ *        -> { phone, expiresAt, resendAfter, channel }
+ *           sms has no provider yet: 503 SMS_UNAVAILABLE outside test mode
  *   POST /api/phone-verification/verify          { phone, code, psychologistId? }
  *        -> { phone, token } plus one of
  *           { found: true, auth, name }  number already on a client: signed in
  *           { attached: true }           signed-in client (Bearer): number saved to them
  *           { found: false }             new visitor: kept as a lead
  *   POST /api/phone-verification/create-account
- *        { phoneToken, name, email, age?, emergency?, gender?, yearOfBirth?, psychologistId? }
- *        -> { auth, created }  client account from "About yourself" (booking flow) or
- *                              "A little about you" (the login sheet), signed in
+ *        { phoneToken, name, email, yearOfBirth | age, emergency?, gender?, psychologistId? }
+ *        -> { auth, created }  client account from the About form (booking flow and
+ *                              login sheet), signed in; a number that already has an
+ *                              account just signs in. Age 16–120 is required.
  *
  * Per-IP limits here; per-number limits (resend gap, sends per hour, tries per
  * code) live in the service.
@@ -21,8 +23,8 @@
 const express = require('express');
 const jwt = require('jsonwebtoken');
 const rateLimit = require('express-rate-limit');
-const { sendCode, verifyCode, phoneFromToken, isDummyToken } = require('../utils/phoneVerification');
-const { afterVerified, createAccount } = require('../utils/bookingAccounts');
+const { sendCode, verifyCode, phoneFromToken } = require('../utils/phoneVerification');
+const { afterVerified, createAccount, resolveAge, MIN_AGE, MAX_AGE } = require('../utils/bookingAccounts');
 const { recordLeadAttribution } = require('../analytics/analytics.service');
 
 const router = express.Router();
@@ -62,7 +64,7 @@ const reply = (res, result) => {
 
 router.post('/send', limiter(10), async (req, res) => {
   try {
-    reply(res, await sendCode(req.body?.phone));
+    reply(res, await sendCode(req.body?.phone, req.body?.channel));
   } catch (error) {
     console.error('❌ phone-verification/send:', error.message);
     res.status(500).json({ success: false, message: 'We could not send a code just now. Please try again.' });
@@ -77,7 +79,6 @@ router.post('/verify', limiter(20), async (req, res) => {
     const account = await afterVerified(result.phone, {
       signedInUserId: signedInClientUserId(req),
       psychologistId: uuidOrNull(req.body?.psychologistId),
-      trusted: !result.dummy,
     });
     if (account.ok === false) return reply(res, account);
     // A verified number is a lead: remember which visit it came from (not awaited).
@@ -103,6 +104,10 @@ router.post('/create-account', limiter(10), async (req, res) => {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return res.status(400).json({ success: false, message: 'Please enter a valid email address.' });
     }
+    const ageMessage = `Please choose your year of birth (you must be ${MIN_AGE}–${MAX_AGE}).`;
+    if (!resolveAge({ age: req.body?.age, yearOfBirth: req.body?.yearOfBirth })) {
+      return res.status(400).json({ success: false, code: 'AGE_REQUIRED', message: ageMessage });
+    }
 
     const result = await createAccount({
       phone,
@@ -114,14 +119,9 @@ router.post('/create-account', limiter(10), async (req, res) => {
       gender: req.body?.gender,
       yearOfBirth: req.body?.yearOfBirth,
       psychologistId: uuidOrNull(req.body?.psychologistId),
-      trusted: !isDummyToken(req.body?.phoneToken),
     });
-    if (result.signInRequired) {
-      return res.status(409).json({
-        success: false,
-        code: 'SIGN_IN_REQUIRED',
-        message: 'This number already has a Koott account. Please log in to continue.'
-      });
+    if (result.invalid === 'age') {
+      return res.status(400).json({ success: false, code: 'AGE_REQUIRED', message: ageMessage });
     }
     if (result.conflict === 'email') {
       return res.status(409).json({

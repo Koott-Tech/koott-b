@@ -1,0 +1,202 @@
+/**
+ * Phone verification for login and booking (utils/phoneVerification.js,
+ * utils/bookingAccounts.js):
+ *   - /send takes a channel: 'whatsapp' or 'sms'. SMS works with the test code in
+ *     test mode and is 503 SMS_UNAVAILABLE otherwise.
+ *   - a verified number that already has an account always signs straight in,
+ *     the testing-phase code included (no SIGN_IN_REQUIRED).
+ *   - the About form's age (year of birth) is required, 16–120.
+ */
+
+process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-secret';
+
+// Answers lookups from per-table fixtures; records inserts.
+let tables = {};
+let inserts = [];
+const chain = (table) => {
+  let pending = null;
+  const result = () => ({ data: pending ?? tables[table] ?? null, error: null });
+  const q = {
+    select: () => q, eq: () => q, in: () => q, is: () => q, gt: () => q, gte: () => q,
+    order: () => q, limit: () => q, delete: () => q, update: () => q,
+    insert: (row) => { inserts.push({ table, row }); pending = { id: `${table}-new`, ...row }; return q; },
+    single: async () => result(),
+    maybeSingle: async () => result(),
+    then: (resolve) => resolve(result()),
+  };
+  return q;
+};
+jest.mock('../config/supabase', () => ({ supabaseAdmin: { from: (t) => chain(t) }, supabase: {} }));
+jest.mock('../utils/interaktService', () => ({ sendOtp: jest.fn(async () => ({ success: true })) }));
+jest.mock('../utils/leads', () => ({ upsertSourceLead: jest.fn(), markClientConverted: jest.fn() }));
+jest.mock('../utils/emailService', () => ({ sendNewUserRegistrationNotification: jest.fn(async () => ({})) }));
+jest.mock('../analytics/analytics.service', () => ({ recordLeadAttribution: jest.fn(async () => {}) }));
+
+const express = require('express');
+const http = require('http');
+const { sendCode, verifyCode } = require('../utils/phoneVerification');
+const { afterVerified, createAccount, resolveAge } = require('../utils/bookingAccounts');
+
+const existingClient = {
+  id: 'C1', first_name: 'Asha', last_name: '', phone_number: '+919876543210',
+  user: { id: 'U1', email: 'asha@example.com', role: 'client', is_active: true, password_hash: 'x' },
+};
+
+const env = { ...process.env };
+beforeEach(() => {
+  tables = {};
+  inserts = [];
+  process.env = { ...env };
+  delete process.env.PHONE_OTP_ANY_NUMBER;
+  delete process.env.PHONE_OTP_TEST_NUMBERS;
+  process.env.PHONE_OTP_TEST_CODE = '123456';
+});
+afterAll(() => { process.env = env; });
+
+describe('send channel', () => {
+  it('defaults to whatsapp and rejects unknown channels', async () => {
+    process.env.PHONE_OTP_ANY_NUMBER = 'true';
+    expect((await sendCode('9876543210')).channel).toBe('whatsapp');
+    const bad = await sendCode('9876543210', 'pigeon');
+    expect(bad.ok).toBe(false);
+    expect(bad.status).toBe(400);
+  });
+
+  it('sms works with the test code in test mode', async () => {
+    process.env.PHONE_OTP_ANY_NUMBER = 'true';
+    const sent = await sendCode('9876543210', 'sms');
+    expect(sent).toMatchObject({ ok: true, channel: 'sms', devCode: '123456' });
+    expect((await verifyCode('9876543210', '123456')).ok).toBe(true);
+  });
+
+  it('sms works for a reserved test number', async () => {
+    process.env.PHONE_OTP_TEST_NUMBERS = '9000000001';
+    expect(await sendCode('9000000001', 'sms')).toMatchObject({ ok: true, channel: 'sms' });
+  });
+
+  it('sms is unavailable in real mode', async () => {
+    const sent = await sendCode('9876543210', 'sms');
+    expect(sent).toMatchObject({ ok: false, status: 503, code: 'SMS_UNAVAILABLE' });
+  });
+
+  it('whatsapp in real mode still sends', async () => {
+    tables.phone_verifications = [];
+    const sent = await sendCode('9876543210', 'whatsapp');
+    expect(sent).toMatchObject({ ok: true, channel: 'whatsapp', resendAfter: 30 });
+  });
+});
+
+describe('auto-login for existing numbers', () => {
+  it('a dummy-verified existing number signs in from verify', async () => {
+    process.env.PHONE_OTP_ANY_NUMBER = 'true';
+    const verified = await verifyCode('9876543210', '123456');
+    expect(verified.dummy).toBe(true);
+    tables.clients = [existingClient];
+    const result = await afterVerified(verified.phone, {});
+    expect(result.found).toBe(true);
+    expect(result.signInRequired).toBeUndefined();
+    expect(result.auth.token).toBeTruthy();
+    expect(result.auth.user).toMatchObject({ id: 'U1', role: 'client' });
+    expect(result.auth.user.profile.password_hash).toBeUndefined();
+    expect(result.name).toBe('Asha');
+  });
+
+  it('create-account on an existing number signs in instead of 409', async () => {
+    tables.clients = [existingClient];
+    const result = await createAccount({
+      phone: '+919876543210', name: 'Asha', email: 'asha@example.com', yearOfBirth: new Date().getFullYear() - 30,
+    });
+    expect(result.created).toBe(false);
+    expect(result.auth.token).toBeTruthy();
+    expect(result.signInRequired).toBeUndefined();
+  });
+
+  it('a new number is kept as a lead', async () => {
+    tables.clients = [];
+    expect(await afterVerified('+919876543211', {})).toEqual({ found: false });
+  });
+});
+
+describe('required age', () => {
+  const year = new Date().getFullYear();
+  it('derives age from year of birth, 16–120', () => {
+    expect(resolveAge({ yearOfBirth: year - 30 })).toEqual({ age: 30, birthYear: year - 30 });
+    expect(resolveAge({ yearOfBirth: year - 16 })).toEqual({ age: 16, birthYear: year - 16 });
+    expect(resolveAge({ yearOfBirth: year - 15 })).toBeNull();
+    expect(resolveAge({ yearOfBirth: year - 121 })).toBeNull();
+    expect(resolveAge({ age: 40 })).toEqual({ age: 40, birthYear: null });
+    expect(resolveAge({})).toBeNull();
+    expect(resolveAge({ yearOfBirth: '' })).toBeNull();
+  });
+
+  it('createAccount refuses a missing age', async () => {
+    tables.clients = [];
+    const result = await createAccount({ phone: '+919876543211', name: 'Ravi', email: 'ravi@example.com' });
+    expect(result).toEqual({ invalid: 'age' });
+    expect(inserts).toHaveLength(0);
+  });
+
+  it('createAccount stores age and year of birth for a new number', async () => {
+    tables.clients = [];
+    tables.users = null;
+    const result = await createAccount({
+      phone: '+919876543211', name: 'Ravi', email: 'ravi@example.com', yearOfBirth: year - 25, gender: 'Man',
+    });
+    expect(result.created).toBe(true);
+    const client = inserts.find((i) => i.table === 'clients').row;
+    expect(client).toMatchObject({ age: 25, year_of_birth: year - 25, gender: 'Man' });
+  });
+});
+
+describe('routes', () => {
+  let server;
+  let base;
+  beforeAll((done) => {
+    const app = express();
+    app.use(express.json());
+    app.use('/api/phone-verification', require('../routes/phoneVerification'));
+    server = http.createServer(app).listen(0, () => { base = `http://127.0.0.1:${server.address().port}`; done(); });
+  });
+  afterAll((done) => { server.close(done); });
+
+  const post = async (path, body) => {
+    const r = await fetch(`${base}/api/phone-verification${path}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    return { status: r.status, body: await r.json() };
+  };
+
+  it('send passes the sms channel and answers 503 in real mode', async () => {
+    const r = await post('/send', { phone: '9876543210', channel: 'sms' });
+    expect(r.status).toBe(503);
+    expect(r.body.code).toBe('SMS_UNAVAILABLE');
+  });
+
+  it('verify then create-account signs an existing number in (test mode)', async () => {
+    process.env.PHONE_OTP_ANY_NUMBER = 'true';
+    tables.clients = [existingClient];
+    const v = await post('/verify', { phone: '9876543210', code: '123456' });
+    expect(v.status).toBe(200);
+    expect(v.body.data.found).toBe(true);
+    expect(v.body.data.auth.token).toBeTruthy();
+
+    const c = await post('/create-account', {
+      phoneToken: v.body.data.token, name: 'Asha', email: 'asha@example.com', yearOfBirth: new Date().getFullYear() - 30,
+    });
+    expect(c.status).toBe(200);
+    expect(c.body.data.auth.token).toBeTruthy();
+  });
+
+  it('create-account without an age is 400 AGE_REQUIRED', async () => {
+    process.env.PHONE_OTP_ANY_NUMBER = 'true';
+    tables.clients = [];
+    const v = await post('/verify', { phone: '9876543212', code: '123456' });
+    const c = await post('/create-account', { phoneToken: v.body.data.token, name: 'Ravi', email: 'ravi@example.com' });
+    expect(c.status).toBe(400);
+    expect(c.body.code).toBe('AGE_REQUIRED');
+    const young = await post('/create-account', {
+      phoneToken: v.body.data.token, name: 'Ravi', email: 'ravi@example.com', yearOfBirth: new Date().getFullYear() - 10,
+    });
+    expect(young.status).toBe(400);
+  });
+});
