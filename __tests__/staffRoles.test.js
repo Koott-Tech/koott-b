@@ -66,6 +66,32 @@ describe('GET /superadmin/staff', () => {
     expect(roles.find((x) => x.role === 'hr').label).toBe('HR');
   });
 
+  it('lastActive is the later of the last request (users.last_active_at) and the last sign-in', async () => {
+    const lastReq = (rec) => has(rec, 'select').some((x) => x[1] === 'id, last_active_at');
+    respond.users = (rec) => (lastReq(rec)
+      ? { data: [{ id: id(2), last_active_at: '2026-12-07T09:00:00Z' }, { id: id(3), last_active_at: '2026-11-01T09:00:00Z' }, { id: id(4), last_active_at: null }] }
+      : { data: [user(2, 'hr'), user(3, 'finance'), user(4, 'staff'), user(5, 'staff')] });
+    respond.user_sessions = (rec) => (eqVal(rec, 'user_id') === id(3) || eqVal(rec, 'user_id') === id(4)
+      ? { data: [{ last_activity: '2026-12-01T10:00:00Z', created_at: '2026-12-01T10:00:00Z' }] } : { data: [] });
+    const r = res();
+    await c.listStaff({ user: ME }, r);
+    const by = Object.fromEntries(r.body.data.staff.map((s) => [s.id, s.lastActive]));
+    expect(by[id(2)]).toBe('2026-12-07T09:00:00Z'); // request only
+    expect(by[id(3)]).toBe('2026-12-01T10:00:00Z'); // sign-in is later than the last request
+    expect(by[id(4)]).toBe('2026-12-01T10:00:00Z'); // no request yet: sign-in
+    expect(by[id(5)]).toBeNull();
+  });
+
+  it('falls back to sign-ins when last_active_at is missing (migration 0040 not applied)', async () => {
+    const lastReq = (rec) => has(rec, 'select').some((x) => x[1] === 'id, last_active_at');
+    respond.users = (rec) => (lastReq(rec) ? { error: { code: '42703', message: 'column users.last_active_at does not exist' } } : { data: [user(3, 'hr')] });
+    respond.user_sessions = { data: [{ last_activity: '2026-12-01T10:00:00Z', created_at: '2026-12-01T10:00:00Z' }] };
+    const r = res();
+    await c.listStaff({ user: ME }, r);
+    expect(r.statusCode).toBe(200);
+    expect(r.body.data.staff[0].lastActive).toBe('2026-12-01T10:00:00Z');
+  });
+
   it('answers 500 without detail when the users query fails', async () => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
     respond.users = { error: { code: 'XX000' } };

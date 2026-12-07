@@ -3,6 +3,7 @@ const supabase = require('../config/supabase');
 const supabaseAdmin = require('../config/supabase').supabaseAdmin;
 const tokenRevocationService = require('../utils/tokenRevocation');
 const { globalCache } = require('../utils/cache');
+const { noteActivity } = require('../utils/lastActive');
 
 // The signed-in user behind a backend JWT, remembered briefly. Resolving it was a chain
 // of sequential queries on every request (~2 s from far-off regions). revokeUserTokens
@@ -10,7 +11,7 @@ const { globalCache } = require('../utils/cache');
 const AUTH_USER_TTL_MS = 60 * 1000;
 
 // Verify JWT token (handles both backend JWT and Supabase JWT)
-const authenticateToken = async (req, res, next) => {
+const verifyToken = async (req, res, next) => {
   try {
     const authHeader = req.headers['authorization'];
     const token = authHeader && authHeader.split(' ')[1]; // Bearer TOKEN
@@ -432,6 +433,13 @@ const authenticateToken = async (req, res, next) => {
     });
   }
 };
+
+// Verify the token, then note the staff member's activity for "last active" (throttled,
+// fire-and-forget: utils/lastActive never blocks or fails the request).
+const authenticateToken = (req, res, next) => verifyToken(req, res, (...args) => {
+  if (!args.length) noteActivity(req.user);
+  return next(...args);
+});
 
 // Check if user has specific role
 const requireRole = (roles) => {

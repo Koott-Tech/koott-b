@@ -11,8 +11,10 @@
  *   StaffRow { id, name, email, role, roleLabel, isActive, lastActive, createdAt, isSelf }
  *
  * Staff are users whose role is in STAFF_USER_ROLES; therapists (psychologists table) are not.
- * lastActive is the newest sign-in recorded in user_sessions (written by every password login;
- * its last_activity is set at sign-in and not refreshed later), or null when there is none.
+ * lastActive is the person's most recent authenticated request: users.last_active_at, written by
+ * the auth middleware at most once per 5 minutes (utils/lastActive.js, migration 0040). The newest
+ * password sign-in in user_sessions is the fallback (before 0040 is applied, or for someone who
+ * has made no request since); the later of the two wins. Null when there is neither.
  *
  * A role change is refused for an unknown role (400 UNKNOWN_ROLE), someone who is not staff
  * (404 NOT_STAFF), your own login (409 OWN_ROLE) and the last active superadmin (409
@@ -22,6 +24,7 @@
 const { supabaseAdmin } = require('../config/supabase');
 const { STAFF_USER_ROLES, ROLE_LABEL, UUID_RE, roleAccess, adminAreas } = require('../utils/staffRoles');
 const { logChanges, change } = require('../utils/accessLog');
+const { lastActiveAt } = require('../utils/lastActive');
 
 const ok = (res, data, status = 200) => res.status(status).json({ success: true, data });
 const fail = (res, status, message, code) => res.status(status).json({ success: false, message, ...(code ? { code } : {}) });
@@ -48,6 +51,18 @@ async function lastSignIns(ids) {
   return out;
 }
 
+/** { userId: ISO time } of each person's last activity: the later of last request and sign-in. */
+async function lastSeen(ids) {
+  const [requests, signIns] = await Promise.all([lastActiveAt(ids), lastSignIns(ids)]);
+  const out = {};
+  ids.forEach((id) => {
+    const times = [requests[id], signIns[id]].filter(Boolean)
+      .sort((a, b) => new Date(a).getTime() - new Date(b).getTime());
+    if (times.length) out[id] = times[times.length - 1];
+  });
+  return out;
+}
+
 const shape = (u, lastActive, me) => ({
   id: u.id,
   name: u.name || null,
@@ -65,7 +80,7 @@ async function listStaff(req, res) {
     const { data, error } = await supabaseAdmin.from('users').select(COLS).in('role', STAFF_USER_ROLES);
     if (error) return handle(res, error, 'load staff');
     const users = data || [];
-    const seen = await lastSignIns(users.map((u) => u.id));
+    const seen = await lastSeen(users.map((u) => u.id));
     const staff = users.map((u) => shape(u, seen[u.id], req.user))
       .sort((a, b) => (Number(b.isActive) - Number(a.isActive))
         || (ROLE_ORDER.get(a.role) - ROLE_ORDER.get(b.role))
@@ -90,7 +105,7 @@ async function updateStaffRole(req, res) {
     if (error) return handle(res, error, 'change the role');
     if (!target || !STAFF_USER_ROLES.includes(target.role)) return fail(res, 404, 'Staff member not found.', 'NOT_STAFF');
 
-    const seenFor = async () => (await lastSignIns([id]))[id];
+    const seenFor = async () => (await lastSeen([id]))[id];
     if (target.role === role) return ok(res, { staff: shape(target, await seenFor(), req.user), changed: false });
 
     if (target.role === 'superadmin') {
@@ -120,4 +135,4 @@ function listRoles(req, res) {
   return ok(res, { roles: roleAccess(), areas: adminAreas() });
 }
 
-module.exports = { listStaff, updateStaffRole, listRoles, lastSignIns };
+module.exports = { listStaff, updateStaffRole, listRoles, lastSignIns, lastSeen };
