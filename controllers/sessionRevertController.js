@@ -6,7 +6,8 @@
  *   200 →    { success: true, data: { session: { id, status, psychologist_id }, reverted: { field, from, to, change_id },
  *                                     meetLinkRecreated?: boolean } }
  *   409 →    { success: false, message, code: 'nothing_to_undo' | 'already_undone' | 'too_late'
- *                                            | 'not_previous_value' | 'changed_since' | 'slot_taken' | 'not_undoable' }
+ *                                            | 'not_previous_value' | 'changed_since' | 'slot_taken' | 'not_undoable'
+ *                                            | 'commission_paid' }
  *
  * The frontend's Undo toast (8 s) calls it. Which changes can be undone is decided when they
  * are made: they write an audit_logs row with details { field, from, to, undoable: true }
@@ -17,7 +18,26 @@
  *   - therapist (inline)    PUT   /sessions/:id with only psychologist_id changed
  *                           (run through the same edit, so the calendar moves back and the
  *                           client and therapist are told, as for any reassignment)
+ *   - status  → completed   POST  /sessions/:id/complete     (revertCompletion below)
  * Cancel & refund and transfer are not undoable (emails, refunds, fees): they log undoable false.
+ *
+ * Undoing a completion (body { field: 'status', to: <status before completing> }) puts back
+ * everything completing did that can be put back, in an order that stays consistent if a step
+ * fails:
+ *   1. refuses with 409 'commission_paid' when a commission_history row of the session is
+ *      settled (payment_status 'paid' or a payment_id): the therapist has been paid for it;
+ *   2. refuses with 409 'slot_taken' when the session goes back to a slot-holding status and
+ *      the slot was booked meanwhile;
+ *   3. deletes the commission_history row this completion made (only while still unpaid; a
+ *      completed session without one is a state finance already handles);
+ *   4. puts status and completion_date back (only while still 'completed'); if that fails the
+ *      commission is calculated again, so the session is never left completed-without-it by us
+ *      nor un-completed-with-it;
+ *   5. puts the free_assessments status back and deletes the client's "Session completed"
+ *      in-app notification (best effort, failures logged).
+ * Summary, notes and report typed in the completion form stay on the session (no data is lost;
+ * completing again shows and overwrites them). No email or WhatsApp goes out on completion.
+ * 200 then also carries completionUndone: { commissionRemoved, notificationRemoved, freeAssessmentRestored }.
  *
  * Guards: the latest change of that field on that session must be undoable, at most
  * REVERT_WINDOW_MS old, not itself an undo, and the session must still hold its `to` value;
@@ -91,23 +111,117 @@ async function recreateMeet(session) {
   return true;
 }
 
+/** Statuses that hold a therapist's slot (completed, cancelled, no-show and on_hold do not). */
+const SLOT_STATUSES = ['booked', 'scheduled', 'confirmed', 'reschedule_requested', 'rescheduled'];
+
+/** A busy-slot message when another session now holds this session's slot, else null. */
+async function slotTakenMessage(session) {
+  const { findOverlaps, busyLabel } = require('../utils/sessionSlots');
+  const { formatDate, formatTime } = require('../utils/helpers');
+  const conflicts = await findOverlaps({
+    psychologistId: session.psychologist_id,
+    date: formatDate(session.scheduled_date),
+    time: formatTime(String(session.scheduled_time)),
+    excludeSessionId: session.id,
+  });
+  return conflicts.length ? `The slot was taken (${busyLabel(conflicts[0])} IST), so this cannot be undone.` : null;
+}
+
+const isSettled = (ch) => String(ch?.payment_status || '').toLowerCase() === 'paid' || !!ch?.payment_id;
+
+/** Undo of POST /sessions/:id/complete — see the steps in the header. */
+async function revertCompletion(req, res, session, row) {
+  const d = row.details;
+  const to = d.from;
+  const tag = `[sessionRevert] completion undo ${session.id}`;
+
+  // 1. Money first: a settled commission means the therapist was paid for this session.
+  const { data: commissions, error: chErr } = await supabaseAdmin.from('commission_history')
+    .select('id, payment_status, payment_id').eq('session_id', session.id);
+  if (chErr) throw chErr;
+  if ((commissions || []).some(isSettled)) {
+    return fail(res, 409, 'The therapist has already been paid for this session, so completing it cannot be undone here. Ask Finance.', 'commission_paid');
+  }
+
+  // 2. Going back to a slot-holding status: the freed slot may have been booked since.
+  if (SLOT_STATUSES.includes(String(to))) {
+    const msg = await slotTakenMessage(session);
+    if (msg) return fail(res, 409, msg, 'slot_taken');
+  }
+
+  // 3. Remove the commission row this completion made (only while still unpaid).
+  let commissionRemoved = false;
+  if (d.commission_id && (commissions || []).some((c) => same(c.id, d.commission_id))) {
+    const { data: gone, error: delErr } = await supabaseAdmin.from('commission_history')
+      .delete()
+      .eq('id', d.commission_id).eq('session_id', session.id)
+      .is('payment_id', null).or('payment_status.is.null,payment_status.neq.paid')
+      .select('id');
+    if (delErr) throw delErr;
+    if (!gone || !gone.length) {
+      return fail(res, 409, 'The therapist has already been paid for this session, so completing it cannot be undone here. Ask Finance.', 'commission_paid');
+    }
+    commissionRemoved = true;
+  }
+
+  // 4. Status and completion date back, only while the session is still completed.
+  const patch = { status: to, completion_date: d.prev_completion_date ?? null, updated_at: new Date().toISOString() };
+  const { data: flipped, error: upErr } = await supabaseAdmin.from('sessions')
+    .update(patch).eq('id', session.id).eq('status', 'completed').select('id');
+  if (upErr || !flipped || !flipped.length) {
+    if (commissionRemoved) {
+      // Put the commission back so the session is not left completed without it.
+      try {
+        await require('../services/commissionCalculationService').calculateAndRecordCommission(session.id);
+      } catch (e) {
+        console.error(`${tag}: commission not recalculated after a failed status write:`, e?.code || e?.message);
+      }
+    }
+    if (upErr) throw upErr;
+    return fail(res, 409, 'The session has changed since, so this cannot be undone.', 'changed_since');
+  }
+
+  // 5. Best effort: the free-assessment record and the client's in-app notification.
+  let freeAssessmentRestored;
+  if (session.session_type === 'free_assessment' && d.prev_free_assessment_status) {
+    const { error } = await supabaseAdmin.from('free_assessments')
+      .update({ status: d.prev_free_assessment_status }).eq('session_id', session.id).eq('status', 'completed');
+    freeAssessmentRestored = !error;
+    if (error) console.warn(`${tag}: free_assessments status not restored:`, error.code || error.message);
+  }
+  let notificationRemoved = false;
+  if (d.notification_id) {
+    const { error } = await supabaseAdmin.from('notifications')
+      .delete().eq('id', d.notification_id).eq('related_id', String(session.id));
+    notificationRemoved = !error;
+    if (error) console.warn(`${tag}: notification not removed:`, error.code || error.message);
+  }
+
+  await logChanges(req, res, 'session', session.id, [change('status', 'completed', to, {
+    via: 'revert', revert_of: row.id, commission_removed: commissionRemoved,
+  })]);
+  return ok(res, {
+    session: { id: session.id, status: to, psychologist_id: session.psychologist_id },
+    reverted: { field: 'status', from: 'completed', to, change_id: row.id },
+    completionUndone: {
+      commissionRemoved,
+      notificationRemoved,
+      ...(freeAssessmentRestored !== undefined ? { freeAssessmentRestored } : {}),
+    },
+  });
+}
+
 /** Status undo: a direct write (plus the clean-up no-show and cancel-only need). */
 async function revertStatus(req, res, session, row) {
   const from = session.status;
   const to = row.details.from;
   let meetLinkRecreated;
+  if (from === 'completed' && row.details.via === 'complete') return revertCompletion(req, res, session, row);
 
   if (from === 'on_hold' && MEET_STATUSES.includes(String(to))) {
     // cancel-only freed the slot: someone may have taken it since.
-    const { findOverlaps, busyLabel } = require('../utils/sessionSlots');
-    const { formatDate, formatTime } = require('../utils/helpers');
-    const conflicts = await findOverlaps({
-      psychologistId: session.psychologist_id,
-      date: formatDate(session.scheduled_date),
-      time: formatTime(String(session.scheduled_time)),
-      excludeSessionId: session.id,
-    });
-    if (conflicts.length) return fail(res, 409, `The slot was taken (${busyLabel(conflicts[0])} IST), so this cannot be undone.`, 'slot_taken');
+    const msg = await slotTakenMessage(session);
+    if (msg) return fail(res, 409, msg, 'slot_taken');
   }
 
   const patch = { status: to, updated_at: new Date().toISOString() };

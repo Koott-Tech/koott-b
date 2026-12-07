@@ -1793,13 +1793,13 @@ const createSession = async (req, res) => {
     }
 
     // Check if package exists
-    const { data: package, error: packageError } = await supabaseAdmin
+    const { data: pkgRow, error: packageError } = await supabaseAdmin
       .from('packages')
       .select('id, price, session_count, package_type')
       .eq('id', package_id)
       .single();
 
-    if (packageError || !package) {
+    if (packageError || !pkgRow) {
       return res.status(404).json(
         errorResponse('Package not found')
       );
@@ -1808,7 +1808,7 @@ const createSession = async (req, res) => {
     const quotaCheck = await assertClientPackageHasAvailableSlot(
       supabaseAdmin,
       client_id,
-      package
+      pkgRow
     );
     if (!quotaCheck.ok) {
       return res.status(quotaCheck.httpStatus || 400).json(
@@ -1827,7 +1827,7 @@ const createSession = async (req, res) => {
         scheduled_time,
         status: 'booked',
         notes: notes || '',
-        amount: package.price
+        amount: pkgRow.price
       }])
       .select('*')
       .single();
@@ -2294,9 +2294,18 @@ const completeSession = async (req, res) => {
       );
     }
 
+    // What the Undo needs to put back (S2.6): only statuses and ids, never the form's text.
+    const undo = { prev_completion_date: session.completion_date ?? null, commission_id: null, notification_id: null };
+
     // If this is a free assessment, also update the free_assessments table status
     if (isFreeAssessment) {
       try {
+        const { data: faBefore } = await supabaseAdmin
+          .from('free_assessments')
+          .select('status')
+          .eq('session_id', sessionId)
+          .limit(1);
+        if (faBefore && faBefore[0]) undo.prev_free_assessment_status = faBefore[0].status ?? null;
         const { error: assessmentUpdateError } = await supabaseAdmin
           .from('free_assessments')
           .update({ status: 'completed' })
@@ -2318,7 +2327,14 @@ const completeSession = async (req, res) => {
     try {
       if (updatedSession.payment_status === 'paid') {
         const commissionService = require('../services/commissionCalculationService');
-        await commissionService.calculateAndRecordCommission(sessionId, updatedSession);
+        // A row that was already there (an earlier completion) is not this completion's to undo.
+        const { data: existingCommission } = await supabaseAdmin
+          .from('commission_history')
+          .select('id')
+          .eq('session_id', sessionId)
+          .limit(1);
+        const commission = await commissionService.calculateAndRecordCommission(sessionId, updatedSession);
+        if (!(existingCommission && existingCommission.length) && commission?.id) undo.commission_id = commission.id;
       }
     } catch (commissionError) {
       console.error('Error calculating commission:', commissionError);
@@ -2350,9 +2366,11 @@ const completeSession = async (req, res) => {
         };
 
         console.log(`📬 Creating in-app notification for user ${client.user_id}...`);
-        await supabaseAdmin
+        const { data: notificationRows } = await supabaseAdmin
           .from('notifications')
-          .insert([clientNotificationData]);
+          .insert([clientNotificationData])
+          .select('id');
+        undo.notification_id = (Array.isArray(notificationRows) ? notificationRows[0]?.id : notificationRows?.id) || null;
         console.log(`✅ In-app notification created successfully`);
       }
 
@@ -2405,6 +2423,13 @@ const completeSession = async (req, res) => {
       console.error('Error sending completion notification:', notificationError);
       // Don't fail the request if notification fails
     }
+
+    // Audit trail (S2.7). Undoable for a minute from the admin pages (S2.6): the revert
+    // removes the commission row and the client's notification made here and puts the status,
+    // completion date and free-assessment status back (sessionRevertController.revertCompletion).
+    await logChanges(req, res, 'session', sessionId, [change('status', session.status, 'completed', {
+      via: 'complete', undoable: true, ...undo,
+    })]);
 
     const completedBy = isAdmin ? 'admin' : 'psychologist';
     console.log(`✅ Session ${sessionId} completed by ${completedBy} ${userId}${isFreeAssessment ? ' (free assessment)' : ''}`);

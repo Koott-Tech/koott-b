@@ -13,7 +13,7 @@ const chain = (table) => {
     return { data: null, error: null, ...(out || {}) };
   };
   const q = {};
-  ['select', 'eq', 'in', 'like', 'ilike', 'gte', 'order', 'limit', 'update', 'insert', 'single', 'maybeSingle'].forEach((m) => {
+  ['select', 'eq', 'neq', 'is', 'or', 'in', 'like', 'ilike', 'gte', 'order', 'limit', 'update', 'insert', 'delete', 'single', 'maybeSingle'].forEach((m) => {
     q[m] = (...args) => { rec.calls.push([m, ...args]); return q; };
   });
   q.then = (resolve, reject) => Promise.resolve(answer()).then(resolve, reject);
@@ -25,10 +25,12 @@ jest.mock('../utils/sessionSlots', () => ({ findOverlaps: jest.fn(async () => []
 jest.mock('../utils/slotEvents', () => ({ recordSlotBooking: jest.fn(async () => ({ recorded: 1 })) }));
 jest.mock('../utils/meetLinkService', () => ({ generateSessionMeetLink: jest.fn(async () => ({ success: true, meetLink: 'https://meet.example/abc', eventId: 'ev1' })) }));
 jest.mock('../controllers/adminController', () => ({ updateSession: jest.fn() }));
+jest.mock('../services/commissionCalculationService', () => ({ calculateAndRecordCommission: jest.fn(async () => ({ id: 'ch-new' })) }));
 
 const auditLogger = require('../utils/auditLogger');
 const { findOverlaps } = require('../utils/sessionSlots');
 const adminController = require('../controllers/adminController');
+const commissionService = require('../services/commissionCalculationService');
 const { revertSession } = require('../controllers/sessionRevertController');
 const { logOnSuccess } = require('../utils/accessLog');
 
@@ -50,6 +52,7 @@ const call = async (user, body) => {
   await revertSession({ user, params: { sessionId: SID }, body, originalUrl: `/api/admin/sessions/${SID}/revert`, method: 'POST', headers: {} }, r);
   return r;
 };
+const deletesOf = (table) => queries.filter((q) => q.table === table && q.calls.some((x) => x[0] === 'delete'));
 const updatesOf = (table) => queries.filter((q) => q.table === table && q.calls.some((x) => x[0] === 'update'));
 const lastAudit = () => auditLogger.logAction.mock.calls.at(-1)?.[0];
 
@@ -168,6 +171,105 @@ describe('POST /admin/sessions/:id/revert', () => {
     const r = await call(ADMIN, { field: 'psychologist_id', to: T1 });
     expect(r.statusCode).toBe(409);
     expect(r.body.message).toBe('overlap');
+  });
+});
+
+describe('POST /admin/sessions/:id/revert — undoing Mark complete', () => {
+  const completed = (extra = {}, rowExtra = {}) => logRow({
+    field: 'status', from: 'booked', to: 'completed', undoable: true, via: 'complete',
+    prev_completion_date: null, commission_id: 'ch-1', notification_id: 'n-1', ...extra,
+  }, rowExtra);
+  const setupDone = (row, { commissions = [{ id: 'ch-1', payment_status: 'pending', payment_id: null }], flipped = [{ id: SID }], s = session({ status: 'completed' }) } = {}) => {
+    setup(row, s);
+    respond.sessions = (rec) => (rec.calls.some((x) => x[0] === 'update') ? { data: flipped } : { data: s });
+    respond.commission_history = (rec) => (rec.calls.some((x) => x[0] === 'delete') ? { data: [{ id: 'ch-1' }] } : { data: commissions });
+    respond.notifications = {};
+    respond.free_assessments = {};
+  };
+
+  it('removes the commission and the notification, puts status and completion date back, and logs the undo', async () => {
+    setupDone(completed());
+    const r = await call(ADMIN, { field: 'status', to: 'booked' });
+    expect(r.statusCode).toBe(200);
+    expect(r.body.data).toEqual({
+      session: { id: SID, status: 'booked', psychologist_id: T1 },
+      reverted: { field: 'status', from: 'completed', to: 'booked', change_id: 'log-1' },
+      completionUndone: { commissionRemoved: true, notificationRemoved: true },
+    });
+    const del = deletesOf('commission_history')[0];
+    expect(del.calls).toContainEqual(['eq', 'id', 'ch-1']);
+    expect(del.calls).toContainEqual(['is', 'payment_id', null]); // never a settled row
+    const up = updatesOf('sessions')[0];
+    expect(up.calls.find((x) => x[0] === 'update')[1]).toEqual(expect.objectContaining({ status: 'booked', completion_date: null }));
+    expect(up.calls).toContainEqual(['eq', 'status', 'completed']);
+    // The commission goes before the status flips (a failure between leaves completed-without-commission)
+    expect(queries.indexOf(del)).toBeLessThan(queries.indexOf(up));
+    expect(deletesOf('notifications')[0].calls).toContainEqual(['eq', 'id', 'n-1']);
+    expect(lastAudit()).toEqual(expect.objectContaining({
+      action: 'RECORD_CHANGED', resource: 'session', resourceId: SID,
+      details: { field: 'status', from: 'completed', to: 'booked', via: 'revert', revert_of: 'log-1', commission_removed: true },
+    }));
+  });
+
+  it('restores the free-assessment status', async () => {
+    setupDone(completed({ commission_id: null, prev_free_assessment_status: 'booked' }), { commissions: [], s: session({ status: 'completed', session_type: 'free_assessment' }) });
+    const r = await call(ADMIN, { field: 'status', to: 'booked' });
+    expect(r.statusCode).toBe(200);
+    expect(r.body.data.completionUndone).toEqual({ commissionRemoved: false, notificationRemoved: true, freeAssessmentRestored: true });
+    expect(deletesOf('commission_history')).toHaveLength(0);
+    expect(updatesOf('free_assessments')[0].calls.find((x) => x[0] === 'update')[1]).toEqual({ status: 'booked' });
+  });
+
+  it('leaves a commission row that was there before the completion', async () => {
+    setupDone(completed({ commission_id: null }), { commissions: [{ id: 'ch-old', payment_status: 'pending', payment_id: null }] });
+    const r = await call(ADMIN, { field: 'status', to: 'booked' });
+    expect(r.statusCode).toBe(200);
+    expect(deletesOf('commission_history')).toHaveLength(0);
+  });
+
+  it.each([
+    ['marked paid', { id: 'ch-1', payment_status: 'paid', payment_id: null }],
+    ['linked to a payment', { id: 'ch-1', payment_status: 'pending', payment_id: 'p1' }],
+  ])('refuses with commission_paid when the commission is %s', async (_l, ch) => {
+    setupDone(completed(), { commissions: [ch] });
+    const r = await call(ADMIN, { field: 'status', to: 'booked' });
+    expect(r.statusCode).toBe(409);
+    expect(r.body.code).toBe('commission_paid');
+    expect(deletesOf('commission_history')).toHaveLength(0);
+    expect(updatesOf('sessions')).toHaveLength(0);
+  });
+
+  it('refuses with commission_paid when the row was settled between the check and the delete', async () => {
+    setupDone(completed());
+    respond.commission_history = (rec) => (rec.calls.some((x) => x[0] === 'delete') ? { data: [] } : { data: [{ id: 'ch-1', payment_status: 'pending' }] });
+    const r = await call(ADMIN, { field: 'status', to: 'booked' });
+    expect(r.body.code).toBe('commission_paid');
+    expect(updatesOf('sessions')).toHaveLength(0);
+  });
+
+  it('will not go back onto a slot booked since', async () => {
+    setupDone(completed());
+    findOverlaps.mockResolvedValueOnce([{ id: 'other', start: 600 }]);
+    const r = await call(ADMIN, { field: 'status', to: 'booked' });
+    expect(r.body.code).toBe('slot_taken');
+    expect(deletesOf('commission_history')).toHaveLength(0);
+  });
+
+  it('calculates the commission again when the status could not be put back', async () => {
+    setupDone(completed(), { flipped: [] });
+    const r = await call(ADMIN, { field: 'status', to: 'booked' });
+    expect(r.statusCode).toBe(409);
+    expect(r.body.code).toBe('changed_since');
+    expect(commissionService.calculateAndRecordCommission).toHaveBeenCalledWith(SID);
+    expect(deletesOf('notifications')).toHaveLength(0);
+  });
+
+  it('keeps the 60-second and own-change rules', async () => {
+    setupDone(completed({}, { timestamp: new Date(Date.now() - 61 * 1000).toISOString() }));
+    expect((await call(ADMIN, { field: 'status', to: 'booked' })).body.code).toBe('too_late');
+    setupDone(logRow({ field: 'status', from: 'booked', to: 'completed', undoable: true, via: 'complete', commission_id: 'ch-1' }, { user_id: ADMIN.id }));
+    expect((await call(OPS, { field: 'status', to: 'booked' })).statusCode).toBe(403);
+    expect(deletesOf('commission_history')).toHaveLength(0);
   });
 });
 
