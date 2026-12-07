@@ -220,6 +220,13 @@ router.get('/therapists/summary', require('../utils/staffRoles').allowRoles('ope
 router.use(require('../utils/staffRoles').adminRouteGate);
 router.use(require('../utils/staffRoles').clientsOnly);
 
+// Admin shell (redesign Phase 1): sidebar badges, bell inbox, ⌘K search — admin and superadmin only
+const adminShellController = require('../controllers/adminShellController');
+router.get('/nav-counts', requireAdmin, adminShellController.navCounts);
+router.get('/inbox', requireAdmin, adminShellController.getInbox);
+router.post('/inbox/seen', requireAdmin, adminShellController.markInboxSeen);
+router.get('/search', requireAdmin, adminShellController.search);
+
 // User management
 router.get('/users', adminController.getAllUsers);
 router.get('/users/:userId', logOnSuccess('viewed', 'client', (r) => r.params.userId), adminController.getUserDetails);
