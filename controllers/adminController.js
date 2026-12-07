@@ -1751,7 +1751,11 @@ const createRecordOnlyBooking = async (req, res) => {
 
 const getAllUsers = async (req, res) => {
   try {
-    const { page = 1, limit = 50, role, search } = req.query;
+    const { role, search } = req.query;
+    // Numbers, not the query strings: `offset + limit - 1` with a string limit concatenated
+    // ('50' → 50 + '50' = '5050'), so page 2+ asked for thousands of rows.
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.max(1, parseInt(req.query.limit, 10) || 50);
     const offset = (page - 1) * limit;
 
     // Light mode: skip the expensive `count: 'exact'` (which scans every matching row —

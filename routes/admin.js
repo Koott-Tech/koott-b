@@ -227,8 +227,19 @@ router.get('/inbox', requireAdmin, adminShellController.getInbox);
 router.post('/inbox/seen', requireAdmin, adminShellController.markInboxSeen);
 router.get('/search', requireAdmin, adminShellController.search);
 
+// Saved views on the admin lists (redesign S2.3): each person's own, plus shared presets
+const adminViewsController = require('../controllers/adminViewsController');
+router.get('/views', adminViewsController.listViews);
+router.post('/views', adminViewsController.createView);
+router.patch('/views/:id', adminViewsController.updateView);
+router.delete('/views/:id', adminViewsController.deleteView);
+
+// ?format=csv on the admin lists (redesign S2.1): the whole filtered set as a CSV download
+const { csvOr } = require('../utils/csvExport');
+const { bookingsCsv, usersCsv } = require('../utils/adminCsvLists');
+
 // User management
-router.get('/users', adminController.getAllUsers);
+router.get('/users', csvOr(adminController.getAllUsers, usersCsv), adminController.getAllUsers);
 router.get('/users/:userId', logOnSuccess('viewed', 'client', (r) => r.params.userId), adminController.getUserDetails);
 router.put('/users/:userId/role', adminController.updateUserRole);
 router.put('/users/:userId/deactivate', adminController.deactivateUser);
@@ -262,7 +273,7 @@ router.put('/users/:userId', logOnSuccess('changed', 'client', (r) => r.params.u
 router.delete('/users/:userId', adminController.deleteUser);
 
 // Session management
-router.get('/sessions/all', sessionController.getAllSessions);
+router.get('/sessions/all', csvOr(sessionController.getAllSessions, bookingsCsv), sessionController.getAllSessions);
 router.get('/sessions/:sessionId', logOnSuccess('viewed', 'session', (r) => r.params.sessionId), sessionController.getSessionById);
 
 // Session rescheduling

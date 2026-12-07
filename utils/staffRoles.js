@@ -64,6 +64,8 @@ const ADMIN_ROUTE_RULES = [
   { methods: ['GET'], path: /^\/booking-leads$/, roles: ['operations', 'marketing'] },
   { methods: ['GET'], path: /^\/reschedule-requests$/, roles: ['operations'] },
   { methods: ['DELETE'], path: /^\/assessment-sessions\/[^/]+$/, roles: ['operations'] },
+  // Saved views (redesign S2.3): everyone's own, on whichever admin lists they share
+  { path: /^\/views(\/[^/]+)?$/, roles: ['operations', 'hr', 'marketing', 'finance'] },
   { methods: ['GET'], path: /^\/psychologists\/[^/]+\/(availability|calendar-events|blocking-options|booking-details)$/, roles: ['operations', 'hr'] },
 
   // HR: therapist onboarding (profile, pricing, availability, calendar), groups, tags
