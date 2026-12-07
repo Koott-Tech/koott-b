@@ -19,7 +19,8 @@ router.get('/slug/:slug', getCareerBySlug);
 const applications = require('../controllers/jobApplicationsController');
 const applyLimiter = require('express-rate-limit')({ windowMs: 60 * 60 * 1000, max: 5, standardHeaders: true, legacyHeaders: false });
 router.post('/slug/:slug/apply', applyLimiter, applications.apply);
-router.get('/admin/applications', authenticateToken, allowRoles('hr'), applications.list);
+// ?format=csv&stage=&career_id=: every matching application as a CSV download (admin redesign Phase 5)
+router.get('/admin/applications', authenticateToken, allowRoles('hr'), require('../utils/csvExport').csvOr(applications.list, require('../utils/adminCsvLists').applicationsCsv), applications.list);
 router.patch('/admin/applications/:id', authenticateToken, allowRoles('hr'), applications.update);
 
 // Admin routes

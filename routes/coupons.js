@@ -11,7 +11,8 @@ const { authenticateToken, requireAdmin } = require('../middleware/auth');
 router.post('/validate', authenticateToken, checkCoupon);
 
 /* Admin dashboard. */
-router.get('/admin', authenticateToken, requireAdmin, listCoupons);
+// ?format=csv: every coupon as a CSV download (admin redesign Phase 5)
+router.get('/admin', authenticateToken, requireAdmin, require('../utils/csvExport').csvOr(listCoupons, require('../utils/adminCsvLists').couponsCsv), listCoupons);
 router.post('/admin', authenticateToken, requireAdmin, createCoupon);
 router.put('/admin/:id', authenticateToken, requireAdmin, updateCoupon);
 router.patch('/admin/:id/toggle', authenticateToken, requireAdmin, toggleCoupon);

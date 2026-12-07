@@ -207,7 +207,8 @@ router.delete('/lessons/:id', manage, async (req, res) => {
   }
 });
 
-router.get('/progress', manage, async (req, res) => {
+/** GET /progress (HR / Admin): who finished what. ?format=csv: one row per person and course. */
+async function progress(req, res) {
   try {
     const [courses, lessons, progress, people] = await Promise.all([
       supabaseAdmin.from('training_courses').select('id, title, audience, is_published, required').eq('is_published', true),
@@ -234,6 +235,7 @@ router.get('/progress', manage, async (req, res) => {
   } catch (e) {
     return handle(res, e, 'load progress');
   }
-});
+}
+router.get('/progress', manage, require('../utils/csvExport').csvOr(progress, require('../utils/adminCsvLists').trainingProgressCsv), progress);
 
 module.exports = router;

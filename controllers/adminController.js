@@ -5552,8 +5552,67 @@ const getPackageLabels = async (req, res) => {
   }
 };
 
+/**
+ * GET /api/admin/event-registrations → { events: [{ event_slug, event_title, registrations }] }.
+ * With ?page=&limit= (utils/listPaging, the CSV export) it answers flat rows instead, newest
+ * first: { registrations: [{ id, event_slug, event_title, full_name, email, country_code,
+ * phone, whatsapp_e164, session_join_url, attendance_status, created_at }],
+ * pagination: { page, limit, total } }, filtered by ?event=<slug>, ?status=<attendance> and
+ * ?q= (name, email or event slug).
+ */
+const getEventRegistrationsPage = async (req, res, paging) => {
+  const { pagedRows, paginationOf } = require('../utils/listPaging');
+  const filtered = (opts) => {
+    let q = supabaseAdmin.from('event_registrations')
+      .select('id, event_slug, name, email, phone, metadata, attendance_status, created_at', opts)
+      .order('created_at', { ascending: false });
+    if (req.query.event) q = q.eq('event_slug', String(req.query.event).slice(0, 200));
+    if (req.query.status) q = q.eq('attendance_status', String(req.query.status).slice(0, 40));
+    const term = String(req.query.q || '').replace(/[%,()*\\]/g, ' ').trim().slice(0, 80);
+    if (term) q = q.or(`name.ilike.%${term}%,email.ilike.%${term}%,event_slug.ilike.%${term}%`);
+    return q;
+  };
+  const { data, count, error } = await pagedRows((opts) => filtered(opts).order('id'), paging);
+  if (error) {
+    const msg = error.message || String(error);
+    if (msg.includes('does not exist') || msg.includes('schema cache')) {
+      return res.status(503).json(errorResponse('Event registrations table not found. Run backend/scripts/create-event-registrations.sql in Supabase SQL Editor.'));
+    }
+    console.error('getEventRegistrations (page):', error.code || 'error');
+    return res.status(500).json(errorResponse('Failed to load event registrations'));
+  }
+  const rows = data || [];
+  const slugs = [...new Set(rows.map((r) => r.event_slug).filter(Boolean))];
+  const { data: pages } = slugs.length
+    ? await supabaseAdmin.from('event_pages').select('slug, title, content').in('slug', slugs)
+    : { data: [] };
+  const titleOf = new Map((pages || []).map((p) => [p.slug, p.title || p.content?.cms_data?.title || p.content?.cms_data?.hero?.title || null]));
+  return res.json(successResponse({
+    registrations: rows.map((row) => {
+      const meta = row.metadata || {};
+      const slug = row.event_slug || 'unknown';
+      return {
+        id: row.id,
+        event_slug: slug,
+        event_title: titleOf.get(slug) || meta.event_title || slug.replace(/-/g, ' '),
+        full_name: row.name,
+        email: row.email,
+        country_code: meta.country_code,
+        phone: row.phone,
+        whatsapp_e164: meta.whatsapp_e164,
+        session_join_url: meta.session_join_url || null,
+        attendance_status: row.attendance_status,
+        created_at: row.created_at,
+      };
+    }),
+    pagination: paginationOf(paging, count),
+  }));
+};
+
 const getEventRegistrations = async (req, res) => {
   try {
+    const paging = require('../utils/listPaging').pagingOf(req.query);
+    if (paging) return await getEventRegistrationsPage(req, res, paging);
     const { data: rawEvents, error } = await supabaseAdmin
       .from('event_registrations')
       .select('id, event_slug, name, email, phone, metadata, attendance_status, created_at')

@@ -6,6 +6,7 @@
  */
 const { supabaseAdmin } = require('../config/supabase');
 const { isMissingTable, NOT_READY, teamByName } = require('../utils/people');
+const { pagingOf, pagedRows, paginationOf } = require('../utils/listPaging');
 
 const STAGES = ['applied', 'interview', 'offer', 'hired', 'rejected'];
 const ok = (res, data, status = 200) => res.status(status).json({ success: true, data });
@@ -49,12 +50,26 @@ async function apply(req, res) {
   }
 }
 
+/**
+ * GET /api/careers/admin/applications?stage=&career_id= → { applications, stages }, newest 500.
+ * With ?page=&limit= (utils/listPaging, the CSV export) one page in a stable order plus
+ * pagination: { page, limit, total }.
+ */
 async function list(req, res) {
   try {
-    let q = supabaseAdmin.from('job_applications').select('*').order('created_at', { ascending: false }).limit(500);
-    if (STAGES.includes(req.query.stage)) q = q.eq('stage', req.query.stage);
-    if (req.query.career_id) q = q.eq('career_id', req.query.career_id);
-    const { data, error } = await q;
+    const filtered = (opts) => {
+      let q = supabaseAdmin.from('job_applications').select('*', opts).order('created_at', { ascending: false });
+      if (STAGES.includes(req.query.stage)) q = q.eq('stage', req.query.stage);
+      if (req.query.career_id) q = q.eq('career_id', req.query.career_id);
+      return q;
+    };
+    const paging = pagingOf(req.query);
+    if (paging) {
+      const { data, count, error } = await pagedRows((opts) => filtered(opts).order('id'), paging);
+      if (error) return handle(res, error, 'load applications');
+      return ok(res, { applications: data || [], stages: STAGES, pagination: paginationOf(paging, count) });
+    }
+    const { data, error } = await filtered().limit(500);
     if (error) return handle(res, error, 'load applications');
     return ok(res, { applications: data || [], stages: STAGES });
   } catch (e) {

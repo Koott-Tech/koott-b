@@ -8,6 +8,9 @@ const rateLimit = require('express-rate-limit');
 const { authenticateToken } = require('../middleware/auth');
 const { requireStaffMember, allowRoles } = require('../utils/staffRoles');
 const c = require('../controllers/hrExtrasController');
+// ?format=csv: the whole filtered list as a CSV download (admin redesign Phase 5)
+const { csvOr } = require('../utils/csvExport');
+const L = require('../utils/adminCsvLists');
 
 const ALLOWED = /^(image\/(png|jpeg|webp)|application\/pdf|application\/(msword|vnd\.openxmlformats-officedocument\.wordprocessingml\.document))$/;
 const upload = multer({
@@ -21,7 +24,7 @@ const withFile = (req, res, next) => upload.single('file')(req, res, (err) => (e
 
 const documents = express.Router();
 documents.use(authenticateToken, requireStaffMember);
-documents.get('/', c.listDocuments);
+documents.get('/', csvOr(c.listDocuments, L.documentsCsv), c.listDocuments);
 documents.post('/', withFile, c.uploadDocument);
 documents.get('/:id/file', c.openDocument);
 documents.patch('/:id', c.updateDocument);
@@ -37,7 +40,7 @@ safety.post('/alerts', rateLimit({
   windowMs: 10 * 60 * 1000, max: 10, standardHeaders: true, legacyHeaders: false,
   keyGenerator: (req) => `safety-${req.user?.role === 'psychologist' ? 'p' : 'u'}:${req.user?.id}`,
 }), c.raiseAlert);
-safety.get('/alerts', c.listAlerts);
+safety.get('/alerts', csvOr(c.listAlerts, L.safetyAlertsCsv), c.listAlerts);
 safety.patch('/alerts/:id', c.updateAlert);
 
 module.exports = { documents, safety };

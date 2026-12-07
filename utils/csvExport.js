@@ -54,11 +54,15 @@ function csvFilename(base, now = Date.now()) {
  *   rowsOf    (body) → the page's rows
  *   totalOf   (body) → how many rows the filter matched (optional; null when unknown)
  *   filename  base name, e.g. 'bookings'
+ *   paged     false for a list that has no paging and answers its whole set at once: it is
+ *             called once, without page/limit, and every row it gives is written (up to
+ *             maxRows). X-Total-Count is then totalOf, or the row count.
  */
-async function streamCsv(req, res, { handler, columns, rowsOf, totalOf = () => null, filename, pageSize = PAGE_SIZE, maxRows = MAX_ROWS }) {
+async function streamCsv(req, res, { handler, columns, rowsOf, totalOf = () => null, filename, pageSize = PAGE_SIZE, maxRows = MAX_ROWS, paged = true }) {
   const baseQuery = { ...req.query };
   delete baseQuery.format;
-  const pageOf = (page) => innerCall(handler, req, { query: { ...baseQuery, page: String(page), limit: String(pageSize) } });
+  if (!paged) { delete baseQuery.page; delete baseQuery.limit; }
+  const pageOf = (page) => innerCall(handler, req, { query: paged ? { ...baseQuery, page: String(page), limit: String(pageSize) } : { ...baseQuery } });
 
   // The first page decides: an error is answered as the list would answer it.
   let page = 1;
@@ -66,7 +70,8 @@ async function streamCsv(req, res, { handler, columns, rowsOf, totalOf = () => n
   if (answer.status >= 400 || !answer.body || answer.body.success === false) {
     return res.status(answer.status >= 400 ? answer.status : 500).json(answer.body || { success: false, message: 'Export failed' });
   }
-  const t = totalOf(answer.body);
+  let t = totalOf(answer.body);
+  if (!paged && (t == null || t === '')) t = (rowsOf(answer.body) || []).length;
   const total = t == null || t === '' || !Number.isFinite(Number(t)) ? null : Number(t);
 
   res.status(200);
@@ -91,7 +96,7 @@ async function streamCsv(req, res, { handler, columns, rowsOf, totalOf = () => n
         written += 1;
       }
       if (chunk) res.write(chunk);
-      const done = rows.length < pageSize || written >= maxRows || (total !== null && page * pageSize >= total);
+      const done = !paged || rows.length < pageSize || written >= maxRows || (total !== null && page * pageSize >= total);
       if (done) break;
       page += 1;
       answer = await pageOf(page);

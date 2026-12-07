@@ -15,6 +15,7 @@ const { key, namesFor, isMissingTable, NOT_READY } = require('../utils/people');
 const { STAGES, SOURCES, upsertSourceLead, cleanPhone } = require('../utils/leads');
 const { normalizePhone } = require('../utils/phoneVerification');
 const { fetchAll } = require('../utils/fetchAll');
+const { pagingOf, pagedRows, paginationOf } = require('../utils/listPaging');
 
 const ok = (res, data, status = 200) => res.status(status).json({ success: true, data });
 const fail = (res, status, message) => res.status(status).json({ success: false, message });
@@ -430,6 +431,7 @@ module.exports = { listLeads, getLead, createLead, updateLead, convertLead, lead
 /**
  * Admin: who viewed or changed client, lead, session and staff records (audit_logs, utils/accessLog).
  * GET /api/leads/access-log?record=<id>&resource=&who=&from= → { entries: [Entry] }, newest first, max 300.
+ *   With ?page=&limit= (at most 500): one page, plus pagination: { page, limit, total }.
  *   Entry { id, user_id, user_email, user_role, action, resource, resource_id, timestamp,
  *           details,            // { field, from, to, via?, undoable?, revert_of? } on changes, else null / other keys
  *           at,                 // = timestamp (ISO)
@@ -442,15 +444,24 @@ module.exports = { listLeads, getLead, createLead, updateLead, convertLead, lead
 const LOGGED_RESOURCES = ['client', 'lead', 'session', 'staff'];
 async function accessLog(req, res) {
   try {
-    let q = supabaseAdmin.from('audit_logs')
-      .select('id, user_id, user_email, user_role, action, resource, resource_id, details, timestamp')
-      .like('action', 'RECORD_%').in('resource', LOGGED_RESOURCES)
-      .order('timestamp', { ascending: false }).limit(300);
-    if (LOGGED_RESOURCES.includes(req.query.resource)) q = q.eq('resource', req.query.resource);
-    if (req.query.who) q = q.ilike('user_email', `%${String(req.query.who).replace(/[%,()]/g, ' ').slice(0, 80)}%`);
-    if (req.query.record) q = q.eq('resource_id', String(req.query.record));
-    if (req.query.from) { if (!validDate(req.query.from)) return fail(res, 400, 'Bad date.'); q = q.gte('timestamp', new Date(req.query.from).toISOString()); }
-    const { data, error } = await q;
+    if (req.query.from && !validDate(req.query.from)) return fail(res, 400, 'Bad date.');
+    const filtered = (opts) => {
+      let q = supabaseAdmin.from('audit_logs')
+        .select('id, user_id, user_email, user_role, action, resource, resource_id, details, timestamp', opts)
+        .like('action', 'RECORD_%').in('resource', LOGGED_RESOURCES)
+        .order('timestamp', { ascending: false });
+      if (LOGGED_RESOURCES.includes(req.query.resource)) q = q.eq('resource', req.query.resource);
+      if (req.query.who) q = q.ilike('user_email', `%${String(req.query.who).replace(/[%,()]/g, ' ').slice(0, 80)}%`);
+      if (req.query.record) q = q.eq('resource_id', String(req.query.record));
+      if (req.query.from) q = q.gte('timestamp', new Date(req.query.from).toISOString());
+      return q;
+    };
+    // Opt-in paging (utils/listPaging): ?page=&limit= answers one page in a stable order
+    // plus pagination: { page, limit, total }. Without it, the newest 300 as before.
+    const paging = pagingOf(req.query);
+    const { data, count, error } = paging
+      ? await pagedRows((opts) => filtered(opts).order('id', { ascending: false }), paging)
+      : await filtered().limit(300);
     if (error) return handle(res, error, 'load the access record');
     const rows = data || [];
     // Name each record so the log reads "Demo Operations viewed client Anjali …"
@@ -495,6 +506,7 @@ async function accessLog(req, res) {
         verb: String(r.action).replace(/^RECORD_/, '').toLowerCase(),
         record: r.resource_id ? label.get(`${r.resource}:${r.resource_id}`) || (r.resource === 'lead' ? 'Lead (deleted)' : r.resource_id.slice(0, 8)) : '—',
       })),
+      ...(paging ? { pagination: paginationOf(paging, count) } : {}),
     });
   } catch (e) {
     return handle(res, e, 'load the access record');

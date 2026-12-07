@@ -16,6 +16,7 @@ const crypto = require('crypto');
 const { supabaseAdmin } = require('../config/supabase');
 const { isAdmin, personOf, UUID_RE } = require('../utils/staffRoles');
 const { key, namesFor, isMissingTable } = require('../utils/people');
+const { pagingOf, pagedRows, paginationOf } = require('../utils/listPaging');
 
 const NOT_READY = 'Documents and safety alerts need backend/supabase/RUN_PENDING_0022.sql to be run in Supabase.';
 const ok = (res, data, status = 200) => res.status(status).json({ success: true, data });
@@ -43,11 +44,15 @@ async function listDocuments(req, res) {
     const names = await namesFor((data || []).map((d) => ({ type: d.person_type, id: d.person_id })));
     const today = new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
     const soon = new Date(Date.now() + (330 * 60000) + 30 * 864e5).toISOString().slice(0, 10);
+    // ?expiry=expired|soon|ok|none|attention (expired or soon) narrows the list, as the page's filter does.
+    const want = String(req.query.expiry || '');
+    const keep = (d) => !['expired', 'soon', 'ok', 'none', 'attention'].includes(want) || d.expiry === want
+      || (want === 'attention' && ['expired', 'soon'].includes(d.expiry));
     return ok(res, {
       documents: (data || []).map((d) => ({
         ...d, personName: names[key(d.person_type, d.person_id)]?.name || 'Unknown',
         expiry: !d.expires_on ? 'none' : d.expires_on < today ? 'expired' : d.expires_on <= soon ? 'soon' : 'ok',
-      })),
+      })).filter(keep),
       kinds: KINDS,
     });
   } catch (e) {
@@ -233,14 +238,24 @@ async function listAlerts(req, res) {
     const me = personOf(req.user);
     const lead = await getSetting('clinical_lead');
     const isLead = lead && lead.type === me.type && lead.id === me.id;
-    let q = supabaseAdmin.from('safety_alerts').select('*').order('created_at', { ascending: false }).limit(200);
-    if (!isAdmin(req.user) && !isLead) q = q.eq('raised_by_type', me.type).eq('raised_by_id', me.id);
-    const { data, error } = await q;
+    const filtered = (opts) => {
+      let q = supabaseAdmin.from('safety_alerts').select('*', opts).order('created_at', { ascending: false });
+      if (!isAdmin(req.user) && !isLead) q = q.eq('raised_by_type', me.type).eq('raised_by_id', me.id);
+      if (['open', 'acknowledged', 'closed'].includes(req.query.status)) q = q.eq('status', req.query.status);
+      return q;
+    };
+    // Newest 200; with ?page=&limit= (utils/listPaging, the CSV export) one page plus
+    // pagination: { page, limit, total }.
+    const paging = pagingOf(req.query);
+    const { data, count, error } = paging
+      ? await pagedRows((opts) => filtered(opts).order('id'), paging)
+      : await filtered().limit(200);
     if (error) return handle(res, error, 'load alerts');
     const names = await namesFor((data || []).flatMap((a) => [{ type: a.raised_by_type, id: a.raised_by_id }]));
     return ok(res, {
       alerts: (data || []).map((a) => ({ ...a, raisedBy: names[key(a.raised_by_type, a.raised_by_id)]?.name || 'Unknown' })),
       canAct: isAdmin(req.user) || Boolean(isLead),
+      ...(paging ? { pagination: paginationOf(paging, count) } : {}),
     });
   } catch (e) {
     return handle(res, e, 'load alerts');

@@ -26,13 +26,13 @@ const inboundLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 10, standardHe
 router.post('/inbound', inboundLimiter, c.inboundLead);
 
 router.use(authenticateToken);
-router.get('/sources', allowRoles('operations', 'marketing'), c.leadSources);
+router.get('/sources', allowRoles('operations', 'marketing'), require('../utils/csvExport').csvOr(c.leadSources, require('../utils/adminCsvLists').leadSourcesCsv), c.leadSources);
 router.get('/event-results', allowRoles('operations', 'marketing'), c.eventResults);
 const { logOnSuccess } = require('../utils/accessLog');
 const byId = (r) => r.params.id;
 // ?format=csv: the whole filtered list as a CSV download (admin redesign S3.4, utils/csvExport.js)
 const { csvOr } = require('../utils/csvExport');
-const { leadsCsv } = require('../utils/adminCsvLists');
+const { leadsCsv, accessLogCsv } = require('../utils/adminCsvLists');
 router.get('/', allowRoles('operations'), csvOr(c.listLeads, leadsCsv), c.listLeads);
 router.post('/', allowRoles('operations'), logOnSuccess('created', 'lead'), c.createLead);
 router.patch('/:id', allowRoles('operations'), logOnSuccess('changed', 'lead', byId), c.updateLead);
@@ -45,7 +45,7 @@ router.get('/client-timeline/:id', allowRoles('operations'), c.clientTimeline);
 // Where a client came from (Instagram, Google Ads, direct…) — the client profile popup
 router.get('/client-source/:id', allowRoles('operations'), c.clientSource);
 // Admin: the record of access for clients, leads and sessions
-router.get('/access-log', require('../utils/staffRoles').allowRoles(), c.accessLog);
+router.get('/access-log', require('../utils/staffRoles').allowRoles(), csvOr(c.accessLog, accessLogCsv), c.accessLog);
 // One lead by id (the lead drawer's ?lead=<id> links). Last, so it never shadows /leads/<word>.
 router.get('/:id', allowRoles('operations'), c.getLead);
 
