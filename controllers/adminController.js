@@ -22,6 +22,7 @@ const {
 const emailService = require('../utils/emailService');
 const { generateCertificate } = require('../utils/certificateService');
 const { markManualChannel } = require('../utils/paymentChannel');
+const { logChanges, change } = require('../utils/accessLog');
 
 /** Statuses that still occupy a therapist's slot (a cancelled/no-show/completed row does not). */
 const SLOT_OCCUPYING_STATUSES = ['booked', 'scheduled', 'confirmed', 'reschedule_requested', 'rescheduled'];
@@ -3841,6 +3842,25 @@ const deleteUser = async (req, res) => {
   }
 };
 
+/** Session columns whose edits go to the audit trail as { field, from, to } (no notes: clinical text). */
+const TRACKED_SESSION_FIELDS = ['status', 'psychologist_id', 'client_id', 'scheduled_date', 'scheduled_time', 'session_type', 'price', 'therapist_commission', 'package_id'];
+
+/**
+ * The tracked fields that differ between the row before and after an edit. When exactly one
+ * of them changed and it is the status or the therapist, the change is marked undoable.
+ * revertOf (set by the revert endpoint) marks the rows as undoing an earlier change.
+ */
+function sessionChanges(before, after, revertOf = null) {
+  if (!before || !after) return [];
+  const norm = (f, v) => (v == null ? '' : f === 'scheduled_time' ? String(v).slice(0, 8) : String(v));
+  const list = TRACKED_SESSION_FIELDS
+    .filter((f) => Object.prototype.hasOwnProperty.call(after, f) && norm(f, before[f]) !== norm(f, after[f]))
+    .map((f) => change(f, before[f], after[f], { via: 'edit' }));
+  if (revertOf) list.forEach((c) => { c.revert_of = revertOf; });
+  else if (list.length === 1 && ['status', 'psychologist_id'].includes(list[0].field)) list[0].undoable = true;
+  return list;
+}
+
 const updateSession = async (req, res) => {
   try {
     const { sessionId } = req.params;
@@ -4529,6 +4549,10 @@ const updateSession = async (req, res) => {
         }
       })();
     }
+
+    // Audit trail (S2.7): one row per changed field. A lone status or therapist change can be
+    // undone for a few seconds (S2.6, POST /sessions/:id/revert). Awaited so the Undo finds it.
+    await logChanges(req, res, 'session', sessionId, sessionChanges(currentSession, updatedSession, req.revertOf));
 
     return res.json(successResponse(updatedSession, 'Session updated successfully'));
 

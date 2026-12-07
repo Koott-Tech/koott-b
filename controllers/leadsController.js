@@ -389,11 +389,21 @@ async function payingClients(clientIds) {
 
 module.exports = { listLeads, createLead, updateLead, convertLead, leadSources, inboundLead };
 
-/** Admin: who viewed or changed client, lead and session records (audit_logs, utils/accessLog). */
+/**
+ * Admin: who viewed or changed client, lead and session records (audit_logs, utils/accessLog).
+ * GET /api/leads/access-log?record=<id>&resource=&who=&from= → { entries: [Entry] }, newest first, max 300.
+ *   Entry { id, user_id, user_email, user_role, action, resource, resource_id, timestamp,
+ *           details,            // { field, from, to, via?, undoable?, revert_of? } on changes, else null / other keys
+ *           at,                 // = timestamp (ISO)
+ *           actor: { id, email, name, role },   // who did it
+ *           labels?: { from, to },              // therapist names when details.field is psychologist_id
+ *           verb,               // viewed | changed | converted | created
+ *           record }            // the record's display label
+ */
 async function accessLog(req, res) {
   try {
     let q = supabaseAdmin.from('audit_logs')
-      .select('id, user_email, user_role, action, resource, resource_id, timestamp')
+      .select('id, user_id, user_email, user_role, action, resource, resource_id, details, timestamp')
       .like('action', 'RECORD_%').in('resource', ['client', 'lead', 'session'])
       .order('timestamp', { ascending: false }).limit(300);
     if (['client', 'lead', 'session'].includes(req.query.resource)) q = q.eq('resource', req.query.resource);
@@ -405,11 +415,31 @@ async function accessLog(req, res) {
     const rows = data || [];
     // Name each record so the log reads "Demo Operations viewed client Anjali …"
     const ids = (r) => [...new Set(rows.filter((x) => x.resource === r && x.resource_id).map((x) => x.resource_id))];
-    const [users, leads, sessions] = await Promise.all([
+    // Who made each change (staff are users; therapists sign in from psychologists), and the
+    // therapist names a { field: 'psychologist_id', from, to } change points at.
+    const actorIds = [...new Set(rows.map((x) => x.user_id).filter(Boolean))];
+    const therapistIds = [...new Set(rows.flatMap((x) => (x.details && x.details.field === 'psychologist_id' ? [x.details.from, x.details.to] : [])).filter(Boolean))];
+    const psychIds = [...new Set([...therapistIds, ...rows.filter((x) => x.user_role === 'psychologist' && x.user_id).map((x) => x.user_id)])];
+    const [users, leads, sessions, actors, psychs] = await Promise.all([
       ids('client').length ? supabaseAdmin.from('users').select('id, name, email').in('id', ids('client')) : { data: [] },
       ids('lead').length ? supabaseAdmin.from('leads').select('id, name, phone').in('id', ids('lead')) : { data: [] },
       ids('session').length ? supabaseAdmin.from('sessions').select('id, scheduled_date, scheduled_time').in('id', ids('session')) : { data: [] },
+      actorIds.length ? supabaseAdmin.from('users').select('id, name, email').in('id', actorIds) : { data: [] },
+      psychIds.length ? supabaseAdmin.from('psychologists').select('id, first_name, last_name, email').in('id', psychIds) : { data: [] },
     ]);
+    const actorById = new Map((actors.data || []).map((u) => [u.id, u]));
+    const psychById = new Map((psychs.data || []).map((p) => [p.id, p]));
+    const psychName = (id) => { const p = psychById.get(id); return p ? `${p.first_name || ''} ${p.last_name || ''}`.trim() || null : null; };
+    const actorOf = (r) => {
+      const u = actorById.get(r.user_id);
+      const p = !u && r.user_role === 'psychologist' ? psychById.get(r.user_id) : null;
+      return {
+        id: r.user_id || null,
+        email: r.user_email || u?.email || p?.email || null,
+        name: u?.name || (p ? psychName(p.id) : null) || null,
+        role: r.user_role || null,
+      };
+    };
     const label = new Map([
       ...(users.data || []).map((u) => [`client:${u.id}`, u.name || u.email]),
       ...(leads.data || []).map((l) => [`lead:${l.id}`, l.name || l.phone || 'Lead']),
@@ -418,6 +448,10 @@ async function accessLog(req, res) {
     return ok(res, {
       entries: rows.map((r) => ({
         ...r,
+        at: r.timestamp,
+        actor: actorOf(r),
+        ...(r.details && r.details.field === 'psychologist_id'
+          ? { labels: { from: psychName(r.details.from), to: psychName(r.details.to) } } : {}),
         verb: String(r.action).replace(/^RECORD_/, '').toLowerCase(),
         record: r.resource_id ? label.get(`${r.resource}:${r.resource_id}`) || (r.resource === 'lead' ? 'Lead (deleted)' : r.resource_id.slice(0, 8)) : '—',
       })),

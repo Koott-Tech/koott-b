@@ -24,6 +24,7 @@ const { assertClientPackageHasAvailableSlot } = require('../services/packageServ
 const { notifySessionTransfer } = require('../utils/sessionTransferNotifier');
 const { getMeetEventDurationMinutes } = require('../utils/sessionMeetDuration');
 const { early, late } = require('../utils/queryOverlap');
+const { logChanges, change } = require('../utils/accessLog');
 function isPendingAdminSessionStatus(status) {
   return ['booked', 'scheduled', 'rescheduled', 'reschedule_requested', 'confirmed'].includes(
     String(status || '').toLowerCase()
@@ -2547,6 +2548,11 @@ const markSessionAsNoShow = async (req, res) => {
 
     // No WhatsApp, email, or in-app notification for no-show (per product requirement)
 
+    // Audit trail (S2.7); undoable for a few seconds from the admin pages (S2.6).
+    await logChanges(req, res, 'session', sessionId, [change('status', session.status, 'no_show', {
+      via: 'no-show', undoable: true, no_show_by: noShowBy, prev_no_show_by: session.no_show_by ?? null,
+    })]);
+
     console.log(`✅ Session ${sessionId} marked as no-show by ${userRole} ${userId}`);
 
     res.json(
@@ -2869,6 +2875,11 @@ async function transferSession(req, res) {
 
     console.log('✅ [transferSession] Session transferred to psychologist:', new_psychologist_id);
 
+    // Audit trail (S2.7). A transfer can carry a fee and a new date, so it is not undoable.
+    await logChanges(req, res, 'session', sessionId, ['psychologist_id', 'status', 'scheduled_date', 'scheduled_time']
+      .filter((f) => String(session[f] ?? '') !== String(updatedSession?.[f] ?? ''))
+      .map((f) => change(f, session[f], updatedSession?.[f], { via: 'transfer' })));
+
     // ── 7. Recalculate Commission (Financials) ───────────────────────────────
     // This removes the old therapist's commission and calculates the new one
     // if the session happens to be completed.
@@ -3068,6 +3079,8 @@ async function cancelRefundSession(req, res) {
       .update({ status: 'cancelled', updated_at: new Date().toISOString() })
       .eq('id', sessionId);
     if (updateErr) return res.status(500).json(errorResponse(updateErr.message));
+    // Not undoable: emails go out and a refund request is raised (typed confirm instead, S2.6).
+    await logChanges(req, res, 'session', sessionId, [change('status', session.status, 'cancelled', { via: 'cancel-refund' })]);
     const { personOf } = require('../utils/staffRoles');
     const refundRequest = await require('../utils/refunds').createRefundRequest({
       sessionId, source: 'staff', requestedBy: personOf(req.user), reason: req.body?.reason || 'Cancelled by staff with Cancel & refund',
@@ -3226,6 +3239,10 @@ async function cancelOnlySession(req, res) {
       })
       .eq('id', sessionId);
     if (updateErr) return res.status(500).json(errorResponse(updateErr.message));
+
+    // Audit trail (S2.7). Undoable (S2.6): the revert puts the status back and makes a new
+    // Meet link, since the calendar event was removed above.
+    await logChanges(req, res, 'session', sessionId, [change('status', session.status, 'on_hold', { via: 'cancel-only', undoable: true })]);
 
     // The slot is bookable again, which the dashboard counts against the
     // 'booked' event recorded when it was taken.

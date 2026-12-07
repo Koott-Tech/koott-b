@@ -279,6 +279,8 @@ router.get('/sessions/:sessionId', logOnSuccess('viewed', 'session', (r) => r.pa
 // Session rescheduling
 router.put('/sessions/:sessionId', serializeByTherapist, logOnSuccess('changed', 'session', (r) => r.params.sessionId), adminController.updateSession);
 router.put('/sessions/:sessionId/no-show', sessionController.markSessionAsNoShow);
+// Undo a no-show, cancel-only, or inline status / therapist change within a minute (redesign S2.6)
+router.post('/sessions/:sessionId/revert', require('../controllers/sessionRevertController').revertSession);
 router.post('/sessions/:sessionId/complete', sessionController.completeSession);
 router.patch('/sessions/:sessionId/cancel-refund', sessionController.cancelRefundSession);
 router.patch('/sessions/:sessionId/cancel-only', sessionController.cancelOnlySession);
