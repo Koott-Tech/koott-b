@@ -2014,6 +2014,12 @@ const updateUserRole = async (req, res) => {
       newRole: new_role,
       targetUserEmail: user.email
     });
+    // A staff member's role change also gets the Roles-and-access audit row (resource 'staff'),
+    // so it shows in their History on /admin/roles like PATCH /api/superadmin/staff/:id/role.
+    const { STAFF_USER_ROLES } = require('../utils/staffRoles');
+    if (user.role !== new_role && (STAFF_USER_ROLES.includes(user.role) || STAFF_USER_ROLES.includes(new_role))) {
+      await logChanges(req, res, 'staff', userId, [change('role', user.role, new_role)]);
+    }
 
     // If role is being changed to/from admin, revoke all user tokens for security
     if (user.role === 'admin' || new_role === 'admin' || user.role === 'superadmin' || new_role === 'superadmin') {

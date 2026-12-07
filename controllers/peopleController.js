@@ -8,6 +8,7 @@ const crypto = require('crypto');
 const { supabaseAdmin } = require('../config/supabase');
 const { hashPassword } = require('../utils/helpers');
 const { isAdmin, personOf, ONBOARDABLE_ROLES, ROLE_LABEL, STAFF_USER_ROLES, UUID_RE } = require('../utils/staffRoles');
+const { logChanges, change } = require('../utils/accessLog');
 const { key, listPeople, namesFor, teamByName, isMissingTable, NOT_READY, COMPLETE, forgetTeams } = require('../utils/people');
 
 const ok = (res, data, status = 200) => res.status(status).json({ success: true, data });
@@ -175,10 +176,14 @@ async function updatePerson(req, res) {
         return fail(res, 403, 'Only Admin can change an admin login.');
       }
       if (target.role !== b.role) {
-        await supabaseAdmin.from('users').update({ role: b.role, updated_at: new Date().toISOString() }).eq('id', person.id);
+        const { error: roleErr } = await supabaseAdmin.from('users').update({ role: b.role, updated_at: new Date().toISOString() }).eq('id', person.id);
+        if (roleErr) throw roleErr;
         // The role is read from the database on each request (cached 60 s): drop the cache
         // so the new role applies at once; they open their new dashboard after signing in again.
         require('../utils/cache').globalCache.delete(`auth_user:${person.id}`);
+        // Same audit row as PATCH /api/superadmin/staff/:id/role, so it shows in the person's
+        // History on /admin/roles.
+        await logChanges(req, res, 'staff', person.id, [change('role', target.role, b.role)]);
       }
     }
     const people = await listPeople();
