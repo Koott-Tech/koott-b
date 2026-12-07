@@ -30,7 +30,10 @@ router.get('/sources', allowRoles('operations', 'marketing'), c.leadSources);
 router.get('/event-results', allowRoles('operations', 'marketing'), c.eventResults);
 const { logOnSuccess } = require('../utils/accessLog');
 const byId = (r) => r.params.id;
-router.get('/', allowRoles('operations'), c.listLeads);
+// ?format=csv: the whole filtered list as a CSV download (admin redesign S3.4, utils/csvExport.js)
+const { csvOr } = require('../utils/csvExport');
+const { leadsCsv } = require('../utils/adminCsvLists');
+router.get('/', allowRoles('operations'), csvOr(c.listLeads, leadsCsv), c.listLeads);
 router.post('/', allowRoles('operations'), logOnSuccess('created', 'lead'), c.createLead);
 router.patch('/:id', allowRoles('operations'), logOnSuccess('changed', 'lead', byId), c.updateLead);
 router.post('/:id/convert', allowRoles('operations'), logOnSuccess('converted', 'lead', byId), c.convertLead);

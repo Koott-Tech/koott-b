@@ -3,6 +3,7 @@
  *
  *   GET /api/admin/sessions/all?format=csv&…   the Bookings list (sessionController.getAllSessions)
  *   GET /api/admin/users?format=csv&…          the Users / Clients list (adminController.getAllUsers)
+ *   GET /api/leads?format=csv&…                the Leads list (leadsController.listLeads)
  *
  * Every other query parameter is the list's own filter and is passed through unchanged;
  * page and limit are ignored (the export pages through the whole set).
@@ -55,4 +56,29 @@ const usersCsv = {
   ],
 };
 
-module.exports = { bookingsCsv, usersCsv };
+const leadsCsv = {
+  filename: 'leads',
+  rowsOf: (body) => body?.data?.leads || [],
+  totalOf: () => null, // the list has no filtered total; the export stops at the first short page
+  columns: [
+    { header: 'Lead ID', value: (l) => l.id },
+    { header: 'Created at', value: (l) => l.created_at || '' },
+    { header: 'Name', value: (l) => l.name || '' },
+    { header: 'Phone', value: (l) => l.phone || '' },
+    { header: 'Email', value: (l) => l.email || '' },
+    { header: 'Stage', value: (l) => l.stage || '' },
+    { header: 'Source', value: (l) => l.source || '' },
+    { header: 'Source detail', value: (l) => l.source_detail || '' },
+    { header: 'Came from', value: (l) => l.attribution?.label || '' },
+    { header: 'Owner', value: (l) => l.ownerName || '' },
+    { header: 'Therapist', value: (l) => l.therapistName || '' },
+    { header: 'Next follow-up', value: (l) => l.next_follow_up_at || '' },
+    { header: 'Contacted at', value: (l) => l.contacted_at || '' },
+    { header: 'Converted at', value: (l) => l.converted_at || '' },
+    { header: 'Lost reason', value: (l) => l.lost_reason || '' },
+    { header: 'Client ID', value: (l) => l.client_id || '' },
+    { header: 'Notes', value: (l) => l.notes || '' },
+  ],
+};
+
+module.exports = { bookingsCsv, usersCsv, leadsCsv };

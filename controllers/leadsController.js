@@ -71,10 +71,31 @@ async function leadCounts() {
 /** A lead changed: the next list shows fresh totals. */
 const dropLeadCounts = () => { countsCache = { at: 0, value: null, pending: null }; };
 
+/**
+ * GET /api/leads — the lead list, newest first.
+ *   ?stage=new | new,contacted,…   one stage or several, comma-separated
+ *   ?source= ?owner=me ?due=1 ?q=  as before
+ *   ?page=&limit=                  optional paging (limit ≤ 500); without it, the newest 1,000
+ *   ?format=csv                    the whole filtered list as CSV (routes/leads.js, utils/adminCsvLists.js)
+ * → { leads, counts: { byStage, bySource }, stages, sources }
+ */
 async function listLeads(req, res) {
   try {
-    let q = supabaseAdmin.from('leads').select('*').order('created_at', { ascending: false }).limit(1000);
-    if (STAGES.includes(req.query.stage)) q = q.eq('stage', req.query.stage);
+    // Default: the newest 1,000. With ?page=&limit= (the CSV export, utils/csvExport.js) one page
+    // of at most 500, in a stable order.
+    const page = Number.parseInt(req.query.page, 10);
+    const limit = Number.parseInt(req.query.limit, 10);
+    let q = supabaseAdmin.from('leads').select('*').order('created_at', { ascending: false });
+    if (page >= 1 && limit >= 1) {
+      const size = Math.min(limit, 500);
+      q = q.order('id').range((page - 1) * size, page * size - 1);
+    } else {
+      q = q.limit(1000);
+    }
+    // ?stage=new or ?stage=new,contacted,follow_up (unknown stages are ignored)
+    const stages = [...new Set(String(req.query.stage || '').split(',').map((x) => x.trim()).filter((x) => STAGES.includes(x)))];
+    if (stages.length === 1) q = q.eq('stage', stages[0]);
+    else if (stages.length > 1) q = q.in('stage', stages);
     if (SOURCES.includes(req.query.source)) q = q.eq('source', req.query.source);
     if (req.query.owner === 'me') { const me = personOf(req.user); q = q.eq('owner_type', me.type).eq('owner_id', me.id); }
     if (req.query.due === '1') q = q.lte('next_follow_up_at', new Date().toISOString()).in('stage', ['new', 'contacted', 'follow_up']);
@@ -462,6 +483,54 @@ async function accessLog(req, res) {
 }
 module.exports.accessLog = accessLog;
 
+/** The client row for a users.id or a clients.id (null when neither matches). */
+const CLIENT_COLS = 'id, user_id, first_name, last_name, email, phone_number, created_at';
+async function findClientByAnyId(id) {
+  let { data: client } = await supabaseAdmin.from('clients').select(CLIENT_COLS).eq('id', id).maybeSingle();
+  if (!client) ({ data: client } = await supabaseAdmin.from('clients').select(CLIENT_COLS).eq('user_id', id).maybeSingle());
+  return client || null;
+}
+
+/**
+ * Everything one client's timeline is built from: their leads, sessions (newest first, max
+ * 200), payments (newest first, max 200), the tasks about them, the events newest first,
+ * and where they came from. Shared by the timeline page and the admin client drawer
+ * (controllers/adminClientSummaryController.js). No clinical notes: dates, statuses, amounts.
+ */
+async function clientTimelineData(client) {
+  const [leads, sessions, payments] = await Promise.all([
+    supabaseAdmin.from('leads').select('id, source, source_detail, stage, notes, created_at, updated_at, contacted_at, converted_at, lost_reason').eq('client_id', client.id),
+    supabaseAdmin.from('sessions').select('id, scheduled_date, scheduled_time, status, session_type, created_at, booking_created_at, psychologist_id, package_id, package_group_id, psychologist:psychologists!sessions_psychologist_id_fkey(first_name, last_name)').eq('client_id', client.id).order('scheduled_date', { ascending: false }).limit(200),
+    supabaseAdmin.from('payments').select('id, amount, status, created_at, session_type').eq('client_id', client.id).order('created_at', { ascending: false }).limit(200),
+  ]);
+  const sessionIds = (sessions.data || []).map((s) => s.id);
+  const linkFilters = [`and(link_type.eq.client,link_id.eq.${client.id})`];
+  if (sessionIds.length) linkFilters.push(`and(link_type.eq.session,link_id.in.(${sessionIds.slice(0, 150).join(',')}))`);
+  const tasks = await supabaseAdmin.from('tasks').select('id, title, status, created_at, completed_at').or(linkFilters.join(',')).neq('status', 'cancelled').limit(200);
+  const name = (p) => (Array.isArray(p) ? p[0] : p) ? `${(Array.isArray(p) ? p[0] : p).first_name || ''} ${(Array.isArray(p) ? p[0] : p).last_name || ''}`.trim() : '';
+  const ev = [];
+  (leads.data || []).forEach((l) => {
+    ev.push({ at: l.created_at, kind: 'lead', text: `Arrived as a lead from ${l.source}${l.source_detail ? ` (${l.source_detail})` : ''}` });
+    if (l.contacted_at) ev.push({ at: l.contacted_at, kind: 'lead', text: 'Contacted by Operations' });
+    if (l.converted_at) ev.push({ at: l.converted_at, kind: 'lead', text: 'Converted to client' });
+    if (l.stage === 'lost') ev.push({ at: l.created_at, kind: 'lead', text: `Lead lost: ${l.lost_reason || 'no reason given'}` });
+  });
+  (sessions.data || []).forEach((s) => ev.push({
+    at: s.scheduled_date ? `${s.scheduled_date}T${String(s.scheduled_time || '00:00:00').slice(0, 8)}+05:30` : s.created_at,
+    kind: 'session', text: `Session ${String(s.status || '').replace(/_/g, ' ')}${name(s.psychologist) ? ` with ${name(s.psychologist)}` : ''}`,
+    detail: `${s.scheduled_date || ''} ${String(s.scheduled_time || '').slice(0, 5)}${s.session_type ? ` · ${s.session_type}` : ''}`, id: s.id,
+  }));
+  (payments.data || []).forEach((p) => ev.push({ at: p.created_at, kind: 'payment', text: `Payment ${p.status} — ₹${Number(p.amount || 0).toLocaleString('en-IN')}`, detail: p.session_type || '' }));
+  (tasks.data || []).forEach((t) => ev.push({ at: t.created_at, kind: 'task', text: `Task: ${t.title}`, detail: t.status.replace('_', ' '), id: t.id }));
+  ev.push({ at: client.created_at, kind: 'account', text: 'Client account created' });
+  ev.sort((a, b) => new Date(b.at) - new Date(a.at));
+  const attribution = await clientAttribution(client, leads.data || []);
+  return {
+    leads: leads.data || [], sessions: sessions.data || [], payments: payments.data || [], tasks: tasks.data || [],
+    events: ev, attribution, therapistName: name,
+  };
+}
+
 /**
  * Operations: one timeline per client — where they came from (lead + source), every
  * booking/session, payment, and the tasks about them, newest first. Accepts the
@@ -470,48 +539,23 @@ module.exports.accessLog = accessLog;
 async function clientTimeline(req, res) {
   try {
     const id = String(req.params.id || '');
-    let { data: client } = await supabaseAdmin.from('clients').select('id, user_id, first_name, last_name, email, phone_number, created_at').eq('id', id).maybeSingle();
-    if (!client) ({ data: client } = await supabaseAdmin.from('clients').select('id, user_id, first_name, last_name, email, phone_number, created_at').eq('user_id', id).maybeSingle());
+    const client = await findClientByAnyId(id);
     if (!client) return fail(res, 404, 'Client not found.');
-    const [leads, sessions, payments] = await Promise.all([
-      supabaseAdmin.from('leads').select('id, source, source_detail, stage, created_at, contacted_at, converted_at, lost_reason').eq('client_id', client.id),
-      supabaseAdmin.from('sessions').select('id, scheduled_date, scheduled_time, status, session_type, created_at, psychologist:psychologists!sessions_psychologist_id_fkey(first_name, last_name)').eq('client_id', client.id).order('scheduled_date', { ascending: false }).limit(200),
-      supabaseAdmin.from('payments').select('id, amount, status, created_at, session_type').eq('client_id', client.id).order('created_at', { ascending: false }).limit(200),
-    ]);
-    const sessionIds = (sessions.data || []).map((s) => s.id);
-    const linkFilters = [`and(link_type.eq.client,link_id.eq.${client.id})`];
-    if (sessionIds.length) linkFilters.push(`and(link_type.eq.session,link_id.in.(${sessionIds.slice(0, 150).join(',')}))`);
-    const tasks = await supabaseAdmin.from('tasks').select('id, title, status, created_at, completed_at').or(linkFilters.join(',')).neq('status', 'cancelled').limit(200);
-    const name = (p) => (Array.isArray(p) ? p[0] : p) ? `${(Array.isArray(p) ? p[0] : p).first_name || ''} ${(Array.isArray(p) ? p[0] : p).last_name || ''}`.trim() : '';
-    const ev = [];
-    (leads.data || []).forEach((l) => {
-      ev.push({ at: l.created_at, kind: 'lead', text: `Arrived as a lead from ${l.source}${l.source_detail ? ` (${l.source_detail})` : ''}` });
-      if (l.contacted_at) ev.push({ at: l.contacted_at, kind: 'lead', text: 'Contacted by Operations' });
-      if (l.converted_at) ev.push({ at: l.converted_at, kind: 'lead', text: 'Converted to client' });
-      if (l.stage === 'lost') ev.push({ at: l.created_at, kind: 'lead', text: `Lead lost: ${l.lost_reason || 'no reason given'}` });
-    });
-    (sessions.data || []).forEach((s) => ev.push({
-      at: s.scheduled_date ? `${s.scheduled_date}T${String(s.scheduled_time || '00:00:00').slice(0, 8)}+05:30` : s.created_at,
-      kind: 'session', text: `Session ${String(s.status || '').replace(/_/g, ' ')}${name(s.psychologist) ? ` with ${name(s.psychologist)}` : ''}`,
-      detail: `${s.scheduled_date || ''} ${String(s.scheduled_time || '').slice(0, 5)}${s.session_type ? ` · ${s.session_type}` : ''}`, id: s.id,
-    }));
-    (payments.data || []).forEach((p) => ev.push({ at: p.created_at, kind: 'payment', text: `Payment ${p.status} — ₹${Number(p.amount || 0).toLocaleString('en-IN')}`, detail: p.session_type || '' }));
-    (tasks.data || []).forEach((t) => ev.push({ at: t.created_at, kind: 'task', text: `Task: ${t.title}`, detail: t.status.replace('_', ' '), id: t.id }));
-    ev.push({ at: client.created_at, kind: 'account', text: 'Client account created' });
-    ev.sort((a, b) => new Date(b.at) - new Date(a.at));
+    const t = await clientTimelineData(client);
     require('../utils/accessLog').logAccess(req, { action: 'viewed', resource: 'client', resourceId: client.user_id || client.id, details: { view: 'timeline' } });
-    const attribution = await clientAttribution(client, leads.data || []);
     return ok(res, {
       client: { id: client.id, userId: client.user_id, name: `${client.first_name || ''} ${client.last_name || ''}`.trim() || client.email, email: client.email, phone: client.phone_number },
-      attribution,
-      events: ev,
-      counts: { sessions: (sessions.data || []).length, payments: (payments.data || []).filter((p) => p.status === 'success').length, tasks: (tasks.data || []).length },
+      attribution: t.attribution,
+      events: t.events,
+      counts: { sessions: t.sessions.length, payments: t.payments.filter((p) => p.status === 'success').length, tasks: t.tasks.length },
     });
   } catch (e) {
     return handle(res, e, 'load the timeline');
   }
 }
 module.exports.clientTimeline = clientTimeline;
+module.exports.findClientByAnyId = findClientByAnyId;
+module.exports.clientTimelineData = clientTimelineData;
 
 /** Where a client came from: their first booking's tracking, a lead's form data, or their phone. */
 async function clientAttribution(client, leadRows) {

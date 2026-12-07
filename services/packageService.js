@@ -354,6 +354,7 @@ const packageLabel = (index) => {
 
 module.exports = {
   deriveSessionCount,
+  COUNTS_TOWARD_PACKAGE,
   ensureClientPackageRecord,
   countSessionsInPurchase,
   purchaseHasRoom,

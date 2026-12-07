@@ -56,6 +56,7 @@ const ADMIN_ROUTE_RULES = [
   // Operations: clients, bookings, sessions, rescheduling, leads
   // Clients are Operations' (need to know): HR onboards staff through /api/people, not here.
   { methods: ['GET'], path: /^\/users(\/[^/]+)?$/, roles: ['operations'] },
+  { methods: ['GET'], path: /^\/clients\/[^/]+\/summary$/, roles: ['operations'] },  // the client drawer (S3.2)
   { methods: ['POST'], path: /^\/users$/, roles: ['operations'] },                       // new client from manual booking
   { methods: ['PUT'], path: /^\/users\/[^/]+$/, roles: ['operations'] },
   { methods: ['GET'], path: /^\/(search\/users|recent-users|recent-bookings|stats\/(platform|dashboard))$/, roles: ['operations'] },
@@ -101,7 +102,8 @@ async function clientsOnly(req, res, next) {
     if (req.body && req.body.role && req.body.role !== 'client') return res.status(403).json({ success: false, message: 'Only client accounts can be created here.' });
     return next();
   }
-  const m = /^\/users\/([^/]+)$/.exec(req.path);
+  // A single client record: /users/:id, or the drawer's /clients/:id/summary (users.id or clients.id)
+  const m = /^\/users\/([^/]+)$/.exec(req.path) || (req.method === 'GET' && /^\/clients\/([^/]+)\/summary$/.exec(req.path));
   if (m) {
     if (!UUID_RE.test(m[1])) return res.status(404).json({ success: false, message: 'Not found.' });
     // A client's password is reset by the client ("Forgot password"), never set by staff.

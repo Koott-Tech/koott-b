@@ -227,6 +227,13 @@ router.get('/inbox', requireAdmin, adminShellController.getInbox);
 router.post('/inbox/seen', requireAdmin, adminShellController.markInboxSeen);
 router.get('/search', requireAdmin, adminShellController.search);
 
+// Home (redesign S3.3): KPIs vs the previous period, the funnel, therapist utilisation — admins only
+router.get('/metrics', requireAdmin, require('../controllers/adminMetricsController').getMetrics);
+
+// The client drawer (redesign S3.2): one bundle per client. Admins and Operations, client records only
+// (adminRouteGate + clientsOnly); the controller logs the 'viewed' 'client' access.
+router.get('/clients/:id/summary', require('../controllers/adminClientSummaryController').clientSummary);
+
 // Saved views on the admin lists (redesign S2.3): each person's own, plus shared presets
 const adminViewsController = require('../controllers/adminViewsController');
 router.get('/views', adminViewsController.listViews);
