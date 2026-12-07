@@ -46,5 +46,7 @@ router.get('/client-timeline/:id', allowRoles('operations'), c.clientTimeline);
 router.get('/client-source/:id', allowRoles('operations'), c.clientSource);
 // Admin: the record of access for clients, leads and sessions
 router.get('/access-log', require('../utils/staffRoles').allowRoles(), c.accessLog);
+// One lead by id (the lead drawer's ?lead=<id> links). Last, so it never shadows /leads/<word>.
+router.get('/:id', allowRoles('operations'), c.getLead);
 
 module.exports = router;

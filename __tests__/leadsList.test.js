@@ -34,7 +34,7 @@ jest.mock('../utils/people', () => ({
   NOT_READY: 'not ready',
 }));
 
-const { listLeads } = require('../controllers/leadsController');
+const { listLeads, getLead } = require('../controllers/leadsController');
 const { csvOr } = require('../utils/csvExport');
 const { leadsCsv } = require('../utils/adminCsvLists');
 
@@ -111,5 +111,49 @@ describe('GET /api/leads', () => {
     const next = jest.fn();
     await csvOr(listLeads, leadsCsv)({ query: { stage: 'new' }, user: OPS }, res(), next);
     expect(next).toHaveBeenCalled();
+  });
+});
+
+describe('GET /api/leads/:id', () => {
+  const ID = '11111111-2222-4333-8444-555555555555';
+  it('returns { lead } in the same shape as a list item', async () => {
+    respond = { leads: (rec) => (rec.calls.some((c) => c[0] === 'select' && c[2]?.head) ? { count: 0 } : { data: [lead(1, { id: ID })] }) };
+    const list = res();
+    await listLeads({ query: {}, user: OPS }, list);
+    respond = { leads: { data: lead(1, { id: ID }) } };
+    queries = [];
+    const r = res();
+    await getLead({ params: { id: ID }, user: OPS }, r);
+    expect(r.statusCode).toBe(200);
+    expect(Object.keys(r.body.data)).toEqual(['lead']);
+    expect(listQuery().calls).toEqual(expect.arrayContaining([['eq', 'id', ID]]));
+    const strip = (l) => ({ ...l, waitingTooLong: null, followUpDue: null });
+    expect(strip(r.body.data.lead)).toEqual(strip(list.body.data.leads[0]));
+  });
+
+  it('404 when the lead does not exist', async () => {
+    respond = { leads: { data: null } };
+    const r = res();
+    await getLead({ params: { id: ID }, user: OPS }, r);
+    expect(r.statusCode).toBe(404);
+    expect(r.body).toEqual({ success: false, message: 'Lead not found.' });
+  });
+
+  it('400 for a malformed id, without querying', async () => {
+    const r = res();
+    await getLead({ params: { id: 'not-a-uuid' }, user: OPS }, r);
+    expect(r.statusCode).toBe(400);
+    expect(r.body.success).toBe(false);
+    expect(queries.length).toBe(0);
+  });
+});
+
+describe('routes/leads.js', () => {
+  it('registers GET /:id after the /leads/<word> routes, gated to operations', () => {
+    const router = require('../routes/leads');
+    const gets = router.stack.filter((l) => l.route?.methods.get).map((l) => l.route.path);
+    const at = gets.indexOf('/:id');
+    expect(at).toBeGreaterThan(-1);
+    ['/sources', '/event-results', '/client-timeline/:id', '/client-source/:id', '/access-log'].forEach((p) => expect(gets.indexOf(p)).toBeLessThan(at));
   });
 });

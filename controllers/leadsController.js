@@ -114,6 +114,23 @@ async function listLeads(req, res) {
   }
 }
 
+/**
+ * GET /api/leads/:id — one lead, same shape as an item of the list's `leads` (deep links to
+ * leads older than the list's newest 1,000). → { lead }; 400 bad id, 404 not found.
+ */
+async function getLead(req, res) {
+  try {
+    if (!UUID_RE.test(String(req.params.id || ''))) return fail(res, 400, 'That is not a lead id.');
+    const { data, error } = await supabaseAdmin.from('leads').select('*').eq('id', req.params.id).maybeSingle();
+    if (error) return handle(res, error, 'load the lead');
+    if (!data) return fail(res, 404, 'Lead not found.');
+    const [lead] = await withNames([data]);
+    return ok(res, { lead });
+  } catch (e) {
+    return handle(res, e, 'load the lead');
+  }
+}
+
 async function createLead(req, res) {
   try {
     const b = req.body || {};
@@ -408,7 +425,7 @@ async function payingClients(clientIds) {
   return paying;
 }
 
-module.exports = { listLeads, createLead, updateLead, convertLead, leadSources, inboundLead };
+module.exports = { listLeads, getLead, createLead, updateLead, convertLead, leadSources, inboundLead };
 
 /**
  * Admin: who viewed or changed client, lead, session and staff records (audit_logs, utils/accessLog).
