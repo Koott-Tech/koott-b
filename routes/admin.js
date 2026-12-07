@@ -370,6 +370,11 @@ router.get('/bookings/package-labels', adminController.getPackageLabels);
 router.delete('/assessment-sessions/:assessmentSessionId', psychologistController.deleteAssessmentSession);
 
 router.get('/reschedule-requests', adminController.getRescheduleRequests);
+// Approve / decline a client's reschedule request, and approve an assessment one. Lost in
+// d728a02 ("blog cms"); restored in controllers/rescheduleRequestsController.js.
+const rescheduleRequestsController = require('../controllers/rescheduleRequestsController');
+router.put('/reschedule-requests/assessment/:notificationId/approve', rescheduleRequestsController.approveAssessmentRescheduleRequest);
+router.put('/reschedule-requests/:notificationId', rescheduleRequestsController.handleRescheduleRequest);
 
 // Assessment session rescheduling (admin can reschedule directly)
 

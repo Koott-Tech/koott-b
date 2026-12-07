@@ -211,7 +211,7 @@ describe('roleAccess()', () => {
   it('derives view / change per area from the route rules', () => {
     expect(byRole.operations).toEqual(expect.objectContaining({ label: 'Operations', dashboard: '/operations', allAdminAreas: false }));
     expect(area('operations', 'Bookings')).toEqual(expect.objectContaining({ view: true, change: true }));
-    expect(area('operations', 'Rescheduling')).toEqual(expect.objectContaining({ view: true, change: false }));
+    expect(area('operations', 'Rescheduling')).toEqual(expect.objectContaining({ view: true, change: true }));
     expect(area('operations', 'Assessment sessions')).toEqual(expect.objectContaining({ view: false, change: true }));
     expect(area('marketing', 'Booking leads')).toEqual(expect.objectContaining({ view: true, change: false }));
     expect(area('marketing', 'Bookings')).toBeUndefined();

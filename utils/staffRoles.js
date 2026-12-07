@@ -64,6 +64,7 @@ const ADMIN_ROUTE_RULES = [
   { area: 'Bookings', path: /^\/bookings(\/|$)/, roles: ['operations'] },
   { area: 'Booking leads', methods: ['GET'], path: /^\/booking-leads$/, roles: ['operations', 'marketing'] },
   { area: 'Rescheduling', methods: ['GET'], path: /^\/reschedule-requests$/, roles: ['operations'] },
+  { area: 'Rescheduling', methods: ['PUT'], path: /^\/reschedule-requests\/(assessment\/[^/]+\/approve|[^/]+)$/, roles: ['operations'] },
   { area: 'Assessment sessions', methods: ['DELETE'], path: /^\/assessment-sessions\/[^/]+$/, roles: ['operations'] },
   // Saved views (redesign S2.3): everyone's own, on whichever admin lists they share
   { area: 'Saved views', path: /^\/views(\/[^/]+)?$/, roles: ['operations', 'hr', 'marketing', 'finance'] },

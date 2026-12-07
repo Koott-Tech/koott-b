@@ -3848,16 +3848,17 @@ const TRACKED_SESSION_FIELDS = ['status', 'psychologist_id', 'client_id', 'sched
 /**
  * The tracked fields that differ between the row before and after an edit. When exactly one
  * of them changed and it is the status or the therapist, the change is marked undoable.
- * revertOf (set by the revert endpoint) marks the rows as undoing an earlier change.
+ * revertOf (set by the revert endpoint) marks the rows as undoing an earlier change; via
+ * (req.auditVia, set by callers that reuse this edit) names the action that made it.
  */
-function sessionChanges(before, after, revertOf = null) {
+function sessionChanges(before, after, revertOf = null, via = 'edit') {
   if (!before || !after) return [];
   const norm = (f, v) => (v == null ? '' : f === 'scheduled_time' ? String(v).slice(0, 8) : String(v));
   const list = TRACKED_SESSION_FIELDS
     .filter((f) => Object.prototype.hasOwnProperty.call(after, f) && norm(f, before[f]) !== norm(f, after[f]))
-    .map((f) => change(f, before[f], after[f], { via: 'edit' }));
+    .map((f) => change(f, before[f], after[f], { via }));
   if (revertOf) list.forEach((c) => { c.revert_of = revertOf; });
-  else if (list.length === 1 && ['status', 'psychologist_id'].includes(list[0].field)) list[0].undoable = true;
+  else if (via === 'edit' && list.length === 1 && ['status', 'psychologist_id'].includes(list[0].field)) list[0].undoable = true;
   return list;
 }
 
@@ -4552,7 +4553,7 @@ const updateSession = async (req, res) => {
 
     // Audit trail (S2.7): one row per changed field. A lone status or therapist change can be
     // undone for a few seconds (S2.6, POST /sessions/:id/revert). Awaited so the Undo finds it.
-    await logChanges(req, res, 'session', sessionId, sessionChanges(currentSession, updatedSession, req.revertOf));
+    await logChanges(req, res, 'session', sessionId, sessionChanges(currentSession, updatedSession, req.revertOf, req.auditVia || 'edit'));
 
     return res.json(successResponse(updatedSession, 'Session updated successfully'));
 
