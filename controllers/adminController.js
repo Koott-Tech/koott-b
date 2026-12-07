@@ -2021,6 +2021,9 @@ const updateUserRole = async (req, res) => {
       await logChanges(req, res, 'staff', userId, [change('role', user.role, new_role)]);
     }
 
+    // The new role applies on their next request, not after the 60 s auth cache expires.
+    require('../utils/cache').globalCache.delete(`auth_user:${userId}`);
+
     // If role is being changed to/from admin, revoke all user tokens for security
     if (user.role === 'admin' || new_role === 'admin' || user.role === 'superadmin' || new_role === 'superadmin') {
       const tokenRevocationService = require('../utils/tokenRevocation');
