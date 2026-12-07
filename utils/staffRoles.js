@@ -55,28 +55,62 @@ const requireStaffMember = (req, res, next) => {
 const ADMIN_ROUTE_RULES = [
   // Operations: clients, bookings, sessions, rescheduling, leads
   // Clients are Operations' (need to know): HR onboards staff through /api/people, not here.
-  { methods: ['GET'], path: /^\/users(\/[^/]+)?$/, roles: ['operations'] },
-  { methods: ['GET'], path: /^\/clients\/[^/]+\/summary$/, roles: ['operations'] },  // the client drawer (S3.2)
-  { methods: ['POST'], path: /^\/users$/, roles: ['operations'] },                       // new client from manual booking
-  { methods: ['PUT'], path: /^\/users\/[^/]+$/, roles: ['operations'] },
-  { methods: ['GET'], path: /^\/(search\/users|recent-users|recent-bookings|stats\/(platform|dashboard))$/, roles: ['operations'] },
-  { path: /^\/sessions(\/|$)/, roles: ['operations'] },
-  { path: /^\/bookings(\/|$)/, roles: ['operations'] },
-  { methods: ['GET'], path: /^\/booking-leads$/, roles: ['operations', 'marketing'] },
-  { methods: ['GET'], path: /^\/reschedule-requests$/, roles: ['operations'] },
-  { methods: ['DELETE'], path: /^\/assessment-sessions\/[^/]+$/, roles: ['operations'] },
+  { area: 'Clients', methods: ['GET'], path: /^\/users(\/[^/]+)?$/, roles: ['operations'] },
+  { area: 'Clients', methods: ['GET'], path: /^\/clients\/[^/]+\/summary$/, roles: ['operations'] },  // the client drawer (S3.2)
+  { area: 'Clients', methods: ['POST'], path: /^\/users$/, roles: ['operations'] },                       // new client from manual booking
+  { area: 'Clients', methods: ['PUT'], path: /^\/users\/[^/]+$/, roles: ['operations'] },
+  { area: 'Dashboard and search', methods: ['GET'], path: /^\/(search\/users|recent-users|recent-bookings|stats\/(platform|dashboard))$/, roles: ['operations'] },
+  { area: 'Sessions', path: /^\/sessions(\/|$)/, roles: ['operations'] },
+  { area: 'Bookings', path: /^\/bookings(\/|$)/, roles: ['operations'] },
+  { area: 'Booking leads', methods: ['GET'], path: /^\/booking-leads$/, roles: ['operations', 'marketing'] },
+  { area: 'Rescheduling', methods: ['GET'], path: /^\/reschedule-requests$/, roles: ['operations'] },
+  { area: 'Assessment sessions', methods: ['DELETE'], path: /^\/assessment-sessions\/[^/]+$/, roles: ['operations'] },
   // Saved views (redesign S2.3): everyone's own, on whichever admin lists they share
-  { path: /^\/views(\/[^/]+)?$/, roles: ['operations', 'hr', 'marketing', 'finance'] },
-  { methods: ['GET'], path: /^\/psychologists\/[^/]+\/(availability|calendar-events|blocking-options|booking-details)$/, roles: ['operations', 'hr'] },
+  { area: 'Saved views', path: /^\/views(\/[^/]+)?$/, roles: ['operations', 'hr', 'marketing', 'finance'] },
+  { area: 'Therapist calendars', methods: ['GET'], path: /^\/psychologists\/[^/]+\/(availability|calendar-events|blocking-options|booking-details)$/, roles: ['operations', 'hr'] },
 
   // HR: therapist onboarding (profile, pricing, availability, calendar), groups, tags
-  { methods: ['POST'], path: /^\/psychologists$/, roles: ['hr'] },
-  { methods: ['PUT'], path: /^\/psychologists\/[^/]+$/, roles: ['hr'] },
-  { path: /^\/psychologists\/[^/]+\/(working-hours|date-blocks|recurring-blocks|psychiatry-pricing|therapist-group)(\/|$)/, roles: ['hr', 'operations'] },
-  { path: /^\/therapist-groups(\/|$)/, roles: ['hr'] },
-  { path: /^\/tags$/, roles: ['hr'] },
-  { methods: ['POST'], path: /^\/availability\/update-all$/, roles: ['hr'] },
+  { area: 'Therapists', methods: ['POST'], path: /^\/psychologists$/, roles: ['hr'] },
+  { area: 'Therapists', methods: ['PUT'], path: /^\/psychologists\/[^/]+$/, roles: ['hr'] },
+  { area: 'Therapist availability', path: /^\/psychologists\/[^/]+\/(working-hours|date-blocks|recurring-blocks|psychiatry-pricing|therapist-group)(\/|$)/, roles: ['hr', 'operations'] },
+  { area: 'Therapist groups', path: /^\/therapist-groups(\/|$)/, roles: ['hr'] },
+  { area: 'Tags', path: /^\/tags$/, roles: ['hr'] },
+  { area: 'Therapist availability', methods: ['POST'], path: /^\/availability\/update-all$/, roles: ['hr'] },
 ];
+
+/**
+ * What each staff role can open (superadmin Roles and access screen, redesign Phase 4),
+ * derived from ROLE_LABEL, DASHBOARD_BY_ROLE and ADMIN_ROUTE_RULES so it never drifts.
+ * → [{ role, label, dashboard, allAdminAreas, areas: [{ area, view, change, rules }] }]
+ *   view: a GET reaches the area; change: some other method does. rules: { methods|null, path }.
+ * Admin / superadmin pass the /api/admin gate whole, so they get every area.
+ */
+const adminAreas = () => [...new Set(ADMIN_ROUTE_RULES.map((r) => r.area))];
+
+function roleAccess() {
+  const describe = (rules) => {
+    const byArea = new Map();
+    rules.forEach((r) => {
+      const a = byArea.get(r.area) || { area: r.area, view: false, change: false, rules: [] };
+      const methods = r.methods || null;
+      if (!methods || methods.includes('GET')) a.view = true;
+      if (!methods || methods.some((m) => m !== 'GET')) a.change = true;
+      a.rules.push({ methods, path: r.path.source });
+      byArea.set(r.area, a);
+    });
+    return adminAreas().filter((name) => byArea.has(name)).map((name) => byArea.get(name));
+  };
+  return STAFF_USER_ROLES.map((role) => {
+    const all = ADMINS.includes(role);
+    return {
+      role,
+      label: ROLE_LABEL[role] || role,
+      dashboard: DASHBOARD_BY_ROLE[role] || null,
+      allAdminAreas: all,
+      areas: describe(all ? ADMIN_ROUTE_RULES : ADMIN_ROUTE_RULES.filter((r) => r.roles.includes(role))),
+    };
+  });
+}
 
 function adminRouteGate(req, res, next) {
   const role = req.user?.role;
@@ -123,4 +157,5 @@ module.exports = {
   clientsOnly,
   ADMINS, STAFF_USER_ROLES, ONBOARDABLE_ROLES, ROLE_LABEL, DASHBOARD_BY_ROLE,
   isAdmin, isStaff, personOf, allowRoles, requireStaffMember, adminRouteGate, UUID_RE,
+  ADMIN_ROUTE_RULES, adminAreas, roleAccess,
 };

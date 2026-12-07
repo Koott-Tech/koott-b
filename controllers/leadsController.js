@@ -411,7 +411,7 @@ async function payingClients(clientIds) {
 module.exports = { listLeads, createLead, updateLead, convertLead, leadSources, inboundLead };
 
 /**
- * Admin: who viewed or changed client, lead and session records (audit_logs, utils/accessLog).
+ * Admin: who viewed or changed client, lead, session and staff records (audit_logs, utils/accessLog).
  * GET /api/leads/access-log?record=<id>&resource=&who=&from= → { entries: [Entry] }, newest first, max 300.
  *   Entry { id, user_id, user_email, user_role, action, resource, resource_id, timestamp,
  *           details,            // { field, from, to, via?, undoable?, revert_of? } on changes, else null / other keys
@@ -421,13 +421,15 @@ module.exports = { listLeads, createLead, updateLead, convertLead, leadSources, 
  *           verb,               // viewed | changed | converted | created
  *           record }            // the record's display label
  */
+// 'staff': role changes from the superadmin Roles and access screen (staffRolesController).
+const LOGGED_RESOURCES = ['client', 'lead', 'session', 'staff'];
 async function accessLog(req, res) {
   try {
     let q = supabaseAdmin.from('audit_logs')
       .select('id, user_id, user_email, user_role, action, resource, resource_id, details, timestamp')
-      .like('action', 'RECORD_%').in('resource', ['client', 'lead', 'session'])
+      .like('action', 'RECORD_%').in('resource', LOGGED_RESOURCES)
       .order('timestamp', { ascending: false }).limit(300);
-    if (['client', 'lead', 'session'].includes(req.query.resource)) q = q.eq('resource', req.query.resource);
+    if (LOGGED_RESOURCES.includes(req.query.resource)) q = q.eq('resource', req.query.resource);
     if (req.query.who) q = q.ilike('user_email', `%${String(req.query.who).replace(/[%,()]/g, ' ').slice(0, 80)}%`);
     if (req.query.record) q = q.eq('resource_id', String(req.query.record));
     if (req.query.from) { if (!validDate(req.query.from)) return fail(res, 400, 'Bad date.'); q = q.gte('timestamp', new Date(req.query.from).toISOString()); }
@@ -442,7 +444,7 @@ async function accessLog(req, res) {
     const therapistIds = [...new Set(rows.flatMap((x) => (x.details && x.details.field === 'psychologist_id' ? [x.details.from, x.details.to] : [])).filter(Boolean))];
     const psychIds = [...new Set([...therapistIds, ...rows.filter((x) => x.user_role === 'psychologist' && x.user_id).map((x) => x.user_id)])];
     const [users, leads, sessions, actors, psychs] = await Promise.all([
-      ids('client').length ? supabaseAdmin.from('users').select('id, name, email').in('id', ids('client')) : { data: [] },
+      [...ids('client'), ...ids('staff')].length ? supabaseAdmin.from('users').select('id, name, email').in('id', [...ids('client'), ...ids('staff')]) : { data: [] },
       ids('lead').length ? supabaseAdmin.from('leads').select('id, name, phone').in('id', ids('lead')) : { data: [] },
       ids('session').length ? supabaseAdmin.from('sessions').select('id, scheduled_date, scheduled_time').in('id', ids('session')) : { data: [] },
       actorIds.length ? supabaseAdmin.from('users').select('id, name, email').in('id', actorIds) : { data: [] },
@@ -462,7 +464,7 @@ async function accessLog(req, res) {
       };
     };
     const label = new Map([
-      ...(users.data || []).map((u) => [`client:${u.id}`, u.name || u.email]),
+      ...(users.data || []).flatMap((u) => [[`client:${u.id}`, u.name || u.email], [`staff:${u.id}`, u.name || u.email]]),
       ...(leads.data || []).map((l) => [`lead:${l.id}`, l.name || l.phone || 'Lead']),
       ...(sessions.data || []).map((s) => [`session:${s.id}`, `Session ${s.scheduled_date} ${String(s.scheduled_time || '').slice(0, 5)}`]),
     ]);
