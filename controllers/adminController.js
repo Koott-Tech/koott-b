@@ -2317,7 +2317,16 @@ const getRecentUsers = async (req, res) => {
 
 const getRecentBookings = async (req, res) => {
   try {
-    const { data } = await supabaseAdmin.from('sessions').select('*').order('created_at', { ascending: false }).limit(10);
+    // With the client and therapist, so the admin dashboard's Recent Activity can name them.
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 10, 1), 50);
+    const { data, error } = await supabaseAdmin
+      .from('sessions')
+      .select(`*,
+        client:clients(id, first_name, last_name, child_name),
+        psychologist:psychologists!sessions_psychologist_id_fkey(id, first_name, last_name)`)
+      .order('created_at', { ascending: false })
+      .limit(limit);
+    if (error) throw error;
     return res.json(successResponse(data || []));
   } catch (error) {
     return res.status(500).json(errorResponse('Internal server error'));
