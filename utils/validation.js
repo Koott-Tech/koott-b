@@ -21,6 +21,10 @@ const validateClientRegistration = [
   body('password')
     .isLength({ min: 6 })
     .withMessage('Password must be at least 6 characters long'),
+  body('role')
+    .optional()
+    .equals('client')
+    .withMessage('Only client accounts can be created through public registration'),
   handleValidationErrors
 ];
 

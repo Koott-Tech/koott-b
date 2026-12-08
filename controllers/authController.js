@@ -20,14 +20,16 @@ const register = async (req, res) => {
       email = email.trim().toLowerCase();
     }
 
-    // SECURITY FIX: Prevent public registration of admin/superadmin roles
-    // Admin users must be created via /api/superadmin/create-admin (superadmin only)
-    // Superadmin users must be created manually via database or secure setup script
-    if (role === 'admin' || role === 'superadmin') {
+    // Public sign-up (POST /auth/register/client) creates client accounts only.
+    // Any other role (psychologist, finance, hr, ops, admin, ...) is created by
+    // staff through their own protected endpoints. Blocking only admin/superadmin
+    // let anyone self-register as finance, hr, psychologist and so on.
+    if (role !== undefined && role !== 'client') {
       return res.status(403).json(
-        errorResponse('Admin and superadmin accounts cannot be created through public registration. Please contact system administrator.')
+        errorResponse('Only client accounts can be created through public registration.')
       );
     }
+    role = 'client';
 
     // Check if user already exists
     // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
