@@ -485,12 +485,16 @@ const getSessions = async (req, res) => {
           `)
           .eq('client_id', clientId);
 
-        if (status && !isUpcomingFilter && !isPendingFilter) {
+        if (status === 'cancelled') {
+          // Cancel writes 'canceled' (utils/sessionCancel.js); older rows say 'cancelled'
+          query = query.in('status', ['cancelled', 'canceled']);
+        } else if (status && !isUpcomingFilter && !isPendingFilter) {
           // Regular status filter
           query = query.eq('status', status);
         } else if (isUpcomingFilter) {
-          // For upcoming: exclude completed/cancelled/no_show statuses
-          query = query.not('status', 'in', '(completed,cancelled,no_show,noshow)');
+          // For upcoming: exclude sessions that won't happen. Cancel writes 'canceled',
+          // older rows say 'cancelled', and a refunded cancellation becomes 'refunded'.
+          query = query.not('status', 'in', '(completed,cancelled,canceled,refunded,no_show,noshow)');
           // Also filter by date: only sessions from today onwards
           const today = new Date().toISOString().split('T')[0]; // YYYY-MM-DD
           query = query.gte('scheduled_date', today);
@@ -2222,7 +2226,7 @@ const rescheduleSession = async (req, res) => {
     console.log('✅ Session is beyond 24 hours, proceeding with direct reschedule');
 
     // Check if session can be rescheduled (redundant check but catches status changes)
-    if (session.status === 'completed' || session.status === 'cancelled') {
+    if (['completed', 'cancelled', 'canceled', 'refunded'].includes(session.status)) {
       return res.status(400).json(
         errorResponse('Cannot reschedule completed or cancelled sessions')
       );
@@ -3462,7 +3466,7 @@ const getClientPackages = async (req, res) => {
           if (!packageRecord) continue;
 
           const completedSessions = sessionsForPackage.filter(
-            (session) => !['cancelled'].includes(session.status)
+            (session) => !['cancelled', 'canceled', 'refunded'].includes(session.status)
           ).length;
           const earliestSession = sessionsForPackage.reduce((earliest, session) => {
             if (!earliest) return session;

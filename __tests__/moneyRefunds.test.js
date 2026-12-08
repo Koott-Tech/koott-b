@@ -146,6 +146,39 @@ describe('client refund request: PUT /api/clients/sessions/:id/cancel', () => {
   });
 });
 
+describe('a cancelled session leaves "upcoming": GET /api/clients/sessions?status=upcoming', () => {
+  const upcomingIds = async () => {
+    const res = await asClient(request(app).get('/api/clients/sessions?status=upcoming'));
+    expect(res.status).toBe(200);
+    return res.body.data.sessions.map((x) => x.id);
+  };
+
+  it('refunded at once: listed before the cancel, gone after it', async () => {
+    seedPaidSession({ days: 5 });
+    capturedAtRazorpay();
+    refundMade('processed');
+    expect(await upcomingIds()).toContain(SESSION);
+
+    await asClient(request(app).put(`/api/clients/sessions/${SESSION}/cancel`)).send({});
+    expect(fake.rows('sessions')[0].status).toBe('refunded');
+    expect(await upcomingIds()).not.toContain(SESSION);
+  });
+
+  it('refund left for Operations: the session says "canceled" and is gone too', async () => {
+    seedPaidSession({ days: 5 });
+    capturedAtRazorpay();
+    mockRzp.payments.refund.mockRejectedValue({ error: { description: 'Refund failed (test)' } });
+    expect(await upcomingIds()).toContain(SESSION);
+
+    await asClient(request(app).put(`/api/clients/sessions/${SESSION}/cancel`)).send({});
+    expect(fake.rows('sessions')[0].status).toBe('canceled');
+    expect(await upcomingIds()).not.toContain(SESSION);
+
+    const res = await asClient(request(app).get('/api/clients/sessions?status=cancelled'));
+    expect(res.body.data.sessions.map((x) => x.id)).toContain(SESSION);
+  });
+});
+
 describe('refund approve: POST /api/refunds/:id/refund (Operations)', () => {
   it('lists the open request and refunds it through Razorpay', async () => {
     seedPaidSession({ status: 'canceled', refundRequests: [openRequest()] });
