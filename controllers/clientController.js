@@ -822,7 +822,7 @@ const getSessions = async (req, res) => {
         ? (upcomingTotalCount || 0) + assessmentSessions.length
         : (sessionsCount + assessmentCount);
 
-      // A cancellation request waiting for Operations (client cancelled within 48 h):
+      // A cancellation request waiting for Operations (client cancelled within 24 h):
       // the profile shows "Cancellation requested" on that session.
       try {
         const ids = (allSessions || []).map((x) => x.id).filter(Boolean);
@@ -1652,7 +1652,7 @@ const cancelSession = async (req, res) => {
     // 24 h or more before (or nothing paid): refund automatically.
     let refund = null;
     const request = await createRefundRequest({
-      sessionId: session.id, source: 'client', requestedBy: { type: 'client', id: client.id }, reason: reason || 'Cancelled by the client (48 h or more before)',
+      sessionId: session.id, source: 'client', requestedBy: { type: 'client', id: client.id }, reason: reason || 'Cancelled by the client (24 h or more before)',
     });
     if (request && request.razorpay_payment_id) {
       try {

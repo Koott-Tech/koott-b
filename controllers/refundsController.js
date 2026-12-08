@@ -4,7 +4,7 @@
  * Two kinds of request share the table:
  *   refund          the session is already cancelled; the money goes back when Operations
  *                   presses Refund (staff "Cancel & refund", or an automatic refund that failed)
- *   cancel request  source 'client_request': the client asked to cancel within 48 h of the
+ *   cancel request  source 'client_request': the client asked to cancel within 24 h of the
  *                   session. The session stays booked until Operations decides:
  *                     Refund            → cancel the session and refund (Razorpay)
  *                     Cancel, no refund → cancel the session, keep the money (late-cancel policy)
@@ -17,7 +17,7 @@
  *   POST /api/refunds/:id/reject    { note }     (refund: no refund · cancel request: keep the session)
  *   POST /api/refunds/:id/manual    { amount, note } refunded outside Razorpay
  *
- * executeRefund is also used for the automatic refund when a client cancels 48 h+ ahead.
+ * executeRefund is also used for the automatic refund when a client cancels 24 h+ ahead.
  */
 const { supabaseAdmin } = require('../config/supabase');
 const { personOf, UUID_RE } = require('../utils/staffRoles');
@@ -99,7 +99,7 @@ async function list(req, res) {
           payment: pay ? { amount: Number(pay.amount) || 0, status: pay.status, method: pay.payment_method, paidAt: pay.created_at, orderId: pay.razorpay_order_id } : null,
           requestedBy: ['client', 'client_request'].includes(r.source) ? 'The client' : r.source === 'system' ? 'Found automatically'
             : people[key(r.requested_by_type, r.requested_by_id)]?.name || 'Staff',
-          decidedBy: r.decided_by ? people[key('user', r.decided_by)]?.name || null : (r.decision_note && r.status === 'refunded' ? 'Automatic (48 h+ before the session)' : null),
+          decidedBy: r.decided_by ? people[key('user', r.decided_by)]?.name || null : (r.decision_note && r.status === 'refunded' ? 'Automatic (24 h+ before the session)' : null),
           canRefund: Boolean(r.razorpay_payment_id) && ['pending', 'failed'].includes(r.status),
         };
       }),
@@ -253,7 +253,7 @@ async function cancelOnly(req, res) {
     const c = await cancelIfStillBooked(r);
     if (!c.ok) return fail(res, 409, c.message);
     await tellClient(r.client_id, 'Your Koott session is cancelled',
-      `<p>Your session has been cancelled as you asked. As it was within 48 hours of the session, it is not refunded.</p><p>${esc(note)}</p>`);
+      `<p>Your session has been cancelled as you asked. As it was within 24 hours of the session, it is not refunded.</p><p>${esc(note)}</p>`);
     return ok(res, { request: data[0] });
   } catch (e) {
     return handle(res, e, 'update the request');

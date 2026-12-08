@@ -1,7 +1,7 @@
 /**
  * Cancel one session the same way everywhere: status, the therapist's Google Calendar
  * event removed (the slot reopens), and the cancellation emails to client and therapist.
- * Used by the client's Cancel (48 h rule) and by Operations approving a cancellation
+ * Used by the client's Cancel (24 h rule) and by Operations approving a cancellation
  * request. Calendar and email problems never stop the cancellation.
  */
 const { supabaseAdmin } = require('../config/supabase');
