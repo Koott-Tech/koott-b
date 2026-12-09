@@ -321,196 +321,21 @@ app.get('/api/oauth2/callback', async (req, res) => {
 
 
 
-// Public endpoint to get all psychologists (no authentication required)
-const formatPublicPsychologist = (psych) => {
-  if (!psych) return null;
-
-  let extractedPrice = psych.individual_session_price;
-  if (!extractedPrice) {
-    const priceMatch = psych.description?.match(/Individual Session Price: [₹\$](\d+(?:\.\d+)?)/);
-    extractedPrice = priceMatch ? parseInt(priceMatch[1]) : null;
-  }
-
-  // OPTIMIZED: Removed languages_json processing (not displayed on frontend)
-  // Default languages for all psychologists (if needed in future)
-  const defaultLanguages = ['English', 'Malayalam'];
-  // The therapist's own languages (migration 0020) when they are filled in.
-  const languages = Array.isArray(psych.languages) && psych.languages.length ? psych.languages : null;
-  const mergedLanguagesJson = JSON.stringify(languages || defaultLanguages);
-
-  return {
-    id: psych.id,
-    name: `${psych.first_name} ${psych.last_name}`.trim(),
-    first_name: psych.first_name,
-    last_name: psych.last_name,
-    email: psych.email,
-    area_of_expertise: psych.area_of_expertise || [],
-    personality_traits: [],
-    experience_years: psych.experience_years || 0,
-    designation: psych.designation || '',
-    languages_json: mergedLanguagesJson,
-    languages: languages || defaultLanguages,
-    description: psych.description || 'Professional psychologist dedicated to helping clients achieve mental wellness.',
-    card_intro: psych.card_intro || '',
-    profile_picture_url: null,
-    cover_image_url: psych.cover_image_url,
-    price: extractedPrice,
-    specialist_category: psych.specialist_category ?? null,
-    better_parent_pricing: psych.better_parent_pricing ?? null,
-    session_modes: psych.session_modes?.length ? psych.session_modes : ['online']
-    // OPTIMIZED: Removed unused fields (phone, ug_college, pg_college, phd_college, faq fields)
-  };
-};
-
-// Lightweight card shape for public psychologist lists (reduced JSON payload)
-const formatPublicPsychologistCard = (psych) => {
-  const full = formatPublicPsychologist(psych);
-  if (!full) return null;
-
-  const fullDesc = full.description || '';
-  const short =
-    fullDesc.length > 160 ? `${fullDesc.slice(0, 157)}...` : fullDesc;
-
-  return {
-    id: full.id,
-    name: full.name,
-    first_name: full.first_name,
-    last_name: full.last_name,
-    designation: full.designation,
-    experience_years: full.experience_years,
-    cover_image_url: full.cover_image_url,
-    price: full.price,
-    short_description: short,
-    card_intro: full.card_intro,
-    description: full.description || fullDesc,
-    personality_traits: [],
-    area_of_expertise: full.area_of_expertise || [],
-    specialist_category: full.specialist_category ?? null,
-    session_modes: full.session_modes,
-    languages: full.languages,
-  };
-};
+// Public shapes of a psychologist (full profile and list card): utils/publicPsychologistFormat.js
+const { formatPublicPsychologist } = require('./utils/publicPsychologistFormat');
 
 // Public read-only answers are cached briefly (utils/cache.js cachePublic); any successful
 // write — booking, payment, admin/CMS edit — clears that cache so changes show at once.
 const { cachePublic, clearPublicCacheOnWrite } = require('./utils/cache');
 app.use('/api', clearPublicCacheOnWrite);
 
-// ... existing /api/public/psychologists route (use helper)
+// The public therapist list, and one therapist by URL slug (listed or kept only so an old
+// koott.in URL still opens): controllers/publicPsychologistsController.js.
 // Long TTLs are safe: any successful write clears these (clearPublicCacheOnWrite). Only
 // data that changes with the clock (next availability, free slots) keeps a short one.
-app.get('/api/public/psychologists', cachePublic(10 * 60 * 1000), async (req, res) => {
-  try {
-    const { supabaseAdmin } = require('./config/supabase');
-
-    // Filter out assessment psychologist
-    const assessmentEmail = (process.env.FREE_ASSESSMENT_PSYCHOLOGIST_EMAIL || 'assessment.koott@gmail.com').toLowerCase();
-    
-    // Use supabaseAdmin to bypass RLS (public endpoint, backend handles auth logic)
-    // Only show active psychologists on client-facing pages
-    // OPTIMIZED: Removed unused fields (ug_college, pg_college, phd_college, phone, languages_json, faq fields)
-    // Description kept for modal view, but could be lazy-loaded in future optimization
-    const listColumns = `
-        id,
-        email,
-        first_name,
-        last_name,
-        area_of_expertise,
-        description,
-        card_intro,
-        experience_years,
-        cover_image_url,
-        individual_session_price,
-        display_order,
-        created_at,
-        designation,
-        specialist_category,
-        better_parent_pricing,
-        session_modes,
-        languages
-      `;
-    const fetchList = (columns) => supabaseAdmin
-      .from('psychologists')
-      .select(columns)
-      .neq('email', assessmentEmail)
-      .eq('is_active', true) // Only show active psychologists on client-facing pages
-      .order('created_at', { ascending: false });
-
-    let { data: psychologists, error: psychologistsError } = await fetchList(listColumns);
-    // card_intro comes from migration 0003. Until that has been run, list without it
-    // rather than taking the whole listing down.
-    if (psychologistsError?.code === '42703' && /card_intro/.test(psychologistsError.message || '')) {
-      console.warn('psychologists.card_intro is missing — run supabase/migrations/0003_psychologist_card_intro.sql');
-      ({ data: psychologists, error: psychologistsError } = await fetchList(listColumns.replace(/\s*card_intro,/, '')));
-    }
-
-    if (psychologistsError) {
-      console.error('Error fetching psychologists:', psychologistsError);
-      throw new Error('Failed to fetch psychologists');
-    }
-
-    if (psychologists && psychologists.length > 0) {
-      console.log('📊 Display orders before sorting:', psychologists.map(p => ({
-        name: `${p.first_name} ${p.last_name}`,
-        display_order: p.display_order,
-        created_at: p.created_at
-      })));
-      
-      psychologists.sort((a, b) => {
-        const aOrder = a.display_order !== null && a.display_order !== undefined ? a.display_order : null;
-        const bOrder = b.display_order !== null && b.display_order !== undefined ? b.display_order : null;
-        
-        if (aOrder !== null && bOrder === null) return -1;
-        if (aOrder === null && bOrder !== null) return 1;
-        
-        if (aOrder !== null && bOrder !== null) {
-          if (aOrder !== bOrder) {
-            return aOrder - bOrder;
-          }
-          const dateA = new Date(a.created_at);
-          const dateB = new Date(b.created_at);
-          return dateB - dateA;
-        }
-        const dateA = new Date(a.created_at);
-        const dateB = new Date(b.created_at);
-        return dateB - dateA;
-      });
-      
-      console.log('📊 Display orders after sorting:', psychologists.map(p => ({
-        name: `${p.first_name} ${p.last_name}`,
-        display_order: p.display_order,
-        created_at: p.created_at
-      })));
-    }
-
-    console.log('Successfully fetched psychologists:', psychologists?.length || 0);
-
-    const formattedPsychologists = psychologists
-      .map(formatPublicPsychologistCard)
-      .filter(Boolean);
-
-    // Set cache headers for egress reduction (5 minutes browser cache, 1 hour CDN)
-    res.set({
-      'Cache-Control': 'public, max-age=300, s-maxage=3600',
-      'ETag': `"psychologists-${Date.now()}"`
-    });
-
-    res.json({
-      success: true,
-      data: {
-        psychologists: formattedPsychologists,
-        cache_version: Date.now() // Include cache version for frontend cache invalidation
-      }
-    });
-  } catch (error) {
-    console.error('Error fetching psychologists:', error);
-    res.status(500).json({
-      success: false,
-      error: 'Failed to fetch psychologists',
-      message: error.message
-    });
-  }
-});
+const publicPsychologists = require('./controllers/publicPsychologistsController');
+app.get('/api/public/psychologists', cachePublic(10 * 60 * 1000), publicPsychologists.list);
+app.get('/api/public/psychologists/by-slug/:slug', cachePublic(10 * 60 * 1000), publicPsychologists.bySlug);
 
 // Card order for the public therapist lists — therapist ids and their next free
 // time only (group membership stays internal). ?list=booking applies the admin's
