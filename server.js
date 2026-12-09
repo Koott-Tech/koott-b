@@ -10,7 +10,8 @@ const {
 const securityMonitor = require('./utils/securityMonitor');
 // Load .env from backend directory so it works regardless of where you run the server from
 const path = require('path');
-require('dotenv').config({ path: path.join(__dirname, '.env') });
+// quiet: dotenv 17+ prints an "injected env" line on every start; dotenv 16 printed nothing.
+require('dotenv').config({ path: path.join(__dirname, '.env'), quiet: true });
 
 const authRoutes = require('./routes/auth');
 const clientRoutes = require('./routes/clients');
