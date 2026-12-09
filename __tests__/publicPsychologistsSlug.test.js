@@ -2,9 +2,13 @@
  * Public therapist list and lookup by URL slug (story 15.1 follow-up, migration 0041):
  *   GET /api/public/psychologists               listed therapists, now with slug / seo_title / seo_description
  *   GET /api/public/psychologists/by-slug/:slug one therapist, listed or not (bookable: false), 404 when unknown
- * Neither returns contact or login fields.
+ *   GET /api/public/psychologists/:id/details   the full profile
+ * None returns contact, login or calendar fields (email, phone, user_id, Google tokens...).
  */
 jest.mock('../config/supabase', () => require('./support/fakeSupabase.cjs').mockModule());
+jest.mock('../utils/therapistStats', () => ({
+  profileStats: jest.fn(async () => ({ sessions_done: 12, clients_helped: 5, reviews: [] })),
+}));
 const fs = require('fs');
 const path = require('path');
 const request = require('supertest');
@@ -15,10 +19,14 @@ const ctrl = require('../controllers/publicPsychologistsController');
 const app = express();
 app.get('/api/public/psychologists', ctrl.list);
 app.get('/api/public/psychologists/by-slug/:slug', ctrl.bySlug);
+app.get('/api/public/psychologists/:psychologistId/details', ctrl.details);
 
 // Columns that must never leave the server on a public answer.
 const PRIVATE = ['email', 'phone', 'password_hash', 'google_id', 'user_id', 'google_calendar_credentials',
-  'private_note_password_hash', 'is_active', 'working_hours', 'therapist_group_id', 'employment_type'];
+  'private_note_password_hash', 'is_active', 'working_hours', 'therapist_group_id', 'employment_type',
+  'phone_number', 'google_calendar_id', 'google_access_token', 'google_refresh_token'];
+// None of the seeded private values may appear anywhere in a public answer, under any key.
+const PRIVATE_VALUES = ['therapists.koott.invalid', '+910000000000', 'refresh_token', 'hash2', 'gid', 'uid-secret', 'ya29.'];
 
 const row = (over) => ({
   id: over.id,
@@ -28,8 +36,8 @@ const row = (over) => ({
   phone: '+910000000000',
   password_hash: 'hash',
   google_id: 'gid',
-  user_id: 'uid',
-  google_calendar_credentials: { refresh_token: 'x' },
+  user_id: 'uid-secret',
+  google_calendar_credentials: { refresh_token: 'x', access_token: 'ya29.x' },
   private_note_password_hash: 'hash2',
   working_hours: null,
   therapist_group_id: null,
@@ -63,7 +71,11 @@ beforeEach(() => {
   });
 });
 
-const noPrivate = (obj) => PRIVATE.forEach((k) => expect(obj).not.toHaveProperty(k));
+const noPrivate = (obj) => {
+  PRIVATE.forEach((k) => expect(obj).not.toHaveProperty(k));
+  const text = JSON.stringify(obj);
+  PRIVATE_VALUES.forEach((v) => expect(text).not.toContain(v));
+};
 
 describe('GET /api/public/psychologists', () => {
   it('carries slug, seo_title and seo_description for each listed therapist, in the same envelope', async () => {
@@ -137,7 +149,36 @@ describe('GET /api/public/psychologists/by-slug/:slug', () => {
   });
 });
 
+describe('GET /api/public/psychologists/:id/details', () => {
+  it('returns the full profile with no email, phone, user_id, login or Google fields', async () => {
+    const res = await request(app).get('/api/public/psychologists/listed/details');
+    expect(res.status).toBe(200);
+    const p = res.body.data.psychologist;
+    expect(p).toMatchObject({ id: 'listed', name: 'Liana Sameer', slug: 'fathima-liana', experience_years: 3, sessions_done: 12 });
+    expect(p).toHaveProperty('faq_question_1');
+    expect(p).toHaveProperty('approaches');
+    noPrivate(p);
+  });
+
+  it('the same for a not-listed therapist', async () => {
+    const res = await request(app).get('/api/public/psychologists/hidden/details');
+    expect(res.status).toBe(200);
+    noPrivate(res.body.data.psychologist);
+  });
+
+  it('404 for an unknown id', async () => {
+    const res = await request(app).get('/api/public/psychologists/nobody/details');
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ success: false, error: 'Psychologist not found' });
+  });
+});
+
 describe('server.js wiring', () => {
+  it('serves details from the controller (no inline handler left that could leak a row)', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+    expect(src).toMatch(/app\.get\('\/api\/public\/psychologists\/:psychologistId\/details', cachePublic\([^)]*\), publicPsychologists\.details\)/);
+  });
+
   it('serves both paths from the controller, cached like the other public reads', () => {
     const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
     expect(src).toMatch(/app\.get\('\/api\/public\/psychologists', cachePublic\([^)]*\), publicPsychologists\.list\)/);

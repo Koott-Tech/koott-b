@@ -33,7 +33,7 @@ const formatPublicPsychologist = (psych) => {
     name: `${psych.first_name} ${psych.last_name}`.trim(),
     first_name: psych.first_name,
     last_name: psych.last_name,
-    email: psych.email,
+    // No email, phone, user_id, login or calendar fields: these answers need no login.
     area_of_expertise: psych.area_of_expertise || [],
     personality_traits: [],
     experience_years: psych.experience_years || 0,

@@ -321,8 +321,6 @@ app.get('/api/oauth2/callback', async (req, res) => {
 
 
 
-// Public shapes of a psychologist (full profile and list card): utils/publicPsychologistFormat.js
-const { formatPublicPsychologist } = require('./utils/publicPsychologistFormat');
 
 // Public read-only answers are cached briefly (utils/cache.js cachePublic); any successful
 // write — booking, payment, admin/CMS edit — clears that cache so changes show at once.
@@ -398,73 +396,8 @@ app.get('/api/public/psychologists/cache-version', async (req, res) => {
   }
 });
 
-app.get('/api/public/psychologists/:psychologistId/details', cachePublic(10 * 60 * 1000), async (req, res) => {
-  try {
-    const { supabaseAdmin } = require('./config/supabase');
-    const { psychologistId } = req.params;
-
-    // Use supabaseAdmin to bypass RLS (public endpoint, backend handles auth logic)
-    const { data: psychologist, error } = await supabaseAdmin
-      .from('psychologists')
-      .select(`
-        *,
-        individual_session_price
-      `)
-      .eq('id', psychologistId)
-      .single();
-
-    if (error || !psychologist) {
-      console.error('Error fetching psychologist details:', error);
-      return res.status(404).json({
-        success: false,
-        error: 'Psychologist not found'
-      });
-    }
-
-    const formattedPsychologist = formatPublicPsychologist(psychologist);
-    // Include FAQ + education (studies) + area_of_expertise for profile page (list omits these for payload size)
-    Object.assign(formattedPsychologist, {
-      faq_question_1: psychologist.faq_question_1 ?? null,
-      faq_answer_1: psychologist.faq_answer_1 ?? null,
-      faq_question_2: psychologist.faq_question_2 ?? null,
-      faq_answer_2: psychologist.faq_answer_2 ?? null,
-      faq_question_3: psychologist.faq_question_3 ?? null,
-      faq_answer_3: psychologist.faq_answer_3 ?? null,
-      ug_college: psychologist.ug_college ?? null,
-      pg_college: psychologist.pg_college ?? null,
-      mphil_college: psychologist.mphil_college ?? null,
-      phd_college: psychologist.phd_college ?? null,
-      area_of_expertise: psychologist.area_of_expertise ?? formattedPsychologist.area_of_expertise ?? [],
-      specialist_category: psychologist.specialist_category ?? null,
-      better_parent_pricing: psychologist.better_parent_pricing ?? null,
-      // The Koott 2.0 profile blocks (SQL 0031). Sent parsed, so the page does not have to
-      // know the stored line format; absent columns simply come back empty.
-      registration_number: psychologist.registration_number ?? null,
-      intro_video_url: psychologist.intro_video_url ?? null,
-      intro_video_thumb: psychologist.intro_video_thumb ?? null,
-      ...require('./utils/profileLists').profileLists(psychologist)
-    });
-
-    // The design's two numbers and its reviews (tracker K-165, K-171), counted from
-    // completed sessions. This answer is cached for ten minutes, so the counting runs
-    // at most that often per therapist.
-    Object.assign(formattedPsychologist, await require('./utils/therapistStats').profileStats(psychologistId));
-
-    res.json({
-      success: true,
-      data: {
-        psychologist: formattedPsychologist
-      }
-    });
-  } catch (error) {
-    console.error('Error fetching psychologist details:', error);
-    res.status(500).json({
-      success: false,
-      error: 'Failed to fetch psychologist details',
-      message: error.message
-    });
-  }
-});
+// One therapist's full public profile, by id: controllers/publicPsychologistsController.js.
+app.get('/api/public/psychologists/:psychologistId/details', cachePublic(10 * 60 * 1000), publicPsychologists.details);
 
 // Public psychologist packages endpoint
 app.get('/api/public/psychologists/:psychologistId/packages', cachePublic(10 * 60 * 1000), async (req, res) => {

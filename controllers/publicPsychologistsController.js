@@ -4,19 +4,24 @@
  *   GET /api/public/psychologists              the listed therapists (is_active), as cards.
  *                                              Moved here from server.js; same path, query and
  *                                              envelope, plus slug / seo_title / seo_description.
+ *   GET /api/public/psychologists/:id/details  one therapist's full profile (education, FAQs,
+ *                                              profile lists, counts and reviews). Moved here
+ *                                              from server.js; no email since 15.1 follow-up.
  *   GET /api/public/psychologists/by-slug/:slug one therapist by public URL slug (migration 0041),
  *                                              listed or not: a profile kept only so its old
  *                                              koott.in URL still opens (is_active = false) is
  *                                              found too, with bookable: false. 404 when unknown.
  *
- * Both return the same card fields (utils/publicPsychologistFormat.js), never contact or
- * login fields. The free-assessment account is never returned.
+ * All answers are built from whitelists (utils/publicPsychologistFormat.js): never email,
+ * phone, user_id, password, Google or calendar fields. The free-assessment account is never returned.
  */
 const { supabaseAdmin } = require('../config/supabase');
-const { formatPublicPsychologistCard } = require('../utils/publicPsychologistFormat');
+const { formatPublicPsychologist, formatPublicPsychologistCard } = require('../utils/publicPsychologistFormat');
+const { profileLists } = require('../utils/profileLists');
+const { profileStats } = require('../utils/therapistStats');
 
 const LIST_COLUMNS = [
-  'id', 'email', 'first_name', 'last_name', 'area_of_expertise', 'description', 'card_intro',
+  'id', 'first_name', 'last_name', 'area_of_expertise', 'description', 'card_intro',
   'experience_years', 'cover_image_url', 'individual_session_price', 'display_order', 'created_at',
   'designation', 'specialist_category', 'better_parent_pricing', 'session_modes', 'languages',
   'slug', 'seo_title', 'seo_description',
@@ -125,4 +130,55 @@ async function bySlug(req, res) {
   }
 }
 
-module.exports = { list, bySlug, LIST_COLUMNS, SLUG_RE };
+/** The full public profile, by id. */
+async function details(req, res) {
+  try {
+    const { psychologistId } = req.params;
+    const { data: psychologist, error } = await supabaseAdmin
+      .from('psychologists')
+      .select('*')
+      .eq('id', psychologistId)
+      .single();
+
+    if (error || !psychologist) {
+      if (error && error.code !== 'PGRST116' && error.code !== '22P02') console.error('Error fetching psychologist details:', error.message);
+      return res.status(404).json({ success: false, error: 'Psychologist not found' });
+    }
+
+    const formattedPsychologist = formatPublicPsychologist(psychologist);
+    // Include FAQ + education (studies) + area_of_expertise for profile page (list omits these for payload size)
+    Object.assign(formattedPsychologist, {
+      faq_question_1: psychologist.faq_question_1 ?? null,
+      faq_answer_1: psychologist.faq_answer_1 ?? null,
+      faq_question_2: psychologist.faq_question_2 ?? null,
+      faq_answer_2: psychologist.faq_answer_2 ?? null,
+      faq_question_3: psychologist.faq_question_3 ?? null,
+      faq_answer_3: psychologist.faq_answer_3 ?? null,
+      ug_college: psychologist.ug_college ?? null,
+      pg_college: psychologist.pg_college ?? null,
+      mphil_college: psychologist.mphil_college ?? null,
+      phd_college: psychologist.phd_college ?? null,
+      area_of_expertise: psychologist.area_of_expertise ?? formattedPsychologist.area_of_expertise ?? [],
+      specialist_category: psychologist.specialist_category ?? null,
+      better_parent_pricing: psychologist.better_parent_pricing ?? null,
+      // The Koott 2.0 profile blocks (SQL 0031). Sent parsed, so the page does not have to
+      // know the stored line format; absent columns simply come back empty.
+      registration_number: psychologist.registration_number ?? null,
+      intro_video_url: psychologist.intro_video_url ?? null,
+      intro_video_thumb: psychologist.intro_video_thumb ?? null,
+      ...profileLists(psychologist),
+    });
+
+    // The design's two numbers and its reviews (tracker K-165, K-171), counted from
+    // completed sessions. This answer is cached for ten minutes, so the counting runs
+    // at most that often per therapist.
+    Object.assign(formattedPsychologist, await profileStats(psychologistId));
+
+    res.json({ success: true, data: { psychologist: formattedPsychologist } });
+  } catch (error) {
+    console.error('Error fetching psychologist details:', error.message);
+    res.status(500).json({ success: false, error: 'Failed to fetch psychologist details', message: error.message });
+  }
+}
+
+module.exports = { list, bySlug, details, LIST_COLUMNS, SLUG_RE };
