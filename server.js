@@ -58,6 +58,9 @@ const PORT = process.env.PORT || 5001;
 // true avoids express-rate-limit ERR_ERL_PERMISSIVE_TRUST_PROXY (trust proxy true
 // would allow clients to spoof X-Forwarded-For and bypass IP-based rate limiting).
 app.set('trust proxy', 1);
+// Express 5 parses ?a[b]=1 and ?ids[]=1 with Node's simple parser by default; Express 4
+// used qs ("extended"). Kept on qs so every query string reads as it always has.
+app.set('query parser', 'extended');
 
 // Initialize advanced security middleware
 const {
@@ -214,6 +217,12 @@ app.use(express.json({
   }
 }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+// Express 5 leaves req.body undefined when nothing was parsed (no body, or a type the
+// parsers skip); Express 4 gave {}. Handlers read req.body directly, so keep {}.
+app.use((req, _res, next) => {
+  if (req.body === undefined) req.body = {};
+  next();
+});
 
 // Static files for uploads
 app.use('/uploads', express.static('uploads'));
@@ -658,7 +667,7 @@ if (process.env.NODE_ENV === 'development' && process.env.ENABLE_DEBUG_ROUTES ==
   });
 } else {
   // In production, return 404 for debug endpoints
-  app.use('/api/debug/*', (req, res) => {
+  app.use('/api/debug/{*splat}', (req, res) => {
     res.status(404).json({
       error: 'Not found',
       message: 'Debug endpoints are not available in production'
@@ -730,8 +739,8 @@ app.use('/api/blog-calendar', require('./routes/blogCalendar'));
 app.use('/api/training', require('./routes/training'));
 app.use('/api/refunds', require('./routes/refunds'));
 
-// 404 handler
-app.use('*', (req, res) => {
+// 404 handler (no path: every request no route answered)
+app.use((req, res) => {
   res.status(404).json({ 
     error: 'Route not found',
     message: `Cannot ${req.method} ${req.originalUrl}`
@@ -774,7 +783,10 @@ process.on('uncaughtException', (err) => {
 });
 
 // Start server
-app.listen(PORT, () => {
+app.listen(PORT, (err) => {
+  // Express 5 hands a listen error (e.g. port in use) to this callback; Express 4 let it
+  // crash the process. Rethrown, it still does (uncaughtException handler above exits).
+  if (err) throw err;
 console.log(`🚀 Koott Backend running on port ${PORT}`);
   console.log(`📊 Health check: http://localhost:${PORT}/health`);
   console.log(`🔐 Environment: ${process.env.NODE_ENV}`);

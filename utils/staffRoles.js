@@ -127,11 +127,21 @@ function adminRouteGate(req, res, next) {
  */
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/**
+ * Pin req.query with role=client for the rest of this request. Express 5 parses req.query
+ * afresh on every read, so `req.query.role = 'client'` would be lost and the list widened.
+ */
+function limitQueryToClients(req) {
+  Object.defineProperty(req, 'query', {
+    value: { ...req.query, role: 'client' }, writable: true, configurable: true, enumerable: true,
+  });
+}
+
 async function clientsOnly(req, res, next) {
   if (ADMINS.includes(req.user?.role)) return next();
-  if (req.method === 'GET' && req.path === '/users') { req.query.role = 'client'; return next(); }
+  if (req.method === 'GET' && req.path === '/users') { limitQueryToClients(req); return next(); }
   // Search and "recent users" list every login: non-admins see clients only.
-  if (req.method === 'GET' && req.path === '/search/users') { req.query.role = 'client'; return next(); }
+  if (req.method === 'GET' && req.path === '/search/users') { limitQueryToClients(req); return next(); }
   if (req.method === 'GET' && req.path === '/recent-users') { req.clientsOnly = true; return next(); }
   if (req.method === 'POST' && req.path === '/users') {
     if (req.body && req.body.role && req.body.role !== 'client') return res.status(403).json({ success: false, message: 'Only client accounts can be created here.' });

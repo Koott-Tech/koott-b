@@ -46,6 +46,7 @@ function buildApp(mounts) {
   const express = require('express');
   const app = express();
   app.set('trust proxy', 1); // as server.js: req.ip from X-Forwarded-For (rate limits key on it)
+  app.set('query parser', 'extended'); // as server.js (qs, as Express 4 did)
   // Same parser options as server.js ("Body parsing middleware").
   app.use(express.json({
     limit: '10mb',
@@ -54,6 +55,7 @@ function buildApp(mounts) {
     },
   }));
   app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+  app.use((req, _res, next) => { if (req.body === undefined) req.body = {}; next(); }); // as server.js
   Object.entries(mounts).forEach(([path, router]) => app.use(path, router));
   return app;
 }

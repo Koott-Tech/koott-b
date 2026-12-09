@@ -6,8 +6,8 @@
  *   - /api/debug/* (named wildcards in Express 5) and the catch-all 404
  *   - a write sent with no body (Express 5 leaves req.body undefined) → today's validation error
  *   - an async handler that throws → the error handler: 500, generic message, no stack.
- *     On Express 4 the request hangs (nothing catches the rejected promise), so that one test
- *     is `test.failing` until the Express commit flips it to a normal test.
+ *     On Express 4 the request hung (nothing caught the rejected promise), so that test was
+ *     `test.failing` until the Express 5 commit flipped it to a normal test.
  *   - uploads (multer 1 → 2): a valid file is accepted; an oversized or wrong-type file refused
  *   - rate limits (express-rate-limit 7 → 8): over the limit from one IP → 429, another IP
  *     is not limited, and behind one proxy hop (trust proxy 1, as server.js) the key is the
@@ -30,11 +30,12 @@ jest.mock('../utils/securityNotifications', () => stub()); // the 429 handler's 
 jest.mock('../routes/tags', () => {
   const router = require('express').Router();
   const asyncThrows = async () => { throw new Error('db password=hunter2 at /srv/internal.js:42'); };
-  // The same rejected promise goes back to Express (Express 5 sends it to the error
-  // handler). The extra .catch only marks it observed, as server.js's unhandledRejection
-  // logger does in production, so Jest does not count it as a crash on Express 4.
+  // The same rejected promise goes back to Express, which sends it to the error handler.
+  // The extra .catch only marks it observed (as server.js's unhandledRejection logger did
+  // in production on Express 4), so Jest never counts it as a crash.
   router.get('/async-throws', (req, res, next) => { const p = asyncThrows(req, res, next); p.catch(() => {}); return p; });
   router.get('/sync-throws', () => { throw new Error('db password=hunter2 at /srv/internal.js:42'); });
+  router.get('/echo-query', (req, res) => res.json(req.query));
   return router;
 });
 
@@ -97,6 +98,14 @@ describe('debug wildcard and the catch-all 404 answer as today', () => {
   });
 });
 
+describe('query strings parse as on Express 4 (qs: nested keys and [] arrays)', () => {
+  it('?a[b]=1&ids[]=x&ids[]=y&n=2&n=3 → nested object and arrays', async () => {
+    const res = await from(request(srv).get('/api/tags/echo-query?a[b]=1&ids[]=x&ids[]=y&n=2&n=3&q=caf%C3%A9'));
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ a: { b: '1' }, ids: ['x', 'y'], n: ['2', '3'], q: 'café' });
+  });
+});
+
 describe('a write sent with no body answers as today (validation error, not a 500)', () => {
   const emailRequired = { success: false, message: 'Email is required', error: null, statusCode: 400 };
   const loginInvalid = expect.objectContaining({ error: 'Validation Error', message: 'Please check your input' });
@@ -142,9 +151,9 @@ describe('a throwing handler reaches the error handler: 500, generic message, no
     noInternals(res);
   });
 
-  // Express 4: the rejected promise is never caught and the request hangs until the timeout.
-  // Flipped to a normal test in the Express 5 commit.
-  test.failing('async throw → 500 generic, no stack or internal text', async () => {
+  // Express 4 never answered this (the rejected promise was lost and the request hung);
+  // Express 5 passes it to the error handler.
+  it('async throw → 500 generic, no stack or internal text', async () => {
     const res = await from(request(srv).get('/api/tags/async-throws').timeout({ response: 1500, deadline: 2000 }));
     expect(res.status).toBe(500);
     expect(res.body).toEqual(GENERIC_500);
