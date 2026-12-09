@@ -19,6 +19,7 @@ const availabilityService = require('../utils/availabilityCalendarService');
 const meetLinkService = require('../utils/meetLinkService');
 const { getMeetEventDurationMinutes } = require('../utils/sessionMeetDuration');
 const userInteractionLogger = require('../utils/userInteractionLogger');
+const { ensureBookableTherapist } = require('../utils/bookableTherapist');
 const {
   buildKoottSessionDescription,
   buildKoottSessionTitle,
@@ -1956,6 +1957,9 @@ const rescheduleSession = async (req, res) => {
       );
     }
 
+    // A switched-off therapist takes no new times, moved sessions included.
+    if (!(await ensureBookableTherapist(res, session.psychologist_id))) return;
+
     // Check if session can be rescheduled
     // Allow both 'booked' and 'rescheduled' sessions to be rescheduled again
     // Free assessment sessions can also be rescheduled if they're booked or already rescheduled
@@ -3679,6 +3683,7 @@ const bookRemainingSession = async (req, res) => {
     }
 
     const psychologistId = clientPackage.package.psychologist_id;
+    if (!(await ensureBookableTherapist(res, psychologistId))) return;
 
     // The start must be a free start for this package's session length — individual 50 min,
     // couple 80 min, 10-min break after each (utils/sessionSlots.js). Packages outside those
@@ -4104,6 +4109,8 @@ const reserveTimeSlot = async (req, res) => {
     console.log('   - User ID:', userId);
     console.log('   - User Role:', req.user.role);
 
+    if (!(await ensureBookableTherapist(res, psychologist_id))) return;
+
     // Check if time slot is available
     console.log('🔍 Step 2: Checking time slot availability...');
     // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
@@ -4520,6 +4527,8 @@ const bookSessionWithCredit = async (req, res) => {
         errorResponse('This payment credit is not valid for the selected psychologist')
       );
     }
+
+    if (!(await ensureBookableTherapist(res, psychologist_id))) return;
 
     // Check time slot availability — for this credit's session length (individual 50 min,
     // couple 80 min, 10-min break after each). Non-standard packages keep the hourly check.

@@ -51,6 +51,18 @@ const holdSlot = async ({ psychologistId, clientId, scheduledDate, scheduledTime
       retryCount
     });
 
+    // An inactive (or unknown) therapist can't be held, whoever calls this.
+    const { checkBookableTherapist, THERAPIST_NOT_BOOKABLE, NOT_BOOKABLE_MESSAGE } = require('../utils/bookableTherapist');
+    const bookable = await checkBookableTherapist(psychologistId);
+    if (!bookable.ok) {
+      return {
+        success: false,
+        notBookable: bookable.status === 404,
+        code: bookable.status === 404 ? THERAPIST_NOT_BOOKABLE : undefined,
+        error: bookable.status === 404 ? NOT_BOOKABLE_MESSAGE : bookable.body.message
+      };
+    }
+
     // Calculate expiry time (5 minutes from now)
     const slotExpiresAt = new Date();
     slotExpiresAt.setMinutes(slotExpiresAt.getMinutes() + SLOT_HOLD_DURATION_MINUTES);

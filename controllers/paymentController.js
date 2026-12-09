@@ -20,6 +20,7 @@ const couponService = require('../services/couponService');
 const { isValidZone, saveClientTimeZone } = require('../utils/clientTimeZone');
 const { normalizePhone, phoneFromToken } = require('../utils/phoneVerification');
 const { classifyFailedAttempt } = require('../utils/paymentAttempts');
+const { ensureBookableTherapist } = require('../utils/bookableTherapist');
 
 // Where "booking failed after payment" / risk-check alerts go (set in .env).
 const PAYMENT_ALERT_EMAIL = process.env.PAYMENT_ALERT_EMAIL || process.env.COMPANY_ADMIN_EMAIL;
@@ -800,6 +801,10 @@ const createPaymentOrder = async (req, res) => {
       });
     }
 
+    // Only an active (is_active) therapist can be paid for: checked before any coupon,
+    // Razorpay order, slot lock or payment row (utils/bookableTherapist.js).
+    if (!(await ensureBookableTherapist(res, psychologistId))) return;
+
     // SECURITY FIX: Server-side price validation
     // Validate amount against package/psychologist pricing
     let expectedPrice = null;
@@ -1087,6 +1092,18 @@ const createPaymentOrder = async (req, res) => {
         if (slotLockResult.error?.includes('relation') || slotLockResult.error?.includes('does not exist')) {
           console.warn('⚠️ slot_locks table not found - using legacy mode (run migration)');
           slotLockResult = null; // Will proceed without slot lock
+        } else if (slotLockResult.notBookable) {
+          // Therapist switched off between the check above and the hold: no order, no lock.
+          try {
+            await razorpay.orders.cancel(razorpayOrder.id);
+          } catch (cancelError) {
+            console.warn('⚠️ Failed to cancel Razorpay order:', cancelError);
+          }
+          return res.status(404).json({
+            success: false,
+            code: slotLockResult.code,
+            message: slotLockResult.error
+          });
         } else if (slotLockResult.conflict) {
           // Real conflict - slot already booked
           console.error('❌ Failed to hold slot (conflict):', slotLockResult.error);
@@ -3239,6 +3256,8 @@ const createCashPayment = async (req, res) => {
         message: 'Missing required fields for cash payment'
       });
     }
+
+    if (!(await ensureBookableTherapist(res, psychologistId))) return;
 
     // Generate transaction ID
     const txnid = generateTransactionId();

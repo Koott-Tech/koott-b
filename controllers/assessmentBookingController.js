@@ -1,5 +1,6 @@
 const { supabaseAdmin } = require('../config/supabase');
 const { successResponse, errorResponse } = require('../utils/helpers');
+const { ensureBookableTherapist } = require('../utils/bookableTherapist');
 
 // Reserve assessment slot for payment
 const reserveAssessmentSlot = async (req, res) => {
@@ -10,6 +11,8 @@ const reserveAssessmentSlot = async (req, res) => {
     if (!psychologist_id || !scheduled_date || !scheduled_time) {
       return res.status(400).json(errorResponse('Missing required fields: psychologist_id, scheduled_date, scheduled_time'));
     }
+
+    if (!(await ensureBookableTherapist(res, psychologist_id))) return;
 
     // Get client by user_id
     let { data: client, error: clientError } = await supabaseAdmin
@@ -499,6 +502,8 @@ const rescheduleAssessmentSession = async (req, res) => {
 
     // Determine target psychologist (use provided one or keep existing)
     const targetPsychologistId = psychologist_id || assessmentSession.psychologist_id;
+    // A client can't move an assessment onto a switched-off therapist (admins are not limited here).
+    if (userRole === 'client' && targetPsychologistId && !(await ensureBookableTherapist(res, targetPsychologistId))) return;
 
     if (requiresApproval && userRole !== 'admin') {
       // Within 24 hours - create reschedule request for admin approval
