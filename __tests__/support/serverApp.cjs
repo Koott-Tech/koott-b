@@ -1,0 +1,53 @@
+/**
+ * The real server.js app for HTTP tests (story 13.6: the Express 5 upgrade's guard tests).
+ *
+ * journeyApp.buildApp() copies server.js's body parser; this loads server.js itself, so a
+ * test goes through every app-level piece the Express upgrade can change: trust proxy, the
+ * rate limiters, express.json with the webhook's raw-body hook, the debug wildcard, the
+ * catch-all 404 and the global error handler.
+ *
+ * What is kept out:
+ *   - app.listen: stubbed for the load, so no port is opened and no cron job or startup
+ *     cleanup (they all start inside the listen callback) runs.
+ *   - .env: the calling test mocks `dotenv` (jest.mock('dotenv', ...)), so a laptop's local
+ *     settings never leak into a test; journeyApp.setTestEnv() sets fake ones instead.
+ *   - process.on('uncaughtException') from server.js: it calls process.exit, which would
+ *     take the Jest worker down. Its unhandledRejection logger stays (it only logs).
+ *
+ * controllers/clientController.js (and routes/clients.js, which requires it) are loaded
+ * without Babel, as journeyApp.requireWithoutBabel explains.
+ *
+ *   jest.mock('dotenv', () => ({ config: () => ({ parsed: {} }) }));
+ *   jest.mock('../config/supabase', () => require('./support/fakeSupabase.cjs').mockModule());
+ *   const app = require('./support/serverApp.cjs').loadServer(require);
+ */
+const path = require('path');
+const journey = require('./journeyApp.cjs');
+
+const ROOT = path.join(__dirname, '..', '..');
+
+function loadServer(jestRequire, env = {}) {
+  journey.setTestEnv();
+  Object.assign(process.env, { LIVE_JOBS: 'off', AUTO_TASKS: 'off', BOOKING_SWEEPER: 'off', ...env });
+  ['ENABLE_DEBUG_ROUTES', 'ALLOWED_ORIGINS'].forEach((k) => { if (!(k in env)) delete process.env[k]; });
+
+  const express = jestRequire('express');
+  const realListen = express.application.listen;
+  const exitListenersBefore = process.listeners('uncaughtException');
+  express.application.listen = function listenStub() {
+    return { close: (cb) => cb && cb(), on() { return this; }, address: () => null };
+  };
+  try {
+    return journey.requireWithoutBabel(path.join(ROOT, 'server.js'), jestRequire, [
+      path.join(ROOT, 'routes', 'clients.js'),
+      path.join(ROOT, 'controllers', 'clientController.js'),
+    ]);
+  } finally {
+    express.application.listen = realListen;
+    process.listeners('uncaughtException')
+      .filter((l) => !exitListenersBefore.includes(l))
+      .forEach((l) => process.removeListener('uncaughtException', l));
+  }
+}
+
+module.exports = { loadServer };
