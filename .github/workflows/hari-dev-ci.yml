@@ -1,0 +1,122 @@
+# CI for the hari-dev branch (story 13.2). Checks only: no deploy, no secrets,
+# no third-party uploads. The repo is public, so every log line here is public.
+# The production pipeline (backend-ci-cd.yml) is separate and unchanged.
+name: hari-dev CI
+
+on:
+  push:
+    branches: [hari-dev]
+  pull_request:
+    branches: [hari-dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hari-dev-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# Clearly fake values. Nothing here points at a real service: Supabase is a
+# closed localhost port, so any call the code makes fails fast and stays local.
+env:
+  NODE_ENV: test
+  CI: 'true'
+  SUPABASE_URL: http://127.0.0.1:54321
+  SUPABASE_ANON_KEY: ci-placeholder
+  SUPABASE_SERVICE_ROLE_KEY: ci-placeholder
+  JWT_SECRET: ci-placeholder-not-a-secret
+  # Background jobs off: none of them may try to reach anything from CI.
+  LIVE_JOBS: 'off'
+  AUTO_TASKS: 'off'
+  BOOKING_SWEEPER: 'off'
+  ANALYTICS_OUTBOX_ENABLED: 'false'
+  # Keeps the real ops mailbox out of the public log.
+  OVERBOOKING_ALERT_EMAIL: ops@example.invalid
+
+jobs:
+  checks:
+    name: Backend checks (Node 26)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node 26
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install (npm ci)
+        run: npm ci
+
+      - name: Lint
+        run: |
+          echo "koott-b has no ESLint config; lint is not configured."
+          {
+            echo "## koott-b checks"
+            echo ""
+            echo "- Node: $(node --version)"
+            echo "- Lint: not configured (koott-b has no ESLint config)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Backend tests with coverage (npm test)
+        run: npm test -- --ci
+
+      - name: Money coverage (npm run test:money)
+        run: |
+          npm run test:money -- --ci --coverageReporters=json-summary
+          node -e '
+            const s = require("./coverage/money/coverage-summary.json");
+            const pct = (m) => `${m.pct}% (${m.covered}/${m.total})`;
+            const rows = Object.entries(s)
+              .filter(([k]) => k !== "total")
+              .map(([file, m]) => `| ${file.replace(process.cwd() + "/", "")} | ${m.lines.pct}% |`);
+            const out = [
+              "",
+              "### Money coverage (payment, booking, refund)",
+              "",
+              `**Lines: ${pct(s.total.lines)}** (start in 13.1: 32.95%; good band 60%)`,
+              "",
+              "| File | Lines |",
+              "|---|---|",
+              ...rows,
+              "",
+            ].join("\n");
+            require("fs").appendFileSync(process.env.GITHUB_STEP_SUMMARY, out + "\n");
+            console.log(out);
+          '
+
+      - name: Server starts and answers /health
+        env:
+          PORT: '5055'
+        run: |
+          node server.js > server.log 2>&1 &
+          pid=$!
+          ok=""
+          for i in $(seq 1 30); do
+            if ! kill -0 "$pid" 2>/dev/null; then echo "server exited early"; break; fi
+            if body=$(curl -fsS "http://127.0.0.1:${PORT}/health"); then ok=1; break; fi
+            sleep 1
+          done
+          kill "$pid" 2>/dev/null || true
+          wait "$pid" 2>/dev/null || true
+          # Public log: print the boot log with any email address masked.
+          echo "--- server log ---"
+          sed -E 's/[[:alnum:]._%+-]+@[[:alnum:].-]+\.[[:alpha:]]{2,}/[email]/g' server.log
+          echo "------------------"
+          if [ -z "$ok" ]; then
+            echo "- Server start: FAILED" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "/health answered: $body"
+          echo "$body" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{if(!/^ok$/i.test(JSON.parse(d).status))process.exit(1)})'
+          echo "- Server start: node server.js answered /health on localhost" >> "$GITHUB_STEP_SUMMARY"
