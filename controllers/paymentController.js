@@ -22,6 +22,7 @@ const { normalizePhone, phoneFromToken } = require('../utils/phoneVerification')
 const { classifyFailedAttempt } = require('../utils/paymentAttempts');
 const { ensureBookableTherapist } = require('../utils/bookableTherapist');
 const { ADMINS, ADMIN_ROUTE_RULES } = require('../utils/staffRoles');
+const { FINANCE_ROLES } = require('../middleware/auth');
 
 // Where "booking failed after payment" / risk-check alerts go (set in .env).
 const PAYMENT_ALERT_EMAIL = process.env.PAYMENT_ALERT_EMAIL || process.env.COMPANY_ADMIN_EMAIL;
@@ -3197,22 +3198,92 @@ const handlePaymentFailure = async (req, res) => {
   }
 };
 
-// Get payment status
+// Staff who may record a booking for a named client: admins plus the roles that share the
+// admin Bookings area (utils/staffRoles.js ADMIN_ROUTE_RULES — Operations today).
+const CASH_FOR_CLIENT_ROLES = [
+  ...ADMINS,
+  ...((ADMIN_ROUTE_RULES.find((r) => r.area === 'Bookings') || {}).roles || []),
+];
+
+/**
+ * The signed-in client's own client row id: req.user.client_id, then clients.user_id, then
+ * clients.id (legacy logins). → id or null.
+ */
+const resolveOwnClientId = async (req) => {
+  if (req.user?.client_id) return req.user.client_id;
+  const { data: byUserId } = await supabaseAdmin
+    .from('clients').select('id').eq('user_id', req.user.id).maybeSingle();
+  if (byUserId?.id) return byUserId.id;
+  const { data: byId } = await supabaseAdmin
+    .from('clients').select('id').eq('id', req.user.id).maybeSingle();
+  return byId?.id || null;
+};
+
+/**
+ * Whose cash payment this is. A client pays only for their own client row (the body's
+ * clientId may be omitted or equal it; anything else is refused). Booking staff name the
+ * client in the body. Everyone else is refused.
+ * → { clientId } or { status, body }.
+ */
+const resolveCashPaymentClient = async (req) => {
+  const role = req.user?.role;
+  const bodyClientId = req.body?.clientId;
+  if (role === 'client') {
+    const ownId = await resolveOwnClientId(req);
+    if (!ownId) {
+      return { status: 404, body: { success: false, message: 'Client profile not found. Please complete your profile setup.' } };
+    }
+    if (bodyClientId && String(bodyClientId) !== String(ownId)) {
+      return { status: 403, body: { success: false, message: 'You can only book and pay for yourself.' } };
+    }
+    return { clientId: ownId };
+  }
+  if (CASH_FOR_CLIENT_ROLES.includes(role)) {
+    return bodyClientId ? { clientId: bodyClientId } : { clientId: null };
+  }
+  return { status: 403, body: { success: false, message: 'Your role does not have access to this.' } };
+};
+
+// Staff who may read any payment's status: admins, the admin Bookings area (utils/staffRoles.js
+// ADMIN_ROUTE_RULES — Operations today) and the Finance roles (middleware/auth.js FINANCE_ROLES —
+// the finance dashboard already shows every payment).
+const PAYMENT_READ_ROLES = [...new Set([...CASH_FOR_CLIENT_ROLES, ...FINANCE_ROLES])];
+
+/**
+ * May the signed-in person read this payment? A client: only their own client row's payments.
+ * A therapist: only a payment whose session is theirs (sessions.psychologist_id, as elsewhere).
+ * PAYMENT_READ_ROLES: any. Everyone else: no.
+ */
+const canReadPayment = async (req, payment) => {
+  const role = req.user?.role;
+  if (PAYMENT_READ_ROLES.includes(role)) return true;
+  if (role === 'client') {
+    const ownId = await resolveOwnClientId(req);
+    return !!ownId && !!payment.client_id && String(payment.client_id) === String(ownId);
+  }
+  if (role === 'psychologist') {
+    if (!payment.session_id) return false;
+    const { data: session } = await supabaseAdmin
+      .from('sessions').select('psychologist_id').eq('id', payment.session_id).maybeSingle();
+    return !!session?.psychologist_id && String(session.psychologist_id) === String(req.user.id);
+  }
+  return false;
+};
+
+// Get payment status. Someone else's payment answers exactly like an unknown transaction id.
+const PAYMENT_NOT_FOUND = { success: false, message: 'Payment not found' };
 const getPaymentStatus = async (req, res) => {
   try {
     const { transactionId } = req.params;
 
     const { data: paymentRecord, error } = await supabaseAdmin
       .from('payments')
-      .select('*')
+      .select('status, amount, session_id, client_id, created_at, completed_at')
       .eq('transaction_id', transactionId)
       .single();
 
-    if (error || !paymentRecord) {
-      return res.status(404).json({
-        success: false,
-        message: 'Payment not found'
-      });
+    if (error || !paymentRecord || !(await canReadPayment(req, paymentRecord))) {
+      return res.status(404).json(PAYMENT_NOT_FOUND);
     }
 
     res.json({
@@ -3227,54 +3298,12 @@ const getPaymentStatus = async (req, res) => {
     });
 
   } catch (error) {
-    console.error('Error getting payment status:', error);
+    console.error('Error getting payment status:', error.message);
     res.status(500).json({
       success: false,
       message: 'Failed to get payment status'
     });
   }
-};
-
-// Staff who may record a booking for a named client: admins plus the roles that share the
-// admin Bookings area (utils/staffRoles.js ADMIN_ROUTE_RULES — Operations today).
-const CASH_FOR_CLIENT_ROLES = [
-  ...ADMINS,
-  ...((ADMIN_ROUTE_RULES.find((r) => r.area === 'Bookings') || {}).roles || []),
-];
-
-/**
- * Whose cash payment this is. A client pays only for their own client row (the body's
- * clientId may be omitted or equal it; anything else is refused). Booking staff name the
- * client in the body. Everyone else is refused.
- * → { clientId } or { status, body }.
- */
-const resolveCashPaymentClient = async (req) => {
-  const role = req.user?.role;
-  const bodyClientId = req.body?.clientId;
-  if (role === 'client') {
-    let ownId = req.user.client_id || null;
-    if (!ownId) {
-      const { data: byUserId } = await supabaseAdmin
-        .from('clients').select('id').eq('user_id', req.user.id).maybeSingle();
-      ownId = byUserId?.id || null;
-    }
-    if (!ownId) {
-      const { data: byId } = await supabaseAdmin
-        .from('clients').select('id').eq('id', req.user.id).maybeSingle();
-      ownId = byId?.id || null;
-    }
-    if (!ownId) {
-      return { status: 404, body: { success: false, message: 'Client profile not found. Please complete your profile setup.' } };
-    }
-    if (bodyClientId && String(bodyClientId) !== String(ownId)) {
-      return { status: 403, body: { success: false, message: 'You can only book and pay for yourself.' } };
-    }
-    return { clientId: ownId };
-  }
-  if (CASH_FOR_CLIENT_ROLES.includes(role)) {
-    return bodyClientId ? { clientId: bodyClientId } : { clientId: null };
-  }
-  return { status: 403, body: { success: false, message: 'Your role does not have access to this.' } };
 };
 
 // Create cash payment for assessment

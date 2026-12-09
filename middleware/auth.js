@@ -467,7 +467,8 @@ const requireClient = requireRole(['client']);
 const requirePsychologist = requireRole(['psychologist', 'superadmin']); // Superadmin can access psychologist routes
 const requireAdmin = requireRole(['admin', 'superadmin']);
 const requireSuperAdmin = requireRole(['superadmin']);
-const requireFinance = requireRole(['finance', 'admin', 'superadmin']); // Finance can access finance routes, admins can too
+const FINANCE_ROLES = ['finance', 'admin', 'superadmin'];
+const requireFinance = requireRole(FINANCE_ROLES); // Finance can access finance routes, admins can too
 const requireEventOrganizer = requireRole(['marketing', 'admin', 'superadmin']); // event routes (Marketing runs events)
 const requireMarketing = requireRole(['marketing', 'admin', 'superadmin']); // Marketing dashboard: aggregates only
 
@@ -498,6 +499,7 @@ module.exports = {
   requireAdmin,
   requireSuperAdmin,
   requireFinance,
+  FINANCE_ROLES,
   requireMarketing,
   requireEventOrganizer
 };
