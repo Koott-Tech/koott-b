@@ -21,6 +21,7 @@ const { isValidZone, saveClientTimeZone } = require('../utils/clientTimeZone');
 const { normalizePhone, phoneFromToken } = require('../utils/phoneVerification');
 const { classifyFailedAttempt } = require('../utils/paymentAttempts');
 const { ensureBookableTherapist } = require('../utils/bookableTherapist');
+const { ADMINS, ADMIN_ROUTE_RULES } = require('../utils/staffRoles');
 
 // Where "booking failed after payment" / risk-check alerts go (set in .env).
 const PAYMENT_ALERT_EMAIL = process.env.PAYMENT_ALERT_EMAIL || process.env.COMPANY_ADMIN_EMAIL;
@@ -3234,6 +3235,48 @@ const getPaymentStatus = async (req, res) => {
   }
 };
 
+// Staff who may record a booking for a named client: admins plus the roles that share the
+// admin Bookings area (utils/staffRoles.js ADMIN_ROUTE_RULES — Operations today).
+const CASH_FOR_CLIENT_ROLES = [
+  ...ADMINS,
+  ...((ADMIN_ROUTE_RULES.find((r) => r.area === 'Bookings') || {}).roles || []),
+];
+
+/**
+ * Whose cash payment this is. A client pays only for their own client row (the body's
+ * clientId may be omitted or equal it; anything else is refused). Booking staff name the
+ * client in the body. Everyone else is refused.
+ * → { clientId } or { status, body }.
+ */
+const resolveCashPaymentClient = async (req) => {
+  const role = req.user?.role;
+  const bodyClientId = req.body?.clientId;
+  if (role === 'client') {
+    let ownId = req.user.client_id || null;
+    if (!ownId) {
+      const { data: byUserId } = await supabaseAdmin
+        .from('clients').select('id').eq('user_id', req.user.id).maybeSingle();
+      ownId = byUserId?.id || null;
+    }
+    if (!ownId) {
+      const { data: byId } = await supabaseAdmin
+        .from('clients').select('id').eq('id', req.user.id).maybeSingle();
+      ownId = byId?.id || null;
+    }
+    if (!ownId) {
+      return { status: 404, body: { success: false, message: 'Client profile not found. Please complete your profile setup.' } };
+    }
+    if (bodyClientId && String(bodyClientId) !== String(ownId)) {
+      return { status: 403, body: { success: false, message: 'You can only book and pay for yourself.' } };
+    }
+    return { clientId: ownId };
+  }
+  if (CASH_FOR_CLIENT_ROLES.includes(role)) {
+    return bodyClientId ? { clientId: bodyClientId } : { clientId: null };
+  }
+  return { status: 403, body: { success: false, message: 'Your role does not have access to this.' } };
+};
+
 // Create cash payment for assessment
 const createCashPayment = async (req, res) => {
   try {
@@ -3241,7 +3284,6 @@ const createCashPayment = async (req, res) => {
       scheduledDate, 
       scheduledTime, 
       psychologistId, 
-      clientId, 
       amount, 
       clientName,
       clientEmail,
@@ -3249,6 +3291,10 @@ const createCashPayment = async (req, res) => {
       assessmentSessionId,
       assessmentType
     } = req.body;
+
+    const payer = await resolveCashPaymentClient(req);
+    if (payer.status) return res.status(payer.status).json(payer.body);
+    const { clientId } = payer;
 
     if (!scheduledDate || !scheduledTime || !psychologistId || !clientId || !amount || !assessmentSessionId) {
       return res.status(400).json({
@@ -3258,6 +3304,23 @@ const createCashPayment = async (req, res) => {
     }
 
     if (!(await ensureBookableTherapist(res, psychologistId))) return;
+
+    // The reserved assessment session must be this client's (a client can't settle
+    // someone else's hold, and staff can't attach it to a different client).
+    const { data: heldSession, error: heldError } = await supabaseAdmin
+      .from('assessment_sessions')
+      .select('id, client_id')
+      .eq('id', assessmentSessionId)
+      .maybeSingle();
+    if (heldError) {
+      return res.status(500).json({ success: false, message: 'Failed to load assessment session' });
+    }
+    if (!heldSession) {
+      return res.status(404).json({ success: false, message: 'Assessment session not found' });
+    }
+    if (String(heldSession.client_id) !== String(clientId)) {
+      return res.status(403).json({ success: false, message: 'This assessment session belongs to another client.' });
+    }
 
     // Generate transaction ID
     const txnid = generateTransactionId();
