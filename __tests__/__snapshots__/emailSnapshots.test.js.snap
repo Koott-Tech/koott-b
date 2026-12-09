@@ -1,4 +1,4 @@
-// Jest Snapshot v1, https://goo.gl/fbAQLP
+// Jest Snapshot v1, https://jestjs.io/docs/snapshot-testing
 
 exports[`every email keeps its recipient, subject and body (nodemailer upgrade guard) securityNotifications: high-severity alert 1`] = `
 [
