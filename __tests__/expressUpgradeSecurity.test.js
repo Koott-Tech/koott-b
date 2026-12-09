@@ -42,6 +42,7 @@ const fake = require('./support/fakeSupabase.cjs');
 
 const { IDS } = journey;
 let app;
+let srv; // the one listening server for this file (support/serverApp.cjs)
 
 const ADMIN_ID = '0e2e0000-0000-4000-8000-0000000000a1';
 const FINANCE_ID = '0e2e0000-0000-4000-8000-0000000000f1';
@@ -70,6 +71,8 @@ beforeAll(() => {
   jest.spyOn(console, 'warn').mockImplementation(() => {});
   app = require('./support/serverApp.cjs').loadServer(require);
 });
+beforeAll(async () => { srv = await require('./support/serverApp.cjs').listen(app); });
+afterAll(() => require('./support/serverApp.cjs').close(srv));
 afterAll(() => jest.restoreAllMocks());
 
 beforeEach(() => {
@@ -84,7 +87,7 @@ afterEach(async () => {
 const opsToken = () => journey.tokenFor(IDS.ops, 'operations');
 const adminToken = () => journey.tokenFor(ADMIN_ID, 'admin');
 const STAFF_EMAILS = ['admin@e2e.test', 'finance@e2e.test', 'ops@e2e.test'];
-const asOps = (url) => request(app).get(url).set('Authorization', `Bearer ${opsToken()}`);
+const asOps = (url) => request(srv).get(url).set('Authorization', `Bearer ${opsToken()}`);
 
 describe('requirement 1a: a non-admin staff role lists and searches clients only', () => {
   it.each([
@@ -113,7 +116,7 @@ describe('requirement 1a: a non-admin staff role lists and searches clients only
   });
 
   it('an admin asking for ?role=admin still gets admins (the limit is for non-admins only)', async () => {
-    const res = await request(app).get('/api/admin/users?role=admin').set('Authorization', `Bearer ${adminToken()}`);
+    const res = await request(srv).get('/api/admin/users?role=admin').set('Authorization', `Bearer ${adminToken()}`);
     expect(res.status).toBe(200);
     expect(res.body.data.users.map((u) => u.email)).toEqual(['admin@e2e.test']);
   });
@@ -131,7 +134,7 @@ const capturedEvent = () => ({
   payload: { payment: { entity: { id: PAY, order_id: ORDER, amount: 150000, currency: 'INR', status: 'captured', method: 'upi', fee: 3540, tax: 540 } } },
 });
 
-const createOrder = () => request(app)
+const createOrder = () => request(srv)
   .post('/api/payment/create-order')
   .set('Authorization', `Bearer ${journey.tokenFor(IDS.user, 'client')}`)
   .send({
@@ -140,7 +143,7 @@ const createOrder = () => request(app)
     clientPhone: '+919999999999', scheduledDate: DATE, scheduledTime: TIME,
   });
 
-const sendWebhook = (raw, signature) => request(app)
+const sendWebhook = (raw, signature) => request(srv)
   .post('/api/payment/webhook')
   .set('Content-Type', 'application/json')
   .set('x-razorpay-event-id', `evt_upgrade_${Math.random().toString(36).slice(2)}`)

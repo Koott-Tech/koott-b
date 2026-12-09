@@ -20,6 +20,12 @@
  *   jest.mock('dotenv', () => ({ config: () => ({ parsed: {} }) }));
  *   jest.mock('../config/supabase', () => require('./support/fakeSupabase.cjs').mockModule());
  *   const app = require('./support/serverApp.cjs').loadServer(require);
+ *   const srv = await listen(app);   // one server for the whole file; request(srv) …
+ *
+ * Why one server per file: request(app) opens and closes a server per request. On macOS,
+ * with Node's keep-alive agent and Jest's parallel workers, hundreds of short-lived ports
+ * (the rate limit tests send 500+ requests) let a request now and then reach another
+ * worker's server. A single server per file keeps every request on this app.
  */
 const path = require('path');
 const journey = require('./journeyApp.cjs');
@@ -50,4 +56,12 @@ function loadServer(jestRequire, env = {}) {
   }
 }
 
-module.exports = { loadServer };
+/** Listen on a free port (all interfaces, as supertest does); resolves the http.Server. */
+function listen(app) {
+  const http = require('http');
+  return new Promise((resolve) => { const server = http.createServer(app).listen(0, () => resolve(server)); });
+}
+
+const close = (server) => new Promise((resolve) => (server ? server.close(() => resolve()) : resolve()));
+
+module.exports = { loadServer, listen, close };
