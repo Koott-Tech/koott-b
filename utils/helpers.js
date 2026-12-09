@@ -1,6 +1,6 @@
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-const { v4: uuidv4 } = require('uuid');
+const crypto = require('crypto');
 
 // Generate JWT token - all roles get 30 days (admin, finance, psychologist, superadmin, client, etc.)
 const generateToken = (userId, role) => {
@@ -24,9 +24,9 @@ const comparePassword = async (password, hashedPassword) => {
   return await bcrypt.compare(password, hashedPassword);
 };
 
-// Generate UUID
+// Generate UUID (v4, lower-case, as the uuid package's v4() gave)
 const generateUUID = () => {
-  return uuidv4();
+  return crypto.randomUUID();
 };
 
 // Format date for database
