@@ -1,9 +1,11 @@
 /**
  * A switched-off therapist (psychologists.is_active = false, e.g. the two added from the live
  * koott.in pages) can't be paid for, held or booked by a client; neither can an id that
- * doesn't exist. Every client entry point answers 404 { code: 'THERAPIST_NOT_BOOKABLE' }
+ * doesn't exist. Every new-booking entry point answers 404 { code: 'THERAPIST_NOT_BOOKABLE' }
  * before any Razorpay order, slot lock, payment row or session is written
- * (utils/bookableTherapist.js). An active therapist is unchanged.
+ * (utils/bookableTherapist.js). Paths for work the client already paid for (reschedule,
+ * package, credit) answer 409 { code: 'THERAPIST_NO_LONGER_AVAILABLE' } with what to do next.
+ * An active therapist, or one with is_active null (older rows), is unchanged.
  *
  * No network: Supabase is in memory, Razorpay's SDK is mocked.
  */
@@ -88,6 +90,11 @@ const expectRefused = (res) => {
   expect(res.status).toBe(404);
   expect(res.body).toMatchObject({ success: false, code: 'THERAPIST_NOT_BOOKABLE' });
   expect(res.body.message).toMatch(/not taking bookings/);
+};
+const expectNoLongerAvailable = (res, kind) => {
+  const { NO_LONGER_AVAILABLE_MESSAGES } = require('../utils/bookableTherapist');
+  expect(res.status).toBe(409);
+  expect(res.body).toMatchObject({ success: false, code: 'THERAPIST_NO_LONGER_AVAILABLE', message: NO_LONGER_AVAILABLE_MESSAGES[kind] });
 };
 const expectNothingWritten = () => {
   expect(mockRzp.orders.create).not.toHaveBeenCalled();
@@ -192,28 +199,30 @@ describe('client booking routes', () => {
     expect(fake.rows('sessions')).toHaveLength(1); // only the seeded one
   });
 
-  it('book-remaining-session (package redemption) refuses an inactive therapist', async () => {
+  it('book-remaining-session (package redemption) refuses an inactive therapist, telling the client to contact the team', async () => {
     const res = await asClient(request(app).post('/api/clients/book-remaining-session'))
       .send({ package_id: CLIENT_PKG, scheduled_date: DATE, scheduled_time: TIME });
-    expectRefused(res);
+    expectNoLongerAvailable(res, 'package');
+    expect(res.body.message).toMatch(/contact our team/);
     expect(fake.rows('sessions')).toHaveLength(1);
   });
 
-  it('book-session-with-credit refuses an inactive therapist', async () => {
+  it('book-session-with-credit refuses an inactive therapist, telling the client to contact the team', async () => {
     seed({ payments: [{
       id: 'p-credit', transaction_id: 'TXN_CREDIT', client_id: IDS.client, psychologist_id: INACTIVE,
       status: 'pending', razorpay_payment_id: 'pay_x', session_id: null, amount: 1500,
     }] });
     const res = await asClient(request(app).post('/api/clients/book-session-with-credit'))
       .send({ psychologist_id: INACTIVE, scheduled_date: DATE, scheduled_time: TIME, transaction_id: 'TXN_CREDIT' });
-    expectRefused(res);
+    expectNoLongerAvailable(res, 'credit');
     expect(fake.rows('sessions')).toHaveLength(1);
   });
 
-  it('reschedule refuses to move a session onto an inactive therapist\'s calendar', async () => {
+  it('reschedule refuses to move a session onto an inactive therapist\'s calendar, pointing at Change therapist', async () => {
     const res = await asClient(request(app).put(`/api/clients/sessions/${SESSION}/reschedule`))
       .send({ new_date: journey.istDate(9), new_time: '12:00:00', psychologist_id: INACTIVE });
-    expectRefused(res);
+    expectNoLongerAvailable(res, 'reschedule');
+    expect(res.body.message).toMatch(/Change therapist/);
     const [s] = fake.rows('sessions');
     expect(s.scheduled_date).toBe(journey.istDate(6));
   });
@@ -231,5 +240,68 @@ describe('client booking routes', () => {
       .send({ psychologist_id: INACTIVE, scheduled_date: DATE, scheduled_time: TIME, assessment_slug: 'adhd' });
     expectRefused(res);
     expect(fake.rows('assessment_sessions')).toHaveLength(0);
+  });
+});
+
+describe('assessment reschedule (client)', () => {
+  const ASSESS = '0e2e0000-0000-4000-8000-0000000000f6';
+  const OTHER_INACTIVE = '0e2e0000-0000-4000-8000-0000000000f7';
+  const seedAssessment = (therapist) => {
+    const { supabaseAdmin } = require('../config/supabase');
+    return Promise.all([
+      supabaseAdmin.from('assessment_sessions').insert({
+        id: ASSESS, client_id: IDS.client, psychologist_id: therapist, status: 'booked',
+        scheduled_date: journey.istDate(6), scheduled_time: '11:00:00',
+      }),
+      supabaseAdmin.from('psychologists').insert({ id: OTHER_INACTIVE, first_name: 'Other', last_name: 'Off', is_active: false }),
+    ]);
+  };
+  const move = (body) => asClient(request(app).put(`/api/clients/assessments/sessions/${ASSESS}/reschedule`))
+    .send({ new_date: journey.istDate(9), new_time: '12:00:00', ...body });
+
+  it('with their own switched-off therapist: 409, contact our team', async () => {
+    await seedAssessment(INACTIVE);
+    const res = await move({});
+    expectNoLongerAvailable(res, 'assessment');
+    expect(fake.rows('assessment_sessions')[0].scheduled_date).toBe(journey.istDate(6));
+  });
+
+  it('onto a different switched-off therapist: plain 404 not bookable', async () => {
+    await seedAssessment(IDS.therapist);
+    expectRefused(await move({ psychologist_id: OTHER_INACTIVE }));
+    expect(fake.rows('assessment_sessions')[0].psychologist_id).toBe(IDS.therapist);
+  });
+});
+
+describe('is_active null (older rows) is bookable, like login and the rest of the code', () => {
+  const { checkBookableTherapist } = require('../utils/bookableTherapist');
+  const setActive = async (value) => {
+    const { supabaseAdmin } = require('../config/supabase');
+    await supabaseAdmin.from('psychologists').update({ is_active: value }).eq('id', IDS.therapist);
+  };
+
+  it('checkBookableTherapist: null and true pass; false and missing refuse', async () => {
+    await setActive(null);
+    expect((await checkBookableTherapist(IDS.therapist)).ok).toBe(true);
+    await setActive(true);
+    expect((await checkBookableTherapist(IDS.therapist)).ok).toBe(true);
+    expect(await checkBookableTherapist(INACTIVE)).toMatchObject({ ok: false, status: 404, body: { code: 'THERAPIST_NOT_BOOKABLE' } });
+    expect(await checkBookableTherapist(MISSING)).toMatchObject({ ok: false, status: 404, body: { code: 'THERAPIST_NOT_BOOKABLE' } });
+    expect(await checkBookableTherapist(INACTIVE, { paid: 'package' }))
+      .toMatchObject({ ok: false, status: 409, body: { code: 'THERAPIST_NO_LONGER_AVAILABLE' } });
+  });
+
+  it('create-order books a therapist whose is_active is null', async () => {
+    await setActive(null);
+    const res = await asClient(request(app).post('/api/payment/create-order')).send(orderBody());
+    expect(res.status).toBe(200);
+    expect(fake.rows('slot_locks')).toHaveLength(1);
+  });
+
+  it('holdSlot holds a therapist whose is_active is null', async () => {
+    await setActive(null);
+    const { holdSlot } = require('../services/slotLockService');
+    const r = await holdSlot({ psychologistId: IDS.therapist, clientId: IDS.client, scheduledDate: DATE, scheduledTime: TIME, orderId: ORDER });
+    expect(r.success).toBe(true);
   });
 });

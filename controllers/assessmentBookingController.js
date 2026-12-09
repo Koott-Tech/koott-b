@@ -503,7 +503,12 @@ const rescheduleAssessmentSession = async (req, res) => {
     // Determine target psychologist (use provided one or keep existing)
     const targetPsychologistId = psychologist_id || assessmentSession.psychologist_id;
     // A client can't move an assessment onto a switched-off therapist (admins are not limited here).
-    if (userRole === 'client' && targetPsychologistId && !(await ensureBookableTherapist(res, targetPsychologistId))) return;
+    // Staying with their own (paid-for) therapist who was switched off gets the "contact our
+    // team" answer; picking a different switched-off therapist is a plain new-booking refusal.
+    const stayingWithOwnTherapist = String(targetPsychologistId) === String(assessmentSession.psychologist_id);
+    if (userRole === 'client' && targetPsychologistId && !(await ensureBookableTherapist(
+      res, targetPsychologistId, stayingWithOwnTherapist ? { paid: 'assessment' } : undefined,
+    ))) return;
 
     if (requiresApproval && userRole !== 'admin') {
       // Within 24 hours - create reschedule request for admin approval

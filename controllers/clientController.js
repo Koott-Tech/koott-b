@@ -1957,8 +1957,9 @@ const rescheduleSession = async (req, res) => {
       );
     }
 
-    // A switched-off therapist takes no new times, moved sessions included.
-    if (!(await ensureBookableTherapist(res, session.psychologist_id))) return;
+    // A switched-off therapist takes no new times, moved sessions included. The client has
+    // paid for this session, so the answer points them at Change therapist / our team.
+    if (!(await ensureBookableTherapist(res, session.psychologist_id, { paid: 'reschedule' }))) return;
 
     // Check if session can be rescheduled
     // Allow both 'booked' and 'rescheduled' sessions to be rescheduled again
@@ -3683,7 +3684,8 @@ const bookRemainingSession = async (req, res) => {
     }
 
     const psychologistId = clientPackage.package.psychologist_id;
-    if (!(await ensureBookableTherapist(res, psychologistId))) return;
+    // Already paid for (package): a switched-off therapist gets the "contact our team" answer.
+    if (!(await ensureBookableTherapist(res, psychologistId, { paid: 'package' }))) return;
 
     // The start must be a free start for this package's session length — individual 50 min,
     // couple 80 min, 10-min break after each (utils/sessionSlots.js). Packages outside those
@@ -4528,7 +4530,8 @@ const bookSessionWithCredit = async (req, res) => {
       );
     }
 
-    if (!(await ensureBookableTherapist(res, psychologist_id))) return;
+    // Already paid for (credit): a switched-off therapist gets the "contact our team" answer.
+    if (!(await ensureBookableTherapist(res, psychologist_id, { paid: 'credit' }))) return;
 
     // Check time slot availability — for this credit's session length (individual 50 min,
     // couple 80 min, 10-min break after each). Non-standard packages keep the hourly check.
