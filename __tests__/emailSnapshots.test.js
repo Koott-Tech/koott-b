@@ -210,6 +210,15 @@ describe('every email keeps its recipient, subject and body (nodemailer upgrade 
     // snapshot holds a placeholder for that one string; everything else is zone-free.
     const serverLocal = new Date('2026-12-10T04:30:00.000Z').toLocaleString();
     const mails = sent.map(read).map((m) => (m.html ? { ...m, html: m.html.split(serverLocal).join('<server-local time>') } : m));
-    expect(mails).toMatchSnapshot();
+    // en-IN dates come from Intl, and the ICU/CLDR data differs between Node builds:
+    // official builds (CI, Docker) on ICU 78 print "15 Dec, 2026" and "10:00 am", Homebrew's
+    // on ICU 79 prints "15 Dec 2026" and "10:00 AM". Fold both into the ICU 79 form so the
+    // snapshot checks the email, not the ICU version of the machine running the test.
+    const icuFree = JSON.parse(
+      JSON.stringify(mails)
+        .replace(/(\b\d{1,2} [A-Z][a-z]{2}), (\d{4})\b/g, '$1 $2')
+        .replace(/(\b\d{1,2}:\d{2}) (am|pm)\b/g, (_, t, p) => `${t} ${p.toUpperCase()}`)
+    );
+    expect(icuFree).toMatchSnapshot();
   });
 });
