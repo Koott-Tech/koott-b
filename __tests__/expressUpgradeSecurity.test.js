@@ -15,6 +15,11 @@
  * .env is not read (dotenv is mocked), and server.js never listens (support/serverApp.cjs).
  */
 jest.mock('dotenv', () => ({ config: () => ({ parsed: {} }) }));
+
+// Each test goes through the whole server.js stack (parsers, limiters, uploads, several
+// requests per test); on a busy runner (seen in Linux Docker with 9 workers) Jest's 5 s
+// default is too short for that. A real hang still fails, at 30 s.
+jest.setTimeout(30000);
 jest.mock('../config/supabase', () => require('./support/fakeSupabase.cjs').mockModule());
 const mockRzp = {
   orders: { create: jest.fn(), cancel: jest.fn(async () => ({})) },

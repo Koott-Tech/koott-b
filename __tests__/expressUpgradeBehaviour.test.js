@@ -16,6 +16,11 @@
  * No network: Supabase is in memory, .env is not read, server.js never listens.
  */
 jest.mock('dotenv', () => ({ config: () => ({ parsed: {} }) }));
+
+// Each test goes through the whole server.js stack (parsers, limiters, uploads, several
+// requests per test); on a busy runner (seen in Linux Docker with 9 workers) Jest's 5 s
+// default is too short for that. A real hang still fails, at 30 s.
+jest.setTimeout(30000);
 jest.mock('../config/supabase', () => require('./support/fakeSupabase.cjs').mockModule());
 const stub = () => require('./support/fakeSupabase.cjs').stubModule();
 jest.mock('../utils/emailService', () => stub());
