@@ -3,7 +3,12 @@
  * and the loader's local-only guard and new-row shape.
  */
 const { matchProfiles, splitName, REFERENCE, ADD_IF_MISSING } = require('../scripts/live-therapists/match');
-const { targetOf, newRowFor, individualPrice, changed, seoOf } = require('../scripts/live-therapists/load');
+const {
+  targetOf, resolveTarget, newRowFor, individualPrice, changed, seoOf, fillsFor, isOwnRow, DEMO,
+} = require('../scripts/live-therapists/load');
+const {
+  yearsFromExperience, languagesOf, approachesFromProse, postgraduateOf,
+} = require('../scripts/live-therapists/parse');
 
 const r = (id, first_name, last_name, extra = {}) => ({ id, first_name, last_name, email: `${id}@therapists.koott.invalid`, slug: null, ...extra });
 const p = (slug, name) => ({ slug, name });
@@ -101,8 +106,114 @@ describe('loader', () => {
     expect(changed({ slug: null, seo_title: 'T', seo_description: null }, seoOf(prof))).toEqual({ slug: 's', seo_description: 'D' });
   });
 
+  it('adds the details the page states: years, languages, approaches named in prose, postgraduate', () => {
+    const row = newRowFor({
+      slug: 'renima-k-prema-1', name: 'Renima K Prema', booking_options: [], price_low: 1699,
+      experience: 'over six years of experience', experience_years: 6,
+      languages: ['English', 'Hindi', 'Malayalam'], approaches: [], approaches_prose: ['Behaviour Therapy', 'CBT'],
+      postgraduate: 'Clinical Psychology',
+    });
+    expect(row).toMatchObject({
+      experience_years: 6, languages: ['English', 'Hindi', 'Malayalam'], approaches: 'Behaviour Therapy\nCBT', pg_college: 'Clinical Psychology',
+    });
+  });
+
   it('splits names the way the stored rows do', () => {
     expect(splitName('Neeraja  S Mahesh')).toEqual({ first_name: 'Neeraja S', last_name: 'Mahesh' });
     expect(splitName('Prijitha')).toEqual({ first_name: 'Prijitha', last_name: '' });
+  });
+});
+
+describe('loader targets', () => {
+  const env = { SUPABASE_URL: 'http://127.0.0.1:54321', SUPABASE_SERVICE_ROLE_KEY: 'k' };
+  const argv = (...a) => ['node', 'load.js', ...a];
+
+  it('local by default, only on 127.0.0.1 / localhost', () => {
+    expect(resolveTarget(argv(), env)).toMatchObject({ ok: true, kind: 'local' });
+    expect(resolveTarget(argv('--target', 'local'), env)).toMatchObject({ ok: true, kind: 'local' });
+    expect(resolveTarget(argv(), { ...env, SUPABASE_URL: 'https://abc.supabase.co' }).ok).toBe(false);
+    expect(resolveTarget(argv(), { SUPABASE_URL: env.SUPABASE_URL }).ok).toBe(false); // no key
+  });
+
+  it('demo is the koott-demo project through its ap-south-1 pooler, and nothing else', () => {
+    const t = resolveTarget(argv('--target', 'demo'), { PGPW: 'x' });
+    expect(t).toMatchObject({ ok: true, kind: 'demo', ref: 'pbbvlopspprdjmqsksrw', user: 'postgres.pbbvlopspprdjmqsksrw', port: 5432 });
+    expect(t.hosts).toEqual(['aws-0-ap-south-1.pooler.supabase.com', 'aws-1-ap-south-1.pooler.supabase.com']);
+    expect(resolveTarget(argv('--target', 'demo'), { PGPW: 'x', SUPABASE_REF: DEMO.ref }).ok).toBe(true);
+  });
+
+  it('refuses any other project ref, a missing password, or another target name', () => {
+    expect(resolveTarget(argv('--target', 'demo'), { PGPW: 'x', SUPABASE_REF: 'someotherprojectref' })).toMatchObject({ ok: false });
+    expect(resolveTarget(argv('--target', 'demo'), {})).toMatchObject({ ok: false });
+    ['production', 'prod', 'hosted', ''].forEach((name) => {
+      expect(resolveTarget(argv('--target', name), { ...env, PGPW: 'x' }).ok).toBe(false);
+    });
+    expect(Object.isFrozen(DEMO)).toBe(true);
+  });
+});
+
+describe('filling details into existing rows', () => {
+  const profile = {
+    slug: 'neeraja-s-mahesh', experience_years: 6, languages: ['English', 'Malayalam'],
+    approaches: ['CBT', 'Behavioural Therapy'], postgraduate: 'Clinical Psychology, Kannur University',
+  };
+  const own = { id: 'n', slug: 'neeraja-s-mahesh', email: 'neeraja-s-mahesh@therapists.koott.invalid', user_id: null, experience_years: 0, languages: [], approaches: null, pg_college: null };
+  const real = { id: 'r', email: 'someone@koott.in', user_id: 'u1', experience_years: 0, languages: [], approaches: null, pg_college: null };
+
+  it('knows its own rows: Neeraja / Renima with the email it gave them and no login', () => {
+    expect(isOwnRow(own)).toBe(true);
+    expect(isOwnRow(real)).toBe(false);
+    expect(isOwnRow({ ...own, user_id: 'u' })).toBe(false);
+    // The local seed gives every therapist a placeholder email: that alone is not ours.
+    expect(isOwnRow({ ...real, slug: 'akash-mohan', email: 'akash-mohan@therapists.koott.invalid', user_id: null })).toBe(false);
+    expect(isOwnRow({ ...own, email: 'neeraja@koott.in' })).toBe(false);
+  });
+
+  it('fills every stated detail into its own empty row', () => {
+    expect(fillsFor(own, profile)).toEqual({
+      experience_years: 6, languages: ['English', 'Malayalam'], approaches: 'CBT\nBehavioural Therapy', pg_college: 'Clinical Psychology, Kannur University',
+    });
+  });
+
+  it('fills only years and languages into a real row, and only where empty', () => {
+    expect(fillsFor(real, profile)).toEqual({ experience_years: 6, languages: ['English', 'Malayalam'] });
+    expect(fillsFor({ ...real, experience_years: 3, languages: ['Malayalam'] }, profile)).toEqual({});
+  });
+
+  it('never overwrites a value already there, even on its own row', () => {
+    expect(fillsFor({ ...own, experience_years: 9, languages: ['Tamil'], approaches: 'EMDR', pg_college: 'X' }, profile)).toEqual({});
+  });
+
+  it('writes nothing the page does not state', () => {
+    expect(fillsFor(own, { slug: 'x', experience_years: null, languages: [], approaches: [] })).toEqual({});
+  });
+});
+
+describe('parse: details stated in the bio', () => {
+  it.each([
+    ['over six years of experience', 6], ['5+ years of experience', 5], ['over 10+ years of experience', 10],
+    ['two years of experience', 2], ['2.5 years of experience', 2], [null, null], ['years of experience', null],
+  ])('%s -> %s years', (phrase, years) => {
+    expect(yearsFromExperience(phrase)).toBe(years);
+  });
+
+  it('finds languages after "therapy in", in the order written', () => {
+    expect(languagesOf('Renima provides therapy in English, Hindi and Malayalam, helping clients.')).toEqual(['English', 'Hindi', 'Malayalam']);
+    expect(languagesOf('Fluent in English and Malayalam.')).toEqual(['English', 'Malayalam']);
+    expect(languagesOf('She grew up in Kerala speaking with families from Tamil Nadu')).toEqual(['Tamil']);
+    expect(languagesOf('Works with Malayalam film industry clients.')).toEqual([]);
+  });
+
+  it('takes approaches named in a sentence only when they are a list of named methods', () => {
+    expect(approachesFromProse('Her approach is grounded in evidence-based practices, including Behaviour Therapy, Cognitive Behavioural Therapy (CBT), and Queer-Affirmative Therapy.'))
+      .toEqual(['Behaviour Therapy', 'Cognitive Behavioural Therapy (CBT)', 'Queer-Affirmative Therapy']);
+    expect(approachesFromProse('My approach integrates psychodynamic understanding, mindfulness-based techniques and care.')).toEqual([]);
+  });
+
+  it('reads the postgraduate degree as "subject, institution"', () => {
+    expect(postgraduateOf('I am a Consultant Psychologist with a postgraduate degree in Clinical and Counselling Psychology from the School of Behavioural Sciences, Kannur University. My work'))
+      .toBe('Clinical and Counselling Psychology, School of Behavioural Sciences, Kannur University');
+    expect(postgraduateOf('Psychologist with a Master’s degree in Clinical Psychology, and is currently pursuing doctoral research.')).toBe('Clinical Psychology');
+    expect(postgraduateOf('No degree mentioned.')).toBeNull();
   });
 });

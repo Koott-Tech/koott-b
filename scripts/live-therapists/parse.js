@@ -13,6 +13,10 @@
  *   sections      each heading in the description with the lines under it
  *   approaches / specialisations / services  lists picked out of those sections by heading
  *   languages / experience  only where the description itself states them
+ *   experience_years  the number in that experience phrase ("over six years" -> 6, "5+" -> 5)
+ *   approaches_prose  approaches named in a sentence ("approach ... including CBT, ...") when
+ *                 the page has no approaches list
+ *   postgraduate  the master's / postgraduate degree as stated, "subject, institution"
  *   price_text / duration_text / locations  the details row as shown ("From ₹749", "Online Session")
  *   price_low / price_high / currency / booking_url  the Service's AggregateOffer
  */
@@ -113,14 +117,55 @@ function qualificationsOf(sections) {
 }
 
 const LANGS = ['Malayalam', 'English', 'Hindi', 'Tamil', 'Kannada', 'Telugu', 'Arabic', 'Urdu', 'Marathi', 'Bengali'];
-/** Languages, only where the text names them next to "language(s)" or "speak". */
+// A line that says which languages sessions are in: "Languages: ...", "speaks ...", "fluent in",
+// "conducted in", "provides therapy in English, Hindi and Malayalam", "sessions in ...".
+const LANGUAGE_CUE = /languages?|speak|fluent|conducted in|(?:therapy|sessions?|counsell?ing|support|services?) in\b/i;
+/** Languages, only where the text names them next to such a cue, in the order written. */
 function languagesOf(text) {
   const hits = [];
   String(text || '').split('\n').forEach((line) => {
-    if (!/languages?|speak|fluent|conducted in/i.test(line)) return;
-    LANGS.forEach((l) => { if (new RegExp(`\\b${l}\\b`, 'i').test(line) && !hits.includes(l)) hits.push(l); });
+    if (!LANGUAGE_CUE.test(line)) return;
+    LANGS
+      .map((l) => ({ l, at: line.search(new RegExp(`\\b${l}\\b`, 'i')) }))
+      .filter((x) => x.at > -1)
+      .sort((a, b) => a.at - b.at)
+      .forEach(({ l }) => { if (!hits.includes(l)) hits.push(l); });
   });
   return hits;
+}
+
+const NUMBER_WORDS = {
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
+  eleven: 11, twelve: 12, fifteen: 15, twenty: 20,
+};
+/** "over six years of experience" -> 6, "5+ years" -> 5, "2.5 years" -> 2; null when none. */
+function yearsFromExperience(phrase) {
+  const m = String(phrase || '').match(/(\d+(?:\.\d+)?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty)\s*\+?\s*years?/i);
+  if (!m) return null;
+  const n = /^\d/.test(m[1]) ? Math.floor(Number(m[1])) : NUMBER_WORDS[m[1].toLowerCase()];
+  return Number.isInteger(n) && n > 0 && n < 60 ? n : null;
+}
+
+/** Approaches named in prose: "My/Her approach ... including A, B (CBT), and C." */
+function approachesFromProse(text) {
+  const m = String(text || '').match(/\bapproach\b[^.\n]*?\b(?:including|such as|draws on|integrat(?:es|ing))\s+([^.\n]+)\./i);
+  if (!m) return [];
+  const parts = m[1].split(/\s*,\s*(?:and\s+)?|\s+and\s+/).map((x) => x.trim()).filter(Boolean);
+  // Only a list of named methods ("Behaviour Therapy, CBT"): each short and capitalised.
+  // Descriptions ("psychodynamic understanding", "tailored to ...") give nothing.
+  const named = parts.every((x) => x.split(' ').length <= 5 && /^[A-Z0-9]/.test(x));
+  return parts.length >= 2 && named ? [...new Set(parts)] : [];
+}
+
+/** "a postgraduate degree in X from the Y" / "a Master's degree in X" -> "X, Y" / "X". */
+function postgraduateOf(text) {
+  const m = String(text || '').match(/\b(?:post-?graduate degree|post-?graduation|master[’']?s degree|masters)\s+in\s+([^.\n]+)\./i);
+  if (!m) return null;
+  // Stop where the sentence moves on: ", and is pursuing", ", with over 2 years", " and a Diploma".
+  const [subjectAndFrom] = m[1].split(/,?\s+(?:and|with)\s+(?:is|am|has|have|over|a|an|extensive|currently|\d)|,\s+(?:and|with)\b/);
+  const [subject, from] = subjectAndFrom.split(/\s+from\s+(?:the\s+)?/i);
+  const out = [subject, from].map((x) => squash(x)).filter(Boolean).join(', ');
+  return out.length <= 160 ? out : null;
 }
 
 /** The first "N years of experience" style phrase, as written. */
@@ -177,6 +222,9 @@ function parseServicePage(html, slug) {
     booking_options: itemsWhere(sections, /booking options/i),
     languages: languagesOf(descriptionFull),
     experience: experienceOf(descriptionFull),
+    experience_years: yearsFromExperience(experienceOf(descriptionFull)),
+    approaches_prose: approachesOf(sections).length ? [] : approachesFromProse(about),
+    postgraduate: postgraduateOf(about),
     price_text: squash(textOf(byHook(html, 'details-price'))),
     price_low: offers.lowPrice != null ? Number(offers.lowPrice)
       : (offers.price != null ? Number(offers.price) : priceFromText(textOf(byHook(html, 'details-price')))),
@@ -188,4 +236,7 @@ function parseServicePage(html, slug) {
   };
 }
 
-module.exports = { parseServicePage, sectionsOf, languagesOf, experienceOf, cleanWixImage, decode };
+module.exports = {
+  parseServicePage, sectionsOf, languagesOf, experienceOf, yearsFromExperience,
+  approachesFromProse, postgraduateOf, cleanWixImage, decode,
+};
