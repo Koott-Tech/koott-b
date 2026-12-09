@@ -306,13 +306,19 @@ describe('rate limits: per client IP, and the visitor\'s IP behind one proxy hop
 
 // ── response headers (helmet 7 → 9, express-rate-limit 7 → 8, CORS) ─────────────
 describe('security and rate-limit headers are as today', () => {
+  // The CSP directives server.js sets plus helmet's defaults; compared as a set, since
+  // helmet 8+ writes the same directives in another order.
+  const CSP = ["default-src 'self'", "style-src 'self'", "script-src 'self'", "img-src 'self' data: https:", "connect-src 'self'",
+    "font-src 'self'", "object-src 'none'", "media-src 'self'", "frame-src 'none'", "base-uri 'self'", "form-action 'self'",
+    "frame-ancestors 'self'", "script-src-attr 'none'", 'upgrade-insecure-requests'];
+  const cspOf = (res) => (res.headers['content-security-policy'] || '').split(';').sort();
   const HELMET = {
-    'content-security-policy': "default-src 'self';style-src 'self';script-src 'self';img-src 'self' data: https:;connect-src 'self';font-src 'self';object-src 'none';media-src 'self';frame-src 'none';base-uri 'self';form-action 'self';frame-ancestors 'self';script-src-attr 'none';upgrade-insecure-requests",
     'cross-origin-opener-policy': 'same-origin',
     'cross-origin-resource-policy': 'same-origin',
     'origin-agent-cluster': '?1',
     'referrer-policy': 'no-referrer',
-    'strict-transport-security': 'max-age=15552000; includeSubDomains',
+    // helmet 8 raised its default from 180 days (15552000) to 365 days.
+    'strict-transport-security': 'max-age=31536000; includeSubDomains',
     'x-content-type-options': 'nosniff',
     'x-dns-prefetch-control': 'off',
     'x-download-options': 'noopen',
@@ -325,6 +331,7 @@ describe('security and rate-limit headers are as today', () => {
     const res = await from(request(srv).get('/api/health'));
     expect(res.status).toBe(200);
     expect(res.headers).toMatchObject(HELMET);
+    expect(cspOf(res)).toEqual([...CSP].sort());
     expect(res.headers['x-powered-by']).toBeUndefined();
     expect(res.headers['cross-origin-embedder-policy']).toBeUndefined();
   });
@@ -341,6 +348,7 @@ describe('security and rate-limit headers are as today', () => {
       'ratelimit-remaining': '499',
       'ratelimit-reset': '900',
     });
+    expect(cspOf(res)).toEqual([...CSP].sort());
     expect(res.headers['x-ratelimit-limit']).toBeUndefined();
   });
 });
