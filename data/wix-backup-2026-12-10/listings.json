@@ -1,0 +1,67 @@
+{
+  "captured_on": "2026-12-10",
+  "blog": {
+    "url": "/blog",
+    "slugs_in_page_order": [
+      "career-clarity-quiz-for-students-india",
+      "adult-adhd-test",
+      "how-to-stop-a-panic-attack-5-simple-steps-that-can-help",
+      "career-counselling-vs-career-coaching",
+      "types-of-adhd",
+      "phq-9-test-am-i-depressed-take-this-depression-self-assessment",
+      "pre-marital-workshop",
+      "marital-conflict-workshop",
+      "positive-parenting-workshop"
+    ],
+    "feed_posts": [
+      "career-clarity-quiz-for-students-india",
+      "adult-adhd-test",
+      "how-to-stop-a-panic-attack-5-simple-steps-that-can-help",
+      "career-counselling-vs-career-coaching",
+      "types-of-adhd",
+      "phq-9-test-am-i-depressed-take-this-depression-self-assessment",
+      "anxiety-vs-stress",
+      "types-of-ocd",
+      "ocd-vs-being-neat",
+      "how-to-stop-overthinking",
+      "types-of-depression-symptoms-signs-and-different-forms-explained",
+      "types-of-anxiety-disorders-explained-symptoms-differences-and-treatment",
+      "how-social-media-affects-self-esteem-are-we-living-our-lives-or-performing-them",
+      "the-importance-of-social-connection-why-you-don-t-have-to-do-everything-alone",
+      "anxiety-self-test-10-questions-to-check-your-anxiety-level",
+      "emotional-avoidance-why-understanding-your-pain-isn-t-the-same-as-healing",
+      "is-an-ai-chatbot-helpful-for-emotional-support-how-to-make-sure-you-don-t-depend-on-it",
+      "how-trauma-affects-relationships-trust-attachment-and-emotional-safety",
+      "helicopter-parenting-when-love-becomes-overprotectiveness",
+      "how-to-recover-from-burnout-signs-healing-and-recovery-tips"
+    ]
+  },
+  "jobs": {
+    "url": "/jobs",
+    "slugs_in_page_order": [
+      "consultant-psychologist-—-full-time",
+      "consultant-psychologist-—-part-time",
+      "psychosexual-counsellor-—-part-time",
+      "client-care-executive-—-full-time",
+      "child-behavioural-therapist-–-remote",
+      "clinical-psychologist-—--part-time",
+      "psychiatrist-—-part-time",
+      "seo-executive-intern",
+      "child-psychologist-—-part-time",
+      "pre-marital-workshop",
+      "marital-conflict-workshop",
+      "positive-parenting-workshop"
+    ]
+  },
+  "events": {
+    "url": "/event-list",
+    "slugs_in_page_order": [
+      "marital-conflict-workshop-april",
+      "pre-marital-workshop-march",
+      "positive-parenting-workshop-march",
+      "pre-marital-workshop",
+      "marital-conflict-workshop",
+      "positive-parenting-workshop"
+    ]
+  }
+}

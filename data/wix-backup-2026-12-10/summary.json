@@ -1,0 +1,88 @@
+{
+  "source": "https://www.koott.in (published pages; GET only). Not a Wix export, not the local database (epic-seo-parity C2).",
+  "captured_on": "2026-12-10",
+  "baseline": "../koott-f/e2e/seo/live-urls.json",
+  "counts": {
+    "post": {
+      "baseline": 165,
+      "captured_from_baseline": 165,
+      "missing": [],
+      "extra_not_in_baseline": [
+        {
+          "url": "/post/career-clarity-quiz-for-students-india",
+          "found_by": "sitemap"
+        }
+      ]
+    },
+    "category": {
+      "baseline": 86,
+      "captured_from_baseline": 86,
+      "missing": [],
+      "extra_not_in_baseline": []
+    },
+    "member": {
+      "baseline": 25,
+      "captured_from_baseline": 25,
+      "missing": [],
+      "extra_not_in_baseline": [
+        {
+          "url": "/members-area/aryasree-karichery/profile",
+          "found_by": "author of /post/decision-fatigue-psychologist-helps"
+        },
+        {
+          "url": "/members-area/asmaambadi/profile",
+          "found_by": "author of /post/mental-health-ally"
+        },
+        {
+          "url": "/members-area/asmatariq287/profile",
+          "found_by": "author of /post/brain-hacks-5-ways-your-mind-works-that-will-amaze-you"
+        },
+        {
+          "url": "/members-area/athulyao869/profile",
+          "found_by": "author of /post/addiction-and-the-brain-psychologist-talks"
+        },
+        {
+          "url": "/members-area/kdr67104/profile",
+          "found_by": "author of /post/abuse"
+        },
+        {
+          "url": "/members-area/koottformarketing/profile",
+          "found_by": "author of /post/abandonment-anxiety"
+        }
+      ]
+    },
+    "event": {
+      "baseline": 3,
+      "captured_from_baseline": 3,
+      "missing": [],
+      "extra_not_in_baseline": []
+    },
+    "job": {
+      "baseline": 9,
+      "captured_from_baseline": 9,
+      "missing": [],
+      "extra_not_in_baseline": []
+    }
+  },
+  "sitemap": {
+    "content_urls_not_in_baseline": [
+      "/post/career-clarity-quiz-for-students-india"
+    ],
+    "baseline_urls_not_in_sitemap": []
+  },
+  "failed": [],
+  "extras_unavailable": [
+    {
+      "url": "/members-area/sreelakshmi-koott72470/profile",
+      "kind": "member",
+      "error": "HTTP 404",
+      "found_by": "author of /post/helicopter-parenting-when-love-becomes-overprotectiveness"
+    }
+  ],
+  "images": {
+    "files": 515,
+    "bytes": 78575337,
+    "mb": 74.9,
+    "failed": []
+  }
+}

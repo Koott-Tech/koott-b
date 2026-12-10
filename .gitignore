@@ -258,3 +258,8 @@ scratch/
 *.pyc
 *.pkl
 __pycache__/
+
+# Wix content backup images (story 15.2): 75 MB, over the 60 MB limit for the repo. images.json
+# lists every file with its koott.in source URL and sha256; scripts/wix-backup/fetch-images.js
+# re-downloads them.
+data/wix-backup-*/images/

@@ -1,0 +1,837 @@
+{
+  "kind": "event",
+  "source": "https://www.koott.in/event-details/<slug>",
+  "captured_on": "2026-12-10",
+  "count": 3,
+  "items": [
+    {
+      "url": "/event-details/marital-conflict-workshop-april",
+      "slug": "marital-conflict-workshop-april",
+      "wix_event_id": "d7de0cb4-cd1d-4275-9daa-dee7e5acd3ab",
+      "title": "Marital Conflict Workshop - April",
+      "description": "Learn how to handle conflicts with care using skills like assertive communication and anger management, helping you communicate better and strengthen your relationship.",
+      "about": null,
+      "start": "2025-04-12T13:30:00.000Z",
+      "end": "2025-04-12T14:30:00.000Z",
+      "time_zone": "Asia/Calcutta",
+      "schedule_tbd": false,
+      "when_text": "12 April 2025, 7:00 – 8:00 pm",
+      "location": {
+        "name": "Google Meet",
+        "address": null,
+        "online": true,
+        "tbd": false
+      },
+      "attendance_mode": "https://schema.org/OnlineEventAttendanceMode",
+      "event_status": "https://schema.org/EventScheduled",
+      "registration": {
+        "type": 2,
+        "status": 1,
+        "sold_out": true,
+        "currency": "INR"
+      },
+      "created_at": "2025-02-21T15:48:54.488Z",
+      "modified_at": "2025-02-21T15:52:17.000Z",
+      "image": {
+        "uri": "624142_6100338242d04ee3b1387e6c7989c0f6~mv2.png",
+        "width": 1080,
+        "height": 1080,
+        "src": "https://static.wixstatic.com/media/624142_6100338242d04ee3b1387e6c7989c0f6~mv2.png/v1/fill/w_1080,h_1080,al_c,q_85/624142_6100338242d04ee3b1387e6c7989c0f6~mv2.png",
+        "alt": "",
+        "file": "624142_6100338242d04ee3b1387e6c7989c0f6-mv2-w1080.png"
+      },
+      "blocks": [
+        {
+          "type": "image",
+          "uri": "624142_eb6b27d8021e47fc91b3614fcb405d03~mv2.png",
+          "width": 1920,
+          "height": 1080,
+          "src": "https://static.wixstatic.com/media/624142_eb6b27d8021e47fc91b3614fcb405d03~mv2.png/v1/fill/w_980,h_551,al_c,q_85/624142_eb6b27d8021e47fc91b3614fcb405d03~mv2.png",
+          "alt": "",
+          "caption": "",
+          "file": "624142_eb6b27d8021e47fc91b3614fcb405d03-mv2-w980.png"
+        },
+        {
+          "type": "paragraph",
+          "text": "Every relationship faces challenges, but with the right tools, conflicts can strengthen your bond instead of breaking it. This workshop helps couples understand their conflicts, communicate effectively, and build a stronger, more connected relationship.",
+          "html": "Every relationship faces challenges, but with the right tools, conflicts can strengthen your bond instead of breaking it. This workshop helps couples understand their conflicts, communicate effectively, and build a stronger, more connected relationship."
+        },
+        {
+          "type": "heading",
+          "level": 4,
+          "text": "What You’ll Learn:",
+          "html": "<strong>What You’ll Learn:</strong>"
+        },
+        {
+          "type": "list",
+          "ordered": false,
+          "items": [
+            {
+              "text": "Understanding Conflict Patterns: Discover why certain issues keep coming up and how to address them constructively.",
+              "html": "<strong>Understanding Conflict Patterns:</strong> Discover why certain issues keep coming up and how to address them constructively."
+            },
+            {
+              "text": "Healthy Communication Skills: Learn how to express yourself clearly and listen with empathy, even during disagreements.",
+              "html": "<strong>Healthy Communication Skills:</strong> Learn how to express yourself clearly and listen with empathy, even during disagreements."
+            },
+            {
+              "text": "Rebuilding Trust and Emotional Safety: Gain tools to rebuild trust and create a safe space for open, honest conversations.",
+              "html": "<strong>Rebuilding Trust and Emotional Safety:</strong> Gain tools to rebuild trust and create a safe space for open, honest conversations."
+            },
+            {
+              "text": "Managing Differences with Respect: Navigate differences in opinions, values, or goals without letting them escalate into major issues.",
+              "html": "<strong>Managing Differences with Respect:</strong> Navigate differences in opinions, values, or goals without letting them escalate into major issues."
+            },
+            {
+              "text": "Strengthening Your Bond: Turn challenges into opportunities for deeper understanding, love, and respect.",
+              "html": "<strong>Strengthening Your Bond:</strong> Turn challenges into opportunities for deeper understanding, love, and respect."
+            },
+            {
+              "text": "Learn conflict resolution strategies such as assertive skill training or anger management skills",
+              "html": "Learn conflict resolution strategies such as assertive skill training or anger management skills"
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "text": "Common Concerns We’ll Address:",
+          "html": "<strong>Common Concerns We’ll Address:</strong>"
+        },
+        {
+          "type": "list",
+          "ordered": false,
+          "items": [
+            {
+              "text": "Why do we keep having the same arguments?",
+              "html": "<em>Why do we keep having the same arguments?</em>"
+            },
+            {
+              "text": "How can we rebuild trust after a difficult time?",
+              "html": "<em>How can we rebuild trust after a difficult time?</em>"
+            },
+            {
+              "text": "What do we do when we have different priorities or goals?",
+              "html": "<em>What do we do when we have different priorities or goals?</em>"
+            },
+            {
+              "text": "How can we handle stress and external pressures without it affecting our relationship?",
+              "html": "<em>How can we handle stress and external pressures without it affecting our relationship?</em>"
+            },
+            {
+              "text": "How do we reconnect when we feel emotionally distant?",
+              "html": "<em>How do we reconnect when we feel emotionally distant?</em>"
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "text": "Why Attend:",
+          "html": "<strong>Why Attend:</strong>"
+        },
+        {
+          "type": "list",
+          "ordered": false,
+          "items": [
+            {
+              "text": "Learn how to resolve conflicts in a healthy, productive way.",
+              "html": "Learn how to resolve conflicts in a healthy, productive way."
+            },
+            {
+              "text": "Build a foundation of trust, understanding, and respect.",
+              "html": "Build a foundation of trust, understanding, and respect."
+            },
+            {
+              "text": "Strengthen your emotional connection and rekindle intimacy.",
+              "html": "Strengthen your emotional connection and rekindle intimacy."
+            },
+            {
+              "text": "Get practical advice tailored to your relationship from an expert psychologist.",
+              "html": "Get practical advice tailored to your relationship from an expert psychologist."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "text": "How It Will Improve Your Relationship:",
+          "html": "<strong>How It Will Improve Your Relationship:</strong>"
+        },
+        {
+          "type": "list",
+          "ordered": false,
+          "items": [
+            {
+              "text": "You’ll understand each other’s needs and perspectives better.",
+              "html": "You’ll understand each other’s needs and perspectives better."
+            },
+            {
+              "text": "Communication will become easier and more effective.",
+              "html": "Communication will become easier and more effective."
+            },
+            {
+              "text": "Conflicts will feel less overwhelming and more manageable.",
+              "html": "Conflicts will feel less overwhelming and more manageable."
+            },
+            {
+              "text": "Your relationship will feel stronger, safer, and more fulfilling.",
+              "html": "Your relationship will feel stronger, safer, and more fulfilling."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "text": "Q&A Session:",
+          "html": "<strong>Q&amp;A Session:</strong>"
+        },
+        {
+          "type": "paragraph",
+          "text": "At the end of the workshop, we’ll open the floor for questions. Whether it’s about rebuilding trust, managing stress, or navigating recurring conflicts, this is your chance to get expert guidance tailored to your needs.",
+          "html": "At the end of the workshop, we’ll open the floor for questions. Whether it’s about rebuilding trust, managing stress, or navigating recurring conflicts, this is your chance to get expert guidance tailored to your needs."
+        },
+        {
+          "type": "image",
+          "uri": "624142_a37be006be0c4bf78179db2210d98c82~mv2.png",
+          "width": 1584,
+          "height": 396,
+          "src": "https://static.wixstatic.com/media/624142_a37be006be0c4bf78179db2210d98c82~mv2.png/v1/fill/w_980,h_245,al_c,q_85/624142_a37be006be0c4bf78179db2210d98c82~mv2.png",
+          "alt": "",
+          "caption": "",
+          "file": "624142_a37be006be0c4bf78179db2210d98c82-mv2-w980.png"
+        },
+        {
+          "type": "paragraph",
+          "text": "What if my partner and I argue a lot? Is this workshop for us?",
+          "html": "What if my partner and I argue a lot? Is this workshop for us?"
+        },
+        {
+          "type": "paragraph",
+          "text": "Absolutely. Frequent arguments don’t mean your relationship is failing—they’re often a sign of unspoken needs or misunderstandings. This workshop will help you both understand those underlying issues and give you tools to communicate more effectively and calmly..",
+          "html": "Absolutely. Frequent arguments don’t mean your relationship is failing—they’re often a sign of unspoken needs or misunderstandings. This workshop will help you both understand those underlying issues and give you tools to communicate more effectively and calmly.."
+        },
+        {
+          "type": "paragraph",
+          "text": "We’ve grown distant over time. Can this workshop help us reconnect?",
+          "html": "We’ve grown distant over time. Can this workshop help us reconnect?"
+        },
+        {
+          "type": "paragraph",
+          "text": "Yes! The workshop focuses on rebuilding trust and emotional safety. You’ll learn ways to strengthen your bond and create moments of connection, even if you’ve drifted apart.",
+          "html": "Yes! The workshop focuses on rebuilding trust and emotional safety. You’ll learn ways to strengthen your bond and create moments of connection, even if you’ve drifted apart."
+        },
+        {
+          "type": "paragraph",
+          "text": "How is this workshop different from regular marriage advice?",
+          "html": "How is this workshop different from regular marriage advice?"
+        },
+        {
+          "type": "paragraph",
+          "text": "This workshop gives you practical tools and guidance to handle real-life challenges, focusing on communication, conflict resolution, and building a strong future together.",
+          "html": "This workshop gives you practical tools and guidance to handle real-life challenges, focusing on communication, conflict resolution, and building a strong future together."
+        },
+        {
+          "type": "paragraph",
+          "text": "What if only one of us wants to attend?",
+          "html": "What if only one of us wants to attend?"
+        },
+        {
+          "type": "paragraph",
+          "text": "While it’s ideal for both partners to join, you’ll still gain valuable insights and skills to improve your relationship, even on your own",
+          "html": "While it’s ideal for both partners to join, you’ll still gain valuable insights and skills to improve your relationship, even on your own"
+        },
+        {
+          "type": "paragraph",
+          "text": "Will we have to share personal details with others?",
+          "html": "Will we have to share personal details with others?"
+        },
+        {
+          "type": "paragraph",
+          "text": "Not at all! While you’ll participate in activities and discussions, you’re only encouraged to share what you’re comfortable with. Your privacy is respected throughout the session.",
+          "html": "Not at all! While you’ll participate in activities and discussions, you’re only encouraged to share what you’re comfortable with. Your privacy is respected throughout the session."
+        }
+      ],
+      "ld": {
+        "@context": "https://schema.org",
+        "@type": "Event",
+        "name": "Marital Conflict Workshop - April",
+        "description": "Learn how to handle conflicts with care using skills like assertive communication and anger management, helping you communicate better and strengthen your relationship.",
+        "startDate": "2025-04-12T19:00:00+05:30",
+        "endDate": "2025-04-12T20:00:00+05:30",
+        "eventStatus": "https://schema.org/EventScheduled",
+        "eventAttendanceMode": "https://schema.org/OnlineEventAttendanceMode",
+        "location": {
+          "@type": "VirtualLocation",
+          "url": "https://www.koott.in/event-details/marital-conflict-workshop-april",
+          "name": "Google Meet"
+        },
+        "image": {
+          "@type": "ImageObject",
+          "url": "https://static.wixstatic.com/media/624142_6100338242d04ee3b1387e6c7989c0f6~mv2.png/v1/fill/w_1080,h_1080,al_c/624142_6100338242d04ee3b1387e6c7989c0f6~mv2.png",
+          "width": "1080",
+          "height": "1080"
+        }
+      },
+      "seo": {
+        "title": "Marital Conflict Workshop - April | Koott",
+        "description": "Learn how to handle conflicts with care using skills like assertive communication and anger management, helping you communicate better and strengthen your relationship.",
+        "canonical": "https://www.koott.in/event-details/marital-conflict-workshop-april",
+        "robots": "index",
+        "h1": [
+          "Marital Conflict Workshop - April"
+        ],
+        "og_image": "https://static.wixstatic.com/media/624142_6100338242d04ee3b1387e6c7989c0f6~mv2.png/v1/fill/w_1080,h_1080,al_c/624142_6100338242d04ee3b1387e6c7989c0f6~mv2.png",
+        "ld_types": [
+          "Event"
+        ]
+      },
+      "in_baseline": true
+    },
+    {
+      "url": "/event-details/positive-parenting-workshop-march",
+      "slug": "positive-parenting-workshop-march",
+      "wix_event_id": "12c68ca5-b916-4e3e-818e-705379fd11ca",
+      "title": "Positive Parenting Workshop  - March",
+      "description": "We will help you understand your child better, build a stronger connection, and handle challenges with confidence and kindness.",
+      "about": null,
+      "start": "2025-03-07T13:30:00.000Z",
+      "end": "2025-03-07T14:30:00.000Z",
+      "time_zone": "Asia/Calcutta",
+      "schedule_tbd": false,
+      "when_text": "7 March 2025, 7:00 – 8:00 pm",
+      "location": {
+        "name": "Google Meet",
+        "address": null,
+        "online": true,
+        "tbd": false
+      },
+      "attendance_mode": "https://schema.org/OnlineEventAttendanceMode",
+      "event_status": "https://schema.org/EventScheduled",
+      "registration": {
+        "type": 2,
+        "status": 1,
+        "sold_out": true,
+        "currency": "INR"
+      },
+      "created_at": "2025-02-21T15:45:39.204Z",
+      "modified_at": "2025-02-21T15:53:39.000Z",
+      "image": {
+        "uri": "624142_f09096f993dc42febcfab54061a0cf4b~mv2.png",
+        "width": 1080,
+        "height": 1080,
+        "src": "https://static.wixstatic.com/media/624142_f09096f993dc42febcfab54061a0cf4b~mv2.png/v1/fill/w_1080,h_1080,al_c,q_85/624142_f09096f993dc42febcfab54061a0cf4b~mv2.png",
+        "alt": "",
+        "file": "624142_f09096f993dc42febcfab54061a0cf4b-mv2-w1080.png"
+      },
+      "blocks": [
+        {
+          "type": "image",
+          "uri": "624142_bda0fefc91594b2cb5261553f6ad124b~mv2.png",
+          "width": 1920,
+          "height": 1080,
+          "src": "https://static.wixstatic.com/media/624142_bda0fefc91594b2cb5261553f6ad124b~mv2.png/v1/fill/w_980,h_551,al_c,q_85/624142_bda0fefc91594b2cb5261553f6ad124b~mv2.png",
+          "alt": "",
+          "caption": "",
+          "file": "624142_bda0fefc91594b2cb5261553f6ad124b-mv2-w980.png"
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "text": "What You’ll Learn:",
+          "html": "<strong>What You’ll Learn:</strong>"
+        },
+        {
+          "type": "paragraph",
+          "text": "1. Understanding Your Child’s World: Explore the stages of child development and how to adapt your parenting style to their needs.",
+          "html": "<strong>1. Understanding Your Child’s World: </strong>Explore the stages of child development and how to adapt your parenting style to their needs."
+        },
+        {
+          "type": "paragraph",
+          "text": "2. Effective Communication with Kids: Learn how to talk so your child listens and listens so your child feels heard.",
+          "html": "<strong>2. Effective Communication with Kids: </strong>Learn how to talk so your child listens and listens so your child feels heard."
+        },
+        {
+          "type": "paragraph",
+          "text": "3. Setting Boundaries with Love: Discover how to set rules that are firm but fair, fostering respect without fear.",
+          "html": "<strong>3. Setting Boundaries with Love: </strong>Discover how to set rules that are firm but fair, fostering respect without fear."
+        },
+        {
+          "type": "paragraph",
+          "text": "4. Positive Discipline Strategies: Handle challenging behaviors calmly and constructively, while reinforcing good habits.",
+          "html": "<strong>4. Positive Discipline Strategies: </strong>Handle challenging behaviors calmly and constructively, while reinforcing good habits."
+        },
+        {
+          "type": "paragraph",
+          "text": "5. Building a Strong Parent-Child Bond: Create meaningful moments that nurture trust, love, and understanding in your relationship.",
+          "html": "<strong>5. Building a Strong Parent-Child Bond: </strong>Create meaningful moments that nurture trust, love, and understanding in your relationship."
+        },
+        {
+          "type": "paragraph",
+          "text": "6. Understanding different parenting styles : it is essential for anyone involved in raising children. Each style has its unique approach and can greatly influence a child's development.",
+          "html": "6. <strong>Understanding different parenting styles :</strong> it is essential for anyone involved in raising children. Each style has its unique approach and can greatly influence a child's development."
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "text": "Common Concerns We’ll Address:",
+          "html": "<strong>Common Concerns We’ll Address:</strong>"
+        },
+        {
+          "type": "list",
+          "ordered": false,
+          "items": [
+            {
+              "text": "How can I get my child to listen without yelling or nagging?",
+              "html": "<em>How can I get my child to listen without yelling or nagging?</em>"
+            },
+            {
+              "text": "What’s the right balance between being a friend and a parent?",
+              "html": "<em>What’s the right balance between being a friend and a parent?</em>"
+            },
+            {
+              "text": "How do I manage screen time and other modern parenting challenges?",
+              "html": "<em>How do I manage screen time and other modern parenting challenges?</em>"
+            },
+            {
+              "text": "What do I do when my child acts out in public?",
+              "html": "<em>What do I do when my child acts out in public?</em>"
+            },
+            {
+              "text": "How can I stay calm when I’m feeling overwhelmed?",
+              "html": "<em>How can I stay calm when I’m feeling overwhelmed?</em>"
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "text": "Why Attend:",
+          "html": "<strong>Why Attend:</strong>"
+        },
+        {
+          "type": "list",
+          "ordered": false,
+          "items": [
+            {
+              "text": "Strengthen your bond with your child through better understanding and communication.",
+              "html": "Strengthen your bond with your child through better understanding and communication."
+            },
+            {
+              "text": "Learn practical, research-based strategies for handling everyday parenting struggles.",
+              "html": "Learn practical, research-based strategies for handling everyday parenting struggles."
+            },
+            {
+              "text": "Build a happier, healthier home environment for your family.",
+              "html": "Build a happier, healthier home environment for your family."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "text": "How It Will Improve Your Parenting:",
+          "html": "<strong>How It Will Improve Your Parenting:</strong>"
+        },
+        {
+          "type": "list",
+          "ordered": false,
+          "items": [
+            {
+              "text": "You’ll feel more confident in handling challenges and setting boundaries.",
+              "html": "You’ll feel more confident in handling challenges and setting boundaries."
+            },
+            {
+              "text": "Your child will feel more connected and secure in their relationship with you.",
+              "html": "Your child will feel more connected and secure in their relationship with you."
+            },
+            {
+              "text": "You’ll experience less stress and more joy in your parenting journey.",
+              "html": "You’ll experience less stress and more joy in your parenting journey."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "text": "Q&A Session:",
+          "html": "<strong>Q&amp;A Session:</strong>"
+        },
+        {
+          "type": "paragraph",
+          "text": "At the end of the workshop, we’ll open the floor for questions. Whether it’s about rebuilding trust, managing stress, or navigating recurring conflicts, this is your chance to get expert guidance tailored to your needs.",
+          "html": "At the end of the workshop, we’ll open the floor for questions. Whether it’s about rebuilding trust, managing stress, or navigating recurring conflicts, this is your chance to get expert guidance tailored to your needs."
+        },
+        {
+          "type": "image",
+          "uri": "624142_a37be006be0c4bf78179db2210d98c82~mv2.png",
+          "width": 1584,
+          "height": 396,
+          "src": "https://static.wixstatic.com/media/624142_a37be006be0c4bf78179db2210d98c82~mv2.png/v1/fill/w_980,h_245,al_c,q_85/624142_a37be006be0c4bf78179db2210d98c82~mv2.png",
+          "alt": "",
+          "caption": "",
+          "file": "624142_a37be006be0c4bf78179db2210d98c82-mv2-w980.png"
+        },
+        {
+          "type": "paragraph",
+          "text": "Will this workshop cover parenting for different age groups?",
+          "html": "Will this workshop cover parenting for different age groups?"
+        },
+        {
+          "type": "paragraph",
+          "text": "Yes! We’ll discuss strategies that apply to various stages of child development, from toddlers to teens. You’ll learn how to adapt your approach based on your child’s age and needs.",
+          "html": "Yes! We’ll discuss strategies that apply to various stages of child development, from toddlers to teens. You’ll learn how to adapt your approach based on your child’s age and needs."
+        },
+        {
+          "type": "paragraph",
+          "text": "What if my partner and I have different parenting styles?",
+          "html": "What if my partner and I have different parenting styles?"
+        },
+        {
+          "type": "paragraph",
+          "text": "That’s common! We’ll discuss ways to align your approaches, communicate better as co-parents, and present a united front for your child.",
+          "html": "That’s common! We’ll discuss ways to align your approaches, communicate better as co-parents, and present a united front for your child."
+        },
+        {
+          "type": "paragraph",
+          "text": "Will this address modern challenges like screen time and social media?",
+          "html": "Will this address modern challenges like screen time and social media?"
+        },
+        {
+          "type": "paragraph",
+          "text": "Yes, we’ll tackle real-world parenting issues like managing screen time, navigating social media, and maintaining balance in today’s fast-paced world.",
+          "html": "Yes, we’ll tackle real-world parenting issues like managing screen time, navigating social media, and maintaining balance in today’s fast-paced world."
+        },
+        {
+          "type": "paragraph",
+          "text": "I often feel overwhelmed as a parent—will this help?",
+          "html": "I often feel overwhelmed as a parent—will this help?"
+        },
+        {
+          "type": "paragraph",
+          "text": "Yes! We’ll share tips for managing parenting stress, building a support system, and finding joy in the everyday moments with your child.",
+          "html": "Yes! We’ll share tips for managing parenting stress, building a support system, and finding joy in the everyday moments with your child."
+        },
+        {
+          "type": "paragraph",
+          "text": "My child doesn’t listen to me—will this help?",
+          "html": "My child doesn’t listen to me—will this help?"
+        },
+        {
+          "type": "paragraph",
+          "text": "Absolutely. A key focus of the workshop is effective communication. You’ll learn practical techniques to get your child’s attention and cooperation without yelling or frustration",
+          "html": "Absolutely. A key focus of the workshop is effective communication. You’ll learn practical techniques to get your child’s attention and cooperation without yelling or frustration"
+        }
+      ],
+      "ld": {
+        "@context": "https://schema.org",
+        "@type": "Event",
+        "name": "Positive Parenting Workshop  - March",
+        "description": "We will help you understand your child better, build a stronger connection, and handle challenges with confidence and kindness.",
+        "startDate": "2025-03-07T19:00:00+05:30",
+        "endDate": "2025-03-07T20:00:00+05:30",
+        "eventStatus": "https://schema.org/EventScheduled",
+        "eventAttendanceMode": "https://schema.org/OnlineEventAttendanceMode",
+        "location": {
+          "@type": "VirtualLocation",
+          "url": "https://www.koott.in/event-details/positive-parenting-workshop-march",
+          "name": "Google Meet"
+        },
+        "image": {
+          "@type": "ImageObject",
+          "url": "https://static.wixstatic.com/media/624142_f09096f993dc42febcfab54061a0cf4b~mv2.png/v1/fill/w_1080,h_1080,al_c/624142_f09096f993dc42febcfab54061a0cf4b~mv2.png",
+          "width": "1080",
+          "height": "1080"
+        }
+      },
+      "seo": {
+        "title": "Positive Parenting Workshop - March | Koott",
+        "description": "We will help you understand your child better, build a stronger connection, and handle challenges with confidence and kindness.",
+        "canonical": "https://www.koott.in/event-details/positive-parenting-workshop-march",
+        "robots": "index",
+        "h1": [
+          "Positive Parenting Workshop - March"
+        ],
+        "og_image": "https://static.wixstatic.com/media/624142_f09096f993dc42febcfab54061a0cf4b~mv2.png/v1/fill/w_1080,h_1080,al_c/624142_f09096f993dc42febcfab54061a0cf4b~mv2.png",
+        "ld_types": [
+          "Event"
+        ]
+      },
+      "in_baseline": true
+    },
+    {
+      "url": "/event-details/pre-marital-workshop-march",
+      "slug": "pre-marital-workshop-march",
+      "wix_event_id": "5d79ac66-5055-4d3b-8100-6b5224ff94c3",
+      "title": "Pre-Marital Workshop - March",
+      "description": "Prepare for a happy, successful marriage by exploring communication, and expectations, and building a solid emotional foundation together.",
+      "about": null,
+      "start": "2025-03-29T13:30:00.000Z",
+      "end": "2025-03-29T14:30:00.000Z",
+      "time_zone": "Asia/Calcutta",
+      "schedule_tbd": false,
+      "when_text": "29 March 2025, 7:00 – 8:00 pm",
+      "location": {
+        "name": "Google Meet",
+        "address": null,
+        "online": true,
+        "tbd": false
+      },
+      "attendance_mode": "https://schema.org/OnlineEventAttendanceMode",
+      "event_status": "https://schema.org/EventScheduled",
+      "registration": {
+        "type": 2,
+        "status": 1,
+        "sold_out": true,
+        "currency": "INR"
+      },
+      "created_at": "2025-02-21T15:50:06.490Z",
+      "modified_at": "2025-02-21T15:51:24.000Z",
+      "image": {
+        "uri": "624142_3b9b08dc210546798caece170d147383~mv2.png",
+        "width": 1080,
+        "height": 1080,
+        "src": "https://static.wixstatic.com/media/624142_3b9b08dc210546798caece170d147383~mv2.png/v1/fill/w_1080,h_1080,al_c,q_85/624142_3b9b08dc210546798caece170d147383~mv2.png",
+        "alt": "",
+        "file": "624142_3b9b08dc210546798caece170d147383-mv2-w1080.png"
+      },
+      "blocks": [
+        {
+          "type": "image",
+          "uri": "624142_114d2b77796c44dba73b72a016fc1298~mv2.png",
+          "width": 1920,
+          "height": 1080,
+          "src": "https://static.wixstatic.com/media/624142_114d2b77796c44dba73b72a016fc1298~mv2.png/v1/fill/w_980,h_551,al_c,q_85/624142_114d2b77796c44dba73b72a016fc1298~mv2.png",
+          "alt": "",
+          "caption": "",
+          "file": "624142_114d2b77796c44dba73b72a016fc1298-mv2-w980.png"
+        },
+        {
+          "type": "paragraph",
+          "text": "Getting married is a huge step, and being prepared is essential for a happy, lasting relationship. This workshop will help you and your partner understand the important things to consider before saying \"I do.\"",
+          "html": "Getting married is a huge step, and being prepared is essential for a happy, lasting relationship. This workshop will help you and your partner understand the important things to consider before saying &quot;I do.&quot;"
+        },
+        {
+          "type": "list",
+          "ordered": false,
+          "items": [
+            {
+              "text": "Understanding Each Other: We’ll help you explore your values, goals, and expectations, so you’re both aligned from the start.",
+              "html": "<strong>Understanding Each Other:</strong> We’ll help you explore your values, goals, and expectations, so you’re both aligned from the start."
+            },
+            {
+              "text": "Effective Communication: Learn how to have meaningful conversations, even about tough topics, with empathy and clarity.",
+              "html": "<strong>Effective Communication:</strong> Learn how to have meaningful conversations, even about tough topics, with empathy and clarity."
+            },
+            {
+              "text": "Building Trust & Emotional Safety: Trust is the backbone of any relationship, and we’ll show you how to build and maintain it.",
+              "html": "<strong>Building Trust &amp; Emotional Safety:</strong> Trust is the backbone of any relationship, and we’ll show you how to build and maintain it."
+            },
+            {
+              "text": "Individual and Family Backgrounds: Your upbringing, values, and beliefs in your culture and family. This may show trends that influence your communication preferences and expectations.",
+              "html": "<strong>Individual and Family Backgrounds:</strong> Your upbringing, values, and beliefs in your culture and family. This may show trends that influence your communication preferences and expectations."
+            },
+            {
+              "text": "Conflict Management: Working on healthy strategies for handling disagreements, even on sensitive issues.",
+              "html": "<strong>Conflict Management</strong><em>: </em>Working on healthy strategies for handling disagreements, even on sensitive issues."
+            },
+            {
+              "text": "Sexual Expectations and Intimacy:Marital relationships depend heavily on physical closeness, and counseling provides a space to discuss expectations, desires, and any concerns in this area.",
+              "html": "<strong>Sexual Expectations and Intimacy:Marital relationships depend heavily on physical closeness, and counseling provides a space to discuss expectations, desires, and any concerns in this area.</strong>"
+            },
+            {
+              "text": "Preparing for the Future Together: We’ll guide you through discussions on long-term goals, family planning, finances, and more, so you're ready for whatever comes your way.",
+              "html": "<strong>Preparing for the Future Together:</strong> We’ll guide you through discussions on long-term goals, family planning, finances, and more, so you're ready for whatever comes your way."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "text": "Common Concerns We’ll Address:",
+          "html": "<strong>Common Concerns We’ll Address:</strong>"
+        },
+        {
+          "type": "list",
+          "ordered": false,
+          "items": [
+            {
+              "text": "How do we know if we’re truly compatible?",
+              "html": "How do we know if we’re truly compatible?"
+            },
+            {
+              "text": "How can we talk about difficult topics without conflict?",
+              "html": "How can we talk about difficult topics without conflict?"
+            },
+            {
+              "text": "What should we do if we have different views on finances or family planning?",
+              "html": "What should we do if we have different views on finances or family planning?"
+            },
+            {
+              "text": "What should we do if we have different sexual expectations?",
+              "html": "What should we do if we have different sexual expectations?"
+            },
+            {
+              "text": "How do we handle external pressures from family or friends?",
+              "html": "How do we handle external pressures from family or friends?"
+            },
+            {
+              "text": "What can we do to keep the spark alive before and after marriage?",
+              "html": "What can we do to keep the spark alive before and after marriage?"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "text": "Why Attend:",
+          "html": "<strong>Why Attend:</strong>"
+        },
+        {
+          "type": "list",
+          "ordered": false,
+          "items": [
+            {
+              "text": "Set the foundation for a marriage built on love, trust, and understanding.",
+              "html": "Set the foundation for a marriage built on love, trust, and understanding."
+            },
+            {
+              "text": "Discover the tools to manage expectations and share responsibilities.",
+              "html": "Discover the tools to manage expectations and share responsibilities."
+            },
+            {
+              "text": "Get professional advice on nurturing intimacy and respect, which are key to a strong relationship.",
+              "html": "Get professional advice on nurturing intimacy and respect, which are key to a strong relationship."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "text": "How It Will Improve Your Relationship:",
+          "html": "<strong>How It Will Improve Your Relationship:</strong>"
+        },
+        {
+          "type": "list",
+          "ordered": false,
+          "items": [
+            {
+              "text": "You'll gain a deeper understanding of each other’s values, reducing misunderstandings.",
+              "html": "You'll gain a deeper understanding of each other’s values, reducing misunderstandings."
+            },
+            {
+              "text": "You'll learn how to communicate better, avoiding conflict and growing closer emotionally.",
+              "html": "You'll learn how to communicate better, avoiding conflict and growing closer emotionally."
+            },
+            {
+              "text": "You’ll be better prepared for the realities of marriage with tools that will keep your bond strong and resilient.",
+              "html": "You’ll be better prepared for the realities of marriage with tools that will keep your bond strong and resilient."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "text": "Q&A Session:",
+          "html": "<strong>Q&amp;A Session:</strong>"
+        },
+        {
+          "type": "paragraph",
+          "text": "At the end of the workshop, we’ll open the floor for a Q&A session. You can ask about anything on your mind—whether it's about handling pre-marital challenges, communication strategies, or how to lay the foundation for a lasting relationship. This is your chance to get personalized insights from our expert psychologist.",
+          "html": "At the end of the workshop, we’ll open the floor for a Q&amp;A session. You can ask about anything on your mind—whether it's about handling pre-marital challenges, communication strategies, or how to lay the foundation for a lasting relationship. This is your chance to get personalized insights from our expert psychologist."
+        },
+        {
+          "type": "image",
+          "uri": "624142_a37be006be0c4bf78179db2210d98c82~mv2.png",
+          "width": 1584,
+          "height": 396,
+          "src": "https://static.wixstatic.com/media/624142_a37be006be0c4bf78179db2210d98c82~mv2.png/v1/fill/w_980,h_245,al_c,q_85/624142_a37be006be0c4bf78179db2210d98c82~mv2.png",
+          "alt": "",
+          "caption": "",
+          "file": "624142_a37be006be0c4bf78179db2210d98c82-mv2-w980.png"
+        },
+        {
+          "type": "paragraph",
+          "text": "How can we be sure we’re really compatible before getting married?",
+          "html": "How can we be sure we’re really compatible before getting married?"
+        },
+        {
+          "type": "paragraph",
+          "text": "Compatibility goes beyond having the same hobbies. It’s about sharing core values, communicating well, and having similar long-term goals. In this workshop, we’ll help you explore these key areas so you can be sure you’re on the same page before taking the big step.",
+          "html": "Compatibility goes beyond having the same hobbies. It’s about sharing core values, communicating well, and having similar long-term goals. In this workshop, we’ll help you explore these key areas so you can be sure you’re on the same page before taking the big step."
+        },
+        {
+          "type": "paragraph",
+          "text": "What if we feel pressured by family about our relationship?",
+          "html": "What if we feel pressured by family about our relationship?"
+        },
+        {
+          "type": "paragraph",
+          "text": "Family can definitely influence how we feel about our relationship. We’ll talk about setting healthy boundaries and how to have those tough but necessary conversations with family without letting it affect your bond with your partner.",
+          "html": "Family can definitely influence how we feel about our relationship. We’ll talk about setting healthy boundaries and how to have those tough but necessary conversations with family without letting it affect your bond with your partner."
+        },
+        {
+          "type": "paragraph",
+          "text": "What if we have different views on money?",
+          "html": "What if we have different views on money?"
+        },
+        {
+          "type": "paragraph",
+          "text": "Money is a big topic for couples. We’ll teach you how to talk openly about finances, understand each other’s habits, and find a middle ground. You’ll leave with practical tools to make sure you’re both on the same page when it comes to your financial future.",
+          "html": "Money is a big topic for couples. We’ll teach you how to talk openly about finances, understand each other’s habits, and find a middle ground. You’ll leave with practical tools to make sure you’re both on the same page when it comes to your financial future."
+        },
+        {
+          "type": "paragraph",
+          "text": "How do we keep the romance alive before getting married?",
+          "html": "How do we keep the romance alive before getting married?"
+        },
+        {
+          "type": "paragraph",
+          "text": "It’s all about emotional connection. We’ll share tips on how to deepen your bond through shared experiences, good communication, and mutual respect. By focusing on these, you can keep the excitement and closeness alive throughout your engagement.",
+          "html": "It’s all about emotional connection. We’ll share tips on how to deepen your bond through shared experiences, good communication, and mutual respect. By focusing on these, you can keep the excitement and closeness alive throughout your engagement."
+        },
+        {
+          "type": "paragraph",
+          "text": "How do we talk about tough topics without hurting each other?",
+          "html": "How do we talk about tough topics without hurting each other?"
+        },
+        {
+          "type": "paragraph",
+          "text": "Having open, honest, and respectful conversations is key. In this workshop, we’ll teach you how to approach sensitive subjects with love, so both of you feel heard and understood, even when the topics are difficult.",
+          "html": "Having open, honest, and respectful conversations is key. In this workshop, we’ll teach you how to approach sensitive subjects with love, so both of you feel heard and understood, even when the topics are difficult."
+        }
+      ],
+      "ld": {
+        "@context": "https://schema.org",
+        "@type": "Event",
+        "name": "Pre-Marital Workshop - March",
+        "description": "Prepare for a happy, successful marriage by exploring communication, and expectations, and building a solid emotional foundation together.",
+        "startDate": "2025-03-29T19:00:00+05:30",
+        "endDate": "2025-03-29T20:00:00+05:30",
+        "eventStatus": "https://schema.org/EventScheduled",
+        "eventAttendanceMode": "https://schema.org/OnlineEventAttendanceMode",
+        "location": {
+          "@type": "VirtualLocation",
+          "url": "https://www.koott.in/event-details/pre-marital-workshop-march",
+          "name": "Google Meet"
+        },
+        "image": {
+          "@type": "ImageObject",
+          "url": "https://static.wixstatic.com/media/624142_3b9b08dc210546798caece170d147383~mv2.png/v1/fill/w_1080,h_1080,al_c/624142_3b9b08dc210546798caece170d147383~mv2.png",
+          "width": "1080",
+          "height": "1080"
+        }
+      },
+      "seo": {
+        "title": "Pre-Marital Workshop - March | Koott",
+        "description": "Prepare for a happy, successful marriage by exploring communication, and expectations, and building a solid emotional foundation together.",
+        "canonical": "https://www.koott.in/event-details/pre-marital-workshop-march",
+        "robots": "index",
+        "h1": [
+          "Pre-Marital Workshop - March"
+        ],
+        "og_image": "https://static.wixstatic.com/media/624142_3b9b08dc210546798caece170d147383~mv2.png/v1/fill/w_1080,h_1080,al_c/624142_3b9b08dc210546798caece170d147383~mv2.png",
+        "ld_types": [
+          "Event"
+        ]
+      },
+      "in_baseline": true
+    }
+  ]
+}
