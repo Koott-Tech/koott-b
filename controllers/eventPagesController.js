@@ -11,6 +11,12 @@ const mapRowToBackend = (row) => ({
   cms_data: row.content?.cms_data || {},
   created_at: row.created_at,
   updated_at: row.updated_at,
+  // Additive (story 15.2): an event backed up from koott.in carries its title, dates and the
+  // live page's details (content.wix_event); other event pages answer null here.
+  title: row.title ?? null,
+  starts_at: row.starts_at ?? null,
+  ends_at: row.ends_at ?? null,
+  event: row.content?.wix_event || null,
 });
 
 const getPublicBySlug = async (req, res) => {

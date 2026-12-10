@@ -6,6 +6,7 @@ const {
   calculateReadingTime,
   extractImagesFromContent 
 } = require('../utils/blogContentProcessor');
+const { postExtras } = require('./blogContentController');
 
 // Helper function for consistent error responses
 const errorResponse = (message, error = null, statusCode = 500) => ({
@@ -127,10 +128,15 @@ const getBlogBySlug = async (req, res) => {
       .update({ view_count: (blog.view_count || 0) + 1 })
       .eq('id', blog.id);
 
+    // Additive (story 15.2): the author's public profile and the categories as slugs + labels.
+    const extras = await postExtras(blog);
+
     res.json(successResponse('Blog retrieved successfully', {
       ...blog,
       featured_image_url: blog.featured_image_url || null, // no cover → pages show none, not the logo
-      tags: blog.tags || []
+      tags: blog.tags || [],
+      author: extras.author,
+      category_refs: extras.category_refs,
     }));
   } catch (error) {
     console.error('Error fetching blog:', error);

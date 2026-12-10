@@ -16,6 +16,13 @@ const { upload, uploadBlogImage, uploadMultipleBlogImages } = require('../contro
 // Public list, cached briefly (cleared by any write — see utils/cache.js)
 router.get('/', require('../utils/cache').cachePublic(10 * 60 * 1000), getAllBlogs);
 router.get('/slug/:slug', getBlogBySlug);
+// Categories and authors as koott.in publishes them (story 15.2, migration 0042)
+const blogContent = require('../controllers/blogContentController');
+const { cachePublic } = require('../utils/cache');
+router.get('/categories', cachePublic(10 * 60 * 1000), blogContent.listCategories);
+router.get('/categories/:slug', cachePublic(10 * 60 * 1000), blogContent.getCategory);
+router.get('/authors', cachePublic(10 * 60 * 1000), blogContent.listAuthors);
+router.get('/authors/:slug', cachePublic(10 * 60 * 1000), blogContent.getAuthor);
 
 // Admin routes
 router.get('/admin', authenticateToken, allowRoles('marketing'), getAllBlogs); // Get all blogs for admin panel
