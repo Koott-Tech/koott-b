@@ -149,3 +149,30 @@ describe('plan: rows from the bundle', () => {
     expect(rows.categories[0]).toMatchObject({ slug: 'adhd', label: 'ADHD', display_position: 3 });
   });
 });
+
+describe('upsert: column types', () => {
+  const { upsert } = require('../scripts/wix-backup/load');
+  const capture = () => {
+    const calls = [];
+    return { calls, query: async (sql, params) => { calls.push({ sql, params }); return { rows: [{ id: 'x', inserted: true }] }; } };
+  };
+
+  test('blogs.content is text (the HTML as is); the jsonb columns are JSON', async () => {
+    const c = capture();
+    await upsert(c, 'blogs', { slug: 's', content: '<p>Hi</p>', tags: ['A'], structured_content: [{ type: 'paragraph' }], published_at: '2026-01-01T00:00:00Z' });
+    const { sql, params } = c.calls[0];
+    expect(params).toEqual(['s', '<p>Hi</p>', '["A"]', '[{"type":"paragraph"}]', '2026-01-01T00:00:00Z']);
+    expect(sql).toContain('$2,');
+    expect(sql).toContain('$3::jsonb');
+    expect(sql).toContain('$5::timestamptz');
+    expect(sql).toMatch(/on conflict \(slug\) do update/);
+    expect(sql).toMatch(/is distinct from/);
+  });
+
+  test('event_pages / careers content is jsonb', async () => {
+    const c = capture();
+    expect(await upsert(c, 'careers', { slug: 's', content: { a: 1 }, description: 'text' })).toBe('inserted');
+    expect(c.calls[0].params).toEqual(['s', '{"a":1}', 'text']);
+    expect(c.calls[0].sql).toContain('$2::jsonb');
+  });
+});

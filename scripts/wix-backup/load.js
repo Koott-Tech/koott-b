@@ -260,14 +260,20 @@ function plan(bundle) {
 
 // ── writing ──────────────────────────────────────────────────────────────────────
 
-const JSONB = new Set(['structured_content', 'content_images', 'tags', 'categories', 'content']);
+/** jsonb columns per table (blogs.content is text: the post HTML). */
+const JSONB = {
+  blogs: new Set(['structured_content', 'content_images', 'tags', 'categories']),
+  event_pages: new Set(['content']),
+  careers: new Set(['content']),
+};
 const TIMESTAMPS = new Set(['published_at', 'created_at', 'modified_at', 'starts_at', 'ends_at']);
 
 /** Upsert on slug; writes only when a value differs. -> 'inserted' | 'updated' | 'unchanged' */
 async function upsert(client, table, row) {
   const cols = Object.keys(row);
-  const val = (c) => (JSONB.has(c) ? JSON.stringify(row[c]) : row[c]);
-  const cast = (c, i) => `$${i + 1}${JSONB.has(c) ? '::jsonb' : TIMESTAMPS.has(c) ? '::timestamptz' : ''}`;
+  const jsonb = JSONB[table] || new Set();
+  const val = (c) => (jsonb.has(c) ? JSON.stringify(row[c]) : row[c]);
+  const cast = (c, i) => `$${i + 1}${jsonb.has(c) ? '::jsonb' : TIMESTAMPS.has(c) ? '::timestamptz' : ''}`;
   const sets = cols.filter((c) => c !== 'slug');
   const sql = `insert into public.${table} (${cols.map((c) => `"${c}"`).join(', ')})
     values (${cols.map(cast).join(', ')})
@@ -408,6 +414,6 @@ if (require.main === module) {
 }
 
 module.exports = {
-  resolveTarget, productionRefIn, plan, readBundle, authorRow, categoryRow, postRow, eventRow, jobRow, localBlocks, imageUrl,
+  upsert, resolveTarget, productionRefIn, plan, readBundle, authorRow, categoryRow, postRow, eventRow, jobRow, localBlocks, imageUrl,
   PRODUCTION_REFS, DEMO,
 };
