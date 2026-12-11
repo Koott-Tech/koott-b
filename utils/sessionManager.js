@@ -37,7 +37,9 @@ class SessionManager {
       }
 
       const tokenHash = this.hashToken(token);
-      const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(); // 30 days
+      // The session's own expiry (30 days for a client, 12 hours for staff; story 10.2)
+      const exp = require('jsonwebtoken').decode(token)?.exp;
+      const expiresAt = new Date(Number.isFinite(exp) ? exp * 1000 : Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
 
       if (this.useDatabase) {
         try {

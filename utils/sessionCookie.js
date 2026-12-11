@@ -1,0 +1,127 @@
+/**
+ * How a koott-b session travels (story 10.2, AD-12): one httpOnly cookie that every login
+ * sets, read first; `Authorization: Bearer` still accepted after it, for tests and scripts.
+ * The cookie is read here without a package (no cookie-parser).
+ *
+ *   COOKIE_NAME                      'koott_session'
+ *   sessionLifeMs(role)              30 days for a client, 12 hours for every other role
+ *   sessionToken(req)                the cookie's token, else the Bearer token, else null
+ *   wantsRemember(req)               body.rememberMe !== false ("Remember me", on when absent)
+ *   issueSession(req, res, { userId, role, issuedAtMs? })
+ *                                    signs a session (utils/helpers.generateToken), sets the
+ *                                    cookie and returns the token (never put it in a body)
+ *   setSessionCookie(res, token, { role, remember })
+ *   clearSessionCookie(res)
+ *   signedInClaims(req)              { userId, role, ... } of a valid, unrevoked session, else
+ *                                    null: for routes where signing in is optional
+ *
+ * The cookie: HttpOnly; SameSite=Lax; Path=/; Secure when NODE_ENV=production; Domain from
+ * SESSION_COOKIE_DOMAIN (host-only when unset). "Remember me" on: Max-Age = the session's
+ * life; off: no Max-Age, so it ends with the browser (the token's own life is the same).
+ */
+const env = require('../config/env');
+
+const COOKIE_NAME = 'koott_session';
+const CLIENT_SESSION_MS = 30 * 24 * 60 * 60 * 1000;
+const STAFF_SESSION_MS = 12 * 60 * 60 * 1000;
+
+/** Every role but `client` is staff for the session's life, therapists included (SB-17). */
+const sessionLifeMs = (role) => (role === 'client' ? CLIENT_SESSION_MS : STAFF_SESSION_MS);
+
+/** One cookie's value from the Cookie header, or null. The first one of that name wins. */
+function readCookie(req, name = COOKIE_NAME) {
+  const header = req && req.headers && req.headers.cookie;
+  if (typeof header !== 'string' || !header) return null;
+  for (const part of header.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq < 0 || part.slice(0, eq).trim() !== name) continue;
+    let value = part.slice(eq + 1).trim();
+    if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) value = value.slice(1, -1);
+    try { value = decodeURIComponent(value); } catch (_) { /* not percent-encoded: keep it */ }
+    return value || null;
+  }
+  return null;
+}
+
+/** The token of an `Authorization: Bearer <token>` header, or null. */
+function bearerToken(req) {
+  const header = req && req.headers && req.headers.authorization;
+  if (typeof header !== 'string') return null;
+  const match = /^Bearer\s+(\S+)\s*$/i.exec(header);
+  return match ? match[1] : null;
+}
+
+/** The request's session token: the cookie first, then the header. */
+const sessionToken = (req) => readCookie(req) || bearerToken(req);
+
+const hasSessionCookie = (req) => !!readCookie(req);
+
+function cookieOptions() {
+  const options = { httpOnly: true, sameSite: 'lax', path: '/', secure: env.NODE_ENV === 'production' };
+  if (env.SESSION_COOKIE_DOMAIN) options.domain = env.SESSION_COOKIE_DOMAIN;
+  return options;
+}
+
+const wantsRemember = (req) => {
+  const v = req && req.body ? req.body.rememberMe : undefined;
+  return !(v === false || v === 'false' || v === 0 || v === '0' || v === 'off');
+};
+
+function setSessionCookie(res, token, { role, remember = true } = {}) {
+  const options = cookieOptions();
+  if (remember) options.maxAge = sessionLifeMs(role);
+  res.cookie(COOKIE_NAME, token, options);
+}
+
+function clearSessionCookie(res) {
+  res.clearCookie(COOKIE_NAME, cookieOptions());
+}
+
+function issueSession(req, res, { userId, role, issuedAtMs } = {}) {
+  const { generateToken } = require('./helpers');
+  const token = generateToken(userId, role, issuedAtMs ? { issuedAtMs } : undefined);
+  setSessionCookie(res, token, { role, remember: wantsRemember(req) });
+  return token;
+}
+
+/** A token's issue time in ms (`iat_ms`, else `iat`), or null. */
+function issuedAtMs(claims) {
+  if (!claims) return null;
+  if (Number.isFinite(claims.iat_ms)) return claims.iat_ms;
+  return Number.isFinite(claims.iat) ? claims.iat * 1000 : null;
+}
+
+/** Claims of the request's session when it verifies and is not revoked; else null. */
+async function signedInClaims(req) {
+  const token = sessionToken(req);
+  if (!token) return null;
+  try {
+    const claims = require('jsonwebtoken').verify(token, env.JWT_SECRET, { algorithms: ['HS256'] });
+    const userId = claims && (claims.userId || claims.id);
+    if (!userId) return null;
+    const revocation = require('./tokenRevocation');
+    if (await revocation.isTokenRevoked(token)) return null;
+    if (await revocation.isUserRevoked(userId, issuedAtMs(claims))) return null;
+    return { ...claims, userId };
+  } catch (_) {
+    return null;
+  }
+}
+
+module.exports = {
+  COOKIE_NAME,
+  CLIENT_SESSION_MS,
+  STAFF_SESSION_MS,
+  sessionLifeMs,
+  readCookie,
+  bearerToken,
+  sessionToken,
+  hasSessionCookie,
+  cookieOptions,
+  wantsRemember,
+  setSessionCookie,
+  clearSessionCookie,
+  issueSession,
+  issuedAtMs,
+  signedInClaims,
+};

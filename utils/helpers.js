@@ -3,14 +3,20 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 
-// Generate JWT token - all roles get 30 days (admin, finance, psychologist, superadmin, client, etc.)
-const generateToken = (userId, role) => {
-  const expiresIn = env.JWT_EXPIRES_IN || '30d';
-
+/**
+ * A koott-b session token (story 10.2, AD-12). A client's lasts 30 days; every other role's
+ * (admin, superadmin, finance, hr, operations, marketing, staff, psychologist) 12 hours.
+ * `iat_ms` is the issue time in milliseconds, so a per-user cutoff (password change or reset,
+ * utils/tokenRevocation.revokeUserTokens) can tell a session issued just after it from one
+ * issued just before, inside the same second. `jti` makes two logins in one second differ,
+ * so logging one out never ends the other. utils/sessionCookie carries it to the browser.
+ */
+const generateToken = (userId, role, { issuedAtMs = Date.now() } = {}) => {
+  const { sessionLifeMs } = require('./sessionCookie');
   return jwt.sign(
-    { userId, role },
+    { userId, role, iat: Math.floor(issuedAtMs / 1000), iat_ms: issuedAtMs, jti: crypto.randomUUID() },
     env.JWT_SECRET,
-    { expiresIn }
+    { algorithm: 'HS256', expiresIn: Math.floor(sessionLifeMs(role) / 1000) }
   );
 };
 

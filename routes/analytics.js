@@ -36,8 +36,7 @@ const limiter = (max) => rateLimit({
 
 // The browser's JWT, if any, only to attach user_id — an invalid token just means "anonymous".
 function optionalUserId(req) {
-  const header = req.headers.authorization || '';
-  const token = header.startsWith('Bearer ') ? header.slice(7) : null;
+  const token = require('../utils/sessionCookie').sessionToken(req); // cookie, else Bearer (story 10.2)
   if (!token) return null;
   try {
     const payload = jwt.verify(token, env.JWT_SECRET, { algorithms: ['HS256'] });

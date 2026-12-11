@@ -63,7 +63,9 @@ describe('requirement 6: a valid Google ID token answers 200 with a session', ()
     const res = await post({ idToken: googleIdToken({ sub: '1100000000001', email: NEW_EMAIL }) });
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
-    const { token, user } = res.body.data;
+    const { user } = res.body.data;
+    const token = journey.sessionFrom(res); // story 10.2: the session is the cookie
+    expect(res.body.data.token).toBeUndefined();
     const decoded = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
     expect(decoded.role).toBe('client');
     expect(user.email).toBe(NEW_EMAIL);
@@ -79,7 +81,8 @@ describe('requirement 6: a valid Google ID token answers 200 with a session', ()
     expect(res.status).toBe(200);
     expect(res.body.data.user.role).toBe('client');
     expect(res.body.data.user.email).toBe(OLD_EMAIL);
-    expect(typeof res.body.data.token).toBe('string');
+    expect(typeof journey.sessionFrom(res)).toBe('string');
+    expect(res.body.data.token).toBeUndefined();
     expect(fake.rows('users')).toHaveLength(usersBefore);
     expect(fake.rows('clients')).toHaveLength(clientsBefore);
   });
@@ -110,8 +113,9 @@ describe('requirement 3: the exchange', () => {
     expect(res.status).toBe(200);
     expect(getUser).toHaveBeenCalledWith(SB_TOKEN);
     expect(verify).not.toHaveBeenCalled();
-    const { token, user } = res.body.data;
-    expect(Object.keys(res.body.data).sort()).toEqual(['token', 'user']);
+    const { user } = res.body.data;
+    const token = journey.sessionFrom(res);
+    expect(Object.keys(res.body.data).sort()).toEqual(['user']); // story 10.2: no token in the body
     expect(Object.keys(user).sort()).toEqual(['email', 'id', 'profile', 'profile_picture_url', 'role']);
     expect(user.profile_picture_url).toBe('https://example.test/p.png');
     const usersRow = fake.rows('users').find((u) => u.email === NEW_EMAIL);
@@ -133,7 +137,7 @@ describe('requirement 3: the exchange', () => {
     const res = await post({ idToken: SB_TOKEN });
     expect(res.status).toBe(200);
     expect(res.body.data.user.id).toBe(journey.IDS.user); // users.id, as POST /api/auth/login
-    const me = await profile(res.body.data.token);
+    const me = await profile(journey.sessionFrom(res));
     expect(me.status).toBe(200);
     expect(me.body.data.user.profile.id).toBe(journey.IDS.client);
   });

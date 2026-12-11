@@ -6,13 +6,14 @@
  *        -> { phone, expiresAt, resendAfter, channel }
  *           sms has no provider yet: 503 SMS_UNAVAILABLE outside test mode
  *   POST /api/phone-verification/verify          { phone, code, psychologistId? }
- *        -> { phone, token } plus one of
- *           { found: true, auth, name }  number already on a client: signed in
- *           { attached: true }           signed-in client (Bearer): number saved to them
+ *        -> { phone, token } plus one of (token: the phone token for create-account)
+ *           { found: true, auth, name }  number already on a client: signed in (auth: { user };
+ *                                        the session is the koott_session cookie, story 10.2)
+ *           { attached: true }           signed-in client (cookie or Bearer): number saved to them
  *           { found: false }             new visitor: kept as a lead
  *   POST /api/phone-verification/create-account
  *        { phoneToken, name, email, yearOfBirth | age, emergency?, gender?, psychologistId? }
- *        -> { auth, created }  client account from the About form (booking flow and
+ *        -> { auth, created }  (auth: { user }; session in the cookie) client account from the About form (booking flow and
  *                              login sheet), signed in; a number that already has an
  *                              account just signs in. Age 16–120 is required.
  *
@@ -22,7 +23,7 @@
 
 const env = require('../config/env');
 const express = require('express');
-const jwt = require('jsonwebtoken');
+const { signedInClaims, setSessionCookie, wantsRemember } = require('../utils/sessionCookie');
 const rateLimit = require('express-rate-limit');
 const { sendCode, verifyCode, phoneFromToken } = require('../utils/phoneVerification');
 const { afterVerified, createAccount, resolveAge, MIN_AGE, MAX_AGE } = require('../utils/bookingAccounts');
@@ -42,17 +43,21 @@ const limiter = (max) => rateLimit({
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const uuidOrNull = (v) => (typeof v === 'string' && UUID.test(v) ? v : null);
 
-/** users.id of a signed-in client (Bearer token), else null. */
-function signedInClientUserId(req) {
-  const header = req.headers.authorization || '';
-  const token = header.startsWith('Bearer ') ? header.slice(7) : null;
-  if (!token) return null;
-  try {
-    const payload = jwt.verify(token, env.JWT_SECRET);
-    return payload?.role === 'client' ? payload.userId : null;
-  } catch (_) {
-    return null;
-  }
+/** users.id of a signed-in client (session cookie, else Bearer; not revoked), else null. */
+async function signedInClientUserId(req) {
+  const claims = await signedInClaims(req);
+  return claims && claims.role === 'client' ? claims.userId : null;
+}
+
+/**
+ * A phone sign-in's session goes in the koott_session cookie, never the body (story 10.2):
+ * `auth` keeps { user }. The session's life follows "Remember me" (body.rememberMe).
+ */
+function moveSessionToCookie(req, res, result) {
+  if (!result || !result.auth || !result.auth.token) return result;
+  const { token, ...auth } = result.auth;
+  setSessionCookie(res, token, { role: 'client', remember: wantsRemember(req) });
+  return { ...result, auth };
 }
 
 const reply = (res, result) => {
@@ -79,13 +84,13 @@ router.post('/verify', limiter(20), async (req, res) => {
     if (!result.ok) return reply(res, result);
 
     const account = await afterVerified(result.phone, {
-      signedInUserId: signedInClientUserId(req),
+      signedInUserId: await signedInClientUserId(req),
       psychologistId: uuidOrNull(req.body?.psychologistId),
     });
     if (account.ok === false) return reply(res, account);
     // A verified number is a lead: remember which visit it came from (not awaited).
     recordLeadAttribution({ phone: result.phone, rawContext: req.body?.analytics, req }).catch(() => {});
-    reply(res, { ...result, ...account });
+    reply(res, moveSessionToCookie(req, res, { ...result, ...account }));
   } catch (error) {
     console.error('❌ phone-verification/verify:', error.message);
     res.status(500).json({ success: false, message: 'We could not check the code just now. Please try again.' });
@@ -132,7 +137,7 @@ router.post('/create-account', limiter(10), async (req, res) => {
         message: 'An account with this email already exists. Log in with it, or use a different email.'
       });
     }
-    res.json({ success: true, data: result });
+    res.json({ success: true, data: moveSessionToCookie(req, res, result) });
   } catch (error) {
     console.error('❌ phone-verification/create-account:', error.message);
     res.status(500).json({ success: false, message: 'We could not save your details. Please try again.' });

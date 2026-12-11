@@ -9,6 +9,7 @@
 const { globalCache } = require('./cache');
 const { supabaseAdmin } = require('../config/supabase');
 const crypto = require('crypto');
+const logger = require('./logger');
 
 // A "not revoked" answer is remembered this long, so the check doesn't cost a database
 // round trip on every request. Revocations on this server apply at once (in-memory map /
@@ -220,10 +221,16 @@ class TokenRevocationService {
   }
 
   /**
-   * Revoke all tokens for a user (on password change, account deactivation, etc.)
-   * @param {string} userId - User ID whose tokens should be revoked
-   * @param {string} reason - Reason for revocation
-   * @param {number} ttl - Time to live in milliseconds (default: 30 days)
+   * End every session of a user issued before now (password change or reset, logout
+   * everywhere, deactivation, offboarding; story 10.2). A revoked_users row is a cutoff: a
+   * session whose issue time (`iat_ms`, else `iat`) is at or before the row's created_at gets
+   * 401; one issued after it (the new cookie of the browser that changed the password, a later
+   * login) signs in. A switched-off login is refused at login and in middleware/auth.js
+   * (is_active), so deactivation still locks the account. Kept `ttl` (the longest session's
+   * life, 30 days): after that every earlier session has expired anyway.
+   * On this server it applies at once: the cutoff is cached and the "clear" answer and the
+   * signed-in user (middleware/auth.js) are forgotten.
+   * @returns {Promise<{success: boolean, cutoffMs?: number}>}
    */
   async revokeUserTokens(userId, reason = 'deactivation', ttl = 30 * 24 * 60 * 60 * 1000) {
     try {
@@ -231,137 +238,98 @@ class TokenRevocationService {
         return { success: false, error: 'User ID required' };
       }
 
-      const expiresAt = new Date(Date.now() + ttl).toISOString();
+      const cutoffMs = Date.now();
+      const expiresAt = new Date(cutoffMs + ttl).toISOString();
 
-      // Store in cache
       if (this.useCache) {
-        const cacheKey = `revoked_user:${userId}`;
-        globalCache.set(cacheKey, true, ttl);
+        globalCache.set(`revoked_user:${userId}`, cutoffMs, ttl);
       }
       // Forget the remembered "clear" answer and the signed-in user (middleware/auth.js)
       globalCache.delete(`user_ok:${userId}`);
       globalCache.delete(`auth_user:${userId}`);
 
-      // Store in database for persistence
       if (this.useDatabase) {
         try {
-          // Upsert (update if exists, insert if not)
           // revoked_users has no unique key on user_id (0001_initial_schema), so an upsert
-          // with onConflict fails (42P10) and the revocation never reached the database.
-          // Replace this user's row instead.
+          // with onConflict fails (42P10). Replace this user's row instead: one cutoff each.
           await supabaseAdmin.from('revoked_users').delete().eq('user_id', userId);
           const { error: dbError } = await supabaseAdmin
             .from('revoked_users')
-            .insert({ user_id: userId, expires_at: expiresAt, reason: reason });
+            .insert({ user_id: userId, expires_at: expiresAt, reason, created_at: new Date(cutoffMs).toISOString() });
 
           if (dbError) {
-            if (dbError.code === '42P01') { // Table doesn't exist
-              console.warn('⚠️ revoked_users table not found. Run migration: create_revoked_tokens_table.sql');
-            } else {
-              console.error('❌ Error storing revoked user in database:', dbError);
-            }
+            logger.error({ event: 'auth.revoke-user.store-failed', code: dbError.code }, 'User sessions revoked on this server only: the revoked_users row was not written');
           }
         } catch (dbError) {
-          console.error('❌ Database error revoking user tokens:', dbError);
-          // Continue with cache revocation
+          logger.error({ event: 'auth.revoke-user.store-failed', err: dbError }, 'User sessions revoked on this server only: the revoked_users row was not written');
         }
       }
 
-      console.log(`🔒 All tokens revoked for user: ${userId}`);
-      return { success: true };
+      logger.info({ event: 'auth.revoke-user', userId, reason }, 'Sessions issued before now revoked for a user');
+      return { success: true, cutoffMs };
     } catch (error) {
-      console.error('❌ Error revoking user tokens:', error);
-      return { success: false, error: error.message };
+      logger.error({ event: 'auth.revoke-user.failed', err: error }, 'Revoking user sessions failed');
+      return { success: false, error: 'Revoking sessions failed' };
     }
   }
 
   /**
-   * Check if user's tokens are revoked
-   * @param {string} userId - User ID to check
-   * @returns {Promise<boolean>} - True if user tokens are revoked
+   * The user's session cutoff in ms (sessions issued at or before it are revoked), or null when
+   * there is none. A database or network error reads as none (fail-open, as before; this
+   * server's own revocations are in the cache).
    */
-  async isUserRevoked(userId) {
+  async userCutoff(userId) {
+    if (!userId) return null;
+    if (this.useCache) {
+      const cached = globalCache.get(`revoked_user:${userId}`);
+      if (typeof cached === 'number') return cached;
+      if (cached === true) return Infinity;
+    }
+    // Checked (and clear) within the last minute
+    if (globalCache.get(`user_ok:${userId}`)) return null;
+    if (!this.useDatabase) return null;
     try {
-      if (!userId) {
-        return false;
+      const { data, error } = await supabaseAdmin
+        .from('revoked_users')
+        .select('id, expires_at, created_at')
+        .eq('user_id', userId)
+        .gt('expires_at', new Date().toISOString()) // Only non-expired
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (error) {
+        logger.warn({ event: 'auth.revoke-user.check-failed', code: error.code }, 'User revocation not checked (allowing request)');
+        return null;
       }
-
-      // Check cache first
-      if (this.useCache) {
-        const cacheKey = `revoked_user:${userId}`;
-        const isRevoked = globalCache.get(cacheKey);
-        if (isRevoked === true) {
-          return true;
-        }
+      if (!data) {
+        globalCache.set(`user_ok:${userId}`, true, CLEAR_CHECK_TTL_MS);
+        return null;
       }
+      const parsed = Date.parse(data.created_at);
+      const cutoffMs = Number.isFinite(parsed) ? parsed : Infinity;
+      const ttl = new Date(data.expires_at).getTime() - Date.now();
+      if (this.useCache && ttl > 0) globalCache.set(`revoked_user:${userId}`, cutoffMs, ttl);
+      return cutoffMs;
+    } catch (dbError) {
+      logger.warn({ event: 'auth.revoke-user.check-failed', err: dbError }, 'User revocation not checked (allowing request)');
+      return null;
+    }
+  }
 
-      // Checked (and clear) within the last minute
-      if (globalCache.get(`user_ok:${userId}`)) {
-        return false;
-      }
-
-      // Check database (persistent storage)
-      if (this.useDatabase) {
-        try {
-          const { data, error } = await supabaseAdmin
-            .from('revoked_users')
-            .select('id, expires_at')
-            .eq('user_id', userId)
-            .gt('expires_at', new Date().toISOString()) // Only non-expired
-            .limit(1)
-            .maybeSingle();
-
-          if (error) {
-            if (error.code === '42P01') { // Table doesn't exist
-              console.warn('⚠️ revoked_users table not found. User revocation check skipped.');
-              return false; // Table doesn't exist, assume not revoked
-            }
-            // Treat fetch failed / network errors as single warning (Supabase unreachable)
-            const errMsg = error.message || '';
-            const isNetworkError = errMsg.includes('fetch failed') || errMsg.includes('TypeError: fetch failed');
-            if (isNetworkError) {
-              console.warn('⚠️ Supabase unreachable when checking user revocation (allowing request). Check SUPABASE_URL and network.');
-            } else {
-              console.error('❌ Database error checking user revocation:', { message: error.message, code: error.code, hint: error.hint });
-            }
-            return false;
-          }
-
-          if (data) {
-            // User is revoked, update cache
-            if (this.useCache) {
-              const expiresAt = new Date(data.expires_at).getTime();
-              const ttl = expiresAt - Date.now();
-              if (ttl > 0) {
-                globalCache.set(`revoked_user:${userId}`, true, ttl);
-              }
-            }
-            return true;
-          }
-          globalCache.set(`user_ok:${userId}`, true, CLEAR_CHECK_TTL_MS);
-        } catch (dbError) {
-          const errMsg = dbError.message || String(dbError);
-          const isNetworkError = errMsg.includes('fetch failed') ||
-                                errMsg.includes('TypeError: fetch failed') ||
-                                errMsg.includes('timeout') ||
-                                errMsg.includes('ECONNREFUSED') ||
-                                errMsg.includes('ENOTFOUND') ||
-                                dbError.code === 'ETIMEDOUT' ||
-                                dbError.code === 'ECONNREFUSED';
-          if (isNetworkError) {
-            console.warn('⚠️ Supabase unreachable when checking user revocation (allowing request). Check SUPABASE_URL and network.');
-          } else {
-            console.error('❌ Error checking user revocation in database (allowing request):', errMsg.substring(0, 200));
-          }
-          return false;
-        }
-      }
-
-      return false;
+  /**
+   * Is this user's session revoked? `issuedAtMs` is the session's issue time; a session
+   * issued at or before the user's cutoff is. Without it (a caller with no session in hand), any
+   * live cutoff counts as revoked, as before.
+   * @returns {Promise<boolean>}
+   */
+  async isUserRevoked(userId, issuedAtMs = null) {
+    try {
+      const cutoffMs = await this.userCutoff(userId);
+      if (cutoffMs === null) return false;
+      if (!Number.isFinite(issuedAtMs)) return true;
+      return issuedAtMs <= cutoffMs;
     } catch (error) {
-      // Outer catch for unexpected errors - fail-open for availability
-      // Cache check provides protection if available
-      console.error('❌ Unexpected error checking user revocation (allowing request):', error.message);
+      logger.warn({ event: 'auth.revoke-user.check-failed', err: error }, 'User revocation not checked (allowing request)');
       return false; // Fail-open: Allow request if check fails
     }
   }

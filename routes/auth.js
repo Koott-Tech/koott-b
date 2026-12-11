@@ -18,6 +18,8 @@ router.post('/reset-password', authController.resetPassword); // Reset password 
 router.get('/profile', authenticateToken, authController.getProfile);
 router.put('/profile-picture', authenticateToken, authController.updateProfilePicture);
 router.put('/change-password', authenticateToken, authController.changePassword);
-router.post('/logout', authenticateToken, authController.logout);
+// No authenticateToken: logout clears the cookie and answers 200 even for a session that has
+// already ended; the controller revokes the session when it still verifies (story 10.2).
+router.post('/logout', authController.logout);
 
 module.exports = router;

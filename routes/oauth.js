@@ -47,12 +47,15 @@ router.get('/oauth2/url', authenticateToken, requireAdmin, (req, res) => {
   }
 });
 
-/** The admin who started the flow, if they are still an active admin. */
-async function activeAdmin(userId) {
+/**
+ * The admin who started the flow, if they are still an active admin whose sessions were not
+ * revoked after the flow started (`startedAtMs`: the state's issue time; story 10.2).
+ */
+async function activeAdmin(userId, startedAtMs) {
   const { supabaseAdmin } = require('../config/supabase');
   const { data: user } = await supabaseAdmin.from('users').select('id, email, role, is_active').eq('id', userId).maybeSingle();
   if (!user || !ADMIN_ROLES.includes(user.role) || user.is_active === false) return null;
-  if (await tokenRevocation.isUserRevoked(user.id)) return null;
+  if (await tokenRevocation.isUserRevoked(user.id, startedAtMs)) return null;
   return user;
 }
 
@@ -63,7 +66,7 @@ router.get('/oauth2/callback', async (req, res) => {
     const state = oauthState.verify(typeof req.query.state === 'string' ? req.query.state : '', { purpose: oauthState.PURPOSES.COMPANY_GOOGLE });
     if (!code) return fail(res, 400, 'Missing authorization code');
     if (!state || !COMPANY_ACCOUNTS.includes(state.account)) return fail(res, 400, STATE_REFUSED, 'OAUTH_STATE_INVALID');
-    const admin = await activeAdmin(state.userId);
+    const admin = await activeAdmin(state.userId, state.expiresAt - oauthState.TTL_MS);
     if (!admin) return fail(res, 401, 'Only an admin can connect the company Google account');
     if (!googleConfigured()) return fail(res, 503, 'Google is not configured on the server');
 

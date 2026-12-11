@@ -1,6 +1,5 @@
 // Removed unused supabase import - using supabaseAdmin inline where needed
 const { 
-  generateToken, 
   hashPassword, 
   comparePassword,
   successResponse,
@@ -13,6 +12,8 @@ const accountLockoutService = require('../utils/accountLockout');
 const { validatePassword } = require('../utils/passwordPolicy');
 const auditLogger = require('../utils/auditLogger');
 const sessionManager = require('../utils/sessionManager');
+// Every login sets the koott_session cookie; no answer body carries the token (story 10.2, AD-12).
+const { issueSession, clearSessionCookie, sessionToken } = require('../utils/sessionCookie');
 
 // User registration
 const register = async (req, res) => {
@@ -304,8 +305,8 @@ const register = async (req, res) => {
       }
     }
 
-    // Generate JWT token
-    const token = generateToken(user.id, user.role);
+    // The session goes in the cookie only (story 10.2)
+    issueSession(req, res, { userId: user.id, role: user.role });
 
     // Send response immediately (don't wait for email)
     res.status(201).json(
@@ -315,8 +316,7 @@ const register = async (req, res) => {
           email: user.email,
           role: user.role,
           profile: require('../utils/helpers').withoutSecrets(profileData)
-        },
-        token
+        }
       }, 'User registered successfully')
     );
 
@@ -459,7 +459,7 @@ const googleLogin = async (req, res) => {
       }
     }
 
-    const token = generateToken(account.id, userRole);
+    const token = issueSession(req, res, { userId: account.id, role: userRole });
     if (userRole === 'psychologist') {
       require('../middleware/auth').rememberSignedIn(token, {
         id: account.id, email: account.email, role: 'psychologist',
@@ -498,7 +498,6 @@ const googleLogin = async (req, res) => {
           profile_picture_url: picture,
           profile: require('../utils/helpers').withoutSecrets(profile),
         },
-        token,
       }, 'Google login successful')
     );
   } catch (error) {
@@ -652,7 +651,7 @@ const login = async (req, res) => {
       accountLockoutService.clearFailedAttempts(email).catch((err) => console.error('Error clearing failed attempts:', err)); // not awaited: bookkeeping
 
       // Generate JWT token for psychologist
-      const token = generateToken(psychologist.id, 'psychologist');
+      const token = issueSession(req, res, { userId: psychologist.id, role: 'psychologist' });
       // Same req.user shape authenticateToken builds for a therapist.
       require('../middleware/auth').rememberSignedIn(token, {
         id: psychologist.id, email: psychologist.email, role: 'psychologist',
@@ -674,8 +673,7 @@ const login = async (req, res) => {
           method: 'POST',
           details: { 
             error: sessionError.message,
-            psychologistId: psychologist.id,
-            tokenPrefix: token.substring(0, 8) + '...'
+            psychologistId: psychologist.id
           },
           ip: ip,
           userAgent: req.headers['user-agent'] || 'Unknown'
@@ -690,8 +688,7 @@ const login = async (req, res) => {
             role: 'psychologist',
             profile_picture_url: null,
             profile: require('../utils/helpers').withoutSecrets(psychologist)
-          },
-          token
+          }
         }, 'Login successful')
       );
       return;
@@ -898,7 +895,7 @@ const login = async (req, res) => {
     }
 
     // Generate JWT token - use user.id (from users table for new clients, or client.id for old clients)
-    const token = generateToken(user.id, userRole);
+    const token = issueSession(req, res, { userId: user.id, role: userRole });
     // Staff: authenticateToken's req.user is the users row itself.
     if (userRole !== 'client') require('../middleware/auth').rememberSignedIn(token, user);
 
@@ -917,8 +914,7 @@ const login = async (req, res) => {
         method: 'POST',
         details: { 
           error: sessionError.message,
-          userId: user.id,
-          tokenPrefix: token.substring(0, 8) + '...'
+          userId: user.id
         },
         ip: ip,
         userAgent: req.headers['user-agent'] || 'Unknown'
@@ -933,8 +929,7 @@ const login = async (req, res) => {
           role: userRole,
           profile_picture_url: user.profile_picture_url,
           profile: require('../utils/helpers').withoutSecrets(profile)
-        },
-        token
+        }
       }, 'Login successful')
     );
 
@@ -1120,6 +1115,11 @@ const changePassword = async (req, res) => {
       );
     }
 
+    // Every other session of this user ends now; this browser gets a new cookie issued
+    // after the cutoff, so it stays signed in (story 10.2, requirement 4).
+    const { cutoffMs } = await revokeAllSessions(req, userId, req.user.role, 'password_change');
+    issueSession(req, res, { userId, role: req.user.role, issuedAtMs: (cutoffMs || Date.now()) + 1 });
+
     res.json(
       successResponse(null, 'Password changed successfully')
     );
@@ -1255,6 +1255,9 @@ const resetPassword = async (req, res) => {
       );
     }
 
+    // Every session of this user ends: whoever held one signs in again (story 10.2).
+    await revokeAllSessions(req, user.id, user.role, 'password_reset');
+
     res.json(
       successResponse(null, 'Password reset successfully')
     );
@@ -1267,29 +1270,78 @@ const resetPassword = async (req, res) => {
   }
 };
 
-// Logout (revoke token)
+/**
+ * Revoke every session of a user issued before now and record it (SESSIONS_REVOKED, sign-in
+ * and account security; details name the reason only). Revocation failing is not hidden:
+ * the caller gets { success: false } and the change still answers as before.
+ */
+async function revokeAllSessions(req, userId, role, reason) {
+  const tokenRevocationService = require('../utils/tokenRevocation');
+  const result = await tokenRevocationService.revokeUserTokens(userId, reason);
+  Promise.resolve(auditLogger.logAction({
+    userId,
+    userRole: role,
+    action: AUDIT.SESSIONS_REVOKED,
+    resource: 'authentication',
+    resourceId: userId,
+    endpoint: req.originalUrl ? req.originalUrl.split('?')[0] : undefined,
+    method: req.method,
+    details: { reason, scope: 'all' },
+    ip: require('../utils/clientIp').clientIp(req),
+    userAgent: req.headers['user-agent'] || 'Unknown'
+  })).catch(() => {});
+  return result || {};
+}
+
+/**
+ * POST /api/auth/logout (story 10.2, requirement 4). The session (cookie, else Bearer) is
+ * revoked on the server, so the next request with it gets 401 at once, and the cookie is
+ * cleared. { revokeAll: true } ends every session of the user. Always 200 and the cookie
+ * cleared, even with no session or one that no longer verifies: signing out never fails.
+ */
 const logout = async (req, res) => {
   try {
-    const authHeader = req.headers['authorization'];
-    const token = authHeader && authHeader.split(' ')[1]; // Bearer TOKEN
-
-    // Revoke the token
+    const jwt = require('jsonwebtoken');
+    const tokenRevocationService = require('../utils/tokenRevocation');
+    const token = sessionToken(req);
+    let claims = null;
     if (token) {
-      const tokenRevocationService = require('../utils/tokenRevocation');
-      await tokenRevocationService.revokeToken(token);
+      try {
+        claims = jwt.verify(token, env.JWT_SECRET, { algorithms: ['HS256'] });
+      } catch (_) {
+        claims = null; // expired or not ours: nothing to revoke
+      }
+    }
+    const userId = claims && (claims.userId || claims.id);
+
+    if (claims) {
+      const remainingMs = Number.isFinite(claims.exp) ? claims.exp * 1000 - Date.now() : undefined;
+      await tokenRevocationService.revokeToken(token, remainingMs > 0 ? remainingMs : undefined, userId || null, 'logout');
+      Promise.resolve(auditLogger.logAction({
+        userId,
+        userRole: claims.role,
+        action: AUDIT.SESSIONS_REVOKED,
+        resource: 'authentication',
+        resourceId: userId,
+        endpoint: '/api/auth/logout',
+        method: 'POST',
+        details: { reason: 'logout', scope: 'this' },
+        ip: require('../utils/clientIp').clientIp(req),
+        userAgent: req.headers['user-agent'] || 'Unknown'
+      })).catch(() => {});
     }
 
-    // Also revoke all user tokens if requested (for security)
-    if (req.body?.revokeAll === true && req.user?.id) {
-      const tokenRevocationService = require('../utils/tokenRevocation');
-      await tokenRevocationService.revokeUserTokens(req.user.id);
+    if (req.body?.revokeAll === true && userId) {
+      await revokeAllSessions(req, userId, claims.role, 'logout_all');
     }
 
+    clearSessionCookie(res);
     res.json(
       successResponse(null, 'Logged out successfully')
     );
   } catch (error) {
     console.error('Logout error:', error);
+    clearSessionCookie(res);
     res.status(500).json(
       errorResponse('Internal server error during logout')
     );

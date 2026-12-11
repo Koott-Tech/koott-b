@@ -73,7 +73,7 @@ const SETTINGS = Object.freeze([
 
   // ── Sign-in ────────────────────────────────────────────────────────────────────
   S('Sign-in', 'JWT_SECRET', 'string', { required: true, secret: true, doc: 'Signs and checks every login token' }),
-  S('Sign-in', 'JWT_EXPIRES_IN', 'string', { default: '30d', doc: 'How long a login token lasts' }),
+  S('Sign-in', 'SESSION_COOKIE_DOMAIN', 'string', { doc: 'Domain of the koott_session cookie, so the site and its API share it (demo: koott-demo.duckdns.org; production: the site\'s own domain). Unset: host-only, as on a laptop' }),
   S('Sign-in', 'FRONTEND_GOOGLE_CLIENT_ID', 'string', { doc: 'Google OAuth client id koott-f signs in with (checks Google ID tokens); unset: GOOGLE_CLIENT_ID' }),
   S('Sign-in', 'REQUEST_SIGNING_SECRET', 'string', { secret: true, doc: 'Signs critical requests (middleware/requestSigning); required in production by that middleware' }),
   S('Sign-in', 'DEBUG_AUTH', 'flag', { default: false, doc: 'on (development only): log the auth middleware steps' }),

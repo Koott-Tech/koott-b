@@ -90,8 +90,7 @@ router.delete('/:sessionId', async (req, res) => {
  */
 router.delete('/', async (req, res) => {
   try {
-    const authHeader = req.headers['authorization'];
-    const token = authHeader && authHeader.split(' ')[1];
+    const token = require('../utils/sessionCookie').sessionToken(req); // cookie, else Bearer (story 10.2)
 
     if (!token) {
       return res.status(400).json({ 

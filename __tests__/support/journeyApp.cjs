@@ -91,6 +91,18 @@ function requireWithoutBabel(absPath, jestRequire, alsoRaw = []) {
 /** A backend login token, as utils/helpers.generateToken makes it. */
 const tokenFor = (userId, role) => jwt.sign({ userId, role }, process.env.JWT_SECRET, { expiresIn: '1h' });
 
+/**
+ * The session a login answer set: the koott_session cookie's token from Set-Cookie (story
+ * 10.2: no login body carries it), or null. Tests and scripts send it on as Bearer.
+ */
+function sessionFrom(res) {
+  const raw = res && res.headers && res.headers['set-cookie'];
+  const list = Array.isArray(raw) ? raw : (raw ? [raw] : []);
+  const line = list.find((c) => c.startsWith('koott_session=') && !/expires=Thu, 01 Jan 1970/i.test(c));
+  if (!line) return null;
+  return decodeURIComponent(line.slice('koott_session='.length).split(';')[0]) || null;
+}
+
 /** What Razorpay puts in X-Razorpay-Signature: HMAC-SHA256 of the exact body, webhook secret. */
 const webhookSignature = (rawBody, secret = TEST_ENV.RAZORPAY_TEST_WEBHOOK_SECRET) =>
   crypto.createHmac('sha256', secret).update(rawBody).digest('hex');
@@ -126,4 +138,4 @@ const seedPeople = () => ({
   ],
 });
 
-module.exports = { TEST_ENV, setTestEnv, buildApp, requireWithoutBabel, tokenFor, webhookSignature, checkoutSignature, istDate, settle, IDS, seedPeople };
+module.exports = { TEST_ENV, setTestEnv, buildApp, requireWithoutBabel, tokenFor, sessionFrom, webhookSignature, checkoutSignature, istDate, settle, IDS, seedPeople };

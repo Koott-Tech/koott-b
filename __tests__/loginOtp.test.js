@@ -109,7 +109,8 @@ describe('POST /api/phone-verification/verify', () => {
     expect(phoneFromToken(res.body.data.token)).toBe(KNOWN);
     const { auth } = res.body.data;
     expect(auth.user).toMatchObject({ id: IDS.user, role: 'client', email: 'client@e2e.test' });
-    expect(jwt.verify(auth.token, process.env.JWT_SECRET)).toMatchObject({ userId: IDS.user, role: 'client' });
+    expect(auth.token).toBeUndefined(); // story 10.2: the session is the koott_session cookie
+    expect(jwt.verify(journey.sessionFrom(res), process.env.JWT_SECRET)).toMatchObject({ userId: IDS.user, role: 'client' });
     expect(auth.user.profile.password_hash).toBeUndefined();
     expect(fake.rows('phone_verifications')[0].verified_at).toEqual(expect.any(String));
   });
@@ -176,7 +177,8 @@ describe('POST /api/phone-verification/create-account', () => {
     const user = fake.rows('users').find((u) => u.email === 'new.client@e2e.test');
     expect(user).toMatchObject({ role: 'client', phone_number: NEW });
     expect(fake.rows('clients').find((c) => c.user_id === user.id)).toMatchObject({ phone_number: NEW, age: 30 });
-    expect(jwt.verify(res.body.data.auth.token, process.env.JWT_SECRET)).toMatchObject({ userId: user.id, role: 'client' });
+    expect(res.body.data.auth.token).toBeUndefined(); // story 10.2
+    expect(jwt.verify(journey.sessionFrom(res), process.env.JWT_SECRET)).toMatchObject({ userId: user.id, role: 'client' });
     expect(res.body.data.auth.user.profile.password_hash).toBeUndefined();
   });
 

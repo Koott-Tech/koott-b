@@ -6,6 +6,7 @@ const { globalCache } = require('../utils/cache');
 const { noteActivity } = require('../utils/lastActive');
 const { setUser } = require('../utils/observability');
 const logger = require('../utils/logger');
+const { readCookie, bearerToken, issuedAtMs } = require('../utils/sessionCookie');
 
 // The signed-in user behind a backend JWT, remembered briefly. Resolving it was a chain
 // of sequential queries on every request (~2 s from far-off regions). revokeUserTokens
@@ -51,111 +52,72 @@ async function authLookup(table, build) {
   return build('*');
 }
 
-// Verify the request's koott-b session token (a backend JWT; nothing else signs in)
+const UNAUTHORIZED = (res, error, message) => res.status(401).json({ error, message });
+
+/**
+ * DEBUG_AUTH (development only) logs the steps of a sign-in. Never any part of a token, its
+ * claims, a name or an email (story 10.2, SF-16; AD-21): only the route, whether a session
+ * came, how it came, and ids.
+ */
+const debugAuth = (fields, msg) => {
+  if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) logger.info({ event: 'auth.debug', ...fields }, msg);
+};
+
+// Verify the request's koott-b session (a backend JWT; nothing else signs in). It comes in
+// the koott_session cookie, or as `Authorization: Bearer` (tests and scripts), the cookie
+// first (story 10.2, AD-12; utils/sessionCookie).
 const verifyToken = async (req, res, next) => {
   try {
-    const authHeader = req.headers['authorization'];
-    const token = authHeader && authHeader.split(' ')[1]; // Bearer TOKEN
-
-    // Check if token is revoked
-    if (token) {
-      try {
-        const isRevoked = await tokenRevocationService.isTokenRevoked(token);
-        if (isRevoked) {
-          return res.status(401).json({
-            error: 'Access denied',
-            message: 'Token has been revoked'
-          });
-        }
-      } catch (revocationError) {
-        // Log error and apply fail-closed policy (consistent with user revocation check)
-        // This ensures security consistency - both checks fail closed
-        console.error('❌ Error checking token revocation:', revocationError);
-        return res.status(500).json({
-          error: 'Internal error',
-          message: 'Unable to verify token status'
-        });
-      }
-    }
-
-    // Only log auth debug in development mode
-    if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
-      console.log('🔍 Auth Middleware Debug:', {
-        method: req.method,
-        url: req.url,
-        hasAuthHeader: !!authHeader,
-        tokenPreview: token ? token.substring(0, 20) + '...' : 'none',
-        origin: req.headers.origin
-      });
-    }
+    const fromCookie = readCookie(req);
+    const token = fromCookie || bearerToken(req);
+    const via = fromCookie ? 'cookie' : (token ? 'header' : 'none');
+    debugAuth({ method: req.method, path: req.path, via }, 'Auth middleware');
 
     if (!token) {
-      if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
-        console.log('🔍 No token provided');
-      }
-      return res.status(401).json({
-        error: 'Access denied',
-        message: 'No token provided'
-      });
+      return UNAUTHORIZED(res, 'Access denied', 'No token provided');
     }
 
-    // Only log token details in development with debug flag
-    if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
-      console.log('JWT_SECRET exists:', !!env.JWT_SECRET);
-      console.log('Token received:', token.substring(0, 20) + '...');
+    // A logged-out token is refused at once: the revoked list is checked before the
+    // signed-in user cache below (utils/tokenRevocation).
+    try {
+      if (await tokenRevocationService.isTokenRevoked(token)) {
+        return UNAUTHORIZED(res, 'Access denied', 'Token has been revoked');
+      }
+    } catch (revocationError) {
+      // Fail closed, as the user check below does.
+      logger.error({ event: 'auth.revocation-check-failed', err: revocationError }, 'Token revocation could not be checked');
+      return res.status(500).json({ error: 'Internal error', message: 'Unable to verify token status' });
     }
-    
+
     let decoded;
-    let userId;
-    
     try {
-      // First try to verify as backend JWT token
-      // Explicitly specify algorithm to prevent algorithm confusion attacks (e.g., 'none' algorithm)
+      // Only HS256: no algorithm confusion (e.g. 'none').
       decoded = jwt.verify(token, env.JWT_SECRET, { algorithms: ['HS256'] });
-      if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
-        console.log('Decoded backend token:', decoded);
-      }
-      userId = decoded.userId || decoded.id;
     } catch (backendJwtError) {
-      // Only koott-b's own session signs a request in (story 10.1; AD-11). A Supabase token
-      // is no longer a login here: Google sign-in is exchanged once, at
-      // POST /api/auth/google-login (utils/googleIdentity), for a koott-b session.
-      return res.status(401).json({
-        error: 'Invalid token',
-        message: 'Token verification failed'
-      });
+      // Expired, altered or not koott-b's. Only koott-b's own session signs a request in
+      // (story 10.1; AD-11): Google sign-in is exchanged at POST /api/auth/google-login.
+      debugAuth({ reason: backendJwtError && backendJwtError.name }, 'Session did not verify');
+      return UNAUTHORIZED(res, 'Invalid token', 'Token verification failed');
     }
-    
-    // Handle backend JWT token (original logic)
+    const userId = decoded.userId || decoded.id;
+
     if (!userId) {
-      console.error('Token missing userId:', decoded);
-      return res.status(401).json({ 
-        error: 'Invalid token structure', 
-        message: 'Token missing user ID' 
-      });
+      logger.warn({ event: 'auth.token-without-user' }, 'Session token has no user id');
+      return UNAUTHORIZED(res, 'Invalid token structure', 'Token missing user ID');
     }
 
-    // Check if user's tokens are revoked (e.g., account deactivated)
+    // Sessions issued before the user's cutoff (password change or reset, logout
+    // everywhere, deactivation) are revoked; a later one signs in.
     try {
-      const isUserRevoked = await tokenRevocationService.isUserRevoked(userId);
-      if (isUserRevoked) {
-        return res.status(401).json({
-          error: 'Access denied',
-          message: 'Account access has been revoked'
-        });
+      if (await tokenRevocationService.isUserRevoked(userId, issuedAtMs(decoded))) {
+        return UNAUTHORIZED(res, 'Access denied', 'Account access has been revoked');
       }
     } catch (userRevocationError) {
-      // Log error and send appropriate error response
-      console.error('❌ Error checking user revocation status:', {
-        userId,
-        error: userRevocationError
-      });
-      return res.status(500).json({
-        error: 'Internal error',
-        message: 'Unable to verify account status'
-      });
+      logger.error({ event: 'auth.user-revocation-check-failed', userId, err: userRevocationError }, 'User revocation could not be checked');
+      return res.status(500).json({ error: 'Internal error', message: 'Unable to verify account status' });
     }
-    
+    debugAuth({ userId, role: decoded.role }, 'Session verified');
+
     const cacheKey = `auth_user:${userId}`;
     const cachedUser = globalCache.get(cacheKey);
     if (cachedUser) {
@@ -191,9 +153,6 @@ const verifyToken = async (req, res, next) => {
     }
 
     // If not a psychologist, check users table for clients/admins
-    if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
-      console.log('🔍 Looking up user in users table with userId:', userId);
-    }
     const { data: user, error: userError } = userLookup;
 
     // Supabase unreachable / timed out is not "user not found": answering 401 would sign
@@ -203,38 +162,17 @@ const verifyToken = async (req, res, next) => {
       return res.status(503).json({ error: 'Service unavailable', message: 'Could not check your sign-in just now. Please try again.' });
     }
 
-    if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
-      console.log('🔍 User lookup result:', { 
-        found: !!user, 
-        error: userError?.message || null,
-        userId: userId 
-      });
-    }
+    debugAuth({ userId, found: !!user }, 'User lookup');
 
     if (userError || !user) {
-      console.error('❌ User not found in either table:', { 
-        userId, 
-        userError: userError?.message || 'No error but no user found',
-        psychologistError: psychologistError?.message || null 
-      });
-      
-      // Try to verify the user actually exists by checking if we can find them by email
-      // This is just for debugging
-      console.log('🔍 Debugging: Checking if user exists with any role...');
-      
+      logger.warn({ event: 'auth.user-not-found', userId, code: userError && userError.code }, 'Session user not found');
       return res.status(401).json({ 
         error: 'Access denied', 
         message: 'Invalid token - user not found' 
       });
     }
     
-    if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
-      console.log('✅ User found:', {
-        id: user.id,
-        email: user.email,
-        role: user.role
-      });
-    }
+    debugAuth({ userId: user.id, role: user.role }, 'User found');
 
     if (user.is_active === false) {
       return res.status(401).json({

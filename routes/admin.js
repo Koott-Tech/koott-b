@@ -33,8 +33,8 @@ const adminLimiter = require('express-rate-limit')({
     // working the bookings pages all day) must not share 100 requests / 15 min. The token
     // is not verified yet here, so it is only hashed into the key; forged tokens fail auth
     // and are counted by the general limiter (failed requests, per IP).
-    const auth = String(req.headers.authorization || '');
-    const who = auth.startsWith('Bearer ') ? require('crypto').createHash('sha256').update(auth.slice(7)).digest('hex').slice(0, 16) : 'anon';
+    const session = require('../utils/sessionCookie').sessionToken(req); // cookie, else Bearer (story 10.2)
+    const who = session ? require('crypto').createHash('sha256').update(session).digest('hex').slice(0, 16) : 'anon';
     return `admin-${require('../utils/clientIp').clientIp(req)}-${who}`;
   }
 });

@@ -163,7 +163,7 @@ describe('routes', () => {
     const r = await fetch(`${base}/api/phone-verification${path}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     });
-    return { status: r.status, body: await r.json() };
+    return { status: r.status, body: await r.json(), headers: { 'set-cookie': r.headers.getSetCookie() } };
   };
 
   it('send passes the sms channel and answers 503 in real mode', async () => {
@@ -178,13 +178,15 @@ describe('routes', () => {
     const v = await post('/verify', { phone: '9876543210', code: '123456' });
     expect(v.status).toBe(200);
     expect(v.body.data.found).toBe(true);
-    expect(v.body.data.auth.token).toBeTruthy();
+    expect(v.body.data.auth.token).toBeUndefined(); // story 10.2: the session is the cookie
+    expect(v.headers['set-cookie'].join(';')).toMatch(/koott_session=/);
 
     const c = await post('/create-account', {
       phoneToken: v.body.data.token, name: 'Asha', email: 'asha@example.com', yearOfBirth: new Date().getFullYear() - 30,
     });
     expect(c.status).toBe(200);
-    expect(c.body.data.auth.token).toBeTruthy();
+    expect(c.body.data.auth.token).toBeUndefined();
+    expect(c.headers['set-cookie'].join(';')).toMatch(/koott_session=/);
   });
 
   it('create-account without an age is 400 AGE_REQUIRED', async () => {
