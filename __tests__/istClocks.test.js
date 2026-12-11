@@ -151,3 +151,89 @@ describe('no new "local midnight, then the UTC date" reads', () => {
     expect(found).toEqual(ALLOWED);
   });
 });
+
+// ── 12.3 "found in passing", fixed in E12 (user decision 2026-12-11: all remaining UTC/IST
+// clock code). Both tests were written before the fix and failed on the code before it.
+describe(`syncGoogleCalendar: an event's days are its IST days (process zone: ${ZONE})`, () => {
+  const mockSync = jest.fn();
+  let syncGoogleCalendar;
+  beforeAll(() => {
+    jest.isolateModules(() => {
+      jest.doMock('../utils/googleCalendarService', () => ({ syncCalendarEvents: (...a) => mockSync(...a) }));
+      ({ syncGoogleCalendar } = require('../controllers/availabilityController'));
+    });
+  });
+  const res = () => {
+    const r = { statusCode: 200, body: null };
+    r.status = (c) => { r.statusCode = c; return r; };
+    r.json = (b) => { r.body = b; return r; };
+    return r;
+  };
+
+  test('23:00–01:30 IST (one UTC day) closes the next IST day\'s early slots; 04:00–06:00 IST (two UTC days) closes only its own hours', async () => {
+    fake.reset({
+      psychologists: [{ id: PSY, first_name: 'Test', last_name: 'Therapist', google_calendar_credentials: { access_token: 'a' } }],
+      availability: [
+        { id: id(60), psychologist_id: PSY, date: '2027-01-04', time_slots: ['21:00', '22:00', '23:00'] },
+        { id: id(61), psychologist_id: PSY, date: '2027-01-05', time_slots: ['00:00', '01:00', '02:00', '10:00'] },
+        { id: id(62), psychologist_id: PSY, date: '2027-01-07', time_slots: ['04:00', '05:00', '06:00', '09:00', '18:00'] },
+      ],
+    });
+    mockSync.mockResolvedValue({ success: true, syncedAt: 'now', externalEvents: [
+      { title: 'Late', start: '2027-01-04T17:30:00Z', end: '2027-01-04T20:00:00Z' }, // 23:00 IST 4th – 01:30 IST 5th
+      { title: 'Early', start: '2027-01-06T22:30:00Z', end: '2027-01-07T00:30:00Z' }, // 04:00–06:00 IST 7th
+    ] });
+    const r = res();
+    await syncGoogleCalendar({ body: { psychologist_id: PSY, start_date: '2027-01-04', end_date: '2027-01-08' } }, r);
+    expect(r.statusCode).toBe(200);
+    expect(r.body.data.blockedSlots).toEqual([
+      { date: '2027-01-04', time: '23:00', reason: 'Late' },
+      { date: '2027-01-05', time: '00:00', reason: 'Late' },
+      { date: '2027-01-05', time: '01:00', reason: 'Late' },
+      { date: '2027-01-07', time: '04:00', reason: 'Early' },
+      { date: '2027-01-07', time: '05:00', reason: 'Early' },
+    ]);
+    const slots = Object.fromEntries(fake.rows('availability').map((row) => [row.date, row.time_slots]));
+    expect(slots).toEqual({
+      '2027-01-04': ['21:00', '22:00'],
+      '2027-01-05': ['02:00', '10:00'],
+      '2027-01-07': ['06:00', '09:00', '18:00'],
+    });
+  });
+});
+
+describe(`getFreeAssessmentAvailabilityForReschedule: 30 days from IST today (process zone: ${ZONE})`, () => {
+  const { getFreeAssessmentAvailabilityForReschedule } = require('./support/journeyApp.cjs')
+    .requireWithoutBabel(require('path').join(__dirname, '..', 'controllers', 'clientController.js'), require);
+  const USER = id(70);
+  const CLIENT = id(71);
+  const SESSION = id(72);
+
+  test.each([
+    ['01:30 IST on 11 Jan 2027 (UTC is still the 10th)', '2027-01-10T20:00:00Z'],
+    ['23:50 IST on 11 Jan 2027', '2027-01-11T18:20:00Z'],
+  ])('at %s the window is 11 Jan .. 10 Feb', async (_label, at) => {
+    jest.setSystemTime(new Date(at));
+    const slots = { morning: ['10:00'] };
+    fake.reset({
+      clients: [{ id: CLIENT, user_id: USER }],
+      sessions: [{ id: SESSION, client_id: CLIENT, session_type: 'free_assessment', scheduled_date: '2027-01-12', scheduled_time: '10:00', status: 'booked' }],
+      free_assessments: [],
+      free_assessment_date_configs: ['2027-01-10', '2027-01-11', '2027-02-10', '2027-02-11'].map((date) => ({ date, time_slots: slots })),
+    });
+    const r = {
+      statusCode: 200, body: null,
+      status(c) { this.statusCode = c; return this; },
+      json(b) { this.body = b; return this; },
+    };
+    await getFreeAssessmentAvailabilityForReschedule({ params: { sessionId: SESSION }, user: { id: USER } }, r);
+    expect(r.statusCode).toBe(200);
+    expect(Object.keys(r.body.data.availability).sort()).toEqual(['2027-01-11', '2027-02-10']);
+    expect(r.body.data.dateRange).toEqual({ start: '2027-01-11', end: '2027-02-10' });
+    const read = fake.log.find((q) => q.table === 'free_assessment_date_configs' && q.op === 'select');
+    expect(read.filters).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'gte', col: 'date', val: '2027-01-11' }),
+      expect.objectContaining({ kind: 'lte', col: 'date', val: '2027-02-10' }),
+    ]));
+  });
+});

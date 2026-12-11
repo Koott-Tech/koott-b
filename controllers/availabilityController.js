@@ -891,8 +891,8 @@ const syncGoogleCalendar = async (req, res) => {
     // An instant's IST day and minute: the one helper in utils/istDate (story 12.3).
     const toIST = require('../utils/istDate').istParts;
 
-    // Which IST days an event covers, and from which minute to which (no database). The same
-    // rules as before: the UTC-date multi-day test and the 23:59 / 00:00 day edges.
+    // Which IST days an event covers, and from which minute to which (no database): its IST
+    // start and end days, with the 23:59 / 00:00 day edges.
     const planEvent = (event) => {
       // Convert event start and end times to IST explicitly
       const eventStartIST = toIST(event.start);
@@ -914,10 +914,11 @@ const syncGoogleCalendar = async (req, res) => {
       const eventStartMinutes = eventStartIST.minutesFromMidnight;
       let eventEndMinutes = eventEndIST.minutesFromMidnight;
 
-      // Handle events that span midnight or multiple days
-      const startDateStr = new Date(event.start).toISOString().split('T')[0];
-      const endDateStr = new Date(event.end).toISOString().split('T')[0];
-      const isMultiDayEvent = startDateStr !== endDateStr;
+      // Handle events that span midnight or multiple days. "Multi-day" is decided on IST
+      // days (as calendarSyncService does): a 23:00–01:30 IST event falls on one UTC day but
+      // closes the next IST day's early slots, and a 04:00–06:00 IST one spans two UTC days
+      // but only its own hours (12.3 found in passing; fixed in E12).
+      const isMultiDayEvent = eventStartIST.dateStr !== eventEndIST.dateStr;
 
       // Process multi-day events for both start and end dates
       const datesToProcess = [];

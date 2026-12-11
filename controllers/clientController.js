@@ -4326,17 +4326,18 @@ const getFreeAssessmentAvailabilityForReschedule = async (req, res) => {
       );
     }
 
-    // Get current date and next 30 days
-    const currentDate = new Date();
-    const endDate = new Date();
-    endDate.setDate(currentDate.getDate() + 30);
+    // IST today and the next 30 days (utils/istDate: before 05:30 IST the UTC date is
+    // still yesterday; 12.3 found in passing, fixed in E12)
+    const { todayIst, addDaysYmd } = require('../utils/istDate');
+    const fromYmd = todayIst();
+    const toYmd = addDaysYmd(fromYmd, 30);
 
     // Fetch free assessment availability for the next 30 days
     const { data: dateConfigs, error: configError } = await supabaseAdmin
       .from('free_assessment_date_configs')
       .select('date, time_slots')
-      .gte('date', currentDate.toISOString().split('T')[0])
-      .lte('date', endDate.toISOString().split('T')[0])
+      .gte('date', fromYmd)
+      .lte('date', toYmd)
       .order('date', { ascending: true });
 
     if (configError) {
@@ -4448,8 +4449,8 @@ const getFreeAssessmentAvailabilityForReschedule = async (req, res) => {
         session: session,
         availability: availabilityData,
         dateRange: {
-          start: currentDate.toISOString().split('T')[0],
-          end: endDate.toISOString().split('T')[0]
+          start: fromYmd,
+          end: toYmd
         }
       })
     );
