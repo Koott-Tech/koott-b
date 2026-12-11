@@ -29,7 +29,8 @@
  *
  *   check()       problems with the current settings: [{ name, problem }] (never a value)
  *   describe(problems)  one line naming them, for the boot log
- *   SETTINGS      the declarations, for the tests
+ *   template()    the text of koott-b/.env.example (`npm run env:example` writes it)
+ *   SETTINGS      the declarations, for the template and the tests
  */
 
 const S = (group, name, type, opts) => ({ group, name, type, ...opts });
@@ -266,11 +267,46 @@ function describe(problems) {
   return `koott-b cannot start; fix these settings: ${problems.map((p) => `${p.name} (${p.problem})`).join('; ')}`;
 }
 
+// ── .env.example ─────────────────────────────────────────────────────────────────
+function templateValue(def) {
+  if (def.secret || def.required || def.default === undefined || def.default === null) return '';
+  if (def.type === 'flag') return def.default ? 'on' : 'off';
+  if (Array.isArray(def.default)) return def.default.join(',');
+  return String(def.default);
+}
+
+function template() {
+  const listed = SETTINGS.filter((d) => d.template !== false);
+  const lines = [
+    '# koott-b settings. Generated from config/env.js by `npm run env:example`: edit that file, not this one.',
+    '# Copy to .env and fill in. Required settings come first; koott-b will not start without them.',
+    '# Secrets are left empty here. Flags take on or off. An empty value means unset (the default applies).',
+    '',
+  ];
+  const block = (def) => {
+    const what = def.required ? 'required' : def.default === undefined || def.default === null ? 'optional' : `default ${templateValue(def) || '(empty)'}`;
+    lines.push(`# ${def.doc}. [${def.type}, ${what}${def.secret ? ', secret' : ''}]`);
+    lines.push(`${def.name}=${templateValue(def)}`);
+  };
+  lines.push('# ── Required ──');
+  listed.filter((d) => d.required).forEach(block);
+  let group = null;
+  listed.filter((d) => !d.required).forEach((def) => {
+    if (def.group !== group) {
+      group = def.group;
+      lines.push('', `# ── ${group} ──`);
+    }
+    block(def);
+  });
+  return `${lines.join('\n')}\n`;
+}
+
 // ── The export ───────────────────────────────────────────────────────────────────
 const api = {
   SETTINGS,
   check,
   describe,
+  template,
   read,
 };
 
