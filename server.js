@@ -9,6 +9,8 @@ require('dotenv').config({ path: path.join(__dirname, '.env'), quiet: true });
 const logger = require('./utils/logger');
 if (!process.env.JEST_WORKER_ID) logger.installConsoleBridge();
 const { publicMessage, fail, envelopeMiddleware } = require('./utils/envelope');
+// Errors reach the tracker (CloudWatch, through stdout) only through this wrapper (AD-21).
+const observability = require('./utils/observability');
 
 const express = require('express');
 const helmet = require('helmet');
@@ -754,10 +756,11 @@ app.use((req, res) => {
 });
 
 // Global error handler: one envelope, no exception text in the body (story 13.3, AD-10).
-// The error itself is logged with the request id.
+// The error itself is logged with the request id, and reported (ERROR_TRACKING=on).
 app.use((err, req, res, next) => {
   const status = err && err.name === 'ValidationError' ? 400 : err && err.name === 'UnauthorizedError' ? 401 : 500;
-  logger.error({ err, method: req.method, route: require('./utils/observability').routePattern(req), status }, 'Request failed');
+  logger.error({ err, method: req.method, route: observability.routePattern(req), status }, 'Request failed');
+  observability.captureException(err, { req, status });
   if (res.headersSent) return next(err);
 
   if (status === 400) return fail(res, 400, 'Please check your input', { error: 'Validation Error' });
@@ -768,13 +771,9 @@ app.use((err, req, res, next) => {
 // Last-resort guards: log and keep serving instead of crashing the whole API on one
 // stray promise (e.g. a notification send nobody awaited). A genuinely broken process
 // state (uncaught exception) still exits so the process manager restarts it cleanly.
-process.on('unhandledRejection', (reason) => {
-  console.error('❌ Unhandled promise rejection:', reason?.stack || reason);
-});
-process.on('uncaughtException', (err) => {
-  console.error('❌ Uncaught exception — exiting:', err?.stack || err);
-  process.exit(1);
-});
+// Both are logged and reported through utils/observability (ERROR_TRACKING=on).
+process.on('unhandledRejection', observability.handleUnhandledRejection);
+process.on('uncaughtException', (err) => observability.handleUncaughtException(err));
 
 // Start server
 app.listen(PORT, (err) => {
