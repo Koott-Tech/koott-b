@@ -20,6 +20,17 @@ const generateToken = (userId, role, { issuedAtMs = Date.now() } = {}) => {
   );
 };
 
+/** True only for an absolute https: URL with a host (story 10.2, SF-13: meeting links). */
+const isHttpsUrl = (value) => {
+  if (typeof value !== 'string' || !value.trim()) return false;
+  try {
+    const url = new URL(value.trim());
+    return url.protocol === 'https:' && !!url.hostname;
+  } catch (_) {
+    return false;
+  }
+};
+
 // Hash password
 const hashPassword = async (password) => {
   const saltRounds = 12;
@@ -250,6 +261,7 @@ module.exports = {
   deepWithoutSecrets,
   stripSecretsFromResponses,
   generateToken,
+  isHttpsUrl,
   hashPassword,
   comparePassword,
   generateUUID,

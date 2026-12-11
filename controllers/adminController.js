@@ -1,6 +1,7 @@
 const AUDIT = require('../utils/auditActions').A; // every audit action, one list (AD-20)
 const { supabaseAdmin } = require('../config/supabase');
-const { publicMessage } = require('../utils/envelope');
+const { publicMessage, fail } = require('../utils/envelope');
+const { isHttpsUrl } = require('../utils/helpers');
 const { 
   successResponse, 
   errorResponse,
@@ -1489,6 +1490,15 @@ const createRecordOnlyBooking = async (req, res) => {
       return res.status(400).json(
         errorResponse('Invalid amount: must be a positive number')
       );
+    }
+
+    // A pasted meeting link opens in the client's browser: only an https: URL is saved
+    // (story 10.2, SF-13). Refused before anything is written.
+    if (typeof meet_link === 'string' && meet_link.trim() && !isHttpsUrl(meet_link.trim())) {
+      return fail(res, 400, 'The meeting link must be an https:// address.', 'MEET_LINK_NOT_HTTPS');
+    }
+    if (meet_link != null && typeof meet_link !== 'string') {
+      return fail(res, 400, 'The meeting link must be an https:// address.', 'MEET_LINK_NOT_HTTPS');
     }
 
     const datePattern = /^\d{4}-\d{2}-\d{2}$/;
