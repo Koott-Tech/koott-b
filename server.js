@@ -429,6 +429,7 @@ app.use('/api/events', eventsRoutes);
 app.use('/api/assessments', assessmentsRoutes);
 app.use('/api/better-parenting', betterParentingRoutes);
 app.use('/api/careers', careerRoutes);
+app.use('/api/newsletter', require('./routes/newsletter')); // the blog's sign-up (story 11.2; SF-10)
 app.use('/api/blogs', blogRoutes);
 app.use('/api/counselling', counsellingRoutes);
 app.use('/api/finance', financeRoutes);
