@@ -182,7 +182,8 @@ function builder(name) {
   q.upsert = (payload, opts) => { st.op = 'upsert'; st.payload = payload; st.onConflict = opts?.onConflict || 'id'; return q; };
   q.update = (payload) => { st.op = 'update'; st.payload = payload; return q; };
   q.delete = () => { st.op = 'delete'; return q; };
-  q.order = (col, opts = {}) => { st.order = { col, asc: opts.ascending !== false }; return q; };
+  // Several .order() calls sort by each in turn, as PostgREST does (story 8.1).
+  q.order = (col, opts = {}) => { st.orders = [...(st.orders || []), { col, asc: opts.ascending !== false }]; st.order = st.orders[0]; return q; };
   q.limit = (n) => { st.limit = n; return q; };
   q.range = (from, to) => { st.limit = to - from + 1; st.offset = from; return q; };
   q.single = () => { st.mode = 'single'; return q; };
@@ -233,8 +234,13 @@ function run(name, st) {
       tables[name] = t.filter((r) => !hit.includes(r));
       if (!st.returning) return { data: null, error: null };
     } else if (st.order) {
-      const { col, asc } = st.order;
-      hit = [...hit].sort((a, b) => (cmp(a[col], b[col]) || 0) * (asc ? 1 : -1));
+      hit = [...hit].sort((a, b) => {
+        for (const { col, asc } of st.orders) {
+          const c = (cmp(a[col], b[col]) || 0) * (asc ? 1 : -1);
+          if (c) return c;
+        }
+        return 0;
+      });
     }
     const count = hit.length;
     if (st.offset) hit = hit.slice(st.offset);

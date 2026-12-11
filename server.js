@@ -413,6 +413,8 @@ app.use('/api/superadmin', superadminRoutes);
 // The tag vocabulary the booking filters are built from. Public: topics and
 // languages, with nobody's data in it, needed before anyone signs in.
 app.use('/api/tags', require('./routes/tags'));
+// The plans on sale (story 8.1): public, `buyable` decided by koott-b; staff edit them under /api/admin/plans.
+app.use('/api/plans', require('./routes/plans'));
 app.use('/api/availability', availabilityRoutes);
 app.use('/api/availability-controller', availabilityControllerRoutes);
 app.use('/api/notifications', notificationRoutes);

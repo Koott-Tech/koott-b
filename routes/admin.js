@@ -290,6 +290,16 @@ const tagOptionsController = require('../controllers/tagOptionsController');
 router.get('/tags', tagOptionsController.adminTags);
 router.post('/tags', tagOptionsController.upsertTag);
 
+// The plans Koott sells (story 8.1): admins and superadmins only (a plan's price is money;
+// H38 keeps marketing out), never deleted, every write audited (PLAN_*) and clearing koott-f's
+// `plans` tag once it answers 2xx (utils/revalidate; AD-8). Data and rules: services/planService.
+const plansController = require('../controllers/plansController');
+const clearsPlans = require('../utils/revalidate').revalidateAfter(['plans']);
+router.get('/plans', requireAdmin, plansController.adminList);
+router.post('/plans', requireAdmin, clearsPlans, plansController.create);
+router.put('/plans/:id', requireAdmin, clearsPlans, plansController.update);
+router.post('/plans/:id/retire', requireAdmin, clearsPlans, plansController.retire);
+
 // Psychiatrist consultation pricing: 15 / 30 min + 15-min packages (packages rows)
 const psychiatryPricingController = require('../controllers/psychiatryPricingController');
 router.get('/psychologists/:psychologistId/psychiatry-pricing', psychiatryPricingController.getPricing);

@@ -108,6 +108,11 @@ const LIST = [
   ['FINANCE_INCOME_DELETED', 'FINANCE_INCOME_DELETED', C.MONEY],
   ['FINANCE_INCOME_SOURCE_CREATED', 'FINANCE_INCOME_SOURCE_CREATED', C.MONEY],
   ['FINANCE_SALARY_EMPLOYEE_SAVED', 'FINANCE_SALARY_EMPLOYEE_SAVED', C.MONEY],
+  // the plans Koott sells (story 8.1; /api/admin/plans): details name the plan (id, slug, name)
+  // and each field changed with its old and new value (price included); the entry names who
+  ['PLAN_CREATED', 'PLAN_CREATED', C.MONEY],
+  ['PLAN_UPDATED', 'PLAN_UPDATED', C.MONEY],
+  ['PLAN_RETIRED', 'PLAN_RETIRED', C.MONEY],
 
   // ── Settings that change behaviour ──
   ['SYSTEM_MAINTENANCE', 'SYSTEM_MAINTENANCE', C.SETTINGS],
