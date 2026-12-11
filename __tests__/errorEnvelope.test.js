@@ -106,7 +106,7 @@ describe('through server.js', () => {
   it('a success answer is untouched (no code, no envelope)', async () => {
     const res = await from(request(srv).get('/api/health'));
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ status: 'ok', timestamp: expect.any(Number), service: 'api' });
+    expect(res.body).toEqual({ status: 'ok', timestamp: expect.any(Number), service: 'api', commit: 'unknown' }); // commit: story 13.4a
     expect(res.headers['x-request-id']).toMatch(REQUEST_ID);
   });
 });

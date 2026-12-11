@@ -55,6 +55,7 @@ const SETTINGS = Object.freeze([
   S('Runtime', 'NODE_ENV', 'string', { required: true, doc: 'development on a laptop, test in CI, production on the demo and production servers. development refuses anything but local data' }),
   S('Runtime', 'PORT', 'port', { default: 5001, doc: 'Port the API listens on' }),
   S('Runtime', 'REGION', 'string', { default: 'unknown', doc: 'Region name shown by GET /health' }),
+  S('Runtime', 'GIT_COMMIT', 'string', { doc: 'Commit the build was made from (set by the build, E17); /health shows its first 7 characters, or unknown' }),
   S('Runtime', 'TIMEZONE', 'string', { default: 'Asia/Kolkata', doc: 'Time zone of Meet / calendar events' }),
   S('Runtime', 'TRUST_PROXY_HOPS', 'int', { default: 1, min: 0, max: 10, doc: 'Proxies in front of koott-b (1: nginx; 2: CloudFront + load balancer). Sets trust proxy and the rate-limit client IP' }),
   S('Runtime', 'LOG_LEVEL', 'enum', { default: 'info', values: ['trace', 'debug', 'info', 'warn', 'error', 'fatal', 'silent'], doc: 'Lowest level written to stdout' }),

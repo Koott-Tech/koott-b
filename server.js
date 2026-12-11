@@ -176,13 +176,17 @@ app.use((req, res, next) => {
   next();
 });
 
-// Health check endpoints (before other middleware for fast response)
+// Health check endpoints (before other middleware for fast response). No database call.
+// `commit`: the first 7 characters of GIT_COMMIT (set by the build, E17), or 'unknown'.
+const deployedCommit = () => (env.GIT_COMMIT ? String(env.GIT_COMMIT).trim().slice(0, 7) : 'unknown');
+
 app.get('/health', (req, res) => {
   res.status(200).json({ 
     status: 'ok', 
     timestamp: Date.now(),
     region: env.REGION || 'unknown',
-    uptime: process.uptime()
+    uptime: process.uptime(),
+    commit: deployedCommit()
   });
 });
 
@@ -190,7 +194,8 @@ app.get('/api/health', (req, res) => {
   res.status(200).json({ 
     status: 'ok', 
     timestamp: Date.now(),
-    service: 'api'
+    service: 'api',
+    commit: deployedCommit()
   });
 });
 
@@ -236,15 +241,6 @@ app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 app.use((req, _res, next) => {
   if (req.body === undefined) req.body = {};
   next();
-});
-
-// Health check endpoint
-app.get('/health', (req, res) => {
-  res.status(200).json({ 
-    status: 'OK', 
-    message: 'Koott Backend is running',
-    timestamp: new Date().toISOString()
-  });
 });
 
 // Security status endpoint removed - security page removed from admin dashboard
