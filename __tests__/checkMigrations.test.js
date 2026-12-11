@@ -117,3 +117,19 @@ describe('check:migrations', () => {
     expect(createdTables("do $$ begin execute 'create table x (id int)'; end $$;")).toEqual([]);
   });
 });
+
+describe('koott-b hari-dev CI runs the check (requirement 6)', () => {
+  const yml = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'hari-dev-ci.yml'), 'utf8');
+
+  test('npm run check:migrations is its own step, before the tests, and fails the run when it fails', () => {
+    const step = yml.indexOf('- name: Migrations check (npm run check:migrations)');
+    const tests = yml.indexOf('- name: Backend tests with coverage (npm test)');
+    expect(step).toBeGreaterThan(-1);
+    expect(step).toBeLessThan(tests);
+    const body = yml.slice(step, tests);
+    expect(body).toMatch(/npm run -s check:migrations/);
+    expect(body).not.toMatch(/continue-on-error|\|\| true/);
+    // GitHub runs bash steps with -eo pipefail: the tee does not hide the check's exit code.
+    expect(yml).toMatch(/defaults:\s*\n\s*run:\s*\n\s*shell: bash/);
+  });
+});

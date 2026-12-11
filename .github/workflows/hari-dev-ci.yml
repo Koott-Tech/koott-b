@@ -71,6 +71,13 @@ jobs:
             echo "- Lint: not configured (koott-b has no ESLint config)"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # Story 13.4c (AD-14, AD-16): migration numbers unique, nothing stray in the folder,
+      # every new table has RLS. Reads files only; no database.
+      - name: Migrations check (npm run check:migrations)
+        run: |
+          npm run -s check:migrations | tee migrations-check.log
+          echo "- Migrations: $(tail -n 1 migrations-check.log)" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Backend tests with coverage (npm test)
         run: npm test -- --ci
 
