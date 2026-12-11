@@ -3,7 +3,8 @@ const { publicMessage, fail } = require('../utils/envelope');
 const logger = require('../utils/logger');
 const { A: AUDIT } = require('../utils/auditActions');
 const { logClinicalRead } = require('../utils/clinicalReadAudit');
-const { privateNotesOf, splitSessionNotes } = require('../utils/privateNotes');
+const { privateNotesOf, splitSessionNotes, privatePartOfSessionNotes, composeSessionNotes } = require('../utils/privateNotes');
+const notesUnlock = require('../utils/notesUnlock');
 const { computeSessionDoctorWallet, resolveFirstSessionFlags } = require('../utils/sessionCommission');
 const { getClientDisplayName } = require('../utils/sessionTitleFormatter');
 const { 
@@ -474,8 +475,13 @@ const updateSession = async (req, res) => {
     }
 
     // Only allow updating certain fields
+    // An empty session_notes (a form opened without the unlock) leaves the stored notes as
+    // they are (story 11.1, requirement 6).
+    const sentNotes = typeof updateData.session_notes === 'string' && updateData.session_notes.trim()
+      ? updateData.session_notes
+      : undefined;
     const allowedUpdates = {
-      session_notes: updateData.session_notes,
+      session_notes: sentNotes,
       session_summary: updateData.session_summary,
       status: updateData.status
     };
@@ -1458,18 +1464,12 @@ const completeSession = async (req, res) => {
       updateData.session_summary = finalSummary.trim();
     }
 
-    // Add session notes if provided (optional)
-    if (finalNotes && finalNotes.trim().length > 0) {
-      updateData.session_notes = finalNotes.trim();
-    }
-
-    // Add report if provided (stored in summary_notes or as a separate field if the schema supports it)
-    if (finalReport && finalReport.trim().length > 0) {
-      updateData.report = finalReport.trim();
-      updateData.session_notes = (updateData.session_notes || '') + 
-        (updateData.session_notes ? '\n\n--- Report ---\n' : '') + 
-        finalReport.trim();
-    }
+    // session_notes holds the therapist's private notes, the separator, then the report
+    // (utils/privateNotes). A completion that sends no notes keeps the stored ones (below).
+    const hasNewNotes = Boolean(finalNotes && String(finalNotes).trim());
+    if (finalReport && finalReport.trim().length > 0) updateData.report = finalReport.trim();
+    const composedNotes = composeSessionNotes(hasNewNotes ? finalNotes : null, finalReport);
+    if (composedNotes) updateData.session_notes = composedNotes;
 
     // First, try to find it as a regular session with client data (for notifications)
     const { data: regularSession } = await supabaseAdmin
@@ -1498,6 +1498,13 @@ const completeSession = async (req, res) => {
     if (regularSession) {
       // Normalize client (Supabase PostgREST can return FK relation as object or array)
       const client = Array.isArray(regularSession.client) ? regularSession.client[0] : regularSession.client;
+
+      // Saving without private notes (the form shows them only after the unlock) keeps the
+      // stored ones (story 11.1, requirement 6).
+      if (!hasNewNotes) {
+        const kept = privatePartOfSessionNotes(regularSession);
+        if (kept) updateData.session_notes = composeSessionNotes(kept, finalReport);
+      }
 
       // Update regular session
       let { data: updatedSession, error } = await supabaseAdmin
@@ -2186,13 +2193,56 @@ const verifyPrivateNotePassword = async (req, res) => {
     if (!ok) {
       return res.status(400).json(errorResponse('Incorrect password'));
     }
-    res.json(successResponse({ valid: true }));
+    // The unlock (story 11.1, requirement 6): an httpOnly cookie for this therapist and this
+    // login, 15 minutes; nothing in the body (utils/notesUnlock). Audited (requirement 9).
+    const until = notesUnlock.issueNotesUnlock(req, res, psychologistId);
+    await logClinicalRead(req, AUDIT.PRIVATE_NOTES_UNLOCKED, 'psychologist', psychologistId, {});
+    res.json(successResponse({ valid: true, unlocked_until: new Date(until).toISOString() }));
   } catch (err) {
     if (err.code === 'MIGRATION_REQUIRED') {
       return res.status(503).json({ ...errorResponse('Private notes are not available yet.'), code: 'NOT_MIGRATED' });
     }
     console.error('verifyPrivateNotePassword error:', err);
     res.status(500).json(errorResponse('Failed to verify password'));
+  }
+};
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * GET /psychologists/sessions/:sessionId/private-notes → { private_notes } (story 11.1,
+ * requirement 6; SB-16). The only answer that carries a therapist's private notes: for the
+ * caller's own session (another's is 404) with a valid unlock from this login (else 403
+ * NOTES_LOCKED: none, expired, another therapist's, or from a login since ended). private_notes
+ * is null when the session has none. Each read is audited (requirement 9), never its text.
+ */
+const getSessionPrivateNotes = async (req, res) => {
+  try {
+    const psychologistId = req.user.id;
+    const { sessionId } = req.params;
+    if (!UUID_RE.test(String(sessionId || ''))) return fail(res, 404, 'Session not found', 'NOT_FOUND');
+
+    const { data: session, error } = await supabaseAdmin
+      .from('sessions')
+      .select('id, psychologist_id, status, session_notes, summary_notes, report')
+      .eq('id', sessionId)
+      .eq('psychologist_id', psychologistId)
+      .maybeSingle();
+    if (error) {
+      logger.error({ event: 'psychologists.private-notes-failed', err: error }, 'Private notes could not be read');
+      return res.status(500).json(errorResponse('Failed to read private notes'));
+    }
+    if (!session) return fail(res, 404, 'Session not found', 'NOT_FOUND');
+
+    if (!notesUnlock.hasValidNotesUnlock(req, psychologistId)) {
+      return fail(res, 403, 'Enter your private notes password to see these notes.', 'NOTES_LOCKED');
+    }
+
+    await logClinicalRead(req, AUDIT.PRIVATE_NOTES_READ, 'session', sessionId, {});
+    return res.json(successResponse({ private_notes: privateNotesOf(session) }, 'Private notes'));
+  } catch (err) {
+    logger.error({ event: 'psychologists.private-notes-failed', err }, 'Private notes could not be read');
+    return res.status(500).json(errorResponse('Failed to read private notes'));
   }
 };
 
@@ -2261,4 +2311,5 @@ module.exports = {
   changePrivateNotePassword,
   verifyPrivateNotePassword,
   resetPrivateNotePassword,
+  getSessionPrivateNotes,
 };

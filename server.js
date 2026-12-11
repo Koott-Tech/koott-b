@@ -385,8 +385,11 @@ app.use('/api/images', imageProxyRoutes);
 app.use('/api/auth', authLimiter, authRoutes);
 app.use('/api/clients', clientRoutes);
 // The therapist's own routes: no password hash or Google token in any answer (story 11.1,
-// requirement 5; SB-15; utils/helpers).
-app.use('/api/psychologists', require('./utils/helpers').stripSecretsFromResponses);
+// requirement 5; SB-15; utils/helpers), and sessions carry has_private_notes instead of the
+// private notes, which leave only through GET /sessions/:id/private-notes after the unlock
+// (requirement 6; SB-16; utils/privateNotes, utils/notesUnlock).
+app.use('/api/psychologists', require('./utils/helpers').stripSecretsFromResponses,
+  require('./utils/privateNotes').answersWithoutPrivateNotes({ flag: true }));
 app.use('/api/psychologists', psychologistRoutes);
 app.use('/api/sessions', sessionRoutes);
 app.use('/api/user-sessions', sessionRoutes);

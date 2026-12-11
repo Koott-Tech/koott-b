@@ -143,11 +143,23 @@ router.delete('/date-blocks/:blockId', therapistBlocksController.deleteDateBlock
 // The hours this therapist can block, cut from their own working hours.
 router.get('/blocking-options', therapistBlocksController.getBlockingOptions);
 
-// Private note password — per-therapist password that gates summary_notes access
+// Private note password — per-therapist password; verify sets the koott_notes_unlock cookie
 router.get('/private-notes/status', psychologistController.getPrivateNotePasswordStatus);
 router.post('/private-notes/setup', psychologistController.setupPrivateNotePassword);
 router.post('/private-notes/change', psychologistController.changePrivateNotePassword);
-router.post('/private-notes/verify', psychologistController.verifyPrivateNotePassword);
+// 5 wrong passwords in 15 minutes for one therapist: 429 until the window passes (story
+// 11.1, requirement 6). Keyed by the therapist, so spreading tries over addresses gains
+// nothing; a right password does not count.
+const rateLimit = require('express-rate-limit');
+const notesVerifyLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, limit: 5, standardHeaders: true, legacyHeaders: false,
+  skipSuccessfulRequests: true,
+  keyGenerator: (req) => `notes-unlock:${req.user && req.user.id}`,
+  message: { success: false, message: 'Too many wrong passwords. Please try again in 15 minutes.', code: 'RATE_LIMITED' },
+});
+router.post('/private-notes/verify', notesVerifyLimiter, psychologistController.verifyPrivateNotePassword);
+// The private notes of one of the therapist's own sessions, after the unlock (utils/notesUnlock)
+router.get('/sessions/:sessionId/private-notes', psychologistController.getSessionPrivateNotes);
 router.post('/private-notes/reset', psychologistController.resetPrivateNotePassword);
 
 module.exports = router;

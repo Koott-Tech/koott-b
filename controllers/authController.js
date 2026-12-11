@@ -14,6 +14,7 @@ const auditLogger = require('../utils/auditLogger');
 const sessionManager = require('../utils/sessionManager');
 // Every login sets the koott_session cookie; no answer body carries the token (story 10.2, AD-12).
 const { issueSession, clearSessionCookie, sessionToken } = require('../utils/sessionCookie');
+const { clearNotesUnlock } = require('../utils/notesUnlock');
 
 // User registration
 const register = async (req, res) => {
@@ -1363,12 +1364,14 @@ const logout = async (req, res) => {
     }
 
     clearSessionCookie(res);
+    clearNotesUnlock(res); // the private-notes unlock ends with the login (story 11.1)
     res.json(
       successResponse(null, 'Logged out successfully')
     );
   } catch (error) {
     console.error('Logout error:', error);
     clearSessionCookie(res);
+    clearNotesUnlock(res); // the private-notes unlock ends with the login (story 11.1)
     res.status(500).json(
       errorResponse('Internal server error during logout')
     );

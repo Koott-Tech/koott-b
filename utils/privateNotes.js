@@ -6,7 +6,8 @@
  * koott-f's getSessionCompletionFields reads them):
  *   - sessions.summary_notes, or else
  *   - the part of sessions.session_notes before REPORT_SEPARATOR, or else
- *   - all of session_notes on a completed session that has no separator.
+ *   - all of session_notes on a completed session that has no separator (unless that text
+ *     is the session's report: a report-only completion stores it there).
  * The part after the separator is the report ("Message to Operations"), also in `report`.
  * On a session that is not completed, session_notes without a separator is booking notes
  * (admin and Operations bookings write their notes there) and is not private.
@@ -47,12 +48,17 @@ function splitSessionNotes(sessionNotes) {
   };
 }
 
-/** The private part of session_notes alone (not summary_notes), or null. */
+/**
+ * The private part of session_notes alone (not summary_notes), or null. A completion that
+ * sent a report and no notes stored the report alone in session_notes (and in `report`):
+ * that text is the report, not private notes.
+ */
 function privatePartOfSessionNotes(row) {
   if (!row) return null;
   const { hasSeparator, before } = splitSessionNotes(row.session_notes);
   if (hasSeparator) return before;
-  return row.status === 'completed' ? before : null;
+  if (row.status !== 'completed' || !before) return null;
+  return before === textOrNull(row.report) ? null : before;
 }
 
 /** The session's private notes, or null. */
