@@ -2821,31 +2821,8 @@ const createPsychologist = async (req, res) => {
         });
 
         if (availabilityRecords.length > 0) {
-          // Use upsert to update existing or create new
-          for (const record of availabilityRecords) {
-            const { data: existing } = await supabaseAdmin
-            .from('availability')
-              .select('id')
-              .eq('psychologist_id', record.psychologist_id)
-              .eq('date', record.date)
-              .single();
-
-            if (existing) {
-              // Update existing
-              await supabaseAdmin
-                .from('availability')
-                .update({
-                  time_slots: record.time_slots,
-                  updated_at: new Date().toISOString()
-                })
-                .eq('id', existing.id);
-            } else {
-              // Insert new
-              await supabaseAdmin
-                .from('availability')
-                .insert(record);
-            }
-          }
+          // One upsert for every date (story 13.4c, CH-18; was a select and a write per date).
+          await require('../utils/availabilityRows').saveAvailabilityRows(availabilityRecords);
         }
       } catch (availabilityError) {
         console.error('Exception while creating custom availability:', availabilityError);

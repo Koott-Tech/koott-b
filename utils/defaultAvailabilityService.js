@@ -1,5 +1,5 @@
 const { supabaseAdmin } = require('../config/supabase');
-const { getRecurringBlocksForPsychologist, filterSlotsByRecurringBlocks } = require('./recurringBlocksHelper');
+const { getRecurringBlocksForPsychologist, getRecurringBlocksForPsychologists, filterSlotsByRecurringBlocks } = require('./recurringBlocksHelper');
 const { recordSlotChange } = require('./slotEvents');
 // Each therapist's own weekly hours (set by admin) when they have them; the
 // 8 AM–10 PM default below otherwise.
@@ -251,23 +251,27 @@ const addNextDayAvailability = async () => {
     let successCount = 0;
     let skipCount = 0;
     
-    // Add availability for each psychologist (apply recurring blocks so blocked days have empty/reduced slots)
-    for (const psych of psychologists) {
-      // Check if availability already exists for this date
-      const { data: existing } = await supabaseAdmin
+    // Which therapists already have the day: one read for all of them (was one per therapist,
+    // story 13.4c, CH-18). A failed read counts as "none have it", as a failed per-row read did.
+    const ids = psychologists.map((p) => p.id);
+    const haveDay = new Set();
+    for (let i = 0; i < ids.length; i += 100) {
+      const { data: rows, error: existingError } = await supabaseAdmin
         .from('availability')
-        .select('id')
-        .eq('psychologist_id', psych.id)
-        .eq('date', dateString)
-        .single();
-      
-      if (existing) {
-        skipCount++;
-        continue;
-      }
-      
-      // Apply recurring blocks: full-day block -> empty slots; partial block -> filtered slots; no block -> full default
-      const recurringBlocks = await getRecurringBlocksForPsychologist(psych.id);
+        .select('psychologist_id')
+        .in('psychologist_id', ids.slice(i, i + 100))
+        .eq('date', dateString);
+      if (!existingError) (rows || []).forEach((r) => haveDay.add(r.psychologist_id));
+    }
+    const toAdd = psychologists.filter((p) => !haveDay.has(p.id));
+    skipCount = psychologists.length - toAdd.length;
+    // Recurring and date blocks for all of them: one read per table.
+    const blocksById = toAdd.length ? await getRecurringBlocksForPsychologists(toAdd.map((p) => p.id)) : new Map();
+
+    // Apply recurring blocks: full-day block -> empty slots; partial block -> filtered slots; no block -> full default
+    const rowsToInsert = [];
+    for (const psych of toAdd) {
+      const recurringBlocks = blocksById.get(psych.id) || [];
       const baseSlots = slotsForDate(psych, dateString);
       const timeSlotsToInsert = filterSlotsByRecurringBlocks([...baseSlots], dateString, recurringBlocks);
       // The nightly job is the biggest single source of open slots, so it is
@@ -282,22 +286,32 @@ const addNextDayAvailability = async () => {
         source: 'defaultAvailabilityService.addNextDayAvailability',
         isNewDay: true,
       });
-      
-      const { error: insertError } = await supabaseAdmin
-        .from('availability')
-        .insert({
-          psychologist_id: psych.id,
-          date: dateString,
-          time_slots: timeSlotsToInsert,
-          is_available: true,
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString()
-        });
-      
-      if (insertError) {
-        console.error(`Error adding availability for psychologist ${psych.id}:`, insertError);
+      const stamp = new Date().toISOString();
+      rowsToInsert.push({
+        psychologist_id: psych.id,
+        date: dateString,
+        time_slots: timeSlotsToInsert,
+        is_available: true,
+        created_at: stamp,
+        updated_at: stamp
+      });
+    }
+
+    // One insert for every row; if it fails, each row on its own, as before, so one bad row
+    // does not cost the others their day.
+    if (rowsToInsert.length) {
+      const { error: batchError } = await supabaseAdmin.from('availability').insert(rowsToInsert);
+      if (!batchError) {
+        successCount = rowsToInsert.length;
       } else {
-        successCount++;
+        for (const row of rowsToInsert) {
+          const { error: insertError } = await supabaseAdmin.from('availability').insert(row);
+          if (insertError) {
+            console.error(`Error adding availability for psychologist ${row.psychologist_id}:`, insertError);
+          } else {
+            successCount++;
+          }
+        }
       }
     }
     

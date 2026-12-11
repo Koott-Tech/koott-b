@@ -692,36 +692,80 @@ const setBulkAvailability = async (req, res) => {
     const results = [];
     const errors = [];
 
-    for (const entry of availability_data) {
-      try {
-        // Check for conflicts
-        // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
-        const { data: conflictingSessions } = await supabaseAdmin
-          .from('sessions')
-          .select('id')
-          .eq('psychologist_id', psychologist_id)
-          .eq('scheduled_date', entry.date)
-          .in('status', ['booked', 'rescheduled']);
+    // Dates with a booked or rescheduled session: one read for every date (was one per date,
+    // story 13.4c, CH-18). If that read fails, or a date is not plain YYYY-MM-DD (Postgres
+    // would cast it; a string match would not), each date is checked on its own, as before.
+    const dates = [...new Set(availability_data.map((e) => e.date))];
+    let conflictDates = null;
+    if (dates.every((d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d)))) {
+      const { data: booked, error: bookedError } = await supabaseAdmin
+        .from('sessions')
+        .select('scheduled_date')
+        .eq('psychologist_id', psychologist_id)
+        .in('scheduled_date', dates)
+        .in('status', ['booked', 'rescheduled']);
+      if (!bookedError) conflictDates = new Set((booked || []).map((s) => String(s.scheduled_date).slice(0, 10)));
+    }
 
-        if (conflictingSessions && conflictingSessions.length > 0) {
-          errors.push({
-            date: entry.date,
-            error: 'Date has conflicting sessions'
+    const rowFor = (entry, stamp) => ({
+      psychologist_id,
+      date: entry.date,
+      time_slots: entry.time_slots,
+      is_available: true,
+      updated_at: stamp
+    });
+
+    // One upsert for every free date. A date listed twice (the later entry wins, and both
+    // answer) or a failed batch goes date by date, exactly as before.
+    let done = false;
+    if (conflictDates) {
+      const free = availability_data.filter((e) => !conflictDates.has(e.date));
+      const unique = new Set(free.map((e) => e.date)).size === free.length;
+      if (unique) {
+        let saved = [];
+        let batchError = null;
+        if (free.length) {
+          const stamp = new Date().toISOString();
+          ({ data: saved, error: batchError } = await supabaseAdmin
+            .from('availability')
+            .upsert(free.map((e) => rowFor(e, stamp)), { onConflict: 'psychologist_id,date' })
+            .select());
+        }
+        if (!batchError) {
+          const byDate = new Map((saved || []).map((r) => [String(r.date).slice(0, 10), r]));
+          availability_data.forEach((entry) => {
+            if (conflictDates.has(entry.date)) errors.push({ date: entry.date, error: 'Date has conflicting sessions' });
+            else results.push(byDate.get(entry.date));
           });
+          done = true;
+        }
+      }
+    }
+
+    for (const entry of done ? [] : availability_data) {
+      try {
+        if (conflictDates && conflictDates.has(entry.date)) {
+          errors.push({ date: entry.date, error: 'Date has conflicting sessions' });
           continue;
+        }
+        if (!conflictDates) {
+          // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
+          const { data: conflictingSessions } = await supabaseAdmin
+            .from('sessions')
+            .select('id')
+            .eq('psychologist_id', psychologist_id)
+            .eq('scheduled_date', entry.date)
+            .in('status', ['booked', 'rescheduled']);
+          if (conflictingSessions && conflictingSessions.length > 0) {
+            errors.push({ date: entry.date, error: 'Date has conflicting sessions' });
+            continue;
+          }
         }
 
         // Set availability for this date
-        // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
         const { data: availability, error: availabilityError } = await supabaseAdmin
           .from('availability')
-          .upsert({
-            psychologist_id,
-            date: entry.date,
-            time_slots: entry.time_slots,
-            is_available: true,
-            updated_at: new Date().toISOString()
-          }, {
+          .upsert(rowFor(entry, new Date().toISOString()), {
             onConflict: 'psychologist_id,date'
           })
           .select()

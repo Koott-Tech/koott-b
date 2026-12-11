@@ -306,12 +306,31 @@ async function unavailableOverBookings(ops) {
     .select('id, psychologist_id, date, block_entire_day, time_slots, updated_at')
     .gte('date', today).gte('updated_at', new Date(Date.now() - 3 * 864e5).toISOString()).limit(200);
   const toMin = (t) => { const m = /^(\d{1,2}):(\d{2})/.exec(String(t || '')); return m ? Number(m[1]) * 60 + Number(m[2]) : null; };
+  // The booked sessions on every blocked day: one read for all the blocks, a page at a time
+  // (was one read per block, story 13.4c, CH-18), then matched to each block by therapist and
+  // date. A failed read counts as no sessions, as it did per block.
+  const list = blocks || [];
+  const onDay = new Map();
+  const dayKey = (p, d) => `${p}|${String(d).slice(0, 10)}`;
+  const psychIds = [...new Set(list.map((b) => b.psychologist_id).filter(Boolean))];
+  const days = [...new Set(list.map((b) => b.date).filter(Boolean))];
+  for (let from = 0; psychIds.length && days.length; from += 1000) {
+    const { data: rows, error } = await supabaseAdmin.from('sessions')
+      .select('id, psychologist_id, client_id, scheduled_date, scheduled_time, session_type')
+      .in('psychologist_id', psychIds).in('scheduled_date', days)
+      .in('status', ['booked', 'rescheduled', 'confirmed', 'scheduled', 'upcoming'])
+      .order('id', { ascending: true }).range(from, from + 999);
+    if (error) break;
+    (rows || []).forEach((r) => {
+      const k = dayKey(r.psychologist_id, r.scheduled_date);
+      if (!onDay.has(k)) onDay.set(k, []);
+      onDay.get(k).push(r);
+    });
+    if (!rows || rows.length < 1000) break;
+  }
   let n = 0;
-  for (const b of blocks || []) {
-    const { data: sessions } = await supabaseAdmin.from('sessions')
-      .select('id, client_id, scheduled_date, scheduled_time, session_type')
-      .eq('psychologist_id', b.psychologist_id).eq('scheduled_date', b.date)
-      .in('status', ['booked', 'rescheduled', 'confirmed', 'scheduled', 'upcoming']);
+  for (const b of list) {
+    const sessions = onDay.get(dayKey(b.psychologist_id, b.date)) || [];
     const hours = (b.time_slots || []).map(toMin).filter((x) => x !== null);
     for (const s of sessions || []) {
       const start = toMin(s.scheduled_time);
