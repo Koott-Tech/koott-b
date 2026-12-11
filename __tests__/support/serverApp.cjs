@@ -13,6 +13,12 @@
  *     settings never leak into a test; journeyApp.setTestEnv() sets fake ones instead.
  *   - process.on('uncaughtException') from server.js: it calls process.exit, which would
  *     take the Jest worker down. Its unhandledRejection logger stays (it only logs).
+ *   - the heap reading of server.js's memory guard (middleware/security.js memoryMonitor,
+ *     503 above 1 GB): in a test it would read the Jest worker's heap, which carries every
+ *     earlier test file in that worker plus coverage (CI at 0b3e89b reached 1026 MB, and
+ *     every request of the next file got 503). This test file's `process` (Jest gives each
+ *     file its own) reports a small heapUsed instead; the guard itself is tested in
+ *     memoryGuard.test.js.
  *
  * controllers/clientController.js (and routes/clients.js, which requires it) are loaded
  * without Babel, as journeyApp.requireWithoutBabel explains.
@@ -32,6 +38,17 @@ const journey = require('./journeyApp.cjs');
 
 const ROOT = path.join(__dirname, '..', '..');
 
+/** The memory guard sees a small heap, not the Jest worker's (see the header). */
+const TEST_HEAP_USED = 64 * 1024 * 1024;
+function appHeapOnly() {
+  if (process.memoryUsage.koottTestHeap) return;
+  const real = process.memoryUsage.bind(process);
+  const reading = () => ({ ...real(), heapUsed: TEST_HEAP_USED });
+  reading.rss = real.rss;
+  reading.koottTestHeap = true;
+  process.memoryUsage = reading;
+}
+
 /**
  * opts.runListenCallback: call server.js's listen callback (no port is opened), as a real
  * start would, so a test sees everything that runs at start (story 13.4b: no job does).
@@ -41,6 +58,7 @@ function loadServer(jestRequire, env = {}, opts = {}) {
   // ALLOWED_ORIGINS is required (story 13.4a): one local origin unless the test gives its own.
   Object.assign(process.env, { LIVE_JOBS: 'off', AUTO_TASKS: 'off', BOOKING_SWEEPER: 'off', ALLOWED_ORIGINS: 'http://localhost:3000', ...env });
   ['ENABLE_DEBUG_ROUTES'].forEach((k) => { if (!(k in env)) delete process.env[k]; });
+  appHeapOnly();
 
   const express = jestRequire('express');
   const realListen = express.application.listen;
