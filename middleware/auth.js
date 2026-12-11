@@ -21,9 +21,10 @@ const AUTH_USER_TTL_MS = 60 * 1000;
  *   psychologists  req.user is built from id, email, created_at, updated_at; is_active is
  *                  checked. Nothing else is read.
  *   users, clients req.user carries the whole row (staff: the users row; a client: users +
- *                  clients), and handlers read many fields off it, so every column is listed:
- *                  req.user stays exactly what it was. A column added to either table is
- *                  added here when a handler needs it on req.user.
+ *                  clients), and handlers read many fields off it, so every column is listed
+ *                  but the password hash: req.user never holds it (story 10.3, requirement 5;
+ *                  PUT /api/auth/change-password reads it itself). A column added to either
+ *                  table is added here when a handler needs it on req.user.
  *
  * A listed column that some database lacks makes PostgREST refuse the whole query (42703),
  * which would sign everyone out. So that table falls back to select('*') for the rest of the
@@ -31,10 +32,20 @@ const AUTH_USER_TTL_MS = 60 * 1000;
  */
 const AUTH_COLUMNS = Object.freeze({
   psychologists: 'id, email, is_active, created_at, updated_at',
-  users: 'id, email, password_hash, name, role, phone_number, profile_picture_url, google_id, is_active, created_at, updated_at, last_active_at',
+  users: 'id, email, name, role, phone_number, profile_picture_url, google_id, is_active, created_at, updated_at, last_active_at',
   clients: 'id, user_id, first_name, last_name, email, phone_number, child_name, child_age, client_message, google_id, terms_accepted, therapy_agreement_accepted, created_at, updated_at, time_zone, phone_verified_at, age, emergency_contact, gender, year_of_birth, preferred_language, reminder_whatsapp, reminder_email',
 });
 const fellBack = new Set();
+
+/**
+ * A row for req.user without its password hash: the select('*') fallback and the login's
+ * cache seed (rememberSignedIn) hand over whole rows, so the hash is dropped here too.
+ */
+const withoutPasswordHash = (row) => {
+  if (!row || typeof row !== 'object') return row;
+  const { password_hash: _hash, ...rest } = row;
+  return rest;
+};
 
 const isUnknownColumn = (error) =>
   !!error && (error.code === '42703' || /column .* does not exist/i.test(String(error.message || '')));
@@ -121,7 +132,7 @@ const verifyToken = async (req, res, next) => {
     const cacheKey = `auth_user:${userId}`;
     const cachedUser = globalCache.get(cacheKey);
     if (cachedUser) {
-      req.user = { ...cachedUser };
+      req.user = withoutPasswordHash(cachedUser);
       return next();
     }
 
@@ -188,14 +199,14 @@ const verifyToken = async (req, res, next) => {
       if (client && !clientError) {
         // Combine user and client data
         // Preserve both user.id (for token validation) and client.id (for client operations)
-        req.user = {
+        req.user = withoutPasswordHash({
           ...user,
           ...client,
           // Keep the users.id as the primary id for token validation
           id: user.id,
           // Store client.id separately so we can use it for client operations
           client_id: client.id
-        };
+        });
       } else {
         // Client record not found - might be old system client, try lookup by id (backward compatibility)
         const { data: oldClient, error: oldClientError } = await authLookup('clients', (cols) =>
@@ -203,19 +214,19 @@ const verifyToken = async (req, res, next) => {
 
         if (oldClient && !oldClientError) {
           // Old system client - use client data
-          req.user = {
+          req.user = withoutPasswordHash({
             ...oldClient,
             id: oldClient.id,
             role: 'client'
-          };
+          });
         } else {
           // Client record not found - just use user data
-          req.user = user;
+          req.user = withoutPasswordHash(user);
         }
       }
     } else {
       // User exists in users table (admin, superadmin, etc.)
-      req.user = user;
+      req.user = withoutPasswordHash(user);
     }
 
     globalCache.set(cacheKey, req.user, AUTH_USER_TTL_MS);
@@ -291,7 +302,7 @@ const rememberSignedIn = (token, reqUser) => {
     const tokenHash = tokenRevocationService.hashToken(token);
     globalCache.set(`token_ok:${tokenHash}`, true, AUTH_USER_TTL_MS);
     globalCache.set(`user_ok:${reqUser.id}`, true, AUTH_USER_TTL_MS);
-    globalCache.set(`auth_user:${reqUser.id}`, reqUser, AUTH_USER_TTL_MS);
+    globalCache.set(`auth_user:${reqUser.id}`, withoutPasswordHash(reqUser), AUTH_USER_TTL_MS);
   } catch (_) { /* a cache miss just means the normal first-request lookup */ }
 };
 

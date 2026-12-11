@@ -131,11 +131,13 @@ async function signIn({ userId, supabaseEmail }) {
   return { req, res, nextArgs };
 }
 
-// What select('*') gave each kind of user (the code before this story), from the full rows.
+// What select('*') gave each kind of user (the code before this story), from the full rows,
+// less the password hash: since story 10.3 (requirement 5) req.user never carries it.
+const noHash = ({ password_hash: _h, ...rest }) => rest;
 const BEFORE = {
   therapist: { id: PSYCH.id, email: PSYCH.email, role: 'psychologist', created_at: PSYCH.created_at, updated_at: PSYCH.updated_at },
-  staff: { ...STAFF },
-  client: { ...CLIENT_USER, ...CLIENT, id: CLIENT_USER.id, client_id: CLIENT.id },
+  staff: noHash({ ...STAFF }),
+  client: noHash({ ...CLIENT_USER, ...CLIENT, id: CLIENT_USER.id, client_id: CLIENT.id }),
   oldClient: { ...OLD_CLIENT, id: OLD_CLIENT.id, role: 'client' },
 };
 
@@ -188,6 +190,12 @@ describe('the lookups read only what the record uses', () => {
     mockDb.selects.filter((s) => s.table === 'psychologists').forEach((s) => {
       expect(s.columns).not.toMatch(/password_hash|google_calendar_credentials|private_note_password_hash/);
     });
+  });
+
+  test('the users lookup does not read the password hash (story 10.3)', async () => {
+    await signIn({ userId: STAFF.id });
+    const u = mockDb.selects.find((s) => s.table === 'users');
+    expect(u.columns).not.toMatch(/password_hash/);
   });
 
   test('the therapist lookup reads id, email, is_active, created_at, updated_at only', async () => {
