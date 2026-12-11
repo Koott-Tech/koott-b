@@ -47,7 +47,7 @@ const V = {
 };
 
 describe('redaction: the key stays, its value reads [redacted]', () => {
-  it.failing.each([
+  it.each([
     ['password', { password: V.password }, V.password],
     ['token', { token: V.token }, V.token],
     ['access_token (snake case)', { access_token: V.token }, V.token],
@@ -68,19 +68,19 @@ describe('redaction: the key stays, its value reads [redacted]', () => {
     expect(text).toContain('[redacted]');
   });
 
-  it.failing('at any depth, and inside arrays', () => {
+  it('at any depth, and inside arrays', () => {
     const deep = { a: { b: { c: { d: { e: { password: V.password, list: [{ email: V.email }, { phone: V.phone }] } } } } } };
     const { lines, text } = captured((logger) => logger.warn(deep, 'deep'));
     [V.password, V.email, V.phone].forEach((s) => expect(text).not.toContain(s));
     expect(lines[0].a.b.c.d.e).toEqual({ password: '[redacted]', list: [{ email: '[redacted]' }, { phone: '[redacted]' }] });
   });
 
-  it.failing('ids, statuses and booleans stay readable', () => {
+  it('ids, statuses and booleans stay readable', () => {
     const { lines } = captured((logger) => logger.info({ sessionId: 's-1', status: 'paid', has_password: true, amount: 1500 }, 'ok'));
     expect(lines[0]).toMatchObject({ sessionId: 's-1', status: 'paid', has_password: true, amount: 1500, msg: 'ok' });
   });
 
-  it.failing.each([
+  it.each([
     ['an email', `Login failed for ${V.email}`, V.email],
     ['a phone number', `Sent WhatsApp to ${V.phone} at 10:00`, V.phone],
     ['a bare phone number', `OTP for ${V.phoneBare}.`, V.phoneBare],
@@ -92,13 +92,13 @@ describe('redaction: the key stays, its value reads [redacted]', () => {
     expect(lines[0].msg).toContain('[redacted]');
   });
 
-  it.failing('dates, times, UUIDs and amounts in text are left alone', () => {
+  it('dates, times, UUIDs and amounts in text are left alone', () => {
     const msg = 'session 0e2e0000-0000-4000-8000-0000000000b1 on 2026-12-11 10:00:00 for 150000 paise';
     const { lines } = captured((logger) => logger.info(msg));
     expect(lines[0].msg).toBe(msg);
   });
 
-  it.failing('an error keeps its name and stack; personal data in its message is cut', () => {
+  it('an error keeps its name and stack; personal data in its message is cut', () => {
     const err = new TypeError(`No client for ${V.email}`);
     const { lines, text } = captured((logger) => logger.error({ err }, 'lookup failed'));
     expect(text).not.toContain(V.email);
@@ -108,14 +108,14 @@ describe('redaction: the key stays, its value reads [redacted]', () => {
 });
 
 describe('one JSON line per event: time, level, message', () => {
-  it.failing('each call is one line with an ISO time, a level label and the message', () => {
+  it('each call is one line with an ISO time, a level label and the message', () => {
     const { text, lines } = captured((logger) => { logger.info('first'); logger.error('second\nwith a newline'); });
     expect(text.split('\n').filter(Boolean)).toHaveLength(2);
     expect(lines[0]).toEqual({ level: 'info', time: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T.*Z$/), msg: 'first' });
     expect(lines[1]).toMatchObject({ level: 'error', msg: 'second\nwith a newline' });
   });
 
-  it.failing('the level comes from LOG_LEVEL, default info', () => {
+  it('the level comes from LOG_LEVEL, default info', () => {
     const before = process.env.LOG_LEVEL;
     try {
       delete process.env.LOG_LEVEL;
@@ -136,7 +136,7 @@ describe('one JSON line per event: time, level, message', () => {
     }
   });
 
-  it.failing('under Jest nothing reaches stdout unless a test captures the logger', () => {
+  it('under Jest nothing reaches stdout unless a test captures the logger', () => {
     const write = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
     try {
       loadLogger().info('not shown');
@@ -148,7 +148,7 @@ describe('one JSON line per event: time, level, message', () => {
 });
 
 describe('the console bridge: an existing console.* call becomes one redacted JSON line', () => {
-  it.failing('console.log / warn / error with objects and errors', () => {
+  it('console.log / warn / error with objects and errors', () => {
     const logger = loadLogger();
     const cap = logger.capture();
     logger.installConsoleBridge();
@@ -183,7 +183,7 @@ describe('one HTTP request through server.js: every stdout line is JSON with its
   });
   afterAll(async () => { await serverApp.close(srv); jest.restoreAllMocks(); });
 
-  it.failing('GET a public route that logs: all lines JSON, all carrying the response X-Request-Id', async () => {
+  it('GET a public route that logs: all lines JSON, all carrying the response X-Request-Id', async () => {
     fake.reset({ packages: [{ id: 'p1', psychologist_id: PSY, session_count: 1, price: 1500 }] });
     const logger = loadLogger();
     const out = [];
@@ -207,5 +207,27 @@ describe('one HTTP request through server.js: every stdout line is JSON with its
       const parsed = JSON.parse(line);
       expect(parsed).toMatchObject({ level: expect.any(String), time: expect.any(String), msg: expect.any(String), requestId });
     });
+  });
+});
+
+describe('the logs bucket writer is retired', () => {
+  it('userInteractionLogger writes one redacted line through the logger and touches no storage', async () => {
+    const supabase = require('../config/supabase');
+    const storageFrom = jest.spyOn(supabase.supabaseAdmin.storage, 'from');
+    const uil = jest.requireActual('../utils/userInteractionLogger');
+    const logger = loadLogger();
+    const cap = logger.capture();
+    try {
+      await uil.logInteraction({ userId: 'u-1', action: 'payment_success_callback', status: 'received', details: { razorpayOrderId: 'order_1', clientEmail: V.email } });
+      await uil.logBooking({ userId: 'u-1', psychologistId: 'p-1', status: 'failure', error: new Error('slot gone') });
+    } finally {
+      cap.restore();
+    }
+    expect(storageFrom).not.toHaveBeenCalled();
+    expect(cap.text()).not.toContain(V.email);
+    expect(cap.lines).toEqual([
+      expect.objectContaining({ level: 'info', event: 'user-interaction', action: 'payment_success_callback', status: 'received', userId: 'u-1' }),
+      expect.objectContaining({ level: 'warn', event: 'user-interaction', action: 'booking', status: 'failure', err: expect.objectContaining({ message: 'slot gone' }) }),
+    ]);
   });
 });

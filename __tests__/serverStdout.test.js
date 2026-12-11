@@ -70,7 +70,7 @@ afterAll(async () => {
 
 const lines = () => out.split('\n').filter((l) => l.trim());
 
-it.failing('every stdout line is one JSON object with time, level and msg', () => {
+it('every stdout line is one JSON object with time, level and msg', () => {
   expect(lines().length).toBeGreaterThan(0);
   lines().forEach((line) => {
     let parsed;

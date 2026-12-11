@@ -1,3 +1,14 @@
+// Load .env from backend directory so it works regardless of where you run the server from.
+// First, so every module (the logger's LOG_LEVEL included) reads its settings from it.
+const path = require('path');
+// quiet: dotenv 17+ prints an "injected env" line on every start; dotenv 16 printed nothing.
+require('dotenv').config({ path: path.join(__dirname, '.env'), quiet: true });
+
+// One logger (utils/logger.js, story 13.3): from here on every console.* call in koott-b is
+// one redacted JSON line on stdout. Not under Jest, so test output stays as it was.
+const logger = require('./utils/logger');
+if (!process.env.JEST_WORKER_ID) logger.installConsoleBridge();
+
 const express = require('express');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
@@ -8,10 +19,6 @@ const {
   requestValidator 
 } = require('./middleware/security');
 const securityMonitor = require('./utils/securityMonitor');
-// Load .env from backend directory so it works regardless of where you run the server from
-const path = require('path');
-// quiet: dotenv 17+ prints an "injected env" line on every start; dotenv 16 printed nothing.
-require('dotenv').config({ path: path.join(__dirname, '.env'), quiet: true });
 
 const authRoutes = require('./routes/auth');
 const clientRoutes = require('./routes/clients');
