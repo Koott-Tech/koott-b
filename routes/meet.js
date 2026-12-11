@@ -158,7 +158,7 @@ router.post('/events/meet', async (req, res, next) => {
 router.get('/events/meet/status', async (req, res, next) => {
   try {
     const { calendar } = require('../utils/googleOAuthClient');
-    const cal = calendar();
+    const cal = await calendar(); // async: not awaiting it always answered authenticated: false
     
     // Try to access calendar to check auth
     const { data } = await cal.calendarList.get({ calendarId: 'primary' });
