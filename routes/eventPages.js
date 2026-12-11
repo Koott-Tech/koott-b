@@ -30,8 +30,10 @@ router.use(require('../utils/staffRoles').allowRoles('marketing'));
 
 router.get('/admin', listAdmin);
 router.get('/admin/:id', getByIdAdmin);
-router.post('/admin', createPage);
-router.put('/admin/:id', updatePage);
-router.delete('/admin/:id', deletePage);
+// An event page saved or deleted tells koott-f to drop its cached `events` reads (story 6.3; AD-8).
+const clearsEvents = require('../utils/revalidate').revalidateAfter(['events']);
+router.post('/admin', clearsEvents, createPage);
+router.put('/admin/:id', clearsEvents, updatePage);
+router.delete('/admin/:id', clearsEvents, deletePage);
 
 module.exports = router;

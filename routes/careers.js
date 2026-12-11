@@ -28,11 +28,13 @@ router.get('/admin/applications', authenticateToken, allowRoles('hr'), require('
 router.patch('/admin/applications/:id', authenticateToken, allowRoles('hr'), applications.update);
 
 // Admin routes
+// A job saved or deleted tells koott-f to drop its cached `careers` reads (story 6.3; AD-8).
+const clearsCareers = require('../utils/revalidate').revalidateAfter(['careers']);
 router.get('/admin', authenticateToken, allowRoles('hr'), getAllCareers);
 router.get('/admin/:id', authenticateToken, allowRoles('hr'), getCareerById);
-router.post('/admin', authenticateToken, allowRoles('hr'), createCareer);
-router.put('/admin/:id', authenticateToken, allowRoles('hr'), updateCareer);
-router.delete('/admin/:id', authenticateToken, allowRoles('hr'), deleteCareer);
+router.post('/admin', authenticateToken, allowRoles('hr'), clearsCareers, createCareer);
+router.put('/admin/:id', authenticateToken, allowRoles('hr'), clearsCareers, updateCareer);
+router.delete('/admin/:id', authenticateToken, allowRoles('hr'), clearsCareers, deleteCareer);
 
 module.exports = router;
 
