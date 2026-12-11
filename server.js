@@ -385,6 +385,11 @@ app.use('/api/files', require('./routes/files'));
 
 // API routes
 app.use('/api/auth', authLimiter, authRoutes);
+// A client's own answers: no therapist's private notes (summary_notes, the part of
+// session_notes before the separator); session_notes answered as its report part, booking
+// notes on open sessions and the client's own client_note kept (story 11.1 follow-up,
+// 2026-12-12; utils/privateNotes). A new client router goes in this list.
+['/api/clients'].forEach((p) => app.use(p, require('./utils/privateNotes').answersWithoutPrivateNotes({ client: true })));
 app.use('/api/clients', clientRoutes);
 // The therapist's own routes: no password hash or Google token in any answer (story 11.1,
 // requirement 5; SB-15; utils/helpers), and sessions carry has_private_notes instead of the

@@ -139,3 +139,14 @@ describe('GET /api/clients/sessions/:id: one session has no private notes', () =
     expect(row).toMatchObject(expected);
   });
 });
+
+describe('utils/privateNotes { client: true }', () => {
+  const pn = require('../utils/privateNotes');
+  test('session_notes as its report part; booking notes, client_note, feedback and report fields kept', () => {
+    expect(pn.withoutPrivateNotes({ status: 'completed', session_notes: `p${SEP}r`, summary_notes: 'x', report: null, client_note: 'c', feedback: 'f', client_feedback: 'cf' }, { client: true }))
+      .toEqual({ status: 'completed', session_notes: 'r', report: 'r', client_note: 'c', feedback: 'f', client_feedback: 'cf' });
+    expect(pn.withoutPrivateNotes({ status: 'completed', session_notes: 'p', report: 'r' }, { client: true })).toEqual({ status: 'completed', session_notes: '', report: 'r' });
+    expect(pn.withoutPrivateNotes({ status: 'booked', session_notes: 'booking note' }, { client: true })).toEqual({ status: 'booked', session_notes: 'booking note' });
+    expect(pn.withoutPrivateNotes({ status: 'booked', session_notes: null, summary_notes: 'p' }, { client: true })).toEqual({ status: 'booked', session_notes: null });
+  });
+});

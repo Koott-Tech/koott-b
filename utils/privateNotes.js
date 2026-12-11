@@ -21,6 +21,10 @@
  *                                       answered as staffSessionNotes(row), i.e. what a staff
  *                                       member saw before minus the private notes (the SB-05
  *                                       hold keeps today's Edit session form minus private notes)
+ *       opts.client: true               client answers (/api/clients): session_notes the same
+ *                                       way, what the client screens showed minus the private
+ *                                       notes (ClientDashboard's history shows session_notes;
+ *                                       story 11.1 follow-up, 2026-12-12)
  *       opts.flag: true                 adds has_private_notes: true|false (therapist answers)
  *       opts.finance: true              also leaves out FINANCE_HIDDEN (finance answers)
  *   staffSessionNotes(row)              session_notes minus the private part: the report part
@@ -111,7 +115,7 @@ function staffEditedSessionNotes(stored, text) {
   return composeSessionNotes(privatePartOfSessionNotes(stored), text);
 }
 
-function withoutPrivateNotes(row, { flag = false, finance = false, staff = false } = {}) {
+function withoutPrivateNotes(row, { flag = false, finance = false, staff = false, client = false } = {}) {
   if (!row || typeof row !== 'object' || Array.isArray(row)) return row;
   const out = { ...row };
   if (NOTE_KEYS.some((k) => has(row, k))) {
@@ -120,7 +124,7 @@ function withoutPrivateNotes(row, { flag = false, finance = false, staff = false
     if (has(row, 'session_notes') && typeof row.session_notes === 'string') {
       const { hasSeparator, after } = splitSessionNotes(row.session_notes);
       if (hasSeparator && !textOrNull(out.report) && after) out.report = after;
-      if (staff) out.session_notes = staffSessionNotes(row);
+      if (staff || client) out.session_notes = staffSessionNotes(row);
       else if (hasSeparator || row.status === 'completed') delete out.session_notes;
     }
   }
