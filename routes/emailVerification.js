@@ -3,6 +3,8 @@ const router = express.Router();
 const emailVerificationService = require('../utils/emailVerificationService');
 const { successResponse, errorResponse } = require('../utils/helpers');
 const { body, validationResult } = require('express-validator');
+const { authenticateToken, requireAdmin } = require('../middleware/auth');
+const logger = require('../utils/logger');
 
 /**
  * POST /api/email-verification/send-otp
@@ -140,9 +142,10 @@ router.post('/resend-otp', [
 
 /**
  * DELETE /api/email-verification/cleanup
- * Clean up expired verifications (admin only)
+ * Clean up expired verifications: admin and superadmin only (story 10.5, requirement 1;
+ * SB-22). No session is 401, any other role 403; before, it ran for anyone.
  */
-router.delete('/cleanup', async (req, res) => {
+router.delete('/cleanup', authenticateToken, requireAdmin, async (req, res) => {
   try {
     const cleanedCount = await emailVerificationService.cleanupExpiredVerifications();
 
@@ -151,7 +154,7 @@ router.delete('/cleanup', async (req, res) => {
     );
 
   } catch (error) {
-    console.error('Error cleaning up verifications:', error);
+    logger.error({ event: 'email-code.cleanup-failed', err: error }, 'Email code cleanup failed');
     res.status(500).json(
       errorResponse('Internal server error while cleaning up verifications')
     );
