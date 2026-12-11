@@ -29,6 +29,7 @@ const limiter = (max) => rateLimit({
   max,
   standardHeaders: true,
   legacyHeaders: false,
+  keyGenerator: (req) => require('../utils/clientIp').clientIp(req), // IPv6 per /64 (story 13.3)
   message: { success: false, message: 'Too many analytics requests.' },
 });
 

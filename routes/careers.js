@@ -17,7 +17,11 @@ router.get('/slug/:slug', getCareerBySlug);
 
 // Applications (controllers/jobApplicationsController.js): public apply, HR review
 const applications = require('../controllers/jobApplicationsController');
-const applyLimiter = require('express-rate-limit')({ windowMs: 60 * 60 * 1000, max: 5, standardHeaders: true, legacyHeaders: false });
+const applyLimiter = require('express-rate-limit')({
+  windowMs: 60 * 60 * 1000, max: 5, standardHeaders: true, legacyHeaders: false,
+  keyGenerator: (req) => require('../utils/clientIp').clientIp(req), // IPv6 per /64 (story 13.3)
+  message: { success: false, message: 'Too many requests, please try again later.' },
+});
 router.post('/slug/:slug/apply', applyLimiter, applications.apply);
 // ?format=csv&stage=&career_id=: every matching application as a CSV download (admin redesign Phase 5)
 router.get('/admin/applications', authenticateToken, allowRoles('hr'), require('../utils/csvExport').csvOr(applications.list, require('../utils/adminCsvLists').applicationsCsv), applications.list);

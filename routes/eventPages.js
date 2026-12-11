@@ -18,6 +18,7 @@ router.get('/public/:slug', getPublicBySlug);
 const adminLimiter = require('express-rate-limit')({
   windowMs: 15 * 60 * 1000,
   max: 120,
+  keyGenerator: (req) => require('../utils/clientIp').clientIp(req), // IPv6 per /64 (story 13.3)
   message: { error: 'Too many requests' },
 });
 

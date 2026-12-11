@@ -22,7 +22,7 @@ const syncLimiter = rateLimit({
   keyGenerator: (req) => {
     // Use IP + psychologistId for better tracking
     const psychologistId = req.params?.id || 'unknown';
-    return `sync-${req.ip}-${psychologistId}`;
+    return `sync-${require('../utils/clientIp').clientIp(req)}-${psychologistId}`;
   },
   skip: (req) => {
     // Only apply to requests with sync parameter

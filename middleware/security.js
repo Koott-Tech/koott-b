@@ -2,6 +2,8 @@ const rateLimit = require('express-rate-limit');
 const slowDown = require('express-slow-down');
 const securityMonitor = require('../utils/securityMonitor');
 const securityNotifications = require('../utils/securityNotifications');
+// Every limiter's IP comes from one helper: IPv4 as is, IPv6 per /64 (story 13.3).
+const { clientIp } = require('../utils/clientIp');
 
 // Advanced Rate Limiting Strategies
 const createRateLimiters = () => {
@@ -26,10 +28,10 @@ const createRateLimiters = () => {
       const path = req.path || (req.url ? req.url.split('?')[0] : '');
       if (path.startsWith('/payment/')) {
         // For payment endpoints, use IP only (Razorpay may send multiple requests with same IP)
-        return req.ip || 'unknown';
+        return clientIp(req);
       }
       // For other endpoints, use IP + User-Agent
-      return `${req.ip}-${req.headers['user-agent']?.slice(0, 50) || 'unknown'}`;
+      return `${clientIp(req)}-${req.headers['user-agent']?.slice(0, 50) || 'unknown'}`;
     },
     // Payment endpoints are subject to rate limiting here; signature verification happens in the webhook handler and a separate webhookLimiter is used for webhook routes.
     // Use strict path matching instead of includes() to prevent bypass
@@ -89,7 +91,7 @@ const createRateLimiters = () => {
     legacyHeaders: false,
     skipSuccessfulRequests: true,
     keyGenerator: (req) => {
-      return `auth-${req.ip}-${req.body?.email || 'unknown'}`;
+      return `auth-${clientIp(req)}-${req.body?.email || 'unknown'}`;
     }
   });
 
@@ -104,7 +106,8 @@ const createRateLimiters = () => {
     },
     standardHeaders: true,
     legacyHeaders: false,
-    skipSuccessfulRequests: true
+    skipSuccessfulRequests: true,
+    keyGenerator: (req) => clientIp(req)
   });
 
   // 4. Password Reset Rate Limiter
@@ -120,7 +123,7 @@ const createRateLimiters = () => {
     legacyHeaders: false,
     skipSuccessfulRequests: true,
     keyGenerator: (req) => {
-      return `password-reset-${req.ip}-${req.body?.email || 'unknown'}`;
+      return `password-reset-${clientIp(req)}-${req.body?.email || 'unknown'}`;
     }
   });
 
@@ -137,7 +140,7 @@ const createRateLimiters = () => {
     legacyHeaders: false,
     skipSuccessfulRequests: true,
     keyGenerator: (req) => {
-      return `email-verify-${req.ip}-${req.body?.email || 'unknown'}`;
+      return `email-verify-${clientIp(req)}-${req.body?.email || 'unknown'}`;
     }
   });
 
@@ -162,8 +165,7 @@ const createSlowDown = () => {
     maxDelayMs: 20000, // Maximum delay of 20 seconds
     skipSuccessfulRequests: true,
     keyGenerator: (req) => {
-      // Use a simple key generator to avoid IPv6 issues
-      const ip = req.ip || req.connection.remoteAddress || 'unknown';
+      const ip = clientIp(req);
       const userAgent = req.headers['user-agent']?.slice(0, 50) || 'unknown';
       return `${ip}-${userAgent}`;
     }

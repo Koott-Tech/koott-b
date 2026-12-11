@@ -11,18 +11,16 @@ const { allowRoles } = require('../utils/staffRoles');
 const c = require('../controllers/leadsController');
 
 // The website's contact form posts here from the Next server, so every visitor would share
-// that server's IP (one spammer = no enquiries for anyone). The Next route sends the
-// visitor's IP with a shared secret (CONTACT_RELAY_SECRET); only then is that IP the key.
-const relayKey = (req) => {
-  const secret = process.env.CONTACT_RELAY_SECRET;
-  const given = String(req.headers['x-koott-relay'] || '');
-  if (secret && given.length === secret.length && require('crypto').timingSafeEqual(Buffer.from(given), Buffer.from(secret))) {
-    const ip = String(req.headers['x-client-ip'] || '').trim().slice(0, 64);
-    if (ip) return `relay:${ip}`;
-  }
-  return req.ip;
-};
-const inboundLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 10, standardHeaders: true, legacyHeaders: false, keyGenerator: relayKey });
+// that server's IP (one spammer = no enquiries for anyone). The Next route passes on the
+// X-Forwarded-For it received with a shared secret (x-koott-relay: CONTACT_RELAY_SECRET);
+// only then is the visitor's address, read TRUST_PROXY_HOPS entries further left than
+// req.ip, the key. Without the secret the caller's own IP is (utils/clientIp, story 13.3).
+const { limiterKey } = require('../utils/clientIp');
+const inboundLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, max: 10, standardHeaders: true, legacyHeaders: false,
+  keyGenerator: (req) => limiterKey(req),
+  message: { success: false, message: 'Too many requests, please try again later.' },
+});
 router.post('/inbound', inboundLimiter, c.inboundLead);
 
 router.use(authenticateToken);

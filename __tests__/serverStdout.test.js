@@ -84,6 +84,6 @@ it('the 404 request answered with an X-Request-Id', () => {
   expect(notFound.headers['x-request-id']).toMatch(/^[0-9a-f-]{36}$/);
 });
 
-it.failing('no ERR_ERL_ warning from express-rate-limit, on stdout or stderr', () => {
+it('no ERR_ERL_ warning from express-rate-limit, on stdout or stderr', () => {
   expect(out + err).not.toMatch(/ERR_ERL_/);
 });

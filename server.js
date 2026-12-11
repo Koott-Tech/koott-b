@@ -68,7 +68,9 @@ const PORT = process.env.PORT || 5001;
 // Trust exactly one reverse proxy (e.g. Cloudflare, Nginx). Using a number instead of
 // true avoids express-rate-limit ERR_ERL_PERMISSIVE_TRUST_PROXY (trust proxy true
 // would allow clients to spoof X-Forwarded-For and bypass IP-based rate limiting).
-app.set('trust proxy', 1);
+// TRUST_PROXY_HOPS (default 1: nginx; 2 behind CloudFront and the load balancer) sets it, and
+// utils/clientIp reads the same setting for every rate limit (story 13.3).
+app.set('trust proxy', require('./utils/clientIp').trustProxyHops());
 // Express 5 parses ?a[b]=1 and ?ids[]=1 with Node's simple parser by default; Express 4
 // used qs ("extended"). Kept on qs so every query string reads as it always has.
 app.set('query parser', 'extended');

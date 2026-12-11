@@ -34,7 +34,7 @@ const adminLimiter = require('express-rate-limit')({
     // and are counted by the general limiter (failed requests, per IP).
     const auth = String(req.headers.authorization || '');
     const who = auth.startsWith('Bearer ') ? require('crypto').createHash('sha256').update(auth.slice(7)).digest('hex').slice(0, 16) : 'anon';
-    return `admin-${req.ip}-${who}`;
+    return `admin-${require('../utils/clientIp').clientIp(req)}-${who}`;
   }
 });
 

@@ -13,6 +13,7 @@ const { handleRazorpayWebhook } = require('../controllers/razorpayWebhookControl
 const { getBookingStatusByOrderId, verifyPaymentSignature } = require('../controllers/paymentStatusController');
 const { authenticateToken } = require('../middleware/auth');
 const rateLimit = require('express-rate-limit');
+const { clientIp } = require('../utils/clientIp');
 
 // Rate limiter for booking-status endpoint (prevent enumeration)
 const bookingStatusLimiter = rateLimit({
@@ -23,7 +24,8 @@ const bookingStatusLimiter = rateLimit({
     message: 'Too many requests. Please try again later.'
   },
   standardHeaders: true,
-  legacyHeaders: false
+  legacyHeaders: false,
+  keyGenerator: (req) => clientIp(req) // IPv4 as is, IPv6 per /64 (story 13.3)
 });
 
 // Rate limiter for verify-signature endpoint
@@ -35,7 +37,8 @@ const verifySignatureLimiter = rateLimit({
     message: 'Too many requests. Please try again later.'
   },
   standardHeaders: true,
-  legacyHeaders: false
+  legacyHeaders: false,
+  keyGenerator: (req) => clientIp(req) // IPv4 as is, IPv6 per /64 (story 13.3)
 });
 
 // Confirms payment + creates session (signature-verified; no JWT). Was missing from router — caused ~30s wait until booking-status poll reconciled via Razorpay.
@@ -47,7 +50,8 @@ const paymentSuccessLimiter = rateLimit({
     message: 'Too many requests. Please try again later.'
   },
   standardHeaders: true,
-  legacyHeaders: false
+  legacyHeaders: false,
+  keyGenerator: (req) => clientIp(req) // IPv4 as is, IPv6 per /64 (story 13.3)
 });
 
 // Create payment order (requires authentication)
