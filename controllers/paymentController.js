@@ -724,8 +724,9 @@ const createPaymentOrder = async (req, res) => {
   let slotLockResult = null;
   let razorpayOrder = null;
   try {
-    console.log('🔍 Payment Request Body:', req.body);
-    
+    // The body holds the client's name, email and phone: never logged (SB-14).
+    console.log('🔍 Payment order requested', { psychologistId: req.body?.psychologistId, packageId: req.body?.packageId, sessionType: req.body?.sessionType });
+
     const { 
       sessionId, 
       psychologistId, 
@@ -1350,9 +1351,9 @@ const createPaymentOrder = async (req, res) => {
 // Handle Razorpay success response
 const handlePaymentSuccess = async (req, res) => {
   try {
+    // Neither the body nor the headers (authorization, cookie) are logged (SB-14); the
+    // Razorpay ids are, just below.
     console.log('🚀 Payment Success Handler Called');
-    console.log('📥 Request body:', JSON.stringify(req.body, null, 2));
-    console.log('📥 Request headers:', req.headers);
     
     const razorpayConfig = getRazorpayConfig();
     const params = req.body;
@@ -2993,8 +2994,7 @@ const handlePaymentSuccess = async (req, res) => {
     console.error('   Error name:', error.name);
     console.error('   Error message:', error.message);
     console.error('   Error stack:', error.stack);
-    console.error('   Request body:', JSON.stringify(req.body, null, 2));
-    console.error('   Request headers:', JSON.stringify(req.headers, null, 2));
+    console.error('   Razorpay order:', req.body?.razorpay_order_id || 'none');
     
     // If payment was partially processed (session created but payment not updated),
     // we don't need to revert anything since we check session_id before processing

@@ -97,7 +97,7 @@ beforeAll(() => {
 afterAll(() => jest.restoreAllMocks());
 beforeEach(() => fake.reset(journey.seedPeople()));
 
-it.failing('1. create psychologist logs no password, email, phone or name', async () => {
+it('1. create psychologist logs no password, email, phone or name', async () => {
   const { createPsychologist } = require('../controllers/adminController');
   const req = {
     body: { email: KNOWN.email, password: KNOWN.password, first_name: KNOWN.firstName, last_name: KNOWN.lastName, phone: KNOWN.phone },
@@ -108,7 +108,7 @@ it.failing('1. create psychologist logs no password, email, phone or name', asyn
   expectNone(out, [KNOWN.email, KNOWN.password, KNOWN.firstName, KNOWN.lastName, KNOWN.phoneDigits]);
 });
 
-it.failing('2. payment success logs neither the body nor the request headers', async () => {
+it('2. payment success logs neither the body nor the request headers', async () => {
   const { handlePaymentSuccess } = require('../controllers/paymentController');
   const headers = { authorization: `Bearer ${KNOWN.jwt}`, cookie: KNOWN.cookie, 'content-type': 'application/json' };
   // A null body takes the handler into its catch block, which logged body and headers again.
@@ -119,7 +119,7 @@ it.failing('2. payment success logs neither the body nor the request headers', a
   expectNone(out, [KNOWN.jwt, KNOWN.cookie, 'cookieValueXyz123', KNOWN.email]);
 });
 
-it.failing("3. payment order logs no client name, email or phone", async () => {
+it("3. payment order logs no client name, email or phone", async () => {
   const { createPaymentOrder } = require('../controllers/paymentController');
   const req = {
     body: {
@@ -142,7 +142,7 @@ describe('4. server.js Google OAuth callback', () => {
   });
   afterAll(() => serverApp.close(srv));
 
-  it.failing('logs no authorization code', async () => {
+  it('logs no authorization code', async () => {
     const { OAuth2Client } = require('google-auth-library');
     const getToken = jest.spyOn(OAuth2Client.prototype, 'getToken').mockRejectedValue(new Error('invalid_grant (test)'));
     try {
@@ -157,7 +157,7 @@ describe('4. server.js Google OAuth callback', () => {
   });
 });
 
-it.failing('5. Google sign-in logs neither the email nor the name', async () => {
+it('5. Google sign-in logs neither the email nor the name', async () => {
   const { OAuth2Client } = require('google-auth-library');
   const verify = jest.spyOn(OAuth2Client.prototype, 'verifyIdToken').mockResolvedValue({
     getPayload: () => ({ email: KNOWN.email, name: `${KNOWN.firstName} ${KNOWN.lastName}`, sub: '1098765', picture: 'https://example.test/p.png' }),

@@ -250,8 +250,8 @@ app.get('/health', (req, res) => {
 // OAuth callback handler for Google Meet integration
 app.get('/api/oauth2/callback', async (req, res) => {
   try {
+    // The query holds the one-time authorization code: never logged (SB-14).
     console.log('🔄 OAuth callback received');
-    console.log('Query params:', req.query);
     
     const { code, error } = req.query;
     
@@ -272,7 +272,7 @@ app.get('/api/oauth2/callback', async (req, res) => {
       });
     }
     
-    console.log('✅ Authorization code received:', code);
+    console.log('✅ Authorization code received');
     
     // Exchange code for tokens
     const { google } = require('googleapis');

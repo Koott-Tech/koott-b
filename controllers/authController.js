@@ -354,12 +354,8 @@ const googleLogin = async (req, res) => {
     const payload = ticket.getPayload();
     const { email, name, picture, sub: googleId } = payload;
     
-    console.log('Google token verified successfully:', {
-      email,
-      name,
-      googleId,
-      hasPicture: !!picture
-    });
+    // Only the Google account id: never its email or name (SB-14).
+    console.log('Google token verified successfully:', { googleId, hasPicture: !!picture });
 
     if (!email) {
       return res.status(400).json(

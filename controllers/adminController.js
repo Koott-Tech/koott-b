@@ -2550,8 +2550,8 @@ const getPsychologistBookingDetails = async (req, res) => {
 
 const createPsychologist = async (req, res) => {
   try {
+    // The body holds the initial password, email, phone and names: never logged (SB-14).
     console.log('=== createPsychologist function called ===');
-    console.log('Request body:', req.body);
     let { 
       email, 
       password, 
