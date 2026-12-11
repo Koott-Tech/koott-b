@@ -173,7 +173,9 @@ describe('requirement 1: every login sets the session cookie, and no body carrie
   });
 
   test('Google exchange: cookie, body keeps user only', async () => {
-    fake.reset(journey.seedPeople());
+    // Story 10.4: the client is linked by the Google subject stored on the account.
+    const people = journey.seedPeople();
+    fake.reset({ ...people, users: people.users.map((u) => (u.id === journey.IDS.user ? { ...u, google_id: '1100000000777' } : u)) });
     const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
     const idToken = `${b64({ alg: 'RS256' })}.${b64({ iss: 'https://accounts.google.com', aud: process.env.FRONTEND_GOOGLE_CLIENT_ID, sub: '1', email: 'client@e2e.test' })}.c2ln`;
     jest.spyOn(OAuth2Client.prototype, 'verifyIdToken').mockResolvedValue({

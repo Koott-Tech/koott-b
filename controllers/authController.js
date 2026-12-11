@@ -334,16 +334,20 @@ const register = async (req, res) => {
  * utils/googleIdentity checks it once, and the answer is a koott-b session for the matched or
  * new account, in the same shape as the email login's (POST /api/auth/login).
  *
- * Matching keeps today's email rules (linking by the Google subject is story 10.4): a
- * therapist with that email, else a users row with it (a client's clients row joined by
- * user_id, or a staff member), else a new client (users + clients rows). A switched-off
- * login gets no session, as with the email login. The session's user id is the one the
+ * The account is found by services/googleAccountLink (story 10.4): by the Google subject
+ * stored in google_id, else an old Supabase id (only as the identity check returned it),
+ * else today's account by email (a therapist, else a users row), which signs in only if it
+ * can be linked; an account linked to another Google id is refused. No account: a new
+ * client (users + clients rows, both holding the subject). A switched-off login gets no
+ * session, as with the email login. The session's user id is the one the
  * email login issues (psychologists.id, or users.id for clients and staff), so
  * middleware/auth.js finds the account.
  *
  *   400  no token in the body
- *   401  the token is invalid, expired, altered or not from Google (one message; no
- *        account is created), or the login is switched off
+ *   401  the token is invalid, expired, altered, not a Google sign-in, or its email is not
+ *        confirmed; or the account is linked to another Google id (one message; no
+ *        account is created or changed; LOGIN_FAILED audit with the reason); or the
+ *        login is switched off
  *   503  Google sign-in is not configured (no client id)
  */
 const googleLogin = async (req, res) => {
@@ -396,41 +400,53 @@ const googleLogin = async (req, res) => {
     const { name, picture } = identity.profile;
     const { supabaseAdmin } = require('../config/supabase');
 
+    const { findGoogleAccount, linkGoogleAccount, LinkChanged } = require('../services/googleAccountLink');
     let account = null; // the row the session is issued for
     let userRole = 'client';
     let profile = null;
 
-    const { data: psychologist } = await supabaseAdmin
-      .from('psychologists').select('*').eq('email', email).maybeSingle();
+    // Linked by the Google subject, never by email alone (story 10.4; AD-11).
+    const match = await findGoogleAccount(supabaseAdmin, identity);
+    if (match.refused) return refuse(match.refused, match.accountId || null);
 
-    if (psychologist) {
-      account = psychologist;
-      userRole = 'psychologist';
-      profile = psychologist;
-    } else {
-      const { data: existingUser } = await supabaseAdmin
-        .from('users').select('*').eq('email', email).maybeSingle();
-      if (existingUser) {
-        account = existingUser;
-        userRole = existingUser.role || 'client';
-        profile = existingUser;
-        if (userRole === 'client') {
-          const { data: clientRow } = await supabaseAdmin
-            .from('clients').select('*').eq('user_id', existingUser.id).maybeSingle();
-          if (clientRow) {
-            const { users: _nested, ...clientFields } = clientRow;
-            profile = { ...existingUser, ...clientFields };
-          }
+    if (!match.none) {
+      if (match.row && match.row.is_active === false) {
+        return fail(res, 401, 'This login has been switched off. Please contact Koott.');
+      }
+      let linked = match;
+      if (match.link) {
+        try {
+          linked = await linkGoogleAccount(supabaseAdmin, match, identity, { picture });
+        } catch (err) {
+          if (err instanceof LinkChanged) return refuse('link-changed', match.row ? match.row.id : null);
+          logger.error({ event: 'auth.google-login.link-failed', code: err && err.code }, 'Google sign-in: Google id not stored');
+          return fail(res, 500, 'Failed to create user account');
+        }
+        logger.info({ event: 'auth.google-login.linked', from: match.link.from, kind: match.kind }, 'Google sign-in: Google id stored on the account');
+      }
+      account = linked.row;
+      if (match.kind === 'psychologist') {
+        userRole = 'psychologist';
+        profile = account;
+      } else {
+        userRole = account.role || 'client';
+        profile = account;
+        if (userRole === 'client' && linked.clientRow) {
+          const { users: _nested, ...clientFields } = linked.clientRow;
+          profile = { ...account, ...clientFields };
         }
       }
-    }
-
-    if (account && account.is_active === false) {
-      return fail(res, 401, 'This login has been switched off. Please contact Koott.');
-    }
-
-    if (!account) {
-      // A new client: a users row, then its clients row (as before).
+      // Keep the picture on the account, as before (the Google id only changes when linked).
+      const table = userRole === 'psychologist' ? 'psychologists' : 'users';
+      const { error: updateError } = await supabaseAdmin
+        .from(table)
+        .update({ profile_picture_url: picture })
+        .eq('id', account.id);
+      if (updateError) {
+        logger.warn({ event: 'auth.google-login.update-failed', table, code: updateError.code }, 'Google sign-in: picture not saved on the account');
+      }
+    } else {
+      // A new client: a users row, then its clients row, both holding the Google subject.
       const { data: newUser, error: userError } = await supabaseAdmin
         .from('users')
         .insert({
@@ -458,6 +474,7 @@ const googleLogin = async (req, res) => {
           phone_number: '+91',
           child_name: 'Pending',
           child_age: 1,
+          google_id: googleId,
           created_at: new Date().toISOString(),
         })
         .select()
@@ -470,16 +487,6 @@ const googleLogin = async (req, res) => {
       account = newUser;
       userRole = 'client';
       profile = { ...newUser, ...newClient };
-    } else {
-      // Keep the Google id and picture on the account, as before.
-      const table = userRole === 'psychologist' ? 'psychologists' : 'users';
-      const { error: updateError } = await supabaseAdmin
-        .from(table)
-        .update({ google_id: googleId, profile_picture_url: picture })
-        .eq('id', account.id);
-      if (updateError) {
-        logger.warn({ event: 'auth.google-login.update-failed', table, code: updateError.code }, 'Google sign-in: Google id not saved on the account');
-      }
     }
 
     const token = issueSession(req, res, { userId: account.id, role: userRole });

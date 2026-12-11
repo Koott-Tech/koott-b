@@ -42,6 +42,15 @@ const googleIdToken = (claims) => fakeJwt({ iss: 'https://accounts.google.com', 
 
 const NEW_EMAIL = 'new.google.client@example.test';
 const OLD_EMAIL = 'client@e2e.test'; // journey.seedPeople's client
+/** seedPeople with a Google id stored on the client, therapist or staff row (story 10.4). */
+const seedLinked = ({ user, therapist, ops } = {}) => {
+  const p = journey.seedPeople();
+  fake.reset({
+    ...p,
+    users: p.users.map((u) => ({ ...u, ...(u.id === journey.IDS.user && user ? { google_id: user } : {}), ...(u.id === journey.IDS.ops && ops ? { google_id: ops } : {}) })),
+    psychologists: p.psychologists.map((x) => (therapist ? { ...x, google_id: therapist } : x)),
+  });
+};
 
 let app;
 let verify;
@@ -74,6 +83,7 @@ describe('requirement 6: a valid Google ID token answers 200 with a session', ()
   });
 
   test('an existing client: 200 and a session for that account, nothing new created', async () => {
+    seedLinked({ user: '1100000000002' });
     googleSays({ iss: 'https://accounts.google.com', sub: '1100000000002', email: OLD_EMAIL, email_verified: true, name: 'Test Client' });
     const usersBefore = fake.rows('users').length;
     const clientsBefore = fake.rows('clients').length;
@@ -138,6 +148,7 @@ describe('requirement 3: the exchange', () => {
   });
 
   test('an existing client signs in to the same account the email login gives', async () => {
+    seedLinked({ user: '1100000000010' });
     supabaseSays(supabaseUser({ email: OLD_EMAIL, identities: [{ provider: 'google', id: '1100000000010', identity_data: { sub: '1100000000010', email: OLD_EMAIL, email_verified: true } }] }));
     const res = await post({ idToken: SB_TOKEN });
     expect(res.status).toBe(200);
@@ -147,7 +158,8 @@ describe('requirement 3: the exchange', () => {
     expect(me.body.data.user.profile.id).toBe(journey.IDS.client);
   });
 
-  test('a therapist with that email gets a therapist session', async () => {
+  test('a therapist linked to that Google id gets a therapist session', async () => {
+    seedLinked({ therapist: '1100000000009' });
     supabaseSays(supabaseUser({ email: 'therapist@e2e.test' }));
     const res = await post({ idToken: SB_TOKEN });
     expect(res.status).toBe(200);
@@ -155,10 +167,12 @@ describe('requirement 3: the exchange', () => {
   });
 
   test('a switched-off login gets no session', async () => {
-    fake.reset({ ...journey.seedPeople(), users: journey.seedPeople().users.map((u) => ({ ...u, is_active: false })) });
+    const p = journey.seedPeople();
+    fake.reset({ ...p, users: p.users.map((u) => ({ ...u, is_active: false, google_id: '1100000000009' })).filter((u) => u.id === journey.IDS.ops) });
     supabaseSays(supabaseUser({ email: 'ops@e2e.test' }));
     const res = await post({ idToken: SB_TOKEN });
     expect(res.status).toBe(401);
+    expect(res.body.message).toBe('This login has been switched off. Please contact Koott.');
     expect(res.body.data).toBeUndefined();
   });
 
