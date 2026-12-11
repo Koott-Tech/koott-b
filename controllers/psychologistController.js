@@ -1,5 +1,9 @@
 const { supabaseAdmin } = require('../config/supabase');
-const { publicMessage } = require('../utils/envelope');
+const { publicMessage, fail } = require('../utils/envelope');
+const logger = require('../utils/logger');
+const { A: AUDIT } = require('../utils/auditActions');
+const { logClinicalRead } = require('../utils/clinicalReadAudit');
+const { privateNotesOf, splitSessionNotes } = require('../utils/privateNotes');
 const { computeSessionDoctorWallet, resolveFirstSessionFlags } = require('../utils/sessionCommission');
 const { getClientDisplayName } = require('../utils/sessionTitleFormatter');
 const { 
@@ -1975,8 +1979,12 @@ const getMonthlyStats = async (req, res) => {
   }
 };
 
-// Get client's completed session history (for any psychologist viewing a session with this client)
-// Private notes (summary_notes) are only included when the session was conducted by the current psychologist
+// A client's completed session history (story 11.1, requirement 2; SB-04). A therapist
+// sees it only when they have a session of their own with that client (any status); a
+// superadmin keeps today's access (held for the user). Other therapists' summaries and
+// reports are included as today; private notes never are (requirement 6): each entry says
+// has_private_notes (true only on the caller's own sessions), and the notes themselves come
+// from GET /sessions/:id/private-notes after the unlock. Every 200 is audited (requirement 9).
 const getClientSessionHistory = async (req, res) => {
   try {
     const currentPsychologistId = req.user.id;
@@ -1984,6 +1992,22 @@ const getClientSessionHistory = async (req, res) => {
 
     if (!clientId) {
       return res.status(400).json(errorResponse('Client ID is required'));
+    }
+
+    if (req.user.role === 'psychologist') {
+      const { data: own, error: ownError } = await supabaseAdmin
+        .from('sessions')
+        .select('id')
+        .eq('client_id', clientId)
+        .eq('psychologist_id', currentPsychologistId)
+        .limit(1);
+      if (ownError) {
+        logger.error({ event: 'psychologists.history-check-failed', err: ownError }, 'getClientSessionHistory: own-session check failed');
+        return res.status(500).json(errorResponse('Failed to fetch session history'));
+      }
+      if (!own || own.length === 0) {
+        return fail(res, 403, 'You can open the history of your own clients only.', 'FORBIDDEN');
+      }
     }
 
     const { data: sessions, error } = await supabaseAdmin
@@ -2012,30 +2036,14 @@ const getClientSessionHistory = async (req, res) => {
       .order('scheduled_time', { ascending: false });
 
     if (error) {
-      console.error('getClientSessionHistory error:', error);
+      logger.error({ event: 'psychologists.history-failed', err: error }, 'getClientSessionHistory failed');
       return res.status(500).json(errorResponse('Failed to fetch session history'));
     }
 
-    const REPORT_SEP = '\n\n--- Report ---\n';
-
     const list = (sessions || []).map((s) => {
       const isOwnSession = s.psychologist_id === currentPsychologistId;
-      let summary = s.summary ?? s.session_summary ?? null;
-      let report = s.report ?? null;
-      let privateNotes = s.summary_notes ?? null;
-      const combinedNotes = s.session_notes?.trim() || null;
-
-      if (combinedNotes && (report == null || privateNotes == null)) {
-        const idx = combinedNotes.indexOf(REPORT_SEP);
-        if (idx >= 0) {
-          const before = combinedNotes.slice(0, idx).trim();
-          const after = combinedNotes.slice(idx + REPORT_SEP.length).trim();
-          if (privateNotes == null && before) privateNotes = before;
-          if (report == null && after) report = after;
-        } else if (privateNotes == null) {
-          privateNotes = combinedNotes;
-        }
-      }
+      const summary = s.summary ?? s.session_summary ?? null;
+      const report = s.report ?? splitSessionNotes(s.session_notes).after;
 
       const psychologistName = s.psychologist
         ? [s.psychologist.first_name, s.psychologist.last_name].filter(Boolean).join(' ').trim()
@@ -2050,15 +2058,16 @@ const getClientSessionHistory = async (req, res) => {
         status: s.status,
         summary: summary && summary.trim() ? summary.trim() : null,
         report: report && report.trim() ? report.trim() : null,
-        summary_notes: isOwnSession && privateNotes && privateNotes.trim() ? privateNotes.trim() : null,
+        has_private_notes: isOwnSession && Boolean(privateNotesOf(s)),
         psychologist_name: psychologistName,
         psychologist: s.psychologist
       };
     });
 
+    await logClinicalRead(req, AUDIT.CLIENT_SESSION_HISTORY_READ, 'client', clientId, { sessions: list.length });
     res.json(successResponse({ sessions: list }, 'Session history retrieved'));
   } catch (err) {
-    console.error('getClientSessionHistory error:', err);
+    logger.error({ event: 'psychologists.history-failed', err }, 'getClientSessionHistory failed');
     res.status(500).json(errorResponse('Internal server error while fetching session history'));
   }
 };
