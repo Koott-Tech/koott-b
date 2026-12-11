@@ -60,7 +60,7 @@ max_client_conn = 100
 
 [db.migrations]
 # If disabled, migrations will be skipped during a db push or reset.
-# Koott: off. Two files share version 0003, so the CLI cannot track them; apply by hand (see supabase/README.md, Local section).
+# Koott: off. scripts/migrate.js applies migrations and keeps the ledger (supabase/README.md); two files share version 0003.
 enabled = false
 # Specifies an ordered list of schema files, directories, or glob patterns that describe your database.
 # Supports paths relative to supabase directory: "./schemas/*.sql", "./database".

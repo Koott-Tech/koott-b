@@ -1,17 +1,43 @@
 # Database setup
 
-## 1. Create the schema
+## 1. Create the schema: the migration runner
 
-Open your Supabase project → **SQL Editor** → New query → paste the entire contents
-of `migrations/0001_initial_schema.sql` → **Run**. Then do the same with
-`migrations/0002_missing_finance_columns.sql`, then `migrations/0003_psychologist_card_intro.sql`.
+Migrations are `migrations/NNNN_snake_name.sql`, plain Postgres, forward-only and safe to
+re-run (AD-16). One runner applies them over `DATABASE_URL` and records each file in the
+ledger table `public.schema_migrations` (file name, SHA-256 of the file, time applied):
 
-42 tables, ~593 columns. Both files are safe to re-run (`if not exists` throughout).
+    DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:54322/postgres node scripts/migrate.js
 
-**Run 0002 as well, not just 0001.** 0001 was built by scanning `.select('literal
-string')` calls, which missed the finance controllers — they build their select list
-from array constants (`FINANCE_EXPENSE_SELECT` and friends) joined with `', '`. Without
-0002, the expenses, income, expense-categories and income-sources endpoints all fail.
+(`DATABASE_URL` may also sit in `.env`.) Commands:
+
+| Command | What it does |
+|---|---|
+| `node scripts/migrate.js` | Applies, in file-name order, every file not in the ledger, each in its own transaction with its ledger row. A file with a `concurrently` statement (0024) runs statement by statement outside a transaction. On a failure it names the file, records nothing for it and exits 1; with nothing new it exits 0. It refuses a database that has tables but an empty ledger (baseline it first) and refuses to run while an applied file has changed. |
+| `node scripts/migrate.js --status` | Lists applied and pending files; exits 1 when an applied file no longer matches its checksum. |
+| `node scripts/migrate.js --baseline <file>` | For a database that already has migrations: records every file up to and including `<file>` as applied, without running any. Only on an empty ledger, so once per database, at the last file that database already has. |
+| `--allow-production` | Needed when `DATABASE_URL` names a production Supabase project (`config/env.js` `PRODUCTION_SUPABASE_REFS`). Only the user runs that (AD-22). |
+
+The runner prints the target as `host:port/database`, never the password. The ledger table is
+created when missing, with RLS on, no policies, and no access for `anon` or `authenticated`.
+
+**Rules for migration files** (`npm run check:migrations` fails CI on the first three):
+
+- Name: `NNNN_snake_name.sql`, the next free number; numbers are unique. The two `0003_*` files
+  predate the ledger and keep their names (renaming one would look like a new file to every
+  database that has it); they are the only shared number.
+- Nothing else sits in `migrations/`: queries and notes go in `snippets/` (for example
+  `snippets/_recover_0011_0012_query.sql`).
+- A file that creates a table enables row level security on it in the same file (AD-14):
+  RLS on, no policies, revoked from `anon` and `authenticated`, as 0043 does. Checked for files
+  after 0043; turning RLS on for every older table is story 11.2's.
+- An applied file never changes (the ledger keeps its checksum); a fix is a new file.
+- Plain Postgres and the roles `anon`, `authenticated`, `service_role` only; no `storage.*`,
+  `auth.*` or Supabase-only extensions (AD-16).
+- After a schema change the API needs `notify pgrst, 'reload schema';` (end the file with it).
+
+Each database is baselined once, before the runner is first used on it:
+`--baseline <the last file it has>`, then `node scripts/migrate.js` applies the rest.
+`_bmad-output/pending-migrations.md` stays the human record of what production still needs.
 
 ## 2. Create the storage buckets
 
@@ -65,17 +91,17 @@ is kept because some code still writes it, and can be dropped once those writes 
 
 ## Local (Docker)
 
-From the koott-b root (`config.toml` has `[db.migrations]` off: two files share version 0003):
+From the koott-b root:
 
     supabase start
-    for f in $(ls supabase/migrations/0*.sql | sort); do
-      docker exec -i supabase_db_koott-b psql -U postgres -d postgres -v ON_ERROR_STOP=1 -q < "$f" \
-        || { echo "FAILED: $f"; break; }
-    done
+    DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:54322/postgres node scripts/migrate.js
 
-Then create the six buckets above (public), set `.env` to the URL and keys that
-`supabase status` prints, and run the seed scripts (`seed-initial-data.js`,
-`seedDemoTherapists.js`, `seedDemoAvailability.js`, `seedDemoUsers.js`).
+On a new local database the runner applies every file. A local database that already had
+migrations from before the runner is baselined first (`--baseline <its last file>`). Then
+create the six buckets above (public), set `.env` to the URL and keys that `supabase status`
+prints, and run the seed scripts (`seed-initial-data.js`, `seedDemoTherapists.js`,
+`seedDemoAvailability.js`, `seedDemoUsers.js`).
 
-`supabase db reset` wipes everything — schema, buckets and seeded rows — and
-re-applies nothing, so after a reset redo all three steps.
+`supabase db reset` wipes everything (schema, buckets, seeded rows and the ledger) and
+re-applies nothing (`[db.migrations]` is off in `config.toml`), so after a reset redo all
+three steps. `supabase db push` is not used: the runner is the one path (AD-16).
