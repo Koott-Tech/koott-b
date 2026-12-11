@@ -5,8 +5,8 @@
  *
  *   npm run env:example
  *
- * A test (__tests__/envExample.test.js) fails when the committed file differs from what
- * this writes, so run it after adding or changing a setting.
+ * The file is git-ignored and not published (3215837): share it outside the repo. A test
+ * (__tests__/envExample.test.js) fails when a local copy differs from what this writes.
  */
 const fs = require('fs');
 const path = require('path');

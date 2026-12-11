@@ -1,8 +1,9 @@
 /**
  * Story 13.4a, requirement 3 (AD-18; CH-11, SF-15): koott-b/.env.example is generated from
- * config/env.js by `npm run env:example`. The committed file must be exactly what the command
- * writes; every setting is in it, required ones first, each with its purpose; secrets are
- * empty; .env stays git-ignored.
+ * config/env.js by `npm run env:example`. Every setting is in it, required ones first, each with
+ * its purpose; secrets are empty. The file is not published (koott-b 3215837: the repo is public
+ * and the template is shared outside it), so it stays git-ignored like .env; a local copy, when
+ * present, must be what the command writes.
  */
 const path = require('path');
 const fs = require('fs');
@@ -12,9 +13,10 @@ const { ROOT } = require('./support/envTestKit.cjs');
 const loadEnv = () => require('../config/env');
 
 describe('requirement 3: .env.example is generated from config/env.js', () => {
-  it('the committed .env.example is what `npm run env:example` writes', () => {
-    const committed = fs.readFileSync(path.join(ROOT, '.env.example'), 'utf8');
-    expect(committed).toBe(loadEnv().template());
+  it('a local .env.example, when present, is what `npm run env:example` writes', () => {
+    const file = path.join(ROOT, '.env.example');
+    if (!fs.existsSync(file)) return;
+    expect(fs.readFileSync(file, 'utf8')).toBe(loadEnv().template());
   });
 
   it('lists every setting, required ones first, each with its purpose; secrets are empty', () => {
@@ -30,9 +32,9 @@ describe('requirement 3: .env.example is generated from config/env.js', () => {
     listed.forEach((s) => expect(text).toContain(`# ${s.doc}`));
   });
 
-  it('.env stays git-ignored and .env.example is tracked', () => {
-    expect(execFileSync('git', ['check-ignore', '.env'], { cwd: ROOT, encoding: 'utf8' }).trim()).toBe('.env');
-    expect(execFileSync('git', ['ls-files', '.env.example'], { cwd: ROOT, encoding: 'utf8' }).trim()).toBe('.env.example');
+  it('.env and .env.example stay git-ignored and untracked', () => {
+    expect(execFileSync('git', ['check-ignore', '.env', '.env.example'], { cwd: ROOT, encoding: 'utf8' }).trim().split('\n')).toEqual(['.env', '.env.example']);
+    expect(execFileSync('git', ['ls-files', '.env.example'], { cwd: ROOT, encoding: 'utf8' }).trim()).toBe('');
   });
 });
 
