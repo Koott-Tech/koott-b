@@ -6,11 +6,51 @@ const tokenRevocationService = require('../utils/tokenRevocation');
 const { globalCache } = require('../utils/cache');
 const { noteActivity } = require('../utils/lastActive');
 const { setUser } = require('../utils/observability');
+const logger = require('../utils/logger');
 
 // The signed-in user behind a backend JWT, remembered briefly. Resolving it was a chain
 // of sequential queries on every request (~2 s from far-off regions). revokeUserTokens
 // clears the entry; other changes (e.g. is_active) are picked up within this window.
 const AUTH_USER_TTL_MS = 60 * 1000;
+
+/**
+ * The columns each per-request sign-in lookup reads (story 13.4c; production fix 5637cd9,
+ * egress half). They ran select('*') on every signed-in request, which read a therapist's
+ * Google tokens (google_calendar_credentials) and password hashes each time.
+ *
+ *   psychologists  req.user is built from id, email, created_at, updated_at; is_active is
+ *                  checked. Nothing else is read.
+ *   users, clients req.user carries the whole row (staff: the users row; a client: users +
+ *                  clients), and handlers read many fields off it, so every column is listed:
+ *                  req.user stays exactly what it was. A column added to either table is
+ *                  added here when a handler needs it on req.user.
+ *
+ * A listed column that some database lacks makes PostgREST refuse the whole query (42703),
+ * which would sign everyone out. So that table falls back to select('*') for the rest of the
+ * process, with one warning, as production does.
+ */
+const AUTH_COLUMNS = Object.freeze({
+  psychologists: 'id, email, is_active, created_at, updated_at',
+  users: 'id, email, password_hash, name, role, phone_number, profile_picture_url, google_id, is_active, created_at, updated_at, last_active_at',
+  clients: 'id, user_id, first_name, last_name, email, phone_number, child_name, child_age, client_message, google_id, terms_accepted, therapy_agreement_accepted, created_at, updated_at, time_zone, phone_verified_at, age, emergency_contact, gender, year_of_birth, preferred_language, reminder_whatsapp, reminder_email',
+});
+const fellBack = new Set();
+
+const isUnknownColumn = (error) =>
+  !!error && (error.code === '42703' || /column .* does not exist/i.test(String(error.message || '')));
+
+/** One sign-in lookup: build(columns) runs the query; retried once with '*' on a missing column. */
+async function authLookup(table, build) {
+  if (fellBack.has(table)) return build('*');
+  const result = await build(AUTH_COLUMNS[table]);
+  if (!isUnknownColumn(result && result.error)) return result;
+  fellBack.add(table);
+  logger.warn(
+    { event: 'auth.lookup-fallback', table, code: result.error.code },
+    `Sign-in lookup on ${table}: a listed column is missing here (${result.error.message}); reading select('*') for this process`,
+  );
+  return build('*');
+}
 
 // Verify JWT token (handles both backend JWT and Supabase JWT)
 const verifyToken = async (req, res, next) => {
@@ -111,11 +151,8 @@ const verifyToken = async (req, res, next) => {
         if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
           console.log('🔍 Looking up client in database for email:', supabaseUser.email);
         }
-        const { data: client, error: clientError } = await supabaseAdmin
-          .from('clients')
-          .select('*')
-          .eq('email', supabaseUser.email)
-          .single();
+        const { data: client, error: clientError } = await authLookup('clients', (cols) =>
+          supabaseAdmin.from('clients').select(cols).eq('email', supabaseUser.email).single());
 
         if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
           console.log('🔍 Client lookup result:', { client, clientError });
@@ -140,11 +177,8 @@ const verifyToken = async (req, res, next) => {
         if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
           console.log('🔍 Looking up user in users table for email:', supabaseUser.email);
         }
-        const { data: user, error: userError } = await supabaseAdmin
-          .from('users')
-          .select('*')
-          .eq('email', supabaseUser.email)
-          .single();
+        const { data: user, error: userError } = await authLookup('users', (cols) =>
+          supabaseAdmin.from('users').select(cols).eq('email', supabaseUser.email).single());
 
         if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
           console.log('🔍 User lookup result:', { user, userError });
@@ -169,11 +203,8 @@ const verifyToken = async (req, res, next) => {
         if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
           console.log('🔍 Looking up psychologist for email:', supabaseUser.email);
         }
-        const { data: psychologist, error: psychologistError } = await supabaseAdmin
-          .from('psychologists')
-          .select('*')
-          .eq('email', supabaseUser.email)
-          .single();
+        const { data: psychologist, error: psychologistError } = await authLookup('psychologists', (cols) =>
+          supabaseAdmin.from('psychologists').select(cols).eq('email', supabaseUser.email).single());
 
         if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
           console.log('🔍 Psychologist lookup result:', { psychologist, psychologistError });
@@ -302,9 +333,9 @@ const verifyToken = async (req, res, next) => {
     // Use supabaseAdmin to bypass RLS for authentication lookups. Psychologist, user and
     // client rows are fetched together rather than one after another.
     const [psychologistLookup, userLookup, clientLookup] = await Promise.all([
-      supabaseAdmin.from('psychologists').select('*').eq('id', userId).maybeSingle(),
-      supabaseAdmin.from('users').select('*').eq('id', userId).maybeSingle(),
-      supabaseAdmin.from('clients').select('*').eq('user_id', userId).maybeSingle()
+      authLookup('psychologists', (cols) => supabaseAdmin.from('psychologists').select(cols).eq('id', userId).maybeSingle()),
+      authLookup('users', (cols) => supabaseAdmin.from('users').select(cols).eq('id', userId).maybeSingle()),
+      authLookup('clients', (cols) => supabaseAdmin.from('clients').select(cols).eq('user_id', userId).maybeSingle())
     ]);
     // Check if it's a psychologist first (since login checks psychologists table first)
     const { data: psychologist, error: psychologistError } = psychologistLookup;
@@ -396,11 +427,8 @@ const verifyToken = async (req, res, next) => {
         };
       } else {
         // Client record not found - might be old system client, try lookup by id (backward compatibility)
-        const { data: oldClient, error: oldClientError } = await supabaseAdmin
-          .from('clients')
-          .select('*')
-          .eq('id', userId)
-          .single();
+        const { data: oldClient, error: oldClientError } = await authLookup('clients', (cols) =>
+          supabaseAdmin.from('clients').select(cols).eq('id', userId).single());
 
         if (oldClient && !oldClientError) {
           // Old system client - use client data

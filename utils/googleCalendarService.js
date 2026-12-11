@@ -2,6 +2,31 @@ const env = require('../config/env');
 const { google } = require('googleapis');
 const { OAuth2Client } = require('google-auth-library');
 
+/**
+ * The parts of a Google Calendar event koott-b reads (story 13.4c; production fix 5637cd9).
+ * events.list sends the whole event resource unless asked for less (attendees, reminders,
+ * organizer, recurrence, iCalUID...), up to 2,500 events per therapist per sync.
+ *
+ *   id, status, summary, description, location, start, end, conferenceData   getBusyTimeSlots
+ *   updated                                    change ordering
+ *   hangoutLink                                Google's Meet link field (getBusyTimeSlots reads
+ *                                              event.hangoutsLink, which Google never sends; left
+ *                                              as it is so the link it uses does not change)
+ *   creator/email, extendedProperties/private, source/title   adminController's "is this ours?"
+ *   nextSyncToken, nextPageToken               incremental sync
+ *
+ * A field a reader needs must be added here, or it arrives undefined. A name Google does not
+ * know makes the call fail with 400.
+ */
+const EVENT_LIST_FIELDS = [
+  'nextSyncToken',
+  'nextPageToken',
+  `items(${[
+    'id', 'status', 'summary', 'description', 'location', 'start', 'end', 'updated',
+    'hangoutLink', 'conferenceData', 'creator/email', 'extendedProperties/private', 'source/title',
+  ].join(',')})`,
+].join(',');
+
 class GoogleCalendarService {
   constructor() {
     this.calendar = google.calendar({ version: 'v3' });
@@ -48,7 +73,8 @@ class GoogleCalendarService {
         singleEvents: true,
         orderBy: 'startTime',
         showDeleted: true, // Include deleted events when using sync token
-        maxResults: 2500
+        maxResults: 2500,
+        fields: EVENT_LIST_FIELDS, // only what koott-b reads (above)
       };
 
       // If syncToken provided, use incremental sync (only changes)
