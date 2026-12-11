@@ -53,7 +53,8 @@ const VIA = 'reschedule-request';
 /** Statuses a session can still be moved from. */
 const MOVABLE = ['booked', 'scheduled', 'confirmed', 'reschedule_requested', 'rescheduled'];
 
-const fail = (res, status, message, code) => res.status(status).json({ success: false, message, ...(code ? { code } : {}) });
+// One error envelope for every failure (story 13.3, AD-10): { success: false, message, code }.
+const { fail } = require('../utils/envelope');
 const hhmmss = (t) => String(t || '').slice(0, 8).padEnd(8, ':00');
 const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 

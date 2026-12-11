@@ -24,7 +24,7 @@ const getAllBetterParentingAdmin = async (req, res) => {
       pagination: { page: parseInt(page), limit: parseInt(limit), total: count || 0, totalPages: Math.ceil((count || 0) / limit) }
     }, 'Pages retrieved'));
   } catch (err) {
-    return res.status(500).json(errorResponse('Failed to fetch pages', err.message));
+    return res.status(500).json(errorResponse('Failed to fetch pages'));
   }
 };
 
@@ -53,7 +53,7 @@ const getAllBetterParenting = async (req, res) => {
       pagination: { page: parseInt(page), limit: parseInt(limit), total: count || 0, totalPages: Math.ceil((count || 0) / limit) }
     }, 'Pages retrieved'));
   } catch (err) {
-    return res.status(500).json(errorResponse('Failed to fetch pages', err.message));
+    return res.status(500).json(errorResponse('Failed to fetch pages'));
   }
 };
 
@@ -72,7 +72,7 @@ const getBetterParentingBySlug = async (req, res) => {
     res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
     return res.json(successResponse(data, 'Page retrieved'));
   } catch (err) {
-    return res.status(500).json(errorResponse('Failed to fetch page', err.message));
+    return res.status(500).json(errorResponse('Failed to fetch page'));
   }
 };
 
@@ -89,7 +89,7 @@ const getBetterParentingById = async (req, res) => {
     if (!data) return res.status(404).json(errorResponse('Page not found'));
     return res.json(successResponse(data, 'Page retrieved'));
   } catch (err) {
-    return res.status(500).json(errorResponse('Failed to fetch page', err.message));
+    return res.status(500).json(errorResponse('Failed to fetch page'));
   }
 };
 
@@ -205,7 +205,7 @@ const createBetterParenting = async (req, res) => {
 
     return res.status(201).json(successResponse(finalRow, 'Page created'));
   } catch (err) {
-    return res.status(500).json(errorResponse('Failed to create page', err.message));
+    return res.status(500).json(errorResponse('Failed to create page'));
   }
 };
 
@@ -304,7 +304,7 @@ const updateBetterParenting = async (req, res) => {
     if (error) throw error;
     return res.json(successResponse(data, 'Page updated'));
   } catch (err) {
-    return res.status(500).json(errorResponse('Failed to update page', err.message));
+    return res.status(500).json(errorResponse('Failed to update page'));
   }
 };
 
@@ -319,7 +319,7 @@ const deleteBetterParenting = async (req, res) => {
     if (error) throw error;
     return res.json(successResponse(null, 'Page deleted'));
   } catch (err) {
-    return res.status(500).json(errorResponse('Failed to delete page', err.message));
+    return res.status(500).json(errorResponse('Failed to delete page'));
   }
 };
 

@@ -156,7 +156,7 @@ const register = async (req, res) => {
         }
         
         return res.status(500).json(
-          errorResponse(`Failed to create user account: ${userError.message}`)
+          errorResponse(`Failed to create user account`)
         );
       }
 
@@ -187,7 +187,7 @@ const register = async (req, res) => {
         // Clean up user record if client creation fails
         await supabaseAdmin.from('users').delete().eq('id', newUser.id);
         return res.status(500).json(
-          errorResponse(`Failed to create client account: ${clientError.message}`)
+          errorResponse(`Failed to create client account`)
         );
       }
 
@@ -441,7 +441,7 @@ const googleLogin = async (req, res) => {
       if (userError) {
         console.error('Error creating user:', userError);
         return res.status(500).json(
-          errorResponse(`Failed to create user account: ${userError.message}`)
+          errorResponse(`Failed to create user account`)
         );
       }
 
@@ -467,7 +467,7 @@ const googleLogin = async (req, res) => {
         const { supabaseAdmin } = require('../config/supabase');
         await supabaseAdmin.from('users').delete().eq('id', newUser.id);
         return res.status(500).json(
-          errorResponse(`Failed to create client account: ${createError.message}`)
+          errorResponse(`Failed to create client account`)
         );
       }
 

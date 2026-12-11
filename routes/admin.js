@@ -1,4 +1,5 @@
 const express = require('express');
+const { publicMessage } = require('../utils/envelope');
 const router = express.Router();
 // One booking change at a time per therapist (utils/therapistLock.js)
 const { serializeByTherapist } = require('../utils/therapistLock');
@@ -102,7 +103,7 @@ router.post('/upload/image', require('../utils/staffRoles').allowRoles('marketin
       });
       if (createErr && !/already exists|already_exists/i.test(createErr.message || '')) {
         console.error('[upload/image] createBucket failed:', createErr);
-        return res.status(500).json({ success: false, error: `Storage bucket "${bucket}" missing and could not be created: ${createErr.message}` });
+        return res.status(500).json({ success: false, error: `Storage bucket "${bucket}" missing and could not be created` });
       }
       console.log(`✅ [upload/image] Bucket "${bucket}" created. Retrying upload...`);
       ({ error: uploadError } = await supabaseAdmin.storage
@@ -182,7 +183,7 @@ router.post('/upload/document', require('../utils/staffRoles').allowRoles('marke
         fileSizeLimit: 25 * 1024 * 1024,
       });
       if (createErr && !/already exists|already_exists/i.test(createErr.message || '')) {
-        return res.status(500).json({ success: false, error: `Bucket "${bucket}" creation failed: ${createErr.message}` });
+        return res.status(500).json({ success: false, error: `Bucket "${bucket}" creation failed` });
       }
       ({ error: uploadError } = await supabaseAdmin.storage
         .from(bucket)
@@ -394,7 +395,7 @@ router.post('/trigger-session-reminders', async (req, res) => {
     console.error('Error triggering session reminders:', error);
     res.status(500).json({
       success: false,
-      error: error.message
+      error: publicMessage(error)
     });
   }
 });
@@ -412,7 +413,7 @@ router.post('/trigger-calendar-conflict-check', async (req, res) => {
     console.error('Error triggering calendar conflict check:', error);
     res.status(500).json({
       success: false,
-      error: error.message
+      error: publicMessage(error)
     });
   }
 });
@@ -432,7 +433,7 @@ router.post('/trigger-overbooking-crawler', async (req, res) => {
     });
   } catch (error) {
     console.error('Error triggering overbooking crawler:', error);
-    res.status(500).json({ success: false, error: error.message });
+    res.status(500).json({ success: false, error: publicMessage(error) });
   }
 });
 

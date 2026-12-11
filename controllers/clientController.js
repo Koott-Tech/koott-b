@@ -1,4 +1,5 @@
 const { supabaseAdmin } = require('../config/supabase');
+const { publicMessage } = require('../utils/envelope');
 const {
   deriveSessionCount,
   ensureClientPackageRecord,
@@ -407,13 +408,7 @@ const updateProfile = async (req, res) => {
   } catch (error) {
     console.error('Update client profile exception:', error);
     res.status(500).json(
-      errorResponse(
-        'Internal server error while updating profile',
-        {
-          message: error.message,
-          stack: process.env.NODE_ENV === 'development' ? error.stack : undefined
-        }
-      )
+      errorResponse('Internal server error while updating profile')
     );
   }
 };
@@ -3818,7 +3813,7 @@ const bookRemainingSession = async (req, res) => {
       }
       
       return res.status(500).json(
-        errorResponse('Failed to create session', { error: sessionError.message })
+        errorResponse('Failed to create session')
       );
     }
 
@@ -4162,7 +4157,7 @@ const reserveTimeSlot = async (req, res) => {
       if (packageError) {
         console.error('❌ Package lookup error:', packageError);
         return res.status(404).json(
-          errorResponse(`Package not found: ${packageError.message || 'Invalid package ID'}`)
+          errorResponse(`Package not found`)
         );
       }
       
@@ -5011,7 +5006,7 @@ const switchTherapist = async (req, res) => {
         params: { sessionId: session.id },
         body: { new_psychologist_id: newPsych.id, new_date: formatDate(new_date), new_time: formatTime(new_time) },
         user: req.user,
-      }, fakeRes)).catch((e) => resolve({ status: 500, payload: errorResponse(e.message || 'Could not switch') }));
+      }, fakeRes)).catch((e) => resolve({ status: 500, payload: errorResponse(publicMessage(e, 'Could not switch')) }));
     });
     if (result.status >= 400) return res.status(result.status).json(result.payload);
     return res.json(successResponse(result.payload?.data || {}, `Your session is now with ${newPsych.first_name}. You'll get the new joining link on WhatsApp and email.`));

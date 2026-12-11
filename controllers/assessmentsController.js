@@ -111,7 +111,7 @@ const getAllAssessments = async (req, res) => {
       pagination: { page: parseInt(page), limit: parseInt(limit), total: count || 0, totalPages: Math.ceil((count || 0) / limit) }
     }, 'Assessments retrieved'));
   } catch (err) {
-    res.status(500).json(errorResponse('Failed to fetch assessments', err.message));
+    res.status(500).json(errorResponse('Failed to fetch assessments'));
   }
 };
 
@@ -169,7 +169,7 @@ const getAssessmentBySlug = async (req, res) => {
     res.json(successResponse(data, 'Assessment retrieved'));
   } catch (err) {
     console.error('Error fetching assessment by slug:', err);
-    res.status(500).json(errorResponse('Failed to fetch assessment', err.message));
+    res.status(500).json(errorResponse('Failed to fetch assessment'));
   }
 };
 
@@ -204,7 +204,7 @@ const getAssessmentById = async (req, res) => {
     
     res.json(successResponse(data, 'Assessment retrieved'));
   } catch (err) {
-    res.status(500).json(errorResponse('Failed to fetch assessment', err.message));
+    res.status(500).json(errorResponse('Failed to fetch assessment'));
   }
 };
 
@@ -326,7 +326,7 @@ const createAssessment = async (req, res) => {
 
     res.status(201).json(successResponse(finalRow, 'Assessment created'));
   } catch (err) {
-    res.status(500).json(errorResponse('Failed to create assessment', err.message));
+    res.status(500).json(errorResponse('Failed to create assessment'));
   }
 };
 
@@ -426,7 +426,7 @@ const updateAssessment = async (req, res) => {
 
     res.json(successResponse(data, 'Assessment updated'));
   } catch (err) {
-    res.status(500).json(errorResponse('Failed to update assessment', err.message));
+    res.status(500).json(errorResponse('Failed to update assessment'));
   }
 };
 
@@ -438,7 +438,7 @@ const deleteAssessment = async (req, res) => {
     if (error) throw error;
     res.json(successResponse(null, 'Assessment deleted'));
   } catch (err) {
-    res.status(500).json(errorResponse('Failed to delete assessment', err.message));
+    res.status(500).json(errorResponse('Failed to delete assessment'));
   }
 };
 
@@ -486,7 +486,7 @@ const uploadAssessmentImage = async (req, res) => {
     return res.json(successResponse({ url: publicUrl, filename: fileName }, 'Image uploaded successfully'));
   } catch (error) {
     console.error('Error uploading assessment image:', error);
-    return res.status(500).json(errorResponse('Failed to upload image', error.message));
+    return res.status(500).json(errorResponse('Failed to upload image'));
   }
 };
 

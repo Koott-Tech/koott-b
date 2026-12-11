@@ -1,4 +1,5 @@
 const { supabaseAdmin } = require('../config/supabase');
+const { publicMessage } = require('../utils/envelope');
 const { recordRazorpayFee } = require('../utils/paymentChannel');
 const { ensureClientPackageRecord, assertClientPackageHasAvailableSlot } = require('../services/packageService');
 const { 
@@ -1059,19 +1060,17 @@ const createPaymentOrder = async (req, res) => {
     } catch (razorpayError) {
       console.error('❌ Razorpay order creation failed:', razorpayError);
       
-      // Provide user-friendly error message
-      let errorMessage = 'Failed to create payment order with Razorpay';
-      if (razorpayError.message?.includes('timeout')) {
-        errorMessage = 'Payment gateway is taking too long to respond. Please try again in a moment.';
-      } else if (razorpayError.message) {
-        errorMessage = `Payment gateway error: ${razorpayError.message}`;
-      }
-      
+      // A user-friendly message; Razorpay's own text stays in the log above (SB-23).
+      const isTimeout = /timeout/i.test(String(razorpayError?.message || ''));
+      const errorMessage = isTimeout
+        ? 'Payment gateway is taking too long to respond. Please try again in a moment.'
+        : 'Failed to create payment order with Razorpay';
+
       return res.status(500).json({
         success: false,
         message: errorMessage,
-        error: razorpayError.message || 'Razorpay API error',
-        isTimeout: razorpayError.message?.includes('timeout') || false
+        error: 'Razorpay API error',
+        isTimeout
       });
     }
 
@@ -1235,7 +1234,7 @@ const createPaymentOrder = async (req, res) => {
       return res.status(500).json({
         success: false,
         message: 'Failed to create payment record',
-        error: paymentError.message || 'Database error'
+        error: publicMessage(paymentError, 'Database error')
       });
     }
 
@@ -1423,7 +1422,7 @@ const handlePaymentSuccess = async (req, res) => {
       return res.status(404).json({
         success: false,
         message: 'Payment record not found',
-        error: paymentError.message
+        error: publicMessage(paymentError)
       });
     }
 
@@ -1498,7 +1497,7 @@ const handlePaymentSuccess = async (req, res) => {
       return res.status(500).json({
         success: false,
         message: 'Error verifying payment signature',
-        error: sigError.message
+        error: publicMessage(sigError)
       });
     }
     
@@ -3062,7 +3061,7 @@ const handlePaymentSuccess = async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to process payment. Our team has been notified and will resolve this shortly.',
-      error: error.message
+      error: publicMessage(error)
     });
   }
 };

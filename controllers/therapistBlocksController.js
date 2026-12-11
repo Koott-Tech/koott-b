@@ -22,6 +22,7 @@
  */
 
 const { supabaseAdmin } = require('../config/supabase');
+const { publicMessage } = require('../utils/envelope');
 const { successResponse, errorResponse } = require('../utils/helpers');
 const timeBlockingService = require('../utils/timeBlockingService');
 const { normalizeTimeSlotsForStorage, getDateBlocksForPsychologist } = require('../utils/dateBlocksHelper');
@@ -166,7 +167,7 @@ const addDateBlock = async (req, res) => {
 
     if (error) {
       console.error('Add date block error:', error);
-      return res.status(500).json(errorResponse(error.message || 'Failed to block that date'));
+      return res.status(500).json(errorResponse(publicMessage(error, 'Failed to block that date')));
     }
 
     return res.json(successResponse(

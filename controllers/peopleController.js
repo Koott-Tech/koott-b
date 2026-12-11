@@ -12,7 +12,8 @@ const { logChanges, change } = require('../utils/accessLog');
 const { key, listPeople, namesFor, teamByName, isMissingTable, NOT_READY, COMPLETE, forgetTeams } = require('../utils/people');
 
 const ok = (res, data, status = 200) => res.status(status).json({ success: true, data });
-const fail = (res, status, message) => res.status(status).json({ success: false, message });
+// One error envelope for every failure (story 13.3, AD-10): { success: false, message, code }.
+const { fail } = require('../utils/envelope');
 const handle = (res, e, what) => {
   if (isMissingTable(e)) return fail(res, 503, NOT_READY);
   console.error(`people: ${what}:`, e?.message || e);

@@ -1,4 +1,5 @@
 const express = require('express');
+const { publicMessage } = require('../utils/envelope');
 const { OAuth2Client } = require('google-auth-library');
 const { google } = require('googleapis');
 const { supabaseAdmin } = require('../config/supabase');
@@ -116,7 +117,7 @@ router.post('/connect', authenticateToken, requirePsychologist, async (req, res)
     console.error('Error connecting Google Calendar:', error);
     res.status(500).json({
       success: false,
-      message: error.message || 'Failed to connect Google Calendar'
+      message: publicMessage(error, 'Failed to connect Google Calendar')
     });
   }
 });
@@ -153,7 +154,7 @@ router.post('/disconnect', authenticateToken, requirePsychologist, async (req, r
     console.error('Error disconnecting Google Calendar:', error);
     res.status(500).json({
       success: false,
-      message: error.message || 'Failed to disconnect Google Calendar'
+      message: publicMessage(error, 'Failed to disconnect Google Calendar')
     });
   }
 });
@@ -196,7 +197,7 @@ router.get('/status', authenticateToken, requirePsychologist, async (req, res) =
     console.error('Error checking Google Calendar status:', error);
     res.status(500).json({
       success: false,
-      message: error.message || 'Failed to check connection status'
+      message: publicMessage(error, 'Failed to check connection status')
     });
   }
 });
@@ -410,7 +411,7 @@ router.get('/events', authenticateToken, requirePsychologist, async (req, res) =
     console.error('Error fetching Google Calendar events:', error);
     res.status(500).json({
       success: false,
-      message: error.message || 'Failed to fetch calendar events'
+      message: publicMessage(error, 'Failed to fetch calendar events')
     });
   }
 });

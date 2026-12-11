@@ -23,7 +23,7 @@ const guard = (req, res) => {
   return true;
 };
 const needSql = (res) => res.status(503).json(errorResponse('This needs the database update first: run backend/supabase/RUN_PENDING_0029.sql in Supabase.'));
-const fail = (res, e, msg) => { console.error(msg, e); return res.status(500).json(errorResponse(msg)); };
+const fail = (res, e, msg) => { console.error(msg, e); return require('../utils/envelope').fail(res, 500, msg); };
 const validDate = (s) => YMD.test(String(s || '')) && !Number.isNaN(Date.parse(`${s}T00:00:00Z`));
 
 /**

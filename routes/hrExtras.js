@@ -3,6 +3,7 @@
  * /api/safety     — urgent safety path to the clinical lead (controllers/hrExtrasController.js)
  */
 const express = require('express');
+const { publicMessage } = require('../utils/envelope');
 const multer = require('multer');
 const rateLimit = require('express-rate-limit');
 const { authenticateToken } = require('../middleware/auth');
@@ -16,10 +17,10 @@ const ALLOWED = /^(image\/(png|jpeg|webp)|application\/pdf|application\/(msword|
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 15 * 1024 * 1024 },
-  fileFilter: (req, file, cb) => (ALLOWED.test(file.mimetype || '') ? cb(null, true) : cb(new Error('PDF, Word or image files only.'))),
+  fileFilter: (req, file, cb) => (ALLOWED.test(file.mimetype || '') ? cb(null, true) : cb(Object.assign(new Error('PDF, Word or image files only.'), { status: 400 }))),
 });
 const withFile = (req, res, next) => upload.single('file')(req, res, (err) => (err
-  ? res.status(400).json({ success: false, message: err.code === 'LIMIT_FILE_SIZE' ? 'Files can be up to 15 MB.' : err.message })
+  ? res.status(400).json({ success: false, message: err.code === 'LIMIT_FILE_SIZE' ? 'Files can be up to 15 MB.' : publicMessage(err, 'The file could not be uploaded.') })
   : next()));
 
 const documents = express.Router();
@@ -39,6 +40,8 @@ safety.put('/lead', c.setClinicalLead);
 safety.post('/alerts', rateLimit({
   windowMs: 10 * 60 * 1000, max: 10, standardHeaders: true, legacyHeaders: false,
   keyGenerator: (req) => `safety-${req.user?.role === 'psychologist' ? 'p' : 'u'}:${req.user?.id}`,
+  // JSON, so the 429 leaves in the AD-10 envelope (express-rate-limit's default is plain text).
+  message: { success: false, message: 'Too many requests, please try again later.' },
 }), c.raiseAlert);
 safety.get('/alerts', csvOr(c.listAlerts, L.safetyAlertsCsv), c.listAlerts);
 safety.patch('/alerts/:id', c.updateAlert);

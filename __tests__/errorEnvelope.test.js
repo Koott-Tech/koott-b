@@ -60,20 +60,20 @@ beforeEach(() => fake.reset(journey.seedPeople()));
 afterEach(() => journey.settle());
 
 describe('through server.js', () => {
-  it.failing('the catch-all 404: { success: false, message: "Route not found", code: NOT_FOUND }', async () => {
+  it('the catch-all 404: { success: false, message: "Route not found", code: NOT_FOUND }', async () => {
     const res = await from(request(srv).get('/api/no-such-thing?q=secret-query'));
     envelope(res, 404, 'NOT_FOUND');
     expect(res.body).toEqual({ success: false, message: 'Route not found', code: 'NOT_FOUND' });
     expect(res.text).not.toContain('secret-query');
   });
 
-  it.failing.each(['sync-throws', 'async-throws'])('a %s handler: 500 "Something went wrong", INTERNAL_ERROR, no exception text', async (path) => {
+  it.each(['sync-throws', 'async-throws'])('a %s handler: 500 "Something went wrong", INTERNAL_ERROR, no exception text', async (path) => {
     const res = await from(request(srv).get(`/api/tags/${path}`));
     envelope(res, 500, 'INTERNAL_ERROR');
     expect(res.body).toEqual({ success: false, message: 'Something went wrong', code: 'INTERNAL_ERROR' });
   });
 
-  it.failing('a validation 400 keeps its message and the list koott-f shows (details)', async () => {
+  it('a validation 400 keeps its message and the list koott-f shows (details)', async () => {
     const res = await from(request(srv).post('/api/auth/login').send({ email: 'not-an-email', password: 'x' }));
     envelope(res, 400, 'BAD_REQUEST');
     expect(res.body).toMatchObject({ error: 'Validation Error', message: 'Please check your input' });
@@ -81,7 +81,7 @@ describe('through server.js', () => {
     expect(res.body.details[0]).toMatchObject({ path: 'email' });
   });
 
-  it.failing('a 429 keeps its text and adds success: false and RATE_LIMITED', async () => {
+  it('a 429 keeps its text and adds success: false and RATE_LIMITED', async () => {
     const xff = '203.0.113.250';
     const bad = () => request(srv).post('/api/auth/login').set('X-Forwarded-For', xff).send({ email: 'not-an-email', password: 'x' });
     for (let i = 0; i < 5; i += 1) await bad();
@@ -90,14 +90,14 @@ describe('through server.js', () => {
     expect(res.body).toMatchObject({ message: 'Too many login attempts. Please try again in 15 minutes.', retryAfter: '15 minutes' });
   });
 
-  it.failing("a controller's own fail() (GET /api/leads/:id, unknown lead): 404 NOT_FOUND, its message kept", async () => {
+  it("a controller's own fail() (GET /api/leads/:id, unknown lead): 404 NOT_FOUND, its message kept", async () => {
     const res = await from(request(srv).get('/api/leads/0e2e0000-0000-4000-8000-00000000dead')
       .set('Authorization', `Bearer ${journey.tokenFor(journey.IDS.ops, 'operations')}`));
     envelope(res, 404, 'NOT_FOUND');
     expect(res.body).toEqual({ success: false, message: 'Lead not found.', code: 'NOT_FOUND' });
   });
 
-  it.failing('errorResponse bodies keep statusCode and error, and gain a code from the HTTP status', async () => {
+  it('errorResponse bodies keep statusCode and error, and gain a code from the HTTP status', async () => {
     const res = await from(request(srv).post('/api/auth/forgot-password').send({}));
     envelope(res, 400, 'BAD_REQUEST');
     expect(res.body).toEqual({ success: false, message: 'Email is required', error: null, statusCode: 400, code: 'BAD_REQUEST' });
@@ -114,7 +114,7 @@ describe('through server.js', () => {
 describe('utils/envelope', () => {
   const env = () => require('../utils/envelope');
 
-  it.failing.each([
+  it.each([
     [400, 'BAD_REQUEST'], [401, 'UNAUTHORIZED'], [403, 'FORBIDDEN'], [404, 'NOT_FOUND'], [409, 'CONFLICT'],
     [413, 'PAYLOAD_TOO_LARGE'], [422, 'VALIDATION_FAILED'], [429, 'RATE_LIMITED'], [500, 'INTERNAL_ERROR'],
     [502, 'INTERNAL_ERROR'], [503, 'INTERNAL_ERROR'], [405, 'INTERNAL_ERROR'],
@@ -122,17 +122,17 @@ describe('utils/envelope', () => {
     expect(env().toEnvelope({ message: 'x' }, status).code).toBe(code);
   });
 
-  it.failing("the handler's own code wins", () => {
+  it("the handler's own code wins", () => {
     expect(env().toEnvelope({ message: 'Taken', code: 'SLOT_ALREADY_BOOKED' }, 409).code).toBe('SLOT_ALREADY_BOOKED');
   });
 
-  it.failing('message falls back to the old `error` text, then to a safe default; stacks are dropped', () => {
+  it('message falls back to the old `error` text, then to a safe default; stacks are dropped', () => {
     expect(env().toEnvelope({ error: 'Access denied' }, 403)).toEqual({ success: false, error: 'Access denied', message: 'Access denied', code: 'FORBIDDEN' });
     expect(env().toEnvelope({}, 500)).toEqual({ success: false, message: 'Something went wrong', code: 'INTERNAL_ERROR' });
     expect(env().toEnvelope({ message: 'x', stack: 'Error: x\n at /srv/a.js:1' }, 500)).not.toHaveProperty('stack');
   });
 
-  it.failing('fail(res, status, message, code | extra)', () => {
+  it('fail(res, status, message, code | extra)', () => {
     const res = { status(c) { this.statusCode = c; return this; }, json(b) { this.body = b; return this; } };
     env().fail(res, 409, 'Nothing to undo', 'nothing_to_undo');
     expect(res).toMatchObject({ statusCode: 409, body: { success: false, message: 'Nothing to undo', code: 'nothing_to_undo' } });
@@ -140,7 +140,7 @@ describe('utils/envelope', () => {
     expect(res.body).toEqual({ success: false, message: 'Bad', code: 'BAD_REQUEST', errors: { name: 'Required' } });
   });
 
-  it.failing('publicMessage: only text thrown for the caller (4xx or expose) reaches a response', () => {
+  it('publicMessage: only text thrown for the caller (4xx or expose) reaches a response', () => {
     const { publicMessage } = env();
     expect(publicMessage(Object.assign(new Error('Pick a date in the future.'), { status: 400 }), 'Failed')).toBe('Pick a date in the future.');
     expect(publicMessage(Object.assign(new Error('Shown'), { expose: true }), 'Failed')).toBe('Shown');

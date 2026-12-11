@@ -21,8 +21,9 @@ function ok(res, data, message = 'OK', status = 200) {
   return res.status(status).json({ success: true, message, data });
 }
 
+// The AD-10 envelope (story 13.3); `error` keeps the same text for callers that read it.
 function fail(res, error, status = 400) {
-  return res.status(status).json({ success: false, error });
+  return require('../utils/envelope').fail(res, status, error, { error });
 }
 
 router.post('/workshop-register', async (req, res) => {

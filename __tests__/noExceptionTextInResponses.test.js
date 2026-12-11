@@ -15,7 +15,7 @@
  */
 const { findings, argsAt, RESPONSE_CALL, EXCEPTION_TEXT } = require('./support/exceptionTextScan.cjs');
 
-it.failing('no response body carries a caught exception\'s text', () => {
+it('no response body carries a caught exception\'s text', () => {
   expect(findings()).toEqual([]);
 });
 

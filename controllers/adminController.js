@@ -1,4 +1,5 @@
 const { supabaseAdmin } = require('../config/supabase');
+const { publicMessage } = require('../utils/envelope');
 const { 
   successResponse, 
   errorResponse,
@@ -420,7 +421,7 @@ const createManualPackageBooking = async (req, res) => {
     } catch (loopErr) {
       console.error('[createManualPackageBooking] session loop error:', loopErr.message);
       // Partial success is possible; report what was created so admin can finish the rest.
-      return res.status(207).json(errorResponse(`Created ${created.length}/${sessionCount} sessions before an error: ${loopErr.message}`));
+      return res.status(207).json(errorResponse(`Created ${created.length}/${sessionCount} sessions before an error`));
     }
 
     await supabaseAdmin.from('payments').update({ session_id: created[0]?.id }).eq('id', payment.id);
@@ -450,7 +451,7 @@ const createManualPackageBooking = async (req, res) => {
     return res.json(successResponse({ sessions: created, package_group_id: packageGroupId, count: created.length }, `Booked ${created.length} package sessions with calendar + notifications`));
   } catch (e) {
     console.error('[createManualPackageBooking]', e);
-    return res.status(500).json(errorResponse(e.message || 'Failed to create package booking'));
+    return res.status(500).json(errorResponse(publicMessage(e, 'Failed to create package booking')));
   }
 };
 
@@ -547,7 +548,7 @@ const createRecordOnlyPackage = async (req, res) => {
         session_count: totalSessions,
         price: Number(total_amount) || 0,
       }]).select('id').single();
-      if (pkgErr) return res.status(500).json(errorResponse('Failed to create package: ' + pkgErr.message));
+      if (pkgErr) return res.status(500).json(errorResponse('Failed to create package'));
       packageId = newPkg.id;
     }
 
@@ -608,7 +609,7 @@ const createRecordOnlyPackage = async (req, res) => {
       const { data: sess, error: sErr } = await supabaseAdmin.from('sessions').insert([row]).select('id, package_session_number, scheduled_date, status').single();
       if (sErr) {
         console.error('[createRecordOnlyPackage] session insert failed:', sErr.message);
-        return res.status(500).json(errorResponse(`Failed to create record ${num}: ${sErr.message}`));
+        return res.status(500).json(errorResponse(`Failed to create record ${num}`));
       }
       created.push(sess);
       if (num === 1 && payment?.id) {
@@ -637,7 +638,7 @@ const createRecordOnlyPackage = async (req, res) => {
     }, `Recorded ${created.length} of ${totalSessions} package sessions. ${remaining} remaining to book.`));
   } catch (e) {
     console.error('[createRecordOnlyPackage]', e);
-    return res.status(500).json(errorResponse(e.message || 'Failed to record package sessions'));
+    return res.status(500).json(errorResponse(publicMessage(e, 'Failed to record package sessions')));
   }
 };
 
@@ -1609,7 +1610,7 @@ const createRecordOnlyBooking = async (req, res) => {
     if (paymentError) {
       console.error('[createRecordOnlyBooking] payment insert failed:', paymentError.message, paymentError.details || '');
       return res.status(500).json(
-        errorResponse(`Failed to create payment record: ${paymentError.message || 'unknown'}`)
+        errorResponse(`Failed to create payment record`)
       );
     }
     paymentRecord = payment;
@@ -1835,7 +1836,7 @@ const getAllUsers = async (req, res) => {
 
       if (error) {
         console.error('Error fetching clients:', error);
-        return res.status(500).json(errorResponse(`Failed to fetch users: ${error.message || error.code || 'unknown'}`));
+        return res.status(500).json(errorResponse(`Failed to fetch users`));
       }
 
       // Fetch user details separately to avoid PostgREST FK embed requirement
@@ -5020,7 +5021,7 @@ const bookPackageNextSession = async (req, res) => {
         }
         if (!clientPackage) {
           return res.status(500).json(
-            errorResponse('Failed to create package record', { error: insertErr?.message })
+            errorResponse('Failed to create package record')
           );
         }
       } else {
@@ -5151,7 +5152,7 @@ const bookPackageNextSession = async (req, res) => {
         );
       }
       return res.status(500).json(
-        errorResponse('Failed to create session', { error: sessionError.message })
+        errorResponse('Failed to create session')
       );
     }
 
@@ -5295,7 +5296,7 @@ const bookPackageNextSession = async (req, res) => {
   } catch (error) {
     console.error('bookPackageNextSession error:', error);
     res.status(500).json(
-      errorResponse(error.message || 'Failed to book next package session')
+      errorResponse(publicMessage(error, 'Failed to book next package session'))
     );
   }
 };
@@ -5468,7 +5469,7 @@ const getPackagesWithRemainingSessions = async (req, res) => {
   } catch (error) {
     console.error('getPackagesWithRemainingSessions error:', error);
     res.status(500).json(
-      errorResponse(error.message || 'Failed to fetch packages with remaining sessions')
+      errorResponse(publicMessage(error, 'Failed to fetch packages with remaining sessions'))
     );
   }
 };
@@ -5547,7 +5548,7 @@ const getPackageLabels = async (req, res) => {
   } catch (error) {
     console.error('getPackageLabels error:', error);
     return res.status(500).json(
-      errorResponse(error.message || 'Failed to compute package labels')
+      errorResponse(publicMessage(error, 'Failed to compute package labels'))
     );
   }
 };
@@ -5704,7 +5705,7 @@ const getEventRegistrations = async (req, res) => {
     res.json(successResponse({ events }));
   } catch (err) {
     console.error('getEventRegistrations:', err);
-    res.status(500).json(errorResponse(err.message || 'Failed to load event registrations'));
+    res.status(500).json(errorResponse(publicMessage(err, 'Failed to load event registrations')));
   }
 };
 
@@ -5777,7 +5778,7 @@ const createEventRegistration = async (req, res) => {
     return res.json(successResponse({ registration: data }, 'Registration created successfully'));
   } catch (err) {
     console.error('createEventRegistration:', err);
-    return res.status(500).json(errorResponse(err.message || 'Failed to create registration'));
+    return res.status(500).json(errorResponse(publicMessage(err, 'Failed to create registration')));
   }
 };
 
@@ -5917,7 +5918,7 @@ const updateEventRegistration = async (req, res) => {
     return res.json(successResponse({ registration: data }, 'Registration updated successfully'));
   } catch (err) {
     console.error('updateEventRegistration:', err);
-    return res.status(500).json(errorResponse(err.message || 'Failed to update registration'));
+    return res.status(500).json(errorResponse(publicMessage(err, 'Failed to update registration')));
   }
 };
 
@@ -5930,13 +5931,13 @@ const deleteEventRegistration = async (req, res) => {
       .eq('id', registrationId);
 
     if (error) {
-      return res.status(500).json(errorResponse(error.message || 'Failed to delete registration'));
+      return res.status(500).json(errorResponse(publicMessage(error, 'Failed to delete registration')));
     }
 
     return res.json(successResponse(null, 'Registration deleted successfully'));
   } catch (err) {
     console.error('deleteEventRegistration:', err);
-    return res.status(500).json(errorResponse(err.message || 'Failed to delete registration'));
+    return res.status(500).json(errorResponse(publicMessage(err, 'Failed to delete registration')));
   }
 };
 
@@ -5963,7 +5964,7 @@ const getTherapistsSummary = async (req, res) => {
       .limit(5000);
 
     if (psychErr) {
-      return res.status(500).json(errorResponse('Failed to load psychologists', psychErr.message));
+      return res.status(500).json(errorResponse('Failed to load psychologists'));
     }
 
     let sessionQuery = supabaseAdmin
@@ -5984,7 +5985,7 @@ const getTherapistsSummary = async (req, res) => {
 
     const { data: sessions, error: sessErr } = await sessionQuery;
     if (sessErr) {
-      return res.status(500).json(errorResponse('Failed to load sessions', sessErr.message));
+      return res.status(500).json(errorResponse('Failed to load sessions'));
     }
 
     // Aggregate per psychologist_id.
@@ -6057,7 +6058,7 @@ const getTherapistsSummary = async (req, res) => {
     }));
   } catch (error) {
     console.error('[getTherapistsSummary]', error);
-    return res.status(500).json(errorResponse('Failed to build therapist summary', error.message));
+    return res.status(500).json(errorResponse('Failed to build therapist summary'));
   }
 };
 

@@ -1,4 +1,5 @@
 const { supabaseAdmin } = require('../config/supabase');
+const { publicMessage } = require('../utils/envelope');
 const { recordSlotBooking } = require('../utils/slotEvents');
 const { attachPaymentChannel } = require('../utils/paymentChannel');
 const { 
@@ -645,7 +646,7 @@ const getAllSessions = async (req, res) => {
       console.error('Get all sessions error:', error);
       return res.status(500).json(
         errorResponse(
-          `Failed to fetch sessions: ${error.message || 'unknown'}${error.code ? ` [${error.code}]` : ''}${error.details ? ` — ${error.details}` : ''}`
+          'Failed to fetch sessions'
         )
       );
     }
@@ -2895,7 +2896,7 @@ async function transferSession(req, res) {
 
     if (updateErr) {
       console.error('❌ [transferSession] Update failed:', updateErr.message);
-      return res.status(500).json(errorResponse(updateErr.message));
+      return res.status(500).json(errorResponse(publicMessage(updateErr)));
     }
 
     console.log('✅ [transferSession] Session transferred to psychologist:', new_psychologist_id);
@@ -3061,14 +3062,14 @@ async function verifyPayment(req, res) {
           'Column payment_verified missing. Run: ALTER TABLE sessions ADD COLUMN IF NOT EXISTS payment_verified boolean DEFAULT false; ALTER TABLE sessions ADD COLUMN IF NOT EXISTS payment_verified_at timestamptz;'
         ));
       }
-      return res.status(500).json(errorResponse(error.message));
+      return res.status(500).json(errorResponse(publicMessage(error)));
     }
 
     console.log(`✅ [verifyPayment] Session ${sessionId} payment verified by ${verifiedBy}`);
     return res.json({ success: true, message: 'Payment verified', data });
   } catch (e) {
     console.error('[verifyPayment]', e);
-    return res.status(500).json(errorResponse(e.message || String(e)));
+    return res.status(500).json(errorResponse(publicMessage(e)));
   }
 }
 
@@ -3103,7 +3104,7 @@ async function cancelRefundSession(req, res) {
       .from('sessions')
       .update({ status: 'cancelled', updated_at: new Date().toISOString() })
       .eq('id', sessionId);
-    if (updateErr) return res.status(500).json(errorResponse(updateErr.message));
+    if (updateErr) return res.status(500).json(errorResponse(publicMessage(updateErr)));
     // Not undoable: emails go out and a refund request is raised (typed confirm instead, S2.6).
     await logChanges(req, res, 'session', sessionId, [change('status', session.status, 'cancelled', { via: 'cancel-refund' })]);
     const { personOf } = require('../utils/staffRoles');
@@ -3191,7 +3192,7 @@ async function cancelRefundSession(req, res) {
     });
   } catch (e) {
     console.error('[cancelRefundSession]', e);
-    return res.status(500).json(errorResponse(e.message || String(e)));
+    return res.status(500).json(errorResponse(publicMessage(e)));
   }
 }
 
@@ -3263,7 +3264,7 @@ async function cancelOnlySession(req, res) {
         updated_at: new Date().toISOString(),
       })
       .eq('id', sessionId);
-    if (updateErr) return res.status(500).json(errorResponse(updateErr.message));
+    if (updateErr) return res.status(500).json(errorResponse(publicMessage(updateErr)));
 
     // Audit trail (S2.7). Undoable (S2.6): the revert puts the status back and makes a new
     // Meet link, since the calendar event was removed above.
@@ -3289,6 +3290,6 @@ async function cancelOnlySession(req, res) {
     });
   } catch (e) {
     console.error('[cancelOnlySession]', e);
-    return res.status(500).json(errorResponse(e.message || String(e)));
+    return res.status(500).json(errorResponse(publicMessage(e)));
   }
 }

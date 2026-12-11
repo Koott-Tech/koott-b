@@ -82,7 +82,7 @@ const listPages = async (req, res) => {
     return res.json(successResponse({ pages, summary }, 'OK'));
   } catch (e) {
     console.error('[pages.list]', e);
-    return res.status(500).json(errorResponse('Failed to load pages', e.message));
+    return res.status(500).json(errorResponse('Failed to load pages'));
   }
 };
 
@@ -106,7 +106,7 @@ const getPage = async (req, res) => {
     return res.json(successResponse({ ...shape(data, content), analysis, hasContent: !!content }, 'OK'));
   } catch (e) {
     console.error('[pages.get]', e);
-    return res.status(500).json(errorResponse('Failed to load page', e.message));
+    return res.status(500).json(errorResponse('Failed to load page'));
   }
 };
 
@@ -124,7 +124,7 @@ const scoreDraft = async (req, res) => {
     return res.json(successResponse(calculatePageSEOScore(page, content ?? null), 'OK'));
   } catch (e) {
     console.error('[pages.score]', e);
-    return res.status(500).json(errorResponse('Failed to score page', e.message));
+    return res.status(500).json(errorResponse('Failed to score page'));
   }
 };
 
@@ -190,7 +190,7 @@ const updateSeo = async (req, res) => {
     return res.json(successResponse({ key, seo: next }, 'SEO settings saved'));
   } catch (e) {
     console.error('[pages.updateSeo]', e);
-    return res.status(500).json(errorResponse('Failed to save SEO settings', e.message));
+    return res.status(500).json(errorResponse('Failed to save SEO settings'));
   }
 };
 
@@ -207,7 +207,7 @@ const listVersions = async (req, res) => {
     return res.json(successResponse({ versions: data || [] }, 'OK'));
   } catch (e) {
     console.error('[pages.listVersions]', e);
-    return res.status(500).json(errorResponse('Failed to load version history', e.message));
+    return res.status(500).json(errorResponse('Failed to load version history'));
   }
 };
 
@@ -239,7 +239,7 @@ const getContent = async (req, res) => {
     }, 'OK'));
   } catch (e) {
     console.error('[pages.getContent]', e);
-    return res.status(500).json(errorResponse('Failed to load content', e.message));
+    return res.status(500).json(errorResponse('Failed to load content'));
   }
 };
 
@@ -267,7 +267,7 @@ const saveDraft = async (req, res) => {
     return res.json(successResponse({ key, savedAt: new Date().toISOString() }, 'Draft saved'));
   } catch (e) {
     console.error('[pages.saveDraft]', e);
-    return res.status(500).json(errorResponse('Failed to save draft', e.message));
+    return res.status(500).json(errorResponse('Failed to save draft'));
   }
 };
 
@@ -322,7 +322,7 @@ const publish = async (req, res) => {
     return res.json(successResponse({ key, publishedAt: now }, 'Published — the live page now shows this version'));
   } catch (e) {
     console.error('[pages.publish]', e);
-    return res.status(500).json(errorResponse('Failed to publish', e.message));
+    return res.status(500).json(errorResponse('Failed to publish'));
   }
 };
 
@@ -352,7 +352,7 @@ const discardDraft = async (req, res) => {
     return res.json(successResponse({ key }, 'Draft discarded'));
   } catch (e) {
     console.error('[pages.discardDraft]', e);
-    return res.status(500).json(errorResponse('Failed to discard draft', e.message));
+    return res.status(500).json(errorResponse('Failed to discard draft'));
   }
 };
 
@@ -367,7 +367,7 @@ const getVersion = async (req, res) => {
     return res.json(successResponse(data, 'OK'));
   } catch (e) {
     console.error('[pages.getVersion]', e);
-    return res.status(500).json(errorResponse('Failed to load version', e.message));
+    return res.status(500).json(errorResponse('Failed to load version'));
   }
 };
 
@@ -409,7 +409,7 @@ const restoreVersion = async (req, res) => {
     return res.json(successResponse({ key }, 'Restored as a draft — review it, then publish'));
   } catch (e) {
     console.error('[pages.restoreVersion]', e);
-    return res.status(500).json(errorResponse('Failed to restore version', e.message));
+    return res.status(500).json(errorResponse('Failed to restore version'));
   }
 };
 

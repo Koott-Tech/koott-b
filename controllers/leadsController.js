@@ -18,7 +18,8 @@ const { fetchAll } = require('../utils/fetchAll');
 const { pagingOf, pagedRows, paginationOf } = require('../utils/listPaging');
 
 const ok = (res, data, status = 200) => res.status(status).json({ success: true, data });
-const fail = (res, status, message) => res.status(status).json({ success: false, message });
+// One error envelope for every failure (story 13.3, AD-10): { success: false, message, code }.
+const { fail, publicMessage } = require('../utils/envelope');
 const handle = (res, e, what) => {
   if (isMissingTable(e)) return fail(res, 503, NOT_READY);
   console.error(`leads: ${what}:`, e?.message || e);
@@ -281,7 +282,7 @@ async function convertLead(req, res) {
     const [out] = await withNames([updated]);
     return ok(res, { lead: out, clientId, created });
   } catch (e) {
-    if (e.status) return fail(res, e.status, e.message);
+    if (e.status) return fail(res, e.status, publicMessage(e));
     return handle(res, e, 'convert the lead');
   }
 }

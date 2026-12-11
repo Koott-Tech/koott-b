@@ -32,7 +32,8 @@ const { logAccess } = require('../utils/accessLog');
 const { findClientByAnyId, clientTimelineData } = require('./leadsController');
 
 const ok = (res, data) => res.status(200).json({ success: true, data });
-const fail = (res, status, message) => res.status(status).json({ success: false, message });
+// One error envelope for every failure (story 13.3, AD-10): { success: false, message, code }.
+const { fail } = require('../utils/envelope');
 
 /** Payment statuses that mean the money arrived (as financeController counts them). */
 const PAID = ['paid', 'success', 'completed', 'cash'];

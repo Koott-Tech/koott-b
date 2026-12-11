@@ -16,7 +16,8 @@
 const { supabaseAdmin } = require('../config/supabase');
 
 const ok = (res, message, data) => res.json({ success: true, message, data });
-const fail = (res, status, message) => res.status(status).json({ success: false, message });
+// One error envelope for every failure (story 13.3, AD-10): { success: false, message, code }.
+const { fail } = require('../utils/envelope');
 
 const POST_CARD_COLUMNS = 'id, slug, title, excerpt, featured_image_url, author_name, author_slug, tags, categories, read_time_minutes, published_at, modified_at, created_at, seo_title, seo_description';
 

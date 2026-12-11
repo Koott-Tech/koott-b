@@ -1,4 +1,5 @@
 const express = require('express');
+const { publicMessage } = require('../utils/envelope');
 const { createMeetEvent } = require('../utils/meetEventHelper');
 const meetLinkService = require('../utils/meetLinkService'); // New Meet Link Service
 const router = express.Router();
@@ -145,8 +146,7 @@ router.post('/events/meet', async (req, res, next) => {
     
     // Generic error
     res.status(500).json({ 
-      error: 'Failed to create Meet event',
-      details: error.message 
+      error: 'Failed to create Meet event' 
     });
   }
 });
@@ -179,7 +179,7 @@ router.get('/events/meet/status', async (req, res, next) => {
     res.json({
       success: false,
       authenticated: false,
-      error: error.message,
+      error: publicMessage(error),
       message: 'Please authenticate with Google first'
     });
   }

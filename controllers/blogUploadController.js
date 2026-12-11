@@ -1,4 +1,5 @@
 const multer = require('multer');
+const { publicMessage } = require('../utils/envelope');
 const storageService = require('../utils/storageService');
 
 // Configure multer for memory storage
@@ -62,7 +63,7 @@ const uploadBlogImage = async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to upload image',
-      error: error.message
+      error: publicMessage(error)
     });
   }
 };
@@ -130,7 +131,7 @@ const uploadMultipleBlogImages = async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to upload images',
-      error: error.message
+      error: publicMessage(error)
     });
   }
 };

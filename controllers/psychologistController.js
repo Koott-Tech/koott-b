@@ -1,4 +1,5 @@
 const { supabaseAdmin } = require('../config/supabase');
+const { publicMessage } = require('../utils/envelope');
 const { computeSessionDoctorWallet, resolveFirstSessionFlags } = require('../utils/sessionCommission');
 const { getClientDisplayName } = require('../utils/sessionTitleFormatter');
 const { 
@@ -1331,7 +1332,7 @@ const addRecurringBlock = async (req, res) => {
 
     if (error) {
       console.error('Add recurring block error:', error);
-      return res.status(500).json(errorResponse(error.message || 'Failed to add recurring block'));
+      return res.status(500).json(errorResponse(publicMessage(error, 'Failed to add recurring block')));
     }
     // Sync future availability so a blocked day has empty/reduced slots in the DB
     await syncFutureAvailabilityForRecurringBlockDay(psychologistId, dayNum, { useDefaultSlots: false });
@@ -2071,7 +2072,7 @@ const getPrivateNotePasswordStatus = async (req, res) => {
     res.json(successResponse({ hasPassword: !!row.private_note_password_hash }));
   } catch (err) {
     if (err.code === 'MIGRATION_REQUIRED') {
-      return res.status(503).json(errorResponse(err.message));
+      return res.status(503).json({ ...errorResponse('Private notes are not available yet.'), code: 'NOT_MIGRATED' });
     }
     console.error('getPrivateNotePasswordStatus error:', err);
     res.status(500).json(errorResponse('Failed to read private note password status'));
@@ -2099,7 +2100,7 @@ const setupPrivateNotePassword = async (req, res) => {
     res.json(successResponse({ hasPassword: true }, 'Private note password set'));
   } catch (err) {
     if (err.code === 'MIGRATION_REQUIRED') {
-      return res.status(503).json(errorResponse(err.message));
+      return res.status(503).json({ ...errorResponse('Private notes are not available yet.'), code: 'NOT_MIGRATED' });
     }
     console.error('setupPrivateNotePassword error:', err);
     res.status(500).json(errorResponse('Failed to set private note password'));
@@ -2132,7 +2133,7 @@ const changePrivateNotePassword = async (req, res) => {
     res.json(successResponse({ hasPassword: true }, 'Private note password changed'));
   } catch (err) {
     if (err.code === 'MIGRATION_REQUIRED') {
-      return res.status(503).json(errorResponse(err.message));
+      return res.status(503).json({ ...errorResponse('Private notes are not available yet.'), code: 'NOT_MIGRATED' });
     }
     console.error('changePrivateNotePassword error:', err);
     res.status(500).json(errorResponse('Failed to change private note password'));
@@ -2155,7 +2156,7 @@ const verifyPrivateNotePassword = async (req, res) => {
     res.json(successResponse({ valid: true }));
   } catch (err) {
     if (err.code === 'MIGRATION_REQUIRED') {
-      return res.status(503).json(errorResponse(err.message));
+      return res.status(503).json({ ...errorResponse('Private notes are not available yet.'), code: 'NOT_MIGRATED' });
     }
     console.error('verifyPrivateNotePassword error:', err);
     res.status(500).json(errorResponse('Failed to verify password'));

@@ -38,7 +38,7 @@ const getConfig = async (req, res) => {
     return res.json(successResponse({ key, data: data?.data ?? null }, 'OK'));
   } catch (e) {
     console.error('[siteConfig.get]', e);
-    return res.status(500).json(errorResponse('Failed to load configuration', e.message));
+    return res.status(500).json(errorResponse('Failed to load configuration'));
   }
 };
 
@@ -60,7 +60,7 @@ const putConfig = async (req, res) => {
     return res.json(successResponse({ key, data }, 'Configuration saved'));
   } catch (e) {
     console.error('[siteConfig.put]', e);
-    return res.status(500).json(errorResponse('Failed to save configuration', e.message));
+    return res.status(500).json(errorResponse('Failed to save configuration'));
   }
 };
 

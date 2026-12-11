@@ -27,7 +27,8 @@ const { logChanges, change } = require('../utils/accessLog');
 const { lastActiveAt } = require('../utils/lastActive');
 
 const ok = (res, data, status = 200) => res.status(status).json({ success: true, data });
-const fail = (res, status, message, code) => res.status(status).json({ success: false, message, ...(code ? { code } : {}) });
+// One error envelope for every failure (story 13.3, AD-10): { success: false, message, code }.
+const { fail } = require('../utils/envelope');
 const handle = (res, err, what) => {
   console.error(`staff roles: could not ${what}:`, err && (err.code || err.message));
   return fail(res, 500, `Could not ${what}. Please try again.`);

@@ -16,6 +16,8 @@ router.get('/', c.list);
 const moneyLimiter = rateLimit({
   windowMs: 10 * 60 * 1000, max: 30, standardHeaders: true, legacyHeaders: false,
   keyGenerator: (req) => `refund-${req.user?.id}`,
+  // JSON, so the 429 leaves in the AD-10 envelope (express-rate-limit's default is plain text).
+  message: { success: false, message: 'Too many requests, please try again later.' },
 });
 router.post('/:id/refund', moneyLimiter, c.refund);
 router.post('/:id/cancel-only', c.cancelOnly);

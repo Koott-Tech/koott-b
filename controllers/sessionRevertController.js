@@ -58,7 +58,8 @@ const FIELDS = ['status', 'psychologist_id'];
 const MEET_STATUSES = ['booked', 'rescheduled', 'reschedule_requested', 'scheduled', 'confirmed'];
 
 const ok = (res, data) => res.status(200).json({ success: true, data });
-const fail = (res, status, message, code) => res.status(status).json({ success: false, message, ...(code ? { code } : {}) });
+// One error envelope for every failure (story 13.3, AD-10): { success: false, message, code }.
+const { fail } = require('../utils/envelope');
 
 /** The newest change of `field` on the session (audit_logs, written by utils/accessLog). */
 async function latestChange(sessionId, field) {

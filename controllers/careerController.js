@@ -77,7 +77,7 @@ const getAllCareers = async (req, res) => {
     );
   } catch (error) {
     console.error('Error fetching careers:', error);
-    res.status(500).json(errorResponse('Failed to fetch careers', error.message));
+    res.status(500).json(errorResponse('Failed to fetch careers'));
   }
 };
 
@@ -99,7 +99,7 @@ const getCareerBySlug = async (req, res) => {
     res.json(successResponse('Career retrieved successfully', data));
   } catch (error) {
     console.error('Error fetching career by slug:', error);
-    res.status(500).json(errorResponse('Failed to fetch career', error.message));
+    res.status(500).json(errorResponse('Failed to fetch career'));
   }
 };
 
@@ -120,7 +120,7 @@ const getCareerById = async (req, res) => {
     res.json(successResponse('Career retrieved successfully', data));
   } catch (error) {
     console.error('Error fetching career by id:', error);
-    res.status(500).json(errorResponse('Failed to fetch career', error.message));
+    res.status(500).json(errorResponse('Failed to fetch career'));
   }
 };
 
@@ -221,7 +221,7 @@ const createCareer = async (req, res) => {
     res.status(201).json(successResponse('Career created successfully', data));
   } catch (error) {
     console.error('Error creating career:', error);
-    res.status(500).json(errorResponse('Failed to create career', error.message));
+    res.status(500).json(errorResponse('Failed to create career'));
   }
 };
 
@@ -271,7 +271,7 @@ const updateCareer = async (req, res) => {
     res.json(successResponse('Career updated successfully', data));
   } catch (error) {
     console.error('Error updating career:', error);
-    res.status(500).json(errorResponse('Failed to update career', error.message));
+    res.status(500).json(errorResponse('Failed to update career'));
   }
 };
 
@@ -284,7 +284,7 @@ const deleteCareer = async (req, res) => {
     res.json(successResponse('Career deleted successfully'));
   } catch (error) {
     console.error('Error deleting career:', error);
-    res.status(500).json(errorResponse('Failed to delete career', error.message));
+    res.status(500).json(errorResponse('Failed to delete career'));
   }
 };
 

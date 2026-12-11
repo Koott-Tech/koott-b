@@ -1,4 +1,5 @@
 const { supabaseAdmin } = require('../config/supabase');
+const { publicMessage } = require('../utils/envelope');
 const { successResponse, errorResponse } = require('../utils/helpers');
 const { computeSessionDoctorWallet, resolveFirstSessionFlags, isPackageSessionLike } = require('../utils/sessionCommission');
 const { paymentsForSessions, sessionFeeShare, feeOf, FEE_PERCENT, isRazorpayExpense, attachPaymentChannel } = require('../utils/paymentChannel');
@@ -2201,7 +2202,7 @@ const getDashboard = async (req, res) => {
     console.error('Finance dashboard error:', error);
     console.error('Error stack:', error.stack);
     res.status(500).json(
-      errorResponse(`Internal server error while fetching dashboard data: ${error.message || 'Unknown error'}`)
+      errorResponse(`Internal server error while fetching dashboard data`)
     );
   }
 };
@@ -3155,7 +3156,7 @@ const getDoctorFinanceProfile = async (req, res) => {
     console.error('getDoctorFinanceProfile error:', error);
     return res
       .status(error.statusCode || 500)
-      .json(errorResponse(error.statusCode ? error.message : 'Internal server error while building doctor profile'));
+      .json(errorResponse(publicMessage(error, 'Internal server error while building doctor profile')));
   }
 };
 

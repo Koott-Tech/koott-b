@@ -23,7 +23,7 @@ const getAllCounsellingServicesAdmin = async (req, res) => {
 
     if (error) {
       console.error('Error fetching counselling services:', error);
-      return res.status(500).json(errorResponse('Failed to fetch counselling services', error.message));
+      return res.status(500).json(errorResponse('Failed to fetch counselling services'));
     }
 
     res.json(successResponse({
@@ -37,7 +37,7 @@ const getAllCounsellingServicesAdmin = async (req, res) => {
     }, 'Counselling services retrieved successfully'));
   } catch (error) {
     console.error('Error fetching counselling services:', error);
-    res.status(500).json(errorResponse('Failed to fetch counselling services', error.message));
+    res.status(500).json(errorResponse('Failed to fetch counselling services'));
   }
 };
 
@@ -64,7 +64,7 @@ const getAllCounsellingServices = async (req, res) => {
 
     if (error) {
       console.error('Error fetching counselling services:', error);
-      return res.status(500).json(errorResponse('Failed to fetch counselling services', error.message));
+      return res.status(500).json(errorResponse('Failed to fetch counselling services'));
     }
 
     res.json(successResponse({
@@ -78,7 +78,7 @@ const getAllCounsellingServices = async (req, res) => {
     }, 'Counselling services retrieved successfully'));
   } catch (error) {
     console.error('Error fetching counselling services:', error);
-    res.status(500).json(errorResponse('Failed to fetch counselling services', error.message));
+    res.status(500).json(errorResponse('Failed to fetch counselling services'));
   }
 };
 
@@ -105,14 +105,14 @@ const getCounsellingServiceBySlug = async (req, res) => {
         return res.status(404).json(errorResponse('Counselling service not found'));
       }
       console.error('Error fetching counselling service:', error);
-      return res.status(500).json(errorResponse('Failed to fetch counselling service', error.message));
+      return res.status(500).json(errorResponse('Failed to fetch counselling service'));
     }
 
     res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.json(successResponse(service, 'Counselling service retrieved successfully'));
   } catch (error) {
     console.error('Error fetching counselling service:', error);
-    res.status(500).json(errorResponse('Failed to fetch counselling service', error.message));
+    res.status(500).json(errorResponse('Failed to fetch counselling service'));
   }
 };
 
@@ -133,7 +133,7 @@ const getCounsellingServiceById = async (req, res) => {
         return res.status(404).json(errorResponse('Counselling service not found'));
       }
       console.error('Error fetching counselling service:', error);
-      return res.status(500).json(errorResponse('Failed to fetch counselling service', error.message));
+      return res.status(500).json(errorResponse('Failed to fetch counselling service'));
     }
 
     // Add left_image_url field if it doesn't exist
@@ -144,7 +144,7 @@ const getCounsellingServiceById = async (req, res) => {
     res.json(successResponse(service, 'Counselling service retrieved successfully'));
   } catch (error) {
     console.error('Error fetching counselling service:', error);
-    res.status(500).json(errorResponse('Failed to fetch counselling service', error.message));
+    res.status(500).json(errorResponse('Failed to fetch counselling service'));
   }
 };
 
@@ -275,13 +275,13 @@ const createCounsellingService = async (req, res) => {
 
     if (error) {
       console.error('Error creating counselling service:', error);
-      return res.status(500).json(errorResponse('Failed to create counselling service', error.message));
+      return res.status(500).json(errorResponse('Failed to create counselling service'));
     }
 
     res.status(201).json(successResponse(service, 'Counselling service created successfully'));
   } catch (error) {
     console.error('Error creating counselling service:', error);
-    res.status(500).json(errorResponse('Failed to create counselling service', error.message));
+    res.status(500).json(errorResponse('Failed to create counselling service'));
   }
 };
 
@@ -337,7 +337,7 @@ const updateCounsellingService = async (req, res) => {
         return res.status(404).json(errorResponse('Counselling service not found'));
       }
       console.error('Error fetching counselling service:', fetchError);
-      return res.status(500).json(errorResponse('Failed to fetch counselling service', fetchError.message));
+      return res.status(500).json(errorResponse('Failed to fetch counselling service'));
     }
 
     const slugify = (val) => (val || '')
@@ -417,13 +417,13 @@ const updateCounsellingService = async (req, res) => {
 
     if (error) {
       console.error('Error updating counselling service:', error);
-      return res.status(500).json(errorResponse('Failed to update counselling service', error.message));
+      return res.status(500).json(errorResponse('Failed to update counselling service'));
     }
 
     res.json(successResponse(service, 'Counselling service updated successfully'));
   } catch (error) {
     console.error('Error updating counselling service:', error);
-    res.status(500).json(errorResponse('Failed to update counselling service', error.message));
+    res.status(500).json(errorResponse('Failed to update counselling service'));
   }
 };
 
@@ -445,7 +445,7 @@ const deleteCounsellingService = async (req, res) => {
         return res.status(404).json(errorResponse('Counselling service not found'));
       }
       console.error('Error fetching counselling service:', fetchError);
-      return res.status(500).json(errorResponse('Failed to fetch counselling service', fetchError.message));
+      return res.status(500).json(errorResponse('Failed to fetch counselling service'));
     }
 
     // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
@@ -456,13 +456,13 @@ const deleteCounsellingService = async (req, res) => {
 
     if (error) {
       console.error('Error deleting counselling service:', error);
-      return res.status(500).json(errorResponse('Failed to delete counselling service', error.message));
+      return res.status(500).json(errorResponse('Failed to delete counselling service'));
     }
 
     res.json(successResponse(null, 'Counselling service deleted successfully'));
   } catch (error) {
     console.error('Error deleting counselling service:', error);
-    res.status(500).json(errorResponse('Failed to delete counselling service', error.message));
+    res.status(500).json(errorResponse('Failed to delete counselling service'));
   }
 };
 
@@ -510,7 +510,7 @@ const uploadCounsellingImage = async (req, res) => {
     }, 'Image uploaded successfully'));
   } catch (error) {
     console.error('Error uploading counselling image:', error);
-    res.status(500).json(errorResponse('Failed to upload image', error.message));
+    res.status(500).json(errorResponse('Failed to upload image'));
   }
 };
 

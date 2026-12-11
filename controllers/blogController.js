@@ -98,7 +98,7 @@ const getAllBlogs = async (req, res) => {
     }));
   } catch (error) {
     console.error('Error fetching blogs:', error);
-    res.status(500).json(errorResponse('Failed to fetch blogs', error.message));
+    res.status(500).json(errorResponse('Failed to fetch blogs'));
   }
 };
 
@@ -140,7 +140,7 @@ const getBlogBySlug = async (req, res) => {
     }));
   } catch (error) {
     console.error('Error fetching blog:', error);
-    res.status(500).json(errorResponse('Failed to fetch blog', error.message));
+    res.status(500).json(errorResponse('Failed to fetch blog'));
   }
 };
 
@@ -169,7 +169,7 @@ const getBlogById = async (req, res) => {
     }));
   } catch (error) {
     console.error('Error fetching blog:', error);
-    res.status(500).json(errorResponse('Failed to fetch blog', error.message));
+    res.status(500).json(errorResponse('Failed to fetch blog'));
   }
 };
 
@@ -296,7 +296,7 @@ const createBlog = async (req, res) => {
     }));
   } catch (error) {
     console.error('Error creating blog:', error);
-    res.status(500).json(errorResponse('Failed to create blog', error.message));
+    res.status(500).json(errorResponse('Failed to create blog'));
   }
 };
 
@@ -456,7 +456,7 @@ const updateBlog = async (req, res) => {
     }));
   } catch (error) {
     console.error('Error updating blog:', error);
-    res.status(500).json(errorResponse('Failed to update blog', error.message));
+    res.status(500).json(errorResponse('Failed to update blog'));
   }
 };
 
@@ -491,7 +491,7 @@ const deleteBlog = async (req, res) => {
     res.json(successResponse('Blog deleted successfully'));
   } catch (error) {
     console.error('Error deleting blog:', error);
-    res.status(500).json(errorResponse('Failed to delete blog', error.message));
+    res.status(500).json(errorResponse('Failed to delete blog'));
   }
 };
 

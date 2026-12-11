@@ -8,6 +8,7 @@ require('dotenv').config({ path: path.join(__dirname, '.env'), quiet: true });
 // one redacted JSON line on stdout. Not under Jest, so test output stays as it was.
 const logger = require('./utils/logger');
 if (!process.env.JEST_WORKER_ID) logger.installConsoleBridge();
+const { publicMessage, fail, envelopeMiddleware } = require('./utils/envelope');
 
 const express = require('express');
 const helmet = require('helmet');
@@ -82,6 +83,8 @@ const {
 // MEDIUM-RISK FIX: Request ID correlation middleware (must be early in chain)
 const requestIdMiddleware = require('./middleware/requestId');
 app.use(requestIdMiddleware);
+// Every failure body leaves as { success: false, message, code } (utils/envelope.js, AD-10).
+app.use(envelopeMiddleware);
 
 // CORS: Handle preflight OPTIONS first so response always has Access-Control-* headers
 // (Other middleware may return errors without CORS headers, causing "No 'Access-Control-Allow-Origin'" in browser)
@@ -327,8 +330,7 @@ app.get('/api/oauth2/callback', async (req, res) => {
     console.error('❌ OAuth callback error:', error);
     res.status(500).json({
       success: false,
-      error: 'OAuth callback failed',
-      details: error.message
+      error: 'OAuth callback failed'
     });
   }
 });
@@ -435,8 +437,7 @@ app.get('/api/public/psychologists/:psychologistId/packages', cachePublic(10 * 6
       console.error('Error fetching packages:', packagesError);
       return res.status(500).json({
         success: false,
-        error: 'Failed to fetch packages',
-        message: packagesError.message
+        error: 'Failed to fetch packages'
       });
     }
 
@@ -450,8 +451,7 @@ app.get('/api/public/psychologists/:psychologistId/packages', cachePublic(10 * 6
     console.error('Error getting psychologist packages:', error);
     res.status(500).json({
       success: false,
-      error: 'Internal server error while fetching packages',
-      message: error.message
+      error: 'Internal server error while fetching packages'
     });
   }
 });
@@ -486,16 +486,16 @@ if (process.env.NODE_ENV === 'development' && process.env.ENABLE_DEBUG_ROUTES ==
           clients: clients || [],
           psychologists: psychologists || [],
           errors: {
-            users: usersError?.message,
-            clients: clientsError?.message,
-            psychologists: psychologistsError?.message
+            users: !!usersError, // which reads failed; the error text stays in the log
+            clients: !!clientsError,
+            psychologists: !!psychologistsError
           }
         }
       });
     } catch (error) {
       res.status(500).json({
         success: false,
-        error: error.message
+        error: publicMessage(error)
       });
     }
   });
@@ -526,15 +526,15 @@ if (process.env.NODE_ENV === 'development' && process.env.ENABLE_DEBUG_ROUTES ==
       success: true,
       message: 'Test data cleared successfully',
       errors: {
-        users: usersError?.message,
-        clients: clientsError?.message,
-        psychologists: psychologistsError?.message
+        users: !!usersError, // which reads failed; the error text stays in the log
+        clients: !!clientsError,
+        psychologists: !!psychologistsError
       }
     });
   } catch (error) {
     res.status(500).json({
       success: false,
-      error: error.message
+      error: publicMessage(error)
     });
   }
   });
@@ -582,7 +582,7 @@ if (process.env.NODE_ENV === 'development' && process.env.ENABLE_DEBUG_ROUTES ==
     }
   } catch (error) {
     console.error('Error seeding availability:', error);
-    res.status(500).json({ success: false, error: error.message });
+    res.status(500).json({ success: false, error: publicMessage(error) });
   }
   });
 
@@ -601,7 +601,7 @@ if (process.env.NODE_ENV === 'development' && process.env.ENABLE_DEBUG_ROUTES ==
     if (error) {
       return res.status(500).json({
         success: false,
-        error: error.message
+        error: publicMessage(error)
       });
     }
 
@@ -616,7 +616,7 @@ if (process.env.NODE_ENV === 'development' && process.env.ENABLE_DEBUG_ROUTES ==
   } catch (error) {
     res.status(500).json({
       success: false,
-      error: error.message
+      error: publicMessage(error)
     });
   }
   });
@@ -652,7 +652,7 @@ if (process.env.NODE_ENV === 'development' && process.env.ENABLE_DEBUG_ROUTES ==
     if (error) {
       return res.status(500).json({
         success: false,
-        error: error.message
+        error: publicMessage(error)
       });
     }
 
@@ -669,7 +669,7 @@ if (process.env.NODE_ENV === 'development' && process.env.ENABLE_DEBUG_ROUTES ==
   } catch (error) {
     res.status(500).json({
       success: false,
-      error: error.message
+      error: publicMessage(error)
     });
   }
   });
@@ -747,36 +747,22 @@ app.use('/api/blog-calendar', require('./routes/blogCalendar'));
 app.use('/api/training', require('./routes/training'));
 app.use('/api/refunds', require('./routes/refunds'));
 
-// 404 handler (no path: every request no route answered)
+// 404 handler (no path: every request no route answered). AD-10 envelope; the method and
+// path are not echoed back (story 13.3).
 app.use((req, res) => {
-  res.status(404).json({ 
-    error: 'Route not found',
-    message: `Cannot ${req.method} ${req.originalUrl}`
-  });
+  fail(res, 404, 'Route not found');
 });
 
-// Global error handler
+// Global error handler: one envelope, no exception text in the body (story 13.3, AD-10).
+// The error itself is logged with the request id.
 app.use((err, req, res, next) => {
-  console.error('Error:', err);
-  
-  if (err.name === 'ValidationError') {
-    return res.status(400).json({
-      error: 'Validation Error',
-      message: err.message
-    });
-  }
-  
-  if (err.name === 'UnauthorizedError') {
-    return res.status(401).json({
-      error: 'Unauthorized',
-      message: 'Invalid or expired token'
-    });
-  }
-  
-  res.status(500).json({
-    error: 'Internal Server Error',
-    message: process.env.NODE_ENV === 'development' ? err.message : 'Something went wrong'
-  });
+  const status = err && err.name === 'ValidationError' ? 400 : err && err.name === 'UnauthorizedError' ? 401 : 500;
+  logger.error({ err, method: req.method, route: require('./utils/observability').routePattern(req), status }, 'Request failed');
+  if (res.headersSent) return next(err);
+
+  if (status === 400) return fail(res, 400, 'Please check your input', { error: 'Validation Error' });
+  if (status === 401) return fail(res, 401, 'Invalid or expired token', { error: 'Unauthorized' });
+  return fail(res, 500, 'Something went wrong');
 });
 
 // Last-resort guards: log and keep serving instead of crashing the whole API on one

@@ -66,9 +66,10 @@ function safeLinkUrl(v) {
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 const ok = (res, data, status = 200) => res.status(status).json({ success: true, data });
-const fail = (res, status, message) => res.status(status).json({ success: false, message });
+// One error envelope for every failure (story 13.3, AD-10): { success: false, message, code }.
+const { fail, publicMessage } = require('../utils/envelope');
 const handle = (res, error, what) => {
-  if (error?.status === 400) return fail(res, 400, error.message);
+  if (error?.status === 400) return fail(res, 400, publicMessage(error));
   if (isMissingTable(error)) return fail(res, 503, NOT_READY);
   if (error?.code === '22P02') return fail(res, 400, 'That id is not valid.'); // malformed uuid reached Postgres
   console.error(`tasks: ${what}:`, error?.message || error);

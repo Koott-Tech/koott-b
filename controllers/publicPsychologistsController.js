@@ -97,7 +97,7 @@ async function list(req, res) {
     });
   } catch (error) {
     console.error('Error fetching psychologists:', error.message);
-    res.status(500).json({ success: false, error: 'Failed to fetch psychologists', message: error.message });
+    res.status(500).json({ success: false, error: 'Failed to fetch psychologists' });
   }
 }
 
@@ -177,7 +177,7 @@ async function details(req, res) {
     res.json({ success: true, data: { psychologist: formattedPsychologist } });
   } catch (error) {
     console.error('Error fetching psychologist details:', error.message);
-    res.status(500).json({ success: false, error: 'Failed to fetch psychologist details', message: error.message });
+    res.status(500).json({ success: false, error: 'Failed to fetch psychologist details' });
   }
 }
 

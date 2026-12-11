@@ -136,7 +136,7 @@ describe('GET /api/leads/:id', () => {
     const r = res();
     await getLead({ params: { id: ID }, user: OPS }, r);
     expect(r.statusCode).toBe(404);
-    expect(r.body).toEqual({ success: false, message: 'Lead not found.' });
+    expect(r.body).toEqual({ success: false, message: 'Lead not found.', code: 'NOT_FOUND' });
   });
 
   it('400 for a malformed id, without querying', async () => {

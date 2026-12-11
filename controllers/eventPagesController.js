@@ -39,14 +39,14 @@ const getPublicBySlug = async (req, res) => {
         );
       }
       console.error('getPublicBySlug event_pages:', error);
-      return res.status(500).json(errorResponse('Failed to load event page', error.message));
+      return res.status(500).json(errorResponse('Failed to load event page'));
     }
 
     res.set('Cache-Control', 'public, max-age=60, s-maxage=120');
     res.json(successResponse(mapRowToBackend(row), 'OK'));
   } catch (e) {
     console.error('getPublicBySlug', e);
-    res.status(500).json(errorResponse('Failed to load event page', e.message));
+    res.status(500).json(errorResponse('Failed to load event page'));
   }
 };
 
@@ -69,14 +69,14 @@ const listPublic = async (req, res) => {
         );
       }
       console.error('listPublic event_pages:', error);
-      return res.status(500).json(errorResponse('Failed to list event pages', error.message));
+      return res.status(500).json(errorResponse('Failed to list event pages'));
     }
 
     res.set('Cache-Control', 'public, max-age=60, s-maxage=120');
     res.json(successResponse((data || []).map(mapRowToBackend), 'OK'));
   } catch (e) {
     console.error('listPublic event_pages', e);
-    res.status(500).json(errorResponse('Failed to list event pages', e.message));
+    res.status(500).json(errorResponse('Failed to list event pages'));
   }
 };
 
@@ -99,7 +99,7 @@ const listAdmin = async (req, res) => {
 
     if (error) {
       console.error('listAdmin event_pages:', error);
-      return res.status(500).json(errorResponse('Failed to list event pages', error.message));
+      return res.status(500).json(errorResponse('Failed to list event pages'));
     }
 
     res.json(
@@ -115,7 +115,7 @@ const listAdmin = async (req, res) => {
     );
   } catch (e) {
     console.error('listAdmin event_pages', e);
-    res.status(500).json(errorResponse('Failed to list event pages', e.message));
+    res.status(500).json(errorResponse('Failed to list event pages'));
   }
 };
 
@@ -128,11 +128,11 @@ const getByIdAdmin = async (req, res) => {
       if (error.code === 'PGRST116') {
         return res.status(404).json(errorResponse('Event page not found'));
       }
-      return res.status(500).json(errorResponse('Failed to load event page', error.message));
+      return res.status(500).json(errorResponse('Failed to load event page'));
     }
     res.json(successResponse(mapRowToBackend(data)));
   } catch (e) {
-    res.status(500).json(errorResponse('Failed to load event page', e.message));
+    res.status(500).json(errorResponse('Failed to load event page'));
   }
 };
 
@@ -184,12 +184,12 @@ const createPage = async (req, res) => {
 
     if (error) {
       console.error('createPage event_pages:', error);
-      return res.status(500).json(errorResponse('Failed to create event page', error.message));
+      return res.status(500).json(errorResponse('Failed to create event page'));
     }
 
     res.status(201).json(successResponse(mapRowToBackend(data), 'Created'));
   } catch (e) {
-    res.status(500).json(errorResponse('Failed to create event page', e.message));
+    res.status(500).json(errorResponse('Failed to create event page'));
   }
 };
 
@@ -223,11 +223,11 @@ const updatePage = async (req, res) => {
     const { data, error } = await supabaseAdmin.from('event_pages').update(update).eq('id', id).select('*').single();
 
     if (error) {
-      return res.status(500).json(errorResponse('Failed to update event page', error.message));
+      return res.status(500).json(errorResponse('Failed to update event page'));
     }
     res.json(successResponse(mapRowToBackend(data), 'Updated'));
   } catch (e) {
-    res.status(500).json(errorResponse('Failed to update event page', e.message));
+    res.status(500).json(errorResponse('Failed to update event page'));
   }
 };
 
@@ -236,11 +236,11 @@ const deletePage = async (req, res) => {
     const { id } = req.params;
     const { error } = await supabaseAdmin.from('event_pages').delete().eq('id', id);
     if (error) {
-      return res.status(500).json(errorResponse('Failed to delete', error.message));
+      return res.status(500).json(errorResponse('Failed to delete'));
     }
     res.json(successResponse({ id }, 'Deleted'));
   } catch (e) {
-    res.status(500).json(errorResponse('Failed to delete', e.message));
+    res.status(500).json(errorResponse('Failed to delete'));
   }
 };
 

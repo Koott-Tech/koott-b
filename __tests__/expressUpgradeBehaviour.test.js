@@ -14,6 +14,11 @@
  *     visitor's IP: the address the proxy appended, not whatever the client wrote in front.
  *
  * No network: Supabase is in memory, .env is not read, server.js never listens.
+ *
+ * Story 13.3 (AD-10): every failure body here is now the error envelope
+ * { success: false, message, code } (fields callers read, such as `error`, stay); the
+ * catch-all 404 no longer echoes the method and URL; the error handler's 500 is
+ * { success: false, message: 'Something went wrong', code: 'INTERNAL_ERROR' }.
  */
 jest.mock('dotenv', () => ({ config: () => ({ parsed: {} }) }));
 
@@ -75,7 +80,7 @@ const nextIp = () => `198.51.100.${ipSeq++}`;
 const from = (r, ip = nextIp()) => r.set('X-Forwarded-For', ip);
 
 describe('debug wildcard and the catch-all 404 answer as today', () => {
-  const DEBUG_404 = { error: 'Not found', message: 'Debug endpoints are not available in production' };
+  const DEBUG_404 = { success: false, error: 'Not found', message: 'Debug endpoints are not available in production', code: 'NOT_FOUND' };
 
   it.each([
     ['get', '/api/debug/'],
@@ -96,10 +101,10 @@ describe('debug wildcard and the catch-all 404 answer as today', () => {
     ['post', '/nothing'],
     ['get', '/'],
     ['delete', '/api/x/y/z'],
-  ])('%s %s → the catch-all 404 naming the method and full URL', async (method, url) => {
+  ])('%s %s → the catch-all 404 in the AD-10 envelope (no method or URL echoed)', async (method, url) => {
     const res = await from(request(srv)[method](url));
     expect(res.status).toBe(404);
-    expect(res.body).toEqual({ error: 'Route not found', message: `Cannot ${method.toUpperCase()} ${url}` });
+    expect(res.body).toEqual({ success: false, message: 'Route not found', code: 'NOT_FOUND' });
   });
 });
 
@@ -112,9 +117,9 @@ describe('query strings parse as on Express 4 (qs: nested keys and [] arrays)', 
 });
 
 describe('a write sent with no body answers as today (validation error, not a 500)', () => {
-  const emailRequired = { success: false, message: 'Email is required', error: null, statusCode: 400 };
+  const emailRequired = { success: false, message: 'Email is required', error: null, statusCode: 400, code: 'BAD_REQUEST' };
   const loginInvalid = expect.objectContaining({ error: 'Validation Error', message: 'Please check your input' });
-  const phoneInvalid = { success: false, message: 'Please enter a valid mobile number.' };
+  const phoneInvalid = { success: false, message: 'Please enter a valid mobile number.', code: 'BAD_REQUEST' };
 
   it.each([
     ['/api/auth/forgot-password', emailRequired],
@@ -138,12 +143,12 @@ describe('a write sent with no body answers as today (validation error, not a 50
   it('a staff write with no body → its own 400 (POST /api/documents)', async () => {
     const res = await from(request(srv).post('/api/documents').set('Authorization', `Bearer ${marketingToken()}`));
     expect(res.status).toBe(400);
-    expect(res.body).toEqual({ success: false, message: 'Give the document a name.' });
+    expect(res.body).toEqual({ success: false, message: 'Give the document a name.', code: 'BAD_REQUEST' });
   });
 });
 
 describe('a throwing handler reaches the error handler: 500, generic message, no stack', () => {
-  const GENERIC_500 = { error: 'Internal Server Error', message: 'Something went wrong' };
+  const GENERIC_500 = { success: false, message: 'Something went wrong', code: 'INTERNAL_ERROR' };
   const noInternals = (res) => {
     expect(res.text).not.toMatch(/hunter2|internal\.js|\bat \//);
     expect(res.body.stack).toBeUndefined();
@@ -220,19 +225,19 @@ describe('uploads accept a valid file and refuse an oversized or wrong-type one'
     it('a text file → 500 generic (fileFilter error)', async () => {
       const res = await upload('/api/admin/upload/image', Buffer.from('hello'), 'notes.txt', 'text/plain');
       expect(res.status).toBe(500);
-      expect(res.body).toEqual({ error: 'Internal Server Error', message: 'Something went wrong' });
+      expect(res.body).toEqual({ success: false, message: 'Something went wrong', code: 'INTERNAL_ERROR' });
     });
 
     it('over 5 MB with a Content-Length → 413 before the upload is read', async () => {
       const res = await upload('/api/admin/upload/image', Buffer.alloc(6 * MB), 'big.png', 'image/png');
       expect(res.status).toBe(413);
-      expect(res.body).toEqual({ error: 'Request too large', message: 'Request size exceeds 5MB limit', maxSize: '5MB' });
+      expect(res.body).toEqual({ success: false, error: 'Request too large', message: 'Request size exceeds 5MB limit', maxSize: '5MB', code: 'PAYLOAD_TOO_LARGE' });
     });
 
     it('over 15 MB sent chunked → multer\'s limit → 500 generic', async () => {
       const res = await chunkedUpload('/api/admin/upload/image', Buffer.alloc(16 * MB), 'huge.png', 'image/png');
       expect(res.status).toBe(500);
-      expect(res.body).toEqual({ error: 'Internal Server Error', message: 'Something went wrong' });
+      expect(res.body).toEqual({ success: false, message: 'Something went wrong', code: 'INTERNAL_ERROR' });
     });
   });
 
@@ -247,7 +252,7 @@ describe('uploads accept a valid file and refuse an oversized or wrong-type one'
     it('a text file → 400 naming the allowed types', async () => {
       const res = await upload('/api/documents', Buffer.from('hello'), 'notes.txt', 'text/plain', { title: 'Notes' });
       expect(res.status).toBe(400);
-      expect(res.body).toEqual({ success: false, message: 'PDF, Word or image files only.' });
+      expect(res.body).toEqual({ success: false, message: 'PDF, Word or image files only.', code: 'BAD_REQUEST' });
       expect(fake.rows('staff_documents')).toHaveLength(0);
     });
 
@@ -259,7 +264,7 @@ describe('uploads accept a valid file and refuse an oversized or wrong-type one'
     it('over 15 MB sent chunked → 400 "Files can be up to 15 MB."', async () => {
       const res = await chunkedUpload('/api/documents', Buffer.alloc(16 * MB), 'huge.png', 'image/png', { title: 'Huge' });
       expect(res.status).toBe(400);
-      expect(res.body).toEqual({ success: false, message: 'Files can be up to 15 MB.' });
+      expect(res.body).toEqual({ success: false, message: 'Files can be up to 15 MB.', code: 'BAD_REQUEST' });
       expect(fake.rows('staff_documents')).toHaveLength(0);
     });
   });
@@ -268,7 +273,7 @@ describe('uploads accept a valid file and refuse an oversized or wrong-type one'
 // ── rate limits ──────────────────────────────────────────────────────────────
 describe('rate limits: per client IP, and the visitor\'s IP behind one proxy hop', () => {
   // The auth limiter (middleware/security.js): 5 failed attempts per 15 minutes per IP + email.
-  const AUTH_429 = { error: 'Too many authentication attempts', message: 'Too many login attempts. Please try again in 15 minutes.', retryAfter: '15 minutes' };
+  const AUTH_429 = { success: false, error: 'Too many authentication attempts', message: 'Too many login attempts. Please try again in 15 minutes.', retryAfter: '15 minutes', code: 'RATE_LIMITED' };
   const badLogin = (xff) => request(srv).post('/api/auth/login').set('X-Forwarded-For', xff).send({ email: 'not-an-email', password: 'x' });
 
   it('the 6th failed login from one IP → 429; a second IP is not limited', async () => {
@@ -303,7 +308,7 @@ describe('rate limits: per client IP, and the visitor\'s IP behind one proxy hop
     expect(new Set(results)).toEqual(new Set([404]));
     const over = await miss();
     expect(over.status).toBe(429);
-    expect(over.body).toEqual({ error: 'Too many requests', message: 'Rate limit exceeded. Please try again later.', retryAfter: '15 minutes' });
+    expect(over.body).toEqual({ success: false, error: 'Too many requests', message: 'Rate limit exceeded. Please try again later.', retryAfter: '15 minutes', code: 'RATE_LIMITED' });
     expect(over.headers['ratelimit-limit']).toBe('500');
     expect((await request(srv).get('/api/no-such-route').set('X-Forwarded-For', nextIp()).set('User-Agent', 'upgrade-test')).status).toBe(404);
   }, 60000);

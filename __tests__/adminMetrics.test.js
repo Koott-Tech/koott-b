@@ -171,6 +171,6 @@ describe('GET /admin/metrics', () => {
     await m.getMetrics({ query: { from: '2026-11-01', to: '2026-11-30' }, user: { role: 'admin' } }, r);
     spy.mockRestore();
     expect(r.statusCode).toBe(500);
-    expect(r.body).toEqual({ success: false, message: 'Could not load the numbers.' });
+    expect(r.body).toEqual({ success: false, message: 'Could not load the numbers.', code: 'INTERNAL_ERROR' });
   });
 });
