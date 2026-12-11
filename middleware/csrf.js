@@ -91,5 +91,53 @@ const validateCSRF = (req, res, next) => {
   });
 };
 
+/** Is this Origin / Referer value one of ALLOWED_ORIGINS (compared as URL origins)? */
+const isListedOrigin = (value, allowedOrigins) => {
+  if (!value) return false;
+  let host;
+  try {
+    host = new URL(value).origin;
+  } catch (_) {
+    return false;
+  }
+  if (host === 'null') return false;
+  return allowedOrigins.some((allowed) => {
+    try {
+      return new URL(allowed).origin === host;
+    } catch (_) {
+      return allowed === host;
+    }
+  });
+};
+
+/**
+ * Every write that carries the session cookie must come from a listed origin (story 10.2,
+ * requirement 5; AD-12). A POST, PUT, PATCH or DELETE with the koott_session cookie and an
+ * Origin not in ALLOWED_ORIGINS gets 403; with no Origin, its Referer must be listed; with
+ * neither, 403. Without the cookie nothing changes here: a Bearer caller (tests, scripts)
+ * carries its own credential, which a browser never attaches for another site. Mounted
+ * app-wide in server.js, before the routes.
+ */
+const requireListedOriginForSessionCookie = (req, res, next) => {
+  if (!['POST', 'PUT', 'DELETE', 'PATCH'].includes(req.method)) return next();
+  if (!require('../utils/sessionCookie').hasSessionCookie(req)) return next();
+  const p = req.path || '';
+  if (p === '/api/payment/webhook' || p.startsWith('/api/payment/webhook/')) return next();
+
+  const allowedOrigins = env.ALLOWED_ORIGINS || [];
+  const origin = req.headers.origin;
+  const listed = origin ? isListedOrigin(origin, allowedOrigins) : isListedOrigin(req.headers.referer, allowedOrigins);
+  if (listed) return next();
+
+  require('../utils/logger').warn(
+    { event: 'csrf.session-cookie-refused', method: req.method, path: p, hasOrigin: !!origin },
+    'A write carrying the session cookie came from an origin that is not listed',
+  );
+  return res.status(403).json({ error: 'Forbidden', message: 'CSRF validation failed' });
+};
+
 module.exports = validateCSRF;
+module.exports.validateCSRF = validateCSRF;
+module.exports.requireListedOriginForSessionCookie = requireListedOriginForSessionCookie;
+module.exports.isListedOrigin = isListedOrigin;
 

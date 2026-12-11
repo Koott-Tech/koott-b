@@ -109,10 +109,13 @@ const ALLOWED_HEADERS = [
 
 app.use((req, res, next) => {
   const origin = req.headers.origin;
+  // Credentials (the session cookie) only for a listed origin (story 10.2, AD-12): an
+  // unlisted one gets neither Allow-Origin nor Allow-Credentials.
+  res.setHeader('Vary', 'Origin');
   if (ALLOWED_ORIGINS.includes(origin)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
   }
-  res.setHeader('Access-Control-Allow-Credentials', 'true');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, PATCH, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', ALLOWED_HEADERS.join(', '));
   res.setHeader('Access-Control-Max-Age', '86400');
@@ -122,6 +125,9 @@ app.use((req, res, next) => {
   }
   next();
 });
+
+// A write carrying the session cookie must come from a listed origin (middleware/csrf.js).
+app.use(validateCSRF.requireListedOriginForSessionCookie);
 
 // Security middleware stack
 app.use(helmet({
