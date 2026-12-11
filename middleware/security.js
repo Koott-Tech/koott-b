@@ -91,6 +91,10 @@ const createRateLimiters = () => {
     standardHeaders: true,
     legacyHeaders: false,
     skipSuccessfulRequests: true,
+    // Login attempts only: a GET (GET /api/auth/profile) reads a session and guesses no
+    // password. koott-f's server reads the role there for every staff page, from one IP for
+    // every visitor, so five expired cookies must not lock staff out (story 10.3).
+    skip: (req) => req.method === 'GET',
     keyGenerator: (req) => {
       return `auth-${clientIp(req)}-${req.body?.email || 'unknown'}`;
     }
