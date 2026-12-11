@@ -4,6 +4,9 @@
  * (story 10.3, requirement 8; SB-24; migration 0045), as utils/phoneVerification.js does: no
  * row holds the plain code, and a resend makes a new code (the old one cannot be read back),
  * keeping the row's tries and expiry. The old `otp` column is no longer written or read.
+ * One pending code per address AND flow (story 10.5, requirement 3; SB-18): a send replaces
+ * only the pending code of its own verification_type, so a registration send never wipes a
+ * client's pending password-reset code.
  * Logs carry no email and no code (AD-21).
  */
 const crypto = require('crypto');
@@ -73,12 +76,13 @@ class EmailVerificationService {
     try {
       logger.info({ event: 'email-code.send', verificationType }, 'Sending an email code');
 
-      // The address's active code, if any: a resend keeps its tries and its expiry (as when
-      // the same row was re-sent), but gets a new code.
+      // The address's active code of this flow, if any: a resend keeps its tries and its
+      // expiry (as when the same row was re-sent), but gets a new code.
       const { data: existing } = await supabaseAdmin
         .from('email_verifications')
         .select('id, attempts, expires_at, verification_type')
         .eq('email', email)
+        .eq('verification_type', verificationType)
         .eq('is_verified', false)
         .gt('expires_at', new Date().toISOString())
         .order('created_at', { ascending: false })
@@ -99,12 +103,13 @@ class EmailVerificationService {
         ? carry.expires_at
         : new Date(Date.now() + this.OTP_EXPIRY_MINUTES * 60 * 1000).toISOString();
 
-      // One unverified code per address: the old one (and any expired one) is deleted, so it
-      // can no longer be used or read back.
+      // One unverified code per address and flow: the old one (and any expired one) of this
+      // flow is deleted, so it can no longer be used or read back. Other flows' codes stay.
       await supabaseAdmin
         .from('email_verifications')
         .delete()
         .eq('email', email)
+        .eq('verification_type', verificationType)
         .eq('is_verified', false);
 
       const { data: verification, error: verificationError } = await supabaseAdmin
