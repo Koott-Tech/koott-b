@@ -16,7 +16,7 @@ const { supabaseAdmin } = require('../config/supabase');
 const { getRecurringBlocksForPsychologist, filterSlotsByRecurringBlocks } = require('./recurringBlocksHelper');
 const sessionSlots = require('./sessionSlots');
 
-const { recordSlotChange } = require('./slotEvents');
+const { recordSlotChanges } = require('./slotEvents');
 const DAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const DEFAULT_WORKING_HOURS = {
   days: Object.fromEntries(DAY_KEYS.map((k) => [k, [{ start: '08:00', end: '22:00' }]])),
@@ -208,51 +208,59 @@ async function saveWorkingHours(psychologistId, input) {
   const stamp = new Date().toISOString();
   const fresh = [];
   let updatedDays = 0;
+  // Existing days: one update per distinct (slots, open) shape, and their slot events in one
+  // write (story 12.3, CH-18; was an update and an event write per day).
+  const updateGroups = new Map(); // JSON shape -> { time_slots, is_available, days: [{ id, date }] }
   for (const date of dates) {
     const time_slots = filterSlotsByRecurringBlocks(slotsForDate(psych, date), date, blocks);
     const is_available = time_slots.length > 0;
     const id = idByDate.get(date);
     if (id) {
-      const { error } = await supabaseAdmin
-        .from('availability')
-        .update({ time_slots, is_available, updated_at: stamp })
-        .eq('id', id);
-      if (error) console.error(`working hours: could not update ${date}:`, error.message);
-      else {
-        updatedDays += 1;
-        // Changing working hours rewrites three weeks of days at once. Only the
-        // hours that actually moved are recorded, so a day that was already
-        // correct does not register as having been opened again.
-        await recordSlotChange({
-          psychologistId, date,
-          before: slotsByDate.get(date) || [],
-          after: time_slots,
-          actor: 'admin',
-          source: 'workingHours.saveWorkingHours',
-        });
-      }
+      const key = JSON.stringify([time_slots, is_available]);
+      if (!updateGroups.has(key)) updateGroups.set(key, { time_slots, is_available, days: [] });
+      updateGroups.get(key).days.push({ id, date });
     } else {
       fresh.push({ psychologist_id: psychologistId, date, time_slots, is_available, created_at: stamp, updated_at: stamp });
       newDays.push({ date, time_slots });
     }
   }
+  const changes = [];
+  for (const { time_slots, is_available, days } of updateGroups.values()) {
+    const { error } = await supabaseAdmin
+      .from('availability')
+      .update({ time_slots, is_available, updated_at: stamp })
+      .in('id', days.map((d) => d.id));
+    if (error) console.error(`working hours: could not update ${days.length} day(s):`, error.message);
+    else {
+      updatedDays += days.length;
+      // Changing working hours rewrites three weeks of days at once. Only the
+      // hours that actually moved are recorded, so a day that was already
+      // correct does not register as having been opened again.
+      days.forEach(({ date }) => changes.push({
+        psychologistId, date,
+        before: slotsByDate.get(date) || [],
+        after: time_slots,
+        actor: 'admin',
+        source: 'workingHours.saveWorkingHours',
+      }));
+    }
+  }
+  if (changes.length) await recordSlotChanges(changes);
   let createdDays = 0;
   if (fresh.length) {
     const { error } = await supabaseAdmin.from('availability').insert(fresh);
     if (error) console.error('working hours: could not add days:', error.message);
     else {
       createdDays = fresh.length;
-      for (const day of newDays) {
-        await recordSlotChange({
-          psychologistId,
-          date: day.date,
-          before: [],
-          after: day.time_slots,
-          actor: 'admin',
-          source: 'workingHours.saveWorkingHours',
-          isNewDay: true,
-        });
-      }
+      await recordSlotChanges(newDays.map((day) => ({
+        psychologistId,
+        date: day.date,
+        before: [],
+        after: day.time_slots,
+        actor: 'admin',
+        source: 'workingHours.saveWorkingHours',
+        isNewDay: true,
+      })));
     }
   }
 

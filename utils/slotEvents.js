@@ -85,14 +85,22 @@ async function recordSlotChange({
   psychologistId, date, before = [], after = [],
   actor = 'system', actorId = null, source = null, isNewDay = false,
 }) {
-  if (!psychologistId || !date) return { recorded: 0 };
+  return writeEvents(slotChangeRows({ psychologistId, date, before, after, actor, actorId, source, isNewDay }));
+}
+
+/** The slot_events rows recordSlotChange writes, without writing them ([] when nothing moved). */
+function slotChangeRows({
+  psychologistId, date, before = [], after = [],
+  actor = 'system', actorId = null, source = null, isNewDay = false,
+}) {
+  if (!psychologistId || !date) return [];
 
   const was = uniqueTimes(before);
   const now = uniqueTimes(after);
 
   const added = [...now].filter((t) => !was.has(t));
   const removed = [...was].filter((t) => !now.has(t));
-  if (!added.length && !removed.length) return { recorded: 0 };
+  if (!added.length && !removed.length) return [];
 
   // One instant for the whole change, so a day opened in one action groups
   // together and the dedupe index can do its job.
@@ -100,11 +108,15 @@ async function recordSlotChange({
   const slotDate = String(date).slice(0, 10);
   const base = { psychologist_id: psychologistId, slot_date: slotDate, actor, actor_id: actorId, source, occurred_at: occurredAt };
 
-  const rows = [
+  return [
     ...added.map((slot_time) => ({ ...base, slot_time, event: isNewDay ? 'created' : 'opened' })),
     ...removed.map((slot_time) => ({ ...base, slot_time, event: 'closed' })),
   ];
-  return writeEvents(rows);
+}
+
+/** Several days' changes in one write (story 12.3, CH-18): recordSlotChange for each, at once. */
+async function recordSlotChanges(changes) {
+  return writeEvents((changes || []).flatMap(slotChangeRows));
 }
 
 /**
@@ -154,6 +166,8 @@ async function currentSlots(psychologistId, date) {
 
 module.exports = {
   recordSlotChange,
+  recordSlotChanges,
+  slotChangeRows,
   recordSlotBooking,
   currentSlots,
   toSqlTime,

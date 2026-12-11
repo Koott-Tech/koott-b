@@ -3145,6 +3145,10 @@ const updatePsychologist = async (req, res) => {
     // Handle availability if provided
     if (updateData.availability && Array.isArray(updateData.availability)) {
       try {
+        // One read for every date, one update per distinct slot list, one insert (story 12.3,
+        // CH-18; was a read and a write per date). A date given twice ends with its last
+        // slots, as the per-date loop left it.
+        const slotsByDate = new Map();
         for (const avail of updateData.availability) {
           if (!avail.date || !avail.timeSlots) continue;
 
@@ -3157,37 +3161,55 @@ const updatePsychologist = async (req, res) => {
           ];
 
           if (timeSlotsArray.length === 0) continue;
+          slotsByDate.delete(avail.date);
+          slotsByDate.set(avail.date, timeSlotsArray);
+        }
 
-          // Check if availability already exists for this date
-          const { data: existingAvailability } = await supabaseAdmin
+        const dates = [...slotsByDate.keys()];
+        if (dates.length) {
+          const { data: existingRows } = await supabaseAdmin
             .from('availability')
-            .select('id')
+            .select('id, date')
             .eq('psychologist_id', psychologistId)
-            .eq('date', avail.date)
-            .single();
+            .in('date', dates);
+          // .single() per date treated two rows for a date as none: kept.
+          const rowsByDate = new Map();
+          (existingRows || []).forEach((r) => rowsByDate.set(r.date, [...(rowsByDate.get(r.date) || []), r.id]));
+          const idByDate = new Map([...rowsByDate].filter(([, ids]) => ids.length === 1).map(([d, ids]) => [d, ids[0]]));
 
-          if (existingAvailability) {
-            // Update existing availability
-            await supabaseAdmin
-              .from('availability')
-              .update({
-                time_slots: timeSlotsArray,
-                is_available: true,
-                updated_at: new Date().toISOString()
-              })
-              .eq('id', existingAvailability.id);
-          } else {
-            // Create new availability
-            await supabaseAdmin
-              .from('availability')
-              .insert({
+          const stamp = new Date().toISOString();
+          const updates = new Map(); // JSON of the slots -> { time_slots, ids }
+          const inserts = [];
+          for (const [date, timeSlotsArray] of slotsByDate) {
+            const existingId = idByDate.get(date);
+            if (existingId) {
+              const key = JSON.stringify(timeSlotsArray);
+              if (!updates.has(key)) updates.set(key, { time_slots: timeSlotsArray, ids: [] });
+              updates.get(key).ids.push(existingId);
+            } else {
+              inserts.push({
                 psychologist_id: psychologistId,
-                date: avail.date,
+                date,
                 time_slots: timeSlotsArray,
                 is_available: true,
-                created_at: new Date().toISOString(),
-                updated_at: new Date().toISOString()
+                created_at: stamp,
+                updated_at: stamp
               });
+            }
+          }
+          for (const { time_slots, ids } of updates.values()) {
+            await supabaseAdmin
+              .from('availability')
+              .update({ time_slots, is_available: true, updated_at: stamp })
+              .in('id', ids);
+          }
+          if (inserts.length) {
+            // If the one insert fails, each row on its own, as before, so one bad date does not
+            // cost the others theirs.
+            const { error: batchError } = await supabaseAdmin.from('availability').insert(inserts);
+            if (batchError) {
+              for (const row of inserts) await supabaseAdmin.from('availability').insert(row);
+            }
           }
         }
         console.log(`✅ [ADMIN] Updated availability for ${updateData.availability.length} dates`);

@@ -112,22 +112,29 @@ async function convertLeadsForClients(clientIds, { reason = 'Booked a session' }
 
 /** The writing half: convert these open leads to the client, closing their call tasks. */
 async function convertFoundLeads(c, mine, reason) {
-  {
-    let n = 0;
-    const now = new Date().toISOString();
-    for (const l of mine) {
-      const { data: done } = await supabaseAdmin.from('leads').update({
-        stage: 'converted', client_id: c.id, converted_at: now, stage_changed_at: now, updated_at: now,
-        meta: { ...(l.meta || {}), converted_automatically: reason },
-      }).eq('id', l.id).in('stage', OPEN_STAGES).select('id');
-      if (done && done.length) {
-        n += 1;
-        await supabaseAdmin.from('tasks').update({ status: 'done', completed_at: now, updated_at: now })
-          .eq('auto_key', `lead_call:${l.id}`).not('status', 'in', '(done,cancelled)');
-      }
-    }
-    return n;
+  // One leads update per distinct meta (leads with the same meta share one), then one tasks
+  // update for every lead that converted (story 12.3, CH-18; was one of each per lead). Each
+  // update still applies only while the lead is open, so the same leads convert.
+  const now = new Date().toISOString();
+  const byMeta = new Map();
+  for (const l of mine) {
+    const meta = { ...(l.meta || {}), converted_automatically: reason };
+    const key = JSON.stringify(meta);
+    if (!byMeta.has(key)) byMeta.set(key, { meta, ids: [] });
+    byMeta.get(key).ids.push(l.id);
   }
+  const converted = [];
+  for (const { meta, ids } of byMeta.values()) {
+    const { data: done } = await supabaseAdmin.from('leads').update({
+      stage: 'converted', client_id: c.id, converted_at: now, stage_changed_at: now, updated_at: now, meta,
+    }).in('id', ids).in('stage', OPEN_STAGES).select('id');
+    (done || []).forEach((d) => converted.push(d.id));
+  }
+  if (converted.length) {
+    await supabaseAdmin.from('tasks').update({ status: 'done', completed_at: now, updated_at: now })
+      .in('auto_key', converted.map((leadId) => `lead_call:${leadId}`)).not('status', 'in', '(done,cancelled)');
+  }
+  return converted.length;
 }
 
 /** A paid booking: this client's open leads are converted (matched by client, phone or email). */

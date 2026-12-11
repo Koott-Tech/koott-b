@@ -891,139 +891,130 @@ const syncGoogleCalendar = async (req, res) => {
     // An instant's IST day and minute: the one helper in utils/istDate (story 12.3).
     const toIST = require('../utils/istDate').istParts;
 
-    for (const event of syncResult.externalEvents) {
+    // Which IST days an event covers, and from which minute to which (no database). The same
+    // rules as before: the UTC-date multi-day test and the 23:59 / 00:00 day edges.
+    const planEvent = (event) => {
+      // Convert event start and end times to IST explicitly
+      const eventStartIST = toIST(event.start);
+      const eventEndIST = toIST(event.end);
+
+      if (!eventStartIST || !eventEndIST) {
+        return { skip: `⚠️ Could not convert event "${event.title}" to IST` };
+      }
+
+      const eventDate = eventStartIST.dateStr;
+      const eventTime = `${String(eventStartIST.hour).padStart(2, '0')}:${String(eventStartIST.minute).padStart(2, '0')}`;
+      const normalizedEventTime = normalizeTimeTo24Hour(eventTime);
+
+      if (!normalizedEventTime) {
+        return { skip: `⚠️ Could not normalize event time: ${eventTime} for event ${event.title}` };
+      }
+
+      // Calculate event duration in minutes from midnight in IST
+      const eventStartMinutes = eventStartIST.minutesFromMidnight;
+      let eventEndMinutes = eventEndIST.minutesFromMidnight;
+
+      // Handle events that span midnight or multiple days
+      const startDateStr = new Date(event.start).toISOString().split('T')[0];
+      const endDateStr = new Date(event.end).toISOString().split('T')[0];
+      const isMultiDayEvent = startDateStr !== endDateStr;
+
+      // Process multi-day events for both start and end dates
+      const datesToProcess = [];
+      if (isMultiDayEvent) {
+        // For start date: block from event start time until end of day
+        datesToProcess.push({ date: eventStartIST.dateStr, startMinutes: eventStartMinutes, endMinutes: 24 * 60 - 1 });
+        // For end date: block from start of day until event end time
+        if (eventEndIST.dateStr !== eventStartIST.dateStr) {
+          datesToProcess.push({ date: eventEndIST.dateStr, startMinutes: 0, endMinutes: eventEndIST.minutesFromMidnight });
+        }
+      } else {
+        // Single-day event
+        if (eventEndMinutes < eventStartMinutes) eventEndMinutes += 24 * 60;
+        datesToProcess.push({ date: eventDate, startMinutes: eventStartMinutes, endMinutes: eventEndMinutes });
+      }
+      return { datesToProcess, isMultiDayEvent };
+    };
+
+    // Every day's availability in one read (story 12.3, CH-18; was one read per event per
+    // day). Events are then applied in order to these rows in memory, so a later event sees
+    // what an earlier one closed, exactly as when each re-read the row; each changed day is
+    // written once at the end. A day with two rows was skipped (.single()) and still is.
+    const plans = syncResult.externalEvents.map((event) => { try { return planEvent(event); } catch (_) { return null; } });
+    const allDates = [...new Set(plans.flatMap((p) => (p && p.datesToProcess ? p.datesToProcess.map((d) => d.date) : [])))];
+    const rowsByDate = new Map();
+    for (let i = 0; i < allDates.length; i += 100) {
+      const { data: rows } = await supabaseAdmin
+        .from('availability')
+        .select('id, date, time_slots')
+        .eq('psychologist_id', psychologist_id)
+        .in('date', allDates.slice(i, i + 100));
+      (rows || []).forEach((r) => rowsByDate.set(r.date, rowsByDate.has(r.date) ? null : r));
+    }
+    const changedRows = new Map(); // id -> row (its time_slots already updated)
+
+    // Helper function to convert slot time to minutes from midnight
+    const slotToMinutes = (slotStr) => {
+      const normalizedSlot = normalizeTimeTo24Hour(slotStr);
+      if (!normalizedSlot) return null;
+      const [hours, minutes] = normalizedSlot.split(':').map(Number);
+      return hours * 60 + minutes;
+    };
+
+    syncResult.externalEvents.forEach((event, eventIndex) => {
       try {
-        // Convert event start and end times to IST explicitly
-        const eventStartIST = toIST(event.start);
-        const eventEndIST = toIST(event.end);
-        
-        if (!eventStartIST || !eventEndIST) {
-          console.warn(`⚠️ Could not convert event "${event.title}" to IST`);
-          continue;
+        const plan = plans[eventIndex] || planEvent(event);
+        if (plan.skip) {
+          console.warn(plan.skip);
+          return;
         }
-        
-        const eventDate = eventStartIST.dateStr;
-        const eventTime = `${String(eventStartIST.hour).padStart(2, '0')}:${String(eventStartIST.minute).padStart(2, '0')}`;
-        const normalizedEventTime = normalizeTimeTo24Hour(eventTime);
-        
-        if (!normalizedEventTime) {
-          console.warn(`⚠️ Could not normalize event time: ${eventTime} for event ${event.title}`);
-          continue;
-        }
-        
-        // Calculate event duration in minutes from midnight in IST
-        let eventStartMinutes = eventStartIST.minutesFromMidnight;
-        let eventEndMinutes = eventEndIST.minutesFromMidnight;
-        
-        // Handle events that span midnight or multiple days
-        const startDate = new Date(event.start);
-        const endDate = new Date(event.end);
-        const startDateStr = startDate.toISOString().split('T')[0];
-        const endDateStr = endDate.toISOString().split('T')[0];
-        const isMultiDayEvent = startDateStr !== endDateStr;
-        
-        // Process multi-day events for both start and end dates
-        const datesToProcess = [];
-        if (isMultiDayEvent) {
-          // For start date: block from event start time until end of day
-          datesToProcess.push({
-            date: eventStartIST.dateStr,
-            startMinutes: eventStartMinutes,
-            endMinutes: 24 * 60 - 1 // End of day (23:59)
-          });
-          
-          // For end date: block from start of day until event end time
-          if (eventEndIST.dateStr !== eventStartIST.dateStr) {
-            datesToProcess.push({
-              date: eventEndIST.dateStr,
-              startMinutes: 0, // Start of day (00:00)
-              endMinutes: eventEndIST.minutesFromMidnight
-            });
-          }
-        } else {
-          // Single-day event
-        if (eventEndMinutes < eventStartMinutes) {
-          eventEndMinutes = eventEndMinutes + (24 * 60);
-        }
-          datesToProcess.push({
-            date: eventDate,
-            startMinutes: eventStartMinutes,
-            endMinutes: eventEndMinutes
-          });
-        }
-        
+        const { datesToProcess, isMultiDayEvent } = plan;
+
         // Process each date affected by the event
         for (const dateInfo of datesToProcess) {
-        // Get current availability for this date
-        // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
-        const { data: availability } = await supabaseAdmin
-          .from('availability')
-          .select('id, time_slots')
-          .eq('psychologist_id', psychologist_id)
-            .eq('date', dateInfo.date)
-          .single();
+          const availability = rowsByDate.get(dateInfo.date);
+          if (!availability) continue;
 
-        if (availability) {
-          // Helper function to convert slot time to minutes from midnight
-          const slotToMinutes = (slotStr) => {
-            const normalizedSlot = normalizeTimeTo24Hour(slotStr);
-            if (!normalizedSlot) return null;
-            
-            const [hours, minutes] = normalizedSlot.split(':').map(Number);
-            return hours * 60 + minutes;
-          };
-          
           // Remove ALL conflicting time slots that fall within the event duration
           const slotsToBlock = [];
           const updatedSlots = availability.time_slots.filter(slot => {
             const slotMinutes = slotToMinutes(slot);
-            
+
             if (slotMinutes === null) {
               return true; // Keep slots we can't parse
             }
-            
-              // Check if slot overlaps with event duration for this date
-            // Slots are typically 1 hour long (60 minutes)
-            // We need to check if the slot INTERVAL overlaps with the event INTERVAL
-            // Slot: [slotMinutes, slotMinutes + 60)
-            // Event: [dateInfo.startMinutes, dateInfo.endMinutes)
+
+            // Slot: [slotMinutes, slotMinutes + 60); event: [startMinutes, endMinutes).
             // Overlap occurs if: slotStart < eventEnd AND slotEnd > eventStart
             const SLOT_DURATION_MINUTES = 60; // 1-hour slots
             const slotEndMinutes = slotMinutes + SLOT_DURATION_MINUTES;
             const overlaps = slotMinutes < dateInfo.endMinutes && slotEndMinutes > dateInfo.startMinutes;
-            
+
             if (overlaps) {
               slotsToBlock.push(slot);
               return false; // Remove this slot
             }
-            
+
             return true; // Keep this slot
           });
-          
+
           if (slotsToBlock.length > 0) {
-            // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
-            await supabaseAdmin
-              .from('availability')
-              .update({ 
-                time_slots: updatedSlots,
-                updated_at: new Date().toISOString()
-              })
-              .eq('id', availability.id);
+            availability.time_slots = updatedSlots;
+            changedRows.set(availability.id, availability);
 
             // Add all blocked slots to the report
             slotsToBlock.forEach(slot => {
               blockedSlots.push({
-                  date: dateInfo.date,
+                date: dateInfo.date,
                 time: slot,
                 reason: event.title
               });
             });
-            
-              const startTimeStr = `${Math.floor(dateInfo.startMinutes/60)}:${String(dateInfo.startMinutes%60).padStart(2,'0')}`;
-              const endTimeStr = `${Math.floor(dateInfo.endMinutes/60)}:${String(dateInfo.endMinutes%60).padStart(2,'0')}`;
-              const multiDayNote = isMultiDayEvent ? ` (multi-day event)` : '';
-              console.log(`✅ Blocked ${slotsToBlock.length} time slot(s) on ${dateInfo.date} due to external event "${event.title}" (${startTimeStr} - ${endTimeStr})${multiDayNote}`);
-            }
+
+            const startTimeStr = `${Math.floor(dateInfo.startMinutes/60)}:${String(dateInfo.startMinutes%60).padStart(2,'0')}`;
+            const endTimeStr = `${Math.floor(dateInfo.endMinutes/60)}:${String(dateInfo.endMinutes%60).padStart(2,'0')}`;
+            const multiDayNote = isMultiDayEvent ? ` (multi-day event)` : '';
+            console.log(`✅ Blocked ${slotsToBlock.length} time slot(s) on ${dateInfo.date} due to external event "${event.title}" (${startTimeStr} - ${endTimeStr})${multiDayNote}`);
           }
         }
       } catch (error) {
@@ -1033,6 +1024,18 @@ const syncGoogleCalendar = async (req, res) => {
           error: error.message
         });
       }
+    });
+
+    // Each changed day written once, with what every event left it.
+    for (const row of changedRows.values()) {
+      // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
+      await supabaseAdmin
+        .from('availability')
+        .update({
+          time_slots: row.time_slots,
+          updated_at: new Date().toISOString()
+        })
+        .eq('id', row.id);
     }
 
     res.json(

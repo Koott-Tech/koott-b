@@ -1854,16 +1854,24 @@ const getAvailablePsychologists = async (req, res) => {
     // Filter by availability if date is provided
     if (date) {
       const availablePsychologists = [];
-      
-      for (const psychologist of psychologists) {
+
+      // Every therapist's row for the date in one read per 100 (story 12.3, CH-18; was one
+      // read per therapist). Two rows for one therapist counted as none (.single()): kept.
+      const ids = (psychologists || []).map((p) => p.id);
+      const rowsById = new Map();
+      for (let i = 0; i < ids.length; i += 100) {
         // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
-        const { data: availability } = await supabaseAdmin
+        const { data: rows } = await supabaseAdmin
           .from('availability')
-          .select('time_slots')
-          .eq('psychologist_id', psychologist.id)
+          .select('psychologist_id, time_slots')
+          .in('psychologist_id', ids.slice(i, i + 100))
           .eq('date', date)
-          .eq('is_available', true)
-          .single();
+          .eq('is_available', true);
+        (rows || []).forEach((r) => rowsById.set(r.psychologist_id, rowsById.has(r.psychologist_id) ? null : r));
+      }
+
+      for (const psychologist of psychologists) {
+        const availability = rowsById.get(psychologist.id);
 
         if (availability && availability.time_slots.length > 0) {
           psychologist.available_slots = availability.time_slots;
@@ -4343,7 +4351,35 @@ const getFreeAssessmentAvailabilityForReschedule = async (req, res) => {
 
     // Process availability data
     const availabilityData = {};
-    
+
+    // Bookings for every configured date with slots: one read per table, paged past
+    // PostgREST's 1000-row cap (story 12.3, CH-18; was two reads per date).
+    const flatSlots = (obj) => Object.values(obj || {}).filter(Array.isArray).flat();
+    const bookedDates = (dateConfigs || []).filter((c) => flatSlots(c.time_slots).length > 0).map((c) => c.date);
+    const sessionsByDate = new Map();
+    const assessmentsByDate = new Map();
+    if (bookedDates.length) {
+      const { fetchAll } = require('../utils/fetchAll');
+      const group = (rows, into) => (rows || []).forEach((r) => into.set(r.scheduled_date, [...(into.get(r.scheduled_date) || []), r]));
+      const [allSessions, allAssessments] = await Promise.all([
+        fetchAll(() => supabaseAdmin
+          .from('sessions')
+          .select('id, scheduled_date, scheduled_time')
+          .in('scheduled_date', bookedDates)
+          .eq('session_type', 'free_assessment')
+          .in('status', ['booked', 'rescheduled', 'confirmed'])
+          .order('id', { ascending: true })).catch(() => []),
+        fetchAll(() => supabaseAdmin
+          .from('free_assessments')
+          .select('id, scheduled_date, scheduled_time')
+          .in('scheduled_date', bookedDates)
+          .eq('status', 'booked')
+          .order('id', { ascending: true })).catch(() => []),
+      ]);
+      group(allSessions, sessionsByDate);
+      group(allAssessments, assessmentsByDate);
+    }
+
     for (const config of dateConfigs || []) {
       const date = config.date;
       const timeSlotsObj = config.time_slots || {};
@@ -4365,19 +4401,9 @@ const getFreeAssessmentAvailabilityForReschedule = async (req, res) => {
         continue;
       }
       
-      // Get existing bookings for this date
-      const { data: bookedSessions } = await supabaseAdmin
-        .from('sessions')
-        .select('scheduled_time')
-        .eq('scheduled_date', date)
-        .eq('session_type', 'free_assessment')
-        .in('status', ['booked', 'rescheduled', 'confirmed']);
-
-      const { data: bookedAssessments } = await supabaseAdmin
-        .from('free_assessments')
-        .select('scheduled_time')
-        .eq('scheduled_date', date)
-        .eq('status', 'booked');
+      // Existing bookings for this date (read above for every date at once)
+      const bookedSessions = sessionsByDate.get(date) || [];
+      const bookedAssessments = assessmentsByDate.get(date) || [];
 
       // Count bookings per time slot
       const bookingCounts = {};
