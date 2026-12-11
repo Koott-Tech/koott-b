@@ -8,8 +8,8 @@ const path = require('path');
 const { runtimeFiles, read } = require('./support/envTestKit.cjs');
 const { A, ACTIONS, PROTECTED_ACTIONS, CLASSES, RECORD_VERBS, isKnown, classOf, isProtected } = require('../utils/auditActions');
 
-// The three helpers that pass an action through; their callers are what is scanned.
-const PASS_THROUGH = ['utils/auditLogger.js', 'utils/accessLog.js', 'middleware/auditMiddleware.js'];
+// The helpers that pass an action through; their callers are what is scanned.
+const PASS_THROUGH = ['utils/auditLogger.js', 'utils/accessLog.js', 'middleware/auditMiddleware.js', 'utils/clinicalReadAudit.js'];
 
 /** The text of a call from its opening parenthesis to the matching one. */
 function callText(src, openIdx) {
@@ -47,6 +47,9 @@ function auditWrites() {
     each(/\blogRequest\(/g, (args) => (args.split(',')[1] || '(none)').trim(), constantOk);
     each(/\blogAccess\(/g, (args) => (args.match(/\baction:\s*([^,\n}]+)/) || [])[1] || '(none)', verbOk);
     each(/\blogOnSuccess\(/g, (args) => (args.split(',')[0] || '(none)').trim(), verbOk);
+    // reads of clinical data (story 11.1): logClinicalRead(req, AUDIT.X, …), auditClinicalReadOnSuccess(AUDIT.X, …)
+    each(/\blogClinicalRead\(/g, (args) => (args.split(',')[1] || '(none)').trim(), constantOk);
+    each(/\bauditClinicalReadOnSuccess\(/g, (args) => (args.split(',')[0] || '(none)').trim(), constantOk);
   });
   return out;
 }

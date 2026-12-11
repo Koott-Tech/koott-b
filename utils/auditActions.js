@@ -17,8 +17,9 @@
  *   isKnown(name), classOf(name), isProtected(name)
  *
  * A new audit write adds its action here first; a test scans every audit write and fails on a
- * free-text or unknown name. Story 11.1 adds the reads of clinical data. A read entry records
- * who, which record and when, never the clinical content.
+ * free-text or unknown name. Story 11.1 added the reads of clinical data (written through
+ * utils/clinicalReadAudit). A read entry records who, which record and when, never the
+ * clinical content.
  */
 
 /** AD-20's protected classes (user, 2026-12-08). */
@@ -60,6 +61,15 @@ const LIST = [
   ['SESSION_RESCHEDULED', 'SESSION_RESCHEDULED', C.BOOKING],
   ['SESSION_DELETED', 'SESSION_DELETED', C.BOOKING],
   ['SESSION_CANCELLED', 'SESSION_CANCELLED', C.BOOKING],
+
+  // ── Reads of clinical data (story 11.1; AD-20): someone outside the care opened a record.
+  //    Details name the record (conversation, client, session, alert list) and counts only:
+  //    never message text, summaries, notes, reports or alert text (utils/clinicalReadAudit). ──
+  ['CONVERSATION_MESSAGES_READ', 'CONVERSATION_MESSAGES_READ', C.CLINICAL_READ], // an admin / superadmin read a therapy chat
+  ['CLIENT_SESSION_HISTORY_READ', 'CLIENT_SESSION_HISTORY_READ', C.CLINICAL_READ], // a client's completed-session history
+  ['PRIVATE_NOTES_UNLOCKED', 'PRIVATE_NOTES_UNLOCKED', C.CLINICAL_READ], // a therapist's notes password checked (15 min)
+  ['PRIVATE_NOTES_READ', 'PRIVATE_NOTES_READ', C.CLINICAL_READ], // one session's private notes read
+  ['SAFETY_ALERTS_READ', 'SAFETY_ALERTS_READ', C.CLINICAL_READ], // the safety alert list (JSON or CSV)
 
   // ── Role and access ──
   ['UPDATE_USER_ROLE', 'UPDATE_USER_ROLE', C.ACCESS],

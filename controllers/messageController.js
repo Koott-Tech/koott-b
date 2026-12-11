@@ -1,6 +1,38 @@
-const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 const { successResponse, errorResponse } = require('../utils/helpers');
+const { fail } = require('../utils/envelope');
+const logger = require('../utils/logger');
+const { A: AUDIT } = require('../utils/auditActions');
+const { logClinicalRead } = require('../utils/clinicalReadAudit');
+
+/**
+ * Who may open a therapy chat (story 11.1, requirement 1; SB-03; AD-14). Denied by default:
+ * only the conversation's client and therapist, plus admin and superadmin (kept, held for
+ * the user: their reads of a conversation's messages are audited, requirement 9). Every
+ * other role (operations, finance, hr, marketing, staff, anything new) gets 403 before
+ * anything is read or written.
+ */
+const CHAT_ROLES = ['client', 'psychologist'];
+const CHAT_OVERSIGHT_ROLES = ['admin', 'superadmin'];
+const mayUseChats = (role) => CHAT_ROLES.includes(role) || CHAT_OVERSIGHT_ROLES.includes(role);
+const denyChat = (res) => fail(res, 403, 'Access denied', 'FORBIDDEN');
+
+/**
+ * 'party' when the caller is the row's client or therapist, 'oversight' for admin and
+ * superadmin, null when denied (or { notFound: true } when the client has no profile).
+ * `row` is a conversation or a session: both carry client_id and psychologist_id.
+ */
+async function chatAccess(req, row) {
+  const role = req.user && req.user.role;
+  if (role === 'client') {
+    const clientId = await resolveClientId(req);
+    if (!clientId) return { notFound: true };
+    return row.client_id === clientId ? 'party' : null;
+  }
+  if (role === 'psychologist') return row.psychologist_id === req.user.id ? 'party' : null;
+  if (CHAT_OVERSIGHT_ROLES.includes(role)) return 'oversight';
+  return null;
+}
 
 /**
  * Resolve client ID from request user
@@ -47,10 +79,7 @@ const getConversations = async (req, res) => {
       if (!clientId) {
         return res.status(404).json(errorResponse('Client profile not found'));
       }
-      
-      if (env.NODE_ENV !== 'production') {
-        console.log('🔍 Using client ID for conversations:', clientId);
-      }
+
 
       // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
       const { data, error } = await supabaseAdmin
@@ -88,7 +117,7 @@ const getConversations = async (req, res) => {
 
     res.json(successResponse('Conversations retrieved successfully', { conversations }));
   } catch (error) {
-    console.error('Error getting conversations:', error);
+    logger.error({ event: 'messages.conversations-failed', err: error }, 'Error getting conversations');
     res.status(500).json(errorResponse('Failed to get conversations'));
   }
 };
@@ -96,12 +125,10 @@ const getConversations = async (req, res) => {
 // Get messages for a conversation
 const getMessages = async (req, res) => {
   try {
+    if (!mayUseChats(req.user.role)) return denyChat(res);
     const { conversationId } = req.params;
-    const userId = req.user.id;
-    const userRole = req.user.role;
 
-    // Verify user has access to this conversation
-    // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
+    // Use supabaseAdmin to bypass RLS (backend service, access checked below)
     const { data: conversation, error: convError } = await supabaseAdmin
       .from('conversations')
       .select('*')
@@ -112,27 +139,10 @@ const getMessages = async (req, res) => {
       return res.status(404).json(errorResponse('Conversation not found'));
     }
 
-    // Check if user has access to this conversation
-    if (userRole === 'client') {
-      const clientId = await resolveClientId(req);
-      if (!clientId) {
-        return res.status(404).json(errorResponse('Client profile not found'));
-      }
-      
-      console.log('🔍 Checking access - Conversation client_id:', conversation.client_id, 'User client_id:', clientId);
-      
-      if (conversation.client_id !== clientId) {
-        console.log('❌ Access denied: client ID mismatch');
-        return res.status(403).json(errorResponse('Access denied'));
-      }
-    } else if (userRole === 'psychologist') {
-      if (conversation.psychologist_id !== userId) {
-        return res.status(403).json(errorResponse('Access denied'));
-      }
-    }
+    const access = await chatAccess(req, conversation);
+    if (access && access.notFound) return res.status(404).json(errorResponse('Client profile not found'));
+    if (!access) return denyChat(res);
 
-    // Get messages
-    // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
     const { data: messages, error } = await supabaseAdmin
       .from('messages')
       .select('*')
@@ -141,9 +151,16 @@ const getMessages = async (req, res) => {
 
     if (error) throw error;
 
+    // Someone outside the conversation read it (requirement 9): who, which conversation, when.
+    if (access === 'oversight') {
+      await logClinicalRead(req, AUDIT.CONVERSATION_MESSAGES_READ, 'conversation', conversationId, {
+        messages: (messages || []).length,
+      });
+    }
+
     res.json(successResponse('Messages retrieved successfully', { messages }));
   } catch (error) {
-    console.error('Error getting messages:', error);
+    logger.error({ event: 'messages.read-failed', err: error }, 'Error getting messages');
     res.status(500).json(errorResponse('Failed to get messages'));
   }
 };
@@ -151,6 +168,7 @@ const getMessages = async (req, res) => {
 // Send a message
 const sendMessage = async (req, res) => {
   try {
+    if (!mayUseChats(req.user.role)) return denyChat(res);
     const { conversationId } = req.params;
     const { content, messageType = 'text' } = req.body;
     const userId = req.user.id;
@@ -160,8 +178,6 @@ const sendMessage = async (req, res) => {
       return res.status(400).json(errorResponse('Message content is required'));
     }
 
-    // Optimized: Single query to verify access and get conversation
-    // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
     const { data: conversation, error: convError } = await supabaseAdmin
       .from('conversations')
       .select('id, client_id, psychologist_id')
@@ -172,27 +188,10 @@ const sendMessage = async (req, res) => {
       return res.status(404).json(errorResponse('Conversation not found'));
     }
 
-    // Check if user has access to this conversation
-    if (userRole === 'client') {
-      const clientId = await resolveClientId(req);
-      if (!clientId) {
-        return res.status(404).json(errorResponse('Client profile not found'));
-      }
-      
-      console.log('🔍 Checking access for sendMessage - Conversation client_id:', conversation.client_id, 'User client_id:', clientId);
-      
-      if (conversation.client_id !== clientId) {
-        console.log('❌ Access denied for sendMessage: client ID mismatch');
-        return res.status(403).json(errorResponse('Access denied'));
-      }
-    } else if (userRole === 'psychologist') {
-      if (conversation.psychologist_id !== userId) {
-        return res.status(403).json(errorResponse('Access denied'));
-      }
-    }
+    const access = await chatAccess(req, conversation);
+    if (access && access.notFound) return res.status(404).json(errorResponse('Client profile not found'));
+    if (!access) return denyChat(res);
 
-    // Create message and update conversation in a single transaction
-    // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
     const { data: message, error } = await supabaseAdmin
       .from('messages')
       .insert([{
@@ -208,17 +207,15 @@ const sendMessage = async (req, res) => {
     if (error) throw error;
 
     // Update conversation last_message_at (non-blocking)
-    // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
     supabaseAdmin
       .from('conversations')
       .update({ last_message_at: new Date().toISOString() })
       .eq('id', conversationId)
-      .then(() => {}) // Fire and forget
-      .catch(err => console.error('Failed to update conversation timestamp:', err));
+      .then(() => {}, (err) => logger.warn({ event: 'messages.timestamp-failed', err, conversationId }, 'Failed to update conversation timestamp'));
 
     res.json(successResponse('Message sent successfully', { message }));
   } catch (error) {
-    console.error('Error sending message:', error);
+    logger.error({ event: 'messages.send-failed', err: error }, 'Error sending message');
     res.status(500).json(errorResponse('Failed to send message'));
   }
 };
@@ -226,12 +223,10 @@ const sendMessage = async (req, res) => {
 // Mark messages as read
 const markAsRead = async (req, res) => {
   try {
+    if (!mayUseChats(req.user.role)) return denyChat(res);
     const { conversationId } = req.params;
-    const userId = req.user.id;
     const userRole = req.user.role;
 
-    // Verify user has access to this conversation
-    // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
     const { data: conversation, error: convError } = await supabaseAdmin
       .from('conversations')
       .select('*')
@@ -242,26 +237,10 @@ const markAsRead = async (req, res) => {
       return res.status(404).json(errorResponse('Conversation not found'));
     }
 
-    // Check if user has access to this conversation
-    if (userRole === 'client') {
-      const clientId = await resolveClientId(req);
-      if (!clientId) {
-        return res.status(404).json(errorResponse('Client profile not found'));
-      }
-      
-      console.log('🔍 Checking access for markAsRead - Conversation client_id:', conversation.client_id, 'User client_id:', clientId);
-      
-      if (conversation.client_id !== clientId) {
-        console.log('❌ Access denied for markAsRead: client ID mismatch');
-        return res.status(403).json(errorResponse('Access denied'));
-      }
-    } else if (userRole === 'psychologist') {
-      if (conversation.psychologist_id !== userId) {
-        return res.status(403).json(errorResponse('Access denied'));
-      }
-    }
+    const access = await chatAccess(req, conversation);
+    if (access && access.notFound) return res.status(404).json(errorResponse('Client profile not found'));
+    if (!access) return denyChat(res);
 
-    // Mark messages as read
     const { error } = await supabaseAdmin
       .from('messages')
       .update({ is_read: true })
@@ -272,61 +251,34 @@ const markAsRead = async (req, res) => {
 
     res.json(successResponse('Messages marked as read'));
   } catch (error) {
-    console.error('Error marking messages as read:', error);
+    logger.error({ event: 'messages.mark-read-failed', err: error }, 'Error marking messages as read');
     res.status(500).json(errorResponse('Failed to mark messages as read'));
   }
 };
 
-// Create new conversation
+// Create new conversation (from a session)
 const createConversation = async (req, res) => {
   try {
+    if (!mayUseChats(req.user.role)) return denyChat(res);
     const { sessionId } = req.body;
-    const userId = req.user.id;
-    const userRole = req.user.role;
-
-    console.log('=== CREATE CONVERSATION DEBUG ===');
-    console.log('Session ID:', sessionId);
-    console.log('User ID:', userId);
-    console.log('User Role:', userRole);
 
     if (!sessionId) {
       return res.status(400).json(errorResponse('Session ID is required'));
     }
 
-    // Get session details
     const { data: session, error: sessionError } = await supabaseAdmin
       .from('sessions')
       .select('client_id, psychologist_id')
       .eq('id', sessionId)
       .single();
 
-    console.log('Session lookup - ID:', session?.id, 'Error:', sessionError ? 'Yes' : 'No');
-
     if (sessionError || !session) {
       return res.status(404).json(errorResponse('Session not found'));
     }
 
-    // Verify user has access to this session
-    if (userRole === 'client') {
-      const clientId = await resolveClientId(req);
-      if (!clientId) {
-        return res.status(404).json(errorResponse('Client profile not found'));
-      }
-      
-      console.log('Client lookup - Using client ID:', clientId);
-      console.log('Session client_id:', session.client_id);
-
-      if (session.client_id !== clientId) {
-        console.log('Access denied: client ID mismatch. Session client_id:', session.client_id, 'User client_id:', clientId);
-        return res.status(403).json(errorResponse('Access denied'));
-      }
-    } else if (userRole === 'psychologist') {
-      console.log('Psychologist ID check:', userId, 'vs', session.psychologist_id);
-      if (session.psychologist_id !== userId) {
-        console.log('Access denied: psychologist ID mismatch');
-        return res.status(403).json(errorResponse('Access denied'));
-      }
-    }
+    const access = await chatAccess(req, session);
+    if (access && access.notFound) return res.status(404).json(errorResponse('Client profile not found'));
+    if (!access) return denyChat(res);
 
     // Check if conversation already exists
     const { data: existingConversation } = await supabaseAdmin
@@ -338,11 +290,9 @@ const createConversation = async (req, res) => {
       .single();
 
     if (existingConversation) {
-      console.log('Conversation already exists:', existingConversation);
       return res.json(successResponse('Conversation already exists', { conversationId: existingConversation.id }));
     }
 
-    // Create new conversation
     const { data: conversation, error } = await supabaseAdmin
       .from('conversations')
       .insert([{
@@ -353,15 +303,11 @@ const createConversation = async (req, res) => {
       .select('*')
       .single();
 
-    if (error) {
-      console.error('Error creating conversation:', error);
-      throw error;
-    }
+    if (error) throw error;
 
-    console.log('New conversation created:', conversation);
     res.json(successResponse('Conversation created successfully', { conversation }));
   } catch (error) {
-    console.error('Error creating conversation:', error);
+    logger.error({ event: 'messages.create-conversation-failed', err: error }, 'Error creating conversation');
     res.status(500).json(errorResponse('Failed to create conversation'));
   }
 };
