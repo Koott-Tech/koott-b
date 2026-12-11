@@ -21,7 +21,7 @@ const { fail } = require('../utils/envelope');
 const storage = require('../utils/storage');
 const auditLogger = require('../utils/auditLogger');
 const logger = require('../utils/logger');
-const { A } = require('../utils/auditActions');
+const { A: AUDIT } = require('../utils/auditActions');
 const { logClinicalRead } = require('../utils/clinicalReadAudit');
 
 const router = express.Router();
@@ -48,11 +48,11 @@ function target(req) {
 
 async function audit(req, bucket, key) {
   if (bucket === 'session-attachments') {
-    await logClinicalRead(req, A.SESSION_ATTACHMENT_OPENED, 'session_attachment', key, { bucket });
+    await logClinicalRead(req, AUDIT.SESSION_ATTACHMENT_OPENED, 'session_attachment', key, { bucket });
     return;
   }
   try {
-    await auditLogger.logRequest(req, A.PAYMENT_PROOF_OPENED, 'payment_proof', key, { bucket });
+    await auditLogger.logRequest(req, AUDIT.PAYMENT_PROOF_OPENED, 'payment_proof', key, { bucket });
   } catch (err) {
     logger.error({ event: 'audit.payment-proof-failed', err }, 'A payment proof opening could not be audited');
   }
