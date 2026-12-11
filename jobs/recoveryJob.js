@@ -17,74 +17,6 @@ const { getSlotLockByOrderId, updateSlotLockStatus } = require('../services/slot
 const { createSessionFromSlotLock } = require('../services/sessionCreationService');
 const userInteractionLogger = require('../utils/userInteractionLogger');
 
-let advisoryLockUnavailableLogged = false;
-
-/**
- * Acquire distributed lock for recovery job
- * Uses database-based advisory lock to prevent concurrent execution across instances
- * @param {string} lockKey - Lock identifier
- * @param {number} timeoutSeconds - Lock timeout in seconds (default: 300 = 5 minutes) - currently unused, reserved for future TTL implementation
- * @returns {Promise<{acquired: boolean, lockId?: string}>}
- */
-const acquireDistributedLock = async (lockKey = 'recovery_job', timeoutSeconds = 300) => {
-  // Note: timeoutSeconds parameter is reserved for future TTL/timeout implementation
-  // Currently PostgreSQL advisory locks are released when the connection closes or explicitly unlocked
-  try {
-    // Use PostgreSQL advisory lock (pg_advisory_lock) for distributed locking
-    // Lock ID is derived from lockKey hash
-    const crypto = require('crypto');
-    const lockId = parseInt(crypto.createHash('sha256').update(lockKey).digest('hex').substring(0, 8), 16) % 2147483647;
-    
-    // Try to acquire lock (non-blocking)
-    const { data, error } = await supabaseAdmin.rpc('pg_try_advisory_lock', {
-      lock_id: lockId
-    });
-    
-    if (error) {
-      const functionNotFound = error.code === '42883' || error.code === 'PGRST202' ||
-        (error.message && error.message.includes('Could not find the function'));
-      if (functionNotFound) {
-        // Function doesn't exist or not exposed by PostgREST - fail-safe: don't allow concurrent runs
-        if (!advisoryLockUnavailableLogged) {
-          advisoryLockUnavailableLogged = true;
-          console.error('❌ CRITICAL: pg_try_advisory_lock not available. Recovery job will not run to prevent concurrent execution. Run supabase-advisory-lock-functions.sql in Supabase SQL Editor to enable distributed locking.');
-        }
-        return { acquired: false, lockId: null }; // Fail-safe: prevent execution
-      }
-      console.error('❌ Error acquiring distributed lock:', error);
-      return { acquired: false };
-    }
-    
-    // RPC returns boolean indicating if lock was acquired
-    const acquired = data === true || data === 'true' || (typeof data === 'object' && data?.acquired === true);
-    
-    // Do not use setTimeout to auto-unlock; only releaseDistributedLock in the job's finally block should release the lock (avoids releasing a lock held by another instance).
-    return { acquired, lockId: acquired ? String(lockId) : null };
-  } catch (error) {
-    console.error('❌ Exception acquiring distributed lock:', error);
-    return { acquired: false };
-  }
-};
-
-/**
- * Release distributed lock
- * @param {string} lockId - Lock ID returned from acquireDistributedLock
- * @returns {Promise<void>}
- */
-const releaseDistributedLock = async (lockId) => {
-  if (!lockId) return; // No lock to release (fallback mode)
-  
-  try {
-    await supabaseAdmin.rpc('pg_advisory_unlock', { lock_id: parseInt(lockId) });
-  } catch (error) {
-    const ignore = error.code === '42883' || error.code === 'PGRST202' ||
-      (error.message && error.message.includes('Could not find the function'));
-    if (!ignore) {
-      console.error('❌ Error releasing distributed lock:', error);
-    }
-  }
-};
-
 /**
  * Run recovery job
  * 
@@ -94,22 +26,10 @@ const releaseDistributedLock = async (lockId) => {
  * @returns {Promise<Object>} { success: boolean, processed: number, errors: number }
  */
 const runRecoveryJob = async () => {
-  // Acquire distributed lock to prevent concurrent execution
-  const lockResult = await acquireDistributedLock('recovery_job', 300); // 5 minute timeout
-  
-  if (!lockResult.acquired) {
-    if (env.NODE_ENV !== 'production') {
-      console.log('⏸️ Recovery job already running in another instance, skipping');
-    }
-    return {
-      success: true,
-      processed: 0,
-      errors: 0,
-      skipped: true,
-      reason: 'Lock already held by another instance'
-    };
-  }
-  
+  // One run at a time across workers: the worker holds this job's advisory lock on its own
+  // Postgres connection for the whole run (jobs/lock.js, story 13.4b). The old
+  // lock through a Supabase rpc called a function production never had, so this job never ran
+  // there (production fix 5637cd9), and PostgREST's pooled connections cannot hold one anyway.
   try {
     // Only log in non-production to reduce log noise
     if (env.NODE_ENV !== 'production') {
@@ -401,9 +321,6 @@ const runRecoveryJob = async () => {
       errors: 1,
       error: error.message
     };
-  } finally {
-    // Always release distributed lock
-    await releaseDistributedLock(lockResult.lockId);
   }
 };
 

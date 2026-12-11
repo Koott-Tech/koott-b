@@ -165,8 +165,8 @@ describe('requirement 7: DATABASE_URL', () => {
     expect(env.template()).toMatch(/^# .*127\.0\.0\.1:54322.*\nDATABASE_URL=$/m);
   });
 
-  it('no runtime file opens a pg connection (AD-15: only the worker and the migration runner will)', () => {
+  it('no runtime file opens a pg connection but the worker\'s job lock (AD-15: the worker and the migration runner only)', () => {
     const found = runtimeFiles().filter((rel) => /require\(['"]pg['"]\)/.test(read(rel)));
-    expect(found).toEqual([]);
+    expect(found).toEqual([path.join('jobs', 'lock.js')]);
   });
 });

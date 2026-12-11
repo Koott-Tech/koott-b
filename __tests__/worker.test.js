@@ -82,6 +82,7 @@ describe('scheduling', () => {
     const handlers = {};
     const { tasks, shutdown } = worker.startWorker({
       cron: fakeCron,
+      lock: null,
       runner,
       log: silent,
       onSignal: (sig, fn) => { handlers[sig] = fn; },
@@ -113,7 +114,7 @@ describe('SIGTERM', () => {
     const fakeCron = { createTask: () => ({ start() {}, stop() { stops.push(true); } }) };
     const handlers = {};
     const exit = jest.fn();
-    worker.startWorker({ jobs: [job], cron: fakeCron, runner, log: silent, onSignal: (sig, fn) => { handlers[sig] = fn; }, exit });
+    worker.startWorker({ jobs: [job], cron: fakeCron, lock: null, runner, log: silent, onSignal: (sig, fn) => { handlers[sig] = fn; }, exit });
     return { job, runner, stops, handlers, exit };
   };
 
@@ -143,6 +144,13 @@ describe('SIGTERM', () => {
   });
 });
 
-it('the settings check is the API one', () => {
-  expect(worker.workerProblems()).toEqual(require('../config/env').check());
+it('the settings check is the API one, plus DATABASE_URL', () => {
+  const api = require('../config/env').check();
+  expect(worker.workerProblems().filter((p) => p.name !== 'DATABASE_URL')).toEqual(api.filter((p) => p.name !== 'DATABASE_URL'));
+});
+
+it('closes the lock connection when it stops', async () => {
+  const lock = { end: jest.fn(async () => {}) };
+  await worker.stopWorker({ tasks: [], runner: createRunner({ log: silent }), lock, log: silent });
+  expect(lock.end).toHaveBeenCalledTimes(1);
 });
