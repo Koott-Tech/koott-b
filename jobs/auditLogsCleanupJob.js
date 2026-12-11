@@ -1,40 +1,52 @@
 /**
- * Audit Logs Cleanup Job
- * 
- * Automatically deletes audit logs older than 1 week.
- * Runs weekly to keep the database clean.
- * 
- * This job:
- * - Deletes logs older than 7 days
- * - Runs weekly: `audit-logs-cleanup` in jobs/registry.js, Sunday 03:00 IST, in
- *   `node worker.js` (story 13.4b); never at boot
- * - Logs cleanup statistics
+ * Audit Logs Cleanup Job (story 13.4b; AD-20; port of koott-backend 1b0351b)
+ *
+ * Deletes general audit entries older than AUDIT_LOG_RETENTION_DAYS (default 30) and
+ * protected ones (utils/auditActions.js: booking and session changes, role and access,
+ * clinical reads, money, sign-in, settings) older than AUDIT_LOG_PROTECTED_RETENTION_DAYS
+ * (default 365). Nothing else.
+ *
+ * Runs weekly: `audit-logs-cleanup` in jobs/registry.js, Sunday 03:00 IST, in
+ * `node worker.js`; never at boot. No other code path deletes audit rows (a test checks).
  */
 
+const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
+const { PROTECTED_ACTIONS } = require('../utils/auditActions');
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const BATCH_SIZE = 1000;
+
+/**
+ * The one PostgREST `or` filter both the count and the delete use, so they cannot disagree
+ * about what is eligible: general entries past the general cutoff, protected entries past the
+ * protected cutoff. Action names are double-quoted (two contain dots).
+ */
+function retentionFilter(now = new Date()) {
+  const generalCutoff = new Date(now.getTime() - env.AUDIT_LOG_RETENTION_DAYS * DAY_MS).toISOString();
+  const protectedCutoff = new Date(now.getTime() - env.AUDIT_LOG_PROTECTED_RETENTION_DAYS * DAY_MS).toISOString();
+  const list = `(${PROTECTED_ACTIONS.map((a) => `"${a}"`).join(',')})`;
+  return `and(timestamp.lt.${generalCutoff},action.not.in.${list}),and(timestamp.lt.${protectedCutoff},action.in.${list})`;
+}
 
 /**
  * Run cleanup job
- * 
- * Deletes audit logs older than 1 week (7 days)
- * 
+ *
+ * @param {{ now?: Date }} [opts] the instant retention is counted from (tests)
  * @returns {Promise<Object>} { success: boolean, deleted: number, error?: string }
  */
-const runAuditLogsCleanup = async () => {
+const runAuditLogsCleanup = async ({ now = new Date() } = {}) => {
   try {
     console.log('🧹 Starting audit logs cleanup job...');
     const startTime = Date.now();
-
-    // Calculate cutoff date (7 days ago)
-    const oneWeekAgo = new Date();
-    oneWeekAgo.setDate(oneWeekAgo.getDate() - 7);
-    const cutoffDate = oneWeekAgo.toISOString();
+    const filter = retentionFilter(now);
+    console.log(`🧹 Audit retention: ${env.AUDIT_LOG_RETENTION_DAYS} days general, ${env.AUDIT_LOG_PROTECTED_RETENTION_DAYS} days for ${PROTECTED_ACTIONS.length} protected actions`);
 
     // First, count how many logs will be deleted
     const { count, error: countError } = await supabaseAdmin
       .from('audit_logs')
       .select('*', { count: 'exact', head: true })
-      .lt('timestamp', cutoffDate);
+      .or(filter);
 
     if (countError) {
       console.error('❌ Error counting audit logs:', countError);
@@ -48,17 +60,16 @@ const runAuditLogsCleanup = async () => {
     const logsToDelete = count || 0;
 
     if (logsToDelete === 0) {
-      console.log('✅ No audit logs to clean up (all logs are within 1 week)');
+      console.log('✅ No audit logs to clean up (all within retention)');
       return {
         success: true,
         deleted: 0
       };
     }
 
-    console.log(`📋 Found ${logsToDelete} audit log(s) older than 1 week`);
+    console.log(`📋 Found ${logsToDelete} audit log(s) past retention`);
 
     // Batched deletion to avoid long transactions/timeouts
-    const BATCH_SIZE = 1000;
     let totalDeleted = 0;
     let hasMore = true;
 
@@ -66,7 +77,7 @@ const runAuditLogsCleanup = async () => {
       const { data: deletedRows, error: deleteError } = await supabaseAdmin
         .from('audit_logs')
         .delete()
-        .lt('timestamp', cutoffDate)
+        .or(filter)
         .limit(BATCH_SIZE)
         .select('id');
 
@@ -103,5 +114,6 @@ const runAuditLogsCleanup = async () => {
 };
 
 module.exports = {
-  runAuditLogsCleanup
+  runAuditLogsCleanup,
+  retentionFilter
 };

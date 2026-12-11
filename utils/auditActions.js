@@ -1,0 +1,130 @@
+/**
+ * Every action koott-b writes to the audit log, in one list (story 13.4b; AD-20). Each is
+ * marked with its AD-20 protected class, or null for a general entry. The audit-log cleanup
+ * (jobs/auditLogsCleanupJob.js) keeps general entries AUDIT_LOG_RETENTION_DAYS (default 30)
+ * and protected ones AUDIT_LOG_PROTECTED_RETENTION_DAYS (default 365).
+ *
+ *   const { A } = require('../utils/auditActions');
+ *   auditLogger.logAction({ ..., action: A.FINANCE_EXPENSE_CREATED, ... });
+ *   auditLogger.logRequest(req, A.UPDATE_USER_ROLE, 'user', id, details);
+ *   logAccess(req, { action: 'viewed', ... })   // record-of-access verbs: RECORD_VERBS
+ *
+ *   A                  { KEY: 'stored action name' } for every action
+ *   ACTIONS            { 'stored action name': class | null }
+ *   PROTECTED_ACTIONS  the stored names whose class is not null (the cleanup's filter)
+ *   CLASSES            the AD-20 protected classes
+ *   RECORD_VERBS       { verb: 'RECORD_<VERB>' } for utils/accessLog
+ *   isKnown(name), classOf(name), isProtected(name)
+ *
+ * A new audit write adds its action here first; a test scans every audit write and fails on a
+ * free-text or unknown name. Story 11.1 adds the reads of clinical data. A read entry records
+ * who, which record and when, never the clinical content.
+ */
+
+/** AD-20's protected classes (user, 2026-12-08). */
+const CLASSES = Object.freeze({
+  BOOKING: 'booking', // booking and session changes
+  ACCESS: 'access', // role and access changes
+  CLINICAL_READ: 'clinical-read', // reads of clinical data
+  MONEY: 'money',
+  SIGN_IN: 'sign-in', // sign-in and account security
+  PERSONAL_DATA: 'personal-data', // personal-data lifecycle
+  SETTINGS: 'settings', // settings that change behaviour
+});
+
+const C = CLASSES;
+const GENERAL = null;
+
+// [key, stored name, class]. The stored name is what audit_logs.action holds; it never
+// changes once written, or the cleanup and the history readers lose the old rows.
+const LIST = [
+  // ── Record of access (utils/accessLog: RECORD_<verb>, with resource client | lead |
+  //    session | staff | assessment_session) ──
+  // Booking and session changes are RECORD_CHANGED rows on resource 'session' (status,
+  // therapist, date, time; transfers, cancels, no-shows, reverts), as are role changes
+  // ('staff') and staff edits of a client's details ('client'): all protected.
+  ['RECORD_CHANGED', 'RECORD_CHANGED', C.BOOKING],
+  // Who opened a client's record, drawer, timeline or a session: protected with the reads of
+  // clinical data, so "who opened this client" can be answered for a year.
+  ['RECORD_VIEWED', 'RECORD_VIEWED', C.CLINICAL_READ],
+  ['RECORD_CREATED', 'RECORD_CREATED', GENERAL], // a lead created
+  ['RECORD_CONVERTED', 'RECORD_CONVERTED', GENERAL], // a lead converted to a client
+
+  // ── Booking changes written by the old backend (koott-backend 1b0351b's seven protected
+  //    actions). koott-b does not write these; they are kept here so that, once the worker
+  //    runs against production's database, its existing rows keep their 365 days. ──
+  ['WIX_BOOKING_RESCHEDULED', 'WIX_BOOKING_RESCHEDULED', C.BOOKING],
+  ['WIX_BOOKING_TRANSFERRED', 'WIX_BOOKING_TRANSFERRED', C.BOOKING],
+  ['WIX_BOOKING_EDITED', 'WIX_BOOKING_EDITED', C.BOOKING],
+  ['SESSION_UPDATED', 'SESSION_UPDATED', C.BOOKING],
+  ['SESSION_RESCHEDULED', 'SESSION_RESCHEDULED', C.BOOKING],
+  ['SESSION_DELETED', 'SESSION_DELETED', C.BOOKING],
+  ['SESSION_CANCELLED', 'SESSION_CANCELLED', C.BOOKING],
+
+  // ── Role and access ──
+  ['UPDATE_USER_ROLE', 'UPDATE_USER_ROLE', C.ACCESS],
+  ['DEACTIVATE_USER', 'DEACTIVATE_USER', C.ACCESS],
+  ['CREATE_ADMIN', 'CREATE_ADMIN', C.ACCESS],
+  ['DELETE_USER', 'DELETE_USER', C.ACCESS],
+
+  // ── Sign-in and account security ──
+  ['LOGIN_SUCCESS', 'LOGIN_SUCCESS', C.SIGN_IN],
+  ['LOGIN_FAILED', 'LOGIN_FAILED', C.SIGN_IN],
+  ['SESSION_CREATION_FAILED', 'SESSION_CREATION_FAILED', C.SIGN_IN], // a login session could not be issued
+  ['REQUEST_SIGNATURE_INVALID', 'REQUEST_SIGNATURE_INVALID', C.SIGN_IN],
+
+  // ── Money: payouts, commissions, and every change to the books ──
+  ['FINANCE_PAYOUT_PROCESSED', 'FINANCE_PAYOUT_PROCESSED', C.MONEY],
+  ['FINANCE_PAYOUT_MARKED_PAID', 'FINANCE_PAYOUT_MARKED_PAID', C.MONEY],
+  ['FINANCE_COMMISSION_UPDATED', 'FINANCE_COMMISSION_UPDATED', C.MONEY],
+  ['SESSION_COMMISSION_UPDATED', 'SESSION_COMMISSION_UPDATED', C.MONEY],
+  ['FINANCE_EXPENSE_CREATED', 'FINANCE_EXPENSE_CREATED', C.MONEY],
+  ['FINANCE_EXPENSE_APPROVED', 'FINANCE_EXPENSE_APPROVED', C.MONEY],
+  ['FINANCE_EXPENSE_UPDATED', 'FINANCE_EXPENSE_UPDATED', C.MONEY],
+  ['FINANCE_EXPENSE_DELETED', 'FINANCE_EXPENSE_DELETED', C.MONEY],
+  ['FINANCE_EXPENSE_CATEGORY_CREATED', 'FINANCE_EXPENSE_CATEGORY_CREATED', C.MONEY],
+  ['FINANCE_INCOME_CREATED', 'FINANCE_INCOME_CREATED', C.MONEY],
+  ['FINANCE_INCOME_UPDATED', 'FINANCE_INCOME_UPDATED', C.MONEY],
+  ['FINANCE_INCOME_DELETED', 'FINANCE_INCOME_DELETED', C.MONEY],
+  ['FINANCE_INCOME_SOURCE_CREATED', 'FINANCE_INCOME_SOURCE_CREATED', C.MONEY],
+  ['FINANCE_SALARY_EMPLOYEE_SAVED', 'FINANCE_SALARY_EMPLOYEE_SAVED', C.MONEY],
+
+  // ── Settings that change behaviour ──
+  ['SYSTEM_MAINTENANCE', 'SYSTEM_MAINTENANCE', C.SETTINGS],
+
+  // ── General: dashboards opened, receipts sent, site content ──
+  ['FINANCE_DASHBOARD_VIEWED', 'FINANCE_DASHBOARD_VIEWED', GENERAL],
+  ['FINANCE_DOCTOR_PAYOUTS_VIEWED', 'FINANCE_DOCTOR_PAYOUTS_VIEWED', GENERAL],
+  ['FINANCE_SESSIONS_VIEWED', 'FINANCE_SESSIONS_VIEWED', GENERAL],
+  ['FINANCE_SESSION_DETAILS_VIEWED', 'FINANCE_SESSION_DETAILS_VIEWED', GENERAL],
+  ['FINANCE_REVENUE_VIEWED', 'FINANCE_REVENUE_VIEWED', GENERAL],
+  ['FINANCE_EXPENSES_VIEWED', 'FINANCE_EXPENSES_VIEWED', GENERAL],
+  ['FINANCE_COMMISSIONS_VIEWED', 'FINANCE_COMMISSIONS_VIEWED', GENERAL],
+  ['FINANCE_PENDING_PAYOUTS_VIEWED', 'FINANCE_PENDING_PAYOUTS_VIEWED', GENERAL],
+  ['FINANCE_INCOME_VIEWED', 'FINANCE_INCOME_VIEWED', GENERAL],
+  ['FINANCE_PAYOUTS_VIEWED', 'FINANCE_PAYOUTS_VIEWED', GENERAL],
+  ['FINANCE_PAYOUT_DETAILS_VIEWED', 'FINANCE_PAYOUT_DETAILS_VIEWED', GENERAL],
+  ['FINANCE_FREE_ASSESSMENTS_VIEWED', 'FINANCE_FREE_ASSESSMENTS_VIEWED', GENERAL],
+  ['FINANCE_RECEIPT_EMAIL_SENT', 'FINANCE_RECEIPT_EMAIL_SENT', GENERAL],
+  ['MARKETING_DASHBOARD_OPENED', 'MARKETING_DASHBOARD_OPENED', GENERAL],
+  ['CMS_PAGE_SEO_UPDATED', 'cms.page.seo_updated', GENERAL],
+  ['CMS_PAGE_PUBLISHED', 'cms.page.published', GENERAL],
+];
+
+const A = Object.freeze(Object.fromEntries(LIST.map(([key, name]) => [key, name])));
+const ACTIONS = Object.freeze(Object.fromEntries(LIST.map(([, name, cls]) => [name, cls])));
+const PROTECTED_ACTIONS = Object.freeze(LIST.filter(([, , cls]) => cls).map(([, name]) => name));
+
+/** utils/accessLog's verbs and the action each writes. */
+const RECORD_VERBS = Object.freeze({
+  viewed: A.RECORD_VIEWED,
+  changed: A.RECORD_CHANGED,
+  created: A.RECORD_CREATED,
+  converted: A.RECORD_CONVERTED,
+});
+
+const isKnown = (name) => Object.prototype.hasOwnProperty.call(ACTIONS, name);
+const classOf = (name) => (isKnown(name) ? ACTIONS[name] : undefined);
+const isProtected = (name) => Boolean(classOf(name));
+
+module.exports = { A, ACTIONS, PROTECTED_ACTIONS, CLASSES, RECORD_VERBS, isKnown, classOf, isProtected };

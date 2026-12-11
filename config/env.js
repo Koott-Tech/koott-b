@@ -192,6 +192,8 @@ const SETTINGS = Object.freeze([
   S('Jobs', 'BOOKING_SWEEP_SINCE', 'string', { default: '2026-11-11T13:30:00Z', doc: 'The sweeper leaves bookings older than this instant alone' }),
   S('Jobs', 'AUTO_TASKS', 'flag', { default: true, doc: 'off: the worker skips the automatic staff tasks even with LIVE_JOBS=on' }),
   S('Jobs', 'SECURITY_LOG_RETENTION_DAYS', 'int', { default: 90, min: 1, max: 3650, doc: 'Days security logs are kept' }),
+  S('Jobs', 'AUDIT_LOG_RETENTION_DAYS', 'int', { default: 30, min: 1, max: 3650, doc: 'Days general audit-log entries are kept (the weekly audit-logs-cleanup job; AD-20)' }),
+  S('Jobs', 'AUDIT_LOG_PROTECTED_RETENTION_DAYS', 'int', { default: 365, min: 1, max: 3650, doc: 'Days protected audit-log entries are kept: booking, role and access, clinical reads, money, sign-in, settings (utils/auditActions.js; AD-20)' }),
 
   // ── Finance and booking rules ──────────────────────────────────────────────────
   S('Finance', 'ASSESSMENT_PSYCHOLOGIST_ID', 'string', { default: '00000000-0000-0000-0000-000000000000', doc: 'Psychologist id of free assessments (left out of finance)' }),
