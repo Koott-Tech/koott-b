@@ -43,7 +43,16 @@ safety.post('/alerts', rateLimit({
   // JSON, so the 429 leaves in the AD-10 envelope (express-rate-limit's default is plain text).
   message: { success: false, message: 'Too many requests, please try again later.' },
 }), c.raiseAlert);
-safety.get('/alerts', csvOr(c.listAlerts, L.safetyAlertsCsv), c.listAlerts);
+// Each successful read of the alert list (JSON or the CSV export) writes one clinical-read
+// audit entry: who, the list, the format and the status filter; never an alert's text
+// (story 11.1, requirement 9; AD-20).
+const { A: AUDIT } = require('../utils/auditActions');
+const { auditClinicalReadOnSuccess } = require('../utils/clinicalReadAudit');
+const alertListRead = auditClinicalReadOnSuccess(AUDIT.SAFETY_ALERTS_READ, 'safety_alert_list', null, (req) => ({
+  format: String(req.query.format || '').toLowerCase() === 'csv' ? 'csv' : 'json',
+  status: ['open', 'acknowledged', 'closed'].includes(req.query.status) ? req.query.status : 'all',
+}));
+safety.get('/alerts', alertListRead, csvOr(c.listAlerts, L.safetyAlertsCsv), c.listAlerts);
 safety.patch('/alerts/:id', c.updateAlert);
 
 module.exports = { documents, safety };
