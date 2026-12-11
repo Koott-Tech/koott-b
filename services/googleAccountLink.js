@@ -16,8 +16,8 @@
  *      confirmed email: relinked to the subject, once;
  *   3. otherwise the email finds today's account (a therapist, else a users row). An account
  *      whose google_id is anything else (another subject, or a Supabase id that is not this
- *      person's) is refused, never given a second account; one with no google_id is refused
- *      too (no link by email alone).
+ *      person's) is refused, never given a second account. One with no google_id is linked
+ *      to the subject, once: the first link by the confirmed Google email.
  *   4. no account with that email: a new client.
  *
  * Precedence, as the email login: psychologists, then users, then clients. Writes are
@@ -115,8 +115,12 @@ async function findGoogleAccount(db, identity) {
   if (!found) return { none: true };
   // Its google_id is not this subject (1) nor this person's Supabase id (2): another account.
   if (found.row.google_id) return { refused: 'linked-to-another-google-account', accountId: found.row.id };
-  // No Google id stored: not linked by email alone.
-  return { refused: 'no-google-link', accountId: found.row.id };
+  // No Google id stored: the first link, once, by the confirmed Google email (story 10.4,
+  // Assumed). Without it no existing account could sign in with Google. AD-11's "never by
+  // email alone" is kept by needing a Google sign-in with a confirmed email (utils/
+  // googleIdentity) and by never relinking an account that holds another Google id (above).
+  // Revert this commit to refuse it instead (reason no-google-link).
+  return settle(found, identity, 'email', null);
 }
 
 class LinkChanged extends Error {

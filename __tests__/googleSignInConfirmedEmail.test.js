@@ -200,21 +200,37 @@ describe('requirement 2: accounts are linked by the Google subject', () => {
   });
 });
 
-// ── No link by email alone ─────────────────────────────────────────────────────────────
-describe('an account the email finds with no Google id stored', () => {
+// ── First link by the confirmed Google email (story 10.4, Assumed) ────────────────────
+describe('an account the email finds with no Google id stored: the first link, once', () => {
   test.each([
-    ['a client', 'client@e2e.test'],
-    ['an admin', ADMIN_EMAIL],
-    ['a therapist', 'therapist@e2e.test'],
-  ])('%s: not linked by email alone, 401, nothing changed', async (_n, email) => {
+    ['a client', 'client@e2e.test', 'users', journey.IDS.user, 'client'],
+    ['an admin', ADMIN_EMAIL, 'users', ADMIN_ID, 'admin'],
+    ['a therapist', 'therapist@e2e.test', 'psychologists', journey.IDS.therapist, 'psychologist'],
+  ])('%s: signed in, the subject stored, later sign-ins match it after an email change (failed before this commit: 401)', async (_n, email, table, id, role) => {
     googleSays({ sub: GOOGLE_SUB, email, email_verified: true });
-    const before = snapshot();
+    const res = await post(googleIdToken({ sub: GOOGLE_SUB }));
+    expect(res.status).toBe(200);
+    expect(res.body.data.user).toMatchObject({ id, role });
+    expect(fake.rows(table).find((r) => r.id === id).google_id).toBe(GOOGLE_SUB);
+    if (role === 'client') expect(fake.rows('clients').find((c) => c.user_id === id).google_id).toBe(GOOGLE_SUB);
+
+    googleSays({ sub: GOOGLE_SUB, email: 'changed@example.test', email_verified: true });
+    const again = await post(googleIdToken({ sub: GOOGLE_SUB }));
+    expect(again.status).toBe(200);
+    expect(again.body.data.user).toMatchObject({ id, role });
+
+    // Once: another Google account with the same email is now refused.
+    googleSays({ sub: '119999999999999999999', email, email_verified: true });
+    const other = await post(googleIdToken({ sub: '119999999999999999999' }));
+    expect(other.status).toBe(401);
+    expect(fake.rows(table).find((r) => r.id === id).google_id).toBe(GOOGLE_SUB);
+  });
+
+  test('an unconfirmed Google email never makes the first link', async () => {
+    googleSays({ sub: GOOGLE_SUB, email: ADMIN_EMAIL, email_verified: false });
     const res = await post(googleIdToken({ sub: GOOGLE_SUB }));
     expect(res.status).toBe(401);
-    expect(res.body.message).toBe(REFUSED);
-    expect(sessionLine(res)).toHaveLength(0);
-    expect(snapshot()).toBe(before);
-    expect(failedAudits()[0]).toMatchObject({ details: { reason: 'no-google-link', provider: 'google' } });
+    expect(fake.rows('users').find((u) => u.id === ADMIN_ID).google_id).toBeUndefined();
   });
 });
 
