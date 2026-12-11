@@ -2250,23 +2250,33 @@ const getDoctorPayouts = async (req, res) => {
       .select('id, psychologist_id, package_type, name, price, session_count')
       .in('psychologist_id', allPsychIds));
 
-    // Get only sessions that can appear for the requested payout status.
-    let allSessionsQuery = supabaseAdmin
-      .from('sessions')
-      .select('id, psychologist_id, client_id, session_type, package_id, price, scheduled_date, original_scheduled_date, status, payment_id, created_at, updated_at, completion_date, package_session_number, session_count, package_group_id')
-      .not('psychologist_id', 'is', null)
-      .neq('session_type', 'free_assessment')
-      .in('status', ['booked', 'pending', 'completed', 'rescheduled', 'reschedule_requested', 'no_show', 'noshow'])
-      .in('psychologist_id', allPsychIds);
+    // Only sessions that can appear for the requested payout status, built FRESH per page
+    // (story 12.3, port of production 1140635). A PostgREST builder cannot be re-ranged after
+    // it has run: one builder reused across every .range() paged unreliably and dropped whole
+    // therapists from the result.
+    const buildDoctorSessionsQuery = () => {
+      let q = supabaseAdmin
+        .from('sessions')
+        .select('id, psychologist_id, client_id, session_type, package_id, price, scheduled_date, original_scheduled_date, status, payment_id, created_at, updated_at, completion_date, package_session_number, session_count, package_group_id')
+        .not('psychologist_id', 'is', null)
+        .neq('session_type', 'free_assessment')
+        .in('status', ['booked', 'pending', 'completed', 'rescheduled', 'reschedule_requested', 'no_show', 'noshow'])
+        .in('psychologist_id', allPsychIds);
 
-    if (status === 'completed') {
-      allSessionsQuery = allSessionsQuery.eq('status', 'completed');
+      if (status === 'completed') q = q.eq('status', 'completed');
+
+      // The date window applies to EVERY status, not just the two named ones: a request with
+      // no status was filtered by nothing (asking for 1-30 September returned May to October).
+      // Pending is keyed on when it was booked (IST), the rest on the session date.
       if (dateFrom && dateTo) {
-        allSessionsQuery = allSessionsQuery.gte('scheduled_date', dateFrom).lte('scheduled_date', dateTo);
+        if (status === 'pending') {
+          q = q.gte('created_at', `${dateFrom}T00:00:00+05:30`).lte('created_at', `${dateTo}T23:59:59.999+05:30`);
+        } else {
+          q = q.gte('scheduled_date', dateFrom).lte('scheduled_date', dateTo);
+        }
       }
-    } else if (status === 'pending' && dateFrom && dateTo) {
-      allSessionsQuery = allSessionsQuery.gte('created_at', `${dateFrom}T00:00:00+05:30`).lte('created_at', `${dateTo}T23:59:59.999+05:30`);
-    }
+      return q.order('created_at', { ascending: true });
+    };
     
     // Paginate — the same 1000-row PostgREST cap that was silently truncating the pending
     // payout scan applies here too (July alone has 1041 completed sessions), which under-
@@ -2275,9 +2285,7 @@ const getDoctorPayouts = async (req, res) => {
     {
       let pageErr = null;
       for (let offset = 0; ; offset += 1000) {
-        const { data: page, error } = await allSessionsQuery
-          .order('created_at', { ascending: true })
-          .range(offset, offset + 999);
+        const { data: page, error } = await buildDoctorSessionsQuery().range(offset, offset + 999);
         if (error) { pageErr = error; break; }
         allSessions.push(...(page || []));
         if (!page || page.length < 1000) break;
