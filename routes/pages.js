@@ -15,6 +15,8 @@ const {
   getContent, saveDraft, publish, discardDraft,
   listVersions, getVersion, restoreVersion,
 } = require('../controllers/pagesController');
+// Publish and restore tell koott-f to drop its cached `pages` reads (story 6.1; AD-8).
+const { revalidateAfter } = require('../utils/revalidate');
 
 router.use(authenticateToken, requireMarketing);
 
@@ -26,12 +28,12 @@ router.patch('/:key/seo', updateSeo);
 // Content: a save writes a draft, and only publish touches what the site serves.
 router.get('/:key/content', getContent);
 router.put('/:key/content', saveDraft);
-router.post('/:key/publish', publish);
+router.post('/:key/publish', revalidateAfter(['pages']), publish);
 router.post('/:key/discard-draft', discardDraft);
 
 // History. A restore lands as a draft, never straight onto the live page.
 router.get('/:key/versions', listVersions);
 router.get('/:key/versions/:id', getVersion);
-router.post('/:key/restore/:id', restoreVersion);
+router.post('/:key/restore/:id', revalidateAfter(['pages']), restoreVersion);
 
 module.exports = router;
