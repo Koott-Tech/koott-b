@@ -136,7 +136,7 @@ function matches(row, filters) {
 }
 
 function run(name, st) {
-  log.push({ table: name, op: st.op, filters: st.filters, payload: clone(st.payload) });
+  log.push({ table: name, op: st.op, filters: st.filters, payload: clone(st.payload), select: st.select });
   const fi = failures.findIndex((f) => f.table === name && f.op === st.op);
   if (fi >= 0) {
     const [f] = failures.splice(fi, 1);

@@ -384,6 +384,9 @@ app.use('/api/images', imageProxyRoutes);
 // API routes
 app.use('/api/auth', authLimiter, authRoutes);
 app.use('/api/clients', clientRoutes);
+// The therapist's own routes: no password hash or Google token in any answer (story 11.1,
+// requirement 5; SB-15; utils/helpers).
+app.use('/api/psychologists', require('./utils/helpers').stripSecretsFromResponses);
 app.use('/api/psychologists', psychologistRoutes);
 app.use('/api/sessions', sessionRoutes);
 app.use('/api/user-sessions', sessionRoutes);

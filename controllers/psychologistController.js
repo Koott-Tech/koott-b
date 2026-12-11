@@ -6,7 +6,8 @@ const {
   successResponse, 
   errorResponse,
   formatDate,
-  formatTime
+  formatTime,
+  withoutSecrets
 } = require('../utils/helpers');
 const { getSessionBookingCreatedAtIso } = require('../utils/sessionBookingCreatedAt');
 const assessmentSessionService = require('../services/assessmentSessionService');
@@ -62,6 +63,33 @@ function convertSlotTimeTo24Hour(timeStr) {
   return `${String(hour24).padStart(2, '0')}:${minutes}`;
 }
 
+/**
+ * The columns the therapist's own profile answer carries (story 11.1, requirement 5; SB-15):
+ * every column but password_hash, private_note_password_hash and google_calendar_credentials.
+ * A listed column that some database lacks makes PostgREST refuse the query (42703); the read
+ * then falls back to select('*') with the secrets removed here, as middleware/auth.js does.
+ * /api/psychologists also strips secret keys from every answer (server.js).
+ */
+const PROFILE_COLUMNS = [
+  'id', 'user_id', 'first_name', 'last_name', 'email', 'phone', 'google_id', 'designation', 'description',
+  'experience_years', 'area_of_expertise', 'specialist_category', 'profile_picture_url', 'cover_image_url',
+  'display_order', 'is_active', 'individual_session_price', 'better_parent_pricing', 'child_specialist_pricing',
+  'psychiatrist_15min_price', 'psychiatrist_30min_price', 'ug_college', 'pg_college', 'mphil_college', 'phd_college',
+  'created_at', 'updated_at', 'card_intro', 'working_hours', 'therapist_group_id', 'languages', 'therapy_methods',
+  'session_modes', 'employment_type', 'registration_number', 'intro_video_url', 'intro_video_thumb', 'approaches',
+  'profile_videos', 'profile_media', 'office_address', 'office_maps_url', 'slug', 'seo_title', 'seo_description',
+].join(', ');
+const isUnknownColumn = (error) =>
+  !!error && (error.code === '42703' || /column .* does not exist/i.test(String(error.message || '')));
+
+async function readOwnProfile(psychologistId) {
+  const read = (cols) => supabaseAdmin.from('psychologists').select(cols).eq('id', psychologistId).single();
+  const named = await read(PROFILE_COLUMNS);
+  if (!isUnknownColumn(named.error)) return named;
+  const all = await read('*');
+  return { ...all, data: all.data ? withoutSecrets(all.data) : all.data };
+}
+
 // Get psychologist profile
 const getProfile = async (req, res) => {
   try {
@@ -69,11 +97,7 @@ const getProfile = async (req, res) => {
 
     // Check if psychologist profile exists in psychologists table
     try {
-      const { data: psychologist, error } = await supabaseAdmin
-        .from('psychologists')
-        .select('*')
-        .eq('id', psychologistId)
-        .single();
+      const { data: psychologist, error } = await readOwnProfile(psychologistId);
 
       if (error) {
         // If psychologist profile doesn't exist, return a default profile

@@ -406,8 +406,19 @@ describe('SB-15 the therapist profile sends no secrets', () => {
   test('the profile read names its columns (no select *)', async () => {
     fake.log.length = 0;
     await call('get', '/api/psychologists/profile', 'therapist');
-    const reads = fake.log.filter((q) => q.table === 'psychologists' && q.op === 'select');
-    expect(reads.length).toBeGreaterThan(0);
+    const reads = fake.log.filter((q) => q.table === 'psychologists' && q.op === 'select' && q.filters.some((f) => f.val === P.therapist));
+    const profileRead = reads.find((q) => /first_name/.test(String(q.select)));
+    expect(profileRead).toBeDefined();
+    expect(profileRead.select).not.toMatch(/\*|password_hash|google_calendar_credentials/);
+  });
+
+  test('a database missing a listed column: select * read, secrets still removed', async () => {
+    await call('get', '/api/psychologists/profile', 'therapist'); // the sign-in is now cached
+    fake.failNext('psychologists', 'select', { code: '42703', message: 'column psychologists.slug does not exist' });
+    const res = await call('get', '/api/psychologists/profile', 'therapist');
+    expect(res.status).toBe(200);
+    expect(res.body.data.first_name).toBe('Own');
+    expect(text(res)).not.toMatch(SECRET);
   });
 
   test('a profile update\'s answer: no secrets', async () => {
