@@ -25,11 +25,13 @@ router.get('/authors', cachePublic(10 * 60 * 1000), blogContent.listAuthors);
 router.get('/authors/:slug', cachePublic(10 * 60 * 1000), blogContent.getAuthor);
 
 // Admin routes
+// A post saved or deleted tells koott-f to drop its cached `blog` reads (story 6.2; AD-8).
+const clearsBlog = require('../utils/revalidate').revalidateAfter(['blog']);
 router.get('/admin', authenticateToken, allowRoles('marketing'), getAllBlogs); // Get all blogs for admin panel
 router.get('/admin/:id', authenticateToken, allowRoles('marketing'), getBlogById);
-router.post('/admin', authenticateToken, allowRoles('marketing'), createBlog);
-router.put('/admin/:id', authenticateToken, allowRoles('marketing'), updateBlog);
-router.delete('/admin/:id', authenticateToken, allowRoles('marketing'), deleteBlog);
+router.post('/admin', authenticateToken, allowRoles('marketing'), clearsBlog, createBlog);
+router.put('/admin/:id', authenticateToken, allowRoles('marketing'), clearsBlog, updateBlog);
+router.delete('/admin/:id', authenticateToken, allowRoles('marketing'), clearsBlog, deleteBlog);
 
 // Image upload route
 router.post('/admin/upload-image', authenticateToken, allowRoles('marketing'), upload.single('image'), uploadBlogImage);
