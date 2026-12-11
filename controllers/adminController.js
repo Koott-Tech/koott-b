@@ -4782,8 +4782,9 @@ const getPsychologistCalendarEvents = async (req, res) => {
         const startDateObj = new Date(startDate);
         const endDateObj = new Date(endDate);
         
-        // Get external events from Google Calendar
-        const calendarEvents = await googleCalendarService.getCalendarEvents(
+        // Get external events from Google Calendar. getCalendarEvents answers
+        // { events, nextSyncToken }; calling .filter on that object showed no event (story 10.1).
+        const { events: calendarEvents = [] } = await googleCalendarService.getCalendarEvents(
           psychologist.google_calendar_credentials,
           'primary',
           startDateObj,
