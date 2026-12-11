@@ -72,6 +72,10 @@ const makeWorker = () => {
 const job = (handler, name = 'booking-recovery') => ({ name, handler, lockKey: byName('booking-recovery').lockKey, live: true, switch: null });
 const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
 
+// Every job here is live: these runs are on a deployed worker.
+beforeAll(() => { process.env.LIVE_JOBS = 'on'; });
+afterAll(() => { delete process.env.LIVE_JOBS; });
+
 beforeEach(() => {
   server.locks.clear();
   server.connections = 0;

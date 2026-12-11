@@ -4,6 +4,12 @@
  *
  *   node worker.js              schedules every job in jobs/registry.js, in Asia/Kolkata
  *                               whatever the server's TZ; runs none at start
+ *   node worker.js --run <name> runs that one job once, under its lock and the live-jobs
+ *                               rule, and exits: 0 when it ran or was skipped, 1 when it
+ *                               failed or the name is unknown (the known names are listed)
+ *
+ * Live jobs (every job today: they write data or message people) run only with LIVE_JOBS=on;
+ * off by default, as on a laptop and in CI (jobs/runner.js).
  *
  * Each run holds a Postgres advisory lock on the job's key over the worker's own connection
  * from DATABASE_URL (jobs/lock.js), so a second worker, or a --run of the same job, skips it.
@@ -19,7 +25,7 @@ require('dotenv').config({ path: path.join(__dirname, '.env'), quiet: true });
 const env = require('./config/env');
 const logger = require('./utils/logger');
 const observability = require('./utils/observability');
-const { JOBS, TIMEZONE } = require('./jobs/registry');
+const { JOBS, TIMEZONE, byName } = require('./jobs/registry');
 const { createRunner } = require('./jobs/runner');
 const { createPgLock } = require('./jobs/lock');
 
@@ -79,18 +85,50 @@ function startWorker({ jobs = JOBS, cron = require('node-cron'), lock = defaultL
   return { tasks, runner, shutdown };
 }
 
-function main() {
-  const problems = workerProblems();
-  if (problems.length) {
-    logger.fatal({ settings: problems.map((p) => p.name) }, env.describe(problems).replace('koott-b cannot start', 'koott-b worker cannot start'));
-    process.exit(1);
+/** The job name after --run (`--run name` or `--run=name`), '' when --run has none, null without --run. */
+function runArg(argv) {
+  const i = argv.findIndex((a) => a === '--run' || a.startsWith('--run='));
+  if (i < 0) return null;
+  if (argv[i].startsWith('--run=')) return argv[i].slice('--run='.length);
+  return argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : '';
+}
+
+/** `node worker.js --run <name>`: the exit code. */
+async function runOnce(name, { jobs = JOBS, lock = defaultLock(), runner = createRunner({ lock }), log = logger } = {}) {
+  const job = jobs.find((j) => j.name === name);
+  if (!job) {
+    const known = jobs.map((j) => j.name);
+    log.error({ event: 'worker.run', known }, `No job named "${name}". Known jobs: ${known.join(', ')}`);
+    return 1;
   }
+  try {
+    const res = await runner.run(job);
+    return res.status === 'failed' ? 1 : 0;
+  } finally {
+    if (lock) await lock.end();
+  }
+}
+
+function settingsOk() {
+  const problems = workerProblems();
+  if (!problems.length) return true;
+  logger.fatal({ settings: problems.map((p) => p.name) }, env.describe(problems).replace('koott-b cannot start', 'koott-b worker cannot start'));
+  return false;
+}
+
+async function main(argv = process.argv.slice(2), exit = (code) => process.exit(code)) {
+  const name = runArg(argv);
+  // An unknown name is answered before the settings are read, so it needs no database.
+  if (name !== null && !byName(name)) return exit(await runOnce(name, { lock: null }));
+  if (!settingsOk()) return exit(1);
   logger.installConsoleBridge();
   process.on('unhandledRejection', observability.handleUnhandledRejection);
+  if (name !== null) return exit(await runOnce(name));
   process.on('uncaughtException', (err) => observability.handleUncaughtException(err));
   startWorker();
+  return undefined;
 }
 
 if (require.main === module) main();
 
-module.exports = { SHUTDOWN_GRACE_MS, workerProblems, scheduleJobs, stopWorker, startWorker };
+module.exports = { SHUTDOWN_GRACE_MS, workerProblems, scheduleJobs, stopWorker, startWorker, runArg, runOnce, main };

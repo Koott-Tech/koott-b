@@ -6,13 +6,34 @@
  *   await runner.run(job)     // { status: 'ok' | 'skipped' | 'failed', reason?, result?, error? }
  *   await runner.idle(25000)  // waits for running jobs: { done, running: [names] }
  *
- * A run is skipped, with one log line, when the same job is still running in this process
- * or another process holds its lock (jobs/lock.js). A handler that throws, or returns
- * { success: false }, is a failed run: logged and reported through utils/observability; the
- * lock is released either way. Log lines name the job only, never what it worked on.
+ * A run is skipped, with one log line, when
+ *   - the job is live and LIVE_JOBS is not on, or its own older switch (BOOKING_SWEEPER,
+ *     AUTO_TASKS, ANALYTICS_OUTBOX_ENABLED) is off: nothing is written or sent, and no lock
+ *     or database connection is asked for (offReason, below);
+ *   - the same job is still running in this process;
+ *   - another process holds its lock (jobs/lock.js).
+ * A handler that throws, or returns { success: false }, is a failed run: logged and reported
+ * through utils/observability; the lock is released either way. Log lines name the job only,
+ * never what it worked on.
  */
+const env = require('../config/env');
 const logger = require('../utils/logger');
 const { captureException } = require('../utils/observability');
+
+/**
+ * Why a job may not run here now, or null. Live jobs (they write data or message people) need
+ * LIVE_JOBS=on (default off: a laptop and CI); a job's own older switch set to off keeps it off.
+ */
+function offReason(job) {
+  if (job.live && env.LIVE_JOBS !== true) return 'live-jobs-off';
+  if (job.switch && env[job.switch] === false) return 'switched-off';
+  return null;
+}
+
+const OFF_MESSAGES = {
+  'live-jobs-off': (job) => `Job ${job.name} skipped: live jobs are off here (LIVE_JOBS)`,
+  'switched-off': (job) => `Job ${job.name} skipped: ${job.switch} is off`,
+};
 
 function createRunner({ lock = null, log = logger } = {}) {
   const running = new Map();
@@ -60,6 +81,8 @@ function createRunner({ lock = null, log = logger } = {}) {
   }
 
   async function run(job) {
+    const off = offReason(job);
+    if (off) return skip(job, off, OFF_MESSAGES[off](job));
     if (running.has(job.name)) return skip(job, 'running', `Job ${job.name} skipped: still running here`);
     const p = attempt(job);
     running.set(job.name, p);
@@ -83,4 +106,4 @@ function createRunner({ lock = null, log = logger } = {}) {
   return { run, idle, running: () => [...running.keys()] };
 }
 
-module.exports = { createRunner };
+module.exports = { createRunner, offReason };

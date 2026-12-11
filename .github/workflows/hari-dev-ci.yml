@@ -122,4 +122,24 @@ jobs:
           fi
           echo "/health answered: $body"
           echo "$body" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{if(!/^ok$/i.test(JSON.parse(d).status))process.exit(1)})'
-          echo "- Server start: node server.js answered /health on localhost" >> "$GITHUB_STEP_SUMMARY"
+          # Story 13.4b: the API starts no job; only node worker.js schedules them.
+          if grep -Eiq 'schedul|cron|sweeper on' server.log; then
+            echo "The API started a scheduler (jobs belong in node worker.js)"
+            echo "- Server start: FAILED, the API started a scheduler" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "- Server start: node server.js answered /health on localhost, no scheduler started" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Worker loads; --run follows the live-jobs rule
+        env:
+          # A closed local port: with LIVE_JOBS off no job asks for its lock, so nothing connects.
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:9/postgres
+        run: |
+          node worker.js --run booking-recovery > worker.log
+          cat worker.log
+          grep -q 'Job booking-recovery skipped: live jobs are off here' worker.log
+          if node worker.js --run no-such-job > /dev/null; then
+            echo "--run of an unknown job did not fail"
+            exit 1
+          fi
+          echo "- Worker: --run loads the registry, skips live jobs with LIVE_JOBS=off, fails on an unknown name" >> "$GITHUB_STEP_SUMMARY"

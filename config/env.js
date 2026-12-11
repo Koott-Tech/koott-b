@@ -177,7 +177,7 @@ const SETTINGS = Object.freeze([
 
   // ── Analytics ──────────────────────────────────────────────────────────────────
   S('Analytics', 'ANALYTICS_ENV', 'string', { doc: 'Environment name on analytics events; unset: production when NODE_ENV is, else development' }),
-  S('Analytics', 'ANALYTICS_OUTBOX_ENABLED', 'flag', { default: true, doc: 'off: the analytics outbox worker does not start' }),
+  S('Analytics', 'ANALYTICS_OUTBOX_ENABLED', 'flag', { default: true, doc: 'off: the worker skips the analytics outbox and its retention purge even with LIVE_JOBS=on' }),
   S('Analytics', 'ANALYTICS_IP_RETENTION_DAYS', 'int', { default: 30, min: 1, doc: 'Days analytics events keep the visitor IP' }),
   S('Analytics', 'ANALYTICS_EVENT_RETENTION_DAYS', 'int', { default: 395, min: 1, doc: 'Days analytics events are kept' }),
   S('Analytics', 'META_CAPI_ENABLED', 'flag', { default: false, doc: 'on: send conversions to the Meta Conversions API' }),
@@ -187,10 +187,10 @@ const SETTINGS = Object.freeze([
   S('Analytics', 'META_TEST_EVENT_CODE', 'string', { doc: 'Meta test event code (Events Manager test tab)' }),
 
   // ── Jobs ───────────────────────────────────────────────────────────────────────
-  S('Jobs', 'LIVE_JOBS', 'flag', { default: null, doc: 'Jobs that message clients or change live sessions. Unset: off in development, on elsewhere' }),
-  S('Jobs', 'BOOKING_SWEEPER', 'flag', { default: null, doc: 'Finishes bookings whose after-booking work was lost. Unset: on in production only' }),
+  S('Jobs', 'LIVE_JOBS', 'flag', { default: false, doc: 'on: the worker (node worker.js) runs the jobs that write data or message people; off (laptop, CI): it skips them. Set on only where this worker is the one system running jobs against its database (AD-22)' }),
+  S('Jobs', 'BOOKING_SWEEPER', 'flag', { default: true, doc: 'off: the worker skips the booking sweeper (it finishes bookings whose after-booking work was lost) even with LIVE_JOBS=on' }),
   S('Jobs', 'BOOKING_SWEEP_SINCE', 'string', { default: '2026-11-11T13:30:00Z', doc: 'The sweeper leaves bookings older than this instant alone' }),
-  S('Jobs', 'AUTO_TASKS', 'flag', { default: true, doc: 'off: no automatic staff tasks' }),
+  S('Jobs', 'AUTO_TASKS', 'flag', { default: true, doc: 'off: the worker skips the automatic staff tasks even with LIVE_JOBS=on' }),
   S('Jobs', 'SECURITY_LOG_RETENTION_DAYS', 'int', { default: 90, min: 1, max: 3650, doc: 'Days security logs are kept' }),
 
   // ── Finance and booking rules ──────────────────────────────────────────────────
