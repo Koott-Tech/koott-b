@@ -6,6 +6,32 @@ const securityNotifications = require('../utils/securityNotifications');
 // Every limiter's IP comes from one helper: IPv4 as is, IPv6 per /64 (story 13.3).
 const { clientIp } = require('../utils/clientIp');
 
+// The email-code limits' window and body (story 10.5: today's body, unchanged).
+const EMAIL_CODE_WINDOW_MS = 15 * 60 * 1000;
+const EMAIL_CODE_LIMIT_BODY = {
+  error: 'Email verification limit exceeded',
+  message: 'Too many email verification attempts. Please try again in 15 minutes.',
+  retryAfter: '15 minutes'
+};
+
+/** The counting key of an address: trimmed and lower-cased (never logged). */
+const addressKey = (email) => String(email || '').trim().toLowerCase();
+
+/**
+ * 3 sends per address per 15 minutes, across IPs (story 10.5; SB-18): send-otp and
+ * resend-otp share it (routes/emailVerification.js puts it after their validation, so a
+ * refused request spends no address's sends; the per-IP limit counts it).
+ */
+const createEmailAddressLimiter = () => rateLimit({
+  windowMs: EMAIL_CODE_WINDOW_MS,
+  max: 3,
+  message: EMAIL_CODE_LIMIT_BODY,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: (req) => !addressKey(req.body?.email),
+  keyGenerator: (req) => `email-verify-addr-${addressKey(req.body?.email)}`
+});
+
 // Advanced Rate Limiting Strategies
 const createRateLimiters = () => {
   // 1. General API Rate Limiter (More lenient for legitimate devices and international users)
@@ -132,21 +158,17 @@ const createRateLimiters = () => {
     }
   });
 
-  // 5. Email Verification Rate Limiter
+  // 5. Email Verification Rate Limiter: every /api/email-verification request from one IP
+  // counts, successes included, across all addresses (story 10.5; SB-18). Before, only
+  // failures counted and the key was IP + address, so changing the address each time was
+  // never limited. Sends per address are limited too: emailAddressLimiter, below.
   const emailVerificationLimiter = rateLimit({
-    windowMs: 15 * 60 * 1000, // 15 minutes
-    max: 3, // Only 3 email verification attempts per 15 minutes
-    message: {
-      error: 'Email verification limit exceeded',
-      message: 'Too many email verification attempts. Please try again in 15 minutes.',
-      retryAfter: '15 minutes'
-    },
+    windowMs: EMAIL_CODE_WINDOW_MS,
+    max: 10, // 10 requests per IP per 15 minutes, across addresses
+    message: EMAIL_CODE_LIMIT_BODY,
     standardHeaders: true,
     legacyHeaders: false,
-    skipSuccessfulRequests: true,
-    keyGenerator: (req) => {
-      return `email-verify-${clientIp(req)}-${req.body?.email || 'unknown'}`;
-    }
+    keyGenerator: (req) => `email-verify-ip-${clientIp(req)}`
   });
 
   return {
@@ -248,6 +270,7 @@ const requestValidator = (req, res, next) => {
 
 module.exports = {
   createRateLimiters,
+  createEmailAddressLimiter,
   createSlowDown,
   requestSizeLimiter,
   memoryMonitor,

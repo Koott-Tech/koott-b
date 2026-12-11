@@ -5,6 +5,26 @@ const { successResponse, errorResponse } = require('../utils/helpers');
 const { body, validationResult } = require('express-validator');
 const { authenticateToken, requireAdmin } = require('../middleware/auth');
 const logger = require('../utils/logger');
+const { createEmailAddressLimiter } = require('../middleware/security');
+
+/**
+ * Sends per address (story 10.5, requirement 4; SB-18): 3 per 15 minutes across IPs,
+ * send-otp and resend-otp together, the address lower-cased and trimmed. It runs after the
+ * validation below, so a refused request spends none of an address's sends (server.js's
+ * per-IP limit, 10 per 15 minutes across addresses, still counts it).
+ */
+const emailAddressLimiter = createEmailAddressLimiter();
+
+/** Today's validation answer, as a step before the address limit. */
+const rejectInvalid = (req, res, next) => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) {
+    return res.status(400).json(
+      errorResponse('Validation failed', errors.array())
+    );
+  }
+  return next();
+};
 
 /**
  * The public routes serve the registration flow only (story 10.5, requirement 2; SB-18).
@@ -24,16 +44,8 @@ router.post('/send-otp', [
   body('email').isEmail().withMessage('Valid email is required'),
   verificationType(),
   body('user_role').optional().isIn(['client', 'psychologist', 'admin']).withMessage('Invalid user role')
-], async (req, res) => {
+], rejectInvalid, emailAddressLimiter, async (req, res) => {
   try {
-    // Validate input
-    const errors = validationResult(req);
-    if (!errors.isEmpty()) {
-      return res.status(400).json(
-        errorResponse('Validation failed', errors.array())
-      );
-    }
-
     const { email, verification_type = 'registration', user_role = 'client' } = req.body;
 
     // Send OTP
@@ -109,16 +121,8 @@ router.post('/resend-otp', [
   body('email').isEmail().withMessage('Valid email is required'),
   verificationType(),
   body('user_role').optional().isIn(['client', 'psychologist', 'admin']).withMessage('Invalid user role')
-], async (req, res) => {
+], rejectInvalid, emailAddressLimiter, async (req, res) => {
   try {
-    // Validate input
-    const errors = validationResult(req);
-    if (!errors.isEmpty()) {
-      return res.status(400).json(
-        errorResponse('Validation failed', errors.array())
-      );
-    }
-
     const { email, verification_type = 'registration', user_role = 'client' } = req.body;
 
     // Check if email is already verified
