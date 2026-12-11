@@ -62,7 +62,7 @@ router.post('/send-otp', [
     );
 
   } catch (error) {
-    console.error('Error sending OTP:', error);
+    logger.error({ event: 'email-code.send-route-failed', err: error }, 'Email code send failed');
     res.status(500).json(
       errorResponse('Internal server error while sending OTP')
     );
@@ -103,7 +103,7 @@ router.post('/verify-otp', [
     );
 
   } catch (error) {
-    console.error('Error verifying OTP:', error);
+    logger.error({ event: 'email-code.verify-route-failed', err: error }, 'Email code check failed');
     res.status(500).json(
       errorResponse('Internal server error while verifying OTP')
     );
@@ -125,11 +125,14 @@ router.post('/resend-otp', [
   try {
     const { email, verification_type = 'registration', user_role = 'client' } = req.body;
 
-    // Check if email is already verified
+    // A verified address gets the answer a fresh one gets, and no email (story 10.5,
+    // requirement 5; SB-21): before, 400 'Email is already verified' told anyone which
+    // addresses had verified. The expiry reads as a new code's would.
     const isVerified = await emailVerificationService.isEmailVerified(email, verification_type);
     if (isVerified) {
-      return res.status(400).json(
-        errorResponse('Email is already verified')
+      const expiresAt = new Date(Date.now() + emailVerificationService.OTP_EXPIRY_MINUTES * 60 * 1000).toISOString();
+      return res.json(
+        successResponse({ email, expiresAt }, 'OTP resent successfully')
       );
     }
 
@@ -147,7 +150,7 @@ router.post('/resend-otp', [
     );
 
   } catch (error) {
-    console.error('Error resending OTP:', error);
+    logger.error({ event: 'email-code.resend-route-failed', err: error }, 'Email code resend failed');
     res.status(500).json(
       errorResponse('Internal server error while resending OTP')
     );

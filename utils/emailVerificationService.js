@@ -123,7 +123,7 @@ class EmailVerificationService {
           attempts: carry ? carry.attempts || 0 : 0,
           expires_at: expiresAt
         }])
-        .select('id, expires_at, attempts')
+        .select('id, expires_at')
         .single();
 
       if (verificationError || !verification) {
@@ -137,10 +137,11 @@ class EmailVerificationService {
       return {
         success: true,
         message: 'OTP sent successfully',
+        // The address and the expiry only: no `attempts`, so no answer tells a stranger how
+        // many tries a pending code has used (story 10.5, requirement 5).
         data: {
           email,
-          expiresAt: verification.expires_at,
-          attempts: verification.attempts
+          expiresAt: verification.expires_at
         }
       };
 
@@ -266,17 +267,19 @@ class EmailVerificationService {
   async isEmailVerified(email, verificationType = 'registration') {
     try {
       // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
+      // limit(1): an address verified twice (two verified rows) is still verified.
       const { data: verification } = await supabaseAdmin
         .from('email_verifications')
         .select('is_verified')
         .eq('email', email)
         .eq('verification_type', verificationType)
         .eq('is_verified', true)
-        .single();
+        .limit(1)
+        .maybeSingle();
 
       return !!verification;
     } catch (error) {
-      console.error('Error checking email verification:', error);
+      logger.error({ event: 'email-code.verified-check-failed', err: error }, 'Email verified check failed');
       return false;
     }
   }
@@ -431,14 +434,14 @@ This is an automated message. Please do not reply to this email.
         .select('id');
 
       if (error) {
-        console.error('Error cleaning up expired verifications:', error);
+        logger.error({ event: 'email-code.cleanup-failed', code: error.code }, 'Expired email codes not cleaned up');
         return 0;
       }
 
-      console.log(`🧹 Cleaned up ${data?.length || 0} expired verification records`);
+      logger.info({ event: 'email-code.cleaned', count: data?.length || 0 }, 'Expired email codes cleaned up');
       return data?.length || 0;
     } catch (error) {
-      console.error('Error in cleanup:', error);
+      logger.error({ event: 'email-code.cleanup-failed', err: error }, 'Expired email codes not cleaned up');
       return 0;
     }
   }
