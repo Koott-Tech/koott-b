@@ -1,7 +1,8 @@
 const env = require('../config/env');
 const { google } = require('googleapis');
 const crypto = require('crypto');
-const fs = require('fs').promises;
+const tokenStore = require('./googleTokenStore');
+const { loadServiceAccount, hasServiceAccount } = require('./googleServiceAccount');
 
 // Shared redirect URI constant
 const GOOGLE_OAUTH_REDIRECT_URI = env.GOOGLE_OAUTH_REDIRECT_URI || 'http://localhost:5001/api/oauth2/callback';
@@ -33,10 +34,10 @@ class MeetLinkService {
       return false;
     });
     
-    // Load OAuth tokens asynchronously - but track when done
-    this.loadOAuthTokensFromFile().catch(error => {
-      log('❌ Error loading OAuth tokens from file:', error.message || error);
-      console.error('Failed to load OAuth tokens:', error);
+    // Load the Meet account's OAuth tokens (database, story 13.4a) - but track when done
+    this.loadOAuthTokens().catch(error => {
+      log('❌ Error loading OAuth tokens:', error.message || error);
+      console.error('Failed to load OAuth tokens:', error.message);
     });
   }
 
@@ -111,13 +112,12 @@ class MeetLinkService {
 
   async initializeAuth() {
     try {
-      if (env.GOOGLE_SERVICE_ACCOUNT_JSON) {
-        this.serviceAccount = JSON.parse(env.GOOGLE_SERVICE_ACCOUNT_JSON);
+      // GOOGLE_SERVICE_ACCOUNT_JSON only: no key file is read (story 13.4a, AD-18).
+      if (hasServiceAccount()) {
+        this.serviceAccount = loadServiceAccount();
         log('✅ Meet Link Service initialized using environment variable');
       } else {
-        // Load service account from local file for fallback
-        this.serviceAccount = require('../google-service-account.json');
-        log('✅ Meet Link Service initialized using local file');
+        log('ℹ️ GOOGLE_SERVICE_ACCOUNT_JSON not set: no service account for Meet links');
       }
     } catch (error) {
       logError('❌ Failed to initialize Meet Link Service:', error.message);
@@ -198,48 +198,39 @@ class MeetLinkService {
     }
   }
 
+  /** In-memory shape ({ accessToken, refreshToken, expiryDate }) from the stored row. */
+  fromStored(row) {
+    return row ? { accessToken: row.access_token || null, refreshToken: row.refresh_token || null, expiryDate: row.expiry_date || null, storedAt: Date.now() } : null;
+  }
+
+  /** Writes this.oauthTokens to the google_oauth_tokens row 'meet' (never a file). */
+  async persistOAuthTokens() {
+    const t = this.oauthTokens || {};
+    return tokenStore.save('meet', { access_token: t.accessToken, refresh_token: t.refreshToken, expiry_date: t.expiryDate });
+  }
+
   /**
-   * Load OAuth tokens from file on startup
+   * Load the Meet account's OAuth tokens on startup, from the database (story 13.4a;
+   * before, a token file on local disk).
    */
-  async loadOAuthTokensFromFile() {
+  async loadOAuthTokens() {
     try {
-      const tokenData = await fs.readFile('./oauth-tokens.json', 'utf8');
-      const tokens = JSON.parse(tokenData);
-      
-      // Check if tokens are still valid (not expired)
-      const now = Date.now();
-      if (tokens.expiryDate && tokens.expiryDate > now) {
+      const tokens = this.fromStored(await tokenStore.load('meet'));
+      if (!tokens) {
+        log('ℹ️ No stored Meet account tokens (connect the account, or set GOOGLE_REFRESH_TOKEN)');
+      } else if (tokens.expiryDate && tokens.expiryDate > Date.now()) {
         this.oauthTokens = tokens;
-        log('✅ OAuth tokens loaded from file');
+        log('✅ OAuth tokens loaded from the database');
+      } else if (tokens.refreshToken) {
+        // Expired: kept, so the first use refreshes it (getValidOAuthToken) and saves the row.
+        this.oauthTokens = tokens;
+        log('⚠️ Stored OAuth tokens are expired; refreshed on first use');
       } else {
-        log('⚠️ OAuth tokens in file are expired');
-        // Try to refresh if we have a refresh token
-        if (tokens.refreshToken) {
-          log('🔄 Attempting to refresh expired tokens...');
-          const refreshResult = await this.refreshOAuthToken(tokens.refreshToken);
-          if (refreshResult.success) {
-            this.oauthTokens = {
-              accessToken: refreshResult.accessToken,
-              refreshToken: refreshResult.refreshToken,
-              expiryDate: refreshResult.expiryDate,
-              storedAt: Date.now()
-            };
-            // Save refreshed tokens to file
-            await fs.writeFile('./oauth-tokens.json', JSON.stringify(this.oauthTokens, null, 2));
-            log('✅ OAuth tokens refreshed and saved');
-          } else {
-            log('❌ Token refresh failed, will need new OAuth authorization');
-          }
-        } else {
-          log('❌ No refresh token available, will need new OAuth authorization');
-        }
+        log('❌ No refresh token stored, will need new OAuth authorization');
       }
+    } finally {
       this.seedCompanyTokenFromEnv();
       this.tokensLoaded = true;
-    } catch (error) {
-      log('ℹ️ No OAuth tokens file found (this is normal on first run)');
-      this.seedCompanyTokenFromEnv();
-      this.tokensLoaded = true; // Mark as loaded even if file doesn't exist
     }
   }
 
@@ -279,24 +270,16 @@ class MeetLinkService {
    */
   async storeOAuthTokens(tokens) {
     try {
-      // Store tokens in memory and file for persistence
+      // In memory, and in the database so they survive a restart (never a file).
       this.oauthTokens = {
         accessToken: tokens.access_token,
         refreshToken: tokens.refresh_token,
         expiryDate: tokens.expiry_date,
         storedAt: Date.now()
       };
-      
-      // Also store in file for persistence across server restarts
-      const tokenData = {
-        accessToken: tokens.access_token,
-        refreshToken: tokens.refresh_token,
-        expiryDate: tokens.expiry_date,
-        storedAt: Date.now()
-      };
-      
-      await fs.writeFile('./oauth-tokens.json', JSON.stringify(tokenData, null, 2));
-      log('✅ OAuth tokens stored in memory and file');
+      const saved = await this.persistOAuthTokens();
+      if (!saved) return false;
+      log('✅ OAuth tokens stored in memory and the database');
       
       return true;
     } catch (error) {
@@ -335,7 +318,8 @@ class MeetLinkService {
               expiryDate: refreshResult.expiryDate,
               storedAt: Date.now()
             };
-            log('✅ Token refreshed successfully');
+            await this.persistOAuthTokens();
+            log('✅ Token refreshed and saved');
           } else {
             log('❌ Token refresh failed, will use service account fallback');
             return null;

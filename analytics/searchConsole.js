@@ -10,15 +10,15 @@
 
 const env = require('../config/env');
 const { google } = require('googleapis');
+const { loadServiceAccount, hasServiceAccount } = require('../utils/googleServiceAccount');
 
 const cache = new Map();
 const SIX_HOURS = 6 * 3600 * 1000;
 
 function client() {
   const site = env.SEARCH_CONSOLE_SITE_URL;
-  const raw = env.GOOGLE_SERVICE_ACCOUNT_JSON;
-  if (!site || !raw) return null;
-  const credentials = JSON.parse(raw);
+  if (!site || !hasServiceAccount()) return null;
+  const credentials = loadServiceAccount();
   const auth = new google.auth.GoogleAuth({ credentials, scopes: ['https://www.googleapis.com/auth/webmasters.readonly'] });
   return { site, api: google.searchconsole({ version: 'v1', auth }) };
 }

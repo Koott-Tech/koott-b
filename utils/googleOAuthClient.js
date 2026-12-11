@@ -1,16 +1,9 @@
 const env = require('../config/env');
 const { google } = require('googleapis');
-const { readFileSync, writeFileSync, existsSync } = require('fs');
-const path = require('path');
-
-const TOKENS_PATH = path.join(__dirname, '../tokens.json');
-
-// Service Account paths for different environments
-const SERVICE_ACCOUNT_PATHS = [
-  '/etc/secrets/google-service-account.json', // Render secret file path
-  path.join(__dirname, '../google-service-account.json'), // Local development
-  path.join(__dirname, '../key.json') // Alternative local path
-];
+// Nothing on local disk (story 13.4a, AD-18): the service account comes from
+// GOOGLE_SERVICE_ACCOUNT_JSON, the calendar account's OAuth tokens from the database.
+const { loadServiceAccount, hasServiceAccount } = require('./googleServiceAccount');
+const tokenStore = require('./googleTokenStore');
 
 /**
  * Ensures the service account calendar timezone is set to IST
@@ -58,12 +51,12 @@ const calendar = async (requireMeet = false) => {
     // Skip service account if Meet conferences are required
     if (requireMeet) {
       console.log('🎥 Meet conference required - skipping service account, using OAuth2');
-    } else if (env.GOOGLE_SERVICE_ACCOUNT_JSON) {
+    } else if (hasServiceAccount()) {
       console.log('🔑 Using service account from environment variable');
       console.log('⚠️ WARNING: Service accounts cannot create Meet conferences - only calendar events');
       console.log('⚠️ For Meet links, OAuth2 user authentication is required');
       
-      const serviceAccountKey = JSON.parse(env.GOOGLE_SERVICE_ACCOUNT_JSON);
+      const serviceAccountKey = loadServiceAccount();
       
       const auth = new google.auth.JWT({
         email: serviceAccountKey.client_email,
@@ -82,33 +75,9 @@ const calendar = async (requireMeet = false) => {
       return calendarClient;
     }
 
-    // Try service account from file (Render secret files or local)
-    for (const filePath of SERVICE_ACCOUNT_PATHS) {
-      if (existsSync(filePath)) {
-        console.log('🔑 Using service account from file:', filePath);
-        const serviceAccountKey = JSON.parse(readFileSync(filePath, 'utf8'));
-        
-        const auth = new google.auth.JWT({
-          email: serviceAccountKey.client_email,
-          key: serviceAccountKey.private_key,
-          scopes: [
-            'https://www.googleapis.com/auth/calendar',
-            'https://www.googleapis.com/auth/calendar.events'
-          ]
-        });
-
-        await auth.authorize();
-        console.log('🔐 Google service account authenticated successfully (file)');
-        
-        const calendarClient = google.calendar({ version: 'v3', auth });
-        // Note: Service accounts don't need calendar timezone setting - handled in event creation
-        return calendarClient;
-      }
-    }
-
     // Fallback to OAuth2 (development)
     console.log('🔑 Using OAuth2 client (development)');
-    return google.calendar({ version: 'v3', auth: getOAuth2Client() });
+    return google.calendar({ version: 'v3', auth: await getOAuth2Client() });
 
   } catch (error) {
     console.error('❌ Error initializing Google Calendar client:', error.message);
@@ -117,22 +86,34 @@ const calendar = async (requireMeet = false) => {
   }
 };
 
-function getOAuth2Client() {
+/** The OAuth client of the calendar account, without stored tokens (authUrl needs none). */
+function buildOAuth2Client() {
   const oAuth2Client = new google.auth.OAuth2(
     env.GOOGLE_CLIENT_ID,
     env.GOOGLE_CLIENT_SECRET,
     env.GOOGLE_REDIRECT_URI
   );
-  
-  // Try to load tokens from file first
-  if (existsSync(TOKENS_PATH)) {
-    try {
-      const tokens = JSON.parse(readFileSync(TOKENS_PATH, 'utf8'));
-      oAuth2Client.setCredentials(tokens);
-      console.log('✅ OAuth tokens loaded from file');
-    } catch (error) {
-      console.log('⚠️ Error reading tokens file:', error.message);
-    }
+  // Every new or refreshed token is merged into the database row (never a file).
+  oAuth2Client.on('tokens', (tokens) => {
+    tokenStore.save('calendar', tokens)
+      .then((ok) => { if (ok) console.log('✅ Tokens updated and saved'); })
+      .catch((error) => console.error('❌ Error saving tokens:', error.message));
+  });
+  return oAuth2Client;
+}
+
+/**
+ * The calendar account's OAuth client with its tokens: the stored ones (database), then
+ * GOOGLE_OAUTH_ACCESS_TOKEN + GOOGLE_OAUTH_REFRESH_TOKEN over them, or GOOGLE_REFRESH_TOKEN
+ * when nothing else gives a refresh token.
+ */
+async function getOAuth2Client() {
+  const oAuth2Client = buildOAuth2Client();
+
+  const stored = await tokenStore.load('calendar');
+  if (stored) {
+    oAuth2Client.setCredentials(stored);
+    console.log('✅ OAuth tokens loaded from the database');
   }
   
   // Fallback: Try to load tokens from environment variables
@@ -152,7 +133,7 @@ function getOAuth2Client() {
         console.log('   Token length:', accessToken.length);
         console.log('   Expected length: 200+ characters');
         console.log('   Token ends with:', accessToken.slice(-20));
-        console.log('   💡 Solution: Use Render Secret Files instead of environment variables');
+        console.log('   💡 Connect the calendar account again (/api/oauth) so the database holds a full token');
       }
       
       const envTokens = {
@@ -176,17 +157,6 @@ function getOAuth2Client() {
     console.log('⚠️ OAuth environment variables not found or incomplete');
   }
   
-  oAuth2Client.on('tokens', (tokens) => {
-    try {
-      const prev = existsSync(TOKENS_PATH) ? JSON.parse(readFileSync(TOKENS_PATH, 'utf8')) : {};
-      const newTokens = { ...prev, ...tokens };
-      writeFileSync(TOKENS_PATH, JSON.stringify(newTokens, null, 2));
-      console.log('✅ Tokens updated and saved');
-    } catch (error) {
-      console.error('❌ Error saving tokens:', error.message);
-    }
-  });
-  
   return oAuth2Client;
 }
 
@@ -201,7 +171,7 @@ function createMockCalendarClient() {
 }
 
 function authUrl() {
-  const oauth2 = getOAuth2Client();
+  const oauth2 = buildOAuth2Client();
   const scopes = (env.GOOGLE_SCOPES || '').split(' ').filter(Boolean);
   
   return oauth2.generateAuthUrl({
@@ -212,9 +182,9 @@ function authUrl() {
 }
 
 async function exchangeCode(code) {
-  const oauth2 = getOAuth2Client();
+  const oauth2 = buildOAuth2Client();
   const { tokens } = await oauth2.getToken(code);
-  // tokens persist via the 'tokens' event handler
+  await tokenStore.save('calendar', tokens);
   return tokens;
 }
 

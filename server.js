@@ -238,9 +238,6 @@ app.use((req, _res, next) => {
   next();
 });
 
-// Static files for uploads
-app.use('/uploads', express.static('uploads'));
-
 // Health check endpoint
 app.get('/health', (req, res) => {
   res.status(200).json({ 
