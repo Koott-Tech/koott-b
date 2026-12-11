@@ -17,8 +17,16 @@
  *                                       part of session_notes (session_notes is left out when
  *                                       it holds a separator or the session is completed; its
  *                                       report part still arrives as `report`)
+ *       opts.staff: true                staff answers: session_notes is not left out but
+ *                                       answered as staffSessionNotes(row), i.e. what a staff
+ *                                       member saw before minus the private notes (the SB-05
+ *                                       hold keeps today's Edit session form minus private notes)
  *       opts.flag: true                 adds has_private_notes: true|false (therapist answers)
  *       opts.finance: true              also leaves out FINANCE_HIDDEN (finance answers)
+ *   staffSessionNotes(row)              session_notes minus the private part: the report part
+ *                                       after the separator ('' when none)
+ *   staffEditedSessionNotes(stored, text) what a staff edit of session_notes stores: the
+ *                                       stored private notes untouched + separator + new text
  *   deepWithoutPrivateNotes(body, opts) the same for every session-like object in a body
  *   answersWithoutPrivateNotes(opts)    Express middleware: every res.json body of the router
  *   composeSessionNotes(notes, report)  what the therapist completion stores
@@ -26,8 +34,12 @@
  */
 const REPORT_SEPARATOR = '\n\n--- Report ---\n';
 
-/** No finance screen shows these (story 11.1, requirement 3). */
-const FINANCE_HIDDEN = ['summary', 'session_summary', 'report', 'feedback', 'client_feedback'];
+/**
+ * No finance screen shows these (story 11.1, requirement 3). `summary`, `session_summary` and
+ * `report` stay: finance's Edit session form (koott-f AdminEditSessionModal) shows and sends
+ * them back, so leaving them out would show blank fields and the save would wipe them.
+ */
+const FINANCE_HIDDEN = ['feedback', 'client_feedback'];
 
 /** Keys that make an object a session row (or a row carrying a session's clinical fields). */
 const NOTE_KEYS = ['summary_notes', 'session_notes'];
@@ -75,7 +87,31 @@ function composeSessionNotes(notes, report) {
   return n || r || null;
 }
 
-function withoutPrivateNotes(row, { flag = false, finance = false } = {}) {
+/**
+ * What a staff member sees of session_notes: everything except the private part. On a session
+ * whose notes hold the separator, the report part after it ('' when none); on a completed
+ * session without one, '' when the text is private notes, the text itself when it is the
+ * report (a report-only completion); booking notes on an open session as they are.
+ */
+function staffSessionNotes(row) {
+  if (!row || typeof row.session_notes !== 'string') return row ? row.session_notes : row;
+  const { hasSeparator, after } = splitSessionNotes(row.session_notes);
+  if (hasSeparator) return after || '';
+  if (row.status !== 'completed') return row.session_notes;
+  return privatePartOfSessionNotes(row) ? '' : row.session_notes;
+}
+
+/**
+ * The session_notes a staff edit stores on a session whose notes are the therapist's: the
+ * stored private notes, untouched, then the separator and the staff text (which replaces only
+ * the report part). An empty text keeps what is stored (returns undefined: write nothing).
+ */
+function staffEditedSessionNotes(stored, text) {
+  if (!textOrNull(text)) return undefined;
+  return composeSessionNotes(privatePartOfSessionNotes(stored), text);
+}
+
+function withoutPrivateNotes(row, { flag = false, finance = false, staff = false } = {}) {
   if (!row || typeof row !== 'object' || Array.isArray(row)) return row;
   const out = { ...row };
   if (NOTE_KEYS.some((k) => has(row, k))) {
@@ -83,12 +119,9 @@ function withoutPrivateNotes(row, { flag = false, finance = false } = {}) {
     delete out.summary_notes;
     if (has(row, 'session_notes') && typeof row.session_notes === 'string') {
       const { hasSeparator, after } = splitSessionNotes(row.session_notes);
-      if (hasSeparator) {
-        delete out.session_notes;
-        if (!textOrNull(out.report) && after) out.report = after;
-      } else if (row.status === 'completed') {
-        delete out.session_notes;
-      }
+      if (hasSeparator && !textOrNull(out.report) && after) out.report = after;
+      if (staff) out.session_notes = staffSessionNotes(row);
+      else if (hasSeparator || row.status === 'completed') delete out.session_notes;
     }
   }
   if (finance && SESSION_MARKERS.some((k) => has(row, k))) FINANCE_HIDDEN.forEach((k) => { delete out[k]; });
@@ -122,6 +155,8 @@ module.exports = {
   privatePartOfSessionNotes,
   privateNotesOf,
   composeSessionNotes,
+  staffSessionNotes,
+  staffEditedSessionNotes,
   withoutPrivateNotes,
   deepWithoutPrivateNotes,
   answersWithoutPrivateNotes,

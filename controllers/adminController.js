@@ -4247,9 +4247,16 @@ const updateSession = async (req, res) => {
     if (summary !== undefined) updateData.summary = summary || null;
     // A therapist's notes are never overwritten from a staff form (story 11.1, requirement 3):
     // once the session is completed, or its session_notes hold the therapist's notes and
-    // report, a staff edit's session_notes is ignored (staff answers never carry them, so
-    // the form would send them back empty).
-    if (session_notes !== undefined && !holdsTherapistNotes(currentSession)) updateData.session_notes = session_notes || null;
+    // report, staff answers carry only the report part as session_notes, and a staff edit
+    // replaces only that part (stored = private notes + separator + new text); an empty
+    // session_notes keeps what is stored.
+    if (session_notes !== undefined) {
+      if (!holdsTherapistNotes(currentSession)) updateData.session_notes = session_notes || null;
+      else {
+        const edited = require('../utils/privateNotes').staffEditedSessionNotes(currentSession, session_notes);
+        if (edited !== undefined && edited !== currentSession.session_notes) updateData.session_notes = edited;
+      }
+    }
     if (session_summary !== undefined) updateData.session_summary = session_summary || null;
     if (report !== undefined) updateData.report = report || null;
     if (scheduleChanged) {

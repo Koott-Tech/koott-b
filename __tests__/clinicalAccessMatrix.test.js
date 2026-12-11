@@ -238,7 +238,10 @@ describe('SB-05 staff answers carry no private notes; finance no clinical fields
     expect(text(res)).not.toMatch(/summary_notes/);
     const a = res.body.data.sessions.find((s) => s.id === S.a);
     expect(a).toMatchObject({ report: 'RPT-A for operations', summary: 'SUM-A for the client' });
-    expect(a.session_notes).toBeUndefined();
+    // SB-05 hold: the Edit form's session notes as today minus the private part (report part)
+    expect(a.session_notes).toBe('RPT-A for operations');
+    const b = res.body.data.sessions.find((s) => s.id === S.b);
+    expect(b.session_notes).toBe(''); // completed, no separator, all of it private
     const c = res.body.data.sessions.find((s) => s.id === S.c);
     expect(c.session_notes).toBe('booking note C'); // not completed, no separator: booking notes stay
   });
@@ -265,16 +268,19 @@ describe('SB-05 staff answers carry no private notes; finance no clinical fields
   });
 
   const FINANCE_READERS = ['superadmin', 'admin', 'finance'];
-  test.each(FINANCE_READERS)('%s: the finance session answers carry no clinical field', async (who) => {
+  test.each(FINANCE_READERS)('%s: the finance session answers carry no private notes or feedback; the Edit form\'s fields stay', async (who) => {
     const list = await call('get', '/api/finance/sessions/all?limit=50', who);
     expect(list.status).toBe(200);
     expect(list.body.data.sessions.length).toBeGreaterThan(0);
     const one = await call('get', `/api/finance/sessions/${S.a}`, who);
     expect(one.status).toBe(200);
     for (const res of [list, one]) {
-      expect(text(res)).not.toMatch(/PRIV-|SUM-|RPT-|FDBK-/);
-      expect(text(res)).not.toMatch(/"(summary_notes|summary|session_summary|report|feedback|client_feedback)":/);
+      expect(text(res)).not.toMatch(/PRIV-|FDBK-/);
+      expect(text(res)).not.toMatch(/"(summary_notes|feedback|client_feedback)":/);
     }
+    // SB-05 hold: AdminEditSessionModal on /finance/sessions shows these today (minus private notes)
+    const a = list.body.data.sessions.find((s) => s.id === S.a);
+    expect(a).toMatchObject({ session_notes: 'RPT-A for operations', report: 'RPT-A for operations', summary: 'SUM-A for the client', session_summary: 'SUM-A for the client' });
   });
 
   test.each(except(...FINANCE_READERS))('%s: the finance session answers are 403', async (who) => {
@@ -288,7 +294,7 @@ describe('SB-05 staff answers carry no private notes; finance no clinical fields
     expect(text(admin)).not.toMatch(/PRIV-/);
     const finance = await call('put', `/api/finance/sessions/${S.b}`, 'finance', { body: { notes: 'x' } });
     expect(finance.status).toBe(200);
-    expect(text(finance)).not.toMatch(/PRIV-|SUM-|RPT-|FDBK-/);
+    expect(text(finance)).not.toMatch(/PRIV-|FDBK-/);
   });
 });
 
