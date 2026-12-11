@@ -4,7 +4,13 @@
  *
  *   Requirement 6  a valid Google ID token answers 200 with a session, for a new and for an
  *                  existing client (before the fix googleLogin reassigned `const email` and
- *                  answered 500). Written before the fix: these failed until it landed.
+ *                  answered 500). Written before the fix (a7dafce): these failed until it landed.
+ *   Requirement 3  a Supabase access token from a Google sign-in, or a Google ID token, is
+ *                  checked by utils/googleIdentity only; the answer is a koott-b session that
+ *                  signs in on the next request; an invalid, expired, altered or non-Google
+ *                  token gets 401 with one message and creates no account.
+ *   Requirement 4  a valid Supabase token sent as Bearer to GET /api/auth/profile answers 401
+ *                  and creates no client row; a koott-b session on the same route works.
  *
  * Google and Supabase are mocked (google-auth-library's verifyIdToken, the in-memory
  * Supabase fake): no network, no real token.
@@ -76,5 +82,157 @@ describe('requirement 6: a valid Google ID token answers 200 with a session', ()
     expect(typeof res.body.data.token).toBe('string');
     expect(fake.rows('users')).toHaveLength(usersBefore);
     expect(fake.rows('clients')).toHaveLength(clientsBefore);
+  });
+});
+
+// ── Requirement 3: one exchange, one verification function ─────────────────────────────
+const supabaseMod = require('../config/supabase');
+const SB_TOKEN = fakeJwt({ iss: 'http://127.0.0.1:54321/auth/v1', sub: 'supabase-user-uuid', role: 'authenticated' });
+const supabaseUser = (over = {}) => ({
+  id: 'supabase-user-uuid',
+  email: NEW_EMAIL,
+  email_confirmed_at: '2026-12-11T00:00:00Z',
+  app_metadata: { provider: 'google', providers: ['google'] },
+  user_metadata: { full_name: 'New Person', avatar_url: 'https://example.test/p.png' },
+  identities: [{ provider: 'google', id: '1100000000009', identity_data: { sub: '1100000000009', email: NEW_EMAIL, email_verified: true } }],
+  ...over,
+});
+const supabaseSays = (user) => jest.spyOn(supabaseMod.auth, 'getUser').mockResolvedValue(
+  user ? { data: { user }, error: null } : { data: { user: null }, error: { message: 'invalid JWT (test)', status: 401 } });
+const profile = (token) => request(app).get('/api/auth/profile').set('Authorization', `Bearer ${token}`);
+
+describe('requirement 3: the exchange', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  test('a Supabase access token from a Google sign-in: 200, and the session signs in on the next request', async () => {
+    const getUser = supabaseSays(supabaseUser());
+    const res = await post({ idToken: SB_TOKEN });
+    expect(res.status).toBe(200);
+    expect(getUser).toHaveBeenCalledWith(SB_TOKEN);
+    expect(verify).not.toHaveBeenCalled();
+    const { token, user } = res.body.data;
+    expect(Object.keys(res.body.data).sort()).toEqual(['token', 'user']);
+    expect(Object.keys(user).sort()).toEqual(['email', 'id', 'profile', 'profile_picture_url', 'role']);
+    expect(user.profile_picture_url).toBe('https://example.test/p.png');
+    const usersRow = fake.rows('users').find((u) => u.email === NEW_EMAIL);
+    expect(usersRow.google_id).toBe('1100000000009');
+    expect(user.id).toBe(usersRow.id);
+    const me = await profile(token);
+    expect(me.status).toBe(200);
+    expect(me.body.data.user.email).toBe(NEW_EMAIL);
+  });
+
+  test('`accessToken` is read as well as `idToken`', async () => {
+    supabaseSays(supabaseUser());
+    const res = await post({ accessToken: SB_TOKEN });
+    expect(res.status).toBe(200);
+  });
+
+  test('an existing client signs in to the same account the email login gives', async () => {
+    supabaseSays(supabaseUser({ email: OLD_EMAIL, identities: [{ provider: 'google', id: '1100000000010', identity_data: { sub: '1100000000010' } }] }));
+    const res = await post({ idToken: SB_TOKEN });
+    expect(res.status).toBe(200);
+    expect(res.body.data.user.id).toBe(journey.IDS.user); // users.id, as POST /api/auth/login
+    const me = await profile(res.body.data.token);
+    expect(me.status).toBe(200);
+    expect(me.body.data.user.profile.id).toBe(journey.IDS.client);
+  });
+
+  test('a therapist with that email gets a therapist session', async () => {
+    supabaseSays(supabaseUser({ email: 'therapist@e2e.test' }));
+    const res = await post({ idToken: SB_TOKEN });
+    expect(res.status).toBe(200);
+    expect(res.body.data.user).toMatchObject({ id: journey.IDS.therapist, role: 'psychologist' });
+  });
+
+  test('a switched-off login gets no session', async () => {
+    fake.reset({ ...journey.seedPeople(), users: journey.seedPeople().users.map((u) => ({ ...u, is_active: false })) });
+    supabaseSays(supabaseUser({ email: 'ops@e2e.test' }));
+    const res = await post({ idToken: SB_TOKEN });
+    expect(res.status).toBe(401);
+    expect(res.body.data).toBeUndefined();
+  });
+
+  const REFUSED = 'Google sign-in could not be verified. Please try again.';
+  const refusedCases = [
+    ['an invalid Supabase token', () => supabaseSays(null), () => SB_TOKEN],
+    ['a Supabase session that is not from Google', () => supabaseSays(supabaseUser({ app_metadata: { provider: 'email', providers: ['email'] }, identities: [{ provider: 'email', id: 'x', identity_data: { sub: 'x' } }] })), () => SB_TOKEN],
+    ['a Google ID token Google refuses (bad signature / altered)', () => verify.mockRejectedValue(new Error('Invalid token signature (test)')), () => googleIdToken({ sub: '1', email: NEW_EMAIL })],
+    ['an expired Google ID token', () => verify.mockRejectedValue(new Error('Token used too late (test)')), () => googleIdToken({ sub: '1', email: NEW_EMAIL, exp: 1 })],
+    ['a Google ID token with no email', () => googleSays({ iss: 'https://accounts.google.com', sub: '1' }), () => googleIdToken({ sub: '1' })],
+    ['a string that is not a token', () => supabaseSays(null), () => 'not-a-token'],
+  ];
+  test.each(refusedCases)('%s: 401, one message, no account created', async (_name, arrange, tokenOf) => {
+    arrange();
+    const before = { users: fake.rows('users').length, clients: fake.rows('clients').length };
+    const res = await post({ idToken: tokenOf() });
+    expect(res.status).toBe(401);
+    expect(res.body.message).toBe(REFUSED);
+    expect(res.body.data).toBeUndefined();
+    expect(fake.rows('users')).toHaveLength(before.users);
+    expect(fake.rows('clients')).toHaveLength(before.clients);
+  });
+
+  test('no token: 400', async () => {
+    const res = await post({});
+    expect(res.status).toBe(400);
+  });
+
+  test('a Google ID token with no client id configured: 503', async () => {
+    const saved = process.env.FRONTEND_GOOGLE_CLIENT_ID;
+    delete process.env.FRONTEND_GOOGLE_CLIENT_ID;
+    delete process.env.GOOGLE_CLIENT_ID;
+    try {
+      const res = await post({ idToken: googleIdToken({ sub: '1', email: NEW_EMAIL }) });
+      expect(res.status).toBe(503);
+    } finally {
+      process.env.FRONTEND_GOOGLE_CLIENT_ID = saved;
+    }
+  });
+
+  test('the identity function answers { provider, subject, email, emailVerified }', async () => {
+    googleSays({ iss: 'https://accounts.google.com', sub: '42', email: 'Mixed.Case@Example.TEST', email_verified: true, name: 'A B', picture: 'https://example.test/a.png' });
+    const { verifyGoogleIdentity } = require('../utils/googleIdentity');
+    await expect(verifyGoogleIdentity(googleIdToken({ sub: '42' }))).resolves.toEqual({
+      provider: 'google', subject: '42', email: 'mixed.case@example.test', emailVerified: true,
+      profile: { name: 'A B', picture: 'https://example.test/a.png' },
+    });
+  });
+
+  test('nothing else in koott-b calls supabase.auth.getUser or verifyIdToken', () => {
+    const fs = require('fs');
+    const path = require('path');
+    const root = path.join(__dirname, '..');
+    const skip = new Set(['node_modules', '__tests__', 'coverage', 'scripts', 'supabase', '.git']);
+    const hits = [];
+    const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).forEach((d) => {
+      if (skip.has(d.name)) return;
+      const p = path.join(dir, d.name);
+      if (d.isDirectory()) return walk(p);
+      if (!/\.(c?js)$/.test(d.name)) return;
+      const text = fs.readFileSync(p, 'utf8');
+      if (/auth\.getUser\s*\(|verifyIdToken\s*\(/.test(text)) hits.push(path.relative(root, p));
+    });
+    walk(root);
+    expect(hits).toEqual([path.join('utils', 'googleIdentity.js')]);
+  });
+});
+
+// ── Requirement 4: the Supabase fallback is gone from middleware/auth.js ─────────────────
+describe('requirement 4: a Supabase token is not a login', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  test('a valid Supabase token on GET /api/auth/profile: 401, no client row; a koott-b session works', async () => {
+    const getUser = supabaseSays(supabaseUser({ email: 'brand-new@example.test' }));
+    const before = { users: fake.rows('users').length, clients: fake.rows('clients').length };
+    const refused = await profile(SB_TOKEN);
+    expect(refused.status).toBe(401);
+    expect(getUser).not.toHaveBeenCalled();
+    expect(fake.rows('users')).toHaveLength(before.users);
+    expect(fake.rows('clients')).toHaveLength(before.clients);
+
+    const ok = await profile(journey.tokenFor(journey.IDS.user, 'client'));
+    expect(ok.status).toBe(200);
+    expect(ok.body.data.user.email).toBe(OLD_EMAIL);
   });
 });

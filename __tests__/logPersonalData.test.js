@@ -166,7 +166,10 @@ it('5. Google sign-in logs neither the email nor the name', async () => {
   process.env.FRONTEND_GOOGLE_CLIENT_ID = 'client-id.apps.test';
   try {
     const { googleLogin } = require('../controllers/authController');
-    const out = await watchLogs(() => googleLogin({ body: { idToken: 'google-id-token (test)' }, headers: {} }, mockRes()));
+    // A Google-issued ID token's shape (story 10.1: the issuer picks the Google check).
+    const claims = Buffer.from(JSON.stringify({ iss: 'https://accounts.google.com', sub: '1098765' })).toString('base64url');
+    const idToken = `eyJhbGciOiJSUzI1NiJ9.${claims}.c2ln`;
+    const out = await watchLogs(() => googleLogin({ body: { idToken }, headers: {} }, mockRes()));
     expect(verify).toHaveBeenCalled();
     expectNone(out, [KNOWN.email, KNOWN.firstName, KNOWN.lastName]);
   } finally {

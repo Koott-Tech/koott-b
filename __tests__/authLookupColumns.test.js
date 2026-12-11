@@ -3,8 +3,9 @@
  * per-request lookups read only the columns the request's user record uses, not select('*').
  * A therapist's Google tokens and password hashes are no longer read on every request.
  *
- *   - req.user is deep-equal to what select('*') gave, for each kind of user and both token
- *     kinds (koott-b's own JWT, a Supabase JWT);
+ *   - req.user is deep-equal to what select('*') gave, for each kind of user (koott-b's own
+ *     JWT; since story 10.1 a Supabase token is no longer a login: it answers 401 and
+ *     creates nothing, tested below);
  *   - a listed column missing from a database's table: that table falls back to select('*')
  *     for the rest of the process, with one warning, and the request still signs in.
  *
@@ -136,9 +137,6 @@ const BEFORE = {
   staff: { ...STAFF },
   client: { ...CLIENT_USER, ...CLIENT, id: CLIENT_USER.id, client_id: CLIENT.id },
   oldClient: { ...OLD_CLIENT, id: OLD_CLIENT.id, role: 'client' },
-  googleClient: { id: SB_CLIENT.id, email: SB_CLIENT.email, role: 'client', created_at: SB_CLIENT.created_at, ...SB_CLIENT },
-  googleStaff: { ...SB_STAFF },
-  googleTherapist: { id: SB_PSYCH.id, email: SB_PSYCH.email, role: 'psychologist', created_at: SB_PSYCH.created_at, updated_at: SB_PSYCH.updated_at },
 };
 
 const CASES = [
@@ -146,9 +144,6 @@ const CASES = [
   ['staff', { userId: STAFF.id }],
   ['client', { userId: CLIENT_USER.id }],
   ['oldClient', { userId: OLD_USER.id }],
-  ['googleClient', { supabaseEmail: SB_CLIENT.email }],
-  ['googleStaff', { supabaseEmail: SB_STAFF.email }],
-  ['googleTherapist', { supabaseEmail: SB_PSYCH.email }],
 ];
 
 describe('the request\'s user record is unchanged', () => {
@@ -156,6 +151,32 @@ describe('the request\'s user record is unchanged', () => {
     const { req, nextArgs } = await signIn(how);
     expect(nextArgs).toEqual([]);
     expect(req.user).toEqual(BEFORE[kind]);
+  });
+});
+
+// Story 10.1, requirement 4 (AD-11): the Supabase fallback is gone. A valid Supabase token
+// for a client, a staff member or a therapist (or for nobody: before, a new client row was
+// created from it) answers 401, reads no account and writes nothing.
+describe('a Supabase token is not a login', () => {
+  test.each([
+    ['a client', SB_CLIENT.email],
+    ['a staff member', SB_STAFF.email],
+    ['a therapist', SB_PSYCH.email],
+    ['nobody yet', 'brand-new-google@example.invalid'],
+  ])('%s: 401, no lookup, no client row created', async (_who, email) => {
+    const inserts = [];
+    const { supabaseAdmin } = require('../config/supabase');
+    const realFrom = supabaseAdmin.from;
+    supabaseAdmin.from = (table) => { const q = realFrom(table); const ins = q.insert; q.insert = (r) => { inserts.push({ table, r }); return ins(r); }; return q; };
+    try {
+      const { res, nextArgs } = await signIn({ supabaseEmail: email });
+      expect(nextArgs).toBeNull();
+      expect(res.statusCode).toBe(401);
+      expect(mockDb.selects).toEqual([]);
+      expect(inserts).toEqual([]);
+    } finally {
+      supabaseAdmin.from = realFrom;
+    }
   });
 });
 

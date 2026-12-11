@@ -328,132 +328,104 @@ const register = async (req, res) => {
   }
 };
 
-// Google OAuth login
+/**
+ * Google sign-in: the one exchange (story 10.1; AD-11). The body's `idToken` (or
+ * `accessToken`) is a Supabase access token from a Google sign-in or a Google ID token;
+ * utils/googleIdentity checks it once, and the answer is a koott-b session for the matched or
+ * new account, in the same shape as the email login's (POST /api/auth/login).
+ *
+ * Matching keeps today's email rules (linking by the Google subject is story 10.4): a
+ * therapist with that email, else a users row with it (a client's clients row joined by
+ * user_id, or a staff member), else a new client (users + clients rows). A switched-off
+ * login gets no session, as with the email login. The session's user id is the one the
+ * email login issues (psychologists.id, or users.id for clients and staff), so
+ * middleware/auth.js finds the account.
+ *
+ *   400  no token in the body
+ *   401  the token is invalid, expired, altered or not from Google (one message; no
+ *        account is created), or the login is switched off
+ *   503  Google sign-in is not configured (no client id)
+ */
 const googleLogin = async (req, res) => {
+  const { fail } = require('../utils/envelope');
+  const logger = require('../utils/logger');
+  const { verifyGoogleIdentity, IdentityError } = require('../utils/googleIdentity');
   try {
-    const { idToken } = req.body;
-
-    if (!idToken) {
-      return res.status(400).json(
-        errorResponse('Google ID token is required')
-      );
+    const body = req.body || {};
+    const rawToken = typeof body.idToken === 'string' && body.idToken ? body.idToken : body.accessToken;
+    if (typeof rawToken !== 'string' || !rawToken) {
+      return fail(res, 400, 'Google ID token is required');
     }
 
-    // Verify Google ID token
-    const { OAuth2Client } = require('google-auth-library');
-    // Use frontend Client ID to verify the token (since frontend issued it)
-    // This should be the same Client ID used by the frontend
-    // No built-in client id (story 13.4a): without one, Google sign-in is off rather than
-    // checking tokens against another project's client.
-    const frontendClientId = env.FRONTEND_GOOGLE_CLIENT_ID || env.GOOGLE_CLIENT_ID;
-    if (!frontendClientId) {
-      return res.status(503).json(errorResponse('Google sign-in is not available'));
-    }
-    const client = new OAuth2Client(frontendClientId);
-    
-    console.log('Verifying Google token with frontend client ID:', frontendClientId);
-    
-    const ticket = await client.verifyIdToken({
-      idToken: idToken,
-      audience: frontendClientId,
-    });
-    
-    const payload = ticket.getPayload();
-    const { email, name, picture, sub: googleId } = payload;
-    
-    // Only the Google account id: never its email or name (SB-14).
-    console.log('Google token verified successfully:', { googleId, hasPicture: !!picture });
-
-    if (!email) {
-      return res.status(400).json(
-        errorResponse('Email not provided by Google')
-      );
+    let identity;
+    try {
+      identity = await verifyGoogleIdentity(rawToken);
+    } catch (err) {
+      if (err instanceof IdentityError && err.code === 'unavailable') {
+        return fail(res, 503, 'Google sign-in is not available');
+      }
+      logger.info({ event: 'auth.google-login.refused', reason: err instanceof IdentityError ? err.reason : 'error' }, 'Google sign-in refused');
+      return fail(res, 401, GOOGLE_SIGN_IN_REFUSED);
     }
 
-    // Normalize email to ensure consistency with login validation
-    if (typeof email === 'string') {
-      email = email.trim().toLowerCase();
-    }
-
-    // Check if user already exists
-    // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
+    const email = identity.email; // already trimmed and lower-cased
+    const { subject: googleId } = identity;
+    const { name, picture } = identity.profile;
     const { supabaseAdmin } = require('../config/supabase');
-    
-    let user = null;
-    let userRole = 'client'; // Default role for Google sign-ins
 
-    // First check psychologists table
-    const { data: psychologist, error: psychologistError } = await supabaseAdmin
-      .from('psychologists')
-      .select('*')
-      .eq('email', email)
-      .single();
+    let account = null; // the row the session is issued for
+    let userRole = 'client';
+    let profile = null;
 
-    if (psychologist && !psychologistError) {
-      user = psychologist;
+    const { data: psychologist } = await supabaseAdmin
+      .from('psychologists').select('*').eq('email', email).maybeSingle();
+
+    if (psychologist) {
+      account = psychologist;
       userRole = 'psychologist';
+      profile = psychologist;
     } else {
-      // Check clients table
-      const { data: existingClient, error: clientError } = await supabaseAdmin
-        .from('clients')
-        .select(`
-          *,
-          users!inner(*)
-        `)
-        .eq('users.email', email)
-        .single();
-
-      if (existingClient && !clientError) {
-        user = existingClient;
-        userRole = 'client';
-      } else {
-        // Check users table for admin roles
-        const { data: existingUser, error: userError } = await supabaseAdmin
-          .from('users')
-          .select('*')
-          .eq('email', email)
-          .single();
-
-        if (existingUser && !userError) {
-          user = existingUser;
-          userRole = existingUser.role;
+      const { data: existingUser } = await supabaseAdmin
+        .from('users').select('*').eq('email', email).maybeSingle();
+      if (existingUser) {
+        account = existingUser;
+        userRole = existingUser.role || 'client';
+        profile = existingUser;
+        if (userRole === 'client') {
+          const { data: clientRow } = await supabaseAdmin
+            .from('clients').select('*').eq('user_id', existingUser.id).maybeSingle();
+          if (clientRow) {
+            const { users: _nested, ...clientFields } = clientRow;
+            profile = { ...existingUser, ...clientFields };
+          }
         }
       }
     }
 
-    // If user doesn't exist, create new client
-    if (!user) {
-      console.log('Creating new client with Google data:', {
-        email,
-        googleId,
-        picture,
-        firstName: name?.split(' ')[0] || '',
-        lastName: name?.split(' ').slice(1).join(' ') || ''
-      });
+    if (account && account.is_active === false) {
+      return fail(res, 401, 'This login has been switched off. Please contact Koott.');
+    }
 
-      // First create a user record in users table
-      // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
+    if (!account) {
+      // A new client: a users row, then its clients row (as before).
       const { data: newUser, error: userError } = await supabaseAdmin
         .from('users')
         .insert({
-          email: email,
+          email,
           role: 'client',
           google_id: googleId,
           profile_picture_url: picture,
-          created_at: new Date().toISOString()
+          created_at: new Date().toISOString(),
         })
         .select()
         .single();
-
-      if (userError) {
-        console.error('Error creating user:', userError);
-        return res.status(500).json(
-          errorResponse(`Failed to create user account`)
-        );
+      if (userError || !newUser) {
+        if (userError && String(userError.code || '').includes('23505')) {
+          return fail(res, 400, 'Account with this email already exists. Please try logging in instead.');
+        }
+        logger.error({ event: 'auth.google-login.create-user-failed', code: userError && userError.code }, 'Google sign-in: users row not created');
+        return fail(res, 500, 'Failed to create user account');
       }
-
-      // Then create client record with user_id reference
-      // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
       const { data: newClient, error: createError } = await supabaseAdmin
         .from('clients')
         .insert({
@@ -463,126 +435,81 @@ const googleLogin = async (req, res) => {
           phone_number: '+91',
           child_name: 'Pending',
           child_age: 1,
-          created_at: new Date().toISOString()
+          created_at: new Date().toISOString(),
         })
         .select()
         .single();
-
-      if (createError) {
-        console.error('Error creating client:', createError);
-        // Clean up user record if client creation fails (use supabaseAdmin to bypass RLS)
-        const { supabaseAdmin } = require('../config/supabase');
+      if (createError || !newClient) {
+        logger.error({ event: 'auth.google-login.create-client-failed', code: createError && createError.code }, 'Google sign-in: clients row not created');
         await supabaseAdmin.from('users').delete().eq('id', newUser.id);
-        return res.status(500).json(
-          errorResponse(`Failed to create client account`)
-        );
+        return fail(res, 500, 'Failed to create client account');
       }
-
-      // Combine user and client data
-      user = { ...newUser, ...newClient };
+      account = newUser;
       userRole = 'client';
+      profile = { ...newUser, ...newClient };
     } else {
-      // Update existing user with Google info if needed
-      if (userRole === 'client') {
-        // Update the user record with Google info
-        // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
-        const { error: updateUserError } = await supabaseAdmin
-          .from('users')
-          .update({
-            google_id: googleId,
-            profile_picture_url: picture
-          })
-          .eq('id', user.user_id || user.id);
-
-        if (updateUserError) {
-          console.error('Error updating user with Google info:', updateUserError);
-        }
-      } else if (userRole === 'psychologist') {
-        // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
-        const { error: updateError } = await supabaseAdmin
-          .from('psychologists')
-          .update({
-            google_id: googleId,
-            profile_picture_url: picture
-          })
-          .eq('id', user.id);
-
-        if (updateError) {
-          console.error('Error updating psychologist with Google info:', updateError);
-        }
-      } else {
-        // Update admin users in users table
-        // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
-        const { error: updateError } = await supabaseAdmin
-          .from('users')
-          .update({
-            google_id: googleId,
-            profile_picture_url: picture
-          })
-          .eq('id', user.id);
-
-        if (updateError) {
-          console.error('Error updating admin user with Google info:', updateError);
-        }
+      // Keep the Google id and picture on the account, as before.
+      const table = userRole === 'psychologist' ? 'psychologists' : 'users';
+      const { error: updateError } = await supabaseAdmin
+        .from(table)
+        .update({ google_id: googleId, profile_picture_url: picture })
+        .eq('id', account.id);
+      if (updateError) {
+        logger.warn({ event: 'auth.google-login.update-failed', table, code: updateError.code }, 'Google sign-in: Google id not saved on the account');
       }
     }
 
-    // Generate JWT token
-    const token = generateToken(user.id, userRole);
-
-    // Get role-specific profile
-    let profile = null;
-    if (userRole === 'client') {
-      // Client profile is already the user object since clients are stored directly in clients table
-      profile = user;
-    } else if (userRole === 'psychologist') {
-      profile = user;
-    } else {
-      // Admin users don't have separate profile tables
-      profile = user;
+    const token = generateToken(account.id, userRole);
+    if (userRole === 'psychologist') {
+      require('../middleware/auth').rememberSignedIn(token, {
+        id: account.id, email: account.email, role: 'psychologist',
+        created_at: account.created_at, updated_at: account.updated_at,
+      });
+    } else if (userRole !== 'client') {
+      require('../middleware/auth').rememberSignedIn(token, account);
     }
 
-    res.json(
+    const ip = require('../utils/clientIp').clientIp(req);
+    const userAgent = (req.headers && req.headers['user-agent']) || 'Unknown';
+    Promise.resolve(auditLogger.logAction({
+      userId: account.id,
+      userEmail: email,
+      userRole,
+      action: AUDIT.LOGIN_SUCCESS,
+      resource: 'authentication',
+      resourceId: account.id,
+      endpoint: '/api/auth/google-login',
+      method: 'POST',
+      details: { role: userRole, provider: 'google' },
+      ip,
+      userAgent,
+    })).catch(() => {});
+    // Session record in the background, as the email login does.
+    Promise.resolve(sessionManager.createSession(account.id, token, ip, userAgent)).catch(() => {
+      logger.warn({ event: 'auth.google-login.session-record-failed' }, 'Google sign-in: session record not written');
+    });
+
+    return res.json(
       successResponse({
         user: {
-          id: user.id,
-          email: user.email,
+          id: account.id,
+          email: account.email,
           role: userRole,
           profile_picture_url: picture,
-          profile: require('../utils/helpers').withoutSecrets(profile)
+          profile: require('../utils/helpers').withoutSecrets(profile),
         },
-        token
+        token,
       }, 'Google login successful')
     );
-
   } catch (error) {
-    console.error('Google login error:', error);
-    
-    // Handle specific Google Auth errors
-    if (error.message && error.message.includes('Invalid token')) {
-      return res.status(400).json(
-        errorResponse('Invalid Google token. Please try signing in again.')
-      );
-    }
-    
-    if (error.message && error.message.includes('Token expired')) {
-      return res.status(400).json(
-        errorResponse('Google token expired. Please try signing in again.')
-      );
-    }
-    
-    // Handle database errors
-    if (error.code && error.code.includes('23505')) { // Unique constraint violation
-      return res.status(400).json(
-        errorResponse('Account with this email already exists. Please try logging in instead.')
-      );
-    }
-    
-    res.status(500).json(
-      errorResponse('Google authentication failed. Please try again.')
-    );
+    require('../utils/observability').captureException(error, { req });
+    logger.error({ event: 'auth.google-login.failed', err: error }, 'Google sign-in failed');
+    return fail(res, 500, 'Google authentication failed. Please try again.');
   }
 };
+
+/** The one answer to a token that does not verify (story 10.1, requirement 3). */
+const GOOGLE_SIGN_IN_REFUSED = 'Google sign-in could not be verified. Please try again.';
 
 // Helper function to find user with flexible Gmail dot handling
 const findUserWithFlexibleEmail = async (table, email) => {

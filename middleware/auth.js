@@ -1,6 +1,5 @@
 const env = require('../config/env');
 const jwt = require('jsonwebtoken');
-const supabase = require('../config/supabase');
 const supabaseAdmin = require('../config/supabase').supabaseAdmin;
 const tokenRevocationService = require('../utils/tokenRevocation');
 const { globalCache } = require('../utils/cache');
@@ -52,7 +51,7 @@ async function authLookup(table, build) {
   return build('*');
 }
 
-// Verify JWT token (handles both backend JWT and Supabase JWT)
+// Verify the request's koott-b session token (a backend JWT; nothing else signs in)
 const verifyToken = async (req, res, next) => {
   try {
     const authHeader = req.headers['authorization'];
@@ -118,179 +117,13 @@ const verifyToken = async (req, res, next) => {
       }
       userId = decoded.userId || decoded.id;
     } catch (backendJwtError) {
-      if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
-        console.log('Not a backend JWT token, trying Supabase verification...');
-      }
-      
-      try {
-        // Try to verify as Supabase JWT token
-        const { data: { user: supabaseUser }, error: supabaseError } = await supabase.auth.getUser(token);
-        
-        if (supabaseError || !supabaseUser) {
-          if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
-            console.error('Supabase token verification failed:', supabaseError);
-          }
-          // Log detailed error server-side only (never expose to client)
-          if (env.NODE_ENV === 'production') {
-            console.error('Auth: Supabase token verification failed. Ensure backend SUPABASE_URL and SUPABASE_ANON_KEY match the frontend Supabase project.', supabaseError?.message || 'No user');
-          }
-          return res.status(401).json({
-            error: 'Invalid token',
-            message: 'Token verification failed'
-          });
-        }
-        
-        if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
-          console.log('Supabase user verified:', supabaseUser);
-        }
-        
-        // For Supabase users, we need to find them in our database
-        // Check clients table first (since clients are stored directly in clients table)
-        // Use supabaseAdmin to bypass RLS (authentication middleware needs database access)
-        // Note: supabaseAdmin is already imported at the top of the file
-        if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
-          console.log('🔍 Looking up client in database for email:', supabaseUser.email);
-        }
-        const { data: client, error: clientError } = await authLookup('clients', (cols) =>
-          supabaseAdmin.from('clients').select(cols).eq('email', supabaseUser.email).single());
-
-        if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
-          console.log('🔍 Client lookup result:', { client, clientError });
-        }
-
-        if (client && !clientError) {
-          if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
-            console.log('🔍 Found existing client:', client.id);
-          }
-          req.user = {
-            id: client.id,
-            email: client.email,
-            role: 'client',
-            created_at: client.created_at,
-            ...client
-          };
-          return next();
-        }
-
-        // If not found in clients table, check users table (for admins/superadmins)
-        // Use supabaseAdmin to bypass RLS (authentication middleware needs database access)
-        if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
-          console.log('🔍 Looking up user in users table for email:', supabaseUser.email);
-        }
-        const { data: user, error: userError } = await authLookup('users', (cols) =>
-          supabaseAdmin.from('users').select(cols).eq('email', supabaseUser.email).single());
-
-        if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
-          console.log('🔍 User lookup result:', { user, userError });
-        }
-
-        if (user && !userError) {
-          if (user.is_active === false) {
-            return res.status(401).json({
-              error: 'Access denied',
-              message: 'Account has been deactivated'
-            });
-          }
-          if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
-            console.log('🔍 Found existing user:', user.id);
-          }
-          req.user = user;
-          return next();
-        }
-
-        // If not found in users table, check psychologists table
-        // Use supabaseAdmin to bypass RLS (authentication middleware needs database access)
-        if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
-          console.log('🔍 Looking up psychologist for email:', supabaseUser.email);
-        }
-        const { data: psychologist, error: psychologistError } = await authLookup('psychologists', (cols) =>
-          supabaseAdmin.from('psychologists').select(cols).eq('email', supabaseUser.email).single());
-
-        if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
-          console.log('🔍 Psychologist lookup result:', { psychologist, psychologistError });
-        }
-
-        if (psychologist && !psychologistError) {
-          // Offboarded therapists are refused on this path too (Supabase / Google sign-in).
-          if (psychologist.is_active === false) {
-            return res.status(401).json({ error: 'Access denied', message: 'Account has been deactivated' });
-          }
-          req.user = {
-            id: psychologist.id,
-            email: psychologist.email,
-            role: 'psychologist',
-            created_at: psychologist.created_at,
-            updated_at: psychologist.updated_at
-          };
-          return next();
-        }
-
-        // If user not found in either table, create them as a new client
-        if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
-          console.log('Creating new client from Supabase:', supabaseUser.email);
-        }
-        
-        try {
-          // Create client directly in clients table (following the same pattern as registration)
-          // Use supabaseAdmin to bypass RLS (authentication middleware needs database access)
-          const { data: newClient, error: clientCreateError } = await supabaseAdmin
-            .from('clients')
-            .insert({ 
-              email: supabaseUser.email,
-              google_id: supabaseUser.id,
-              first_name: supabaseUser.user_metadata?.full_name?.split(' ')[0] || 'User', 
-              last_name: supabaseUser.user_metadata?.full_name?.split(' ').slice(1).join(' ') || '', 
-              phone_number: '+91', 
-              child_name: 'Pending', 
-              child_age: 1, 
-              created_at: new Date().toISOString() 
-            })
-            .select()
-            .single();
-            
-          if (clientCreateError) {
-            console.error('Error creating client:', clientCreateError);
-            return res.status(500).json({ 
-              error: 'Client creation failed', 
-              message: 'Failed to create client account' 
-            });
-          }
-
-          // Set the user data for the request (following the same pattern as registration)
-          req.user = {
-            id: newClient.id,
-            email: newClient.email,
-            role: 'client',
-            created_at: newClient.created_at,
-            ...newClient
-          };
-          
-          if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
-            console.log('Successfully created new client:', req.user.email);
-          }
-          return next();
-          
-        } catch (createError) {
-          console.error('Error during client creation:', createError);
-          return res.status(500).json({ 
-            error: 'Client creation failed', 
-            message: 'Failed to create client account' 
-          });
-        }
-        
-      } catch (supabaseJwtError) {
-        if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
-          console.error('Supabase JWT verification failed:', supabaseJwtError);
-        }
-        // Log detailed error server-side only (never expose infrastructure details to client)
-        if (env.NODE_ENV === 'production') {
-          console.error('Auth: Supabase JWT verification threw.', supabaseJwtError?.message || supabaseJwtError);
-        }
-        return res.status(401).json({
-          error: 'Invalid token',
-          message: 'Token verification failed'
-        });
-      }
+      // Only koott-b's own session signs a request in (story 10.1; AD-11). A Supabase token
+      // is no longer a login here: Google sign-in is exchanged once, at
+      // POST /api/auth/google-login (utils/googleIdentity), for a koott-b session.
+      return res.status(401).json({
+        error: 'Invalid token',
+        message: 'Token verification failed'
+      });
     }
     
     // Handle backend JWT token (original logic)
