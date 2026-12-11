@@ -1,0 +1,154 @@
+/**
+ * Story 10.4 (E10 Sign-in and session security): a Supabase / Google sign-in needs a
+ * confirmed Google email, and accounts are linked by the Google subject (AD-11; SB-02).
+ *
+ *   Requirement 1  an unconfirmed email, a Supabase identity that is not a Google sign-in
+ *                  (an email/password sign-up, a password session, a "google" claim with no
+ *                  Google identity) and a Google ID token with email_verified false are 401
+ *                  with the one refusal message: no session, no account created or changed,
+ *                  a LOGIN_FAILED audit entry with the reason, no email in any log line. The
+ *                  check reads only the identity, so it holds with the Supabase "Confirm
+ *                  email" setting on (unconfirmed user) or off (auto-confirmed email sign-up).
+ *   Requirement 2  an account (users, clients or psychologists) whose stored Google id is the
+ *                  subject is the one signed in, even after the Google email changed; an
+ *                  account linked to a different subject is never matched by email (401).
+ *   Requirement 3  an old Supabase user id in google_id (the removed auth fallback wrote it on
+ *                  clients rows) is relinked to the Google subject only through the Supabase
+ *                  user id the identity check returns (plus the same confirmed email), never
+ *                  by email alone; an old id that is not this person's is refused.
+ *   Requirement 4  a new Google account stores the Google subject (users and clients rows).
+ *
+ * Written before the fix: every case marked "failed before" answered 200 (or created a
+ * second account) at 153d6f8. Google and Supabase are mocked; no network, no real token.
+ */
+jest.mock('dotenv', () => ({ config: () => ({ parsed: {} }) }));
+jest.mock('../config/supabase', () => require('./support/fakeSupabase.cjs').mockModule());
+const stub = () => require('./support/fakeSupabase.cjs').stubModule();
+jest.mock('../utils/auditLogger', () => require('./support/fakeSupabase.cjs').stubModule());
+jest.mock('../utils/emailService', () => stub());
+jest.mock('../utils/tokenRevocation', () => ({
+  isTokenRevoked: async () => false,
+  isUserRevoked: async () => false,
+  hashToken: (t) => `h:${String(t).length}`,
+}));
+
+const request = require('supertest');
+const { OAuth2Client } = require('google-auth-library');
+const journey = require('./support/journeyApp.cjs');
+const fake = require('./support/fakeSupabase.cjs');
+const logger = require('../utils/logger');
+const auditLogger = require('../utils/auditLogger');
+const AUDIT = require('../utils/auditActions').A;
+
+journey.setTestEnv();
+process.env.FRONTEND_GOOGLE_CLIENT_ID = 'koott-f-client.apps.test';
+
+const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+const fakeJwt = (claims) => `${b64({ alg: 'RS256', typ: 'JWT' })}.${b64(claims)}.${Buffer.from('sig').toString('base64url')}`;
+const googleIdToken = (claims = {}) => fakeJwt({ iss: 'https://accounts.google.com', aud: process.env.FRONTEND_GOOGLE_CLIENT_ID, ...claims });
+
+const SB_ID = '0b9e7c3e-5d6a-4f1e-9a51-6f2c1d000001'; // this person's Supabase user id
+const OTHER_SB_ID = '0b9e7c3e-5d6a-4f1e-9a51-6f2c1d000999';
+/** A Supabase access token; getUser is mocked, the claims only carry amr (how it signed in). */
+const sbToken = (method = 'oauth') => fakeJwt({ iss: 'http://127.0.0.1:54321/auth/v1', sub: SB_ID, role: 'authenticated', amr: [{ method, timestamp: 1765411200 }] });
+
+const ADMIN_EMAIL = 'admin@e2e.test';
+const ADMIN_ID = '00000000-0000-4000-8000-0000000000ad';
+const GOOGLE_SUB = '110000000000000000042';
+const REFUSED = 'Google sign-in could not be verified. Please try again.';
+
+const googleIdentityOf = (email, sub = GOOGLE_SUB, extra = {}) => ({
+  provider: 'google', id: sub, identity_data: { sub, email, email_verified: true, ...extra },
+});
+const supabaseUser = (email, over = {}) => ({
+  id: SB_ID,
+  email,
+  email_confirmed_at: '2026-12-11T00:00:00Z',
+  app_metadata: { provider: 'google', providers: ['google'] },
+  user_metadata: { full_name: 'Some Person', avatar_url: 'https://example.test/p.png' },
+  identities: [googleIdentityOf(email)],
+  ...over,
+});
+
+const supabaseMod = require('../config/supabase');
+let app;
+let verify;
+let cap;
+beforeAll(() => {
+  app = journey.buildApp({ '/api/auth': require('../routes/auth') });
+});
+const seed = (extra = {}) => {
+  const base = journey.seedPeople();
+  base.users.push({ id: ADMIN_ID, email: ADMIN_EMAIL, role: 'admin', is_active: true, name: 'Test Admin' });
+  Object.entries(extra).forEach(([t, rows]) => { base[t] = [...(base[t] || []), ...rows]; });
+  fake.reset(base);
+};
+beforeEach(() => {
+  seed();
+  verify = jest.spyOn(OAuth2Client.prototype, 'verifyIdToken');
+  auditLogger.logAction.mockClear();
+  cap = logger.capture();
+});
+afterEach(async () => {
+  cap.restore();
+  jest.restoreAllMocks();
+  await journey.settle();
+});
+
+const supabaseSays = (user) => jest.spyOn(supabaseMod.auth, 'getUser').mockResolvedValue({ data: { user }, error: null });
+const googleSays = (payload) => verify.mockResolvedValue({ getPayload: () => ({ iss: 'https://accounts.google.com', ...payload }) });
+const post = (token) => request(app).post('/api/auth/google-login').send({ idToken: token });
+const sessionLine = (res) => (res.headers['set-cookie'] || []).filter((c) => c.startsWith('koott_session=') && !/^koott_session=;/.test(c));
+const snapshot = () => JSON.stringify(['users', 'clients', 'psychologists'].map((t) => fake.rows(t)));
+const failedAudits = () => auditLogger.logAction.mock.calls.map((c) => c[0]).filter((e) => e.action === AUDIT.LOGIN_FAILED);
+
+// ── Requirement 1 ──────────────────────────────────────────────────────────────────────
+describe('requirement 1: unconfirmed or non-Google identities are refused', () => {
+  const cases = [
+    ['"Confirm email" on: a Google identity whose Supabase email is not confirmed (failed before)', 'email-unverified',
+      () => supabaseSays(supabaseUser(ADMIN_EMAIL, { email_confirmed_at: null })), () => sbToken()],
+    ['"Confirm email" off: an auto-confirmed email/password sign-up with an admin\'s email', 'not-google',
+      () => supabaseSays(supabaseUser(ADMIN_EMAIL, { app_metadata: { provider: 'email', providers: ['email'] }, identities: [{ provider: 'email', id: SB_ID, identity_data: { sub: SB_ID, email: ADMIN_EMAIL, email_verified: true } }] })), () => sbToken('password')],
+    ['a "google" provider claim with no Google identity, subject only in user_metadata (failed before)', 'not-google',
+      () => supabaseSays(supabaseUser(ADMIN_EMAIL, { identities: [], user_metadata: { sub: GOOGLE_SUB, email_verified: true } })), () => sbToken()],
+    ['a password session of a Supabase user who also has a Google identity (failed before)', 'not-google-sign-in',
+      () => supabaseSays(supabaseUser(ADMIN_EMAIL, { app_metadata: { provider: 'email', providers: ['email', 'google'] }, identities: [{ provider: 'email', id: SB_ID, identity_data: { sub: SB_ID } }, googleIdentityOf(ADMIN_EMAIL)] })), () => sbToken('password')],
+    ['a Google identity whose own email_verified is false (failed before)', 'email-unverified',
+      () => supabaseSays(supabaseUser(ADMIN_EMAIL, { identities: [googleIdentityOf(ADMIN_EMAIL, GOOGLE_SUB, { email_verified: false })] })), () => sbToken()],
+    ['a Google ID token with email_verified false (failed before)', 'email-unverified',
+      () => googleSays({ sub: GOOGLE_SUB, email: ADMIN_EMAIL, email_verified: false }), () => googleIdToken({ sub: GOOGLE_SUB })],
+    ['a Google ID token with no email_verified claim (failed before)', 'email-unverified',
+      () => googleSays({ sub: GOOGLE_SUB, email: ADMIN_EMAIL }), () => googleIdToken({ sub: GOOGLE_SUB })],
+  ];
+
+  test.each(cases)('%s: 401, no session, nothing created or changed, LOGIN_FAILED with the reason', async (_n, reason, arrange, tokenOf) => {
+    arrange();
+    const before = snapshot();
+    const res = await post(tokenOf());
+    expect(res.status).toBe(401);
+    expect(res.body.message).toBe(REFUSED);
+    expect(res.body.data).toBeUndefined();
+    expect(sessionLine(res)).toHaveLength(0);
+    expect(snapshot()).toBe(before);
+    const audits = failedAudits();
+    expect(audits).toHaveLength(1);
+    expect(audits[0]).toMatchObject({ endpoint: '/api/auth/google-login', details: { reason, provider: 'google' } });
+    expect(JSON.stringify(audits[0])).not.toContain(ADMIN_EMAIL);
+    expect(cap.text()).not.toContain(ADMIN_EMAIL);
+    expect(cap.text()).not.toContain('admin@');
+  });
+
+  test('the email that counts is the Google identity\'s, not the Supabase user\'s (failed before: landed in the admin account)', async () => {
+    supabaseSays(supabaseUser(ADMIN_EMAIL, { identities: [googleIdentityOf('someone.else@example.test')] }));
+    const res = await post(sbToken());
+    expect(res.status).toBe(200);
+    expect(res.body.data.user.role).toBe('client');
+    expect(res.body.data.user.email).toBe('someone.else@example.test');
+    expect(fake.rows('users').find((u) => u.id === ADMIN_ID).google_id).toBeUndefined();
+  });
+
+  test('the check reads only the identity: googleIdentity asks Supabase for nothing but the user', () => {
+    const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'utils', 'googleIdentity.js'), 'utf8');
+    expect(src).not.toMatch(/auth\.admin|\/settings|mailer_autoconfirm|CONFIRM_EMAIL/i);
+  });
+});

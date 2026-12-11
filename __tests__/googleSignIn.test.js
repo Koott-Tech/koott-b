@@ -90,16 +90,21 @@ describe('requirement 6: a valid Google ID token answers 200 with a session', ()
 
 // ── Requirement 3: one exchange, one verification function ─────────────────────────────
 const supabaseMod = require('../config/supabase');
-const SB_TOKEN = fakeJwt({ iss: 'http://127.0.0.1:54321/auth/v1', sub: 'supabase-user-uuid', role: 'authenticated' });
-const supabaseUser = (over = {}) => ({
-  id: 'supabase-user-uuid',
-  email: NEW_EMAIL,
-  email_confirmed_at: '2026-12-11T00:00:00Z',
-  app_metadata: { provider: 'google', providers: ['google'] },
-  user_metadata: { full_name: 'New Person', avatar_url: 'https://example.test/p.png' },
-  identities: [{ provider: 'google', id: '1100000000009', identity_data: { sub: '1100000000009', email: NEW_EMAIL, email_verified: true } }],
-  ...over,
-});
+// Story 10.4: a Supabase session counts only as a Google sign-in (amr `oauth`) whose Google
+// identity carries the confirmed email.
+const SB_TOKEN = fakeJwt({ iss: 'http://127.0.0.1:54321/auth/v1', sub: 'supabase-user-uuid', role: 'authenticated', amr: [{ method: 'oauth', timestamp: 1765411200 }] });
+const supabaseUser = (over = {}) => {
+  const email = over.email || NEW_EMAIL;
+  return {
+    id: 'supabase-user-uuid',
+    email,
+    email_confirmed_at: '2026-12-11T00:00:00Z',
+    app_metadata: { provider: 'google', providers: ['google'] },
+    user_metadata: { full_name: 'New Person', avatar_url: 'https://example.test/p.png' },
+    identities: [{ provider: 'google', id: '1100000000009', identity_data: { sub: '1100000000009', email, email_verified: true } }],
+    ...over,
+  };
+};
 const supabaseSays = (user) => jest.spyOn(supabaseMod.auth, 'getUser').mockResolvedValue(
   user ? { data: { user }, error: null } : { data: { user: null }, error: { message: 'invalid JWT (test)', status: 401 } });
 const profile = (token) => request(app).get('/api/auth/profile').set('Authorization', `Bearer ${token}`);
@@ -133,7 +138,7 @@ describe('requirement 3: the exchange', () => {
   });
 
   test('an existing client signs in to the same account the email login gives', async () => {
-    supabaseSays(supabaseUser({ email: OLD_EMAIL, identities: [{ provider: 'google', id: '1100000000010', identity_data: { sub: '1100000000010' } }] }));
+    supabaseSays(supabaseUser({ email: OLD_EMAIL, identities: [{ provider: 'google', id: '1100000000010', identity_data: { sub: '1100000000010', email: OLD_EMAIL, email_verified: true } }] }));
     const res = await post({ idToken: SB_TOKEN });
     expect(res.status).toBe(200);
     expect(res.body.data.user.id).toBe(journey.IDS.user); // users.id, as POST /api/auth/login
@@ -198,7 +203,7 @@ describe('requirement 3: the exchange', () => {
     googleSays({ iss: 'https://accounts.google.com', sub: '42', email: 'Mixed.Case@Example.TEST', email_verified: true, name: 'A B', picture: 'https://example.test/a.png' });
     const { verifyGoogleIdentity } = require('../utils/googleIdentity');
     await expect(verifyGoogleIdentity(googleIdToken({ sub: '42' }))).resolves.toEqual({
-      provider: 'google', subject: '42', email: 'mixed.case@example.test', emailVerified: true,
+      provider: 'google', subject: '42', email: 'mixed.case@example.test', emailVerified: true, supabaseUserId: null,
       profile: { name: 'A B', picture: 'https://example.test/a.png' },
     });
   });

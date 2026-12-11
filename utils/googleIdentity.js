@@ -6,24 +6,30 @@
  *
  *   const { verifyGoogleIdentity, IdentityError } = require('../utils/googleIdentity');
  *   const id = await verifyGoogleIdentity(token);
- *   // { provider: 'google', subject, email, emailVerified, profile: { name, picture } }
+ *   // { provider: 'google', subject, email, emailVerified: true, supabaseUserId, profile: { name, picture } }
  *
  * The token is one of:
  *   - a Supabase access token from a Google sign-in through Supabase's Google provider
  *     (koott-f's popup today), checked with supabase.auth.getUser; a Supabase session that
- *     did not come from Google (email, phone, another provider) is refused;
+ *     was not a Google sign-in (email/password, magic link, phone, another provider, or a
+ *     user with no Google identity) is refused;
  *   - a Google ID token, checked with google-auth-library against koott-f's client id
  *     (FRONTEND_GOOGLE_CLIENT_ID, else GOOGLE_CLIENT_ID).
  * Which check runs is chosen from the token's unverified issuer claim; only the check itself
  * decides whether the token is good.
  *
  * `subject` is the Google account id (the ID token's `sub`; through Supabase, the Google
- * identity's id). 10.4 links accounts by it; 10.1 still matches by email (today's rule).
+ * identity's id). Accounts are linked by it (story 10.4).
+ * `supabaseUserId` is the Supabase user id (null for a Google ID token): the only way an old
+ * Supabase id stored in google_id is recognised. An identity whose email is not confirmed
+ * (Google's email_verified, and through Supabase also email_confirmed_at) is refused here,
+ * so `emailVerified` is always true on a returned identity (story 10.4).
  * When Supabase Auth is retired, only this module changes.
  *
- * Failures throw IdentityError: code 'invalid' (bad, expired, altered or non-Google token:
- * the caller answers 401) or 'unavailable' (Google sign-in not configured: 503). Neither the
- * token nor any part of it is logged or put in the error.
+ * Failures throw IdentityError: code 'invalid' (bad, expired, altered or non-Google token, or
+ * an unconfirmed email: the caller answers 401; `reason` says which, for the audit) or
+ * 'unavailable' (Google sign-in not configured: 503). Neither the token nor any part of it is
+ * logged or put in the error.
  */
 const env = require('../config/env');
 
@@ -38,17 +44,21 @@ class IdentityError extends Error {
 
 const GOOGLE_ISSUERS = ['accounts.google.com', 'https://accounts.google.com'];
 
-/** The issuer claim of a JWT-shaped token, unverified (routing only), or null. */
-function unverifiedIssuer(token) {
+/** The claims of a JWT-shaped token, unverified, or {}: for routing, or after verification. */
+function claimsOf(token) {
   try {
-    const part = String(token).split('.')[1];
-    if (!part) return null;
-    const claims = JSON.parse(Buffer.from(part, 'base64url').toString('utf8'));
-    return typeof claims.iss === 'string' ? claims.iss : null;
+    const claims = JSON.parse(Buffer.from(String(token).split('.')[1] || '', 'base64url').toString('utf8'));
+    return claims && typeof claims === 'object' ? claims : {};
   } catch {
-    return null;
+    return {};
   }
 }
+
+/** The issuer claim of a JWT-shaped token, unverified (routing only), or null. */
+const unverifiedIssuer = (token) => {
+  const { iss } = claimsOf(token);
+  return typeof iss === 'string' ? iss : null;
+};
 
 const normEmail = (e) => (typeof e === 'string' && e.trim() ? e.trim().toLowerCase() : null);
 
@@ -70,10 +80,20 @@ async function fromGoogleIdToken(token) {
     subject: String(payload.sub),
     email: normEmail(payload.email),
     emailVerified: payload.email_verified === true || payload.email_verified === 'true',
+    supabaseUserId: null,
     profile: { name: payload.name || null, picture: payload.picture || null },
   };
 }
 
+/**
+ * A Supabase access token counts only when this session was a Google sign-in (story 10.4;
+ * SB-02): the token's `amr` names `oauth` (a password, magic-link, OTP or sign-up session
+ * does not, even for a user who also has a Google identity), the user has a Google
+ * identity, and subject, email and "verified" come from that Google identity's data.
+ * `user_metadata` is never read for any of them: the signed-in user can edit it. The email
+ * is confirmed only if Supabase confirmed it (`email_confirmed_at`) and Google verified it.
+ * None of this reads the Supabase "Confirm email" setting.
+ */
 async function fromSupabaseToken(token) {
   const supabase = require('../config/supabase');
   let user;
@@ -87,17 +107,21 @@ async function fromSupabaseToken(token) {
   if (!user) throw new IdentityError('invalid', 'supabase-token');
   const identities = Array.isArray(user.identities) ? user.identities : [];
   const google = identities.find((i) => i && i.provider === 'google');
-  const viaGoogle = !!google || (user.app_metadata && user.app_metadata.provider === 'google');
-  if (!viaGoogle) throw new IdentityError('invalid', 'not-google');
-  const data = (google && google.identity_data) || {};
-  const meta = user.user_metadata || {};
-  const subject = data.sub || (google && (google.provider_id || google.id)) || meta.sub || meta.provider_id;
+  if (!google) throw new IdentityError('invalid', 'not-google');
+  // getUser has verified the token, so its claims can be read now.
+  const amr = claimsOf(token).amr;
+  const viaGoogle = Array.isArray(amr) && amr.some((a) => (a && typeof a === 'object' ? a.method : a) === 'oauth');
+  if (!viaGoogle) throw new IdentityError('invalid', 'not-google-sign-in');
+  const data = google.identity_data || {};
+  const subject = data.sub || google.provider_id || google.id;
   if (!subject) throw new IdentityError('invalid', 'no-subject');
+  const meta = user.user_metadata || {};
   return {
     provider: 'google',
     subject: String(subject),
-    email: normEmail(user.email || data.email),
-    emailVerified: !!user.email_confirmed_at || data.email_verified === true || meta.email_verified === true,
+    email: normEmail(data.email),
+    emailVerified: !!user.email_confirmed_at && (data.email_verified === true || data.email_verified === 'true'),
+    supabaseUserId: user.id ? String(user.id) : null,
     profile: {
       name: meta.full_name || meta.name || data.full_name || data.name || null,
       picture: meta.avatar_url || meta.picture || data.avatar_url || data.picture || null,
@@ -112,6 +136,8 @@ async function verifyGoogleIdentity(token) {
     ? await fromGoogleIdToken(token)
     : await fromSupabaseToken(token);
   if (!identity.email) throw new IdentityError('invalid', 'no-email');
+  // Story 10.4 (SB-02): only a confirmed Google email signs in, whatever Supabase's settings.
+  if (identity.emailVerified !== true) throw new IdentityError('invalid', 'email-unverified');
   return identity;
 }
 

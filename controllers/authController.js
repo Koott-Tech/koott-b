@@ -357,6 +357,27 @@ const googleLogin = async (req, res) => {
       return fail(res, 400, 'Google ID token is required');
     }
 
+    // Every refused sign-in: one message, no session, a LOGIN_FAILED audit entry with the
+    // reason (story 10.4). No email in the log line or the audit entry: the identity was not
+    // accepted, so its email is not this person's to record.
+    const refuse = (reason, accountId = null) => {
+      logger.info({ event: 'auth.google-login.refused', reason }, 'Google sign-in refused');
+      Promise.resolve(auditLogger.logAction({
+        userId: null,
+        userEmail: null,
+        userRole: null,
+        action: AUDIT.LOGIN_FAILED,
+        resource: 'authentication',
+        resourceId: accountId,
+        endpoint: '/api/auth/google-login',
+        method: 'POST',
+        details: { reason, provider: 'google' },
+        ip: require('../utils/clientIp').clientIp(req),
+        userAgent: (req.headers && req.headers['user-agent']) || 'Unknown',
+      })).catch(() => {});
+      return fail(res, 401, GOOGLE_SIGN_IN_REFUSED);
+    };
+
     let identity;
     try {
       identity = await verifyGoogleIdentity(rawToken);
@@ -364,9 +385,11 @@ const googleLogin = async (req, res) => {
       if (err instanceof IdentityError && err.code === 'unavailable') {
         return fail(res, 503, 'Google sign-in is not available');
       }
-      logger.info({ event: 'auth.google-login.refused', reason: err instanceof IdentityError ? err.reason : 'error' }, 'Google sign-in refused');
-      return fail(res, 401, GOOGLE_SIGN_IN_REFUSED);
+      return refuse(err instanceof IdentityError ? err.reason : 'error');
     }
+    // The identity check refuses an unconfirmed email; checked again so no later change there
+    // can let one through (story 10.4; SB-02).
+    if (identity.emailVerified !== true) return refuse('email-unverified');
 
     const email = identity.email; // already trimmed and lower-cased
     const { subject: googleId } = identity;
