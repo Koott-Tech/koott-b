@@ -35,8 +35,74 @@ function reset(seed = {}) {
   tables = {};
   failures = [];
   log.length = 0;
+  buckets = new Map();
   Object.entries(seed).forEach(([name, rows]) => { tables[name] = clone(rows); });
 }
+
+// ── storage (story 11.2): buckets of objects in memory ─────────────────────────
+// fake.seedStorage({ 'session-attachments': { public: false, objects: { 'a.pdf': 'bytes' } } })
+// fake.bucket('session-attachments')  → { public, objects: Map(key → { body, contentType }) } | undefined
+let buckets = new Map();
+const NOT_FOUND_BUCKET = () => ({ statusCode: '404', message: 'Bucket not found' });
+const NOT_FOUND_OBJECT = () => ({ statusCode: '404', message: 'Object not found' });
+function seedStorage(spec = {}) {
+  Object.entries(spec).forEach(([name, b]) => {
+    const objects = new Map();
+    Object.entries(b.objects || {}).forEach(([key, body]) => objects.set(key, { body: Buffer.from(String(body)), contentType: null }));
+    buckets.set(name, { public: Boolean(b.public), allowed_mime_types: b.allowed_mime_types || null, file_size_limit: b.file_size_limit || null, objects });
+  });
+}
+const bucket = (name) => buckets.get(name);
+const storage = {
+  createBucket: async (name, opts = {}) => {
+    if (buckets.has(name)) return { data: null, error: { statusCode: '409', message: 'The resource already exists' } };
+    buckets.set(name, { public: Boolean(opts.public), allowed_mime_types: opts.allowedMimeTypes || null, file_size_limit: opts.fileSizeLimit || null, objects: new Map() });
+    return { data: { name }, error: null };
+  },
+  getBucket: async (name) => {
+    const b = buckets.get(name);
+    if (!b) return { data: null, error: NOT_FOUND_BUCKET() };
+    return { data: { id: name, name, public: b.public, allowed_mime_types: b.allowed_mime_types, file_size_limit: b.file_size_limit }, error: null };
+  },
+  updateBucket: async (name, opts = {}) => {
+    const b = buckets.get(name);
+    if (!b) return { data: null, error: NOT_FOUND_BUCKET() };
+    if (opts.public !== undefined) b.public = Boolean(opts.public);
+    return { data: { message: 'Successfully updated' }, error: null };
+  },
+  from: (name) => ({
+    upload: async (key, body, opts = {}) => {
+      const b = buckets.get(name);
+      if (!b) return { data: null, error: NOT_FOUND_BUCKET() };
+      if (b.objects.has(key) && !opts.upsert) return { data: null, error: { statusCode: '409', message: 'The resource already exists' } };
+      b.objects.set(key, { body: Buffer.isBuffer(body) ? body : Buffer.from(String(body)), contentType: opts.contentType || null });
+      return { data: { path: key }, error: null };
+    },
+    download: async (key) => {
+      const o = buckets.get(name)?.objects.get(key);
+      if (!o) return { data: null, error: NOT_FOUND_OBJECT() };
+      return { data: new Blob([o.body]), error: null };
+    },
+    createSignedUrl: async (key, seconds) => {
+      const o = buckets.get(name)?.objects.get(key);
+      if (!o) return { data: null, error: NOT_FOUND_OBJECT() };
+      return { data: { signedUrl: `http://127.0.0.1:54321/storage/v1/object/sign/${name}/${key}?token=fake-signed&expires_in=${seconds}` }, error: null };
+    },
+    remove: async (keys) => {
+      const b = buckets.get(name);
+      (keys || []).forEach((k) => b?.objects.delete(k));
+      return { data: [], error: null };
+    },
+    list: async (prefix = '') => {
+      const b = buckets.get(name);
+      if (!b) return { data: null, error: NOT_FOUND_BUCKET() };
+      const p = prefix ? `${prefix}/` : '';
+      const data = [...b.objects.entries()].filter(([k]) => k.startsWith(p) && !k.slice(p.length).includes('/'))
+        .map(([k, o]) => ({ name: k.slice(p.length), id: k, created_at: '2026-12-11T00:00:00Z', metadata: { size: o.body.length, mimetype: o.contentType } }));
+      return { data, error: null };
+    },
+  }),
+};
 
 const rows = (name) => clone(table(name));
 const failNext = (tableName, op, error) => failures.push({ table: tableName, op, error });
@@ -195,7 +261,7 @@ const client = {
   from: (name) => builder(name),
   rpc: async () => ({ data: null, error: null }),
   auth: { getUser: async () => ({ data: { user: null }, error: { message: 'not a Supabase token (test)' } }) },
-  storage: { from: () => ({ upload: async () => ({ data: null, error: null }), download: async () => ({ data: null, error: null }) }) },
+  storage,
 };
 
 /** The shape of require('../config/supabase'): the anon client, with .supabaseAdmin on it. */
@@ -218,4 +284,4 @@ function stubModule(overrides = {}) {
   });
 }
 
-module.exports = { reset, rows, failNext, log, mockModule, stubModule };
+module.exports = { reset, rows, failNext, log, mockModule, stubModule, seedStorage, bucket };
