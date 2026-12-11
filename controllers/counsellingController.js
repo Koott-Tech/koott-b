@@ -474,7 +474,7 @@ const uploadCounsellingImage = async (req, res) => {
       getCounsellingImageUrl, 
       generateCounsellingFileName,
       validateImageFile 
-    } = require('../utils/storageService');
+    } = require('../utils/storage');
 
     if (!req.file) {
       return res.status(400).json(errorResponse('No file uploaded'));

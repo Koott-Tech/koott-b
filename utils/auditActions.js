@@ -70,6 +70,9 @@ const LIST = [
   ['PRIVATE_NOTES_UNLOCKED', 'PRIVATE_NOTES_UNLOCKED', C.CLINICAL_READ], // a therapist's notes password checked (15 min)
   ['PRIVATE_NOTES_READ', 'PRIVATE_NOTES_READ', C.CLINICAL_READ], // one session's private notes read
   ['SAFETY_ALERTS_READ', 'SAFETY_ALERTS_READ', C.CLINICAL_READ], // the safety alert list (JSON or CSV)
+  ['SESSION_ATTACHMENT_OPENED', 'SESSION_ATTACHMENT_OPENED', C.CLINICAL_READ], // GET /api/files/session-attachments/:key (story 11.2)
+
+  ['PAYMENT_PROOF_OPENED', 'PAYMENT_PROOF_OPENED', C.PERSONAL_DATA], // GET /api/files/manual-bookings/:key: payment proofs opened (story 11.2)
 
   // ── Role and access ──
   ['UPDATE_USER_ROLE', 'UPDATE_USER_ROLE', C.ACCESS],

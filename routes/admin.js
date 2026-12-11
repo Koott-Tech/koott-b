@@ -1,6 +1,6 @@
 const env = require('../config/env');
 const express = require('express');
-const { publicMessage } = require('../utils/envelope');
+const { publicMessage, fail } = require('../utils/envelope');
 const router = express.Router();
 // One booking change at a time per therapist (utils/therapistLock.js)
 const { serializeByTherapist } = require('../utils/therapistLock');
@@ -13,7 +13,8 @@ const { authenticateToken, requireAdmin, requireEventOrganizer } = require('../m
 const { createRateLimiters } = require('../middleware/security');
 const multer = require('multer');
 const path = require('path');
-const { supabaseAdmin } = require('../config/supabase');
+const storage = require('../utils/storage');
+const logger = require('../utils/logger');
 
 // Admin-specific rate limiter (stricter than general API)
 // Note: This runs BEFORE authentication, so we can only use IP
@@ -62,7 +63,10 @@ const upload = multer({
   }
 });
 
-router.post('/upload/image', require('../utils/staffRoles').allowRoles('marketing', 'hr'), upload.single('file'), async (req, res) => {
+// Operations uploads payment proofs and "Attachments for Operations" from the bookings forms;
+// the private buckets are the only ones it may write (story 11.2, requirement 6).
+const OPERATIONS_UPLOAD_BUCKETS = storage.FILE_ENDPOINT_BUCKETS;
+router.post('/upload/image', require('../utils/staffRoles').allowRoles('marketing', 'hr', 'operations'), upload.single('file'), async (req, res) => {
   try {
     if (!req.file) {
       return res.status(400).json({ success: false, error: 'No file uploaded' });
@@ -79,50 +83,34 @@ router.post('/upload/image', require('../utils/staffRoles').allowRoles('marketin
     const objectPath = `${filename}`; // flat path; change to folders if needed
 
     // Caller can choose which bucket to upload into via ?bucket= or form-data field `bucket`.
-    // Allowlist: only these buckets can be targeted from this endpoint.
-    const ALLOWED_BUCKETS = ['profile-pictures', 'manual-bookings', 'blog-images', 'counselling-images', 'events-poster', 'certificate-templates'];
+    // Allowlist: only these buckets can be targeted from this endpoint. session-attachments and
+    // manual-bookings are private (clinical files, payment proofs / IDs): their files open only
+    // through GET /api/files/<bucket>/<key> (story 11.2; SB-10; AD-17).
+    const ALLOWED_BUCKETS = ['profile-pictures', 'manual-bookings', 'session-attachments', 'blog-images', 'counselling-images', 'events-poster', 'certificate-templates'];
     const requestedBucket = String(req.body?.bucket || req.query?.bucket || 'profile-pictures').toLowerCase();
     const bucket = ALLOWED_BUCKETS.includes(requestedBucket) ? requestedBucket : 'profile-pictures';
-    // manual-bookings is a private (sensitive) bucket — payment proofs/IDs.
-    const isPrivate = bucket === 'manual-bookings';
-
-    // Upload to Supabase Storage using admin client (bypasses RLS)
-    let { error: uploadError } = await supabaseAdmin.storage
-      .from(bucket)
-      .upload(objectPath, req.file.buffer, {
-        contentType: req.file.mimetype,
-        upsert: false
-      });
-
-    // Auto-heal: if the bucket doesn't exist yet, create it and retry once.
-    if (uploadError && (uploadError.statusCode === '404' || /bucket not found/i.test(uploadError.message || ''))) {
-      console.warn(`[upload/image] Bucket "${bucket}" missing — creating it now...`);
-      const { error: createErr } = await supabaseAdmin.storage.createBucket(bucket, {
-        public: !isPrivate,
-        allowedMimeTypes: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'],
-        fileSizeLimit: 10 * 1024 * 1024,
-      });
-      if (createErr && !/already exists|already_exists/i.test(createErr.message || '')) {
-        console.error('[upload/image] createBucket failed:', createErr);
-        return res.status(500).json({ success: false, error: `Storage bucket "${bucket}" missing and could not be created` });
-      }
-      console.log(`✅ [upload/image] Bucket "${bucket}" created. Retrying upload...`);
-      ({ error: uploadError } = await supabaseAdmin.storage
-        .from(bucket)
-        .upload(objectPath, req.file.buffer, {
-          contentType: req.file.mimetype,
-          upsert: false,
-        }));
+    if (req.user?.role === 'operations' && !OPERATIONS_UPLOAD_BUCKETS.includes(bucket)) {
+      return fail(res, 403, 'Your role does not have access to this.');
     }
+    const isPrivate = storage.isPrivateBucket(bucket);
 
+    // Auto-heal: a missing bucket is created (a private one always private) and the upload retried once.
+    const { error: uploadError, bucketCreateFailed } = await storage.put(bucket, objectPath, req.file.buffer, {
+      contentType: req.file.mimetype,
+      upsert: false,
+      create: { public: !isPrivate, allowedMimeTypes: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'], fileSizeLimit: 10 * 1024 * 1024 },
+    });
+    if (bucketCreateFailed) {
+      return res.status(500).json({ success: false, error: `Storage bucket "${bucket}" missing and could not be created` });
+    }
     if (uploadError) {
-      console.error('Supabase Storage upload error:', uploadError);
+      logger.error({ event: 'upload.image-failed', bucket, err: uploadError }, 'Image upload failed');
       return res.status(500).json({ success: false, error: 'Failed to upload to storage' });
     }
 
-    // Generate secure relative proxy URL (works in both dev and production)
-    // Profile pictures use proxy URL for consistency and security
-    const publicUrl = `/api/images/${bucket}/${objectPath}`;
+    // Relative koott-b path (works in dev and production): private files through /api/files,
+    // public media through the image proxy.
+    const publicUrl = isPrivate ? storage.fileEndpointPath(bucket, objectPath) : storage.proxyPath(bucket, objectPath);
 
     return res.json({
       success: true,
@@ -132,7 +120,7 @@ router.post('/upload/image', require('../utils/staffRoles').allowRoles('marketin
       filename
     });
   } catch (error) {
-    console.error('Upload error:', error);
+    logger.error({ event: 'upload.image-failed', err: error }, 'Image upload failed');
     return res.status(500).json({ success: false, error: 'Failed to upload file' });
   }
 });
@@ -171,32 +159,13 @@ router.post('/upload/document', require('../utils/staffRoles').allowRoles('marke
     const bucket = 'event-materials';
     const objectPath = filename;
 
-    let { error: uploadError } = await supabaseAdmin.storage
-      .from(bucket)
-      .upload(objectPath, req.file.buffer, {
-        contentType: req.file.mimetype,
-        upsert: false
-      });
-
-    if (uploadError && (uploadError.statusCode === '404' || /bucket not found/i.test(uploadError.message || ''))) {
-      const { error: createErr } = await supabaseAdmin.storage.createBucket(bucket, {
-        public: true,
-        fileSizeLimit: 25 * 1024 * 1024,
-      });
-      if (createErr && !/already exists|already_exists/i.test(createErr.message || '')) {
-        return res.status(500).json({ success: false, error: `Bucket "${bucket}" creation failed` });
-      }
-      ({ error: uploadError } = await supabaseAdmin.storage
-        .from(bucket)
-        .upload(objectPath, req.file.buffer, {
-          contentType: req.file.mimetype,
-          upsert: false,
-        }));
-    }
-
+    const { error: uploadError, bucketCreateFailed } = await storage.put(bucket, objectPath, req.file.buffer, {
+      contentType: req.file.mimetype, upsert: false, create: { public: true, fileSizeLimit: 25 * 1024 * 1024 },
+    });
+    if (bucketCreateFailed) return res.status(500).json({ success: false, error: `Bucket "${bucket}" creation failed` });
     if (uploadError) return res.status(500).json({ success: false, error: 'Failed to upload document' });
 
-    const publicUrl = `/api/images/${bucket}/${objectPath}`;
+    const publicUrl = storage.proxyPath(bucket, objectPath);
 
     return res.json({
       success: true,

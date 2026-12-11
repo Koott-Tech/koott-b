@@ -30,6 +30,7 @@ const handle = (res, e, what) => {
 };
 const KINDS = ['licence', 'id_proof', 'contract', 'agreement', 'certificate', 'other'];
 const BUCKET = 'staff-documents';
+const storage = require('../utils/storage');
 const canManage = (user) => isAdmin(user) || user?.role === 'hr';
 const cleanName = (n) => String(n || 'file').replace(/[^\w.\- ]+/g, '_').slice(0, 120);
 
@@ -78,12 +79,7 @@ async function uploadDocument(req, res) {
     }
     if (req.file) {
       filePath = `${person.type}-${person.id}/${crypto.randomUUID().slice(0, 8)}__${cleanName(req.file.originalname)}`;
-      const put = () => supabaseAdmin.storage.from(BUCKET).upload(filePath, req.file.buffer, { contentType: req.file.mimetype, upsert: false });
-      let { error } = await put();
-      if (error && /not found/i.test(error.message || '')) {
-        await supabaseAdmin.storage.createBucket(BUCKET, { public: false, fileSizeLimit: 15 * 1024 * 1024 }).catch(() => {});
-        ({ error } = await put());
-      }
+      const { error } = await storage.put(BUCKET, filePath, req.file.buffer, { contentType: req.file.mimetype, upsert: false, create: { public: false } });
       if (error) return handle(res, error, 'upload the file');
     }
     const { data, error } = await supabaseAdmin.from('staff_documents').insert({
@@ -110,9 +106,10 @@ async function openDocument(req, res) {
   try {
     const doc = await getDoc(req);
     if (!doc || !doc.file_path) return fail(res, 404, 'Document not found.');
-    const { data, error } = await supabaseAdmin.storage.from(BUCKET).createSignedUrl(doc.file_path, 300);
-    if (error || !data?.signedUrl) return fail(res, 404, 'File not found.');
-    return ok(res, { url: data.signedUrl });
+    const { url } = await storage.signedUrl(BUCKET, doc.file_path, storage.MAX_PRIVATE_LINK_SECONDS);
+    if (!url) return fail(res, 404, 'File not found.');
+    res.setHeader('Cache-Control', 'private, no-store'); // a 5-minute link to a private file (story 11.2)
+    return ok(res, { url });
   } catch (e) {
     return handle(res, e, 'open the document');
   }
@@ -141,7 +138,7 @@ async function deleteDocument(req, res) {
     const doc = await getDoc(req);
     if (!doc) return fail(res, 404, 'Document not found.');
     if (!canManage(req.user)) return fail(res, 403, 'Ask HR to remove a document.');
-    if (doc.file_path) await supabaseAdmin.storage.from(BUCKET).remove([doc.file_path]);
+    if (doc.file_path) await storage.remove(BUCKET, [doc.file_path]);
     await supabaseAdmin.from('staff_documents').delete().eq('id', doc.id);
     return ok(res, { deleted: true });
   } catch (e) {

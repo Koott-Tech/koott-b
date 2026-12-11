@@ -458,7 +458,7 @@ const {
   getCounsellingImageUrl: getAssessmentImageUrl,
   generateCounsellingFileName: generateAssessmentFileName,
   validateImageFile: validateAssessmentImage
-} = require('../utils/storageService');
+} = require('../utils/storage');
 
 const uploadAssessmentImage = async (req, res) => {
   try {

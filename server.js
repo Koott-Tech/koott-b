@@ -380,6 +380,8 @@ app.get('/api/public/psychologists/:psychologistId/packages', cachePublic(10 * 6
 // Public image proxy (Supabase Storage) — must stay unauthenticated
 const imageProxyRoutes = require('./routes/imageProxy');
 app.use('/api/images', imageProxyRoutes);
+// Private files (session attachments, payment proofs): login-checked, logged, 5-minute signed links (story 11.2; AD-17)
+app.use('/api/files', require('./routes/files'));
 
 // API routes
 app.use('/api/auth', authLimiter, authRoutes);

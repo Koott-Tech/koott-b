@@ -10,7 +10,8 @@ const {
 } = require('../utils/validation');
 const multer = require('multer');
 const path = require('path');
-const { supabaseAdmin } = require('../config/supabase');
+const storage = require('../utils/storage');
+const logger = require('../utils/logger');
 
 const memoryStorage = multer.memoryStorage();
 const upload = multer({
@@ -35,7 +36,9 @@ const upload = multer({
 router.use(authenticateToken);
 router.use(requirePsychologist);
 
-// File upload for session attachments
+// File upload for session attachments. The bucket is private (story 11.2, requirement 6;
+// SB-10): the answer's url opens through GET /api/files/session-attachments/<key>, which
+// checks the login and role and logs the opening (utils/storage; AD-17).
 router.post('/upload/file', upload.single('file'), async (req, res) => {
   try {
     if (!req.file) {
@@ -47,63 +50,30 @@ router.post('/upload/file', upload.single('file'), async (req, res) => {
     const rawExt = path.extname(req.file.originalname).toLowerCase();
     const allowedExtensions = ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.pdf', '.doc', '.docx', '.txt'];
     const ext = allowedExtensions.includes(rawExt) ? rawExt : '.bin';
-    const filename = `${uuid}${ext}`;
-    const objectPath = `${filename}`;
-
+    const objectPath = `${uuid}${ext}`;
     const bucket = 'session-attachments';
 
-    // Upload to Supabase Storage
-    let { error: uploadError } = await supabaseAdmin.storage
-      .from(bucket)
-      .upload(objectPath, req.file.buffer, {
-        contentType: req.file.mimetype,
-        upsert: false
-      });
-
-    // Auto-heal bucket creation
-    if (uploadError && (uploadError.statusCode === '404' || /bucket not found/i.test(uploadError.message || ''))) {
-      console.warn(`[upload/file] Bucket "${bucket}" missing — creating it now...`);
-      const { error: createErr } = await supabaseAdmin.storage.createBucket(bucket, {
-        public: true,
-        allowedMimeTypes: [
-          'image/jpeg', 'image/png', 'image/webp', 'image/gif',
-          'application/pdf',
-          'application/msword',
-          'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-          'text/plain'
-        ],
-        fileSizeLimit: 15 * 1024 * 1024,
-      });
-      if (createErr && !/already exists|already_exists/i.test(createErr.message || '')) {
-        console.error('[upload/file] createBucket failed:', createErr);
-        return res.status(500).json({ success: false, error: `Storage bucket "${bucket}" missing and could not be created` });
-      }
-
-      // Retry upload
-      ({ error: uploadError } = await supabaseAdmin.storage
-        .from(bucket)
-        .upload(objectPath, req.file.buffer, {
-          contentType: req.file.mimetype,
-          upsert: false,
-        }));
+    // A missing bucket is created private (utils/storage).
+    const { error: uploadError, bucketCreateFailed } = await storage.put(bucket, objectPath, req.file.buffer, {
+      contentType: req.file.mimetype, upsert: false, create: { public: false },
+    });
+    if (bucketCreateFailed) {
+      return res.status(500).json({ success: false, error: `Storage bucket "${bucket}" missing and could not be created` });
     }
-
     if (uploadError) {
-      console.error('Supabase Storage upload error:', uploadError);
+      logger.error({ event: 'upload.attachment-failed', bucket, err: uploadError }, 'Session attachment upload failed');
       return res.status(500).json({ success: false, error: 'Failed to upload to storage' });
     }
 
-    const publicUrl = `/api/images/${bucket}/${objectPath}`;
-
     return res.json({
       success: true,
-      url: publicUrl,
+      url: storage.fileEndpointPath(bucket, objectPath),
       bucket,
       path: objectPath,
       filename: req.file.originalname
     });
   } catch (error) {
-    console.error('Upload error:', error);
+    logger.error({ event: 'upload.attachment-failed', err: error }, 'Session attachment upload failed');
     return res.status(500).json({ success: false, error: 'Failed to upload file' });
   }
 });

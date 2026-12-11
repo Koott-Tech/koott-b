@@ -314,9 +314,10 @@ const MIME = { '.webp': 'image/webp', '.png': 'image/png', '.jpg': 'image/jpeg',
 async function uploadImages(target, dir, images, dry) {
   const { createClient } = require('@supabase/supabase-js');
   const sb = createClient(target.storageUrl, target.storageKey, { auth: { persistSession: false } });
+  const storage = require('../../utils/storage').withClient(sb); // AD-17: storage only through utils/storage
   const there = new Set();
   for (let offset = 0; ; offset += 1000) {
-    const { data, error } = await sb.storage.from(BUCKET).list(PREFIX, { limit: 1000, offset });
+    const { data, error } = await storage.list(BUCKET, PREFIX, { limit: 1000, offset });
     if (error) throw new Error(`storage list: ${error.message}`);
     (data || []).forEach((o) => there.add(o.name));
     if (!data || data.length < 1000) break;
@@ -328,7 +329,7 @@ async function uploadImages(target, dir, images, dry) {
     const file = path.join(dir, 'images', img.file);
     if (!fs.existsSync(file)) { missingLocal.push(img.file); continue; }
     if (!dry) {
-      const { error } = await sb.storage.from(BUCKET).upload(`${PREFIX}/${img.file}`, fs.readFileSync(file), {
+      const { error } = await storage.put(BUCKET, `${PREFIX}/${img.file}`, fs.readFileSync(file), {
         contentType: MIME[path.extname(img.file).toLowerCase()] || 'application/octet-stream', upsert: false, cacheControl: '31536000',
       });
       if (error && !/exists/i.test(error.message)) throw new Error(`upload ${img.file}: ${error.message}`);

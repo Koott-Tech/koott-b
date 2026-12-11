@@ -1,24 +1,23 @@
 /**
  * Public proxy for Supabase Storage objects at /api/images/{bucket}/{key...}
- * Used by the Next app (next/image) and stored URLs. No auth — buckets are
- * expected to be readable only through this allowlist + service role download.
+ * Used by the Next app (next/image) and stored URLs. No auth: only public media buckets
+ * (storage.PUBLIC_PROXY_BUCKETS) are served, through utils/storage (AD-17).
+ *
+ * Private buckets (session attachments, payment proofs) are not served here (story 11.2,
+ * requirement 5; SB-10): a link stored before that story (report text, payments.receipt_url)
+ * answers 308 to /api/files/{bucket}/{key}, which opens only for a signed-in, allowed person.
  */
 const env = require('../config/env');
 const express = require('express');
 const path = require('path');
-const { supabaseAdmin } = require('../config/supabase');
+const storage = require('../utils/storage');
+const logger = require('../utils/logger');
 
 const router = express.Router();
 
-const ALLOWED_BUCKETS = new Set([
-  'blog-images',
-  'counselling-images',
-  'profile-pictures',
-  'manual-bookings',
-  'static-files',
-  'session-attachments',
-  'event-materials',
-]);
+const ALLOWED_BUCKETS = new Set(storage.PUBLIC_PROXY_BUCKETS);
+/** Stored /api/images links to these move to the login-checked endpoint. */
+const REDIRECTED_BUCKETS = new Set(storage.FILE_ENDPOINT_BUCKETS);
 
 function contentTypeForFilename(filename) {
   const ext = path.extname(filename).toLowerCase();
@@ -58,6 +57,12 @@ async function serveImage(req, res) {
       return res.status(400).json({ error: 'Object key required' });
     }
 
+    if (REDIRECTED_BUCKETS.has(bucket)) {
+      // No file and no public cache: the key goes on as it came (still encoded).
+      res.setHeader('Cache-Control', 'private, no-store');
+      return res.redirect(308, `/api/files/${bucket}/${objectKey}`);
+    }
+
     try {
       objectKey = decodeURIComponent(objectKey);
     } catch {
@@ -73,11 +78,11 @@ async function serveImage(req, res) {
       return res.status(400).json({ error: 'Invalid object key' });
     }
 
-    const { data, error } = await supabaseAdmin.storage.from(bucket).download(normalized);
+    const { data, error } = await storage.download(bucket, normalized);
 
     if (error || !data) {
       if (env.NODE_ENV === 'development') {
-        console.warn(`[image-proxy] 404 ${bucket}/${normalized}:`, error?.message || 'no blob');
+        logger.warn({ event: 'image-proxy.not-found', bucket }, 'Image proxy: object not found');
       }
       return res.status(404).end();
     }
@@ -96,7 +101,7 @@ async function serveImage(req, res) {
     }
     return res.send(buf);
   } catch (e) {
-    console.error('[image-proxy]', e);
+    logger.error({ event: 'image-proxy.failed', err: e }, 'Image proxy failed');
     return res.status(500).end();
   }
 }

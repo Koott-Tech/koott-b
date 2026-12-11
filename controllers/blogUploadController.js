@@ -1,6 +1,6 @@
 const multer = require('multer');
 const { publicMessage } = require('../utils/envelope');
-const storageService = require('../utils/storageService');
+const storageService = require('../utils/storage'); // blog image helpers (were utils/storageService.js)
 
 // Configure multer for memory storage
 const upload = multer({

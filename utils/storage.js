@@ -1,0 +1,360 @@
+/**
+ * koott-b's one way to Supabase Storage (story 11.2, requirement 3; AD-17). Nothing else in
+ * koott-b calls `.storage` or `getPublicUrl` (__tests__/storageModule.test.js scans for it), so
+ * the move to S3 (E17) changes this file only.
+ *
+ *   const storage = require('../utils/storage');
+ *   await storage.put(bucket, key, buffer, { contentType, create: { allowedMimeTypes, fileSizeLimit } })
+ *   await storage.remove(bucket, [key, ...])
+ *   await storage.download(bucket, key)                 → { data: Blob | null, error }
+ *   await storage.list(bucket, prefix, { limit, offset, sortBy })
+ *   await storage.signedUrl(bucket, key, seconds)       → { url | null, error }
+ *   await storage.ensureBucket(bucket, opts)            creates it when missing (private buckets private)
+ *   await storage.setBucketPrivate(bucket)              the bucket stops serving public URLs
+ *   storage.withClient(client)                          the same calls on another Supabase client
+ *                                                       (scripts that target another project)
+ *
+ * Every call answers { data, error } like supabase-js (signedUrl: { url, error }) and never throws,
+ * except signedUrl for a private bucket asked for more than MAX_PRIVATE_LINK_SECONDS (a coding
+ * error, thrown so no caller can hand out a long-lived link to a private file).
+ *
+ * Private buckets (PRIVATE_BUCKETS): clinical files and personal papers. They open only through
+ * a koott-b endpoint that checks the login (GET /api/files/:bucket/:key for session attachments and
+ * payment proofs; the task-file and staff-document endpoints) and hands out a signed link of at
+ * most 5 minutes. A missing private bucket is always created private.
+ *
+ * The blog / counselling image helpers that lived in utils/storageService.js are here too.
+ */
+const path = require('path');
+
+/** Buckets whose files are private: never public, signed links of at most 5 minutes. */
+const PRIVATE_BUCKETS = Object.freeze(['session-attachments', 'manual-bookings', 'task-files', 'staff-documents', 'logs']);
+/** The private buckets GET /api/files/:bucket/:key opens (story 11.2, requirement 4). */
+const FILE_ENDPOINT_BUCKETS = Object.freeze(['session-attachments', 'manual-bookings']);
+/** Public media served (and cached) by the image proxy at /api/images/:bucket/:key. */
+const PUBLIC_PROXY_BUCKETS = Object.freeze(['blog-images', 'counselling-images', 'profile-pictures', 'static-files', 'event-materials']);
+const MAX_PRIVATE_LINK_SECONDS = 300;
+
+/** How a missing private bucket is created (whichever route makes it first). */
+const ATTACHMENT_MIME_TYPES = Object.freeze([
+  'image/jpeg', 'image/png', 'image/webp', 'image/gif',
+  'application/pdf',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'text/plain',
+]);
+const PRIVATE_BUCKET_OPTIONS = Object.freeze({
+  'session-attachments': { allowedMimeTypes: ATTACHMENT_MIME_TYPES, fileSizeLimit: 15 * 1024 * 1024 },
+  'manual-bookings': { allowedMimeTypes: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'], fileSizeLimit: 10 * 1024 * 1024 },
+  'task-files': { fileSizeLimit: 15 * 1024 * 1024 },
+  'staff-documents': { fileSizeLimit: 15 * 1024 * 1024 },
+});
+
+const isPrivateBucket = (bucket) => PRIVATE_BUCKETS.includes(bucket);
+
+// Lazy: scripts that only use withClient() need neither the app's client nor its settings.
+const defaultClient = () => require('../config/supabase').supabaseAdmin;
+const log = () => require('./logger');
+
+const BLOG_IMAGES_BUCKET = 'blog-images';
+const COUNSELLING_IMAGES_BUCKET = 'counselling-images';
+
+/** True if a storage error means "bucket doesn't exist". */
+function isBucketNotFoundError(err) {
+  if (!err) return false;
+  return String(err.statusCode) === '404' || /bucket not found/i.test(err.message || '');
+}
+const isAlreadyExists = (err) => /already exists|already_exists|duplicate/i.test(err?.message || '');
+
+/**
+ * Sanitize a key: reject empty / absolute, posix-normalize, refuse '..'.
+ * @returns {{ valid: boolean, normalizedPath?: string, error?: string }}
+ */
+function sanitizeFilePath(filePath) {
+  if (!filePath || typeof filePath !== 'string') {
+    return { valid: false, error: 'Path is required' };
+  }
+  const trimmed = filePath.trim();
+  if (trimmed === '' || path.isAbsolute(trimmed)) {
+    return { valid: false, error: 'Empty or absolute path not allowed' };
+  }
+  let normalizedPath = trimmed.replace(/^\/+/, '');
+  normalizedPath = path.posix.normalize(normalizedPath);
+  const segments = normalizedPath.split('/');
+  if (segments.includes('..') || normalizedPath === '.' || normalizedPath.startsWith('../')) {
+    return { valid: false, error: 'Path traversal not allowed' };
+  }
+  return { valid: true, normalizedPath };
+}
+
+/** The koott-b path a private file is opened at (story 11.2, requirement 4). */
+const fileEndpointPath = (bucket, key) => `/api/files/${bucket}/${key}`;
+/** The image-proxy path of a public file. */
+const proxyPath = (bucket, key) => `/api/images/${bucket}/${key}`;
+
+/**
+ * { bucket, key } from a stored koott-b file link (`/api/images/<bucket>/<key>` or
+ * `/api/files/<bucket>/<key>`, relative or absolute), or null.
+ */
+function parseFileLink(url) {
+  if (typeof url !== 'string') return null;
+  const m = /\/api\/(?:images|files)\/([^/?#]+)\/([^?#]+)/.exec(url);
+  if (!m) return null;
+  let key = m[2];
+  try { key = decodeURIComponent(key); } catch { return null; }
+  const clean = sanitizeFilePath(key);
+  return clean.valid ? { bucket: m[1], key: clean.normalizedPath } : null;
+}
+
+function makeStorage(getClient) {
+  const st = () => getClient().storage;
+
+  async function ensureBucket(bucket, options = {}) {
+    const { public: isPublic = false, allowedMimeTypes, fileSizeLimit } = { ...options, ...(PRIVATE_BUCKET_OPTIONS[bucket] || {}) };
+    try {
+      const opts = { public: isPrivateBucket(bucket) ? false : Boolean(isPublic) };
+      if (allowedMimeTypes) opts.allowedMimeTypes = allowedMimeTypes;
+      if (fileSizeLimit) opts.fileSizeLimit = fileSizeLimit;
+      const { error } = await st().createBucket(bucket, opts);
+      if (error && !isAlreadyExists(error)) {
+        log().warn({ event: 'storage.bucket-create-failed', bucket, err: error }, 'A storage bucket could not be created');
+        return { data: null, error };
+      }
+      return { data: { name: bucket }, error: null };
+    } catch (err) {
+      log().warn({ event: 'storage.bucket-create-failed', bucket, err }, 'A storage bucket could not be created');
+      return { data: null, error: err };
+    }
+  }
+
+  async function getBucket(bucket) {
+    try {
+      return await st().getBucket(bucket);
+    } catch (err) {
+      return { data: null, error: err };
+    }
+  }
+
+  /** Make a bucket private (no public URLs); creates it private when missing. */
+  async function setBucketPrivate(bucket) {
+    try {
+      const got = await st().getBucket(bucket);
+      if (got.error || !got.data) {
+        if (!isBucketNotFoundError(got.error) && got.error) return { data: null, error: got.error };
+        return ensureBucket(bucket, { public: false });
+      }
+      if (got.data.public === false) return { data: { name: bucket, public: false, changed: false }, error: null };
+      const { error } = await st().updateBucket(bucket, {
+        public: false,
+        allowedMimeTypes: got.data.allowed_mime_types || undefined,
+        fileSizeLimit: got.data.file_size_limit || undefined,
+      });
+      if (error) return { data: null, error };
+      return { data: { name: bucket, public: false, changed: true }, error: null };
+    } catch (err) {
+      return { data: null, error: err };
+    }
+  }
+
+  /**
+   * Upload one object. opts: contentType, upsert (default false), cacheControl, and create
+   * (bucket options: when the bucket is missing it is created with them and the upload tried
+   * once more; a private bucket is always created private).
+   */
+  async function put(bucket, key, body, { contentType, upsert = false, cacheControl, create } = {}) {
+    const upload = () => {
+      const o = { upsert: Boolean(upsert) };
+      if (contentType) o.contentType = contentType;
+      if (cacheControl) o.cacheControl = cacheControl;
+      return st().from(bucket).upload(key, body, o);
+    };
+    try {
+      let res = await upload();
+      if (res.error && create && isBucketNotFoundError(res.error)) {
+        log().warn({ event: 'storage.bucket-missing', bucket }, 'Storage bucket missing; creating it');
+        const made = await ensureBucket(bucket, create);
+        if (made.error) return { data: null, error: made.error, bucketCreateFailed: true };
+        res = await upload();
+      }
+      return { data: res.data ?? null, error: res.error ?? null };
+    } catch (err) {
+      return { data: null, error: err };
+    }
+  }
+
+  async function remove(bucket, keys) {
+    try {
+      const res = await st().from(bucket).remove(Array.isArray(keys) ? keys : [keys]);
+      return { data: res.data ?? null, error: res.error ?? null };
+    } catch (err) {
+      return { data: null, error: err };
+    }
+  }
+
+  async function download(bucket, key) {
+    try {
+      const res = await st().from(bucket).download(key);
+      return { data: res.data ?? null, error: res.error ?? null };
+    } catch (err) {
+      return { data: null, error: err };
+    }
+  }
+
+  async function list(bucket, prefix, opts) {
+    try {
+      const res = await st().from(bucket).list(prefix, opts);
+      return { data: res.data ?? null, error: res.error ?? null };
+    } catch (err) {
+      return { data: null, error: err };
+    }
+  }
+
+  /** A signed link to one object; at most MAX_PRIVATE_LINK_SECONDS for a private bucket. */
+  async function signedUrl(bucket, key, seconds) {
+    const s = Number(seconds);
+    if (!Number.isInteger(s) || s < 1) throw new RangeError('signedUrl: seconds must be a positive whole number');
+    if (isPrivateBucket(bucket) && s > MAX_PRIVATE_LINK_SECONDS) {
+      throw new RangeError(`signedUrl: a private bucket's link lasts at most ${MAX_PRIVATE_LINK_SECONDS} seconds`);
+    }
+    try {
+      const { data, error } = await st().from(bucket).createSignedUrl(key, s);
+      if (error || !data?.signedUrl) return { url: null, error: error || { message: 'No signed URL' } };
+      return { url: data.signedUrl, error: null };
+    } catch (err) {
+      return { url: null, error: err };
+    }
+  }
+
+  return { put, remove, download, list, signedUrl, ensureBucket, getBucket, setBucketPrivate };
+}
+
+const api = makeStorage(defaultClient);
+const withClient = (client) => makeStorage(() => client);
+
+/* ------------------------------------------------ blog and counselling images */
+
+async function uploadBlogImage(fileBuffer, fileName, mimeType) {
+  const { data, error } = await api.put(BLOG_IMAGES_BUCKET, fileName, fileBuffer, {
+    contentType: mimeType, cacheControl: '3600', upsert: false, // never overwrite an existing file
+    create: { public: true, allowedMimeTypes: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'], fileSizeLimit: 10 * 1024 * 1024 },
+  });
+  if (error) {
+    log().error({ event: 'storage.upload-failed', bucket: BLOG_IMAGES_BUCKET, err: error }, 'Blog image upload failed');
+    return { success: false, error: error.message };
+  }
+  return { success: true, data };
+}
+
+async function deleteBlogImage(filePath) {
+  const { error } = await api.remove(BLOG_IMAGES_BUCKET, [filePath]);
+  if (error) {
+    log().error({ event: 'storage.delete-failed', bucket: BLOG_IMAGES_BUCKET, err: error }, 'Blog image delete failed');
+    return { success: false, error: error.message };
+  }
+  return { success: true };
+}
+
+function proxyUrlOf(bucket, filePath) {
+  const result = sanitizeFilePath(filePath);
+  if (!result.valid) {
+    if (result.error && result.error.includes('traversal')) {
+      log().warn({ event: 'storage.path-traversal', bucket }, 'Path traversal refused in an image path');
+    }
+    return null;
+  }
+  return proxyPath(bucket, result.normalizedPath);
+}
+
+/** The image-proxy URL of a blog image (public bucket). */
+const getBlogImageUrl = (filePath) => proxyUrlOf(BLOG_IMAGES_BUCKET, filePath);
+
+/** A signed URL for a blog image (public bucket, so any length). */
+async function getBlogImageSignedUrl(filePath, expiresIn = 3600) {
+  const result = sanitizeFilePath(filePath);
+  if (!result.valid) return { success: false, error: result.error || 'Invalid file path' };
+  const { url, error } = await api.signedUrl(BLOG_IMAGES_BUCKET, result.normalizedPath, expiresIn);
+  if (error || !url) return { success: false, error: 'Failed to generate signed URL' };
+  return { success: true, url };
+}
+
+function generateUniqueFileName(originalName, blogTitle) {
+  const timestamp = Date.now();
+  const extension = originalName.split('.').pop().toLowerCase();
+  const slug = blogTitle
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/(^-|-$)/g, '')
+    .substring(0, 30);
+  return `blog-${slug}-${timestamp}.${extension}`;
+}
+
+function validateImageFile(file) {
+  const allowedTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif'];
+  const maxSize = 5 * 1024 * 1024; // 5MB
+  if (!file) return { valid: false, error: 'No file provided' };
+  if (!allowedTypes.includes(file.mimetype)) {
+    return { valid: false, error: 'Invalid file type. Only JPEG, PNG, WebP, and GIF are allowed' };
+  }
+  if (file.size > maxSize) return { valid: false, error: 'File too large. Maximum size is 5MB' };
+  return { valid: true };
+}
+
+async function uploadCounsellingImage(fileBuffer, fileName, mimeType) {
+  const { data, error } = await api.put(COUNSELLING_IMAGES_BUCKET, fileName, fileBuffer, {
+    contentType: mimeType, cacheControl: '3600', upsert: true, // counselling pages overwrite
+    create: { public: true, allowedMimeTypes: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'], fileSizeLimit: 10 * 1024 * 1024 },
+  });
+  if (error) {
+    log().error({ event: 'storage.upload-failed', bucket: COUNSELLING_IMAGES_BUCKET, err: error }, 'Counselling image upload failed');
+    return { success: false, error: error.message };
+  }
+  return { success: true, data };
+}
+
+async function deleteCounsellingImage(filePath) {
+  const { error } = await api.remove(COUNSELLING_IMAGES_BUCKET, [filePath]);
+  if (error) {
+    log().error({ event: 'storage.delete-failed', bucket: COUNSELLING_IMAGES_BUCKET, err: error }, 'Counselling image delete failed');
+    return { success: false, error: error.message };
+  }
+  return { success: true };
+}
+
+const getCounsellingImageUrl = (filePath) => proxyUrlOf(COUNSELLING_IMAGES_BUCKET, filePath);
+
+function generateCounsellingFileName(originalName, slug, imageType) {
+  const timestamp = Date.now();
+  const extension = originalName.split('.').pop().toLowerCase();
+  const cleanSlug = slug
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/(^-|-$)/g, '');
+  return `${cleanSlug}-${imageType}-${timestamp}.${extension}`;
+}
+
+module.exports = {
+  ...api,
+  withClient,
+  PRIVATE_BUCKETS,
+  FILE_ENDPOINT_BUCKETS,
+  PUBLIC_PROXY_BUCKETS,
+  MAX_PRIVATE_LINK_SECONDS,
+  ATTACHMENT_MIME_TYPES,
+  isPrivateBucket,
+  isBucketNotFoundError,
+  sanitizeFilePath,
+  fileEndpointPath,
+  proxyPath,
+  parseFileLink,
+  // blog and counselling images (were utils/storageService.js)
+  uploadBlogImage,
+  deleteBlogImage,
+  getBlogImageUrl,
+  getBlogImageSignedUrl,
+  generateUniqueFileName,
+  validateImageFile,
+  uploadCounsellingImage,
+  deleteCounsellingImage,
+  getCounsellingImageUrl,
+  generateCounsellingFileName,
+};

@@ -3210,18 +3210,16 @@ The Koott Team
 
       // Download each material and add as attachment
       try {
-        const { supabaseAdmin } = require('../config/supabase');
+        const storage = require('./storage');
         for (const m of materials) {
           if (m.url && m.url.includes('/api/images/')) {
-            // Extract bucket and key from /api/images/bucketName/fileKey
-            const parts = m.url.split('/api/images/');
-            if (parts.length === 2) {
-              const pathParts = parts[1].split('/');
-              const bucket = pathParts[0];
-              const key = pathParts.slice(1).join('/');
+            // Bucket and key from /api/images/bucketName/fileKey (utils/storage)
+            const link = storage.parseFileLink(m.url);
+            if (link) {
+              const { bucket, key } = link;
               
               if (bucket && key) {
-                const { data, error } = await supabaseAdmin.storage.from(bucket).download(key);
+                const { data, error } = await storage.download(bucket, key);
                 if (!error && data) {
                   const buffer = Buffer.from(await data.arrayBuffer());
                   attachments.push({

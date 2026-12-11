@@ -1,5 +1,5 @@
 const { supabaseAdmin } = require('../config/supabase');
-const storageService = require('../utils/storageService');
+const storageService = require('../utils/storage'); // blog image helpers (were utils/storageService.js)
 const { 
   processStructuredContent: processContent, 
   validateStructuredContent, 
