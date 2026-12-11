@@ -30,7 +30,13 @@
  *   check()       problems with the current settings: [{ name, problem }] (never a value),
  *                 including the local-data rule: with NODE_ENV=development, SUPABASE_URL,
  *                 NEXT_PUBLIC_SUPABASE_URL and DATABASE_URL must point at a local address,
- *                 and only NODE_ENV=production may name a production Supabase project
+ *                 and only NODE_ENV=production may name a production Supabase project;
+ *                 and the phone-code rule (story 10.3, AD-18): PHONE_OTP_ANY_NUMBER,
+ *                 PHONE_OTP_TEST_NUMBERS and PHONE_OTP_DEV_ECHO stop the boot against a
+ *                 production Supabase project, and with NODE_ENV=production when
+ *                 PRODUCTION_SUPABASE_REFS is unset (koott-b cannot tell the demo from
+ *                 production then, so it fails closed)
+ *   productionSupabaseRefs()  the production refs: the built-in list and PRODUCTION_SUPABASE_REFS
  *   describe(problems)  one line naming them, for the boot log
  *   template()    the text of koott-b/.env.example (`npm run env:example` writes it)
  *   SETTINGS      the declarations, for the template and the tests
@@ -40,10 +46,14 @@
 const LOCAL_HOSTS = Object.freeze(['127.0.0.1', 'localhost', '::1', '[::1]', 'host.docker.internal']);
 
 /**
- * Production Supabase projects (the same refs scripts/wix-backup/load.js and
- * scripts/live-therapists/load.js refuse). Only NODE_ENV=production may name one.
+ * Production Supabase projects known to the code (the same refs scripts/wix-backup/load.js and
+ * scripts/live-therapists/load.js refuse). Only NODE_ENV=production may name one. The
+ * PRODUCTION_SUPABASE_REFS setting adds to this list (productionSupabaseRefs()).
  */
-const PRODUCTION_SUPABASE_REFS = Object.freeze(['radviiokxmrzwzwxxssd', 'iylutfwntoqcnqnjdnnp']);
+const KNOWN_PRODUCTION_SUPABASE_REFS = Object.freeze(['radviiokxmrzwzwxxssd', 'iylutfwntoqcnqnjdnnp']);
+
+/** Settings that let a phone code through without WhatsApp: never against production (10.3). */
+const PHONE_BYPASS_SETTINGS = Object.freeze(['PHONE_OTP_ANY_NUMBER', 'PHONE_OTP_TEST_NUMBERS', 'PHONE_OTP_DEV_ECHO']);
 
 /** The settings that point koott-b at a database: checked against the two lists above. */
 const DATA_SETTINGS = Object.freeze(['SUPABASE_URL', 'NEXT_PUBLIC_SUPABASE_URL', 'DATABASE_URL']);
@@ -66,6 +76,7 @@ const SETTINGS = Object.freeze([
   S('Database', 'SUPABASE_URL', 'url', { required: true, doc: 'Supabase project URL. Laptop: the local Supabase, http://127.0.0.1:54321' }),
   S('Database', 'SUPABASE_ANON_KEY', 'string', { required: true, secret: true, doc: 'Supabase anon key (the local one on a laptop: `supabase status`)' }),
   S('Database', 'SUPABASE_SERVICE_ROLE_KEY', 'string', { required: true, secret: true, doc: 'Supabase service-role key; every query koott-b makes uses it' }),
+  S('Database', 'PRODUCTION_SUPABASE_REFS', 'list', { doc: 'Comma-separated refs of the production Supabase projects (the <ref> of https://<ref>.supabase.co). koott-b will not start with PHONE_OTP_ANY_NUMBER, PHONE_OTP_TEST_NUMBERS or PHONE_OTP_DEV_ECHO against one of them, nor with NODE_ENV=production while this is unset. Demo and production: the production project ref. Laptop: leave unset' }),
   S('Database', 'NEXT_PUBLIC_SUPABASE_URL', 'url', { doc: 'If set, used instead of SUPABASE_URL (shared with koott-f). Leave unset' }),
   S('Database', 'NEXT_PUBLIC_SUPABASE_ANON_KEY', 'string', { secret: true, doc: 'If set, used instead of SUPABASE_ANON_KEY. Leave unset' }),
   S('Database', 'SUPABASE_TIMEOUT_MS', 'int', { default: 20000, min: 1, doc: 'Every Supabase call gives up after this many ms (file storage: at least 2 minutes)' }),
@@ -153,10 +164,10 @@ const SETTINGS = Object.freeze([
   S('WhatsApp', 'WHATSAPP_PHONE_NUMBER_ID', 'string', { doc: 'WhatsApp Cloud API phone number id' }),
   S('WhatsApp', 'WORKSHOP_REGISTRATION_NOTIFY_PHONE', 'string', { doc: 'Also told of each workshop registration; unset: OPERATIONS_WHATSAPP_NUMBER' }),
   S('WhatsApp', 'OPERATIONS_WHATSAPP_NUMBER', 'string', { doc: 'Operations WhatsApp number' }),
-  S('WhatsApp', 'PHONE_OTP_ANY_NUMBER', 'flag', { default: false, doc: 'on (laptop / tests): every number takes PHONE_OTP_TEST_CODE, nothing is sent' }),
-  S('WhatsApp', 'PHONE_OTP_TEST_NUMBERS', 'string', { doc: 'Comma-separated numbers that take PHONE_OTP_TEST_CODE' }),
+  S('WhatsApp', 'PHONE_OTP_ANY_NUMBER', 'flag', { default: false, doc: 'on (laptop / tests / demo testing phase): every number takes PHONE_OTP_TEST_CODE, nothing is sent; that code opens no existing account. Never against production (see PRODUCTION_SUPABASE_REFS)' }),
+  S('WhatsApp', 'PHONE_OTP_TEST_NUMBERS', 'string', { doc: 'Comma-separated numbers that take PHONE_OTP_TEST_CODE. Never against production (see PRODUCTION_SUPABASE_REFS)' }),
   S('WhatsApp', 'PHONE_OTP_TEST_CODE', 'string', { default: '123456', doc: 'The fixed code of the test numbers' }),
-  S('WhatsApp', 'PHONE_OTP_DEV_ECHO', 'flag', { default: false, doc: 'on (never in production): the API answer carries the code' }),
+  S('WhatsApp', 'PHONE_OTP_DEV_ECHO', 'flag', { default: false, doc: 'on (never in production): the API answer carries the code. Never against production (see PRODUCTION_SUPABASE_REFS)' }),
 
   // ── Google (Meet, calendar, sign-in, Search Console) ───────────────────────────
   S('Google', 'GOOGLE_CLIENT_ID', 'string', { doc: 'Google OAuth client id (calendar, Meet)' }),
@@ -276,14 +287,23 @@ function hostOf(raw) {
   try { return new URL(String(raw).trim()).hostname.toLowerCase(); } catch (_) { return null; }
 }
 
+/** The production Supabase refs: the built-in list and the PRODUCTION_SUPABASE_REFS setting. */
+function productionSupabaseRefs(source = process.env) {
+  return [...new Set([...KNOWN_PRODUCTION_SUPABASE_REFS, ...(read('PRODUCTION_SUPABASE_REFS', source) || [])])];
+}
+
+/** Does a database setting's value name a production project? */
+const namesProduction = (raw, refs) => !isUnset(raw) && refs.some((ref) => String(raw).includes(ref));
+
 /** Problems with where the database settings point, for this NODE_ENV. Never a value. */
 function dataProblems(source = process.env) {
   const nodeEnv = String(source.NODE_ENV || '').trim();
+  const refs = productionSupabaseRefs(source);
   const out = [];
   DATA_SETTINGS.forEach((name) => {
     const raw = source[name];
     if (isUnset(raw)) return;
-    if (nodeEnv !== 'production' && PRODUCTION_SUPABASE_REFS.some((ref) => String(raw).includes(ref))) {
+    if (nodeEnv !== 'production' && namesProduction(raw, refs)) {
       out.push({ name, problem: `points at a production Supabase project; only NODE_ENV=production may (NODE_ENV is ${nodeEnv || 'unset'})` });
       return;
     }
@@ -292,6 +312,36 @@ function dataProblems(source = process.env) {
     }
   });
   return out;
+}
+
+// ── No phone code bypass against production (story 10.3, SB-09; AD-18) ───────────
+/** The bypass settings that are on (a flag on, or a non-empty list of test numbers). */
+function bypassesOn(source = process.env) {
+  return PHONE_BYPASS_SETTINGS.filter((name) => {
+    const def = BY_NAME.get(name);
+    if (isUnset(source[name])) return false;
+    return def.type === 'flag' ? read(name, source) === true : true;
+  });
+}
+
+/**
+ * Each bypass setting that is on, when koott-b points at a production project, or runs with
+ * NODE_ENV=production and no PRODUCTION_SUPABASE_REFS (fail closed: the demo also runs
+ * NODE_ENV=production, so only the list tells them apart). Never a value.
+ */
+function bypassProblems(source = process.env) {
+  const on = bypassesOn(source);
+  if (!on.length) return [];
+  const atProduction = DATA_SETTINGS.some((name) => namesProduction(source[name], productionSupabaseRefs(source)));
+  if (atProduction) {
+    return on.map((name) => ({ name, problem: 'a phone code bypass must not run against a production Supabase project (PRODUCTION_SUPABASE_REFS)' }));
+  }
+  const nodeEnv = String(source.NODE_ENV || '').trim();
+  const listed = read('PRODUCTION_SUPABASE_REFS', source) || [];
+  if (nodeEnv === 'production' && !listed.length) {
+    return on.map((name) => ({ name, problem: 'a phone code bypass with NODE_ENV=production needs PRODUCTION_SUPABASE_REFS set, so production can be told from the demo' }));
+  }
+  return [];
 }
 
 /** Every missing or invalid setting, and any database setting a laptop may not use. */
@@ -306,7 +356,7 @@ function check(source = process.env) {
     const r = PARSERS[def.type](def, raw);
     if (!r.ok) problems.push({ name: def.name, problem: r.problem });
   });
-  return problems.concat(dataProblems(source));
+  return problems.concat(dataProblems(source), bypassProblems(source));
 }
 
 /** One line naming every problem (names and reasons only, never a value). */
@@ -352,9 +402,12 @@ function template() {
 const api = {
   SETTINGS,
   LOCAL_HOSTS,
-  PRODUCTION_SUPABASE_REFS,
+  KNOWN_PRODUCTION_SUPABASE_REFS,
+  PHONE_BYPASS_SETTINGS,
+  productionSupabaseRefs,
   check,
   dataProblems,
+  bypassProblems,
   describe,
   template,
   read,

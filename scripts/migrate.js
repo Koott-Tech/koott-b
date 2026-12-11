@@ -13,7 +13,7 @@
  *                                               applied, without running any; only on an empty
  *                                               ledger (a database that already has them)
  *   --allow-production                          needed to touch a production Supabase project
- *                                               (config/env.js PRODUCTION_SUPABASE_REFS); the
+ *                                               (config/env.js productionSupabaseRefs()); the
  *                                               user's own act (AD-22)
  *
  * Rules:
@@ -317,7 +317,7 @@ if (require.main === module) {
   // A scripts/ CLI: the same .env as the API, then the one settings module (13.4a).
   require('dotenv').config({ path: path.join(__dirname, '..', '.env'), quiet: true });
   const env = require('../config/env');
-  run({ connectionString: env.DATABASE_URL, productionRefs: env.PRODUCTION_SUPABASE_REFS })
+  run({ connectionString: env.DATABASE_URL, productionRefs: env.productionSupabaseRefs() })
     .then((code) => process.exit(code))
     .catch((err) => {
       console.error(`Failed: ${err.message}`);

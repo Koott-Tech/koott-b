@@ -163,7 +163,7 @@ describe('the target and production', () => {
 
   test('the CLI uses config/env.js production refs', () => {
     const src = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'migrate.js'), 'utf8');
-    expect(src).toMatch(/productionRefs: env\.PRODUCTION_SUPABASE_REFS/);
+    expect(src).toMatch(/productionRefs: env\.productionSupabaseRefs\(\)/);
     expect(src).toMatch(/connectionString: env\.DATABASE_URL/);
   });
 
