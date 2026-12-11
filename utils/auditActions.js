@@ -72,6 +72,9 @@ const LIST = [
   ['LOGIN_FAILED', 'LOGIN_FAILED', C.SIGN_IN],
   ['SESSION_CREATION_FAILED', 'SESSION_CREATION_FAILED', C.SIGN_IN], // a login session could not be issued
   ['REQUEST_SIGNATURE_INVALID', 'REQUEST_SIGNATURE_INVALID', C.SIGN_IN],
+  // the company Google (Meet) account connected or changed: an admin connected the company
+  // Meet or calendar account (routes/oauth.js, story 10.1); details name the account, never a token
+  ['COMPANY_GOOGLE_ACCOUNT_CONNECTED', 'COMPANY_GOOGLE_ACCOUNT_CONNECTED', C.SIGN_IN],
 
   // ── Money: payouts, commissions, and every change to the books ──
   ['FINANCE_PAYOUT_PROCESSED', 'FINANCE_PAYOUT_PROCESSED', C.MONEY],

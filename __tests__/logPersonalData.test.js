@@ -8,7 +8,7 @@
  *   1. create psychologist: the request body (initial password, email, phone, names)
  *   2. payment success: the request body and every request header (authorization, cookie)
  *   3. payment order: the client's name, email and phone in the request body
- *   4. server.js Google OAuth callback: the authorization code
+ *   4. the Google OAuth callback (server.js's until story 10.1, now routes/oauth.js): the code
  *   5. Google sign-in: the Google account's email and name
  *
  * Written before the fix (expected to fail until the sites were changed).
@@ -138,16 +138,22 @@ describe('4. server.js Google OAuth callback', () => {
   let serverApp;
   beforeAll(async () => {
     serverApp = require('./support/serverApp.cjs');
-    srv = await serverApp.listen(serverApp.loadServer(require));
+    srv = await serverApp.listen(serverApp.loadServer(require, { GOOGLE_CLIENT_ID: 'client-id.apps.test', GOOGLE_CLIENT_SECRET: 'client-secret-test' }));
   });
   afterAll(() => serverApp.close(srv));
 
+  // Since story 10.1 the callback is routes/oauth.js's and needs an admin's signed state
+  // before it exchanges anything: the test brings one, so the exchange (and its failure) runs.
   it('logs no authorization code', async () => {
     const { OAuth2Client } = require('google-auth-library');
     const getToken = jest.spyOn(OAuth2Client.prototype, 'getToken').mockRejectedValue(new Error('invalid_grant (test)'));
+    const ADMIN = '0e2e0000-0000-4000-8000-0000000000ad';
+    fake.reset({ ...journey.seedPeople(), users: [{ id: ADMIN, email: 'admin@e2e.test', role: 'admin', is_active: true }] });
+    const oauthState = require('../utils/oauthState');
+    const state = oauthState.sign({ userId: ADMIN, purpose: oauthState.PURPOSES.COMPANY_GOOGLE, account: 'calendar' });
     try {
       const out = await watchLogs(() => request(srv)
-        .get(`/api/oauth2/callback?code=${encodeURIComponent(KNOWN.oauthCode)}&scope=calendar`)
+        .get(`/api/oauth2/callback?code=${encodeURIComponent(KNOWN.oauthCode)}&scope=calendar&state=${encodeURIComponent(state)}`)
         .set('X-Forwarded-For', '198.51.100.40'));
       expect(getToken).toHaveBeenCalled();
       expectNone(out, [KNOWN.oauthCode, 'knownOAuthCode']);

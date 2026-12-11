@@ -170,21 +170,44 @@ function createMockCalendarClient() {
   };
 }
 
-function authUrl() {
-  const oauth2 = buildOAuth2Client();
+/**
+ * The company account connect flow (story 10.1; routes/oauth.js): an admin connects the
+ * company Meet account ('meet', utils/meetLinkService.js) or calendar account ('calendar').
+ * Its redirect is GOOGLE_OAUTH_REDIRECT_URI (<api>/api/oauth2/callback), from config/env.js.
+ */
+const COMPANY_ACCOUNTS = Object.freeze(['meet', 'calendar']);
+// Asked for when GOOGLE_SCOPES is empty: both accounts make calendar events with Meet links.
+const COMPANY_SCOPES = ['https://www.googleapis.com/auth/calendar', 'https://www.googleapis.com/auth/calendar.events'];
+
+function companyConnectClient() {
+  return new google.auth.OAuth2(env.GOOGLE_CLIENT_ID, env.GOOGLE_CLIENT_SECRET, env.GOOGLE_OAUTH_REDIRECT_URI);
+}
+
+/** The Google consent URL for the company account, carrying the caller's signed state. */
+function authUrl({ state } = {}) {
+  if (!state) throw new Error('authUrl: a signed state is required');
   const scopes = (env.GOOGLE_SCOPES || '').split(' ').filter(Boolean);
-  
-  return oauth2.generateAuthUrl({
+  return companyConnectClient().generateAuthUrl({
     access_type: 'offline',
     prompt: 'consent',
-    scope: scopes,
+    scope: scopes.length ? scopes : COMPANY_SCOPES,
+    state,
   });
 }
 
-async function exchangeCode(code) {
-  const oauth2 = buildOAuth2Client();
-  const { tokens } = await oauth2.getToken(code);
-  await tokenStore.save('calendar', tokens);
+/**
+ * Exchange the callback's code and store the tokens in that account's google_oauth_tokens
+ * row only (never a file). The Meet account goes through meetLinkService so the running
+ * process uses the new tokens at once. Throws when Google refuses the code or the row is not
+ * written; the error never holds the code or a token.
+ */
+async function exchangeCode(code, account = 'calendar') {
+  if (!COMPANY_ACCOUNTS.includes(account)) throw new Error(`exchangeCode: unknown account ${account}`);
+  const { tokens } = await companyConnectClient().getToken(code);
+  const saved = account === 'meet'
+    ? await require('./meetLinkService').storeOAuthTokens(tokens)
+    : await tokenStore.save(account, tokens);
+  if (!saved) throw Object.assign(new Error('Google tokens were not saved'), { code: 'TOKENS_NOT_SAVED' });
   return tokens;
 }
 
@@ -192,5 +215,6 @@ module.exports = {
   getOAuth2Client,
   calendar,
   authUrl,
-  exchangeCode
+  exchangeCode,
+  COMPANY_ACCOUNTS,
 };

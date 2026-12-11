@@ -240,90 +240,9 @@ app.use((req, _res, next) => {
 // Security status endpoint removed - security page removed from admin dashboard
 
 
-// OAuth callback handler for Google Meet integration
-app.get('/api/oauth2/callback', async (req, res) => {
-  try {
-    // The query holds the one-time authorization code: never logged (SB-14).
-    console.log('🔄 OAuth callback received');
-    
-    const { code, error } = req.query;
-    
-    if (error) {
-      console.log('❌ OAuth error:', error);
-      return res.status(400).json({
-        success: false,
-        error: 'OAuth authorization failed',
-        details: error
-      });
-    }
-    
-    if (!code) {
-      console.log('❌ No authorization code received');
-      return res.status(400).json({
-        success: false,
-        error: 'No authorization code received'
-      });
-    }
-    
-    console.log('✅ Authorization code received');
-    
-    // Exchange code for tokens
-    const { google } = require('googleapis');
-    const oauth2Client = new google.auth.OAuth2(
-      env.GOOGLE_CLIENT_ID,
-      env.GOOGLE_CLIENT_SECRET,
-      'http://localhost:5001/api/oauth2/callback' // Use local redirect URI
-    );
-    
-    const { tokens } = await oauth2Client.getToken(code);
-    oauth2Client.setCredentials(tokens);
-    
-    console.log('✅ OAuth tokens obtained successfully');
-    console.log('Access token:', tokens.access_token ? 'Present' : 'Missing');
-    console.log('Refresh token:', tokens.refresh_token ? 'Present' : 'Missing');
-    
-    // Store OAuth tokens for future use
-    const meetLinkService = require('./utils/meetLinkService');
-    await meetLinkService.storeOAuthTokens(tokens);
-    
-    // Test creating a Meet link with the OAuth token
-    
-    const testSessionData = {
-      summary: 'Test OAuth Meet Link',
-      description: 'Testing real Meet link creation with OAuth token',
-      startDate: '2024-09-07',
-      startTime: '20:00:00',
-      endTime: '21:00:00'
-    };
-    
-    console.log('🔄 Testing Meet link creation with OAuth token...');
-    const result = await meetLinkService.createMeetLinkWithOAuth(tokens.access_token, testSessionData);
-    
-    res.json({
-      success: true,
-      message: 'OAuth authorization successful!',
-      tokens: {
-        access_token: tokens.access_token ? 'Present' : 'Missing',
-        refresh_token: tokens.refresh_token ? 'Present' : 'Missing',
-        expires_in: tokens.expiry_date ? new Date(tokens.expiry_date).toISOString() : 'Unknown'
-      },
-      meetLinkTest: result,
-      instructions: [
-        '✅ OAuth authorization completed successfully',
-        '✅ Access token obtained for Google Meet API',
-        '✅ Meet link creation tested',
-        '🎉 Real Google Meet links can now be created!'
-      ]
-    });
-    
-  } catch (error) {
-    console.error('❌ OAuth callback error:', error);
-    res.status(500).json({
-      success: false,
-      error: 'OAuth callback failed'
-    });
-  }
-});
+// The company Google account connect flow is routes/oauth.js (GET /api/oauth2/url, admins
+// only, and /api/oauth2/callback with a signed state); the test-Meet-link callback that was
+// here is gone (story 10.1, SB-08).
 
 
 
