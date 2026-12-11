@@ -7,6 +7,14 @@
  *
  *   node scripts/migrate.js                     apply every file not in the ledger, in file-name
  *                                               order, then stop
+ *   node scripts/migrate.js --status            list applied and pending files; exit 1 when an
+ *                                               applied file's checksum no longer matches it
+ *   node scripts/migrate.js --baseline <file>   record every file up to and including <file> as
+ *                                               applied, without running any; only on an empty
+ *                                               ledger (a database that already has them)
+ *   --allow-production                          needed to touch a production Supabase project
+ *                                               (config/env.js PRODUCTION_SUPABASE_REFS); the
+ *                                               user's own act (AD-22)
  *
  * Rules:
  *   - Each file runs in its own transaction with its ledger row: it is recorded only when it
@@ -78,19 +86,35 @@ function describeTarget(connectionString) {
   }
 }
 
+/** The production project ref DATABASE_URL names, if any (host or pooler user). */
+function productionRefIn(connectionString, refs) {
+  const text = String(connectionString || '').toLowerCase();
+  return refs.find((ref) => text.includes(String(ref).toLowerCase())) || null;
+}
+
 function parseArgs(argv) {
   const args = { mode: 'apply', allowProduction: false, baseline: null, problems: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
-    if (a === '--help' || a === '-h') args.mode = 'help';
+    if (a === '--status') args.mode = 'status';
+    else if (a === '--allow-production') args.allowProduction = true;
+    else if (a === '--baseline') {
+      args.mode = 'baseline';
+      args.baseline = argv[i + 1] || null;
+      i += 1;
+      if (!args.baseline) args.problems.push('--baseline needs a file name, e.g. --baseline 0043_google_oauth_tokens.sql');
+    } else if (a === '--help' || a === '-h') args.mode = 'help';
     else args.problems.push(`unknown argument ${a}`);
   }
   return args;
 }
 
 const USAGE = [
-  'Usage: node scripts/migrate.js',
+  'Usage: node scripts/migrate.js [--status | --baseline <file>] [--allow-production]',
   '  (no flag)          apply every migration not yet in public.schema_migrations',
+  '  --status           list applied and pending files; exit 1 on a changed applied file',
+  '  --baseline <file>  record every file up to <file> as applied without running it (empty ledger only)',
+  '  --allow-production needed for a production Supabase project',
 ].join('\n');
 
 async function ledgerRows(client) {
@@ -141,7 +165,7 @@ async function cmdApply(client, files, out) {
   if (missing.length) out(`Note: recorded but no longer in the folder: ${missing.join(', ')}`);
   if (!rows.length && files.length && (await otherTableCount(client)) > 0) {
     out('Refusing to apply: this database has tables but its ledger is empty. Baseline it first:');
-    out('  (record what it already has as applied, without running it)');
+    out('  node scripts/migrate.js --baseline <the last file it already has>');
     return 1;
   }
   const done = new Set(rows.map((r) => r.file_name));
@@ -161,6 +185,63 @@ async function cmdApply(client, files, out) {
     out(`applied ${file.name}`);
   }
   out(`Applied ${pending.length} migration(s).`);
+  return 0;
+}
+
+async function cmdBaseline(client, files, wanted, out) {
+  const name = /\.sql$/.test(wanted) ? wanted : `${wanted}.sql`;
+  const at = files.findIndex((f) => f.name === name);
+  if (at < 0) {
+    out(`Refusing to baseline: no migration file named ${name}.`);
+    return 1;
+  }
+  const rows = await ledgerRows(client);
+  if (rows.length) {
+    out(`Refusing to baseline: the ledger already has ${rows.length} row(s). A database is baselined once.`);
+    return 1;
+  }
+  const upTo = files.slice(0, at + 1);
+  await client.query('begin');
+  try {
+    for (const f of upTo) {
+      await client.query(
+        'insert into public.schema_migrations (file_name, checksum, baseline) values ($1, $2, true)',
+        [f.name, f.checksum],
+      );
+    }
+    await client.query('commit');
+  } catch (err) {
+    await client.query('rollback').catch(() => {});
+    out(`Baseline failed, nothing recorded: ${err.message}`);
+    return 1;
+  }
+  out(`Baselined ${upTo.length} file(s), up to ${name}, as applied (none was run).`);
+  return 0;
+}
+
+async function cmdStatus(client, files, out) {
+  const rows = await ledgerRows(client);
+  const byName = new Map(rows.map((r) => [r.file_name, r]));
+  const { changed, missing } = drift(files, rows);
+  const changedSet = new Set(changed);
+  let pending = 0;
+  files.forEach((f) => {
+    const row = byName.get(f.name);
+    if (!row) {
+      pending += 1;
+      out(`pending  ${f.name}`);
+    } else {
+      const when = row.applied_at instanceof Date ? row.applied_at.toISOString() : String(row.applied_at);
+      const how = row.baseline ? 'baseline' : 'applied';
+      out(`${changedSet.has(f.name) ? 'CHANGED ' : 'applied '} ${f.name}  (${how} ${when})`);
+    }
+  });
+  missing.forEach((n) => out(`MISSING  ${n}  (recorded, no file)`));
+  out(`${rows.length} recorded, ${pending} pending${changed.length ? `, ${changed.length} changed since applied` : ''}.`);
+  if (changed.length) {
+    out(`Changed applied file(s): ${changed.join(', ')}. Applied files must not change.`);
+    return 1;
+  }
   return 0;
 }
 
@@ -191,6 +272,11 @@ async function run({
     return 1;
   }
   out(`Target: ${describeTarget(connectionString)}`);
+  const ref = productionRefIn(connectionString, productionRefs);
+  if (ref && !args.allowProduction) {
+    out('Refusing: DATABASE_URL names a production Supabase project. Only the user runs this, with --allow-production (AD-22).');
+    return 1;
+  }
 
   const files = readMigrations(dir);
   const client = new Client({ connectionString, application_name: 'koott-migrate' });
@@ -203,6 +289,8 @@ async function run({
   try {
     await client.query('select pg_advisory_lock($1::int, $2::int)', RUNNER_LOCK);
     await client.query(LEDGER_SQL);
+    if (args.mode === 'status') return await cmdStatus(client, files, out);
+    if (args.mode === 'baseline') return await cmdBaseline(client, files, args.baseline, out);
     return await cmdApply(client, files, out);
   } catch (err) {
     out(`Failed: ${err.message}`);
@@ -218,6 +306,7 @@ module.exports = {
   readMigrations,
   splitStatements,
   describeTarget,
+  productionRefIn,
   parseArgs,
   FILE_PATTERN,
   LEDGER_SQL,
