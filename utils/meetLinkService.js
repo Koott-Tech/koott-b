@@ -1,15 +1,16 @@
+const env = require('../config/env');
 const { google } = require('googleapis');
 const crypto = require('crypto');
 const fs = require('fs').promises;
 
 // Shared redirect URI constant
-const GOOGLE_OAUTH_REDIRECT_URI = process.env.GOOGLE_OAUTH_REDIRECT_URI || 'http://localhost:5001/api/oauth2/callback';
-if (!process.env.GOOGLE_OAUTH_REDIRECT_URI) {
+const GOOGLE_OAUTH_REDIRECT_URI = env.GOOGLE_OAUTH_REDIRECT_URI || 'http://localhost:5001/api/oauth2/callback';
+if (!env.GOOGLE_OAUTH_REDIRECT_URI) {
   console.warn('⚠️ GOOGLE_OAUTH_REDIRECT_URI not set, using default localhost. Set this in production!');
 }
 
 // Logging toggle for production
-const DEBUG_MEET = process.env.DEBUG_MEET === 'true';
+const DEBUG_MEET = env.DEBUG_MEET;
 const log = (...args) => DEBUG_MEET && console.log(...args);
 const logError = (...args) => console.error(...args); // Always log errors
 
@@ -110,8 +111,8 @@ class MeetLinkService {
 
   async initializeAuth() {
     try {
-      if (process.env.GOOGLE_SERVICE_ACCOUNT_JSON) {
-        this.serviceAccount = JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_JSON);
+      if (env.GOOGLE_SERVICE_ACCOUNT_JSON) {
+        this.serviceAccount = JSON.parse(env.GOOGLE_SERVICE_ACCOUNT_JSON);
         log('✅ Meet Link Service initialized using environment variable');
       } else {
         // Load service account from local file for fallback
@@ -142,8 +143,8 @@ class MeetLinkService {
       log('🔄 Refreshing OAuth token...');
       
       const oauth2Client = new google.auth.OAuth2(
-        process.env.GOOGLE_CLIENT_ID,
-        process.env.GOOGLE_CLIENT_SECRET,
+        env.GOOGLE_CLIENT_ID,
+        env.GOOGLE_CLIENT_SECRET,
         GOOGLE_OAUTH_REDIRECT_URI
       );
 
@@ -247,11 +248,11 @@ class MeetLinkService {
    * used when a therapist hasn't connected their own Google Calendar.
    */
   seedCompanyTokenFromEnv() {
-    if (this.oauthTokens || !process.env.GOOGLE_REFRESH_TOKEN) return;
+    if (this.oauthTokens || !env.GOOGLE_REFRESH_TOKEN) return;
     // expiryDate 1 = already expired, so the first use refreshes it.
     this.oauthTokens = {
       accessToken: null,
-      refreshToken: process.env.GOOGLE_REFRESH_TOKEN,
+      refreshToken: env.GOOGLE_REFRESH_TOKEN,
       expiryDate: 1,
       storedAt: Date.now()
     };
@@ -265,8 +266,8 @@ class MeetLinkService {
     const token = await this.getValidOAuthToken();
     if (!token) return null;
     const client = new google.auth.OAuth2(
-      process.env.GOOGLE_CLIENT_ID,
-      process.env.GOOGLE_CLIENT_SECRET,
+      env.GOOGLE_CLIENT_ID,
+      env.GOOGLE_CLIENT_SECRET,
       GOOGLE_OAUTH_REDIRECT_URI
     );
     client.setCredentials({ access_token: token, refresh_token: this.oauthTokens?.refreshToken });
@@ -358,8 +359,8 @@ class MeetLinkService {
       
       // Create OAuth2 client
       const oauth2Client = new google.auth.OAuth2(
-        process.env.GOOGLE_CLIENT_ID,
-        process.env.GOOGLE_CLIENT_SECRET,
+        env.GOOGLE_CLIENT_ID,
+        env.GOOGLE_CLIENT_SECRET,
         GOOGLE_OAUTH_REDIRECT_URI
       );
 
@@ -479,7 +480,7 @@ class MeetLinkService {
         pushUniqueEmail(String(a?.email || ''));
       });
 
-      const adminEmail = process.env.COMPANY_ADMIN_EMAIL;
+      const adminEmail = env.COMPANY_ADMIN_EMAIL;
       if (adminEmail) pushUniqueEmail(adminEmail);
 
       const eventDateTimes = this.resolveEventDateTimes(sessionData);
@@ -679,7 +680,7 @@ class MeetLinkService {
       }
 
       // Add admin email (company admin) for reference (service account cannot send invites)
-      const adminEmail = process.env.COMPANY_ADMIN_EMAIL;
+      const adminEmail = env.COMPANY_ADMIN_EMAIL;
       if (adminEmail && !attendeeEmails.includes(adminEmail)) {
         attendeeEmails.push(adminEmail);
       }
@@ -932,8 +933,8 @@ class MeetLinkService {
       let calendar;
       if (userAuth?.access_token) {
         const oauth2Client = new google.auth.OAuth2(
-          process.env.GOOGLE_CLIENT_ID,
-          process.env.GOOGLE_CLIENT_SECRET,
+          env.GOOGLE_CLIENT_ID,
+          env.GOOGLE_CLIENT_SECRET,
           GOOGLE_OAUTH_REDIRECT_URI
         );
         const now = Date.now();
@@ -1035,8 +1036,8 @@ class MeetLinkService {
       let calendar;
       if (userAuth?.access_token) {
         const oauth2Client = new google.auth.OAuth2(
-          process.env.GOOGLE_CLIENT_ID,
-          process.env.GOOGLE_CLIENT_SECRET,
+          env.GOOGLE_CLIENT_ID,
+          env.GOOGLE_CLIENT_SECRET,
           GOOGLE_OAUTH_REDIRECT_URI
         );
         

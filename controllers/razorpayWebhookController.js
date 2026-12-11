@@ -13,6 +13,7 @@
  * Frontend should only poll for status, never create sessions.
  */
 
+const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 const { recordRazorpayFee } = require('../utils/paymentChannel');
 const { getRazorpayConfig, verifyWebhookSignature } = require('../config/razorpay');
@@ -187,7 +188,7 @@ const refundTakenSlot = async ({ paymentRecord, slotLock, paymentId, amount, cla
   await updateSlotLockStatus(orderId, 'FAILED', { paymentId }).catch(() => {});
 
   const emailService = require('../utils/emailService');
-  const alertTo = process.env.PAYMENT_ALERT_EMAIL || process.env.COMPANY_ADMIN_EMAIL;
+  const alertTo = env.PAYMENT_ALERT_EMAIL || env.COMPANY_ADMIN_EMAIL;
   const amountInr = (Number(amount) || 0) / 100;
   if (alertTo) {
     emailService.sendEmail({

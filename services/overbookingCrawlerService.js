@@ -10,6 +10,7 @@
  * sent (silent success).
  */
 
+const env = require('../config/env');
 const cron = require('node-cron');
 const { supabaseAdmin } = require('../config/supabase');
 const emailService = require('../utils/emailService');
@@ -21,7 +22,7 @@ const { toMinutes, sessionMinutesForPackageType } = require('../utils/sessionSlo
 dayjs.extend(utc);
 dayjs.extend(timezone);
 
-const ALERT_EMAIL = process.env.OVERBOOKING_ALERT_EMAIL || 'koottfordeveloper@gmail.com';
+const ALERT_EMAIL = env.OVERBOOKING_ALERT_EMAIL || 'koottfordeveloper@gmail.com';
 const ACTIVE_STATUSES = ['booked', 'rescheduled', 'reschedule_requested', 'confirmed', 'scheduled', 'upcoming'];
 
 class OverbookingCrawlerService {

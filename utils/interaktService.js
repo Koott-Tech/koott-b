@@ -17,6 +17,7 @@
  * customer service window (i.e., only after the customer has messaged you first).
  */
 
+const env = require('../config/env');
 const https = require('https');
 const { parsePhoneNumberFromString } = require('libphonenumber-js');
 const { clientSessionTime, clientTimeZoneByPhone } = require('./clientTimeZone');
@@ -73,7 +74,7 @@ function parsePhone(phone) {
 async function sendTemplateMessage(toPhone, templateName, languageCode = 'en', options = {}) {
   return new Promise((resolve) => {
     try {
-      const apiKey = (process.env.INTERAKT_API_KEY || '').trim();
+      const apiKey = (env.INTERAKT_API_KEY || '').trim();
 
       if (!apiKey) {
         console.warn(`${LOG_PREFIX} INTERAKT_API_KEY not configured; skipping send.`);
@@ -184,12 +185,12 @@ async function sendTemplateWithRetry(toPhone, templateName, languageCode = 'en',
 // You must create and get these templates approved in Meta Business Manager,
 // then sync them to your Interakt dashboard.
 const TEMPLATES = {
-  BOOKING_CONFIRMATION: process.env.INTERAKT_TPL_BOOKING_CONFIRMATION || 'booking_confirmation_v1',
-  SESSION_NOTIFICATION_PSYCHOLOGIST: process.env.INTERAKT_TPL_SESSION_NOTIFICATION || 'therapistconfirmation',
-  RESCHEDULED_LINK_SHARING: process.env.INTERAKT_TPL_RESCHEDULED || 'rescheduled_link_sharing',
-  SESSION_FOLLOW_UP: process.env.INTERAKT_TPL_SESSION_FOLLOW_UP || 'session_follow_up_v2',
-  SESSION_REMINDER: process.env.INTERAKT_TPL_SESSION_REMINDER || 'sessionreminderautomatic',
-  OTP: process.env.INTERAKT_TPL_OTP || 'booking_otp',
+  BOOKING_CONFIRMATION: env.INTERAKT_TPL_BOOKING_CONFIRMATION || 'booking_confirmation_v1',
+  SESSION_NOTIFICATION_PSYCHOLOGIST: env.INTERAKT_TPL_SESSION_NOTIFICATION || 'therapistconfirmation',
+  RESCHEDULED_LINK_SHARING: env.INTERAKT_TPL_RESCHEDULED || 'rescheduled_link_sharing',
+  SESSION_FOLLOW_UP: env.INTERAKT_TPL_SESSION_FOLLOW_UP || 'session_follow_up_v2',
+  SESSION_REMINDER: env.INTERAKT_TPL_SESSION_REMINDER || 'sessionreminderautomatic',
+  OTP: env.INTERAKT_TPL_OTP || 'booking_otp',
 };
 
 /**
@@ -201,7 +202,7 @@ const TEMPLATES = {
  * send never produces two different codes.
  */
 async function sendOtp(toPhone, code) {
-  return sendTemplateMessage(toPhone, TEMPLATES.OTP, process.env.INTERAKT_TPL_OTP_LANG || 'en', {
+  return sendTemplateMessage(toPhone, TEMPLATES.OTP, env.INTERAKT_TPL_OTP_LANG || 'en', {
     bodyValues: [code],
     buttonValues: { 0: [code] },
     callbackData: 'phone_otp',

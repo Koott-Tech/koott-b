@@ -11,12 +11,13 @@
  *                this is what makes an endpoint slow from far away.
  * Work still running after the response was sent is not counted.
  */
+const env = require('../config/env');
 const { AsyncLocalStorage } = require('async_hooks');
 
-const ENABLED = process.env.DEBUG_DB_TIMING === '1';
+const ENABLED = env.DEBUG_DB_TIMING;
 const store = new AsyncLocalStorage();
 
-const TRACE = ENABLED && process.env.DEBUG_DB_TRACE === '1';
+const TRACE = ENABLED && env.DEBUG_DB_TRACE;
 
 /** what: "GET users?select=…" (method + table + query, trimmed) — kept only when tracing. */
 function record(start, end, what) {

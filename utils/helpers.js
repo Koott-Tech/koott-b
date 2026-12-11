@@ -1,14 +1,15 @@
+const env = require('../config/env');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 
 // Generate JWT token - all roles get 30 days (admin, finance, psychologist, superadmin, client, etc.)
 const generateToken = (userId, role) => {
-  const expiresIn = process.env.JWT_EXPIRES_IN || '30d';
+  const expiresIn = env.JWT_EXPIRES_IN || '30d';
 
   return jwt.sign(
     { userId, role },
-    process.env.JWT_SECRET,
+    env.JWT_SECRET,
     { expiresIn }
   );
 };

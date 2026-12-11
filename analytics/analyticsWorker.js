@@ -15,6 +15,7 @@
  * last_error — until META_CAPI_ENABLED=true (see providers/meta.js).
  */
 
+const settings = require('../config/env');
 const cron = require('node-cron');
 const { supabaseAdmin } = require('../config/supabase');
 const { recordServerEvent, isMissingTable, logError, env } = require('./analytics.service');
@@ -155,8 +156,8 @@ async function processBatch() {
 /** Retention: what the privacy plan promises, enforced daily. */
 async function purge() {
   const days = (n) => new Date(Date.now() - n * 86400000).toISOString();
-  const ipDays = Number(process.env.ANALYTICS_IP_RETENTION_DAYS) || 30;
-  const eventDays = Number(process.env.ANALYTICS_EVENT_RETENTION_DAYS) || 395;
+  const ipDays = settings.ANALYTICS_IP_RETENTION_DAYS;
+  const eventDays = settings.ANALYTICS_EVENT_RETENTION_DAYS;
   const jobs = [
     supabaseAdmin.from('booking_attribution').update({ client_ip: null, client_user_agent: null }).lt('created_at', days(ipDays)).not('client_ip', 'is', null),
     supabaseAdmin.from('visitor_attribution').update({ fbclid: null, gclid: null, gbraid: null, wbraid: null }).lt('last_seen_at', days(90)),
@@ -171,7 +172,7 @@ async function purge() {
 
 let running = false;
 function startAnalyticsWorker() {
-  if (process.env.ANALYTICS_OUTBOX_ENABLED === 'false') {
+  if (!settings.ANALYTICS_OUTBOX_ENABLED) {
     console.log('ℹ️ Analytics outbox worker disabled (ANALYTICS_OUTBOX_ENABLED=false)');
     return;
   }

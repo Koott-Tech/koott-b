@@ -6,6 +6,7 @@
  * 0011 is applied the calls are no-ops (one warning, then silence).
  */
 
+const settings = require('../config/env');
 const crypto = require('crypto');
 const { supabaseAdmin } = require('../config/supabase');
 const {
@@ -13,7 +14,7 @@ const {
 } = require('./registry');
 
 const MAX_BATCH = 50;
-const env = () => process.env.ANALYTICS_ENV || (process.env.NODE_ENV === 'production' ? 'production' : 'development');
+const env = () => settings.ANALYTICS_ENV || (settings.NODE_ENV === 'production' ? 'production' : 'development');
 
 /* ------------------------------------------------------------ plumbing */
 
@@ -46,7 +47,7 @@ async function upsertEvents(rows) {
 
 const ownHosts = () => {
   const hosts = [];
-  [process.env.FRONTEND_URL, process.env.CLIENT_SITE_URL, process.env.SITE_URL, process.env.PUBLIC_APP_URL].forEach((u) => {
+  [settings.FRONTEND_URL, settings.CLIENT_SITE_URL, settings.SITE_URL, settings.PUBLIC_APP_URL].forEach((u) => {
     try { if (u) hosts.push(new URL(u).hostname.replace(/^www\./, '')); } catch (_) { /* ignore */ }
   });
   return hosts;

@@ -10,6 +10,7 @@
  * - Handles race conditions gracefully
  */
 
+const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 const { recordSlotBooking } = require('../utils/slotEvents');
 const { assertClientPackageHasAvailableSlot, ensureClientPackageRecord } = require('./packageService');
@@ -829,7 +830,7 @@ const enqueueMeetLinkCreation = ({ slotLock, session, paymentRecord }) => {
  */
 // Bookings from before this release never got the markers (their messages went out
 // without them), so they are left alone: the sweeper would send them a second time.
-const SWEEP_SINCE = Date.parse(process.env.BOOKING_SWEEP_SINCE || '2026-11-11T13:30:00Z');
+const SWEEP_SINCE = Date.parse(env.BOOKING_SWEEP_SINCE || '2026-11-11T13:30:00Z');
 
 async function sweepUnfinishedBookings({ onlyIds = null } = {}) {
   const now = Date.now();

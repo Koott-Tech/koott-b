@@ -1,3 +1,4 @@
+const env = require('../config/env');
 /**
  * CSRF Protection Middleware
  * 
@@ -22,12 +23,10 @@ const validateCSRF = (req, res, next) => {
   }
 
   // Get allowed origins from environment
-  const allowedOrigins = process.env.ALLOWED_ORIGINS
-    ? process.env.ALLOWED_ORIGINS.split(',').map(origin => origin.trim()).filter(Boolean)
-    : [];
+  const allowedOrigins = env.ALLOWED_ORIGINS || [];
 
   if (allowedOrigins.length === 0) {
-    if (process.env.NODE_ENV === 'production') {
+    if (env.NODE_ENV === 'production') {
       console.warn('⚠️ CSRF: ALLOWED_ORIGINS not configured - failing closed');
       return res.status(403).json({
         error: 'Forbidden',

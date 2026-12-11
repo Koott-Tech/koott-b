@@ -1,3 +1,4 @@
+const env = require('../config/env');
 const { google } = require('googleapis');
 const { OAuth2Client } = require('google-auth-library');
 
@@ -13,9 +14,9 @@ class GoogleCalendarService {
    */
   createOAuthClient(credentials) {
     const oauth2Client = new OAuth2Client(
-      process.env.GOOGLE_CLIENT_ID,
-      process.env.GOOGLE_CLIENT_SECRET,
-      process.env.GOOGLE_REDIRECT_URI
+      env.GOOGLE_CLIENT_ID,
+      env.GOOGLE_CLIENT_SECRET,
+      env.GOOGLE_REDIRECT_URI
     );
 
     oauth2Client.setCredentials({

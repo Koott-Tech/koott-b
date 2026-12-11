@@ -15,6 +15,7 @@
  * All answers are built from whitelists (utils/publicPsychologistFormat.js): never email,
  * phone, user_id, password, Google or calendar fields. The free-assessment account is never returned.
  */
+const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 const { formatPublicPsychologist, formatPublicPsychologistCard } = require('../utils/publicPsychologistFormat');
 const { profileLists } = require('../utils/profileLists');
@@ -30,7 +31,7 @@ const LIST_COLUMNS = [
 /** Lower-case letters, digits and single hyphens (the 0041 check). */
 const SLUG_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
-const assessmentEmail = () => (process.env.FREE_ASSESSMENT_PSYCHOLOGIST_EMAIL || 'assessment.koott@gmail.com').toLowerCase();
+const assessmentEmail = () => (env.FREE_ASSESSMENT_PSYCHOLOGIST_EMAIL || 'assessment.koott@gmail.com').toLowerCase();
 
 /** "column … does not exist" for one of the optional columns: card_intro (0003) or slug/seo (0041). */
 const OPTIONAL = [

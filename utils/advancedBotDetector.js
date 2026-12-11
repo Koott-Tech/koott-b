@@ -1,3 +1,4 @@
+const env = require('../config/env');
 const crypto = require('crypto');
 
 class AdvancedBotDetector {
@@ -347,7 +348,7 @@ class AdvancedBotDetector {
       detectionResults.reasons.push('Apple device (multiple signals) - reduced bot confidence');
       
       // Log for monitoring
-      if (process.env.NODE_ENV !== 'production') {
+      if (env.NODE_ENV !== 'production') {
         console.log('🍎 Apple reduction applied:', {
           hasUA: isLegitimateAppleUA,
           hasHeaders: hasAppleHeaders,

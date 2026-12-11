@@ -16,9 +16,10 @@
  * fields, all through utils/redact.js. setUser keeps an id and a role only, never a name,
  * phone or email.
  */
+const env = require('../config/env');
 const logger = require('./logger');
 
-const enabled = () => String(process.env.ERROR_TRACKING || '').trim().toLowerCase() === 'on';
+const enabled = () => env.ERROR_TRACKING;
 
 /** The signed-in person for the rest of this request: an id and a role, nothing else. */
 function setUser(id, role) {

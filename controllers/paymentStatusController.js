@@ -11,6 +11,7 @@
  * - Idempotent except for optional reconciliation writes
  */
 
+const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 const { getSlotLockByOrderId } = require('../services/slotLockService');
 const { getRazorpayInstance, getRazorpayConfig, verifyPaymentSignature: verifyRazorpaySignature } = require('../config/razorpay');
@@ -51,7 +52,7 @@ const getBookingStatusByOrderId = async (req, res) => {
       });
     }
 
-    if (process.env.NODE_ENV !== 'production') {
+    if (env.NODE_ENV !== 'production') {
       console.log('🔍 Checking booking status for order:', orderId?.substring(0, 10) + '...');
     }
 
@@ -225,7 +226,7 @@ const getBookingStatusByOrderId = async (req, res) => {
         ? 'processing' // Session exists but meet link not yet created (async process)
         : 'none';
     
-    if (process.env.NODE_ENV !== 'production') {
+    if (env.NODE_ENV !== 'production') {
       console.log('📊 Session lookup result:', {
         hasSession: !!session,
         sessionId: session?.id || null,
@@ -240,7 +241,7 @@ const getBookingStatusByOrderId = async (req, res) => {
 
     // If slot is SLOT_HELD and payment is still pending, reconcile from Razorpay (webhook may not reach dev / localhost).
     // Keep this short so the success page is not stuck waiting if POST /payment/success was missed.
-    const RAZORPAY_RECONCILE_AFTER_MS = Number(process.env.PAYMENT_RECONCILE_AFTER_MS) || 6000;
+    const RAZORPAY_RECONCILE_AFTER_MS = env.PAYMENT_RECONCILE_AFTER_MS;
     if (slotLock.status === 'SLOT_HELD' && paymentRecord.status === 'pending') {
       // Verify paymentRecord.created_at exists and is valid before computing age
       if (paymentRecord.created_at && !isNaN(new Date(paymentRecord.created_at).getTime())) {

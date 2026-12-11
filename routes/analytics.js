@@ -8,6 +8,7 @@
  * Always answers 202 quickly; nothing here can fail a page.
  */
 
+const env = require('../config/env');
 const express = require('express');
 const jwt = require('jsonwebtoken');
 const rateLimit = require('express-rate-limit');
@@ -39,7 +40,7 @@ function optionalUserId(req) {
   const token = header.startsWith('Bearer ') ? header.slice(7) : null;
   if (!token) return null;
   try {
-    const payload = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
+    const payload = jwt.verify(token, env.JWT_SECRET, { algorithms: ['HS256'] });
     return payload?.role === 'client' ? payload.userId : null;
   } catch (_) {
     return null;

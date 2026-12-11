@@ -23,6 +23,7 @@
  * Plus deadline reminders: a notification the day before and on the day.
  * Tasks carry only what is needed to act — never clinical details.
  */
+const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 const { teamByName, teamMembers, isMissingTable } = require('../utils/people');
 
@@ -482,7 +483,7 @@ async function runAutoTasks({ daily = null } = {}) {
 }
 
 function startAutoTasks() {
-  if (process.env.AUTO_TASKS === 'off') return;
+  if (!env.AUTO_TASKS) return;
   setTimeout(() => runAutoTasks(), 30 * 1000);
   setInterval(() => runAutoTasks(), 15 * 60 * 1000);
   console.log('🗂️  Automatic tasks scheduled (every 15 minutes)');

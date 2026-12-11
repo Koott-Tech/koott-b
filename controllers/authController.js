@@ -6,6 +6,7 @@ const {
   successResponse,
   errorResponse
 } = require('../utils/helpers');
+const env = require('../config/env');
 const emailVerificationService = require('../utils/emailVerificationService');
 const accountLockoutService = require('../utils/accountLockout');
 const { validatePassword } = require('../utils/passwordPolicy');
@@ -273,7 +274,7 @@ const register = async (req, res) => {
 
     // Send new user notification to admin (client and psychologist only)
     if (role === 'client' || role === 'psychologist') {
-      const adminEmail = process.env.COMPANY_ADMIN_EMAIL;
+      const adminEmail = env.COMPANY_ADMIN_EMAIL;
       const meetKoottEmail = 'meet.koott@gmail.com';
       const adminRecipients = [adminEmail, meetKoottEmail].filter(Boolean).join(', ');
       if (adminRecipients) {
@@ -341,7 +342,7 @@ const googleLogin = async (req, res) => {
     const { OAuth2Client } = require('google-auth-library');
     // Use frontend Client ID to verify the token (since frontend issued it)
     // This should be the same Client ID used by the frontend
-    const frontendClientId = process.env.FRONTEND_GOOGLE_CLIENT_ID || '975865953640-79vjma6g08dski07q39a041efpqj9k2o.apps.googleusercontent.com';
+    const frontendClientId = env.FRONTEND_GOOGLE_CLIENT_ID || '975865953640-79vjma6g08dski07q39a041efpqj9k2o.apps.googleusercontent.com';
     const client = new OAuth2Client(frontendClientId);
     
     console.log('Verifying Google token with frontend client ID:', frontendClientId);

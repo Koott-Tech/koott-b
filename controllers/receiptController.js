@@ -1,3 +1,4 @@
+const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 const { successResponse, errorResponse } = require('../utils/helpers');
 
@@ -5,7 +6,7 @@ const { successResponse, errorResponse } = require('../utils/helpers');
 const getClientReceipts = async (req, res) => {
   try {
     const userId = req.user.id;
-    if (process.env.NODE_ENV !== 'production') {
+    if (env.NODE_ENV !== 'production') {
       console.log('🔍 Fetching receipts for user (debug):', userId);
     }
 

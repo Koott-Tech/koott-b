@@ -1,3 +1,4 @@
+const env = require('../config/env');
 const express = require('express');
 const router = express.Router();
 const { supabaseAdmin } = require('../config/supabase');
@@ -111,7 +112,7 @@ router.post('/workshop-register', async (req, res) => {
       try {
         const recipients = new Set([WORKSHOP_NOTIFY_ALSO_E164]);
         const envNotify = String(
-          process.env.WORKSHOP_REGISTRATION_NOTIFY_PHONE || process.env.OPERATIONS_WHATSAPP_NUMBER || ''
+          env.WORKSHOP_REGISTRATION_NOTIFY_PHONE || env.OPERATIONS_WHATSAPP_NUMBER || ''
         ).trim();
         if (envNotify) recipients.add(envNotify.startsWith('+') ? envNotify : `+${envNotify}`);
 

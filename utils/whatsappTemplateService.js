@@ -3,6 +3,7 @@
  * Handles sending template messages for booking confirmations
  */
 
+const env = require('../config/env');
 const https = require('https');
 const { URL } = require('url');
 
@@ -12,8 +13,8 @@ const { URL } = require('url');
 async function sendBookingConfirmationTemplate(phoneNumber, bookingDetails) {
   return new Promise((resolve) => {
     try {
-      const token = process.env.WHATSAPP_TOKEN;
-      const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
+      const token = env.WHATSAPP_TOKEN;
+      const phoneNumberId = env.WHATSAPP_PHONE_NUMBER_ID;
 
       if (!token || !phoneNumberId) {
         console.warn('WhatsApp env not configured; skipping template send.');

@@ -3,6 +3,7 @@
  * Used by the Next app (next/image) and stored URLs. No auth — buckets are
  * expected to be readable only through this allowlist + service role download.
  */
+const env = require('../config/env');
 const express = require('express');
 const path = require('path');
 const { supabaseAdmin } = require('../config/supabase');
@@ -75,7 +76,7 @@ async function serveImage(req, res) {
     const { data, error } = await supabaseAdmin.storage.from(bucket).download(normalized);
 
     if (error || !data) {
-      if (process.env.NODE_ENV === 'development') {
+      if (env.NODE_ENV === 'development') {
         console.warn(`[image-proxy] 404 ${bucket}/${normalized}:`, error?.message || 'no blob');
       }
       return res.status(404).end();

@@ -1,3 +1,4 @@
+const env = require('../config/env');
 const rateLimit = require('express-rate-limit');
 const slowDown = require('express-slow-down');
 const securityMonitor = require('../utils/securityMonitor');
@@ -10,7 +11,7 @@ const createRateLimiters = () => {
   // 1. General API Rate Limiter (More lenient for legitimate devices and international users)
   const generalLimiter = rateLimit({
     windowMs: 15 * 60 * 1000, // 15 minutes
-    max: process.env.NODE_ENV === 'production' ? 150 : 500, // Increased from 100 to 150 for international users
+    max: env.NODE_ENV === 'production' ? 150 : 500, // Increased from 100 to 150 for international users
     message: {
       error: 'Too many requests',
       message: 'Rate limit exceeded. Please try again later.',

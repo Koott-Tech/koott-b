@@ -14,6 +14,7 @@
  * assessment-only psychologist). Forecast maths: utils/salesForecast.js.
  * Targets need SQL 0028 (finance_targets); the forecast works without it.
  */
+const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 const { successResponse, errorResponse } = require('../utils/helpers');
 const { getBookingTimeColumnKey } = require('../utils/sessionsBookingTimeColumn');
@@ -53,7 +54,7 @@ async function loadTargets(months) {
 /** { 'YYYY-MM-DD': sales } for IST booking days in [fromYmd, toYmd]. */
 async function dailySales(fromYmd, toYmd) {
   const col = await getBookingTimeColumnKey(supabaseAdmin);
-  const assessmentPsych = process.env.ASSESSMENT_PSYCHOLOGIST_ID || '00000000-0000-0000-0000-000000000000';
+  const assessmentPsych = env.ASSESSMENT_PSYCHOLOGIST_ID || '00000000-0000-0000-0000-000000000000';
   // A day of slack each side: IST days don't line up with UTC timestamps.
   const lo = new Date(`${fromYmd}T00:00:00+05:30`); lo.setUTCDate(lo.getUTCDate() - 1);
   const hi = new Date(`${toYmd}T23:59:59+05:30`); hi.setUTCDate(hi.getUTCDate() + 1);

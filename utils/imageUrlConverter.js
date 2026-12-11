@@ -1,3 +1,4 @@
+const env = require('../config/env');
 /**
  * Image URL Converter Utility
  * 
@@ -96,14 +97,14 @@ function convertImageUrl(imageUrl, frontendUrl = 'https://www.koott.in') {
   }
 
   // If proxy is enabled, convert to proxy URL
-  if (process.env.USE_IMAGE_PROXY === 'true') {
+  if (env.USE_IMAGE_PROXY) {
     const proxyUrl = convertToProxyUrl(imageUrl, frontendUrl);
     return proxyUrl || imageUrl; // Return original if conversion fails
   }
 
   // Otherwise return as-is (or convert to Supabase URL if it's a proxy URL)
   if (imageUrl.includes('/api/images/')) {
-    const supabaseUrl = convertToSupabaseUrl(imageUrl, process.env.SUPABASE_URL);
+    const supabaseUrl = convertToSupabaseUrl(imageUrl, env.SUPABASE_URL);
     return supabaseUrl || imageUrl;
   }
 

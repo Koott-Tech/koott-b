@@ -10,6 +10,7 @@
  * - Logs all recovery attempts
  */
 
+const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 const { getSlotLockByOrderId, updateSlotLockStatus } = require('../services/slotLockService');
 const { createSessionFromSlotLock } = require('../services/sessionCreationService');
@@ -96,7 +97,7 @@ const runRecoveryJob = async () => {
   const lockResult = await acquireDistributedLock('recovery_job', 300); // 5 minute timeout
   
   if (!lockResult.acquired) {
-    if (process.env.NODE_ENV !== 'production') {
+    if (env.NODE_ENV !== 'production') {
       console.log('⏸️ Recovery job already running in another instance, skipping');
     }
     return {
@@ -110,7 +111,7 @@ const runRecoveryJob = async () => {
   
   try {
     // Only log in non-production to reduce log noise
-    if (process.env.NODE_ENV !== 'production') {
+    if (env.NODE_ENV !== 'production') {
       console.log('🔄 Starting recovery job...');
     }
     const startTime = Date.now();
@@ -140,7 +141,7 @@ const runRecoveryJob = async () => {
 
     if (!slotLocks || slotLocks.length === 0) {
       // Only log in non-production to reduce log noise
-      if (process.env.NODE_ENV !== 'production') {
+      if (env.NODE_ENV !== 'production') {
         console.log('✅ No slot locks need recovery');
       }
       return {
@@ -380,7 +381,7 @@ const runRecoveryJob = async () => {
 
     const duration = Date.now() - startTime;
     // Only log if there's work done or errors, or in non-production
-    if (processed > 0 || errors > 0 || process.env.NODE_ENV !== 'production') {
+    if (processed > 0 || errors > 0 || env.NODE_ENV !== 'production') {
       console.log(`✅ Recovery job completed: ${processed} processed, ${errors} errors (${duration}ms)`);
     }
 
@@ -420,7 +421,7 @@ let recoverySchedulerId = null; // Track the interval ID
 const startRecoveryScheduler = (intervalMinutes = 5) => {
   // Idempotent: if scheduler is already running, return existing handle
   if (recoverySchedulerId !== null) {
-    if (process.env.NODE_ENV !== 'production') {
+    if (env.NODE_ENV !== 'production') {
       console.log('⏰ Recovery job scheduler already running, returning existing handle');
     }
     return {
@@ -428,7 +429,7 @@ const startRecoveryScheduler = (intervalMinutes = 5) => {
         if (recoverySchedulerId !== null) {
           clearInterval(recoverySchedulerId);
           recoverySchedulerId = null;
-          if (process.env.NODE_ENV !== 'production') {
+          if (env.NODE_ENV !== 'production') {
             console.log('⏹️ Recovery job scheduler stopped');
           }
         }
@@ -437,14 +438,14 @@ const startRecoveryScheduler = (intervalMinutes = 5) => {
   }
 
   // Only log startup in non-production
-  if (process.env.NODE_ENV !== 'production') {
+  if (env.NODE_ENV !== 'production') {
     console.log(`⏰ Starting recovery job scheduler (every ${intervalMinutes} minutes)`);
   }
 
   // Run immediately on start
   const runWithGuard = () => {
     if (isRecoveryJobRunning) {
-      if (process.env.NODE_ENV !== 'production') {
+      if (env.NODE_ENV !== 'production') {
         console.log('⏸️ Recovery job already running, skipping');
       }
       return;
@@ -471,7 +472,7 @@ const startRecoveryScheduler = (intervalMinutes = 5) => {
       if (recoverySchedulerId !== null) {
         clearInterval(recoverySchedulerId);
         recoverySchedulerId = null;
-        if (process.env.NODE_ENV !== 'production') {
+        if (env.NODE_ENV !== 'production') {
           console.log('⏹️ Recovery job scheduler stopped');
         }
       }

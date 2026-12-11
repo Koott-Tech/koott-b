@@ -8,9 +8,10 @@
  * Operations on WhatsApp. One open task per session and kind (auto_key), so pressing the
  * button twice doesn't create two.
  */
+const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 
-const CLIENT_CHANGE_HOURS = Number(process.env.CLIENT_CHANGE_HOURS) || 24;
+const CLIENT_CHANGE_HOURS = env.CLIENT_CHANGE_HOURS;
 const KINDS = {
   cancel: { verb: 'cancel', label: 'Cancel' },
   reschedule: { verb: 'reschedule', label: 'Reschedule' },

@@ -1,3 +1,4 @@
+const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 const { publicMessage } = require('../utils/envelope');
 const { successResponse, errorResponse } = require('../utils/helpers');
@@ -325,9 +326,7 @@ const PENDING_SESSION_CARD_STATUSES = new Set([
 
 /** Max months behind range start carry-in backlog respects (override with FINANCE_PENDING_BACKLOG_MONTHS). */
 function getPendingCardBacklogMonths() {
-  const n = Number(process.env.FINANCE_PENDING_BACKLOG_MONTHS);
-  if (Number.isFinite(n) && n > 0 && n <= 120) return n;
-  return 36;
+  return env.FINANCE_PENDING_BACKLOG_MONTHS; // 1–120, default 36 (config/env.js)
 }
 
 function subtractMonthsFromIstCalendarYmd(ymdStr, months) {
@@ -577,7 +576,7 @@ const getDashboard = async (req, res) => {
       return q.order('created_at', { ascending: false });
     };
     const dashSessionsP = early(fetchAllPagesOf(buildDashSessionsQuery));
-    const assessmentPsychIdForFinance = process.env.ASSESSMENT_PSYCHOLOGIST_ID || '00000000-0000-0000-0000-000000000000';
+    const assessmentPsychIdForFinance = env.ASSESSMENT_PSYCHOLOGIST_ID || '00000000-0000-0000-0000-000000000000';
     const financePsychRowsP = early(supabaseAdmin
       .from('psychologists')
       .select('id')
@@ -1720,7 +1719,7 @@ const getDashboard = async (req, res) => {
         // from BOOKED sessions (waiting). Both are already accumulated in the loop above. Skip the
         // legacy commission_history override (which conflated "paid by finance" with "earned").
         // To re-enable history-based payout tracking, set FINANCE_USE_HISTORY_PAYOUTS=true in env.
-        if (process.env.FINANCE_USE_HISTORY_PAYOUTS === 'true') try {
+        if (env.FINANCE_USE_HISTORY_PAYOUTS) try {
           let completedInRange = null;
           let completedInRangeErr = null;
           ({ data: completedInRange, error: completedInRangeErr } = await supabaseAdmin
@@ -1822,7 +1821,7 @@ const getDashboard = async (req, res) => {
         // so paid actions move amounts immediately from pending -> payout.
         // GATED: Skipped by default because we now use the in-loop semantics
         // (pending = booked, payout = completed). Re-enable with FINANCE_USE_HISTORY_PAYOUTS=true.
-        if (process.env.FINANCE_USE_HISTORY_PAYOUTS === 'true') try {
+        if (env.FINANCE_USE_HISTORY_PAYOUTS) try {
           let completedInRange = null;
           let completedInRangeErr = null;
           ({ data: completedInRange, error: completedInRangeErr } = await supabaseAdmin
@@ -2226,7 +2225,7 @@ const getDoctorPayouts = async (req, res) => {
     const { dateFrom, dateTo, status } = req.query; // status: 'pending' or 'completed'
 
     // Get all psychologists (exclude assessment specialist)
-    const assessmentPsychId = process.env.ASSESSMENT_PSYCHOLOGIST_ID || '00000000-0000-0000-0000-000000000000';
+    const assessmentPsychId = env.ASSESSMENT_PSYCHOLOGIST_ID || '00000000-0000-0000-0000-000000000000';
     const { data: psychologists } = await supabaseAdmin
       .from('psychologists')
       .select('id, first_name, last_name, email')
@@ -4648,7 +4647,7 @@ const getCommissions = async (req, res) => {
 
     // Get ALL psychologists (not just those with sessions)
     // Filter out assessment specialist
-    const assessmentEmail = (process.env.FREE_ASSESSMENT_PSYCHOLOGIST_EMAIL || 'assessment.koott@gmail.com').toLowerCase();
+    const assessmentEmail = (env.FREE_ASSESSMENT_PSYCHOLOGIST_EMAIL || 'assessment.koott@gmail.com').toLowerCase();
     
     let psychologists = [];
     try {

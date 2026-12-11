@@ -17,6 +17,7 @@
  *   everything else (bank, cash, capital, loans, deposits, GST…) from balance_sheet_items.
  * All dates are IST 'YYYY-MM-DD'.
  */
+const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 const { getBookingTimeColumnKey } = require('./sessionsBookingTimeColumn');
 const { getSessionBookingCreatedIstDateString, getSessionFinanceRevenueAmount } = require('./sessionBookingCreatedAt');
@@ -119,7 +120,7 @@ async function loadAssets() {
 /** Sessions booked in [from, to] (from null = from the start) with revenue / refund / therapist share. */
 async function sessionLedger(fromYmd, toYmd) {
   const col = await getBookingTimeColumnKey(supabaseAdmin);
-  const assessmentPsych = process.env.ASSESSMENT_PSYCHOLOGIST_ID || '00000000-0000-0000-0000-000000000000';
+  const assessmentPsych = env.ASSESSMENT_PSYCHOLOGIST_ID || '00000000-0000-0000-0000-000000000000';
   const hi = new Date(`${toYmd}T23:59:59+05:30`); hi.setUTCDate(hi.getUTCDate() + 1);
   const lo = fromYmd ? new Date(`${fromYmd}T00:00:00+05:30`) : null;
   if (lo) lo.setUTCDate(lo.getUTCDate() - 1);

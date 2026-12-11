@@ -22,6 +22,7 @@
  * Under Jest the logger writes nowhere unless a test captures it:
  *   const cap = logger.capture();   // cap.lines (parsed), cap.text(), cap.restore()
  */
+const env = require('../config/env');
 const util = require('util');
 const { AsyncLocalStorage } = require('async_hooks');
 const pino = require('pino');
@@ -29,7 +30,7 @@ const { redactValue, redactText, errorToObject } = require('./redact');
 
 const LEVELS = ['trace', 'debug', 'info', 'warn', 'error', 'fatal', 'silent'];
 const levelFromEnv = () => {
-  const v = String(process.env.LOG_LEVEL || '').trim().toLowerCase();
+  const v = String(env.LOG_LEVEL || '').trim().toLowerCase();
   return LEVELS.includes(v) ? v : 'info';
 };
 
@@ -38,7 +39,7 @@ const context = new AsyncLocalStorage();
 const getContext = () => context.getStore();
 
 const toStdout = (line) => process.stdout.write(line);
-let sink = process.env.JEST_WORKER_ID ? null : toStdout;
+let sink = env.JEST_WORKER_ID ? null : toStdout;
 const destination = { write(line) { if (sink) sink(line); } };
 
 const logger = pino({

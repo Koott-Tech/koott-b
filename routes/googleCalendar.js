@@ -1,3 +1,4 @@
+const env = require('../config/env');
 const express = require('express');
 const { publicMessage } = require('../utils/envelope');
 const { OAuth2Client } = require('google-auth-library');
@@ -6,9 +7,9 @@ const { supabaseAdmin } = require('../config/supabase');
 const { authenticateToken, requirePsychologist } = require('../middleware/auth');
 const router = express.Router();
 
-const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID;
-const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET;
-const GOOGLE_REDIRECT_URI = process.env.GOOGLE_REDIRECT_URI;
+const GOOGLE_CLIENT_ID = env.GOOGLE_CLIENT_ID;
+const GOOGLE_CLIENT_SECRET = env.GOOGLE_CLIENT_SECRET;
+const GOOGLE_REDIRECT_URI = env.GOOGLE_REDIRECT_URI;
 
 // Calendar access + the account's email (stored as oauth_email on connect).
 const CALENDAR_SCOPES = [

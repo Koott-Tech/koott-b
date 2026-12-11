@@ -1,3 +1,4 @@
+const env = require('../config/env');
 const EventEmitter = require('events');
 const nodemailer = require('nodemailer');
 
@@ -30,12 +31,12 @@ class SecurityNotificationSystem extends EventEmitter {
   // Setup email transporter for notifications
   setupEmailTransporter() {
     this.emailTransporter = nodemailer.createTransport({
-      host: process.env.SMTP_HOST || 'smtp.gmail.com',
-      port: process.env.SMTP_PORT || 587,
+      host: env.SMTP_HOST || 'smtp.gmail.com',
+      port: env.SMTP_PORT || 587,
       secure: false,
       auth: {
-        user: process.env.EMAIL_USER || process.env.SMTP_USER,
-        pass: process.env.EMAIL_PASSWORD || process.env.SMTP_PASS
+        user: env.EMAIL_USER || env.SMTP_USER,
+        pass: env.EMAIL_PASSWORD || env.SMTP_PASS
       }
     });
   }
@@ -132,7 +133,7 @@ class SecurityNotificationSystem extends EventEmitter {
       const adminEmails = await this.getAdminEmails();
       
       const mailOptions = {
-        from: process.env.SMTP_USER,
+        from: env.SMTP_USER,
         to: adminEmails.join(', '),
         subject: `🚨 Security Alert: ${alert.type} - ${alert.severity.toUpperCase()}`,
         html: this.generateEmailTemplate(alert)
@@ -215,8 +216,8 @@ class SecurityNotificationSystem extends EventEmitter {
             </div>
 
             <div class="actions">
-              <a href="${process.env.SITE_URL || process.env.CLIENT_SITE_URL || 'https://www.koott.in'}/admin/security" class="btn">View Dashboard</a>
-              <a href="${process.env.SITE_URL || process.env.CLIENT_SITE_URL || 'https://www.koott.in'}/admin/security/alerts" class="btn btn-danger">Manage Alerts</a>
+              <a href="${env.SITE_URL || env.CLIENT_SITE_URL || 'https://www.koott.in'}/admin/security" class="btn">View Dashboard</a>
+              <a href="${env.SITE_URL || env.CLIENT_SITE_URL || 'https://www.koott.in'}/admin/security/alerts" class="btn btn-danger">Manage Alerts</a>
             </div>
           </div>
 
@@ -286,7 +287,7 @@ class SecurityNotificationSystem extends EventEmitter {
       return admins.map(admin => admin.email);
     } catch (error) {
       console.error('Failed to get admin emails:', error);
-      return [process.env.ADMIN_EMAIL || 'admin@koott.com'];
+      return [env.ADMIN_EMAIL || 'admin@koott.com'];
     }
   }
 

@@ -22,6 +22,7 @@
  * No key generator reads req.ip itself: express-rate-limit 8 warns (ERR_ERL_KEY_GEN_IPV6)
  * when one does without its ipKeyGenerator, which this helper calls with a /64 subnet.
  */
+const env = require('../config/env');
 const crypto = require('crypto');
 const net = require('net');
 const { ipKeyGenerator } = require('express-rate-limit');
@@ -29,8 +30,7 @@ const { ipKeyGenerator } = require('express-rate-limit');
 const IPV6_SUBNET = 64;
 
 function trustProxyHops() {
-  const n = Number.parseInt(String(process.env.TRUST_PROXY_HOPS ?? '').trim(), 10);
-  return Number.isInteger(n) && n >= 0 && n <= 10 ? n : 1;
+  return env.TRUST_PROXY_HOPS; // 0–10, default 1 (config/env.js)
 }
 
 const stripPort = (s) => {
@@ -52,7 +52,7 @@ function clientIp(req) {
 }
 
 function relaySecretOk(req) {
-  const secret = process.env.CONTACT_RELAY_SECRET;
+  const secret = env.CONTACT_RELAY_SECRET;
   const given = String(req.headers['x-koott-relay'] || '');
   if (!secret || given.length !== secret.length) return false;
   return crypto.timingSafeEqual(Buffer.from(given), Buffer.from(secret));

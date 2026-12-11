@@ -1,3 +1,4 @@
+const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 const { successResponse, errorResponse } = require('../utils/helpers');
 
@@ -47,7 +48,7 @@ const getConversations = async (req, res) => {
         return res.status(404).json(errorResponse('Client profile not found'));
       }
       
-      if (process.env.NODE_ENV !== 'production') {
+      if (env.NODE_ENV !== 'production') {
         console.log('🔍 Using client ID for conversations:', clientId);
       }
 

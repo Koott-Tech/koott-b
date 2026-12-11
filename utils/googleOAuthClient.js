@@ -1,3 +1,4 @@
+const env = require('../config/env');
 const { google } = require('googleapis');
 const { readFileSync, writeFileSync, existsSync } = require('fs');
 const path = require('path');
@@ -57,12 +58,12 @@ const calendar = async (requireMeet = false) => {
     // Skip service account if Meet conferences are required
     if (requireMeet) {
       console.log('🎥 Meet conference required - skipping service account, using OAuth2');
-    } else if (process.env.GOOGLE_SERVICE_ACCOUNT_JSON) {
+    } else if (env.GOOGLE_SERVICE_ACCOUNT_JSON) {
       console.log('🔑 Using service account from environment variable');
       console.log('⚠️ WARNING: Service accounts cannot create Meet conferences - only calendar events');
       console.log('⚠️ For Meet links, OAuth2 user authentication is required');
       
-      const serviceAccountKey = JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_JSON);
+      const serviceAccountKey = JSON.parse(env.GOOGLE_SERVICE_ACCOUNT_JSON);
       
       const auth = new google.auth.JWT({
         email: serviceAccountKey.client_email,
@@ -118,9 +119,9 @@ const calendar = async (requireMeet = false) => {
 
 function getOAuth2Client() {
   const oAuth2Client = new google.auth.OAuth2(
-    process.env.GOOGLE_CLIENT_ID,
-    process.env.GOOGLE_CLIENT_SECRET,
-    process.env.GOOGLE_REDIRECT_URI
+    env.GOOGLE_CLIENT_ID,
+    env.GOOGLE_CLIENT_SECRET,
+    env.GOOGLE_REDIRECT_URI
   );
   
   // Try to load tokens from file first
@@ -136,14 +137,14 @@ function getOAuth2Client() {
   
   // Fallback: Try to load tokens from environment variables
   console.log('🔍 Checking OAuth environment variables...');
-  console.log('   GOOGLE_OAUTH_ACCESS_TOKEN exists:', !!process.env.GOOGLE_OAUTH_ACCESS_TOKEN);
-  console.log('   GOOGLE_OAUTH_REFRESH_TOKEN exists:', !!process.env.GOOGLE_OAUTH_REFRESH_TOKEN);
-  console.log('   GOOGLE_OAUTH_EXPIRY_DATE exists:', !!process.env.GOOGLE_OAUTH_EXPIRY_DATE);
+  console.log('   GOOGLE_OAUTH_ACCESS_TOKEN exists:', !!env.GOOGLE_OAUTH_ACCESS_TOKEN);
+  console.log('   GOOGLE_OAUTH_REFRESH_TOKEN exists:', !!env.GOOGLE_OAUTH_REFRESH_TOKEN);
+  console.log('   GOOGLE_OAUTH_EXPIRY_DATE exists:', !!env.GOOGLE_OAUTH_EXPIRY_DATE);
   
-  if (process.env.GOOGLE_OAUTH_ACCESS_TOKEN && process.env.GOOGLE_OAUTH_REFRESH_TOKEN) {
+  if (env.GOOGLE_OAUTH_ACCESS_TOKEN && env.GOOGLE_OAUTH_REFRESH_TOKEN) {
     try {
-      const accessToken = process.env.GOOGLE_OAUTH_ACCESS_TOKEN;
-      const refreshToken = process.env.GOOGLE_OAUTH_REFRESH_TOKEN;
+      const accessToken = env.GOOGLE_OAUTH_ACCESS_TOKEN;
+      const refreshToken = env.GOOGLE_OAUTH_REFRESH_TOKEN;
       
       // Check if token appears truncated (OAuth tokens are usually 200+ characters)
       if (accessToken.length < 150) {
@@ -157,7 +158,7 @@ function getOAuth2Client() {
       const envTokens = {
         access_token: accessToken,
         refresh_token: refreshToken,
-        expiry_date: parseInt(process.env.GOOGLE_OAUTH_EXPIRY_DATE) || Date.now() + 3600000
+        expiry_date: env.GOOGLE_OAUTH_EXPIRY_DATE || Date.now() + 3600000
       };
       oAuth2Client.setCredentials(envTokens);
       console.log('✅ OAuth tokens loaded from environment variables');
@@ -167,9 +168,9 @@ function getOAuth2Client() {
     } catch (error) {
       console.log('⚠️ Error loading tokens from environment:', error.message);
     }
-  } else if (process.env.GOOGLE_REFRESH_TOKEN && !oAuth2Client.credentials?.refresh_token) {
+  } else if (env.GOOGLE_REFRESH_TOKEN && !oAuth2Client.credentials?.refresh_token) {
     // Company account token (care@koott.in) — the same one meetLinkService falls back to.
-    oAuth2Client.setCredentials({ refresh_token: process.env.GOOGLE_REFRESH_TOKEN });
+    oAuth2Client.setCredentials({ refresh_token: env.GOOGLE_REFRESH_TOKEN });
     console.log('✅ Company OAuth refresh token loaded from GOOGLE_REFRESH_TOKEN');
   } else {
     console.log('⚠️ OAuth environment variables not found or incomplete');
@@ -201,7 +202,7 @@ function createMockCalendarClient() {
 
 function authUrl() {
   const oauth2 = getOAuth2Client();
-  const scopes = (process.env.GOOGLE_SCOPES || '').split(' ').filter(Boolean);
+  const scopes = (env.GOOGLE_SCOPES || '').split(' ').filter(Boolean);
   
   return oauth2.generateAuthUrl({
     access_type: 'offline',

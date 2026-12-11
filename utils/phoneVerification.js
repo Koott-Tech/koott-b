@@ -31,6 +31,7 @@
  * other number gets 503 SMS_UNAVAILABLE.
  */
 
+const env = require('../config/env');
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const { parsePhoneNumberFromString } = require('libphonenumber-js');
@@ -45,7 +46,7 @@ const TOKEN_TTL = '2h';
 const TOKEN_PURPOSE = 'phone_verified';
 
 // Derived from JWT_SECRET but distinct, so a phone token can never pass as a login token.
-const secret = () => crypto.createHash('sha256').update(`${process.env.JWT_SECRET}:phone-verification`).digest('hex');
+const secret = () => crypto.createHash('sha256').update(`${env.JWT_SECRET}:phone-verification`).digest('hex');
 
 /** Any user-typed number -> E.164 ("+919876543210"), or null. Bare 10 digits = India. */
 function normalizePhone(raw) {
@@ -57,11 +58,11 @@ function normalizePhone(raw) {
 }
 
 /** Reserved numbers that take the fixed code instead of one sent on WhatsApp. */
-const testNumbers = () => String(process.env.PHONE_OTP_TEST_NUMBERS || '')
+const testNumbers = () => String(env.PHONE_OTP_TEST_NUMBERS || '')
   .split(',').map((n) => normalizePhone(n)).filter(Boolean);
-const testCode = () => String(process.env.PHONE_OTP_TEST_CODE || '123456').trim();
+const testCode = () => String(env.PHONE_OTP_TEST_CODE || '123456').trim();
 const isTestNumber = (phone) => testNumbers().includes(phone);
-const anyNumber = () => process.env.PHONE_OTP_ANY_NUMBER === 'true';
+const anyNumber = () => env.PHONE_OTP_ANY_NUMBER;
 
 const hashCode = (phone, code) => crypto.createHmac('sha256', secret()).update(`${phone}:${code}`).digest('hex');
 
@@ -143,7 +144,7 @@ async function sendCode(rawPhone, rawChannel = 'whatsapp') {
   }
 
   const sent = await interaktService.sendOtp(phone, code);
-  const devEcho = process.env.PHONE_OTP_DEV_ECHO === 'true' && process.env.NODE_ENV !== 'production';
+  const devEcho = env.PHONE_OTP_DEV_ECHO && env.NODE_ENV !== 'production';
   if (!sent.success && !devEcho) {
     // Not delivered, so it shouldn't count against the client's resend limit.
     await supabaseAdmin.from('phone_verifications').delete().eq('id', row.id);

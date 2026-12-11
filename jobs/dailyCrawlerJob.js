@@ -1,3 +1,4 @@
+const env = require('../config/env');
 const cron = require('node-cron');
 const { supabaseAdmin } = require('../config/supabase');
 const EmailService = require('../utils/emailService');
@@ -176,7 +177,7 @@ const startDailyCrawlerScheduler = () => {
 
         // Both recipients. Overridable without a deploy via CRAWLER_ALERT_RECIPIENTS
         // (comma-separated) — the address used to be a single hardcoded one.
-        const alertRecipients = (process.env.CRAWLER_ALERT_RECIPIENTS ||
+        const alertRecipients = (env.CRAWLER_ALERT_RECIPIENTS ||
           'abhishekravi063@gmail.com,koottfordeveloper@gmail.com')
           .split(',').map((a) => a.trim()).filter(Boolean);
 

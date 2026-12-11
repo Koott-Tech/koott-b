@@ -6,6 +6,7 @@
  * reaches it: admin screens, scripts, or a change made in the Supabase dashboard.
  * Answers at once; the refresh itself runs after a short quiet period.
  */
+const env = require('../config/env');
 const crypto = require('crypto');
 const express = require('express');
 const { listingChanged } = require('../utils/listingChanged');
@@ -19,7 +20,7 @@ const same = (a, b) => {
 };
 
 router.post('/listing-changed', (req, res) => {
-  const secret = process.env.LISTING_WEBHOOK_SECRET;
+  const secret = env.LISTING_WEBHOOK_SECRET;
   if (!secret || !same(req.get('x-webhook-secret'), secret)) {
     return res.status(401).json({ success: false });
   }

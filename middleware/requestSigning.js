@@ -5,6 +5,7 @@
  * Uses HMAC with timestamp and nonce.
  */
 
+const env = require('../config/env');
 const crypto = require('crypto');
 
 /**
@@ -90,10 +91,10 @@ verifySignature._nonceCache = new Map();
  */
 const requireRequestSignature = (req, res, next) => {
   // Get signing secret from environment
-  const signingSecret = process.env.REQUEST_SIGNING_SECRET;
+  const signingSecret = env.REQUEST_SIGNING_SECRET;
 
   if (!signingSecret) {
-    if (process.env.NODE_ENV === 'production' || process.env.NODE_ENV === 'prod') {
+    if (env.NODE_ENV === 'production' || env.NODE_ENV === 'prod') {
       console.error('❌ REQUEST_SIGNING_SECRET required in production');
       return res.status(500).json({
         error: 'Server configuration error',

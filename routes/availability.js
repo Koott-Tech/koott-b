@@ -1,3 +1,4 @@
+const env = require('../config/env');
 const express = require('express');
 const crypto = require('crypto');
 const rateLimit = require('express-rate-limit');
@@ -280,7 +281,7 @@ async function clientIdFromBearer(req) {
   const token = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
   if (!token) return null;
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
+    const decoded = jwt.verify(token, env.JWT_SECRET, { algorithms: ['HS256'] });
     const userId = decoded.userId || decoded.id;
     if (!userId) return null;
     const { supabaseAdmin } = require('../config/supabase');

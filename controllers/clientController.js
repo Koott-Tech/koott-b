@@ -1,3 +1,4 @@
+const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 const { publicMessage } = require('../utils/envelope');
 const {
@@ -515,7 +516,7 @@ const getSessions = async (req, res) => {
       let sessions, upcomingTotalCount, sessionsCount = 0;
       if (isUpcomingFilter || isPendingFilter) {
         // Fetch larger batch for upcoming (configurable to avoid silent truncation)
-        const fetchLimit = parseInt(process.env.SESSIONS_UPCOMING_FETCH_LIMIT, 10) || 500;
+        const fetchLimit = env.SESSIONS_UPCOMING_FETCH_LIMIT;
         let { data: allSessions, error } = await buildQuery(OFFICE_COLUMNS).limit(fetchLimit);
         if (isMissingColumn(error)) {
           console.warn('⚠️ psychologists.office_address/office_maps_url missing — run migration 0035; sessions load without a location');
@@ -2129,7 +2130,7 @@ const rescheduleSession = async (req, res) => {
         }
 
         // Send email to admin (same template and style as other admin emails)
-        const adminEmail = process.env.COMPANY_ADMIN_EMAIL;
+        const adminEmail = env.COMPANY_ADMIN_EMAIL;
         const meetKoottEmail = 'meet.koott@gmail.com';
         const adminRecipients = [adminEmail, meetKoottEmail].filter(Boolean).join(', ');
         if (adminRecipients) {

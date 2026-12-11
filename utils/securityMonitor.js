@@ -1,3 +1,4 @@
+const env = require('../config/env');
 // Lazy load supabaseAdmin to avoid requiring it before dotenv is loaded
 let _supabaseAdmin = null;
 function getSupabaseAdmin() {
@@ -116,7 +117,7 @@ class SecurityMonitor {
           // Table might not exist (42P01 = PostgreSQL, PGRST205 = PostgREST)
           if (error.code === '42P01' || error.code === 'PGRST205') {
             // Log once at debug level; table may be optional or project uses audit_logs
-            if (process.env.NODE_ENV !== 'production') {
+            if (env.NODE_ENV !== 'production') {
               console.warn('ℹ️ security_logs table not found; log saved to console only.');
             }
           } else {
@@ -126,7 +127,7 @@ class SecurityMonitor {
           }
         } else {
           // Only log in non-production to reduce noise
-          if (process.env.NODE_ENV !== 'production') {
+          if (env.NODE_ENV !== 'production') {
             console.log(`🔒 Security log saved: ${event.type} - IP: ${event.ip || 'N/A'}`);
           }
         }
@@ -194,7 +195,7 @@ class SecurityMonitor {
     try {
       // Check if environment variables are loaded
       // If not, skip loading metrics (will retry later)
-      if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) {
+      if (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) {
         // Environment variables not loaded yet - this is expected on startup
         // Don't log as error, just return silently
         return;
@@ -267,9 +268,9 @@ class SecurityMonitor {
       this.metrics.suspiciousIPs = uniqueIPs;
     } catch (error) {
       // Only log errors if environment variables are loaded (avoid startup noise)
-      if (process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY) {
+      if (env.SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY) {
         // Environment is loaded but query failed - this is a real error
-        if (process.env.NODE_ENV === 'development') {
+        if (env.NODE_ENV === 'development') {
           console.error('Failed to load security metrics from database:', error.message);
         }
       }
@@ -380,14 +381,14 @@ async function initializeSecurityMonitor() {
     securityMonitorIntervalId = setInterval(() => {
       securityMonitor.loadMetrics().catch(err => {
         // Silently fail - metrics are not critical for operation
-        if (process.env.NODE_ENV === 'development') {
+        if (env.NODE_ENV === 'development') {
           console.error('Failed to refresh security metrics:', err);
         }
       });
     }, 5 * 60 * 1000);
   } catch (err) {
     // Silently fail on first load - it's expected if dotenv isn't loaded yet
-    if (process.env.NODE_ENV === 'development') {
+    if (env.NODE_ENV === 'development') {
       console.error('Failed to initialize security monitor:', err);
     }
   }

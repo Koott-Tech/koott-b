@@ -1,3 +1,4 @@
+const env = require('../config/env');
 const cron = require('node-cron');
 const { supabaseAdmin } = require('../config/supabase');
 const googleCalendarService = require('../utils/googleCalendarService');
@@ -8,7 +9,7 @@ class CalendarSyncService {
     // Track last sync time per psychologist to avoid unnecessary syncs
     this.lastSyncTimes = new Map();
     // Sync interval in minutes (configurable via env, default 15 minutes)
-    this.syncIntervalMinutes = parseInt(process.env.CALENDAR_SYNC_INTERVAL_MINUTES) || 15;
+    this.syncIntervalMinutes = env.CALENDAR_SYNC_INTERVAL_MINUTES;
   }
 
   /**
@@ -154,7 +155,7 @@ class CalendarSyncService {
     
     // Date range only needed for full sync (when no sync token)
     // Sync for 3 weeks (21 days) to match availability window - daily availability service maintains 3 weeks
-    const syncDays = parseInt(process.env.CALENDAR_SYNC_DAYS) || 21;
+    const syncDays = env.CALENDAR_SYNC_DAYS;
     const startDate = new Date();
     startDate.setHours(0, 0, 0, 0);
     const endDate = new Date();

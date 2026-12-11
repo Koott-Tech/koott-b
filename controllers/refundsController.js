@@ -19,6 +19,7 @@
  *
  * executeRefund is also used for the automatic refund when a client cancels 24 h+ ahead.
  */
+const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 const { personOf, UUID_RE } = require('../utils/staffRoles');
 const { key, namesFor, isMissingTable } = require('../utils/people');
@@ -42,7 +43,7 @@ const inr = (n) => `₹${Number(n || 0).toLocaleString('en-IN')}`;
 /** An email to the client about their refund / request (never demo addresses). */
 async function tellClient(clientId, subject, body) {
   try {
-    if (!clientId || process.env.REFUND_EMAILS === 'off') return;
+    if (!clientId || !env.REFUND_EMAILS) return;
     const { data: c } = await supabaseAdmin.from('clients').select('first_name, email, user:users(email)').eq('id', clientId).maybeSingle();
     const to = c?.email || (Array.isArray(c?.user) ? c.user[0]?.email : c?.user?.email);
     if (!to || /\.invalid$/i.test(to)) return;

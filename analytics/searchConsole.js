@@ -8,14 +8,15 @@
  * Answers are cached for 6 hours; Google's data lags 2–3 days.
  */
 
+const env = require('../config/env');
 const { google } = require('googleapis');
 
 const cache = new Map();
 const SIX_HOURS = 6 * 3600 * 1000;
 
 function client() {
-  const site = process.env.SEARCH_CONSOLE_SITE_URL;
-  const raw = process.env.GOOGLE_SERVICE_ACCOUNT_JSON;
+  const site = env.SEARCH_CONSOLE_SITE_URL;
+  const raw = env.GOOGLE_SERVICE_ACCOUNT_JSON;
   if (!site || !raw) return null;
   const credentials = JSON.parse(raw);
   const auth = new google.auth.GoogleAuth({ credentials, scopes: ['https://www.googleapis.com/auth/webmasters.readonly'] });

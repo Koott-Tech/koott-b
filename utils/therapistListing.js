@@ -17,6 +17,7 @@
  * therapist ids and their next free time.
  */
 
+const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 const { getBookableSlots } = require('./sessionSlots');
 
@@ -27,7 +28,7 @@ const MAX_POSITIONS = 50;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const READY_MSG = 'Therapist groups need the database update — run backend/supabase/RUN_PENDING.sql in the Supabase SQL editor.';
 
-const assessmentEmail = () => (process.env.FREE_ASSESSMENT_PSYCHOLOGIST_EMAIL || 'assessment.koott@gmail.com').toLowerCase();
+const assessmentEmail = () => (env.FREE_ASSESSMENT_PSYCHOLOGIST_EMAIL || 'assessment.koott@gmail.com').toLowerCase();
 const istToday = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 const shiftDay = (ymd, n) => {
   const [y, m, d] = ymd.split('-').map(Number);

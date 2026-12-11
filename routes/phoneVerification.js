@@ -20,6 +20,7 @@
  * code) live in the service.
  */
 
+const env = require('../config/env');
 const express = require('express');
 const jwt = require('jsonwebtoken');
 const rateLimit = require('express-rate-limit');
@@ -47,7 +48,7 @@ function signedInClientUserId(req) {
   const token = header.startsWith('Bearer ') ? header.slice(7) : null;
   if (!token) return null;
   try {
-    const payload = jwt.verify(token, process.env.JWT_SECRET);
+    const payload = jwt.verify(token, env.JWT_SECRET);
     return payload?.role === 'client' ? payload.userId : null;
   } catch (_) {
     return null;

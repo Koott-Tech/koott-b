@@ -1,12 +1,13 @@
+const env = require('../config/env');
 const Razorpay = require('razorpay');
 const crypto = require('crypto');
 
 // Get frontend URL from environment variables
 const getFrontendUrl = () => {
   // If RAZORPAY_SUCCESS_URL is explicitly set, extract base URL from it
-  if (process.env.RAZORPAY_SUCCESS_URL) {
+  if (env.RAZORPAY_SUCCESS_URL) {
     try {
-      const url = new URL(process.env.RAZORPAY_SUCCESS_URL);
+      const url = new URL(env.RAZORPAY_SUCCESS_URL);
       const baseUrl = `${url.protocol}//${url.host}`;
       console.log('🔧 Using RAZORPAY_SUCCESS_URL base:', baseUrl);
       return baseUrl;
@@ -16,9 +17,9 @@ const getFrontendUrl = () => {
   }
   
   // Prefer explicit full URL override (production-safe)
-  if (process.env.FRONTEND_URL) {
+  if (env.FRONTEND_URL) {
     try {
-      const url = new URL(process.env.FRONTEND_URL);
+      const url = new URL(env.FRONTEND_URL);
       const baseUrl = `${url.protocol}//${url.host}`;
       console.log('🔧 Using FRONTEND_URL:', baseUrl);
       return baseUrl;
@@ -28,14 +29,14 @@ const getFrontendUrl = () => {
   }
 
   // FRONTEND_PORT localhost fallback only for non-production
-  if (process.env.NODE_ENV !== 'production' && process.env.FRONTEND_PORT) {
-    const frontendPort = process.env.FRONTEND_PORT;
+  if (env.NODE_ENV !== 'production' && env.FRONTEND_PORT) {
+    const frontendPort = env.FRONTEND_PORT;
     const baseUrl = `http://localhost:${frontendPort}`;
     console.log('🔧 Using FRONTEND_PORT from env:', frontendPort);
     return baseUrl;
   }
 
-  if (process.env.NODE_ENV === 'development') {
+  if (env.NODE_ENV === 'development') {
     // Default to 3000 in development
     const frontendPort = '3000';
     console.log('🔧 Using default development port:', frontendPort);
@@ -43,7 +44,7 @@ const getFrontendUrl = () => {
   }
   
   // Production URL from environment (no hardcoded fallback)
-  const productionUrl = process.env.PRODUCTION_URL || process.env.NEXT_PUBLIC_PRODUCTION_URL;
+  const productionUrl = env.PRODUCTION_URL || env.NEXT_PUBLIC_PRODUCTION_URL;
   if (!productionUrl || typeof productionUrl !== 'string' || !productionUrl.startsWith('http')) {
     console.error('❌ PRODUCTION_URL or NEXT_PUBLIC_PRODUCTION_URL must be set to a valid URL in production.');
     throw new Error('Production URL not configured. Set PRODUCTION_URL or NEXT_PUBLIC_PRODUCTION_URL.');
@@ -56,17 +57,17 @@ const getFrontendUrl = () => {
 const RAZORPAY_CONFIG = {
   // Test Environment (for development)
   test: {
-    keyId: process.env.RAZORPAY_TEST_KEY_ID || '',
-    keySecret: process.env.RAZORPAY_TEST_KEY_SECRET || '',
+    keyId: env.RAZORPAY_TEST_KEY_ID || '',
+    keySecret: env.RAZORPAY_TEST_KEY_SECRET || '',
     // Razorpay Dashboard (test mode) → Webhooks → the secret typed there
-    webhookSecret: process.env.RAZORPAY_TEST_WEBHOOK_SECRET || process.env.RAZORPAY_WEBHOOK_SECRET || '',
+    webhookSecret: env.RAZORPAY_TEST_WEBHOOK_SECRET || env.RAZORPAY_WEBHOOK_SECRET || '',
   },
   // Production Environment (for live payments)
   production: {
-    keyId: process.env.RAZORPAY_PROD_KEY_ID,
-    keySecret: process.env.RAZORPAY_PROD_KEY_SECRET,
+    keyId: env.RAZORPAY_PROD_KEY_ID,
+    keySecret: env.RAZORPAY_PROD_KEY_SECRET,
     // Razorpay Dashboard (live mode) → Webhooks → the secret typed there
-    webhookSecret: process.env.RAZORPAY_PROD_WEBHOOK_SECRET || process.env.RAZORPAY_WEBHOOK_SECRET || '',
+    webhookSecret: env.RAZORPAY_PROD_WEBHOOK_SECRET || env.RAZORPAY_WEBHOOK_SECRET || '',
   }
 };
 
@@ -74,22 +75,21 @@ const RAZORPAY_CONFIG = {
 const getRazorpayConfig = () => {
   // Read from environment variable (defaults to test mode for safety)
   // Set RAZORPAY_USE_PRODUCTION=true in .env to enable live payments
-  const useProduction = process.env.RAZORPAY_USE_PRODUCTION;
-  const isProduction = useProduction === 'true' || useProduction === '1' || useProduction === 'yes';
+  const isProduction = env.RAZORPAY_USE_PRODUCTION;
   
   // Get fresh frontend URL each time (not cached)
   const frontendBaseUrl = getFrontendUrl();
   
   const config = {
     ...(isProduction ? RAZORPAY_CONFIG.production : RAZORPAY_CONFIG.test),
-    successUrl: process.env.RAZORPAY_SUCCESS_URL || `${frontendBaseUrl}/payment/success`,
-    failureUrl: process.env.RAZORPAY_FAILURE_URL || `${frontendBaseUrl}/payment/failure`
+    successUrl: env.RAZORPAY_SUCCESS_URL || `${frontendBaseUrl}/payment/success`,
+    failureUrl: env.RAZORPAY_FAILURE_URL || `${frontendBaseUrl}/payment/failure`
   };
   
   console.log('🔧 Razorpay Environment:', isProduction ? 'PRODUCTION (LIVE PAYMENTS)' : 'TEST MODE (SAFE FOR TESTING)');
-  console.log('🔧 RAZORPAY_USE_PRODUCTION:', process.env.RAZORPAY_USE_PRODUCTION || 'not set (defaulting to TEST mode)');
-  console.log('🔧 NODE_ENV:', process.env.NODE_ENV);
-  console.log('🔧 FRONTEND_PORT:', process.env.FRONTEND_PORT || 'not set (using default 3000)');
+  console.log('🔧 RAZORPAY_USE_PRODUCTION:', isProduction ? 'on' : 'off (TEST mode)');
+  console.log('🔧 NODE_ENV:', env.NODE_ENV);
+  console.log('🔧 FRONTEND_PORT:', env.FRONTEND_PORT || 'not set (using default 3000)');
   console.log('🔧 Frontend Base URL:', frontendBaseUrl);
   console.log('🔧 Using Test Credentials:', !isProduction);
   console.log('🔧 Success URL:', config.successUrl);

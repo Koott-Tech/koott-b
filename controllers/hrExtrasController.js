@@ -12,6 +12,7 @@
  * who, under Settings) and shown on Admin's Safety alerts page until acknowledged.
  * Wording of the in-app guidance is a placeholder until the clinical lead approves it.
  */
+const env = require('../config/env');
 const crypto = require('crypto');
 const { supabaseAdmin } = require('../config/supabase');
 const { isAdmin, personOf, UUID_RE } = require('../utils/staffRoles');
@@ -208,9 +209,9 @@ async function raiseAlert(req, res) {
     const from = names[key(me.type, me.id)]?.name || req.user.email;
     // Demo accounts (…@demo.koott.invalid) are for testing: never wake a real person up.
     const demo = /\.invalid$/i.test(req.user.email || '');
-    const to = demo ? [] : [lead?.email, lead?.backupEmail, process.env.PAYMENT_ALERT_EMAIL || process.env.COMPANY_ADMIN_EMAIL]
+    const to = demo ? [] : [lead?.email, lead?.backupEmail, env.PAYMENT_ALERT_EMAIL || env.COMPANY_ADMIN_EMAIL]
       .filter((e) => e && !/\.invalid$/i.test(e));
-    const site = (process.env.FRONTEND_URL || 'https://www.koott.in').replace(/\/$/, '');
+    const site = (env.FRONTEND_URL || 'https://www.koott.in').replace(/\/$/, '');
     if (to.length) {
       const emailService = require('../utils/emailService');
       await Promise.all([...new Set(to)].map((addr) => emailService.sendEmail({
@@ -223,9 +224,9 @@ ${alert.contact_now ? `<p>Reach them now: <strong>${String(alert.contact_now).re
       }).catch((e) => console.error('safety alert email failed:', e.message))));
     }
     // WhatsApp to the lead too, once a template is approved (INTERAKT_TPL_SAFETY_ALERT: {{1}} = who, {{2}} = client ref)
-    if (!demo && lead?.phone && process.env.INTERAKT_TPL_SAFETY_ALERT) {
-      require('../utils/interaktService').sendTemplateMessage(lead.phone, process.env.INTERAKT_TPL_SAFETY_ALERT,
-        process.env.INTERAKT_TPL_SAFETY_ALERT_LANG || 'en', { bodyValues: [from, clientRef || 'not given'] }).catch(() => {});
+    if (!demo && lead?.phone && env.INTERAKT_TPL_SAFETY_ALERT) {
+      require('../utils/interaktService').sendTemplateMessage(lead.phone, env.INTERAKT_TPL_SAFETY_ALERT,
+        env.INTERAKT_TPL_SAFETY_ALERT_LANG || 'en', { bodyValues: [from, clientRef || 'not given'] }).catch(() => {});
     }
     console.warn(`🚨 SAFETY ALERT ${alert.id} raised by ${me.type}:${me.id}${lead ? '' : ' — NO CLINICAL LEAD SET'}`);
     return ok(res, { alert, leadSet: Boolean(lead), emailed: to.length }, 201);

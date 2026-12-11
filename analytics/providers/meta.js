@@ -17,16 +17,17 @@
  * Current API: https://developers.facebook.com/docs/marketing-api/conversions-api/parameters
  */
 
+const env = require('../../config/env');
 const crypto = require('crypto');
 const axios = require('axios');
 
 const config = () => ({
-  pixelId: process.env.META_PIXEL_ID || null,
-  token: process.env.META_CAPI_ACCESS_TOKEN || null,
-  version: process.env.META_GRAPH_API_VERSION || 'v26.0',
-  enabled: process.env.META_CAPI_ENABLED === 'true',
-  testCode: process.env.META_TEST_EVENT_CODE || null,
-  site: (process.env.FRONTEND_URL || process.env.SITE_URL || 'https://koott.in').replace(/\/+$/, ''),
+  pixelId: env.META_PIXEL_ID || null,
+  token: env.META_CAPI_ACCESS_TOKEN || null,
+  version: env.META_GRAPH_API_VERSION || 'v26.0',
+  enabled: env.META_CAPI_ENABLED,
+  testCode: env.META_TEST_EVENT_CODE || null,
+  site: (env.FRONTEND_URL || env.SITE_URL || 'https://koott.in').replace(/\/+$/, ''),
 });
 
 const sha256 = (v) => crypto.createHash('sha256').update(v).digest('hex');

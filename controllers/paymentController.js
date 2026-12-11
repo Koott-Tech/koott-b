@@ -1,3 +1,4 @@
+const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 const { publicMessage } = require('../utils/envelope');
 const { recordRazorpayFee } = require('../utils/paymentChannel');
@@ -26,7 +27,7 @@ const { ADMINS, ADMIN_ROUTE_RULES } = require('../utils/staffRoles');
 const { FINANCE_ROLES } = require('../middleware/auth');
 
 // Where "booking failed after payment" / risk-check alerts go (set in .env).
-const PAYMENT_ALERT_EMAIL = process.env.PAYMENT_ALERT_EMAIL || process.env.COMPANY_ADMIN_EMAIL;
+const PAYMENT_ALERT_EMAIL = env.PAYMENT_ALERT_EMAIL || env.COMPANY_ADMIN_EMAIL;
 const {
   buildKoottSessionDescription,
   buildKoottSessionTitle,
@@ -49,7 +50,7 @@ const generateReceiptPDF = async (receiptDetails) => {
     // Priority: 1) backend/templates (production), 2) frontend/public (local), 3) env var
     const templatePathBackend = path.join(__dirname, '../templates/template.pdf');
     const templatePathFrontend = path.join(__dirname, '../../frontend/public/template.pdf');
-    const templatePathEnv = process.env.RECEIPT_TEMPLATE_PATH;
+    const templatePathEnv = env.RECEIPT_TEMPLATE_PATH;
     
     let templatePath = null;
     
@@ -695,7 +696,7 @@ const generateNextShortReceiptNumber = async (retryCount = 0) => {
     const nextNumber = maxNumber + 1;
     const shortReceiptNumber = `RCP-${nextNumber.toString().padStart(6, '0')}`;
     
-    if (process.env.NODE_ENV !== 'production') {
+    if (env.NODE_ENV !== 'production') {
       console.log(`✅ Generated next short receipt number: ${shortReceiptNumber} (previous max: ${maxNumber || 'none'})`);
     }
     return shortReceiptNumber;
@@ -704,7 +705,7 @@ const generateNextShortReceiptNumber = async (retryCount = 0) => {
     
     // Retry on certain errors
     if (retryCount < maxRetries && error.code !== '23505') { // 23505 is unique violation
-      if (process.env.NODE_ENV !== 'production') {
+      if (env.NODE_ENV !== 'production') {
         console.log(`⚠️ Retrying short receipt number generation (attempt ${retryCount + 1}/${maxRetries})`);
       }
       await new Promise(resolve => setTimeout(resolve, 100 * (retryCount + 1))); // Exponential backoff
@@ -1018,7 +1019,7 @@ const createPaymentOrder = async (req, res) => {
     // mandatory for every booking — leave it off while the older booking pages
     // (therapist-profile, online-child-psychologist) that have no code step are live.
     const { phoneVerificationToken } = req.body;
-    if (!assessmentSessionId && (phoneVerificationToken || process.env.REQUIRE_PHONE_OTP === 'true')) {
+    if (!assessmentSessionId && (phoneVerificationToken || env.REQUIRE_PHONE_OTP)) {
       const verifiedPhone = phoneFromToken(phoneVerificationToken);
       if (!verifiedPhone || verifiedPhone !== normalizePhone(clientPhone)) {
         return res.status(400).json({
@@ -1238,7 +1239,7 @@ const createPaymentOrder = async (req, res) => {
       });
     }
 
-    if (process.env.NODE_ENV !== 'production') {
+    if (env.NODE_ENV !== 'production') {
       console.log('✅ Payment record created successfully:', paymentRecord.id);
       console.log('📤 Sending payment response to frontend...');
     }
@@ -1312,7 +1313,7 @@ const createPaymentOrder = async (req, res) => {
     // Send response - ensure it completes
     try {
       res.json(responseData);
-      if (process.env.NODE_ENV !== 'production') {
+      if (env.NODE_ENV !== 'production') {
         console.log('✅ Payment response sent successfully');
       }
     } catch (responseError) {
@@ -2262,7 +2263,7 @@ const handlePaymentSuccess = async (req, res) => {
           clientPhone: clientDetails?.phone_number
         },
         razorpayConfig: {
-          environment: process.env.RAZORPAY_USE_PRODUCTION === 'true' ? 'production' : 'test',
+          environment: env.RAZORPAY_USE_PRODUCTION ? 'production' : 'test',
           keyId: razorpayConfig?.keyId ? razorpayConfig.keyId.substring(0, 10) + '...' : null
         },
         sessionData: {

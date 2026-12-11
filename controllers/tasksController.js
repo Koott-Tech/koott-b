@@ -9,6 +9,7 @@
  * Every change is written to task_events (history); comments can @mention people and
  * teams; the people concerned get a notification in their dashboard (and an email).
  */
+const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 const { isAdmin, personOf, UUID_RE } = require('../utils/staffRoles');
 const { key, namesFor, teamIdsOf, teamMembers, listPeople, teamByName, isMissingTable, NOT_READY, assigneeProblem } = require('../utils/people');
@@ -153,10 +154,10 @@ async function notify(people, task, kind, message, actor, dedupeKey) {
     if (!fresh.length) return;
     // WhatsApp for URGENT tasks, once a Meta-approved template is set (INTERAKT_TPL_URGENT_TASK,
     // body {{1}} = task title, {{2}} = deadline). Off until then.
-    if (task.priority === 'urgent' && kind === 'assigned' && process.env.INTERAKT_TPL_URGENT_TASK) {
+    if (task.priority === 'urgent' && kind === 'assigned' && env.INTERAKT_TPL_URGENT_TASK) {
       whatsappPeople(fresh, task).catch(() => {});
     }
-    if (process.env.TASK_EMAILS === 'off') return;
+    if (!env.TASK_EMAILS) return;
     emailPeople(fresh, task, message).catch(() => {});
   } catch (e) {
     console.warn('tasks: notification not saved:', e.message);
@@ -188,7 +189,7 @@ async function notifyMany(entries) {
     if (error) throw error;
     (data || []).forEach((r) => { if (byKey.has(r.dedupe_key)) fresh.push(byKey.get(r.dedupe_key)); });
   }
-  if (process.env.TASK_EMAILS !== 'off') {
+  if (env.TASK_EMAILS) {
     const perTask = new Map();
     fresh.forEach(({ entry, person }) => {
       const k = entry.task.id;
@@ -215,8 +216,8 @@ async function whatsappPeople(people, task) {
     ...(p.data || []).map((r) => profPhone.get(key('psychologist', r.id)) || r.phone),
   ].filter((x) => x && String(x).replace(/\D/g, '').length >= 10);
   const due = task.deadline ? new Date(task.deadline).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' }) : 'as soon as possible';
-  await Promise.all([...new Set(phones)].map((ph) => sendTemplateMessage(ph, process.env.INTERAKT_TPL_URGENT_TASK,
-    process.env.INTERAKT_TPL_URGENT_TASK_LANG || 'en', { bodyValues: [String(task.title).slice(0, 120), due] }).catch(() => {})));
+  await Promise.all([...new Set(phones)].map((ph) => sendTemplateMessage(ph, env.INTERAKT_TPL_URGENT_TASK,
+    env.INTERAKT_TPL_URGENT_TASK_LANG || 'en', { bodyValues: [String(task.title).slice(0, 120), due] }).catch(() => {})));
 }
 
 async function emailPeople(people, task, message) {
@@ -237,7 +238,7 @@ async function emailPeople(people, task, message) {
 
 /** The task email body. Titles come from staff and from public forms: always escaped. */
 function emailHtml(task, message) {
-  const site = (process.env.FRONTEND_URL || 'https://www.koott.in').replace(/\/$/, '');
+  const site = (env.FRONTEND_URL || 'https://www.koott.in').replace(/\/$/, '');
   const due = task.deadline
     ? `<br>Due ${esc(new Date(task.deadline).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: task.deadline_has_time ? 'short' : undefined }))}`
     : '';

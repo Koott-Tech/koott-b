@@ -1,17 +1,18 @@
+const env = require('../config/env');
 const nodemailer = require('nodemailer');
 const { resolveSessionDurationMinutes } = require('./sessionMeetDuration');
 const { clientSessionTime, clientSessionTimeFor } = require('./clientTimeZone');
 
 // Public site base for email assets and links (override with SITE_URL or PUBLIC_APP_URL)
 const PRODUCTION_SITE_URL = (
-  process.env.SITE_URL ||
-  process.env.PUBLIC_APP_URL ||
+  env.SITE_URL ||
+  env.PUBLIC_APP_URL ||
   'https://www.koott.in'
 ).replace(/\/+$/, '');
 
 // Hosted email header images — served from Vercel frontend public folder
-const CLIENT_EMAIL_HEADER_URL = process.env.CLIENT_EMAIL_HEADER_URL || 'https://koott-f.vercel.app/BookingConfirmationKoott.webp';
-const THERAPIST_EMAIL_HEADER_URL = process.env.THERAPIST_EMAIL_HEADER_URL || 'https://koott-f.vercel.app/NewKoottBooking.webp';
+const CLIENT_EMAIL_HEADER_URL = env.CLIENT_EMAIL_HEADER_URL || 'https://koott-f.vercel.app/BookingConfirmationKoott.webp';
+const THERAPIST_EMAIL_HEADER_URL = env.THERAPIST_EMAIL_HEADER_URL || 'https://koott-f.vercel.app/NewKoottBooking.webp';
 
 // Dark mode styles injected into every session confirmation email <head>
 const DARK_MODE_STYLES = `
@@ -80,11 +81,11 @@ class EmailService {
   addEmailHeaders(mailOptions) {
     return {
       ...mailOptions,
-      replyTo: process.env.EMAIL_REPLY_TO || process.env.EMAIL_FROM || 'hey@koott.com',
+      replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || 'hey@koott.com',
       headers: {
         'Message-ID': `<${Date.now()}-${Math.random().toString(36).substring(7)}@koott.com>`,
         'X-Mailer': 'Koott Platform',
-        'List-Unsubscribe': process.env.EMAIL_UNSUBSCRIBE_URL || `<mailto:unsubscribe@koott.com>`,
+        'List-Unsubscribe': env.EMAIL_UNSUBSCRIBE_URL || `<mailto:unsubscribe@koott.com>`,
         ...(mailOptions.headers || {})
       }
     };
@@ -92,12 +93,12 @@ class EmailService {
 
   async initializeTransporter() {
     try {
-      const emailUser = process.env.EMAIL_USER;
-      const emailPassword = process.env.EMAIL_PASSWORD;
-      const emailService = process.env.EMAIL_SERVICE || 'gmail';
-      const smtpHost = process.env.SMTP_HOST;
-      const smtpPort = process.env.SMTP_PORT ? parseInt(process.env.SMTP_PORT) : null;
-      const smtpSecure = process.env.SMTP_SECURE === 'true';
+      const emailUser = env.EMAIL_USER;
+      const emailPassword = env.EMAIL_PASSWORD;
+      const emailService = env.EMAIL_SERVICE || 'gmail';
+      const smtpHost = env.SMTP_HOST;
+      const smtpPort = env.SMTP_PORT || null;
+      const smtpSecure = env.SMTP_SECURE;
 
       // Check if it's a Google Workspace account (domain is not @gmail.com)
       const isGoogleWorkspace = emailUser && !emailUser.endsWith('@gmail.com') && emailUser.includes('@');
@@ -162,7 +163,7 @@ class EmailService {
       this.transporter = nodemailer.createTransport(transporterConfig);
 
       // EMAILS_OFF=true (local tests only): every email is logged and dropped, none is sent.
-      if (process.env.EMAILS_OFF === 'true') {
+      if (env.EMAILS_OFF) {
         this.transporter = {
           verify: async () => true,
           sendMail: async (m) => { console.log(`📧 [EMAILS_OFF] not sent: "${m?.subject}" to ${String(m?.to || '').replace(/(.).*@/, '$1***@')}`); return { messageId: 'emails-off', accepted: [] }; },
@@ -179,7 +180,7 @@ class EmailService {
     } catch (error) {
       if (error.code === 'EAUTH') {
         console.error('❌ Email service authentication failed:');
-        const emailUser = process.env.EMAIL_USER || 'not set';
+        const emailUser = env.EMAIL_USER || 'not set';
         const isWorkspace = emailUser && !emailUser.endsWith('@gmail.com') && emailUser.includes('@');
         
         if (isWorkspace) {
@@ -407,7 +408,7 @@ class EmailService {
       }
 
       // Send email to company admin
-      const adminRecipients = process.env.COMPANY_ADMIN_EMAIL;
+      const adminRecipients = env.COMPANY_ADMIN_EMAIL;
       if (adminRecipients) {
         await this.sendAdminNotification({
           to: adminRecipients,
@@ -488,9 +489,9 @@ class EmailService {
     const mailOptions = {
       from: {
         name: 'Koott',
-        address: process.env.EMAIL_FROM || process.env.EMAIL_USER || 'care@koott.in'
+        address: env.EMAIL_FROM || env.EMAIL_USER || 'care@koott.in'
       },
-      replyTo: process.env.EMAIL_REPLY_TO || process.env.EMAIL_FROM || 'care@koott.in',
+      replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || 'care@koott.in',
       to: to,
       subject: `Koott Booking Confirmed | ${psychologistName.replace(/^Dr\.?\s*/i, '').trim()} | ${scheduledDate.replace(/,?\s*\d{4}$/, '').trim()}`,
       html: `
@@ -648,9 +649,9 @@ class EmailService {
     const mailOptions = {
       from: {
         name: 'Koott',
-        address: process.env.EMAIL_FROM || process.env.EMAIL_USER || 'care@koott.in'
+        address: env.EMAIL_FROM || env.EMAIL_USER || 'care@koott.in'
       },
-      replyTo: process.env.EMAIL_REPLY_TO || process.env.EMAIL_FROM || 'care@koott.in',
+      replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || 'care@koott.in',
       to: to,
       subject: `Koott Booking Confirmed${clientName ? ` | ${clientName}` : ''} | ${scheduledDate.replace(/,?\s*\d{4}$/, '').trim()}`,
       html: `
@@ -821,9 +822,9 @@ class EmailService {
     const mailOptions = {
       from: {
         name: 'Koott',
-        address: process.env.EMAIL_FROM || process.env.EMAIL_USER || 'care@koott.in'
+        address: env.EMAIL_FROM || env.EMAIL_USER || 'care@koott.in'
       },
-      replyTo: process.env.EMAIL_REPLY_TO || process.env.EMAIL_FROM || 'care@koott.in',
+      replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || 'care@koott.in',
       to: to,
       subject,
       html: `
@@ -1009,9 +1010,9 @@ class EmailService {
     const mailOptions = {
       from: {
         name: 'Koott',
-        address: process.env.EMAIL_FROM || process.env.EMAIL_USER || 'care@koott.in'
+        address: env.EMAIL_FROM || env.EMAIL_USER || 'care@koott.in'
       },
-      replyTo: process.env.EMAIL_REPLY_TO || process.env.EMAIL_FROM || 'care@koott.in',
+      replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || 'care@koott.in',
       to: to,
       subject: `Reschedule Request - ${clientName} (${formattedFromDate} → ${formattedToDate})`,
       html: `
@@ -1179,9 +1180,9 @@ class EmailService {
     const mailOptions = {
       from: {
         name: 'Koott',
-        address: process.env.EMAIL_FROM || process.env.EMAIL_USER || 'care@koott.in'
+        address: env.EMAIL_FROM || env.EMAIL_USER || 'care@koott.in'
       },
-      replyTo: process.env.EMAIL_REPLY_TO || process.env.EMAIL_FROM || 'care@koott.in',
+      replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || 'care@koott.in',
       to: to,
       subject: `New ${roleLabel} Registered - ${fullName || email}`,
       html: `
@@ -1516,9 +1517,9 @@ class EmailService {
     const mailOptions = {
       from: {
         name: 'Koott',
-        address: process.env.EMAIL_FROM || process.env.EMAIL_USER || 'care@koott.in'
+        address: env.EMAIL_FROM || env.EMAIL_USER || 'care@koott.in'
       },
-      replyTo: process.env.EMAIL_REPLY_TO || process.env.EMAIL_FROM || 'care@koott.in',
+      replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || 'care@koott.in',
       to: to,
       subject: `Session Rescheduled - ${newDate} at ${newTime}`,
       html: `
@@ -1710,7 +1711,7 @@ class EmailService {
       }
 
       // Send same admin email to COMPANY_ADMIN_EMAIL and meet.koott@gmail.com
-      const adminEmail = process.env.COMPANY_ADMIN_EMAIL;
+      const adminEmail = env.COMPANY_ADMIN_EMAIL;
       const meetKoottEmail = 'meet.koott@gmail.com';
       const adminRecipients = [adminEmail, meetKoottEmail].filter(Boolean).join(', ');
       if (adminRecipients) {
@@ -1747,9 +1748,9 @@ class EmailService {
     const mailOptions = {
       from: {
         name: 'Koott',
-        address: process.env.EMAIL_FROM || process.env.EMAIL_USER || 'care@koott.in'
+        address: env.EMAIL_FROM || env.EMAIL_USER || 'care@koott.in'
       },
-      replyTo: process.env.EMAIL_REPLY_TO || process.env.EMAIL_FROM || 'care@koott.in',
+      replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || 'care@koott.in',
       to: to,
       subject: `Free Assessment Confirmed - ${assessmentDate} at ${assessmentTime}`,
       html: `
@@ -1948,9 +1949,9 @@ The Koott Team
     const mailOptions = {
       from: {
         name: 'Koott',
-        address: process.env.EMAIL_FROM || process.env.EMAIL_USER || 'care@koott.in'
+        address: env.EMAIL_FROM || env.EMAIL_USER || 'care@koott.in'
       },
-      replyTo: process.env.EMAIL_REPLY_TO || process.env.EMAIL_FROM || 'care@koott.in',
+      replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || 'care@koott.in',
       to: to,
       subject: `Free Assessment Scheduled - ${assessmentDate} at ${assessmentTime}`,
       html: `
@@ -2114,9 +2115,9 @@ The Koott Team
       const mailOptions = {
         from: {
           name: 'Koott',
-          address: process.env.EMAIL_FROM || process.env.EMAIL_USER || 'care@koott.in'
+          address: env.EMAIL_FROM || env.EMAIL_USER || 'care@koott.in'
         },
-        replyTo: process.env.EMAIL_REPLY_TO || process.env.EMAIL_FROM || 'care@koott.in',
+        replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || 'care@koott.in',
         to: to,
         subject: subject,
         html: html,
@@ -2159,9 +2160,9 @@ The Koott Team
       const mailOptions = {
         from: {
           name: 'Koott',
-          address: process.env.EMAIL_FROM || process.env.EMAIL_USER || 'care@koott.in'
+          address: env.EMAIL_FROM || env.EMAIL_USER || 'care@koott.in'
         },
-        replyTo: process.env.EMAIL_REPLY_TO || process.env.EMAIL_FROM || 'care@koott.in',
+        replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || 'care@koott.in',
         to: to,
         subject: 'Session Cancelled',
         html: `
@@ -2330,9 +2331,9 @@ The Koott Team
       const mailOptions = {
         from: {
           name: 'Koott',
-          address: process.env.EMAIL_FROM || process.env.EMAIL_USER || 'care@koott.in'
+          address: env.EMAIL_FROM || env.EMAIL_USER || 'care@koott.in'
         },
-        replyTo: process.env.EMAIL_REPLY_TO || process.env.EMAIL_FROM || 'care@koott.in',
+        replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || 'care@koott.in',
         to,
         subject: slotChanged ? 'Session Transferred & Rescheduled' : 'Session Transferred',
         html: `
@@ -2473,9 +2474,9 @@ The Koott Team
       const mailOptions = {
         from: {
           name: 'Koott',
-          address: process.env.EMAIL_FROM || process.env.EMAIL_USER || 'care@koott.in'
+          address: env.EMAIL_FROM || env.EMAIL_USER || 'care@koott.in'
         },
-        replyTo: process.env.EMAIL_REPLY_TO || process.env.EMAIL_FROM || 'care@koott.in',
+        replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || 'care@koott.in',
         to: to,
         subject: 'No-Show Notice - Session Missed',
         html: `
@@ -2618,9 +2619,9 @@ The Koott Team
       const mailOptions = {
         from: {
           name: 'Koott',
-          address: process.env.EMAIL_FROM || process.env.EMAIL_USER || 'care@koott.in'
+          address: env.EMAIL_FROM || env.EMAIL_USER || 'care@koott.in'
         },
-        replyTo: process.env.EMAIL_REPLY_TO || process.env.EMAIL_FROM || 'care@koott.in',
+        replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || 'care@koott.in',
         to: clientEmail,
         subject: 'Session Completed - Summary & Report Available',
         html: `
@@ -2759,7 +2760,7 @@ The Koott Team
     const safeName = String(fullName || 'there');
     const safeTitle = String(eventTitle || 'your event');
     const safeJoin = String(sessionJoinUrl || '').trim();
-    const fromEmail = process.env.EMAIL_FROM || process.env.EMAIL_USER || process.env.COMPANY_ADMIN_EMAIL;
+    const fromEmail = env.EMAIL_FROM || env.EMAIL_USER || env.COMPANY_ADMIN_EMAIL;
 
     if (!fromEmail || !to) {
       console.warn('Missing sender or recipient for event registration email');
@@ -2891,7 +2892,7 @@ The Koott Team
     const mailOptions = {
       from: {
         name: 'Koott',
-        address: process.env.EMAIL_FROM || process.env.EMAIL_USER || 'care@koott.in'
+        address: env.EMAIL_FROM || env.EMAIL_USER || 'care@koott.in'
       },
       replyTo: 'hey@koott.com',
       to: to,
@@ -3027,7 +3028,7 @@ The Koott Team
     const mailOptions = {
       from: {
         name: 'Koott',
-        address: process.env.EMAIL_FROM || process.env.EMAIL_USER || 'care@koott.in'
+        address: env.EMAIL_FROM || env.EMAIL_USER || 'care@koott.in'
       },
       replyTo: 'hey@koott.com',
       to: to,
@@ -3162,10 +3163,10 @@ The Koott Team
     }
     const mailOptions = {
       from: {
-        name: process.env.EMAIL_FROM_NAME || 'Koott',
-        address: process.env.EMAIL_FROM || process.env.EMAIL_USER || 'care@koott.in',
+        name: env.EMAIL_FROM_NAME || 'Koott',
+        address: env.EMAIL_FROM || env.EMAIL_USER || 'care@koott.in',
       },
-      replyTo: process.env.EMAIL_REPLY_TO || process.env.EMAIL_FROM || 'care@koott.in',
+      replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || 'care@koott.in',
       to,
       subject,
       html,
@@ -3193,7 +3194,7 @@ The Koott Team
       contentDisposition: 'attachment'
     }];
 
-    const frontendUrl = process.env.Frontend_Base_URL || process.env.FRONTEND_URL || 'https://www.koott.in';
+    const frontendUrl = env.FRONTEND_URL || 'https://www.koott.in';
 
     if (materials && materials.length > 0) {
       // We don't list out the materials as links since they are directly attached to the email
@@ -3240,10 +3241,10 @@ The Koott Team
 
     const mailOptions = {
       from: {
-        name: process.env.EMAIL_FROM_NAME || 'Koott',
-        address: process.env.EMAIL_FROM || process.env.EMAIL_USER || 'care@koott.in',
+        name: env.EMAIL_FROM_NAME || 'Koott',
+        address: env.EMAIL_FROM || env.EMAIL_USER || 'care@koott.in',
       },
-      replyTo: process.env.EMAIL_REPLY_TO || process.env.EMAIL_FROM || 'care@koott.in',
+      replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || 'care@koott.in',
       to,
       subject: `Certificate of Participation - ${eventTitle}`,
       html: `

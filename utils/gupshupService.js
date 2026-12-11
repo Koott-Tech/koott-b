@@ -1,3 +1,4 @@
+const env = require('../config/env');
 const https = require('https');
 const { URL } = require('url');
 
@@ -13,9 +14,9 @@ const { URL } = require('url');
 async function sendWhatsAppText(toPhoneE164, message) {
   return new Promise((resolve) => {
     try {
-      const apiKey = process.env.GUPSHUP_API_KEY;
-      const appName = process.env.GUPSHUP_APP_NAME;
-      const source = process.env.GUPSHUP_SOURCE || 'whatsapp';
+      const apiKey = env.GUPSHUP_API_KEY;
+      const appName = env.GUPSHUP_APP_NAME;
+      const source = env.GUPSHUP_SOURCE || 'whatsapp';
 
       if (!apiKey || !appName) {
         console.warn('Gupshup env not configured; skipping send.');
@@ -123,9 +124,9 @@ async function sendBookingConfirmation(toPhoneE164, details) {
 async function sendTemplateMessage(toPhoneE164, templateName, parameters = []) {
   return new Promise((resolve) => {
     try {
-      const apiKey = process.env.GUPSHUP_API_KEY;
-      const appName = process.env.GUPSHUP_APP_NAME;
-      const source = process.env.GUPSHUP_SOURCE || 'whatsapp';
+      const apiKey = env.GUPSHUP_API_KEY;
+      const appName = env.GUPSHUP_APP_NAME;
+      const source = env.GUPSHUP_SOURCE || 'whatsapp';
 
       if (!apiKey || !appName) {
         console.warn('Gupshup env not configured; skipping template send.');

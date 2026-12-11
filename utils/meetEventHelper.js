@@ -1,3 +1,4 @@
+const env = require('../config/env');
 const { calendar } = require('./googleOAuthClient');
 const crypto = require('crypto');
 const meetLinkService = require('./meetLinkService');
@@ -63,8 +64,8 @@ async function createEventWithMeet({
     console.log('   👥 Attendees:', attendees.length);
     
     const cal = await calendar(true); // Force OAuth2 for Meet conferences
-    const timezone = process.env.TIMEZONE || 'Asia/Kolkata';
-    const allowAttendees = String(process.env.GOOGLE_ALLOW_ATTENDEES || 'false').toLowerCase() === 'true';
+    const timezone = env.TIMEZONE || 'Asia/Kolkata';
+    const allowAttendees = env.GOOGLE_ALLOW_ATTENDEES;
     
     // Create event with conference data (no type specified - let Google choose)
     console.log('📊 Sending to Google Calendar API:');
@@ -368,7 +369,7 @@ async function createMeetEvent(eventData) {
     // Try to create a simpler Meet link using Google Calendar API
     try {
       const cal = await calendar();
-      const timezone = process.env.TIMEZONE || 'Asia/Kolkata';
+      const timezone = env.TIMEZONE || 'Asia/Kolkata';
       
       // Create a simple event with Meet
       const simpleEvent = await cal.events.insert({

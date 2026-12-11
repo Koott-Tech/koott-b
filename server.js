@@ -4,10 +4,23 @@ const path = require('path');
 // quiet: dotenv 17+ prints an "injected env" line on every start; dotenv 16 printed nothing.
 require('dotenv').config({ path: path.join(__dirname, '.env'), quiet: true });
 
+// Every setting is read through config/env.js (story 13.4a, AD-18).
+const env = require('./config/env');
 // One logger (utils/logger.js, story 13.3): from here on every console.* call in koott-b is
 // one redacted JSON line on stdout. Not under Jest, so test output stays as it was.
 const logger = require('./utils/logger');
-if (!process.env.JEST_WORKER_ID) logger.installConsoleBridge();
+
+// A missing or invalid setting stops koott-b here, before anything starts or listens: one
+// line naming every bad setting, never a value (story 13.4a). Tests load this file with
+// their own fake settings (support/serverApp.cjs) and skip the check.
+if (!env.JEST_WORKER_ID) {
+  const problems = env.check();
+  if (problems.length) {
+    logger.fatal({ settings: problems.map((p) => p.name) }, env.describe(problems));
+    process.exit(1);
+  }
+  logger.installConsoleBridge();
+}
 const { publicMessage, fail, envelopeMiddleware } = require('./utils/envelope');
 // Errors reach the tracker (CloudWatch, through stdout) only through this wrapper (AD-21).
 const observability = require('./utils/observability');
@@ -63,7 +76,7 @@ const app = express();
 // Dev-only: database calls / time / sequential rounds per request as response headers
 // (DEBUG_DB_TIMING=1; utils/dbTiming.js). A pass-through otherwise.
 app.use(require('./utils/dbTiming').middleware);
-const PORT = process.env.PORT || 5001;
+const PORT = env.PORT;
 
 // Trust exactly one reverse proxy (e.g. Cloudflare, Nginx). Using a number instead of
 // true avoids express-rate-limit ERR_ERL_PERMISSIVE_TRUST_PROXY (trust proxy true
@@ -105,9 +118,7 @@ const DEFAULT_ORIGINS = [
   'http://localhost:3000',
   'http://localhost:3001'
 ];
-const ALLOWED_ORIGINS = process.env.ALLOWED_ORIGINS
-  ? process.env.ALLOWED_ORIGINS.split(',').map(o => o.trim()).filter(Boolean)
-  : DEFAULT_ORIGINS;
+const ALLOWED_ORIGINS = env.ALLOWED_ORIGINS || DEFAULT_ORIGINS;
 const ALLOWED_HEADERS = [
   'Content-Type', 'Authorization', 'X-Requested-With', 'Origin', 'Accept',
   'x-posthog-distinct-id', 'x-posthog-session-id', 'x-posthog-token', 'x-posthog-window-id',
@@ -182,7 +193,7 @@ app.get('/health', (req, res) => {
   res.status(200).json({ 
     status: 'ok', 
     timestamp: Date.now(),
-    region: process.env.REGION || 'unknown',
+    region: env.REGION || 'unknown',
     uptime: process.uptime()
   });
 });
@@ -284,8 +295,8 @@ app.get('/api/oauth2/callback', async (req, res) => {
     // Exchange code for tokens
     const { google } = require('googleapis');
     const oauth2Client = new google.auth.OAuth2(
-      process.env.GOOGLE_CLIENT_ID,
-      process.env.GOOGLE_CLIENT_SECRET,
+      env.GOOGLE_CLIENT_ID,
+      env.GOOGLE_CLIENT_SECRET,
       'http://localhost:5001/api/oauth2/callback' // Use local redirect URI
     );
     
@@ -462,7 +473,7 @@ app.get('/api/public/psychologists/:psychologistId/packages', cachePublic(10 * 6
 
 // Debug endpoints - ONLY available in development mode
 // SECURITY: These endpoints are disabled in production to prevent unauthorized access
-if (process.env.NODE_ENV === 'development' && process.env.ENABLE_DEBUG_ROUTES === 'true') {
+if (env.NODE_ENV === 'development' && env.ENABLE_DEBUG_ROUTES) {
   // TEMPORARY: Check database contents (for debugging)
   app.get('/api/debug/users', async (req, res) => {
     try {
@@ -784,12 +795,12 @@ app.listen(PORT, (err) => {
   if (err) throw err;
 console.log(`🚀 Koott Backend running on port ${PORT}`);
   console.log(`📊 Health check: http://localhost:${PORT}/health`);
-  console.log(`🔐 Environment: ${process.env.NODE_ENV}`);
+  console.log(`🔐 Environment: ${env.NODE_ENV}`);
 
   // Auth env check (development): ensure backend uses same Supabase project as frontend
-  if (process.env.NODE_ENV === 'development') {
-    const supabaseUrl = process.env.SUPABASE_URL || '';
-    const supabaseAnon = process.env.SUPABASE_ANON_KEY || '';
+  if (env.NODE_ENV === 'development') {
+    const supabaseUrl = env.SUPABASE_URL || '';
+    const supabaseAnon = env.SUPABASE_ANON_KEY || '';
     if (supabaseUrl && supabaseAnon) {
       console.log('🔑 Auth Supabase URL (must match frontend NEXT_PUBLIC_SUPABASE_URL):', supabaseUrl);
     } else {
@@ -822,8 +833,8 @@ console.log(`🚀 Koott Backend running on port ${PORT}`);
   // Jobs that message clients or change live sessions. A laptop in development shares the
   // live database, so there they are off (it once tried to WhatsApp a real client a
   // reminder). Anywhere else they run as before. LIVE_JOBS=on / off overrides.
-  const liveJobs = process.env.LIVE_JOBS === 'on'
-    || (process.env.LIVE_JOBS !== 'off' && process.env.NODE_ENV !== 'development');
+  const liveJobs = env.LIVE_JOBS === true
+    || (env.LIVE_JOBS !== false && env.NODE_ENV !== 'development');
   if (!liveJobs) console.log('⏸️  Live jobs off here (session reminders, booking recovery, missing-links crawler). Set LIVE_JOBS=on to run them.');
 
   // Start Session Reminder service (2-hour WhatsApp reminders)
@@ -864,8 +875,8 @@ console.log(`🚀 Koott Backend running on port ${PORT}`);
   // email / WhatsApp of any website booking whose background work was lost (restart,
   // crash). Live server only by default: a laptop on the same database would otherwise
   // send messages for live bookings. BOOKING_SWEEPER=on / off overrides.
-  const sweeperOn = process.env.BOOKING_SWEEPER === 'on'
-    || (process.env.NODE_ENV === 'production' && process.env.BOOKING_SWEEPER !== 'off');
+  const sweeperOn = env.BOOKING_SWEEPER === true
+    || (env.NODE_ENV === 'production' && env.BOOKING_SWEEPER !== false);
   if (sweeperOn) {
     const { sweepUnfinishedBookings } = require('./services/sessionCreationService');
     const sweep = () => sweepUnfinishedBookings().catch((e) => console.warn('⚠️ Booking sweeper:', e?.message || e));

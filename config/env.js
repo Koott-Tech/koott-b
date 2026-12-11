@@ -1,0 +1,291 @@
+/**
+ * Every setting koott-b reads, in one place (story 13.4a; AD-18). Runtime code reads
+ * `process.env` nowhere else (a test checks it); `scripts/` CLIs keep their own.
+ *
+ *   const env = require('../config/env');
+ *   env.FRONTEND_URL      // a string, or undefined when unset (an empty value counts as unset)
+ *   env.PORT              // numbers come back as numbers
+ *   env.LIVE_JOBS         // flags come back as true / false (null: unset and no default)
+ *   env.ALLOWED_ORIGINS   // lists come back as arrays
+ *   env.NO_SUCH_NAME      // throws: a misspelt setting is an error, not a silent undefined
+ *
+ * Each read parses process.env at that moment, so a test that sets process.env.X before a
+ * call sees it at once; nothing is cached, nothing needs reloading. A value of the wrong type
+ * reads as the default; `node server.js` refuses to start on one (check(), below).
+ *
+ * Declaring a setting: one entry in SETTINGS with
+ *   name     UPPER_SNAKE
+ *   type     string | url | list | int | number | port | flag | enum | json
+ *   default  the value when unset (omit for none); `required: true` instead for a setting
+ *            the API cannot run without
+ *   secret   true for keys, passwords and tokens: empty in .env.example, never printed
+ *   doc      one line: what it does (it becomes the comment in .env.example)
+ *   min/max  (int, number) the accepted range; values (enum) the accepted words
+ *
+ * Flags take `on` or `off`; `true`/`false` and `1`/`0` read the same, so no deployed .env
+ * breaks. Anything else (`yes` included) is not a flag value: it reads as the default and
+ * stops the server at boot. No default names a real host (AD-18): a setting that needs one is
+ * required, or defaults to a local address.
+ *
+ *   check()       problems with the current settings: [{ name, problem }] (never a value)
+ *   describe(problems)  one line naming them, for the boot log
+ *   SETTINGS      the declarations, for the tests
+ */
+
+const S = (group, name, type, opts) => ({ group, name, type, ...opts });
+
+const SETTINGS = Object.freeze([
+  // ── Runtime ────────────────────────────────────────────────────────────────────
+  S('Runtime', 'NODE_ENV', 'string', { required: true, doc: 'development on a laptop, test in CI, production on the demo and production servers' }),
+  S('Runtime', 'PORT', 'port', { default: 5001, doc: 'Port the API listens on' }),
+  S('Runtime', 'REGION', 'string', { default: 'unknown', doc: 'Region name shown by GET /health' }),
+  S('Runtime', 'TIMEZONE', 'string', { default: 'Asia/Kolkata', doc: 'Time zone of Meet / calendar events' }),
+  S('Runtime', 'TRUST_PROXY_HOPS', 'int', { default: 1, min: 0, max: 10, doc: 'Proxies in front of koott-b (1: nginx; 2: CloudFront + load balancer). Sets trust proxy and the rate-limit client IP' }),
+  S('Runtime', 'LOG_LEVEL', 'enum', { default: 'info', values: ['trace', 'debug', 'info', 'warn', 'error', 'fatal', 'silent'], doc: 'Lowest level written to stdout' }),
+  S('Runtime', 'ERROR_TRACKING', 'flag', { default: false, doc: 'on: one "event":"exception" JSON line per error, for CloudWatch (utils/observability)' }),
+  S('Runtime', 'JEST_WORKER_ID', 'string', { template: false, doc: 'Set by Jest itself; never set by hand' }),
+
+  // ── Database ───────────────────────────────────────────────────────────────────
+  S('Database', 'SUPABASE_URL', 'url', { required: true, doc: 'Supabase project URL. Laptop: the local Supabase, http://127.0.0.1:54321' }),
+  S('Database', 'SUPABASE_ANON_KEY', 'string', { required: true, secret: true, doc: 'Supabase anon key (the local one on a laptop: `supabase status`)' }),
+  S('Database', 'SUPABASE_SERVICE_ROLE_KEY', 'string', { required: true, secret: true, doc: 'Supabase service-role key; every query koott-b makes uses it' }),
+  S('Database', 'NEXT_PUBLIC_SUPABASE_URL', 'url', { doc: 'If set, used instead of SUPABASE_URL (shared with koott-f). Leave unset' }),
+  S('Database', 'NEXT_PUBLIC_SUPABASE_ANON_KEY', 'string', { secret: true, doc: 'If set, used instead of SUPABASE_ANON_KEY. Leave unset' }),
+  S('Database', 'SUPABASE_TIMEOUT_MS', 'int', { default: 20000, min: 1, doc: 'Every Supabase call gives up after this many ms (file storage: at least 2 minutes)' }),
+
+  // ── Sign-in ────────────────────────────────────────────────────────────────────
+  S('Sign-in', 'JWT_SECRET', 'string', { required: true, secret: true, doc: 'Signs and checks every login token' }),
+  S('Sign-in', 'JWT_EXPIRES_IN', 'string', { default: '30d', doc: 'How long a login token lasts' }),
+  S('Sign-in', 'FRONTEND_GOOGLE_CLIENT_ID', 'string', { doc: 'Google OAuth client id koott-f signs in with (checks Google ID tokens); unset: GOOGLE_CLIENT_ID' }),
+  S('Sign-in', 'REQUEST_SIGNING_SECRET', 'string', { secret: true, doc: 'Signs critical requests (middleware/requestSigning); required in production by that middleware' }),
+  S('Sign-in', 'DEBUG_AUTH', 'flag', { default: false, doc: 'on (development only): log the auth middleware steps' }),
+
+  // ── Frontend and CORS ──────────────────────────────────────────────────────────
+  S('Frontend', 'FRONTEND_URL', 'url', { doc: 'koott-f base URL: links in emails and tasks, payment return pages, email header images. Laptop: http://localhost:3000' }),
+  S('Frontend', 'ALLOWED_ORIGINS', 'list', { doc: 'Comma-separated browser origins allowed by CORS and the CSRF check. Laptop: http://localhost:3000' }),
+  S('Frontend', 'FRONTEND_PORT', 'port', { doc: 'Outside production, with FRONTEND_URL unusable: payment pages go to http://localhost:<port>' }),
+  S('Frontend', 'SITE_URL', 'url', { doc: 'Public site for email assets and links, if not FRONTEND_URL' }),
+  S('Frontend', 'PUBLIC_APP_URL', 'url', { doc: 'Same as SITE_URL (older name); SITE_URL wins' }),
+  S('Frontend', 'CLIENT_SITE_URL', 'url', { doc: 'Site for the security alert email links, if not SITE_URL; also counted as an own host by analytics' }),
+  S('Frontend', 'PRODUCTION_URL', 'url', { doc: 'Payment pages base when neither RAZORPAY_SUCCESS_URL nor FRONTEND_URL gives one' }),
+  S('Frontend', 'NEXT_PUBLIC_PRODUCTION_URL', 'url', { doc: 'Same as PRODUCTION_URL (older name)' }),
+  S('Frontend', 'FRONTEND_REVALIDATE_URL', 'url', { doc: 'koott-f revalidate webhook: called when the therapist listing changes' }),
+  S('Frontend', 'FRONTEND_REVALIDATE_SECRET', 'string', { secret: true, doc: 'Secret sent to the revalidate webhook' }),
+  S('Frontend', 'LISTING_WEBHOOK_SECRET', 'string', { secret: true, doc: 'Secret the database listing trigger (0037) sends to /api/internal' }),
+  S('Frontend', 'CONTACT_RELAY_SECRET', 'string', { secret: true, doc: "Secret koott-f's contact relay sends in x-koott-relay" }),
+  S('Frontend', 'USE_IMAGE_PROXY', 'flag', { default: false, doc: 'on: image URLs are rewritten to the /api/images proxy' }),
+
+  // ── Payments ───────────────────────────────────────────────────────────────────
+  S('Payments', 'RAZORPAY_USE_PRODUCTION', 'flag', { default: false, doc: 'on: live Razorpay keys (real payments); off: test keys' }),
+  S('Payments', 'RAZORPAY_TEST_KEY_ID', 'string', { doc: 'Razorpay test-mode key id' }),
+  S('Payments', 'RAZORPAY_TEST_KEY_SECRET', 'string', { secret: true, doc: 'Razorpay test-mode key secret' }),
+  S('Payments', 'RAZORPAY_TEST_WEBHOOK_SECRET', 'string', { secret: true, doc: 'Razorpay test-mode webhook secret' }),
+  S('Payments', 'RAZORPAY_PROD_KEY_ID', 'string', { doc: 'Razorpay live key id' }),
+  S('Payments', 'RAZORPAY_PROD_KEY_SECRET', 'string', { secret: true, doc: 'Razorpay live key secret' }),
+  S('Payments', 'RAZORPAY_PROD_WEBHOOK_SECRET', 'string', { secret: true, doc: 'Razorpay live webhook secret' }),
+  S('Payments', 'RAZORPAY_WEBHOOK_SECRET', 'string', { secret: true, doc: 'Webhook secret for either mode when the mode-specific one is unset' }),
+  S('Payments', 'RAZORPAY_SUCCESS_URL', 'url', { doc: 'Payment success page; unset: <FRONTEND_URL>/payment/success' }),
+  S('Payments', 'RAZORPAY_FAILURE_URL', 'url', { doc: 'Payment failure page; unset: <FRONTEND_URL>/payment/failure' }),
+  S('Payments', 'RAZORPAY_FEE_PERCENT', 'number', { default: 2.36, min: 0, max: 19.99, doc: "Razorpay's fee, in percent, booked against card payments" }),
+  S('Payments', 'PAYMENT_RECONCILE_AFTER_MS', 'int', { default: 6000, min: 1, doc: 'A pending payment older than this is checked with Razorpay' }),
+  S('Payments', 'REQUIRE_PHONE_OTP', 'flag', { default: false, doc: 'on: every booking needs a verified phone code' }),
+  S('Payments', 'PAYMENT_ALERT_EMAIL', 'string', { doc: 'Gets payment problem alerts; unset: COMPANY_ADMIN_EMAIL' }),
+  S('Payments', 'RECEIPT_TEMPLATE_PATH', 'string', { doc: 'Another receipt PDF template than templates/template.pdf' }),
+  S('Payments', 'REFUND_EMAILS', 'flag', { default: true, doc: 'off: no refund emails to clients' }),
+
+  // ── Email ──────────────────────────────────────────────────────────────────────
+  S('Email', 'EMAIL_USER', 'string', { doc: 'Mailbox koott-b sends from (SMTP login). Unset: no email is sent' }),
+  S('Email', 'EMAIL_PASSWORD', 'string', { secret: true, doc: 'Password / app password of EMAIL_USER' }),
+  S('Email', 'EMAIL_SERVICE', 'string', { default: 'gmail', doc: 'nodemailer service name when SMTP_HOST is unset' }),
+  S('Email', 'EMAIL_FROM', 'string', { doc: 'From address; unset: EMAIL_USER' }),
+  S('Email', 'EMAIL_FROM_NAME', 'string', { default: 'Koott', doc: 'From name' }),
+  S('Email', 'EMAIL_REPLY_TO', 'string', { doc: 'Reply-To address; unset: EMAIL_FROM, then EMAIL_USER' }),
+  S('Email', 'EMAIL_UNSUBSCRIBE_URL', 'string', { doc: 'List-Unsubscribe header value (<mailto:…> or <https://…>); unset: no header' }),
+  S('Email', 'EMAILS_OFF', 'flag', { default: false, doc: 'on (laptop / tests): every email is logged and dropped' }),
+  S('Email', 'SMTP_HOST', 'string', { doc: 'SMTP server, instead of EMAIL_SERVICE' }),
+  S('Email', 'SMTP_PORT', 'port', { doc: 'SMTP port (587 when unset)' }),
+  S('Email', 'SMTP_SECURE', 'flag', { default: false, doc: 'on: TLS from the start (port 465)' }),
+  S('Email', 'SMTP_USER', 'string', { doc: 'SMTP login for the security alert mail, if not EMAIL_USER' }),
+  S('Email', 'SMTP_PASS', 'string', { secret: true, doc: 'SMTP password for the security alert mail, if not EMAIL_PASSWORD' }),
+  S('Email', 'COMPANY_ADMIN_EMAIL', 'string', { doc: 'Comma-separated: staff copies of booking and signup emails, and the fallback for the alert addresses' }),
+  S('Email', 'ADMIN_EMAIL', 'string', { doc: 'Security alerts when the admin list cannot be read; unset: COMPANY_ADMIN_EMAIL' }),
+  S('Email', 'CLIENT_EMAIL_HEADER_URL', 'url', { doc: 'Header image of client booking emails; unset: <FRONTEND_URL>/BookingConfirmationKoott.webp' }),
+  S('Email', 'THERAPIST_EMAIL_HEADER_URL', 'url', { doc: 'Header image of therapist booking emails; unset: <FRONTEND_URL>/NewKoottBooking.webp' }),
+  S('Email', 'TASK_EMAILS', 'flag', { default: true, doc: 'off: no task assignment emails' }),
+  S('Email', 'OVERBOOKING_ALERT_EMAIL', 'string', { doc: 'Gets the daily overbooking report (comma-separated); unset: COMPANY_ADMIN_EMAIL' }),
+  S('Email', 'CRAWLER_ALERT_RECIPIENTS', 'string', { doc: "Get the daily missing-links alert (comma-separated); unset: COMPANY_ADMIN_EMAIL" }),
+
+  // ── WhatsApp and phone codes ───────────────────────────────────────────────────
+  S('WhatsApp', 'INTERAKT_API_KEY', 'string', { secret: true, doc: 'Interakt API key (WhatsApp); unset: no WhatsApp message is sent' }),
+  S('WhatsApp', 'INTERAKT_TPL_BOOKING_CONFIRMATION', 'string', { default: 'booking_confirmation_v1', doc: 'Interakt template: booking confirmation' }),
+  S('WhatsApp', 'INTERAKT_TPL_SESSION_NOTIFICATION', 'string', { default: 'therapistconfirmation', doc: 'Interakt template: new session, to the therapist' }),
+  S('WhatsApp', 'INTERAKT_TPL_RESCHEDULED', 'string', { default: 'rescheduled_link_sharing', doc: 'Interakt template: rescheduled session' }),
+  S('WhatsApp', 'INTERAKT_TPL_SESSION_FOLLOW_UP', 'string', { default: 'session_follow_up_v2', doc: 'Interakt template: follow-up after a session' }),
+  S('WhatsApp', 'INTERAKT_TPL_SESSION_REMINDER', 'string', { default: 'sessionreminderautomatic', doc: 'Interakt template: session reminder' }),
+  S('WhatsApp', 'INTERAKT_TPL_OTP', 'string', { default: 'booking_otp', doc: 'Interakt template: phone code' }),
+  S('WhatsApp', 'INTERAKT_TPL_OTP_LANG', 'string', { default: 'en', doc: 'Language of the phone code template' }),
+  S('WhatsApp', 'INTERAKT_TPL_SAFETY_ALERT', 'string', { doc: 'Interakt template: safety alert to the lead (unset: none sent)' }),
+  S('WhatsApp', 'INTERAKT_TPL_SAFETY_ALERT_LANG', 'string', { default: 'en', doc: 'Language of the safety alert template' }),
+  S('WhatsApp', 'INTERAKT_TPL_URGENT_TASK', 'string', { doc: 'Interakt template: urgent task assigned (unset: none sent)' }),
+  S('WhatsApp', 'INTERAKT_TPL_URGENT_TASK_LANG', 'string', { default: 'en', doc: 'Language of the urgent task template' }),
+  S('WhatsApp', 'GUPSHUP_API_KEY', 'string', { secret: true, doc: 'Gupshup API key (older WhatsApp sender)' }),
+  S('WhatsApp', 'GUPSHUP_APP_NAME', 'string', { doc: 'Gupshup app name' }),
+  S('WhatsApp', 'GUPSHUP_SOURCE', 'string', { default: 'whatsapp', doc: 'Gupshup source' }),
+  S('WhatsApp', 'WHATSAPP_TOKEN', 'string', { secret: true, doc: 'WhatsApp Cloud API token (template sender)' }),
+  S('WhatsApp', 'WHATSAPP_PHONE_NUMBER_ID', 'string', { doc: 'WhatsApp Cloud API phone number id' }),
+  S('WhatsApp', 'WORKSHOP_REGISTRATION_NOTIFY_PHONE', 'string', { doc: 'Also told of each workshop registration; unset: OPERATIONS_WHATSAPP_NUMBER' }),
+  S('WhatsApp', 'OPERATIONS_WHATSAPP_NUMBER', 'string', { doc: 'Operations WhatsApp number' }),
+  S('WhatsApp', 'PHONE_OTP_ANY_NUMBER', 'flag', { default: false, doc: 'on (laptop / tests): every number takes PHONE_OTP_TEST_CODE, nothing is sent' }),
+  S('WhatsApp', 'PHONE_OTP_TEST_NUMBERS', 'string', { doc: 'Comma-separated numbers that take PHONE_OTP_TEST_CODE' }),
+  S('WhatsApp', 'PHONE_OTP_TEST_CODE', 'string', { default: '123456', doc: 'The fixed code of the test numbers' }),
+  S('WhatsApp', 'PHONE_OTP_DEV_ECHO', 'flag', { default: false, doc: 'on (never in production): the API answer carries the code' }),
+
+  // ── Google (Meet, calendar, sign-in, Search Console) ───────────────────────────
+  S('Google', 'GOOGLE_CLIENT_ID', 'string', { doc: 'Google OAuth client id (calendar, Meet)' }),
+  S('Google', 'GOOGLE_CLIENT_SECRET', 'string', { secret: true, doc: 'Google OAuth client secret' }),
+  S('Google', 'GOOGLE_REDIRECT_URI', 'url', { doc: "Redirect URI of the therapists' Google Calendar connection" }),
+  S('Google', 'GOOGLE_OAUTH_REDIRECT_URI', 'url', { default: 'http://localhost:5001/api/oauth2/callback', doc: 'Redirect URI of the Meet account OAuth' }),
+  S('Google', 'GOOGLE_SCOPES', 'string', { default: '', doc: 'Space-separated scopes asked for by /api/oauth' }),
+  S('Google', 'GOOGLE_SERVICE_ACCOUNT_JSON', 'json', { secret: true, doc: 'The Google service account key, as one line of JSON (no key file is read)' }),
+  S('Google', 'GOOGLE_REFRESH_TOKEN', 'string', { secret: true, doc: 'Company Google account refresh token, used until the Meet account is connected' }),
+  S('Google', 'GOOGLE_OAUTH_ACCESS_TOKEN', 'string', { secret: true, doc: 'Calendar account access token, with GOOGLE_OAUTH_REFRESH_TOKEN (overrides the stored one)' }),
+  S('Google', 'GOOGLE_OAUTH_REFRESH_TOKEN', 'string', { secret: true, doc: 'Calendar account refresh token, with GOOGLE_OAUTH_ACCESS_TOKEN' }),
+  S('Google', 'GOOGLE_OAUTH_EXPIRY_DATE', 'int', { min: 0, doc: 'Expiry (epoch ms) of GOOGLE_OAUTH_ACCESS_TOKEN' }),
+  S('Google', 'GOOGLE_ALLOW_ATTENDEES', 'flag', { default: false, doc: 'on: Meet events invite the client and therapist' }),
+  S('Google', 'DEBUG_MEET', 'flag', { default: false, doc: 'on: log every Meet link step' }),
+  S('Google', 'CALENDAR_SYNC_INTERVAL_MINUTES', 'int', { default: 15, min: 1, doc: "Minutes between syncs of the therapists' Google calendars" }),
+  S('Google', 'CALENDAR_SYNC_DAYS', 'int', { default: 21, min: 1, doc: 'Days ahead each calendar sync reads' }),
+  S('Google', 'SEARCH_CONSOLE_SITE_URL', 'string', { doc: 'Search Console property (sc-domain:… or a URL) for the marketing dashboard' }),
+
+  // ── Analytics ──────────────────────────────────────────────────────────────────
+  S('Analytics', 'ANALYTICS_ENV', 'string', { doc: 'Environment name on analytics events; unset: production when NODE_ENV is, else development' }),
+  S('Analytics', 'ANALYTICS_OUTBOX_ENABLED', 'flag', { default: true, doc: 'off: the analytics outbox worker does not start' }),
+  S('Analytics', 'ANALYTICS_IP_RETENTION_DAYS', 'int', { default: 30, min: 1, doc: 'Days analytics events keep the visitor IP' }),
+  S('Analytics', 'ANALYTICS_EVENT_RETENTION_DAYS', 'int', { default: 395, min: 1, doc: 'Days analytics events are kept' }),
+  S('Analytics', 'META_CAPI_ENABLED', 'flag', { default: false, doc: 'on: send conversions to the Meta Conversions API' }),
+  S('Analytics', 'META_PIXEL_ID', 'string', { doc: 'Meta pixel id' }),
+  S('Analytics', 'META_CAPI_ACCESS_TOKEN', 'string', { secret: true, doc: 'Meta Conversions API token' }),
+  S('Analytics', 'META_GRAPH_API_VERSION', 'string', { default: 'v26.0', doc: 'Meta Graph API version' }),
+  S('Analytics', 'META_TEST_EVENT_CODE', 'string', { doc: 'Meta test event code (Events Manager test tab)' }),
+
+  // ── Jobs ───────────────────────────────────────────────────────────────────────
+  S('Jobs', 'LIVE_JOBS', 'flag', { default: null, doc: 'Jobs that message clients or change live sessions. Unset: off in development, on elsewhere' }),
+  S('Jobs', 'BOOKING_SWEEPER', 'flag', { default: null, doc: 'Finishes bookings whose after-booking work was lost. Unset: on in production only' }),
+  S('Jobs', 'BOOKING_SWEEP_SINCE', 'string', { default: '2026-11-11T13:30:00Z', doc: 'The sweeper leaves bookings older than this instant alone' }),
+  S('Jobs', 'AUTO_TASKS', 'flag', { default: true, doc: 'off: no automatic staff tasks' }),
+  S('Jobs', 'SECURITY_LOG_RETENTION_DAYS', 'int', { default: 90, min: 1, max: 3650, doc: 'Days security logs are kept' }),
+
+  // ── Finance and booking rules ──────────────────────────────────────────────────
+  S('Finance', 'ASSESSMENT_PSYCHOLOGIST_ID', 'string', { default: '00000000-0000-0000-0000-000000000000', doc: 'Psychologist id of free assessments (left out of finance)' }),
+  S('Finance', 'FREE_ASSESSMENT_PSYCHOLOGIST_EMAIL', 'string', { default: 'assessment.koott@gmail.com', matchKey: true, doc: 'Login email of the free-assessment account: matched to leave it out of listings and finance, never written to' }),
+  S('Finance', 'FINANCE_PENDING_BACKLOG_MONTHS', 'int', { default: 36, min: 1, max: 120, doc: 'Months of pending backlog the finance cards carry in' }),
+  S('Finance', 'FINANCE_USE_HISTORY_PAYOUTS', 'flag', { default: false, doc: 'on: payouts from the payout history table' }),
+  S('Finance', 'SESSIONS_UPCOMING_FETCH_LIMIT', 'int', { default: 500, min: 1, doc: "Most sessions read for a client's upcoming list" }),
+  S('Finance', 'CLIENT_CHANGE_HOURS', 'number', { default: 24, min: 0.01, doc: 'Hours before a session a client may still change it' }),
+
+  // ── Debugging (development) ────────────────────────────────────────────────────
+  S('Debugging', 'DEBUG_DB_TIMING', 'flag', { default: false, doc: 'on: database calls and time per request as response headers' }),
+  S('Debugging', 'ENABLE_DEBUG_ROUTES', 'flag', { default: false, doc: 'on (development only): the /api/debug routes' }),
+  S('Debugging', 'DEBUG_DB_TRACE', 'flag', { default: false, doc: 'on (with DEBUG_DB_TIMING): log each database call' }),
+]);
+
+const BY_NAME = new Map(SETTINGS.map((s) => [s.name, s]));
+
+// ── Parsing ──────────────────────────────────────────────────────────────────────
+const FLAG_WORDS = { on: true, true: true, 1: true, off: false, false: false, 0: false };
+
+const ok = (value) => ({ ok: true, value });
+const bad = (problem) => ({ ok: false, problem });
+
+function parseNumber(def, raw, integer) {
+  const text = String(raw).trim();
+  const n = integer ? (/^-?\d+$/.test(text) ? Number(text) : NaN) : (text === '' ? NaN : Number(text));
+  if (!Number.isFinite(n)) return bad(integer ? 'not a whole number' : 'not a number');
+  if (def.min !== undefined && n < def.min) return bad(`below ${def.min}`);
+  if (def.max !== undefined && n > def.max) return bad(`above ${def.max}`);
+  return ok(n);
+}
+
+const PARSERS = {
+  string: (def, raw) => ok(raw),
+  url: (def, raw) => {
+    try { new URL(String(raw).trim()); return ok(raw); } catch (_) { return bad('not a URL'); }
+  },
+  list: (def, raw) => ok(String(raw).split(',').map((v) => v.trim()).filter(Boolean)),
+  int: (def, raw) => parseNumber(def, raw, true),
+  number: (def, raw) => parseNumber(def, raw, false),
+  port: (def, raw) => {
+    const r = parseNumber({ min: 1, max: 65535 }, raw, true);
+    return r.ok ? r : bad('not a port number');
+  },
+  flag: (def, raw) => {
+    const word = String(raw).trim().toLowerCase();
+    return word in FLAG_WORDS ? ok(FLAG_WORDS[word]) : bad('not on or off');
+  },
+  enum: (def, raw) => {
+    const word = String(raw).trim().toLowerCase();
+    return def.values.includes(word) ? ok(word) : bad(`not one of ${def.values.join(', ')}`);
+  },
+  json: (def, raw) => {
+    try { JSON.parse(raw); return ok(raw); } catch (_) { return bad('not valid JSON'); }
+  },
+  };
+
+const isUnset = (raw) => raw === undefined || raw === null || String(raw).trim() === '';
+const copyDefault = (v) => (Array.isArray(v) ? [...v] : v);
+
+function parse(def, raw) {
+  if (isUnset(raw)) return { ok: true, value: copyDefault(def.default), unset: true };
+  return PARSERS[def.type](def, raw);
+}
+
+/** The value of one setting now: parsed, or its default when unset or of the wrong type. */
+function read(name, source = process.env) {
+  const def = BY_NAME.get(name);
+  const r = parse(def, source[name]);
+  return r.ok ? r.value : copyDefault(def.default);
+}
+
+/** Every missing or invalid setting. */
+function check(source = process.env) {
+  const problems = [];
+  SETTINGS.forEach((def) => {
+    const raw = source[def.name];
+    if (isUnset(raw)) {
+      if (def.required) problems.push({ name: def.name, problem: 'required, not set' });
+      return;
+    }
+    const r = PARSERS[def.type](def, raw);
+    if (!r.ok) problems.push({ name: def.name, problem: r.problem });
+  });
+  return problems;
+}
+
+/** One line naming every problem (names and reasons only, never a value). */
+function describe(problems) {
+  return `koott-b cannot start; fix these settings: ${problems.map((p) => `${p.name} (${p.problem})`).join('; ')}`;
+}
+
+// ── The export ───────────────────────────────────────────────────────────────────
+const api = {
+  SETTINGS,
+  check,
+  describe,
+  read,
+};
+
+const target = {};
+SETTINGS.forEach((def) => {
+  Object.defineProperty(target, def.name, { enumerable: true, get: () => read(def.name) });
+});
+Object.entries(api).forEach(([k, v]) => Object.defineProperty(target, k, { enumerable: false, value: v }));
+
+module.exports = new Proxy(target, {
+  get(t, prop) {
+    if (typeof prop === 'string' && !(prop in t) && /^[A-Z][A-Z0-9_]*$/.test(prop)) {
+      throw new Error(`config/env: no setting named ${prop} (declare it in SETTINGS)`);
+    }
+    return Reflect.get(t, prop);
+  },
+  set() { throw new Error('config/env: settings are read-only; set process.env in tests'); },
+});

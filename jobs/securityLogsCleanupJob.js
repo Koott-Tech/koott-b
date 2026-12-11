@@ -10,6 +10,7 @@
  * - Logs cleanup statistics
  */
 
+const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 
 /**
@@ -29,19 +30,8 @@ const runSecurityLogsCleanup = async () => {
     // Retention defaults must be reviewed with compliance/legal team.
     // Common compliance thresholds: GDPR (varies), HIPAA (6 years), SOX (7 years).
     // SECURITY_LOG_RETENTION_DAYS should be set based on your organization's legal/compliance requirements.
-    const retentionDays = parseInt(process.env.SECURITY_LOG_RETENTION_DAYS, 10);
-    // Increased maximum to 3650 days (10 years) to meet HIPAA/SOX compliance requirements
-    // Common compliance thresholds: GDPR (varies), HIPAA (6 years), SOX (7 years)
-    const validRetention = Number.isFinite(retentionDays) && retentionDays >= 1 && retentionDays <= 3650
-      ? retentionDays
-      : 90;
-    if (retentionDays !== validRetention) {
-      if (Number.isFinite(retentionDays)) {
-        console.warn(`⚠️ Invalid SECURITY_LOG_RETENTION_DAYS (${retentionDays}), using default ${validRetention}`);
-      } else {
-        console.log(`ℹ️ SECURITY_LOG_RETENTION_DAYS not set, using default ${validRetention} days`);
-      }
-    }
+    // 1–3650 days (10 years, for HIPAA/SOX-length retention), default 90: config/env.js.
+    const validRetention = env.SECURITY_LOG_RETENTION_DAYS;
     
     // Warn if retention is below common compliance thresholds (1 year)
     if (validRetention < 365) {

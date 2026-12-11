@@ -1,3 +1,4 @@
+const env = require('../config/env');
 const jwt = require('jsonwebtoken');
 const supabase = require('../config/supabase');
 const supabaseAdmin = require('../config/supabase').supabaseAdmin;
@@ -39,7 +40,7 @@ const verifyToken = async (req, res, next) => {
     }
 
     // Only log auth debug in development mode
-    if (process.env.NODE_ENV === 'development' && process.env.DEBUG_AUTH === 'true') {
+    if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
       console.log('🔍 Auth Middleware Debug:', {
         method: req.method,
         url: req.url,
@@ -50,7 +51,7 @@ const verifyToken = async (req, res, next) => {
     }
 
     if (!token) {
-      if (process.env.NODE_ENV === 'development' && process.env.DEBUG_AUTH === 'true') {
+      if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
         console.log('🔍 No token provided');
       }
       return res.status(401).json({
@@ -60,8 +61,8 @@ const verifyToken = async (req, res, next) => {
     }
 
     // Only log token details in development with debug flag
-    if (process.env.NODE_ENV === 'development' && process.env.DEBUG_AUTH === 'true') {
-      console.log('JWT_SECRET exists:', !!process.env.JWT_SECRET);
+    if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
+      console.log('JWT_SECRET exists:', !!env.JWT_SECRET);
       console.log('Token received:', token.substring(0, 20) + '...');
     }
     
@@ -71,13 +72,13 @@ const verifyToken = async (req, res, next) => {
     try {
       // First try to verify as backend JWT token
       // Explicitly specify algorithm to prevent algorithm confusion attacks (e.g., 'none' algorithm)
-      decoded = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
-      if (process.env.NODE_ENV === 'development' && process.env.DEBUG_AUTH === 'true') {
+      decoded = jwt.verify(token, env.JWT_SECRET, { algorithms: ['HS256'] });
+      if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
         console.log('Decoded backend token:', decoded);
       }
       userId = decoded.userId || decoded.id;
     } catch (backendJwtError) {
-      if (process.env.NODE_ENV === 'development' && process.env.DEBUG_AUTH === 'true') {
+      if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
         console.log('Not a backend JWT token, trying Supabase verification...');
       }
       
@@ -86,11 +87,11 @@ const verifyToken = async (req, res, next) => {
         const { data: { user: supabaseUser }, error: supabaseError } = await supabase.auth.getUser(token);
         
         if (supabaseError || !supabaseUser) {
-          if (process.env.NODE_ENV === 'development' && process.env.DEBUG_AUTH === 'true') {
+          if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
             console.error('Supabase token verification failed:', supabaseError);
           }
           // Log detailed error server-side only (never expose to client)
-          if (process.env.NODE_ENV === 'production') {
+          if (env.NODE_ENV === 'production') {
             console.error('Auth: Supabase token verification failed. Ensure backend SUPABASE_URL and SUPABASE_ANON_KEY match the frontend Supabase project.', supabaseError?.message || 'No user');
           }
           return res.status(401).json({
@@ -99,7 +100,7 @@ const verifyToken = async (req, res, next) => {
           });
         }
         
-        if (process.env.NODE_ENV === 'development' && process.env.DEBUG_AUTH === 'true') {
+        if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
           console.log('Supabase user verified:', supabaseUser);
         }
         
@@ -107,7 +108,7 @@ const verifyToken = async (req, res, next) => {
         // Check clients table first (since clients are stored directly in clients table)
         // Use supabaseAdmin to bypass RLS (authentication middleware needs database access)
         // Note: supabaseAdmin is already imported at the top of the file
-        if (process.env.NODE_ENV === 'development' && process.env.DEBUG_AUTH === 'true') {
+        if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
           console.log('🔍 Looking up client in database for email:', supabaseUser.email);
         }
         const { data: client, error: clientError } = await supabaseAdmin
@@ -116,12 +117,12 @@ const verifyToken = async (req, res, next) => {
           .eq('email', supabaseUser.email)
           .single();
 
-        if (process.env.NODE_ENV === 'development' && process.env.DEBUG_AUTH === 'true') {
+        if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
           console.log('🔍 Client lookup result:', { client, clientError });
         }
 
         if (client && !clientError) {
-          if (process.env.NODE_ENV === 'development' && process.env.DEBUG_AUTH === 'true') {
+          if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
             console.log('🔍 Found existing client:', client.id);
           }
           req.user = {
@@ -136,7 +137,7 @@ const verifyToken = async (req, res, next) => {
 
         // If not found in clients table, check users table (for admins/superadmins)
         // Use supabaseAdmin to bypass RLS (authentication middleware needs database access)
-        if (process.env.NODE_ENV === 'development' && process.env.DEBUG_AUTH === 'true') {
+        if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
           console.log('🔍 Looking up user in users table for email:', supabaseUser.email);
         }
         const { data: user, error: userError } = await supabaseAdmin
@@ -145,7 +146,7 @@ const verifyToken = async (req, res, next) => {
           .eq('email', supabaseUser.email)
           .single();
 
-        if (process.env.NODE_ENV === 'development' && process.env.DEBUG_AUTH === 'true') {
+        if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
           console.log('🔍 User lookup result:', { user, userError });
         }
 
@@ -156,7 +157,7 @@ const verifyToken = async (req, res, next) => {
               message: 'Account has been deactivated'
             });
           }
-          if (process.env.NODE_ENV === 'development' && process.env.DEBUG_AUTH === 'true') {
+          if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
             console.log('🔍 Found existing user:', user.id);
           }
           req.user = user;
@@ -165,7 +166,7 @@ const verifyToken = async (req, res, next) => {
 
         // If not found in users table, check psychologists table
         // Use supabaseAdmin to bypass RLS (authentication middleware needs database access)
-        if (process.env.NODE_ENV === 'development' && process.env.DEBUG_AUTH === 'true') {
+        if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
           console.log('🔍 Looking up psychologist for email:', supabaseUser.email);
         }
         const { data: psychologist, error: psychologistError } = await supabaseAdmin
@@ -174,7 +175,7 @@ const verifyToken = async (req, res, next) => {
           .eq('email', supabaseUser.email)
           .single();
 
-        if (process.env.NODE_ENV === 'development' && process.env.DEBUG_AUTH === 'true') {
+        if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
           console.log('🔍 Psychologist lookup result:', { psychologist, psychologistError });
         }
 
@@ -194,7 +195,7 @@ const verifyToken = async (req, res, next) => {
         }
 
         // If user not found in either table, create them as a new client
-        if (process.env.NODE_ENV === 'development' && process.env.DEBUG_AUTH === 'true') {
+        if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
           console.log('Creating new client from Supabase:', supabaseUser.email);
         }
         
@@ -233,7 +234,7 @@ const verifyToken = async (req, res, next) => {
             ...newClient
           };
           
-          if (process.env.NODE_ENV === 'development' && process.env.DEBUG_AUTH === 'true') {
+          if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
             console.log('Successfully created new client:', req.user.email);
           }
           return next();
@@ -247,11 +248,11 @@ const verifyToken = async (req, res, next) => {
         }
         
       } catch (supabaseJwtError) {
-        if (process.env.NODE_ENV === 'development' && process.env.DEBUG_AUTH === 'true') {
+        if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
           console.error('Supabase JWT verification failed:', supabaseJwtError);
         }
         // Log detailed error server-side only (never expose infrastructure details to client)
-        if (process.env.NODE_ENV === 'production') {
+        if (env.NODE_ENV === 'production') {
           console.error('Auth: Supabase JWT verification threw.', supabaseJwtError?.message || supabaseJwtError);
         }
         return res.status(401).json({
@@ -326,7 +327,7 @@ const verifyToken = async (req, res, next) => {
     }
 
     // If not a psychologist, check users table for clients/admins
-    if (process.env.NODE_ENV === 'development' && process.env.DEBUG_AUTH === 'true') {
+    if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
       console.log('🔍 Looking up user in users table with userId:', userId);
     }
     const { data: user, error: userError } = userLookup;
@@ -338,7 +339,7 @@ const verifyToken = async (req, res, next) => {
       return res.status(503).json({ error: 'Service unavailable', message: 'Could not check your sign-in just now. Please try again.' });
     }
 
-    if (process.env.NODE_ENV === 'development' && process.env.DEBUG_AUTH === 'true') {
+    if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
       console.log('🔍 User lookup result:', { 
         found: !!user, 
         error: userError?.message || null,
@@ -363,7 +364,7 @@ const verifyToken = async (req, res, next) => {
       });
     }
     
-    if (process.env.NODE_ENV === 'development' && process.env.DEBUG_AUTH === 'true') {
+    if (env.NODE_ENV === 'development' && env.DEBUG_AUTH) {
       console.log('✅ User found:', {
         id: user.id,
         email: user.email,

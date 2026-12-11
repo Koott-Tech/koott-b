@@ -7,14 +7,15 @@
  * A bulk change (an import of 32 rows fires 32 statements) is folded into one call to
  * koott-f, sent once the changes have been quiet for DEBOUNCE_MS.
  */
+const env = require('../config/env');
 const { globalCache } = require('./cache');
 
 const DEBOUNCE_MS = 1500;
 let timer = null;
 
 async function tellFrontend() {
-  const url = process.env.FRONTEND_REVALIDATE_URL;
-  const secret = process.env.FRONTEND_REVALIDATE_SECRET;
+  const url = env.FRONTEND_REVALIDATE_URL;
+  const secret = env.FRONTEND_REVALIDATE_SECRET;
   if (!url || !secret) return { skipped: true };
   try {
     const res = await fetch(url, {

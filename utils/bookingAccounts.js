@@ -11,6 +11,7 @@
  * for Admin → Leads. Lead writes never block or fail the booking.
  */
 
+const env = require('../config/env');
 const crypto = require('crypto');
 const { parsePhoneNumberFromString } = require('libphonenumber-js');
 const { supabaseAdmin } = require('../config/supabase');
@@ -261,7 +262,7 @@ async function createAccount({
   saveLead(phone, { ...leadDetails, status: 'account', client_id: client.id });
 
   // Same admin "new user" email as a normal sign-up.
-  const adminRecipients = [process.env.COMPANY_ADMIN_EMAIL, 'meet.koott@gmail.com'].filter(Boolean).join(', ');
+  const adminRecipients = [env.COMPANY_ADMIN_EMAIL, 'meet.koott@gmail.com'].filter(Boolean).join(', ');
   if (adminRecipients) {
     const emailService = require('./emailService');
     emailService.sendNewUserRegistrationNotification({

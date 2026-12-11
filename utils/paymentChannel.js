@@ -16,12 +16,10 @@
  * the fee only comes off the company's side (net profit).
  * Columns come from SQL 0026; everything here also works before it is run (derived values).
  */
+const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 
-const FEE_PERCENT = (() => {
-  const n = parseFloat(process.env.RAZORPAY_FEE_PERCENT);
-  return Number.isFinite(n) && n >= 0 && n < 20 ? n : 2.36;
-})();
+const FEE_PERCENT = env.RAZORPAY_FEE_PERCENT; // 0–19.99, default 2.36 (config/env.js)
 
 // Razorpay's fee is booked as an expense when Razorpay settles (controllers/razorpaySettlementController).
 const RAZORPAY_EXPENSE_CATEGORY = 'Razorpay fees';
