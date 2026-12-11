@@ -1,9 +1,21 @@
 /**
- * Dates for the screenings, always in India time.
+ * Dates in India time — the one IST helper (story 12.3; AD conventions › IDs and dates).
  *
  * toISOString() is wrong here. It reports UTC, and India is UTC+5:30, so
  * anything submitted before 05:30 IST would be filed under the previous day.
- * Every date the client sees or the report prints goes through here.
+ * The server's own clock is no better: koott-b runs in UTC on AWS, so
+ * getDate() / getMonth() / setHours() read UTC there and IST on a laptop.
+ * Every function here answers the same in both zones.
+ *
+ *   todayIst(d?)              'YYYY-MM-DD', the IST calendar day of d (default now)
+ *   addDaysYmd(ymd, n)        'YYYY-MM-DD' n calendar days after ymd (pure arithmetic)
+ *   istMonth(d?)              { year, month } of d in IST (month 1–12)
+ *   previousIstMonth(d?)      { year, month } of the IST month before d's
+ *   lastDayOfMonthYmd(y, m)   'YYYY-MM-DD' of month m's last day
+ *   istWallTime(ymd, hh:mm)   the instant that is that wall time in India
+ *   fmtIstTime(hh:mm, ymd?)   '10:30 am': a wall time as en-IN prints it in IST
+ *   istParts(value)           { dateStr, year, month, day, hour, minute, minutesFromMidnight } in IST
+ *   fmtIst / fmtIstStamp      the screenings' long date and consent stamp
  */
 
 const IST = 'Asia/Kolkata';
@@ -35,4 +47,73 @@ function fmtIstStamp(value) {
   return `${date}, ${time} IST`;
 }
 
-module.exports = { IST, todayIst, fmtIst, fmtIstStamp };
+const pad2 = (n) => String(n).padStart(2, '0');
+
+/** 'YYYY-MM-DD' n days after ymd. Calendar arithmetic on UTC noon: no zone, no DST. */
+function addDaysYmd(ymd, n) {
+  const d = new Date(`${ymd}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
+/** { year, month } (1–12) of d's IST calendar day. */
+function istMonth(d = new Date()) {
+  const [y, m] = todayIst(d).split('-').map(Number);
+  return { year: y, month: m };
+}
+
+/** { year, month } of the IST month before d's. */
+function previousIstMonth(d = new Date()) {
+  const { year, month } = istMonth(d);
+  return month === 1 ? { year: year - 1, month: 12 } : { year, month: month - 1 };
+}
+
+/** 'YYYY-MM-DD' of the last day of month (1–12) in year. */
+function lastDayOfMonthYmd(year, month) {
+  const days = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return `${year}-${pad2(month)}-${pad2(days)}`;
+}
+
+/** The instant that is `time` ('HH:MM' or 'HH:MM:SS') on `ymd` in India. */
+function istWallTime(ymd, time) {
+  const [h = '00', m = '00', sec = '00'] = String(time || '00:00').split(':');
+  return new Date(`${ymd}T${pad2(parseInt(h, 10) || 0)}:${pad2(parseInt(m, 10) || 0)}:${pad2(parseInt(sec, 10) || 0)}+05:30`);
+}
+
+/** A wall time as en-IN prints it in IST ('10:30 am'); the date only matters for its own sake. */
+function fmtIstTime(time, ymd = '2000-01-01') {
+  return istWallTime(ymd, time).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: IST });
+}
+
+/**
+ * The IST calendar day and wall time of an instant (Date, ISO string or epoch ms), or null.
+ * The shape the calendar syncs used (their local toIST copies).
+ */
+function istParts(value) {
+  if (!value) return null;
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return null;
+  const istString = d.toLocaleString('en-US', {
+    timeZone: IST, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+  });
+  const [datePart, timePart] = istString.split(', ');
+  const [month, day, year] = datePart.split('/');
+  const [hour, minute] = timePart.split(':');
+  const hourNum = parseInt(hour, 10) % 24;
+  const minuteNum = parseInt(minute, 10);
+  return {
+    dateStr: `${year}-${month}-${day}`,
+    year,
+    month,
+    day,
+    hour: hourNum,
+    minute: minuteNum,
+    minutesFromMidnight: hourNum * 60 + minuteNum,
+  };
+}
+
+module.exports = {
+  IST, todayIst, addDaysYmd, istMonth, previousIstMonth, lastDayOfMonthYmd,
+  istWallTime, fmtIstTime, istParts, fmtIst, fmtIstStamp,
+};

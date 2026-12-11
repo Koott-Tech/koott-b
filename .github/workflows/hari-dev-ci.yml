@@ -81,6 +81,12 @@ jobs:
       - name: Backend tests with coverage (npm test)
         run: npm test -- --ci
 
+      # Story 12.3: the clock reads answer in IST under both zones (AWS runs in UTC).
+      - name: Zone tests under UTC and Asia/Kolkata (npm run test:zones)
+        run: |
+          npm run -s test:zones -- --ci
+          echo "- Zone tests: IST clock reads pass under TZ=UTC and TZ=Asia/Kolkata" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Money coverage (npm run test:money)
         run: |
           npm run test:money -- --ci --coverageReporters=json-summary

@@ -162,7 +162,7 @@ async function bookingsOutsideHours(psych, fromDate, toDate) {
   return out.sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
 }
 
-const istYmd = (date) => date.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+const { todayIst: istYmd } = require('./istDate'); // IST 'YYYY-MM-DD' of an instant (story 12.3: one helper)
 
 /**
  * Save a schedule, then rewrite today + the next 3 weeks of availability from

@@ -22,12 +22,8 @@ describe('addNextDayAvailability (nightly: the date three weeks ahead for every 
   const { slotsForDate } = require('../utils/workingHours');
   const { filterSlotsByRecurringBlocks } = require('../utils/recurringBlocksHelper');
 
-  const target = () => {
-    const d = new Date();
-    d.setDate(d.getDate() + 21);
-    d.setHours(0, 0, 0, 0);
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  };
+  // The IST date three weeks ahead (story 12.3: the job reads India's day in any zone).
+  const target = () => require('../utils/istDate').addDaysYmd(require('../utils/istDate').todayIst(), 21);
 
   function seed(n) {
     const date = target();

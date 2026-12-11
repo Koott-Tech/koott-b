@@ -4,6 +4,8 @@ const { recordSlotChange } = require('./slotEvents');
 // Each therapist's own weekly hours (set by admin) when they have them; the
 // 8 AM–10 PM default below otherwise.
 const { slotsForDate, loadPsychologistsForAvailability } = require('./workingHours');
+// Every "today" here is India's calendar day, whatever zone the server runs in (story 12.3).
+const { todayIst, addDaysYmd } = require('./istDate');
 
 /**
  * Generate default working hours: continuous 1-hour blocks from 8:00 AM to 10:00 PM IST.
@@ -82,14 +84,13 @@ const getDefaultSlotsForPsychologist = (psychologist) => {
 const generateAvailabilityRecords = (psychologistId, startDate, endDate, timeSlotsOverride = null) => {
   const records = [];
   const timeSlots = timeSlotsOverride || generateDefaultTimeSlots();
-  const currentDate = new Date(startDate);
-  
-  while (currentDate <= endDate) {
-    const year = currentDate.getFullYear();
-    const month = String(currentDate.getMonth() + 1).padStart(2, '0');
-    const day = String(currentDate.getDate()).padStart(2, '0');
-    const dateString = `${year}-${month}-${day}`;
-    
+  // 'YYYY-MM-DD' (IST days, story 12.3). A Date still means its local calendar day, as before.
+  const ymd = (d) => (d instanceof Date
+    ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    : String(d).slice(0, 10));
+  const last = ymd(endDate);
+
+  for (let dateString = ymd(startDate); dateString <= last; dateString = addDaysYmd(dateString, 1)) {
     records.push({
       psychologist_id: psychologistId,
       date: dateString,
@@ -98,8 +99,6 @@ const generateAvailabilityRecords = (psychologistId, startDate, endDate, timeSlo
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString()
     });
-    
-    currentDate.setDate(currentDate.getDate() + 1);
   }
   
   return records;
@@ -135,12 +134,9 @@ const setDefaultAvailability = async (psychologistId) => {
       return { success: false, message: 'Psychologist not found for default availability' };
     }
 
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    
-    // Calculate end date (3 weeks from today)
-    const endDate = new Date(today);
-    endDate.setDate(endDate.getDate() + 21); // 3 weeks = 21 days
+    // IST today through IST today + 21 (3 weeks), whatever zone the server runs in.
+    const today = todayIst();
+    const endDate = addDaysYmd(today, 21);
     
     // Generate availability records using appropriate default slots
     const baseSlots = getDefaultSlotsForPsychologist(psych);
@@ -164,8 +160,8 @@ const setDefaultAvailability = async (psychologistId) => {
       .from('availability')
       .select('date')
       .eq('psychologist_id', psychologistId)
-      .gte('date', today.toISOString().split('T')[0])
-      .lte('date', endDate.toISOString().split('T')[0]);
+      .gte('date', today)
+      .lte('date', endDate);
     
     if (existingAvailability) {
       existingAvailability.forEach(avail => {
@@ -238,15 +234,9 @@ const addNextDayAvailability = async () => {
       return { success: true, message: 'No psychologists found', updated: 0 };
     }
     
-    // Calculate the date that is 3 weeks from today
-    const targetDate = new Date();
-    targetDate.setDate(targetDate.getDate() + 21);
-    targetDate.setHours(0, 0, 0, 0);
-    
-    const year = targetDate.getFullYear();
-    const month = String(targetDate.getMonth() + 1).padStart(2, '0');
-    const day = String(targetDate.getDate()).padStart(2, '0');
-    const dateString = `${year}-${month}-${day}`;
+    // The IST date 3 weeks from IST today (the job runs at 00:00 IST; on a UTC server the
+    // local date would still be yesterday's).
+    const dateString = addDaysYmd(todayIst(), 21);
     
     let successCount = 0;
     let skipCount = 0;
@@ -414,9 +404,7 @@ const updateAllPsychologistsAvailability = async () => {
 const syncFutureAvailabilityForRecurringBlockDay = async (psychologistId, dayOfWeek, options = {}) => {
   const { useDefaultSlots = false } = options;
   try {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const todayStr = today.toISOString().split('T')[0];
+    const todayStr = todayIst();
     const recurringBlocks = await getRecurringBlocksForPsychologist(psychologistId);
 
     // Fetch psychologist once to decide which default grid to use

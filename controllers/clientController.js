@@ -2933,16 +2933,9 @@ const createRescheduleNotification = async (originalSession, updatedSession, cli
       });
     };
 
-    const formatTimeForNotification = (time) => {
-      const [hours, minutes] = time.split(':');
-      const date = new Date();
-      date.setHours(parseInt(hours), parseInt(minutes));
-      return date.toLocaleTimeString('en-IN', {
-        hour: '2-digit',
-        minute: '2-digit',
-        timeZone: 'Asia/Kolkata'
-      });
-    };
+    // The session's IST wall time. It used setHours on the server clock, which on a UTC
+    // server printed 10:30 as 16:00 (story 12.3).
+    const formatTimeForNotification = (time) => require('../utils/istDate').fmtIstTime(time);
 
     // Create notification record using correct schema
     // Schema: user_id (NOT NULL), title, message, type, is_read, related_id, related_type, created_at, updated_at

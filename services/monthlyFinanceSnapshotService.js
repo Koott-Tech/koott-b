@@ -1,10 +1,14 @@
 const { supabaseAdmin } = require('../config/supabase');
 
+const { previousIstMonth, lastDayOfMonthYmd } = require('../utils/istDate');
+
 const LOG_PREFIX = '[monthlyFinanceSnapshot]';
 
 function monthRange(year, month) {
   const start = `${year}-${String(month).padStart(2, '0')}-01`;
-  const end = new Date(year, month, 0).toISOString().split('T')[0];
+  // The month's real last day: new Date(y, m, 0).toISOString() gave the day before on an IST
+  // server (local midnight is 18:30 UTC the previous day), story 12.3.
+  const end = lastDayOfMonthYmd(year, month);
   return { start, end };
 }
 
@@ -118,10 +122,9 @@ async function generateMonthlySnapshot(year, month) {
 class MonthlyFinanceSnapshotService {
   /** Snapshots the previous month, so month-end is persisted. */
   async runDaily() {
-    const now = new Date();
-    const prevMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-    const year = prevMonthDate.getFullYear();
-    const month = prevMonthDate.getMonth() + 1;
+    // The IST previous month: at 00:10 IST on the 1st a UTC server's clock still reads the
+    // last day of the month before (story 12.3).
+    const { year, month } = previousIstMonth();
     await generateMonthlySnapshot(year, month);
   }
 }

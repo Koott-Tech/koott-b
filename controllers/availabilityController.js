@@ -888,43 +888,8 @@ const syncGoogleCalendar = async (req, res) => {
     const blockedSlots = [];
     const errors = [];
 
-    // Helper function to convert UTC date to IST (Asia/Kolkata)
-    const toIST = (date) => {
-      if (!date) return null;
-      // Convert to IST timezone explicitly
-      const istString = new Date(date).toLocaleString('en-US', {
-        timeZone: 'Asia/Kolkata',
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-        hour12: false
-      });
-      
-      // Parse the IST string back to components
-      const [datePart, timePart] = istString.split(', ');
-      const [month, day, year] = datePart.split('/');
-      const [hour, minute, second] = timePart.split(':');
-      
-      // Create date string in YYYY-MM-DD format
-      const dateStr = `${year}-${month}-${day}`;
-      
-      // Get time components as numbers
-      const hourNum = parseInt(hour, 10);
-      const minuteNum = parseInt(minute, 10);
-      
-      return {
-        dateStr,
-        year,
-        month,
-        day,
-        hour: hourNum,
-        minute: minuteNum,
-        minutesFromMidnight: hourNum * 60 + minuteNum
-      };
-    };
+    // An instant's IST day and minute: the one helper in utils/istDate (story 12.3).
+    const toIST = require('../utils/istDate').istParts;
 
     for (const event of syncResult.externalEvents) {
       try {
