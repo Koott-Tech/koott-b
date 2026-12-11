@@ -7,6 +7,7 @@
  * Live corner feed: /live
  */
 
+const AUDIT = require('../utils/auditActions').A; // every audit action, one list (AD-20)
 const express = require('express');
 const { authenticateToken, requireMarketing } = require('../middleware/auth');
 const auditLogger = require('../utils/auditLogger');
@@ -20,7 +21,7 @@ router.use(authenticateToken, requireMarketing);
 router.get('/meta', (req, res, next) => {
   auditLogger.logAction({
     userId: req.user.id, userEmail: req.user.email, userRole: req.user.role,
-    action: 'MARKETING_DASHBOARD_OPENED', resource: 'marketing_dashboard',
+    action: AUDIT.MARKETING_DASHBOARD_OPENED, resource: 'marketing_dashboard',
     endpoint: '/api/marketing/meta', method: 'GET',
     ip: req.ip, userAgent: req.headers['user-agent'] || 'Unknown',
   }).catch(() => {});

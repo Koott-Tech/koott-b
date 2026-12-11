@@ -1,3 +1,4 @@
+const AUDIT = require('../utils/auditActions').A; // every audit action, one list (AD-20)
 const { supabaseAdmin } = require('../config/supabase');
 const { publicMessage } = require('../utils/envelope');
 const { 
@@ -2010,7 +2011,7 @@ const updateUserRole = async (req, res) => {
 
     // Audit log the role change
     const auditLogger = require('../utils/auditLogger');
-    await auditLogger.logRequest(req, 'UPDATE_USER_ROLE', 'user', userId, {
+    await auditLogger.logRequest(req, AUDIT.UPDATE_USER_ROLE, 'user', userId, {
       oldRole: user.role,
       newRole: new_role,
       targetUserEmail: user.email
@@ -2108,7 +2109,7 @@ const deactivateUser = async (req, res) => {
     }
 
     // Audit log the deactivation
-    await auditLogger.logRequest(req, 'DEACTIVATE_USER', 'user', userId, {
+    await auditLogger.logRequest(req, AUDIT.DEACTIVATE_USER, 'user', userId, {
       reason: reason || 'No reason provided',
       targetUserEmail: user.email,
       targetUserRole: user.role

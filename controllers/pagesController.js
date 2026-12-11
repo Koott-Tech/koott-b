@@ -11,6 +11,7 @@
  * list, the editor and any later publish check cannot disagree.
  */
 
+const AUDIT = require('../utils/auditActions').A; // every audit action, one list (AD-20)
 const { supabaseAdmin } = require('../config/supabase');
 const { successResponse, errorResponse } = require('../utils/helpers');
 const { calculatePageSEOScore } = require('../utils/seoScore');
@@ -180,7 +181,7 @@ const updateSeo = async (req, res) => {
     // turn a successful save into an error the user sees, or they retry and a
     // second revision is written for a change that already landed.
     try {
-      await auditLogger.logRequest(req, 'cms.page.seo_updated', 'page_meta', key, {
+      await auditLogger.logRequest(req, AUDIT.CMS_PAGE_SEO_UPDATED, 'page_meta', key, {
         changed: SEO_FIELDS.filter((f) => (row.seo || {})[f] !== next[f]),
       });
     } catch (logErr) {
@@ -314,7 +315,7 @@ const publish = async (req, res) => {
     if (writeErr) throw writeErr;
 
     try {
-      await auditLogger.logRequest(req, 'cms.page.published', 'cms', key, {});
+      await auditLogger.logRequest(req, AUDIT.CMS_PAGE_PUBLISHED, 'cms', key, {});
     } catch (logErr) {
       console.error('[pages.publish] audit log failed (publish was kept)', logErr);
     }

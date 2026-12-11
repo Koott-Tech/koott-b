@@ -5,6 +5,7 @@
  * Uses HMAC with timestamp and nonce.
  */
 
+const AUDIT = require('../utils/auditActions').A; // every audit action, one list (AD-20)
 const env = require('../config/env');
 const crypto = require('crypto');
 
@@ -115,7 +116,7 @@ const requireRequestSignature = (req, res, next) => {
       userId: req.user?.id || 'unknown',
       userEmail: req.user?.email || 'unknown',
       userRole: req.user?.role || 'unknown',
-      action: 'REQUEST_SIGNATURE_INVALID',
+      action: AUDIT.REQUEST_SIGNATURE_INVALID,
       resource: 'admin_route',
       resourceId: null,
       endpoint: req.path || req.url,

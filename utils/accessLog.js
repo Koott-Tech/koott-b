@@ -15,6 +15,7 @@
  * Values are statuses, ids, dates and amounts only: never names, phones, emails or notes.
  */
 const auditLogger = require('./auditLogger');
+const { RECORD_VERBS } = require('./auditActions');
 
 /** Returns the write's promise (always resolves), so a caller may await it before answering. */
 function logAccess(req, { action, resource, resourceId, details }) {
@@ -24,7 +25,8 @@ function logAccess(req, { action, resource, resourceId, details }) {
       userId: u.id || null,
       userEmail: u.email || null,
       userRole: u.role || null,
-      action: `RECORD_${String(action).toUpperCase()}`,
+      // utils/auditActions.js lists the verbs (AD-20); an unlisted one is still written.
+      action: RECORD_VERBS[action] || `RECORD_${String(action).toUpperCase()}`,
       resource,
       resourceId: resourceId ? String(resourceId) : null,
       endpoint: req.originalUrl,

@@ -6,6 +6,8 @@
  */
 
 const { supabaseAdmin } = require('../config/supabase');
+const env = require('../config/env');
+const auditActions = require('./auditActions');
 
 /**
  * Redact PII from audit log object
@@ -130,6 +132,12 @@ class AuditLogger {
     userAgent
   }) {
     try {
+      // Every action is listed in utils/auditActions.js (AD-20), which decides how long it is
+      // kept; a test scans every write. An unlisted one is still written (a record is never
+      // dropped) and said once here, so it can be added to the list.
+      if (!auditActions.isKnown(action)) {
+        console.warn(`⚠️ Audit action not in utils/auditActions.js: ${String(action).slice(0, 60)} (kept ${env.AUDIT_LOG_RETENTION_DAYS} days as a general entry)`);
+      }
       // Handle null userId for failed authentication attempts
       // For failed logins, userId will be null, but we still want to log the attempt
       // If user_id column has NOT NULL constraint, we'll skip the insert but log to console

@@ -1,3 +1,4 @@
+const AUDIT = require('../utils/auditActions').A; // every audit action, one list (AD-20)
 const { supabaseAdmin } = require('../config/supabase');
 const { 
   successResponse, 
@@ -69,7 +70,7 @@ const createAdmin = async (req, res) => {
     }
 
     // SECURITY FIX: Audit log admin creation (with error handling for resilience)
-    auditLogger.logRequest(req, 'CREATE_ADMIN', 'user', user.id, {
+    auditLogger.logRequest(req, AUDIT.CREATE_ADMIN, 'user', user.id, {
       target_user_email: user.email,
       target_user_role: user.role,
       created_by: req.user.id,
@@ -312,7 +313,7 @@ const deleteUser = async (req, res) => {
     console.log(`   ✅ Deleted user account`);
 
     // SECURITY FIX: Audit log user deletion (with error handling for resilience)
-    auditLogger.logRequest(req, 'DELETE_USER', 'user', userId, {
+    auditLogger.logRequest(req, AUDIT.DELETE_USER, 'user', userId, {
       target_user_email: deletedUserEmail,
       target_user_role: deletedUserRole,
       deleted_by: req.user.id,
@@ -654,7 +655,7 @@ const systemMaintenance = async (req, res) => {
     }
 
     // SECURITY FIX: Audit log maintenance operations (with error handling for resilience)
-    auditLogger.logRequest(req, 'SYSTEM_MAINTENANCE', 'system', null, {
+    auditLogger.logRequest(req, AUDIT.SYSTEM_MAINTENANCE, 'system', null, {
       maintenance_action: action,
       performed_by: req.user.id,
       performed_by_email: req.user.email,
