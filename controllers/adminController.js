@@ -3860,6 +3860,10 @@ function sessionChanges(before, after, revertOf = null, via = 'edit') {
   return list;
 }
 
+/** True when a session's session_notes are the therapist's (completed, or notes + report). */
+const holdsTherapistNotes = (session) => Boolean(session) && (session.status === 'completed'
+  || require('../utils/privateNotes').splitSessionNotes(session.session_notes).hasSeparator);
+
 const updateSession = async (req, res) => {
   try {
     const { sessionId } = req.params;
@@ -4229,7 +4233,11 @@ const updateSession = async (req, res) => {
     }
     if (notes !== undefined) updateData.notes = notes || null;
     if (summary !== undefined) updateData.summary = summary || null;
-    if (session_notes !== undefined) updateData.session_notes = session_notes || null;
+    // A therapist's notes are never overwritten from a staff form (story 11.1, requirement 3):
+    // once the session is completed, or its session_notes hold the therapist's notes and
+    // report, a staff edit's session_notes is ignored (staff answers never carry them, so
+    // the form would send them back empty).
+    if (session_notes !== undefined && !holdsTherapistNotes(currentSession)) updateData.session_notes = session_notes || null;
     if (session_summary !== undefined) updateData.session_summary = session_summary || null;
     if (report !== undefined) updateData.report = report || null;
     if (scheduleChanged) {

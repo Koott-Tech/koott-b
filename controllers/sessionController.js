@@ -2251,9 +2251,11 @@ const completeSession = async (req, res) => {
     const updateData = {
       status: 'completed',
       summary: (summary && summary.trim()) || '',
-      summary_notes: (summary_notes && summary_notes.trim()) || '',
       updated_at: new Date().toISOString()
     };
+    // An empty summary_notes (useBookingActions sends '') leaves stored private notes as they
+    // are: no staff save wipes a therapist's notes (story 11.1, requirement 3).
+    if (summary_notes && String(summary_notes).trim()) updateData.summary_notes = String(summary_notes).trim();
 
     // Add completion_date if provided (for finance dashboard filtering)
     // If not provided, use scheduled_date as default

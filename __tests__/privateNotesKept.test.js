@@ -1,0 +1,143 @@
+/**
+ * Story 11.1, requirements 3 and 6 (SB-05, SB-16): what counts as a therapist's private notes
+ * (utils/privateNotes), and that no save without them wipes them:
+ *   - a staff edit (admin or finance PUT /sessions/:id) that sends session_notes for a
+ *     completed session leaves the stored session_notes unchanged;
+ *   - a staff completion (POST /api/admin/sessions/:id/complete) with an empty summary_notes,
+ *     as useBookingActions sends, leaves stored private notes unchanged;
+ *   - a therapist update or completion that sends no private notes leaves them unchanged.
+ *
+ * The real server.js app on the in-memory fake Supabase. No network.
+ */
+jest.mock('dotenv', () => ({ config: () => ({ parsed: {} }) }));
+jest.mock('../config/supabase', () => require('./support/fakeSupabase.cjs').mockModule());
+
+const request = require('supertest');
+const jwt = require('jsonwebtoken');
+const fake = require('./support/fakeSupabase.cjs');
+const { loadServer, listen, close } = require('./support/serverApp.cjs');
+
+const app = loadServer(require);
+let srv;
+beforeAll(async () => { srv = await listen(app); });
+afterAll(() => close(srv));
+
+const pn = require('../utils/privateNotes');
+const { globalCache } = require('../utils/cache');
+
+const id = (n) => `0e2e1200-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const ADMIN = id(1);
+const FINANCE = id(2);
+const THERAPIST = id(3);
+const CLIENT = id(4);
+const S = { done: id(11), sep: id(12), booked: id(13), sn: id(14) };
+
+const SEP = '\n\n--- Report ---\n';
+
+function seed() {
+  fake.reset({
+    users: [
+      { id: ADMIN, email: 'a@e2e.test', role: 'admin', is_active: true },
+      { id: FINANCE, email: 'f@e2e.test', role: 'finance', is_active: true },
+    ],
+    clients: [{ id: CLIENT, first_name: 'C', last_name: 'One' }],
+    psychologists: [{ id: THERAPIST, first_name: 'T', last_name: 'One', email: 't@e2e.test', is_active: true }],
+    sessions: [
+      { id: S.done, client_id: CLIENT, psychologist_id: THERAPIST, status: 'completed', scheduled_date: '2026-11-02', scheduled_time: '10:00:00', session_notes: `PRIV note${SEP}RPT report`, report: 'RPT report', summary: 'SUM' },
+      { id: S.sep, client_id: CLIENT, psychologist_id: THERAPIST, status: 'booked', scheduled_date: '2026-12-22', scheduled_time: '10:00:00', session_notes: `PRIV reverted${SEP}RPT reverted` },
+      { id: S.booked, client_id: CLIENT, psychologist_id: THERAPIST, status: 'booked', scheduled_date: '2026-12-21', scheduled_time: '10:00:00', session_notes: 'booking note' },
+      { id: S.sn, client_id: CLIENT, psychologist_id: THERAPIST, status: 'booked', scheduled_date: '2026-12-23', scheduled_time: '10:00:00', summary_notes: 'PRIV summary notes', session_notes: null },
+    ],
+  });
+}
+beforeEach(() => { seed(); globalCache.clear(); });
+
+const token = (userId, role) => jwt.sign({ userId, role, iat_ms: Date.now(), jti: `${role}-kept` }, process.env.JWT_SECRET, { algorithm: 'HS256', expiresIn: '1h' });
+const as = (method, path, userId, role, body) => request(srv)[method](path)
+  .set('Authorization', `Bearer ${token(userId, role)}`)
+  .set('Origin', 'http://localhost:3000')
+  .send(body || {});
+const row = (sid) => fake.rows('sessions').find((s) => s.id === sid);
+
+describe('utils/privateNotes', () => {
+  test('summary_notes first, else the part before the separator, else all of a completed session\'s notes', () => {
+    expect(pn.privateNotesOf({ summary_notes: ' a ', session_notes: `b${SEP}c`, status: 'completed' })).toBe('a');
+    expect(pn.privateNotesOf({ summary_notes: '', session_notes: `b${SEP}c`, status: 'booked' })).toBe('b');
+    expect(pn.privateNotesOf({ session_notes: 'whole', status: 'completed' })).toBe('whole');
+    expect(pn.privateNotesOf({ session_notes: 'booking note', status: 'booked' })).toBeNull();
+    expect(pn.privateNotesOf({ session_notes: `${SEP.trimStart()}only report`, status: 'completed' })).toBe(`${SEP.trimStart()}only report`.trim());
+    expect(pn.privateNotesOf(null)).toBeNull();
+  });
+
+  test('withoutPrivateNotes keeps the report as `report`, drops session_notes when it held notes', () => {
+    expect(pn.withoutPrivateNotes({ id: 1, status: 'completed', session_notes: `p${SEP}r`, summary_notes: 'x', report: null }))
+      .toEqual({ id: 1, status: 'completed', report: 'r' });
+    expect(pn.withoutPrivateNotes({ status: 'completed', session_notes: 'p' })).toEqual({ status: 'completed' });
+    expect(pn.withoutPrivateNotes({ status: 'booked', session_notes: 'booking note' })).toEqual({ status: 'booked', session_notes: 'booking note' });
+    expect(pn.withoutPrivateNotes({ status: 'completed', session_notes: 'p' }, { flag: true })).toEqual({ status: 'completed', has_private_notes: true });
+    expect(pn.withoutPrivateNotes({ status: 'booked', session_notes: null, summary_notes: null }, { flag: true })).toEqual({ status: 'booked', session_notes: null, has_private_notes: false });
+  });
+
+  test('finance: no summary, session_summary, report, feedback or client_feedback on a session row', () => {
+    const out = pn.withoutPrivateNotes({ id: 1, scheduled_date: 'd', summary: 's', session_summary: 's', report: 'r', feedback: 'f', client_feedback: 'f', price: 1 }, { finance: true });
+    expect(out).toEqual({ id: 1, scheduled_date: 'd', price: 1 });
+    // a dashboard's own `summary` object is not a session row
+    expect(pn.deepWithoutPrivateNotes({ summary: { total: 3 } }, { finance: true })).toEqual({ summary: { total: 3 } });
+  });
+
+  test('deep: nested rows at any depth; dates and non-session objects untouched', () => {
+    const when = new Date('2026-01-01T00:00:00Z');
+    const body = { success: true, data: { when, sessions: [{ id: 1, status: 'completed', session_notes: 'p', client: { name: 'n' } }] } };
+    const out = pn.deepWithoutPrivateNotes(body);
+    expect(out.data.sessions[0]).toEqual({ id: 1, status: 'completed', client: { name: 'n' } });
+    expect(out.data.when).toBe(when);
+  });
+
+  test('composeSessionNotes: notes, separator, report; either alone', () => {
+    expect(pn.composeSessionNotes('n', 'r')).toBe(`n${SEP}r`);
+    expect(pn.composeSessionNotes('', 'r')).toBe('r');
+    expect(pn.composeSessionNotes('n', '')).toBe('n');
+    expect(pn.composeSessionNotes('', '')).toBeNull();
+  });
+});
+
+describe('no staff save wipes a therapist\'s notes', () => {
+  test('admin edit of a completed session sending session_notes: stored notes unchanged, other fields saved', async () => {
+    const res = await as('put', `/api/admin/sessions/${S.done}`, ADMIN, 'admin', { session_notes: '', notes: 'booking note 2' });
+    expect(res.status).toBe(200);
+    expect(row(S.done).session_notes).toBe(`PRIV note${SEP}RPT report`);
+    expect(row(S.done).notes).toBe('booking note 2');
+  });
+
+  test('finance edit of a completed session sending session_notes: unchanged', async () => {
+    const res = await as('put', `/api/finance/sessions/${S.done}`, FINANCE, 'finance', { session_notes: 'overwritten' });
+    expect(res.status).toBe(200);
+    expect(row(S.done).session_notes).toBe(`PRIV note${SEP}RPT report`);
+  });
+
+  test('a reverted session whose notes hold the therapist\'s notes and report: unchanged', async () => {
+    const res = await as('put', `/api/admin/sessions/${S.sep}`, ADMIN, 'admin', { session_notes: '' });
+    expect(res.status).toBe(200);
+    expect(row(S.sep).session_notes).toBe(`PRIV reverted${SEP}RPT reverted`);
+  });
+
+  test('a booked session\'s booking notes: staff still edit them (today)', async () => {
+    const res = await as('put', `/api/admin/sessions/${S.booked}`, ADMIN, 'admin', { session_notes: 'new booking note' });
+    expect(res.status).toBe(200);
+    expect(row(S.booked).session_notes).toBe('new booking note');
+  });
+
+  test('admin completion with an empty summary_notes: stored private notes unchanged', async () => {
+    const res = await as('post', `/api/admin/sessions/${S.sn}/complete`, ADMIN, 'admin', { summary: 'SUM new', report: 'RPT new', summary_notes: '' });
+    expect(res.status).toBe(200);
+    expect(row(S.sn)).toMatchObject({ status: 'completed', summary_notes: 'PRIV summary notes', report: 'RPT new' });
+    expect(JSON.stringify(res.body)).not.toMatch(/PRIV/);
+  });
+
+  test('admin completion with summary_notes: written, as today, and not echoed back', async () => {
+    const res = await as('post', `/api/admin/sessions/${S.booked}/complete`, ADMIN, 'admin', { summary: 'S', report: 'R', summary_notes: 'PRIV staff written' });
+    expect(res.status).toBe(200);
+    expect(row(S.booked).summary_notes).toBe('PRIV staff written');
+    expect(JSON.stringify(res.body)).not.toMatch(/PRIV/);
+  });
+});

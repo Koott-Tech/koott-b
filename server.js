@@ -387,10 +387,13 @@ app.use('/api/clients', clientRoutes);
 app.use('/api/psychologists', psychologistRoutes);
 app.use('/api/sessions', sessionRoutes);
 app.use('/api/user-sessions', sessionRoutes);
-// Staff dashboards: no password hash / OAuth token ever leaves in a response (utils/helpers).
+// Staff dashboards: no password hash / OAuth token ever leaves in a response (utils/helpers),
+// no answer carries a therapist's private notes, and finance's carry no clinical field
+// (story 11.1, requirement 3; SB-05; utils/privateNotes).
 ['/api/admin', '/api/superadmin', '/api/finance', '/api/marketing', '/api/tasks', '/api/leads', '/api/people', '/api/teams',
   '/api/documents', '/api/safety', '/api/training', '/api/blog-calendar', '/api/careers/admin', '/api/refunds']
-  .forEach((p) => app.use(p, require('./utils/helpers').stripSecretsFromResponses));
+  .forEach((p) => app.use(p, require('./utils/helpers').stripSecretsFromResponses,
+    require('./utils/privateNotes').answersWithoutPrivateNotes({ finance: p === '/api/finance' })));
 app.use('/api/admin/event-registrations', require('./middleware/auth').authenticateToken, require('./utils/staffRoles').allowRoles('marketing', 'operations'), eventRegistrationsAdminRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/superadmin', superadminRoutes);
