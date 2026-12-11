@@ -1,6 +1,30 @@
+/**
+ * Email codes (registration, password reset, email change): 6 digits from crypto.randomInt,
+ * 15 minutes, 5 tries. Only an HMAC of the code is stored, in email_verifications.otp_hash
+ * (story 10.3, requirement 8; SB-24; migration 0045), as utils/phoneVerification.js does: no
+ * row holds the plain code, and a resend makes a new code (the old one cannot be read back),
+ * keeping the row's tries and expiry. The old `otp` column is no longer written or read.
+ * Logs carry no email and no code (AD-21).
+ */
+const crypto = require('crypto');
+const env = require('../config/env');
+const logger = require('./logger');
 const { supabaseAdmin } = require('../config/supabase');
 const emailService = require('./emailService');
-const { successResponse, errorResponse } = require('./helpers');
+
+// Derived from JWT_SECRET but distinct from the login and phone keys.
+const codeKey = () => crypto.createHash('sha256').update(`${env.JWT_SECRET}:email-verification`).digest();
+
+/** The stored form of a code: HMAC-SHA256 over the address (lower-cased) and the code. */
+const hashCode = (email, code) => crypto
+  .createHmac('sha256', codeKey())
+  .update(`${String(email || '').trim().toLowerCase()}:${String(code || '')}`)
+  .digest('hex');
+
+const sameHash = (a, b) => {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length || !/^[0-9a-f]+$/i.test(a)) return false;
+  return crypto.timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'));
+};
 
 class EmailVerificationService {
   constructor() {
@@ -9,12 +33,14 @@ class EmailVerificationService {
     this.MAX_ATTEMPTS = 5;
   }
 
-  /**
-   * Generate a random 6-digit OTP
-   * @returns {string} 6-digit OTP
-   */
+  /** A random 6-digit code (crypto.randomInt; leading zeros kept). */
   generateOTP() {
-    return Math.floor(100000 + Math.random() * 900000).toString();
+    return String(crypto.randomInt(0, 1000000)).padStart(this.OTP_LENGTH, '0');
+  }
+
+  /** The HMAC stored in otp_hash for this address and code. */
+  hashOTP(email, code) {
+    return hashCode(email, code);
   }
 
   /**
@@ -45,106 +71,80 @@ class EmailVerificationService {
 
   async sendOTP(email, verificationType = 'registration', userRole = 'client') {
     try {
-      const maskedEmail = this.maskEmail(email);
-      console.log(`📧 Sending OTP to ${maskedEmail} for ${verificationType} verification`);
+      logger.info({ event: 'email-code.send', verificationType }, 'Sending an email code');
 
-      // Check if there's an active verification for this email
-      // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
-      const { data: existingVerification } = await supabaseAdmin
+      // The address's active code, if any: a resend keeps its tries and its expiry (as when
+      // the same row was re-sent), but gets a new code.
+      const { data: existing } = await supabaseAdmin
         .from('email_verifications')
-        .select('*')
+        .select('id, attempts, expires_at, verification_type')
         .eq('email', email)
         .eq('is_verified', false)
         .gt('expires_at', new Date().toISOString())
         .order('created_at', { ascending: false })
         .limit(1)
-        .single();
+        .maybeSingle();
 
-      if (existingVerification) {
-        // Check if user has exceeded max attempts
-        if (existingVerification.attempts >= this.MAX_ATTEMPTS) {
-          return {
-            success: false,
-            message: 'Maximum verification attempts exceeded. Please try again later.',
-            error: 'MAX_ATTEMPTS_EXCEEDED'
-          };
-        }
-
-        // Use existing OTP if still valid
-        const otp = existingVerification.otp;
-        console.log(`🔄 Using existing OTP for ${email}`);
-        
-        // Send email with existing OTP
-        await this.sendOTPEmail(email, otp, verificationType, userRole);
-        
+      if (existing && existing.attempts >= this.MAX_ATTEMPTS) {
         return {
-          success: true,
-          message: 'OTP sent successfully',
-          data: { email, expiresAt: existingVerification.expires_at }
+          success: false,
+          message: 'Maximum verification attempts exceeded. Please try again later.',
+          error: 'MAX_ATTEMPTS_EXCEEDED'
         };
       }
 
-      // Generate new OTP
+      const carry = existing && existing.verification_type === verificationType ? existing : null;
       const otp = this.generateOTP();
-      const expiresAt = new Date(Date.now() + this.OTP_EXPIRY_MINUTES * 60 * 1000);
+      const expiresAt = carry && carry.expires_at
+        ? carry.expires_at
+        : new Date(Date.now() + this.OTP_EXPIRY_MINUTES * 60 * 1000).toISOString();
 
-      // Clean up any expired verifications for this email
-      // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
-      await supabaseAdmin
-        .from('email_verifications')
-        .delete()
-        .eq('email', email)
-        .eq('is_verified', false)
-        .lt('expires_at', new Date().toISOString());
-
-      // Also clean up any other unverified verifications for this email to ensure uniqueness
-      // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
+      // One unverified code per address: the old one (and any expired one) is deleted, so it
+      // can no longer be used or read back.
       await supabaseAdmin
         .from('email_verifications')
         .delete()
         .eq('email', email)
         .eq('is_verified', false);
 
-      // Store new verification record
-      // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
       const { data: verification, error: verificationError } = await supabaseAdmin
         .from('email_verifications')
         .insert([{
           email,
-          otp,
+          otp_hash: this.hashOTP(email, otp),
           verification_type: verificationType,
           user_role: userRole,
-          expires_at: expiresAt.toISOString()
+          is_verified: false,
+          attempts: carry ? carry.attempts || 0 : 0,
+          expires_at: expiresAt
         }])
-        .select('*')
+        .select('id, expires_at, attempts')
         .single();
 
-      if (verificationError) {
-        console.error('Error storing verification:', verificationError);
-        throw new Error('Failed to store verification record');
+      if (verificationError || !verification) {
+        logger.error({ event: 'email-code.store-failed', code: verificationError && verificationError.code }, 'Email code not stored');
+        return { success: false, message: 'Failed to send OTP', error: 'SEND_FAILED' };
       }
 
-      // Send OTP email
       await this.sendOTPEmail(email, otp, verificationType, userRole);
+      logger.info({ event: 'email-code.sent', verificationType, resend: !!carry }, 'Email code sent');
 
-      console.log(`✅ OTP sent successfully to ${email}`);
-      
       return {
         success: true,
         message: 'OTP sent successfully',
-        data: { 
-          email, 
+        data: {
+          email,
           expiresAt: verification.expires_at,
           attempts: verification.attempts
         }
       };
 
     } catch (error) {
-      console.error('Error sending OTP:', error);
+      logger.error({ event: 'email-code.send-failed', err: error }, 'Email code could not be sent');
       return {
         success: false,
         message: 'Failed to send OTP',
-        error: error.message
+        error: 'SEND_FAILED'
       };
     }
   }
@@ -157,46 +157,34 @@ class EmailVerificationService {
    * @param {string} userRole - User role
    */
   async sendOTPEmail(email, otp, verificationType, userRole) {
-    try {
-      const subject = this.getEmailSubject(verificationType);
-      const htmlContent = this.getEmailHTML(email, otp, verificationType, userRole);
-      const textContent = this.getEmailText(email, otp, verificationType, userRole);
+    const subject = this.getEmailSubject(verificationType);
+    const htmlContent = this.getEmailHTML(email, otp, verificationType, userRole);
+    const textContent = this.getEmailText(email, otp, verificationType, userRole);
 
-      await emailService.sendEmail({
-        to: email,
-        subject: subject,
-        html: htmlContent,
-        text: textContent
-      });
-
-      console.log(`📧 OTP email sent to ${email}`);
-    } catch (error) {
-      console.error('Error sending OTP email:', error);
-      throw error;
-    }
+    await emailService.sendEmail({
+      to: email,
+      subject: subject,
+      html: htmlContent,
+      text: textContent
+    });
   }
 
   /**
-   * Verify OTP code
-   * @param {string} email - Email address
-   * @param {string} otp - OTP code to verify
-   * @param {string} verificationType - Type of verification
-   * @returns {Promise<Object>} Verification result
+   * Check a code: the address's active row of this type, 5 tries, then its HMAC compared
+   * in constant time. A row from before 0045 (plain `otp`, no otp_hash) matches nothing.
    */
   async verifyOTP(email, otp, verificationType = 'registration') {
     try {
-      console.log(`🔍 Verifying OTP for ${this.maskEmail(email)}`);
-
-      // Find active verification record
-      // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
       const { data: verification, error: verificationError } = await supabaseAdmin
         .from('email_verifications')
-        .select('*')
+        .select('id, otp_hash, attempts')
         .eq('email', email)
         .eq('verification_type', verificationType)
         .eq('is_verified', false)
         .gt('expires_at', new Date().toISOString())
-        .single();
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
 
       if (verificationError || !verification) {
         return {
@@ -206,8 +194,8 @@ class EmailVerificationService {
         };
       }
 
-      // Check if max attempts exceeded
-      if (verification.attempts >= this.MAX_ATTEMPTS) {
+      const attempts = verification.attempts || 0;
+      if (attempts >= this.MAX_ATTEMPTS) {
         return {
           success: false,
           message: 'Maximum verification attempts exceeded',
@@ -215,56 +203,51 @@ class EmailVerificationService {
         };
       }
 
-      // Increment attempts
-      // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
       await supabaseAdmin
         .from('email_verifications')
-        .update({ attempts: verification.attempts + 1 })
+        .update({ attempts: attempts + 1 })
         .eq('id', verification.id);
 
-      // Verify OTP
-      if (verification.otp !== otp) {
+      if (!sameHash(verification.otp_hash, this.hashOTP(email, String(otp || '').trim()))) {
         return {
           success: false,
           message: 'Invalid OTP code',
           error: 'INVALID_OTP',
-          attemptsLeft: this.MAX_ATTEMPTS - (verification.attempts + 1)
+          attemptsLeft: this.MAX_ATTEMPTS - (attempts + 1)
         };
       }
 
-      // Mark as verified
-      // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
       const { error: updateError } = await supabaseAdmin
         .from('email_verifications')
-        .update({ 
+        .update({
           is_verified: true,
           verified_at: new Date().toISOString()
         })
         .eq('id', verification.id);
 
       if (updateError) {
-        console.error('Error updating verification:', updateError);
-        throw new Error('Failed to update verification status');
+        logger.error({ event: 'email-code.mark-failed', code: updateError.code }, 'Email code not marked verified');
+        return { success: false, message: 'Failed to verify OTP', error: 'VERIFY_FAILED' };
       }
 
-      console.log(`✅ Email verified successfully for ${email}`);
+      logger.info({ event: 'email-code.verified', verificationType }, 'Email code verified');
 
       return {
         success: true,
         message: 'Email verified successfully',
-        data: { 
-          email, 
+        data: {
+          email,
           verifiedAt: new Date().toISOString(),
           verificationType
         }
       };
 
     } catch (error) {
-      console.error('Error verifying OTP:', error);
+      logger.error({ event: 'email-code.verify-failed', err: error }, 'Email code could not be checked');
       return {
         success: false,
         message: 'Failed to verify OTP',
-        error: error.message
+        error: 'VERIFY_FAILED'
       };
     }
   }
