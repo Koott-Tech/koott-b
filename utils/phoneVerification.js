@@ -22,9 +22,10 @@
  *
  * TESTING PHASE — PHONE_OTP_ANY_NUMBER=true: every number skips WhatsApp and takes
  * PHONE_OTP_TEST_CODE, so testers can book with their own numbers. A number verified
- * this way is marked "dummy" but still signs straight into the account holding it
- * (demo decision: anyone who knows a number and the test code can open that
- * account). Turn it off before launch.
+ * this way is marked "dummy" and opens no existing account (story 10.3, SB-09): a number
+ * with an account answers 409 PHONE_NEEDS_REAL_CODE (utils/bookingAccounts.js); a new
+ * number still creates one. None of these bypass settings can start against a production
+ * Supabase project (config/env.js, PRODUCTION_SUPABASE_REFS).
  *
  * CHANNELS — /send takes channel 'whatsapp' (default) or 'sms'. SMS has no provider
  * yet: test numbers and the testing phase take the test code as usual, and any
@@ -173,7 +174,7 @@ async function verifyCode(rawPhone, rawCode) {
   }
   if (anyNumber()) {
     if (code !== testCode()) return fail(400, 'That code does not match. Retry again.');
-    // Not proof the person holds the number; marked, but it still signs in (demo decision).
+    // Not proof the person holds the number: marked, so it opens no existing account (10.3).
     return { ok: true, phone, dummy: true, token: jwt.sign({ purpose: TOKEN_PURPOSE, phone, dummy: true }, secret(), { expiresIn: TOKEN_TTL }) };
   }
 

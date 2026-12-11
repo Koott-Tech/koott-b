@@ -9,6 +9,9 @@
  *        -> { phone, token } plus one of (token: the phone token for create-account)
  *           { found: true, auth, name }  number already on a client: signed in (auth: { user };
  *                                        the session is the koott_session cookie, story 10.2)
+ *           409 PHONE_NEEDS_REAL_CODE    the testing-phase code (PHONE_OTP_ANY_NUMBER) on a
+ *                                        number that has an account: no session, no account
+ *                                        details (story 10.3)
  *           { attached: true }           signed-in client (cookie or Bearer): number saved to them
  *           { found: false }             new visitor: kept as a lead
  *   POST /api/phone-verification/create-account
@@ -25,7 +28,7 @@ const env = require('../config/env');
 const express = require('express');
 const { signedInClaims, setSessionCookie, wantsRemember } = require('../utils/sessionCookie');
 const rateLimit = require('express-rate-limit');
-const { sendCode, verifyCode, phoneFromToken } = require('../utils/phoneVerification');
+const { sendCode, verifyCode, phoneFromToken, isDummyToken } = require('../utils/phoneVerification');
 const { afterVerified, createAccount, resolveAge, MIN_AGE, MAX_AGE } = require('../utils/bookingAccounts');
 const { recordLeadAttribution } = require('../analytics/analytics.service');
 
@@ -86,6 +89,7 @@ router.post('/verify', limiter(20), async (req, res) => {
     const account = await afterVerified(result.phone, {
       signedInUserId: await signedInClientUserId(req),
       psychologistId: uuidOrNull(req.body?.psychologistId),
+      dummy: result.dummy === true,
     });
     if (account.ok === false) return reply(res, account);
     // A verified number is a lead: remember which visit it came from (not awaited).
@@ -126,7 +130,9 @@ router.post('/create-account', limiter(10), async (req, res) => {
       gender: req.body?.gender,
       yearOfBirth: req.body?.yearOfBirth,
       psychologistId: uuidOrNull(req.body?.psychologistId),
+      dummy: isDummyToken(req.body?.phoneToken),
     });
+    if (result.refused) return reply(res, result.refused);
     if (result.invalid === 'age') {
       return res.status(400).json({ success: false, code: 'AGE_REQUIRED', message: ageMessage });
     }

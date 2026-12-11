@@ -111,13 +111,26 @@ async function updateClient(clientId, fields) {
 }
 
 /**
+ * The testing-phase code (PHONE_OTP_ANY_NUMBER) proves nothing about who holds a number, so
+ * it opens no existing account (story 10.3, requirement 1; SB-09): no session, no account
+ * details, only this answer. Reserved PHONE_OTP_TEST_NUMBERS and real codes are unchanged.
+ */
+const NEEDS_REAL_CODE = Object.freeze({
+  ok: false,
+  status: 409,
+  code: 'PHONE_NEEDS_REAL_CODE',
+  message: 'This number already has a Koott account. Please verify it with a real code to sign in, or log in with your email.',
+});
+
+/**
  * Right after a code is verified. Returns extra fields for the /verify response:
  *   { found: true, auth, name }  — signed in to the account holding the number
  *   { attached: true }            — number added to the signed-in client
  *   { found: false }              — new visitor, kept as a lead
- *   { ok: false, status, message } on a conflict
+ *   { ok: false, status, message } on a conflict, or (dummy: the testing-phase code) when
+ *                                  the number already has an account: NEEDS_REAL_CODE
  */
-async function afterVerified(phone, { signedInUserId = null, psychologistId = null } = {}) {
+async function afterVerified(phone, { signedInUserId = null, psychologistId = null, dummy = false } = {}) {
   if (signedInUserId) {
     const { data: me } = await supabaseAdmin
       .from('clients').select('id, first_name, last_name').eq('user_id', signedInUserId).maybeSingle();
@@ -140,8 +153,10 @@ async function afterVerified(phone, { signedInUserId = null, psychologistId = nu
     }
   }
 
-  // An existing number always signs straight in, the testing-phase code included.
+  // An existing number signs straight in with a real code (or a reserved test number); the
+  // testing-phase code opens no existing account (story 10.3).
   const client = await findClientByPhone(phone);
+  if (client && dummy) return { ...NEEDS_REAL_CODE };
   if (client) {
     updateClient(client.id, { phone_verified_at: now() });
     const name = displayName(client);
@@ -175,10 +190,12 @@ function resolveAge({ age, yearOfBirth } = {}) {
 
 /**
  * Create the client account for a verified number from "About yourself" and sign
- * them in. Returns { auth, created }, { conflict: 'email' } or { invalid: 'age' }.
+ * them in. Returns { auth, created }, { conflict: 'email' } or { invalid: 'age' }; with
+ * dummy (a phone token from the testing-phase code) and a number that has an account
+ * meanwhile, NEEDS_REAL_CODE instead of signing in (story 10.3).
  */
 async function createAccount({
-  phone, name, email, age, emergency, gender, yearOfBirth, psychologistId,
+  phone, name, email, age, emergency, gender, yearOfBirth, psychologistId, dummy = false,
 }) {
   const cleanEmail = String(email).trim().toLowerCase();
   const cleanName = String(name).trim().slice(0, 120);
@@ -193,8 +210,10 @@ async function createAccount({
     psychologist_id: psychologistId
   };
 
-  // Someone may have created the account for this number meanwhile — just sign in.
+  // Someone may have created the account for this number meanwhile — just sign in, unless
+  // the number was "verified" with the testing-phase code.
   const holder = await findClientByPhone(phone);
+  if (holder && dummy) return { refused: { ...NEEDS_REAL_CODE } };
   if (holder) {
     saveLead(phone, { ...leadDetails, status: 'account', client_id: holder.id, existing_account: true });
     return { auth: signIn(holder), created: false };
@@ -281,4 +300,4 @@ async function createAccount({
   return { auth: signIn({ ...client, user }), created: true };
 }
 
-module.exports = { findClientByPhone, afterVerified, createAccount, saveLead, markLeadBooked, resolveAge, MIN_AGE, MAX_AGE };
+module.exports = { findClientByPhone, afterVerified, createAccount, saveLead, markLeadBooked, resolveAge, MIN_AGE, MAX_AGE, NEEDS_REAL_CODE };

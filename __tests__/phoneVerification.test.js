@@ -3,8 +3,9 @@
  * utils/bookingAccounts.js):
  *   - /send takes a channel: 'whatsapp' or 'sms'. SMS works with the test code in
  *     test mode and is 503 SMS_UNAVAILABLE otherwise.
- *   - a verified number that already has an account always signs straight in,
- *     the testing-phase code included (no SIGN_IN_REQUIRED).
+ *   - a verified number that already has an account signs straight in with a real code;
+ *     the testing-phase code opens no existing account (story 10.3: 409
+ *     PHONE_NEEDS_REAL_CODE, no session; phoneBypassClosed.test.js has the HTTP cases).
  *   - the About form's age (year of birth) is required, 16–120.
  */
 
@@ -87,14 +88,19 @@ describe('send channel', () => {
 });
 
 describe('auto-login for existing numbers', () => {
-  it('a dummy-verified existing number signs in from verify', async () => {
+  it('a dummy-verified existing number opens no account (story 10.3)', async () => {
     process.env.PHONE_OTP_ANY_NUMBER = 'true';
     const verified = await verifyCode('9876543210', '123456');
     expect(verified.dummy).toBe(true);
     tables.clients = [existingClient];
-    const result = await afterVerified(verified.phone, {});
+    const result = await afterVerified(verified.phone, { dummy: true });
+    expect(result).toEqual({ ok: false, status: 409, code: 'PHONE_NEEDS_REAL_CODE', message: expect.stringMatching(/already has a Koott account/) });
+  });
+
+  it('a really verified existing number signs in from verify', async () => {
+    tables.clients = [existingClient];
+    const result = await afterVerified('+919876543210', {});
     expect(result.found).toBe(true);
-    expect(result.signInRequired).toBeUndefined();
     expect(result.auth.token).toBeTruthy();
     expect(result.auth.user).toMatchObject({ id: 'U1', role: 'client' });
     expect(result.auth.user.profile.password_hash).toBeUndefined();
@@ -172,21 +178,13 @@ describe('routes', () => {
     expect(r.body.code).toBe('SMS_UNAVAILABLE');
   });
 
-  it('verify then create-account signs an existing number in (test mode)', async () => {
+  it('verify with the test code on an existing number is 409, no session (story 10.3)', async () => {
     process.env.PHONE_OTP_ANY_NUMBER = 'true';
     tables.clients = [existingClient];
     const v = await post('/verify', { phone: '9876543210', code: '123456' });
-    expect(v.status).toBe(200);
-    expect(v.body.data.found).toBe(true);
-    expect(v.body.data.auth.token).toBeUndefined(); // story 10.2: the session is the cookie
-    expect(v.headers['set-cookie'].join(';')).toMatch(/koott_session=/);
-
-    const c = await post('/create-account', {
-      phoneToken: v.body.data.token, name: 'Asha', email: 'asha@example.com', yearOfBirth: new Date().getFullYear() - 30,
-    });
-    expect(c.status).toBe(200);
-    expect(c.body.data.auth.token).toBeUndefined();
-    expect(c.headers['set-cookie'].join(';')).toMatch(/koott_session=/);
+    expect(v.status).toBe(409);
+    expect(v.body).toEqual({ success: false, code: 'PHONE_NEEDS_REAL_CODE', message: expect.any(String) });
+    expect(v.headers['set-cookie'].join(';')).not.toMatch(/koott_session=/);
   });
 
   it('create-account without an age is 400 AGE_REQUIRED', async () => {
