@@ -1966,6 +1966,12 @@ const updateUserRole = async (req, res) => {
       );
     }
 
+    // Nobody changes their own role (story 11.1, requirement 4; SB-13), as
+    // PATCH /api/superadmin/staff/:id/role already answers.
+    if (req.user && String(req.user.id) === String(userId)) {
+      return fail(res, 409, 'You cannot change your own role.', 'OWN_ROLE');
+    }
+
     // CRITICAL FIX: TOCTOU protection - Re-verify admin role from DB before operation
     const { data: freshAdminUser } = await supabaseAdmin
       .from('users')
@@ -1977,6 +1983,12 @@ const updateUserRole = async (req, res) => {
       return res.status(403).json(
         errorResponse('Privilege revoked. Admin access required.')
       );
+    }
+
+    // Only a superadmin makes someone an admin or a superadmin (SB-13): an admin could make
+    // anyone, themselves included, a superadmin. Checked against the fresh row above.
+    if (['admin', 'superadmin'].includes(new_role) && freshAdminUser.role !== 'superadmin') {
+      return fail(res, 403, 'Only a superadmin can grant the admin or superadmin role.', 'FORBIDDEN');
     }
 
     // Check if user exists

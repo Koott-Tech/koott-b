@@ -103,22 +103,23 @@ describe('HR People screen: updatePerson', () => {
 describe('Admin users list: updateUserRole', () => {
   const admin = require('../controllers/adminController');
   const ADMIN = { id: id(1), role: 'admin', email: 'admin@example.com' };
-  const put = async (targetRole, newRole) => {
+  // callerRole: since story 11.1 (SB-13) only a superadmin grants admin or superadmin.
+  const put = async (targetRole, newRole, callerRole = 'admin') => {
     respond.users = (rec) => {
       if (isUpdate(rec)) return { data: { id: id(2), role: newRole } };
-      if (has(rec, 'eq').some((x) => x[2] === ADMIN.id)) return { data: { role: 'admin' } };
+      if (has(rec, 'eq').some((x) => x[2] === ADMIN.id)) return { data: { role: callerRole } };
       return { data: { role: targetRole, email: 'p2@example.com' } };
     };
     const r = res();
     await admin.updateUserRole({
-      user: ADMIN, params: { userId: id(2) }, body: { new_role: newRole },
+      user: { ...ADMIN, role: callerRole }, params: { userId: id(2) }, body: { new_role: newRole },
       originalUrl: `/api/admin/users/${id(2)}/role`, method: 'PUT', headers: {},
     }, r);
     return r;
   };
 
   it('audits a staff role change as resource staff', async () => {
-    const r = await put('finance', 'admin');
+    const r = await put('finance', 'admin', 'superadmin');
     expect(r.statusCode).toBe(200);
     const rows = staffRows();
     expect(rows).toHaveLength(1);
