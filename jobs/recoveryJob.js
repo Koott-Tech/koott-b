@@ -16,6 +16,10 @@ const { supabaseAdmin } = require('../config/supabase');
 const { getSlotLockByOrderId, updateSlotLockStatus } = require('../services/slotLockService');
 const { createSessionFromSlotLock } = require('../services/sessionCreationService');
 const userInteractionLogger = require('../utils/userInteractionLogger');
+const logger = require('../utils/logger');
+
+/** Said once per process: production's slot_locks lacks this job's columns (d68e663). */
+let slotLockSchemaWarned = false;
 
 /**
  * Run recovery job
@@ -51,6 +55,17 @@ const runRecoveryJob = async () => {
       .limit(50); // Process max 50 at a time
 
     if (findError) {
+      // Production's slot_locks lacks client_id, scheduled_date, scheduled_time and
+      // recovery_attempts (koott-b's 0001 has them; 13.4c adds them to production), and
+      // nothing there writes slot locks, so there is nothing to recover: say so once and idle
+      // instead of failing every five minutes (production fix d68e663).
+      if (findError.code === '42703') {
+        if (!slotLockSchemaWarned) {
+          slotLockSchemaWarned = true;
+          logger.warn({ job: 'booking-recovery', code: findError.code }, 'Recovery job idle: slot_locks is missing columns this job needs (13.4c adds them). This is not logged again.');
+        }
+        return { success: true, processed: 0, errors: 0, skipped: true, reason: 'slot_locks schema incomplete' };
+      }
       console.error('❌ Error finding slot locks for recovery:', findError);
       return {
         success: false,
