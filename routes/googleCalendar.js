@@ -1,6 +1,7 @@
 const env = require('../config/env');
 const express = require('express');
-const { publicMessage } = require('../utils/envelope');
+const { publicMessage, fail } = require('../utils/envelope');
+const oauthState = require('../utils/oauthState');
 const { OAuth2Client } = require('google-auth-library');
 const { google } = require('googleapis');
 const { supabaseAdmin } = require('../config/supabase');
@@ -19,6 +20,9 @@ const CALENDAR_SCOPES = [
   'email',
 ];
 
+/** The answer to a missing, altered, expired or another account's state (story 10.1). */
+const CONNECT_EXPIRED = 'This Google Calendar connection has expired or was started from another account. Please connect again.';
+
 /** Only our own callback page may receive the code: http(s)://<host>/auth/google-calendar/callback */
 const isCalendarCallback = (uri) => {
   try {
@@ -32,6 +36,8 @@ const isCalendarCallback = (uri) => {
 // Google sign-in URL for "Connect Google Calendar". Built here with the SAME client
 // that /connect uses to exchange the code — a URL built in the browser with a
 // different client ID (or the site-login redirect) can never be exchanged.
+// It carries a `state` koott-b signs for this therapist, valid 10 minutes (story 10.1;
+// SF-06): Google returns it with the code, koott-f posts both to /connect, which checks it.
 router.get('/auth-url', authenticateToken, requirePsychologist, (req, res) => {
   const redirectUri = req.query.redirect_uri;
   if (!GOOGLE_CLIENT_ID || !GOOGLE_CLIENT_SECRET) {
@@ -45,14 +51,17 @@ router.get('/auth-url', authenticateToken, requirePsychologist, (req, res) => {
     prompt: 'consent',
     include_granted_scopes: true,
     scope: CALENDAR_SCOPES,
+    state: oauthState.sign({ userId: req.user.id, purpose: oauthState.PURPOSES.THERAPIST_CALENDAR }),
   });
   return res.json({ success: true, data: { url } });
 });
 
-// Connect Google Calendar
+// Connect Google Calendar: { code, state, redirect_uri }. The state must be the one
+// /auth-url signed for this therapist, unexpired (story 10.1); anything else is refused with
+// 400 before the code is exchanged, and nothing is stored.
 router.post('/connect', authenticateToken, requirePsychologist, async (req, res) => {
   try {
-    const { code, redirect_uri } = req.body;
+    const { code, state, redirect_uri } = req.body;
     const psychologist_id = req.user.id;
 
     if (!code) {
@@ -60,6 +69,10 @@ router.post('/connect', authenticateToken, requirePsychologist, async (req, res)
         success: false,
         message: 'Authorization code is required'
       });
+    }
+
+    if (!oauthState.verify(state, { purpose: oauthState.PURPOSES.THERAPIST_CALENDAR, userId: psychologist_id })) {
+      return fail(res, 400, CONNECT_EXPIRED, 'OAUTH_STATE_INVALID');
     }
 
     // Exchange authorization code for tokens
