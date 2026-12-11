@@ -27,17 +27,32 @@
  * stops the server at boot. No default names a real host (AD-18): a setting that needs one is
  * required, or defaults to a local address.
  *
- *   check()       problems with the current settings: [{ name, problem }] (never a value)
+ *   check()       problems with the current settings: [{ name, problem }] (never a value),
+ *                 including the local-data rule: with NODE_ENV=development, SUPABASE_URL,
+ *                 NEXT_PUBLIC_SUPABASE_URL and DATABASE_URL must point at a local address,
+ *                 and only NODE_ENV=production may name a production Supabase project
  *   describe(problems)  one line naming them, for the boot log
  *   template()    the text of koott-b/.env.example (`npm run env:example` writes it)
  *   SETTINGS      the declarations, for the template and the tests
  */
 
+/** Addresses a laptop (NODE_ENV=development) may point SUPABASE_URL / DATABASE_URL at. */
+const LOCAL_HOSTS = Object.freeze(['127.0.0.1', 'localhost', '::1', '[::1]', 'host.docker.internal']);
+
+/**
+ * Production Supabase projects (the same refs scripts/wix-backup/load.js and
+ * scripts/live-therapists/load.js refuse). Only NODE_ENV=production may name one.
+ */
+const PRODUCTION_SUPABASE_REFS = Object.freeze(['radviiokxmrzwzwxxssd', 'iylutfwntoqcnqnjdnnp']);
+
+/** The settings that point koott-b at a database: checked against the two lists above. */
+const DATA_SETTINGS = Object.freeze(['SUPABASE_URL', 'NEXT_PUBLIC_SUPABASE_URL', 'DATABASE_URL']);
+
 const S = (group, name, type, opts) => ({ group, name, type, ...opts });
 
 const SETTINGS = Object.freeze([
   // ── Runtime ────────────────────────────────────────────────────────────────────
-  S('Runtime', 'NODE_ENV', 'string', { required: true, doc: 'development on a laptop, test in CI, production on the demo and production servers' }),
+  S('Runtime', 'NODE_ENV', 'string', { required: true, doc: 'development on a laptop, test in CI, production on the demo and production servers. development refuses anything but local data' }),
   S('Runtime', 'PORT', 'port', { default: 5001, doc: 'Port the API listens on' }),
   S('Runtime', 'REGION', 'string', { default: 'unknown', doc: 'Region name shown by GET /health' }),
   S('Runtime', 'TIMEZONE', 'string', { default: 'Asia/Kolkata', doc: 'Time zone of Meet / calendar events' }),
@@ -186,7 +201,6 @@ const SETTINGS = Object.freeze([
 
   // ── Debugging (development) ────────────────────────────────────────────────────
   S('Debugging', 'DEBUG_DB_TIMING', 'flag', { default: false, doc: 'on: database calls and time per request as response headers' }),
-  S('Debugging', 'ENABLE_DEBUG_ROUTES', 'flag', { default: false, doc: 'on (development only): the /api/debug routes' }),
   S('Debugging', 'DEBUG_DB_TRACE', 'flag', { default: false, doc: 'on (with DEBUG_DB_TIMING): log each database call' }),
 ]);
 
@@ -247,7 +261,30 @@ function read(name, source = process.env) {
   return r.ok ? r.value : copyDefault(def.default);
 }
 
-/** Every missing or invalid setting. */
+// ── Local data only on a laptop (SB-20) ──────────────────────────────────────────
+function hostOf(raw) {
+  try { return new URL(String(raw).trim()).hostname.toLowerCase(); } catch (_) { return null; }
+}
+
+/** Problems with where the database settings point, for this NODE_ENV. Never a value. */
+function dataProblems(source = process.env) {
+  const nodeEnv = String(source.NODE_ENV || '').trim();
+  const out = [];
+  DATA_SETTINGS.forEach((name) => {
+    const raw = source[name];
+    if (isUnset(raw)) return;
+    if (nodeEnv !== 'production' && PRODUCTION_SUPABASE_REFS.some((ref) => String(raw).includes(ref))) {
+      out.push({ name, problem: `points at a production Supabase project; only NODE_ENV=production may (NODE_ENV is ${nodeEnv || 'unset'})` });
+      return;
+    }
+    if (nodeEnv === 'development' && !LOCAL_HOSTS.includes(hostOf(raw))) {
+      out.push({ name, problem: `must point at local data in development (${LOCAL_HOSTS.join(', ')})` });
+    }
+  });
+  return out;
+}
+
+/** Every missing or invalid setting, and any database setting a laptop may not use. */
 function check(source = process.env) {
   const problems = [];
   SETTINGS.forEach((def) => {
@@ -259,7 +296,7 @@ function check(source = process.env) {
     const r = PARSERS[def.type](def, raw);
     if (!r.ok) problems.push({ name: def.name, problem: r.problem });
   });
-  return problems;
+  return problems.concat(dataProblems(source));
 }
 
 /** One line naming every problem (names and reasons only, never a value). */
@@ -304,7 +341,10 @@ function template() {
 // ── The export ───────────────────────────────────────────────────────────────────
 const api = {
   SETTINGS,
+  LOCAL_HOSTS,
+  PRODUCTION_SUPABASE_REFS,
   check,
+  dataProblems,
   describe,
   template,
   read,

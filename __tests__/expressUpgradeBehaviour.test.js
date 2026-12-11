@@ -3,7 +3,7 @@
  * table, written on Express 4 against the real server.js (support/serverApp.cjs), so the
  * Express, multer and express-rate-limit upgrades must answer every request as today.
  *
- *   - /api/debug/* (named wildcards in Express 5) and the catch-all 404
+ *   - /api/debug/* (deleted in story 13.4a) and the catch-all 404
  *   - a write sent with no body (Express 5 leaves req.body undefined) → today's validation error
  *   - an async handler that throws → the error handler: 500, generic message, no stack.
  *     On Express 4 the request hung (nothing caught the rejected promise), so that test was
@@ -79,22 +79,14 @@ let ipSeq = 10;
 const nextIp = () => `198.51.100.${ipSeq++}`;
 const from = (r, ip = nextIp()) => r.set('X-Forwarded-For', ip);
 
-describe('debug wildcard and the catch-all 404 answer as today', () => {
-  const DEBUG_404 = { success: false, error: 'Not found', message: 'Debug endpoints are not available in production', code: 'NOT_FOUND' };
-
+describe('debug paths and the catch-all 404 answer as today', () => {
+  // Story 13.4a deleted the debug routes: /api/debug/* is now an unknown path like any other.
   it.each([
     ['get', '/api/debug/'],
     ['get', '/api/debug/users'],
     ['get', '/api/debug/sessions/abc/2026-12-10'],
     ['post', '/api/debug/seed-availability?x=1'],
     ['delete', '/api/debug/clear-test-data'],
-  ])('%s %s → 404 "debug endpoints are not available"', async (method, url) => {
-    const res = await from(request(srv)[method](url));
-    expect(res.status).toBe(404);
-    expect(res.body).toEqual(DEBUG_404);
-  });
-
-  it.each([
     ['get', '/api/debug'],
     ['get', '/api/debugx'],
     ['get', '/api/nope?q=1'],
