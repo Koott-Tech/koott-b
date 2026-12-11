@@ -27,7 +27,7 @@ const config = () => ({
   version: env.META_GRAPH_API_VERSION || 'v26.0',
   enabled: env.META_CAPI_ENABLED,
   testCode: env.META_TEST_EVENT_CODE || null,
-  site: (env.FRONTEND_URL || env.SITE_URL || 'https://koott.in').replace(/\/+$/, ''),
+  site: String(env.FRONTEND_URL || env.SITE_URL || '').replace(/\/+$/, ''),
 });
 
 const sha256 = (v) => crypto.createHash('sha256').update(v).digest('hex');

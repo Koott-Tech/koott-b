@@ -5,7 +5,7 @@
  * double-bookings across all future dates. A slot is "overbooked" when 2+ ACTIVE
  * sessions share the same psychologist_id + scheduled_date + scheduled_time.
  *
- * It emails a report to OVERBOOKING_ALERT_EMAIL (default koottfordeveloper@gmail.com)
+ * It emails a report to OVERBOOKING_ALERT_EMAIL (unset: COMPANY_ADMIN_EMAIL; neither: none sent)
  * ONLY when at least one overbooking is found. If everything is clean, no email is
  * sent (silent success).
  */
@@ -22,7 +22,7 @@ const { toMinutes, sessionMinutesForPackageType } = require('../utils/sessionSlo
 dayjs.extend(utc);
 dayjs.extend(timezone);
 
-const ALERT_EMAIL = env.OVERBOOKING_ALERT_EMAIL || 'koottfordeveloper@gmail.com';
+const ALERT_EMAIL = env.OVERBOOKING_ALERT_EMAIL || env.COMPANY_ADMIN_EMAIL || '';
 const ACTIVE_STATUSES = ['booked', 'rescheduled', 'reschedule_requested', 'confirmed', 'scheduled', 'upcoming'];
 
 class OverbookingCrawlerService {
@@ -40,7 +40,7 @@ class OverbookingCrawlerService {
     cron.schedule('30 5 * * *', async () => {
       await this.run();
     }, { timezone: 'Asia/Kolkata' });
-    console.log(`✅ Overbooking Crawler scheduled (daily 05:30 IST → alerts to ${ALERT_EMAIL})`);
+    console.log(`✅ Overbooking Crawler scheduled (daily 05:30 IST → alerts to ${ALERT_EMAIL || 'nobody: set OVERBOOKING_ALERT_EMAIL'})`);
   }
 
   /**
@@ -186,6 +186,10 @@ class OverbookingCrawlerService {
         return { clashes: 0, scanned };
       }
 
+      if (!ALERT_EMAIL) {
+        console.warn(`⚠️ [OverbookingCrawler] Found ${clashes.length} overbooked slot(s); no OVERBOOKING_ALERT_EMAIL or COMPANY_ADMIN_EMAIL to send them to.`);
+        return { clashes: clashes.length, scanned };
+      }
       console.log(`🚨 [OverbookingCrawler] Found ${clashes.length} overbooked slot(s). Emailing ${ALERT_EMAIL}...`);
       const { pMap, cMap } = await this.hydrate(clashes);
       const html = this.buildEmailHtml(clashes, pMap, cMap, scanned);

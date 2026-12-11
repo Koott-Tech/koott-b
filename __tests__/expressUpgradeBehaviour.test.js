@@ -175,8 +175,10 @@ describe('a throwing handler reaches the error handler: 500, generic message, no
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(200, 1)]);
 const MB = 1024 * 1024;
 
+// From the allowed origin: ALLOWED_ORIGINS is always set since story 13.4a, so the admin
+// routes' CSRF check (middleware/csrf.js) applies, as in production.
 const upload = (url, buf, filename, contentType, fields = {}) => {
-  let r = from(request(srv).post(url).set('Authorization', `Bearer ${marketingToken()}`));
+  let r = from(request(srv).post(url).set('Authorization', `Bearer ${marketingToken()}`).set('Origin', 'http://localhost:3000'));
   Object.entries(fields).forEach(([k, v]) => { r = r.field(k, v); });
   return r.attach('file', buf, { filename, contentType });
 };
@@ -197,6 +199,7 @@ function chunkedUpload(url, buf, filename, contentType, fields = {}) {
         'Content-Type': `multipart/form-data; boundary=${boundary}`,
         'Transfer-Encoding': 'chunked',
         Authorization: `Bearer ${marketingToken()}`,
+        Origin: 'http://localhost:3000',
         'X-Forwarded-For': nextIp(),
       },
     }, (res) => {
@@ -347,11 +350,11 @@ describe('security and rate-limit headers are as today', () => {
   });
 
   it('an allowed origin gets its CORS headers; the general limiter sends draft-6 RateLimit headers', async () => {
-    const res = await from(request(srv).get('/api/no-such-route').set('Origin', 'https://www.koott.in'));
+    const res = await from(request(srv).get('/api/no-such-route').set('Origin', 'http://localhost:3000'));
     expect(res.status).toBe(404);
     expect(res.headers).toMatchObject({
       ...HELMET,
-      'access-control-allow-origin': 'https://www.koott.in',
+      'access-control-allow-origin': 'http://localhost:3000',
       'access-control-allow-credentials': 'true',
       'ratelimit-policy': '500;w=900',
       'ratelimit-limit': '500',

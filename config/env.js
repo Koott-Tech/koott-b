@@ -62,8 +62,8 @@ const SETTINGS = Object.freeze([
   S('Sign-in', 'DEBUG_AUTH', 'flag', { default: false, doc: 'on (development only): log the auth middleware steps' }),
 
   // ── Frontend and CORS ──────────────────────────────────────────────────────────
-  S('Frontend', 'FRONTEND_URL', 'url', { doc: 'koott-f base URL: links in emails and tasks, payment return pages, email header images. Laptop: http://localhost:3000' }),
-  S('Frontend', 'ALLOWED_ORIGINS', 'list', { doc: 'Comma-separated browser origins allowed by CORS and the CSRF check. Laptop: http://localhost:3000' }),
+  S('Frontend', 'FRONTEND_URL', 'url', { required: true, doc: 'koott-f base URL: links in emails and tasks, payment return pages, email header images. Laptop: http://localhost:3000' }),
+  S('Frontend', 'ALLOWED_ORIGINS', 'list', { required: true, doc: 'Comma-separated browser origins allowed by CORS and the CSRF check. Laptop: http://localhost:3000' }),
   S('Frontend', 'FRONTEND_PORT', 'port', { doc: 'Outside production, with FRONTEND_URL unusable: payment pages go to http://localhost:<port>' }),
   S('Frontend', 'SITE_URL', 'url', { doc: 'Public site for email assets and links, if not FRONTEND_URL' }),
   S('Frontend', 'PUBLIC_APP_URL', 'url', { doc: 'Same as SITE_URL (older name); SITE_URL wins' }),

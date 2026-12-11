@@ -3,16 +3,18 @@ const nodemailer = require('nodemailer');
 const { resolveSessionDurationMinutes } = require('./sessionMeetDuration');
 const { clientSessionTime, clientSessionTimeFor } = require('./clientTimeZone');
 
-// Public site base for email assets and links (override with SITE_URL or PUBLIC_APP_URL)
-const PRODUCTION_SITE_URL = (
+// Public site base for email assets and links: SITE_URL, PUBLIC_APP_URL, else FRONTEND_URL
+// (required). No real host is a default (story 13.4a, AD-18).
+const PRODUCTION_SITE_URL = String(
   env.SITE_URL ||
   env.PUBLIC_APP_URL ||
-  'https://www.koott.in'
+  env.FRONTEND_URL || ''
 ).replace(/\/+$/, '');
 
-// Hosted email header images — served from Vercel frontend public folder
-const CLIENT_EMAIL_HEADER_URL = env.CLIENT_EMAIL_HEADER_URL || 'https://koott-f.vercel.app/BookingConfirmationKoott.webp';
-const THERAPIST_EMAIL_HEADER_URL = env.THERAPIST_EMAIL_HEADER_URL || 'https://koott-f.vercel.app/NewKoottBooking.webp';
+// Email header images: koott-f serves them from its public folder (FRONTEND_URL), unless set.
+const FRONTEND_BASE = String(env.FRONTEND_URL || '').replace(/\/+$/, '');
+const CLIENT_EMAIL_HEADER_URL = env.CLIENT_EMAIL_HEADER_URL || `${FRONTEND_BASE}/BookingConfirmationKoott.webp`;
+const THERAPIST_EMAIL_HEADER_URL = env.THERAPIST_EMAIL_HEADER_URL || `${FRONTEND_BASE}/NewKoottBooking.webp`;
 
 // Dark mode styles injected into every session confirmation email <head>
 const DARK_MODE_STYLES = `
@@ -81,11 +83,11 @@ class EmailService {
   addEmailHeaders(mailOptions) {
     return {
       ...mailOptions,
-      replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || 'hey@koott.com',
+      replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || env.EMAIL_USER,
       headers: {
         'Message-ID': `<${Date.now()}-${Math.random().toString(36).substring(7)}@koott.com>`,
         'X-Mailer': 'Koott Platform',
-        'List-Unsubscribe': env.EMAIL_UNSUBSCRIBE_URL || `<mailto:unsubscribe@koott.com>`,
+        ...(env.EMAIL_UNSUBSCRIBE_URL ? { 'List-Unsubscribe': env.EMAIL_UNSUBSCRIBE_URL } : {}),
         ...(mailOptions.headers || {})
       }
     };
@@ -489,9 +491,9 @@ class EmailService {
     const mailOptions = {
       from: {
         name: 'Koott',
-        address: env.EMAIL_FROM || env.EMAIL_USER || 'care@koott.in'
+        address: env.EMAIL_FROM || env.EMAIL_USER
       },
-      replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || 'care@koott.in',
+      replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || env.EMAIL_USER,
       to: to,
       subject: `Koott Booking Confirmed | ${psychologistName.replace(/^Dr\.?\s*/i, '').trim()} | ${scheduledDate.replace(/,?\s*\d{4}$/, '').trim()}`,
       html: `
@@ -649,9 +651,9 @@ class EmailService {
     const mailOptions = {
       from: {
         name: 'Koott',
-        address: env.EMAIL_FROM || env.EMAIL_USER || 'care@koott.in'
+        address: env.EMAIL_FROM || env.EMAIL_USER
       },
-      replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || 'care@koott.in',
+      replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || env.EMAIL_USER,
       to: to,
       subject: `Koott Booking Confirmed${clientName ? ` | ${clientName}` : ''} | ${scheduledDate.replace(/,?\s*\d{4}$/, '').trim()}`,
       html: `
@@ -822,9 +824,9 @@ class EmailService {
     const mailOptions = {
       from: {
         name: 'Koott',
-        address: env.EMAIL_FROM || env.EMAIL_USER || 'care@koott.in'
+        address: env.EMAIL_FROM || env.EMAIL_USER
       },
-      replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || 'care@koott.in',
+      replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || env.EMAIL_USER,
       to: to,
       subject,
       html: `
@@ -1010,9 +1012,9 @@ class EmailService {
     const mailOptions = {
       from: {
         name: 'Koott',
-        address: env.EMAIL_FROM || env.EMAIL_USER || 'care@koott.in'
+        address: env.EMAIL_FROM || env.EMAIL_USER
       },
-      replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || 'care@koott.in',
+      replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || env.EMAIL_USER,
       to: to,
       subject: `Reschedule Request - ${clientName} (${formattedFromDate} → ${formattedToDate})`,
       html: `
@@ -1180,9 +1182,9 @@ class EmailService {
     const mailOptions = {
       from: {
         name: 'Koott',
-        address: env.EMAIL_FROM || env.EMAIL_USER || 'care@koott.in'
+        address: env.EMAIL_FROM || env.EMAIL_USER
       },
-      replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || 'care@koott.in',
+      replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || env.EMAIL_USER,
       to: to,
       subject: `New ${roleLabel} Registered - ${fullName || email}`,
       html: `
@@ -1517,9 +1519,9 @@ class EmailService {
     const mailOptions = {
       from: {
         name: 'Koott',
-        address: env.EMAIL_FROM || env.EMAIL_USER || 'care@koott.in'
+        address: env.EMAIL_FROM || env.EMAIL_USER
       },
-      replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || 'care@koott.in',
+      replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || env.EMAIL_USER,
       to: to,
       subject: `Session Rescheduled - ${newDate} at ${newTime}`,
       html: `
@@ -1748,9 +1750,9 @@ class EmailService {
     const mailOptions = {
       from: {
         name: 'Koott',
-        address: env.EMAIL_FROM || env.EMAIL_USER || 'care@koott.in'
+        address: env.EMAIL_FROM || env.EMAIL_USER
       },
-      replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || 'care@koott.in',
+      replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || env.EMAIL_USER,
       to: to,
       subject: `Free Assessment Confirmed - ${assessmentDate} at ${assessmentTime}`,
       html: `
@@ -1949,9 +1951,9 @@ The Koott Team
     const mailOptions = {
       from: {
         name: 'Koott',
-        address: env.EMAIL_FROM || env.EMAIL_USER || 'care@koott.in'
+        address: env.EMAIL_FROM || env.EMAIL_USER
       },
-      replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || 'care@koott.in',
+      replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || env.EMAIL_USER,
       to: to,
       subject: `Free Assessment Scheduled - ${assessmentDate} at ${assessmentTime}`,
       html: `
@@ -2115,9 +2117,9 @@ The Koott Team
       const mailOptions = {
         from: {
           name: 'Koott',
-          address: env.EMAIL_FROM || env.EMAIL_USER || 'care@koott.in'
+          address: env.EMAIL_FROM || env.EMAIL_USER
         },
-        replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || 'care@koott.in',
+        replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || env.EMAIL_USER,
         to: to,
         subject: subject,
         html: html,
@@ -2160,9 +2162,9 @@ The Koott Team
       const mailOptions = {
         from: {
           name: 'Koott',
-          address: env.EMAIL_FROM || env.EMAIL_USER || 'care@koott.in'
+          address: env.EMAIL_FROM || env.EMAIL_USER
         },
-        replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || 'care@koott.in',
+        replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || env.EMAIL_USER,
         to: to,
         subject: 'Session Cancelled',
         html: `
@@ -2331,9 +2333,9 @@ The Koott Team
       const mailOptions = {
         from: {
           name: 'Koott',
-          address: env.EMAIL_FROM || env.EMAIL_USER || 'care@koott.in'
+          address: env.EMAIL_FROM || env.EMAIL_USER
         },
-        replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || 'care@koott.in',
+        replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || env.EMAIL_USER,
         to,
         subject: slotChanged ? 'Session Transferred & Rescheduled' : 'Session Transferred',
         html: `
@@ -2474,9 +2476,9 @@ The Koott Team
       const mailOptions = {
         from: {
           name: 'Koott',
-          address: env.EMAIL_FROM || env.EMAIL_USER || 'care@koott.in'
+          address: env.EMAIL_FROM || env.EMAIL_USER
         },
-        replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || 'care@koott.in',
+        replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || env.EMAIL_USER,
         to: to,
         subject: 'No-Show Notice - Session Missed',
         html: `
@@ -2619,9 +2621,9 @@ The Koott Team
       const mailOptions = {
         from: {
           name: 'Koott',
-          address: env.EMAIL_FROM || env.EMAIL_USER || 'care@koott.in'
+          address: env.EMAIL_FROM || env.EMAIL_USER
         },
-        replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || 'care@koott.in',
+        replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || env.EMAIL_USER,
         to: clientEmail,
         subject: 'Session Completed - Summary & Report Available',
         html: `
@@ -2892,7 +2894,7 @@ The Koott Team
     const mailOptions = {
       from: {
         name: 'Koott',
-        address: env.EMAIL_FROM || env.EMAIL_USER || 'care@koott.in'
+        address: env.EMAIL_FROM || env.EMAIL_USER
       },
       replyTo: 'hey@koott.com',
       to: to,
@@ -3028,7 +3030,7 @@ The Koott Team
     const mailOptions = {
       from: {
         name: 'Koott',
-        address: env.EMAIL_FROM || env.EMAIL_USER || 'care@koott.in'
+        address: env.EMAIL_FROM || env.EMAIL_USER
       },
       replyTo: 'hey@koott.com',
       to: to,
@@ -3164,9 +3166,9 @@ The Koott Team
     const mailOptions = {
       from: {
         name: env.EMAIL_FROM_NAME || 'Koott',
-        address: env.EMAIL_FROM || env.EMAIL_USER || 'care@koott.in',
+        address: env.EMAIL_FROM || env.EMAIL_USER,
       },
-      replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || 'care@koott.in',
+      replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || env.EMAIL_USER,
       to,
       subject,
       html,
@@ -3194,7 +3196,7 @@ The Koott Team
       contentDisposition: 'attachment'
     }];
 
-    const frontendUrl = env.FRONTEND_URL || 'https://www.koott.in';
+    const frontendUrl = env.FRONTEND_URL;
 
     if (materials && materials.length > 0) {
       // We don't list out the materials as links since they are directly attached to the email
@@ -3242,9 +3244,9 @@ The Koott Team
     const mailOptions = {
       from: {
         name: env.EMAIL_FROM_NAME || 'Koott',
-        address: env.EMAIL_FROM || env.EMAIL_USER || 'care@koott.in',
+        address: env.EMAIL_FROM || env.EMAIL_USER,
       },
-      replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || 'care@koott.in',
+      replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || env.EMAIL_USER,
       to,
       subject: `Certificate of Participation - ${eventTitle}`,
       html: `

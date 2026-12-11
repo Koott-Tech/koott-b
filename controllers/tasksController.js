@@ -238,7 +238,7 @@ async function emailPeople(people, task, message) {
 
 /** The task email body. Titles come from staff and from public forms: always escaped. */
 function emailHtml(task, message) {
-  const site = (env.FRONTEND_URL || 'https://www.koott.in').replace(/\/$/, '');
+  const site = String(env.FRONTEND_URL || '').replace(/\/$/, '');
   const due = task.deadline
     ? `<br>Due ${esc(new Date(task.deadline).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: task.deadline_has_time ? 'short' : undefined }))}`
     : '';

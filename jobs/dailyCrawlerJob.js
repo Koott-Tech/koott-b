@@ -175,11 +175,14 @@ const startDailyCrawlerScheduler = () => {
           </div>
         `;
 
-        // Both recipients. Overridable without a deploy via CRAWLER_ALERT_RECIPIENTS
-        // (comma-separated) — the address used to be a single hardcoded one.
-        const alertRecipients = (env.CRAWLER_ALERT_RECIPIENTS ||
-          'abhishekravi063@gmail.com,koottfordeveloper@gmail.com')
+        // CRAWLER_ALERT_RECIPIENTS (comma-separated), else COMPANY_ADMIN_EMAIL. No address is
+        // built in (story 13.4a): with neither set, the alert is logged and not sent.
+        const alertRecipients = String(env.CRAWLER_ALERT_RECIPIENTS || env.COMPANY_ADMIN_EMAIL || '')
           .split(',').map((a) => a.trim()).filter(Boolean);
+        if (!alertRecipients.length) {
+          console.warn(`⚠️ ${missingSessions.length} session(s) today need attention; no CRAWLER_ALERT_RECIPIENTS or COMPANY_ADMIN_EMAIL to tell.`);
+          return;
+        }
 
         const counts = [
           `${missingSessions.filter((s) => !s.google_meet_link || !s.google_calendar_event_id).length} calendar`,

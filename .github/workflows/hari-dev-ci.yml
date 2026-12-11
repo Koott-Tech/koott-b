@@ -26,6 +26,9 @@ env:
   SUPABASE_ANON_KEY: ci-placeholder
   SUPABASE_SERVICE_ROLE_KEY: ci-placeholder
   JWT_SECRET: ci-placeholder-not-a-secret
+  # Required since story 13.4a (koott-b will not start without them): local, never a real site.
+  FRONTEND_URL: http://localhost:3000
+  ALLOWED_ORIGINS: http://localhost:3000
   # Background jobs off: none of them may try to reach anything from CI.
   LIVE_JOBS: 'off'
   AUTO_TASKS: 'off'

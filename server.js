@@ -106,19 +106,7 @@ app.use(envelopeMiddleware);
 // CORS: Handle preflight OPTIONS first so response always has Access-Control-* headers
 // (Other middleware may return errors without CORS headers, causing "No 'Access-Control-Allow-Origin'" in browser)
 // Use same ALLOWED_ORIGINS as CSRF middleware: set in production (e.g. Render) as comma-separated list
-const DEFAULT_ORIGINS = [
-  'https://kutikkal-one.vercel.app',
-  'https://koott-f.vercel.app',
-  'https://www.koott.in',
-  'https://koott.in',
-  'https://www.koott.com',
-  'https://koott.com',
-  'https://mykoott.com',
-  'https://www.mykoott.com',
-  'http://localhost:3000',
-  'http://localhost:3001'
-];
-const ALLOWED_ORIGINS = env.ALLOWED_ORIGINS || DEFAULT_ORIGINS;
+const ALLOWED_ORIGINS = env.ALLOWED_ORIGINS || []; // required (config/env.js): no built-in origin
 const ALLOWED_HEADERS = [
   'Content-Type', 'Authorization', 'X-Requested-With', 'Origin', 'Accept',
   'x-posthog-distinct-id', 'x-posthog-session-id', 'x-posthog-token', 'x-posthog-window-id',

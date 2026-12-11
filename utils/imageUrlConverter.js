@@ -8,10 +8,10 @@ const env = require('../config/env');
 /**
  * Convert Supabase storage URL to proxy URL
  * @param {string} supabaseUrl - Direct Supabase storage URL
- * @param {string} frontendUrl - Frontend URL (default: https://www.koott.in)
+ * @param {string} frontendUrl - Frontend URL (default: FRONTEND_URL)
  * @returns {string|null} Proxy URL or null if invalid
  */
-function convertToProxyUrl(supabaseUrl, frontendUrl = 'https://www.koott.in') {
+function convertToProxyUrl(supabaseUrl, frontendUrl = env.FRONTEND_URL) {
   if (!supabaseUrl || typeof supabaseUrl !== 'string') {
     return null;
   }
@@ -87,7 +87,7 @@ function convertToSupabaseUrl(proxyUrl, supabaseUrl) {
  * @param {string} frontendUrl - Frontend URL
  * @returns {string} Converted URL
  */
-function convertImageUrl(imageUrl, frontendUrl = 'https://www.koott.in') {
+function convertImageUrl(imageUrl, frontendUrl = env.FRONTEND_URL) {
   // Validate and coerce input to string
   if (!imageUrl) return '';
   if (typeof imageUrl !== 'string') {

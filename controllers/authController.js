@@ -342,7 +342,12 @@ const googleLogin = async (req, res) => {
     const { OAuth2Client } = require('google-auth-library');
     // Use frontend Client ID to verify the token (since frontend issued it)
     // This should be the same Client ID used by the frontend
-    const frontendClientId = env.FRONTEND_GOOGLE_CLIENT_ID || '975865953640-79vjma6g08dski07q39a041efpqj9k2o.apps.googleusercontent.com';
+    // No built-in client id (story 13.4a): without one, Google sign-in is off rather than
+    // checking tokens against another project's client.
+    const frontendClientId = env.FRONTEND_GOOGLE_CLIENT_ID || env.GOOGLE_CLIENT_ID;
+    if (!frontendClientId) {
+      return res.status(503).json(errorResponse('Google sign-in is not available'));
+    }
     const client = new OAuth2Client(frontendClientId);
     
     console.log('Verifying Google token with frontend client ID:', frontendClientId);

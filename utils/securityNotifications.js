@@ -216,8 +216,8 @@ class SecurityNotificationSystem extends EventEmitter {
             </div>
 
             <div class="actions">
-              <a href="${env.SITE_URL || env.CLIENT_SITE_URL || 'https://www.koott.in'}/admin/security" class="btn">View Dashboard</a>
-              <a href="${env.SITE_URL || env.CLIENT_SITE_URL || 'https://www.koott.in'}/admin/security/alerts" class="btn btn-danger">Manage Alerts</a>
+              <a href="${env.SITE_URL || env.CLIENT_SITE_URL || env.FRONTEND_URL}/admin/security" class="btn">View Dashboard</a>
+              <a href="${env.SITE_URL || env.CLIENT_SITE_URL || env.FRONTEND_URL}/admin/security/alerts" class="btn btn-danger">Manage Alerts</a>
             </div>
           </div>
 
@@ -287,7 +287,7 @@ class SecurityNotificationSystem extends EventEmitter {
       return admins.map(admin => admin.email);
     } catch (error) {
       console.error('Failed to get admin emails:', error);
-      return [env.ADMIN_EMAIL || 'admin@koott.com'];
+      return [env.ADMIN_EMAIL || env.COMPANY_ADMIN_EMAIL].filter(Boolean);
     }
   }
 

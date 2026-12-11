@@ -41,6 +41,8 @@ beforeAll(async () => {
     SUPABASE_ANON_KEY: 'test-placeholder',
     SUPABASE_SERVICE_ROLE_KEY: 'test-placeholder',
     JWT_SECRET: 'test-placeholder-not-a-secret',
+    FRONTEND_URL: 'http://localhost:3000',
+    ALLOWED_ORIGINS: 'http://localhost:3000',
     LIVE_JOBS: 'off',
     AUTO_TASKS: 'off',
     BOOKING_SWEEPER: 'off',

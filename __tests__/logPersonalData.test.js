@@ -162,6 +162,8 @@ it('5. Google sign-in logs neither the email nor the name', async () => {
   const verify = jest.spyOn(OAuth2Client.prototype, 'verifyIdToken').mockResolvedValue({
     getPayload: () => ({ email: KNOWN.email, name: `${KNOWN.firstName} ${KNOWN.lastName}`, sub: '1098765', picture: 'https://example.test/p.png' }),
   });
+  // No built-in client id since story 13.4a: the test brings its own (fake) one.
+  process.env.FRONTEND_GOOGLE_CLIENT_ID = 'client-id.apps.test';
   try {
     const { googleLogin } = require('../controllers/authController');
     const out = await watchLogs(() => googleLogin({ body: { idToken: 'google-id-token (test)' }, headers: {} }, mockRes()));
@@ -169,5 +171,6 @@ it('5. Google sign-in logs neither the email nor the name', async () => {
     expectNone(out, [KNOWN.email, KNOWN.firstName, KNOWN.lastName]);
   } finally {
     verify.mockRestore();
+    delete process.env.FRONTEND_GOOGLE_CLIENT_ID;
   }
 });

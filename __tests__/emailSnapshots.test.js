@@ -13,7 +13,8 @@
  * utils/securityNotifications.js: the two places that create a transport.
  *
  * Fixed inputs: fake people, a fixed clock (2026-12-10 10:00 IST) and no email settings
- * from the environment. The same snapshot must hold in UTC (CI) and Asia/Kolkata (laptop).
+ * from the environment; FRONTEND_URL (required since story 13.4a) is the local
+ * http://localhost:3000 that journeyApp.setTestEnv() sets. The same snapshot must hold in UTC (CI) and Asia/Kolkata (laptop).
  */
 jest.mock('dotenv', () => ({ config: () => ({ parsed: {} }) }));
 jest.mock('../config/supabase', () => require('./support/fakeSupabase.cjs').mockModule());
@@ -33,7 +34,7 @@ const fake = require('./support/fakeSupabase.cjs');
 
 const EMAIL_ENV = ['EMAIL_USER', 'EMAIL_PASSWORD', 'EMAIL_SERVICE', 'EMAIL_FROM', 'EMAIL_FROM_NAME', 'EMAIL_REPLY_TO',
   'EMAIL_UNSUBSCRIBE_URL', 'EMAILS_OFF', 'SMTP_HOST', 'SMTP_PORT', 'SMTP_SECURE', 'SMTP_USER', 'SMTP_PASS', 'SITE_URL',
-  'PUBLIC_APP_URL', 'CLIENT_SITE_URL', 'FRONTEND_URL', 'CLIENT_EMAIL_HEADER_URL', 'THERAPIST_EMAIL_HEADER_URL',
+  'PUBLIC_APP_URL', 'CLIENT_SITE_URL', 'CLIENT_EMAIL_HEADER_URL', 'THERAPIST_EMAIL_HEADER_URL',
   'COMPANY_ADMIN_EMAIL', 'ADMIN_EMAIL'];
 
 let emailService;

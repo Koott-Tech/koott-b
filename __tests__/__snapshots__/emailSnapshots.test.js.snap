@@ -66,8 +66,8 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
             </div>
 
             <div class="actions">
-              <a href="https://www.koott.in/admin/security" class="btn">View Dashboard</a>
-              <a href="https://www.koott.in/admin/security/alerts" class="btn btn-danger">Manage Alerts</a>
+              <a href="http://localhost:3000/admin/security" class="btn">View Dashboard</a>
+              <a href="http://localhost:3000/admin/security/alerts" class="btn btn-danger">Manage Alerts</a>
             </div>
           </div>
 
@@ -120,7 +120,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
                       <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width: 100%; border-collapse: collapse; margin: 0 auto;">
                         <tr>
                           <td align="center" style="padding-bottom: 15px;">
-                            <img src="https://www.koott.in/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
+                            <img src="http://localhost:3000/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
                           </td>
                         </tr>
                         <tr>
@@ -234,7 +234,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
         </html>
       ",
     "replyTo": [
-      "care@koott.in",
+      "mailer@koott.test",
     ],
     "subject": "New Session Booked - 2026-12-15 at 10:00:00",
     "to": [
@@ -276,7 +276,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
                         <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width: 100%; border-collapse: collapse; margin: 0 auto;">
                           <tr>
                             <td align="center" style="padding-bottom: 15px;">
-                              <img src="https://www.koott.in/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
+                              <img src="http://localhost:3000/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
                             </td>
                           </tr>
                           <tr>
@@ -330,7 +330,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
                         <table role="presentation" style="width: 100%; border-collapse: collapse; margin: 0 0 30px 0;">
                           <tr>
                             <td style="padding: 0 0 20px 0; text-align: center;">
-                              <a href="https://www.koott.in/profile" target="_blank" style="display: inline-block; background: #3d985c; color: #ffffff; padding: 12px 30px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 15px;">
+                              <a href="http://localhost:3000/profile" target="_blank" style="display: inline-block; background: #3d985c; color: #ffffff; padding: 12px 30px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 15px;">
                                 Book New Session
                               </a>
                             </td>
@@ -365,7 +365,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
           </html>
         ",
     "replyTo": [
-      "care@koott.in",
+      "mailer@koott.test",
     ],
     "subject": "Session Cancelled",
     "to": [
@@ -407,7 +407,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
                         <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width: 100%; border-collapse: collapse; margin: 0 auto;">
                           <tr>
                             <td align="center" style="padding-bottom: 15px;">
-                              <img src="https://www.koott.in/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
+                              <img src="http://localhost:3000/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
                             </td>
                           </tr>
                           <tr>
@@ -474,7 +474,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
           </html>
         ",
     "replyTo": [
-      "care@koott.in",
+      "mailer@koott.test",
     ],
     "subject": "Session Cancelled",
     "to": [
@@ -539,7 +539,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
                   <!-- Header Image -->
                   <tr>
                     <td style="padding: 0;">
-                      <img src="https://koott-f.vercel.app/BookingConfirmationKoott.webp" alt="Koott" style="width: 100%; max-width: 600px; height: auto; display: block;">
+                      <img src="http://localhost:3000/BookingConfirmationKoott.webp" alt="Koott" style="width: 100%; max-width: 600px; height: auto; display: block;">
                     </td>
                   </tr>
 
@@ -634,7 +634,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
         </html>
       ",
     "replyTo": [
-      "care@koott.in",
+      "mailer@koott.test",
     ],
     "subject": "Koott Booking Confirmed | Ravi Therapist | 2026-12-15",
     "to": [
@@ -676,7 +676,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
                       <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width: 100%; border-collapse: collapse; margin: 0 auto;">
                         <tr>
                           <td align="center" style="padding-bottom: 15px;">
-                            <img src="https://www.koott.in/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
+                            <img src="http://localhost:3000/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
                           </td>
                         </tr>
                         <tr>
@@ -797,7 +797,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
         </html>
       ",
     "replyTo": [
-      "care@koott.in",
+      "mailer@koott.test",
     ],
     "subject": "Free Assessment Confirmed - 2026-12-15 at 10:00:00",
     "text": "
@@ -860,12 +860,11 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
       "Koott <mailer@koott.test>",
     ],
     "headers": {
-      "List-Unsubscribe": "<mailto:unsubscribe@koott.com>",
       "X-Mailer": "Koott Platform",
     },
     "html": "<p>Attached.</p>",
     "replyTo": [
-      "hey@koott.com",
+      "mailer@koott.test",
     ],
     "subject": "Your report",
     "text": "Attached.",
@@ -890,12 +889,11 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
       "Koott <mailer@koott.test>",
     ],
     "headers": {
-      "List-Unsubscribe": "<mailto:unsubscribe@koott.com>",
       "X-Mailer": "Koott Platform",
     },
     "html": "<p>Hello <b>Asha</b></p>",
     "replyTo": [
-      "hey@koott.com",
+      "mailer@koott.test",
     ],
     "subject": "A plain message",
     "text": "Hello Asha",
@@ -925,7 +923,6 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
       "Koott <mailer@koott.test>",
     ],
     "headers": {
-      "List-Unsubscribe": "<mailto:unsubscribe@koott.com>",
       "X-Mailer": "Koott Platform",
     },
     "html": "
@@ -970,7 +967,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
         </div>
       ",
     "replyTo": [
-      "hey@koott.com",
+      "mailer@koott.test",
     ],
     "subject": "Certificate of Participation - Parenting workshop",
     "to": [
@@ -994,7 +991,6 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
       "mailer@koott.test",
     ],
     "headers": {
-      "List-Unsubscribe": "<mailto:unsubscribe@koott.com>",
       "X-Mailer": "Koott Platform",
     },
     "html": "
@@ -1014,7 +1010,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
                     <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width: 100%; border-collapse: collapse; margin: 0 auto;">
                       <tr>
                         <td align="center" style="padding-bottom: 15px;">
-                          <img src="https://www.koott.in/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
+                          <img src="http://localhost:3000/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
                         </td>
                       </tr>
                       <tr>
@@ -1090,7 +1086,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
       </html>
     ",
     "replyTo": [
-      "hey@koott.com",
+      "mailer@koott.test",
     ],
     "subject": "You're registered — Parenting workshop",
     "to": [
@@ -1132,7 +1128,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
                       <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width: 100%; border-collapse: collapse; margin: 0 auto;">
                         <tr>
                           <td align="center" style="padding-bottom: 15px;">
-                            <img src="https://www.koott.in/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
+                            <img src="http://localhost:3000/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
                           </td>
                         </tr>
                         <tr>
@@ -1253,7 +1249,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
         </html>
       ",
     "replyTo": [
-      "care@koott.in",
+      "mailer@koott.test",
     ],
     "subject": "Free Assessment Confirmed - Tuesday, 15 December at 10:00 AM",
     "text": "
@@ -1324,7 +1320,7 @@ The Koott Team
                       <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width: 100%; border-collapse: collapse; margin: 0 auto;">
                         <tr>
                           <td align="center" style="padding-bottom: 15px;">
-                            <img src="https://www.koott.in/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
+                            <img src="http://localhost:3000/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
                           </td>
                         </tr>
                         <tr>
@@ -1441,7 +1437,7 @@ The Koott Team
         </html>
       ",
     "replyTo": [
-      "care@koott.in",
+      "mailer@koott.test",
     ],
     "subject": "Free Assessment Scheduled - Tuesday, 15 December at 10:00 AM",
     "to": [
@@ -1478,7 +1474,7 @@ The Koott Team
                       <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width: 100%; border-collapse: collapse; margin: 0 auto;">
                         <tr>
                           <td align="center" style="padding-bottom: 15px;">
-                            <img src="https://www.koott.in/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
+                            <img src="http://localhost:3000/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
                           </td>
                         </tr>
                         <tr>
@@ -1587,7 +1583,7 @@ The Koott Team
         </html>
       ",
     "replyTo": [
-      "care@koott.in",
+      "mailer@koott.test",
     ],
     "subject": "New Free Assessment Booked - Tuesday, 15 December at 10:00 AM",
     "to": [
@@ -1629,7 +1625,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
                       <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width: 100%; border-collapse: collapse; margin: 0 auto;">
                         <tr>
                           <td align="center" style="padding-bottom: 15px;">
-                            <img src="https://www.koott.in/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
+                            <img src="http://localhost:3000/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
                           </td>
                         </tr>
                         <tr>
@@ -1730,7 +1726,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
         </html>
       ",
     "replyTo": [
-      "care@koott.in",
+      "mailer@koott.test",
     ],
     "subject": "New Client Registered - Asha Client",
     "to": [
@@ -1772,7 +1768,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
                         <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width: 100%; border-collapse: collapse; margin: 0 auto;">
                           <tr>
                             <td align="center" style="padding-bottom: 15px;">
-                              <img src="https://www.koott.in/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
+                              <img src="http://localhost:3000/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
                             </td>
                           </tr>
                           <tr>
@@ -1835,7 +1831,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
                         <table role="presentation" style="width: 100%; border-collapse: collapse; margin: 0 0 30px 0;">
                           <tr>
                             <td style="padding: 0 0 20px 0; text-align: center;">
-                              <a href="https://www.koott.in/profile" target="_blank" style="display: inline-block; background: #3d985c; color: #ffffff; padding: 12px 30px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 15px;">
+                              <a href="http://localhost:3000/profile" target="_blank" style="display: inline-block; background: #3d985c; color: #ffffff; padding: 12px 30px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 15px;">
                                 Reschedule Session
                               </a>
                             </td>
@@ -1871,7 +1867,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
           </html>
         ",
     "replyTo": [
-      "care@koott.in",
+      "mailer@koott.test",
     ],
     "subject": "No-Show Notice - Session Missed",
     "to": [
@@ -1936,7 +1932,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
                   <!-- Header Image -->
                   <tr>
                     <td style="padding: 0;">
-                      <img src="https://koott-f.vercel.app/NewKoottBooking.webp" alt="Koott" style="width: 100%; max-width: 600px; height: auto; display: block;">
+                      <img src="http://localhost:3000/NewKoottBooking.webp" alt="Koott" style="width: 100%; max-width: 600px; height: auto; display: block;">
                     </td>
                   </tr>
 
@@ -2016,7 +2012,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
         </html>
       ",
     "replyTo": [
-      "care@koott.in",
+      "mailer@koott.test",
     ],
     "subject": "Koott Booking Confirmed | Asha Client | 2026-12-15",
     "to": [
@@ -2058,7 +2054,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
                       <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width: 100%; border-collapse: collapse; margin: 0 auto;">
                         <tr>
                           <td align="center" style="padding-bottom: 15px;">
-                            <img src="https://www.koott.in/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
+                            <img src="http://localhost:3000/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
                           </td>
                         </tr>
                         <tr>
@@ -2175,7 +2171,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
         </html>
       ",
     "replyTo": [
-      "care@koott.in",
+      "mailer@koott.test",
     ],
     "subject": "Free Assessment Scheduled - 2026-12-15 at 10:00:00",
     "to": [
@@ -2217,7 +2213,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
                       <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width: 100%; border-collapse: collapse; margin: 0 auto;">
                         <tr>
                           <td align="center" style="padding-bottom: 15px;">
-                            <img src="https://www.koott.in/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
+                            <img src="http://localhost:3000/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
                           </td>
                         </tr>
                         <tr>
@@ -2317,7 +2313,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
         </html>
       ",
     "replyTo": [
-      "care@koott.in",
+      "mailer@koott.test",
     ],
     "subject": "Session Rescheduled - 2026-12-16 at 11:30:00",
     "to": [
@@ -2359,7 +2355,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
                       <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width: 100%; border-collapse: collapse; margin: 0 auto;">
                         <tr>
                           <td align="center" style="padding-bottom: 15px;">
-                            <img src="https://www.koott.in/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
+                            <img src="http://localhost:3000/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
                           </td>
                         </tr>
                         <tr>
@@ -2459,7 +2455,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
         </html>
       ",
     "replyTo": [
-      "care@koott.in",
+      "mailer@koott.test",
     ],
     "subject": "Session Rescheduled - Wed, 16 Dec 2026 at 11:30 AM (IST)",
     "to": [
@@ -2496,7 +2492,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
                       <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width: 100%; border-collapse: collapse; margin: 0 auto;">
                         <tr>
                           <td align="center" style="padding-bottom: 15px;">
-                            <img src="https://www.koott.in/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
+                            <img src="http://localhost:3000/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
                           </td>
                         </tr>
                         <tr>
@@ -2596,7 +2592,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
         </html>
       ",
     "replyTo": [
-      "care@koott.in",
+      "mailer@koott.test",
     ],
     "subject": "Session Rescheduled - Wed, 16 Dec 2026 at 11:30 AM (IST)",
     "to": [
@@ -2638,7 +2634,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
                       <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width: 100%; border-collapse: collapse; margin: 0 auto;">
                         <tr>
                           <td align="center" style="padding-bottom: 15px;">
-                            <img src="https://www.koott.in/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
+                            <img src="http://localhost:3000/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
                           </td>
                         </tr>
                         <tr>
@@ -2750,7 +2746,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
         </html>
       ",
     "replyTo": [
-      "care@koott.in",
+      "mailer@koott.test",
     ],
     "subject": "Reschedule Request - Asha Client (Tue, 15 Dec 2026 → Wed, 16 Dec 2026)",
     "to": [
@@ -2792,7 +2788,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
                         <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width: 100%; border-collapse: collapse; margin: 0 auto;">
                           <tr>
                             <td align="center" style="padding-bottom: 15px;">
-                              <img src="https://www.koott.in/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
+                              <img src="http://localhost:3000/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
                             </td>
                           </tr>
                           <tr>
@@ -2845,7 +2841,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
                         <table role="presentation" style="width: 100%; border-collapse: collapse; margin: 0 0 30px 0;">
                           <tr>
                             <td style="padding: 0 0 20px 0; text-align: center;">
-                              <a href="https://www.koott.in/profile" target="_blank" style="display: inline-block; background: #3d985c; color: #ffffff; padding: 12px 30px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 15px;">
+                              <a href="http://localhost:3000/profile" target="_blank" style="display: inline-block; background: #3d985c; color: #ffffff; padding: 12px 30px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 15px;">
                                 View Session Summary & Report
                               </a>
                             </td>
@@ -2893,7 +2889,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
           </html>
         ",
     "replyTo": [
-      "care@koott.in",
+      "mailer@koott.test",
     ],
     "subject": "Session Completed - Summary & Report Available",
     "to": [
@@ -2963,7 +2959,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
                   <!-- Header Image -->
                   <tr>
                     <td style="padding: 0;">
-                      <img src="https://koott-f.vercel.app/BookingConfirmationKoott.webp" alt="Koott" style="width: 100%; max-width: 600px; height: auto; display: block;">
+                      <img src="http://localhost:3000/BookingConfirmationKoott.webp" alt="Koott" style="width: 100%; max-width: 600px; height: auto; display: block;">
                     </td>
                   </tr>
 
@@ -3058,7 +3054,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
         </html>
       ",
     "replyTo": [
-      "care@koott.in",
+      "mailer@koott.test",
     ],
     "subject": "Koott Booking Confirmed | Ravi Therapist | Tue, 15 Dec",
     "to": [
@@ -3123,7 +3119,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
                   <!-- Header Image -->
                   <tr>
                     <td style="padding: 0;">
-                      <img src="https://koott-f.vercel.app/NewKoottBooking.webp" alt="Koott" style="width: 100%; max-width: 600px; height: auto; display: block;">
+                      <img src="http://localhost:3000/NewKoottBooking.webp" alt="Koott" style="width: 100%; max-width: 600px; height: auto; display: block;">
                     </td>
                   </tr>
 
@@ -3213,7 +3209,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
         </html>
       ",
     "replyTo": [
-      "care@koott.in",
+      "mailer@koott.test",
     ],
     "subject": "Koott Booking Confirmed | Asha Client | Tuesday, 15 December",
     "to": [
@@ -3237,7 +3233,6 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
       "Koott <mailer@koott.test>",
     ],
     "headers": {
-      "List-Unsubscribe": "<mailto:unsubscribe@koott.com>",
       "X-Mailer": "Koott Platform",
     },
     "html": "
@@ -3257,7 +3252,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
                         <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width: 100%; border-collapse: collapse; margin: 0 auto;">
                           <tr>
                             <td align="center" style="padding-bottom: 15px;">
-                              <img src="https://www.koott.in/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
+                              <img src="http://localhost:3000/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
                             </td>
                           </tr>
                           <tr>
@@ -3341,7 +3336,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
           </html>
         ",
     "replyTo": [
-      "hey@koott.com",
+      "mailer@koott.test",
     ],
     "subject": "Session Transferred & Rescheduled",
     "to": [
@@ -3365,7 +3360,6 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
       "Koott <mailer@koott.test>",
     ],
     "headers": {
-      "List-Unsubscribe": "<mailto:unsubscribe@koott.com>",
       "X-Mailer": "Koott Platform",
     },
     "html": "
@@ -3386,7 +3380,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
                       <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width: 100%; border-collapse: collapse; margin: 0 auto;">
                         <tr>
                           <td align="center" style="padding-bottom: 15px;">
-                            <img src="https://www.koott.in/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
+                            <img src="http://localhost:3000/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
                           </td>
                         </tr>
                         <tr>
@@ -3481,7 +3475,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
         </html>
       ",
     "replyTo": [
-      "hey@koott.com",
+      "mailer@koott.test",
     ],
     "subject": "Welcome to Koott - Your Account Details",
     "to": [
@@ -3505,7 +3499,6 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
       "Koott <mailer@koott.test>",
     ],
     "headers": {
-      "List-Unsubscribe": "<mailto:unsubscribe@koott.com>",
       "X-Mailer": "Koott Platform",
     },
     "html": "
@@ -3526,7 +3519,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
                       <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width: 100%; border-collapse: collapse; margin: 0 auto;">
                         <tr>
                           <td align="center" style="padding-bottom: 15px;">
-                            <img src="https://www.koott.in/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
+                            <img src="http://localhost:3000/logo.png" alt="Koott" width="60" height="60" border="0" style="display: block; max-width: 60px; width: 60px; height: auto; margin: 0 auto;" />
                           </td>
                         </tr>
                         <tr>
@@ -3622,7 +3615,7 @@ exports[`every email keeps its recipient, subject and body (nodemailer upgrade g
         </html>
       ",
     "replyTo": [
-      "hey@koott.com",
+      "mailer@koott.test",
     ],
     "subject": "Welcome to the Koott Team - Your Therapist Dashboard",
     "to": [

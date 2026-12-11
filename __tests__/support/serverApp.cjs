@@ -34,8 +34,9 @@ const ROOT = path.join(__dirname, '..', '..');
 
 function loadServer(jestRequire, env = {}) {
   journey.setTestEnv();
-  Object.assign(process.env, { LIVE_JOBS: 'off', AUTO_TASKS: 'off', BOOKING_SWEEPER: 'off', ...env });
-  ['ENABLE_DEBUG_ROUTES', 'ALLOWED_ORIGINS'].forEach((k) => { if (!(k in env)) delete process.env[k]; });
+  // ALLOWED_ORIGINS is required (story 13.4a): one local origin unless the test gives its own.
+  Object.assign(process.env, { LIVE_JOBS: 'off', AUTO_TASKS: 'off', BOOKING_SWEEPER: 'off', ALLOWED_ORIGINS: 'http://localhost:3000', ...env });
+  ['ENABLE_DEBUG_ROUTES'].forEach((k) => { if (!(k in env)) delete process.env[k]; });
 
   const express = jestRequire('express');
   const realListen = express.application.listen;

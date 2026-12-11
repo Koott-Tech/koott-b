@@ -211,7 +211,7 @@ async function raiseAlert(req, res) {
     const demo = /\.invalid$/i.test(req.user.email || '');
     const to = demo ? [] : [lead?.email, lead?.backupEmail, env.PAYMENT_ALERT_EMAIL || env.COMPANY_ADMIN_EMAIL]
       .filter((e) => e && !/\.invalid$/i.test(e));
-    const site = (env.FRONTEND_URL || 'https://www.koott.in').replace(/\/$/, '');
+    const site = String(env.FRONTEND_URL || '').replace(/\/$/, '');
     if (to.length) {
       const emailService = require('../utils/emailService');
       await Promise.all([...new Set(to)].map((addr) => emailService.sendEmail({
