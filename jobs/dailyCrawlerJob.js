@@ -52,10 +52,20 @@ const runDailyCrawler = async () => {
       try {
         const result = await regenerateSessionMeet(sess.id);
         if (result.success && result.eventId) {
-          console.log(`  ✅ repaired session ${sess.id} → event ${result.eventId}`);
-          sess.google_calendar_event_id = result.eventId;
-          sess.google_meet_link = result.meetLink || sess.google_meet_link;
-          continue; // fixed — don't alert
+          // Read the row back rather than trusting the returned fields: the repair writes the
+          // Meet link itself, and a result without it left this copy null, so the alert said
+          // "Meet Link missing" for a session repaired seconds earlier (story 12.3, port of
+          // production 288ec23).
+          const { data: repaired } = await supabaseAdmin
+            .from('sessions')
+            .select('google_calendar_event_id, google_meet_link')
+            .eq('id', sess.id).maybeSingle();
+          sess.google_calendar_event_id = repaired?.google_calendar_event_id || result.eventId;
+          sess.google_meet_link = repaired?.google_meet_link || result.meetLink || sess.google_meet_link;
+          console.log(`  ✅ repaired session ${sess.id} → event ${sess.google_calendar_event_id}`);
+          if (sess.google_calendar_event_id && sess.google_meet_link) continue; // fixed — don't alert
+          calendarStillBroken.set(sess.id, 'event created but no Meet link saved');
+          continue;
         }
         // Re-read to confirm current state, then escalate with the repair failure reason.
         const { data: fresh } = await supabaseAdmin
