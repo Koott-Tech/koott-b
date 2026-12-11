@@ -1132,8 +1132,17 @@ const changePassword = async (req, res) => {
   }
 };
 
-// Send password reset OTP
+/**
+ * POST /api/auth/forgot-password answers the same for every email (story 10.3, requirement 6;
+ * SB-21): the same status and message for a client, a staff member, a therapist and an
+ * unknown address, so it no longer tells which emails belong to staff. Only a client account
+ * (users.role = client) gets a code. The code is sent after the answer, so the time taken
+ * does not tell either; a failure to send is logged (no email, no code), never answered.
+ */
+const FORGOT_PASSWORD_MESSAGE = 'If this email belongs to a Koott client account, we have sent it a code to reset the password.';
+
 const sendPasswordResetOTP = async (req, res) => {
+  const logger = require('../utils/logger');
   try {
     const { email } = req.body;
 
@@ -1143,39 +1152,27 @@ const sendPasswordResetOTP = async (req, res) => {
       );
     }
 
-    // Check if user exists (only for clients in users table)
     // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
     const { supabaseAdmin } = require('../config/supabase');
     const { data: user } = await supabaseAdmin
       .from('users')
-      .select('id, email, role')
+      .select('id, role')
       .eq('email', email)
-      .single();
+      .maybeSingle();
 
-    if (!user) {
-      return res.status(404).json(
-        errorResponse('No account found with this email address')
-      );
-    }
-
-    // Only allow password reset for clients
-    if (user.role !== 'client') {
-      return res.status(403).json(
-        errorResponse('Password reset is only available for client accounts')
-      );
-    }
-
-    // Send OTP for password reset
-    const result = await emailVerificationService.sendOTP(email, 'password_reset', 'client');
-    
-    if (!result.success) {
-      return res.status(400).json(
-        errorResponse(result.message, result.error)
-      );
+    if (user && user.role === 'client') {
+      Promise.resolve()
+        .then(() => emailVerificationService.sendOTP(email, 'password_reset', 'client'))
+        .then((result) => {
+          if (!result || !result.success) {
+            logger.warn({ event: 'auth.forgot-password.not-sent', userId: user.id, code: result && result.error }, 'Password reset code not sent');
+          }
+        })
+        .catch((err) => logger.error({ event: 'auth.forgot-password.send-failed', userId: user.id, err }, 'Password reset code could not be sent'));
     }
 
     res.json(
-      successResponse(null, 'Password reset OTP sent to your email')
+      successResponse(null, FORGOT_PASSWORD_MESSAGE)
     );
 
   } catch (error) {

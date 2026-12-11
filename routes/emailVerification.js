@@ -86,42 +86,8 @@ router.post('/verify-otp', [
   }
 });
 
-/**
- * GET /api/email-verification/check-status/:email
- * Check if email is verified
- */
-router.get('/check-status/:email', [
-  body('verification_type').optional().isIn(['registration', 'password_reset', 'email_change']).withMessage('Invalid verification type')
-], async (req, res) => {
-  try {
-    const { email } = req.params;
-    const { verification_type = 'registration' } = req.query;
-
-    // Validate email format
-    if (!email || !email.includes('@')) {
-      return res.status(400).json(
-        errorResponse('Valid email parameter is required')
-      );
-    }
-
-    // Check verification status
-    const isVerified = await emailVerificationService.isEmailVerified(email, verification_type);
-
-    res.json(
-      successResponse({ 
-        email, 
-        isVerified, 
-        verificationType: verification_type 
-      }, isVerified ? 'Email is verified' : 'Email is not verified')
-    );
-
-  } catch (error) {
-    console.error('Error checking verification status:', error);
-    res.status(500).json(
-      errorResponse('Internal server error while checking verification status')
-    );
-  }
-});
+// GET /api/email-verification/check-status/:email is gone (story 10.3, requirement 7; SB-21):
+// it told anyone whether an email had verified. Nothing called it; it now answers 404.
 
 /**
  * POST /api/email-verification/resend-otp
