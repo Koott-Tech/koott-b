@@ -7,12 +7,22 @@ const { authenticateToken, requireAdmin } = require('../middleware/auth');
 const logger = require('../utils/logger');
 
 /**
+ * The public routes serve the registration flow only (story 10.5, requirement 2; SB-18).
+ * The password-reset code is sent by POST /api/auth/forgot-password (clients only) and
+ * checked by POST /api/auth/reset-password; no email-change screen exists. So
+ * password_reset and email_change are refused here with the validation error they always
+ * got for an unknown type ('Invalid verification type'): no email, no row.
+ */
+const PUBLIC_TYPES = ['registration'];
+const verificationType = () => body('verification_type').optional().isIn(PUBLIC_TYPES).withMessage('Invalid verification type');
+
+/**
  * POST /api/email-verification/send-otp
  * Send OTP to email for verification
  */
 router.post('/send-otp', [
   body('email').isEmail().withMessage('Valid email is required'),
-  body('verification_type').optional().isIn(['registration', 'password_reset', 'email_change']).withMessage('Invalid verification type'),
+  verificationType(),
   body('user_role').optional().isIn(['client', 'psychologist', 'admin']).withMessage('Invalid user role')
 ], async (req, res) => {
   try {
@@ -54,7 +64,7 @@ router.post('/send-otp', [
 router.post('/verify-otp', [
   body('email').isEmail().withMessage('Valid email is required'),
   body('otp').isLength({ min: 6, max: 6 }).isNumeric().withMessage('Valid 6-digit OTP is required'),
-  body('verification_type').optional().isIn(['registration', 'password_reset', 'email_change']).withMessage('Invalid verification type')
+  verificationType()
 ], async (req, res) => {
   try {
     // Validate input
@@ -97,7 +107,7 @@ router.post('/verify-otp', [
  */
 router.post('/resend-otp', [
   body('email').isEmail().withMessage('Valid email is required'),
-  body('verification_type').optional().isIn(['registration', 'password_reset', 'email_change']).withMessage('Invalid verification type'),
+  verificationType(),
   body('user_role').optional().isIn(['client', 'psychologist', 'admin']).withMessage('Invalid user role')
 ], async (req, res) => {
   try {
