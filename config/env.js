@@ -15,7 +15,7 @@
  *
  * Declaring a setting: one entry in SETTINGS with
  *   name     UPPER_SNAKE
- *   type     string | url | list | int | number | port | flag | enum | json
+ *   type     string | url | list | int | number | port | flag | enum | json | postgres
  *   default  the value when unset (omit for none); `required: true` instead for a setting
  *            the API cannot run without
  *   secret   true for keys, passwords and tokens: empty in .env.example, never printed
@@ -68,6 +68,7 @@ const SETTINGS = Object.freeze([
   S('Database', 'NEXT_PUBLIC_SUPABASE_URL', 'url', { doc: 'If set, used instead of SUPABASE_URL (shared with koott-f). Leave unset' }),
   S('Database', 'NEXT_PUBLIC_SUPABASE_ANON_KEY', 'string', { secret: true, doc: 'If set, used instead of SUPABASE_ANON_KEY. Leave unset' }),
   S('Database', 'SUPABASE_TIMEOUT_MS', 'int', { default: 20000, min: 1, doc: 'Every Supabase call gives up after this many ms (file storage: at least 2 minutes)' }),
+  S('Database', 'DATABASE_URL', 'postgres', { secret: true, doc: 'Postgres URL. Required by the worker (job locks) and the migration runner; the API opens no connection of its own. Laptop: the local Supabase, postgresql://postgres:postgres@127.0.0.1:54322/postgres' }),
 
   // ── Sign-in ────────────────────────────────────────────────────────────────────
   S('Sign-in', 'JWT_SECRET', 'string', { required: true, secret: true, doc: 'Signs and checks every login token' }),
@@ -243,6 +244,12 @@ const PARSERS = {
   },
   json: (def, raw) => {
     try { JSON.parse(raw); return ok(raw); } catch (_) { return bad('not valid JSON'); }
+  },
+  postgres: (def, raw) => {
+    try {
+      const u = new URL(String(raw).trim());
+      return u.protocol === 'postgres:' || u.protocol === 'postgresql:' ? ok(raw) : bad('not a postgres:// URL');
+    } catch (_) { return bad('not a postgres:// URL'); }
   },
   };
 

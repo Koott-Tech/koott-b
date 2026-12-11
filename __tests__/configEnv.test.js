@@ -7,6 +7,8 @@
  *      it is a secret, and one line on what it does; flags read on/off, true/false, 1/0.
  *   2  a missing required setting, a port that is not a number or a flag that is not on/off
  *      is named by check(), never with its value; `node server.js` stops before it listens.
+ *   7  DATABASE_URL is a secret Postgres URL, optional for the API (which opens no pg
+ *      connection of its own), the local Supabase on a laptop.
  *
  * Every value here is fake.
  */
@@ -46,7 +48,7 @@ describe('requirement 1: process.env is read in config/env.js only', () => {
     expect(new Set(names).size).toBe(names.length);
     SETTINGS.forEach((s) => {
       expect(s.name).toMatch(/^[A-Z][A-Z0-9_]*$/);
-      expect(['string', 'url', 'list', 'int', 'number', 'port', 'flag', 'enum', 'json']).toContain(s.type);
+      expect(['string', 'url', 'list', 'int', 'number', 'port', 'flag', 'enum', 'json', 'postgres']).toContain(s.type);
       expect(typeof s.doc).toBe('string');
       expect(s.doc.length).toBeGreaterThan(5);
       expect(s.doc).not.toMatch(/\n/);
@@ -152,3 +154,19 @@ describe('requirement 2: a missing or wrong setting is named, never its value', 
   });
 });
 
+
+describe('requirement 7: DATABASE_URL', () => {
+  it('is a secret Postgres URL the API does not require, and the template gives the laptop value', () => {
+    const env = loadEnv();
+    const def = env.SETTINGS.find((s) => s.name === 'DATABASE_URL');
+    expect(def).toMatchObject({ type: 'postgres', secret: true });
+    expect(def.required).toBeFalsy();
+    expect(env.check({ ...REQUIRED_OK, DATABASE_URL: 'mysql://x' })).toEqual([{ name: 'DATABASE_URL', problem: 'not a postgres:// URL' }]);
+    expect(env.template()).toMatch(/^# .*127\.0\.0\.1:54322.*\nDATABASE_URL=$/m);
+  });
+
+  it('no runtime file opens a pg connection (AD-15: only the worker and the migration runner will)', () => {
+    const found = runtimeFiles().filter((rel) => /require\(['"]pg['"]\)/.test(read(rel)));
+    expect(found).toEqual([]);
+  });
+});
