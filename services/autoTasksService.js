@@ -23,7 +23,6 @@
  * Plus deadline reminders: a notification the day before and on the day.
  * Tasks carry only what is needed to act — never clinical details.
  */
-const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 const { teamByName, teamMembers, isMissingTable } = require('../utils/people');
 
@@ -482,11 +481,6 @@ async function runAutoTasks({ daily = null } = {}) {
   }
 }
 
-function startAutoTasks() {
-  if (!env.AUTO_TASKS) return;
-  setTimeout(() => runAutoTasks(), 30 * 1000);
-  setInterval(() => runAutoTasks(), 15 * 60 * 1000);
-  console.log('🗂️  Automatic tasks scheduled (every 15 minutes)');
-}
-
-module.exports = { runAutoTasks, startAutoTasks, eventDayOf, monthEnd, leadsThatBooked, isRunning: () => running };
+// Scheduled as `auto-tasks` in jobs/registry.js (every 15 minutes, `node worker.js`; story
+// 13.4b). AUTO_TASKS=off keeps it off.
+module.exports = { runAutoTasks, eventDayOf, monthEnd, leadsThatBooked, isRunning: () => running };

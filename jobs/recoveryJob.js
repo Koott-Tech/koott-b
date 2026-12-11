@@ -6,7 +6,8 @@
  * This job:
  * - Finds payments that succeeded but sessions weren't created
  * - Retries session creation idempotently
- * - Runs every 5 minutes
+ * - Runs every 5 minutes: `booking-recovery` in jobs/registry.js, in `node worker.js`
+ *   (story 13.4b); never at boot
  * - Logs all recovery attempts
  */
 
@@ -406,82 +407,7 @@ const runRecoveryJob = async () => {
   }
 };
 
-let isRecoveryJobRunning = false;
-let recoverySchedulerId = null; // Track the interval ID
-
-/**
- * Start recovery job scheduler
- * 
- * Runs recovery job every 5 minutes
- * Idempotent: can be called multiple times safely
- * 
- * @param {number} intervalMinutes - Interval in minutes (default: 5)
- * @returns {Object} { stop: function } - Handle with stop method to stop the scheduler
- */
-const startRecoveryScheduler = (intervalMinutes = 5) => {
-  // Idempotent: if scheduler is already running, return existing handle
-  if (recoverySchedulerId !== null) {
-    if (env.NODE_ENV !== 'production') {
-      console.log('⏰ Recovery job scheduler already running, returning existing handle');
-    }
-    return {
-      stop: () => {
-        if (recoverySchedulerId !== null) {
-          clearInterval(recoverySchedulerId);
-          recoverySchedulerId = null;
-          if (env.NODE_ENV !== 'production') {
-            console.log('⏹️ Recovery job scheduler stopped');
-          }
-        }
-      }
-    };
-  }
-
-  // Only log startup in non-production
-  if (env.NODE_ENV !== 'production') {
-    console.log(`⏰ Starting recovery job scheduler (every ${intervalMinutes} minutes)`);
-  }
-
-  // Run immediately on start
-  const runWithGuard = () => {
-    if (isRecoveryJobRunning) {
-      if (env.NODE_ENV !== 'production') {
-        console.log('⏸️ Recovery job already running, skipping');
-      }
-      return;
-    }
-    isRecoveryJobRunning = true;
-    runRecoveryJob()
-      .catch(err => {
-        console.error('❌ Error in recovery job:', err);
-      })
-      .finally(() => {
-        isRecoveryJobRunning = false;
-      });
-  };
-
-  runWithGuard();
-
-  // Schedule recurring runs
-  const intervalMs = intervalMinutes * 60 * 1000;
-  recoverySchedulerId = setInterval(runWithGuard, intervalMs);
-
-  // Return handle with stop method
-  return {
-    stop: () => {
-      if (recoverySchedulerId !== null) {
-        clearInterval(recoverySchedulerId);
-        recoverySchedulerId = null;
-        if (env.NODE_ENV !== 'production') {
-          console.log('⏹️ Recovery job scheduler stopped');
-        }
-      }
-    }
-  };
-};
-
 module.exports = {
-  runRecoveryJob,
-  startRecoveryScheduler
+  runRecoveryJob
 };
 

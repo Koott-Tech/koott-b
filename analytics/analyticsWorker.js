@@ -4,7 +4,7 @@
  * one analytics event, exactly once, whichever path (webhook, success
  * callback, status poll, recovery job) changed the payment.
  *
- * Runs inside the Render web process every minute. Rows are claimed with
+ * Runs in the worker (`node worker.js`, job `analytics-outbox`) every minute. Rows are claimed with
  * FOR UPDATE SKIP LOCKED, so a second instance never double-processes.
  * Failures retry with backoff and go to dead_letter after 8 attempts — the
  * dashboard's Conversion delivery page shows them. Nothing here is on the
@@ -16,7 +16,6 @@
  */
 
 const settings = require('../config/env');
-const cron = require('node-cron');
 const { supabaseAdmin } = require('../config/supabase');
 const { recordServerEvent, isMissingTable, logError, env } = require('./analytics.service');
 const meta = require('./providers/meta');
@@ -170,19 +169,6 @@ async function purge() {
   results.forEach((r) => r.error && logError('retention', r.error));
 }
 
-let running = false;
-function startAnalyticsWorker() {
-  if (!settings.ANALYTICS_OUTBOX_ENABLED) {
-    console.log('ℹ️ Analytics outbox worker disabled (ANALYTICS_OUTBOX_ENABLED=false)');
-    return;
-  }
-  cron.schedule('* * * * *', async () => {
-    if (running) return;
-    running = true;
-    try { await processBatch(); } catch (e) { logError('outbox run', e); } finally { running = false; }
-  });
-  cron.schedule('20 3 * * *', () => purge().catch((e) => logError('retention', e)), { timezone: 'Asia/Kolkata' });
-  console.log('✅ Analytics outbox worker started (every minute; retention purge 03:20 IST)');
-}
-
-module.exports = { startAnalyticsWorker, processBatch, purge, describePayment };
+// Scheduled in jobs/registry.js as `analytics-outbox` (every minute) and `analytics-purge`
+// (03:20 IST), in `node worker.js` (story 13.4b). ANALYTICS_OUTBOX_ENABLED=off keeps both off.
+module.exports = { processBatch, purge, describePayment };

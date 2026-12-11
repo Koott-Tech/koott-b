@@ -1,5 +1,4 @@
 const env = require('../config/env');
-const cron = require('node-cron');
 const { supabaseAdmin } = require('../config/supabase');
 const googleCalendarService = require('../utils/googleCalendarService');
 
@@ -10,30 +9,6 @@ class CalendarSyncService {
     this.lastSyncTimes = new Map();
     // Sync interval in minutes (configurable via env, default 15 minutes)
     this.syncIntervalMinutes = env.CALENDAR_SYNC_INTERVAL_MINUTES;
-  }
-
-  /**
-   * Start the calendar sync service
-   * Runs at configurable intervals (default 15 minutes) to sync Google Calendar events
-   * Optimized to reduce server load by staggering syncs and skipping recently synced psychologists
-   */
-  start() {
-    console.log(`🔄 Starting Google Calendar sync service (interval: ${this.syncIntervalMinutes} minutes)...`);
-    
-    // Run at configurable interval (default 15 minutes - good balance between responsiveness and server load)
-    cron.schedule(`*/${this.syncIntervalMinutes} * * * *`, async () => {
-      if (this.isRunning) {
-        console.log('⏭️  Calendar sync already running, skipping...');
-        return;
-      }
-      
-      await this.syncAllPsychologists();
-    });
-
-    // Also run immediately on startup
-    setTimeout(() => {
-      this.syncAllPsychologists();
-    }, 5000); // Wait 5 seconds after startup
   }
 
   /**

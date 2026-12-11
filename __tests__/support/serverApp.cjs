@@ -7,8 +7,8 @@
  * catch-all 404 and the global error handler.
  *
  * What is kept out:
- *   - app.listen: stubbed for the load, so no port is opened and no cron job or startup
- *     cleanup (they all start inside the listen callback) runs.
+ *   - app.listen: stubbed for the load, so no port is opened (and its callback is not called
+ *     unless opts.runListenCallback asks; since story 13.4b it starts no job either way).
  *   - .env: the calling test mocks `dotenv` (jest.mock('dotenv', ...)), so a laptop's local
  *     settings never leak into a test; journeyApp.setTestEnv() sets fake ones instead.
  *   - process.on('uncaughtException') from server.js: it calls process.exit, which would
@@ -32,7 +32,11 @@ const journey = require('./journeyApp.cjs');
 
 const ROOT = path.join(__dirname, '..', '..');
 
-function loadServer(jestRequire, env = {}) {
+/**
+ * opts.runListenCallback: call server.js's listen callback (no port is opened), as a real
+ * start would, so a test sees everything that runs at start (story 13.4b: no job does).
+ */
+function loadServer(jestRequire, env = {}, opts = {}) {
   journey.setTestEnv();
   // ALLOWED_ORIGINS is required (story 13.4a): one local origin unless the test gives its own.
   Object.assign(process.env, { LIVE_JOBS: 'off', AUTO_TASKS: 'off', BOOKING_SWEEPER: 'off', ALLOWED_ORIGINS: 'http://localhost:3000', ...env });
@@ -41,7 +45,9 @@ function loadServer(jestRequire, env = {}) {
   const express = jestRequire('express');
   const realListen = express.application.listen;
   const exitListenersBefore = process.listeners('uncaughtException');
-  express.application.listen = function listenStub() {
+  express.application.listen = function listenStub(...args) {
+    const cb = args.find((a) => typeof a === 'function');
+    if (opts.runListenCallback && cb) cb();
     return { close: (cb) => cb && cb(), on() { return this; }, address: () => null };
   };
   try {

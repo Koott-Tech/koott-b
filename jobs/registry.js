@@ -1,0 +1,111 @@
+/**
+ * Every scheduled job koott-b runs, in one list (story 13.4b; AD-19). Only `node worker.js`
+ * schedules them; the API process starts none.
+ *
+ * Each entry:
+ *   name      kebab-case, unique; `node worker.js --run <name>` runs it once
+ *   schedule  a cron expression read in Asia/Kolkata (IST), whatever the server's TZ
+ *   handler   the work, as the job's own module does it (required lazily, so loading the
+ *             registry loads no service)
+ *   lockKey   [space, key] for pg_try_advisory_lock(int, int), derived from the name
+ *   live      true when the job writes data or messages people; live jobs run only with
+ *             LIVE_JOBS=on (config/env.js), off by default on a laptop and in CI
+ *   switch    an older per-job off switch (BOOKING_SWEEPER, AUTO_TASKS,
+ *             ANALYTICS_OUTBOX_ENABLED): set to off, the job stays off even with LIVE_JOBS=on
+ *
+ * Times are those the job's code or comment stated before this story; the ones that had no
+ * time zone ran 5h30m late on a UTC server (CH-12). The two log cleanups ran every 7 days
+ * from boot, which has no fixed time; they now run on Sunday at 03:00 IST.
+ */
+const crypto = require('crypto');
+const env = require('../config/env');
+
+const TIMEZONE = 'Asia/Kolkata';
+
+/** First key of every koott-b job lock ('Koot'), so no other advisory lock user collides. */
+const LOCK_SPACE = 0x4b6f6f74;
+
+/** The job's lock key: [LOCK_SPACE, a signed 32-bit number from the name's SHA-256]. */
+function lockKeyOf(name) {
+  return [LOCK_SPACE, crypto.createHash('sha256').update(`koott-job:${name}`).digest().readInt32BE(0)];
+}
+
+const job = (name, schedule, handler, { live = true, switch: offSwitch = null, doc } = {}) => Object.freeze({
+  name,
+  schedule,
+  handler,
+  lockKey: Object.freeze(lockKeyOf(name)),
+  live,
+  switch: offSwitch,
+  doc,
+});
+
+const JOBS = Object.freeze([
+  job('calendar-sync', `*/${env.CALENDAR_SYNC_INTERVAL_MINUTES} * * * *`,
+    () => require('../services/calendarSyncService').syncAllPsychologists(),
+    { doc: "Reads therapists' Google calendars into their availability (CALENDAR_SYNC_INTERVAL_MINUTES, default every 15 minutes)" }),
+
+  job('session-reminders', '0 * * * *',
+    () => require('../services/sessionReminderService').checkAndSendReminders(),
+    { doc: 'WhatsApp reminders for sessions in the next 2 hours (hourly)' }),
+
+  job('daily-availability', '0 0 * * *',
+    () => require('../services/dailyAvailabilityService').runDaily(),
+    { doc: 'Adds the day 3 weeks out to every default availability and removes past days (00:00 IST)' }),
+
+  job('calendar-conflict-alert', '0 1 * * *',
+    () => require('../services/dailyCalendarConflictAlert').checkForConflicts(),
+    { doc: 'Logs Google Calendar clashes with open slots and same-slot double bookings; re-syncs the calendars it reads (01:00 IST)' }),
+
+  job('overbooking-crawler', '30 5 * * *',
+    () => require('../services/overbookingCrawlerService').run(),
+    { doc: 'Emails operations a list of future double-booked slots, only when there are some (05:30 IST)' }),
+
+  job('monthly-finance-snapshot', '10 0 * * *',
+    () => require('../services/monthlyFinanceSnapshotService').runDaily(),
+    { doc: "Saves the previous month's finance snapshot (00:10 IST daily)" }),
+
+  job('booking-recovery', '*/5 * * * *',
+    () => require('./recoveryJob').runRecoveryJob(),
+    { doc: 'Creates the session of a paid booking that has none (every 5 minutes)' }),
+
+  job('security-logs-cleanup', '0 3 * * 0',
+    () => require('./securityLogsCleanupJob').runSecurityLogsCleanup(),
+    { doc: 'Deletes security logs past SECURITY_LOG_RETENTION_DAYS (Sunday 03:00 IST)' }),
+
+  job('audit-logs-cleanup', '0 3 * * 0',
+    () => require('./auditLogsCleanupJob').runAuditLogsCleanup(),
+    { doc: 'Deletes audit entries past AUDIT_LOG_RETENTION_DAYS, protected ones past AUDIT_LOG_PROTECTED_RETENTION_DAYS (Sunday 03:00 IST)' }),
+
+  job('missing-links-crawler', '0 0 * * *',
+    () => require('./dailyCrawlerJob').runDailyCrawler(),
+    { doc: "Emails staff today's sessions missing a calendar event, Meet link, email or WhatsApp (00:00 IST)" }),
+
+  job('auto-tasks', '*/15 * * * *',
+    () => require('../services/autoTasksService').runAutoTasks(),
+    { switch: 'AUTO_TASKS', doc: 'Creates the automatic staff tasks (every 15 minutes)' }),
+
+  job('booking-sweeper', '*/2 * * * *',
+    () => require('../services/sessionCreationService').sweepUnfinishedBookings(),
+    { switch: 'BOOKING_SWEEPER', doc: 'Finishes the Meet link, email and WhatsApp of website bookings whose after-booking work was lost (every 2 minutes)' }),
+
+  job('analytics-outbox', '* * * * *',
+    () => require('../analytics/analyticsWorker').processBatch(),
+    { switch: 'ANALYTICS_OUTBOX_ENABLED', doc: 'Turns verified payments into analytics events (every minute)' }),
+
+  job('analytics-purge', '20 3 * * *',
+    () => require('../analytics/analyticsWorker').purge(),
+    { switch: 'ANALYTICS_OUTBOX_ENABLED', doc: 'Analytics retention: clears old IPs and click ids, deletes old events (03:20 IST)' }),
+
+  job('slot-lock-cleanup', '*/10 * * * *',
+    async () => {
+      const { releaseExpiredSlots, cleanupAbandonedPendingPayments } = require('../services/slotLockService');
+      await releaseExpiredSlots();
+      await cleanupAbandonedPendingPayments();
+    },
+    { doc: 'Releases expired slot holds and closes abandoned pending payments (every 10 minutes)' }),
+]);
+
+const byName = (name) => JOBS.find((j) => j.name === name) || null;
+
+module.exports = { JOBS, TIMEZONE, LOCK_SPACE, lockKeyOf, byName };

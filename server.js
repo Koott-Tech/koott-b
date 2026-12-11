@@ -51,12 +51,6 @@ const clientNotificationRoutes = require('./routes/clientNotifications');
 const messageRoutes = require('./routes/messages');
 const paymentRoutes = require('./routes/payment');
 const emailVerificationRoutes = require('./routes/emailVerification');
-const calendarSyncService = require('./services/calendarSyncService');
-const sessionReminderService = require('./services/sessionReminderService');
-const dailyAvailabilityService = require('./services/dailyAvailabilityService');
-const dailyCalendarConflictAlert = require('./services/dailyCalendarConflictAlert');
-const overbookingCrawlerService = require('./services/overbookingCrawlerService');
-const monthlyFinanceSnapshotService = require('./services/monthlyFinanceSnapshotService');
 const googleCalendarRoutes = require('./routes/googleCalendar');
 const eventPagesRoutes = require('./routes/eventPages');
 const eventRegistrationsAdminRoutes = require('./routes/eventRegistrationsAdmin');
@@ -584,84 +578,10 @@ console.log(`🚀 Koott Backend running on port ${PORT}`);
     })();
   }
 
-  // Start Google Calendar sync service
-  calendarSyncService.start();
-  
-  // Jobs that message clients or change live sessions. A laptop in development shares the
-  // live database, so there they are off (it once tried to WhatsApp a real client a
-  // reminder). Anywhere else they run as before. LIVE_JOBS=on / off overrides.
-  const liveJobs = env.LIVE_JOBS === true
-    || (env.LIVE_JOBS !== false && env.NODE_ENV !== 'development');
-  if (!liveJobs) console.log('⏸️  Live jobs off here (session reminders, booking recovery, missing-links crawler). Set LIVE_JOBS=on to run them.');
-
-  // Start Session Reminder service (2-hour WhatsApp reminders)
-  if (liveJobs) sessionReminderService.start();
-  
-  // Start Daily Availability service (adds next day at 12 AM)
-  dailyAvailabilityService.start();
-  
-  // Start Daily Calendar Conflict Monitor service (checks for conflicts at 1 AM)
-  dailyCalendarConflictAlert.start();
-
-  // Start Daily Overbooking Crawler (05:30 IST; emails ops only if overbookings found)
-  overbookingCrawlerService.start();
-
-
-  // Start monthly finance snapshot service (persists previous month automatically)
-  monthlyFinanceSnapshotService.start();
-  
-  // Start Recovery Job (recovers failed session creations, runs every 5 minutes)
-  const { startRecoveryScheduler } = require('./jobs/recoveryJob');
-  if (liveJobs) startRecoveryScheduler(5); // Run every 5 minutes
-  
-  // Start Security Logs Cleanup Job (deletes logs older than 1 week, runs weekly)
-  const { startSecurityLogsCleanupScheduler } = require('./jobs/securityLogsCleanupJob');
-  startSecurityLogsCleanupScheduler(7); // Run every 7 days (weekly)
-  
-  // Start Audit Logs Cleanup Job (deletes logs older than 1 week, runs weekly)
-  const { startAuditLogsCleanupScheduler } = require('./jobs/auditLogsCleanupJob');
-  startAuditLogsCleanupScheduler(7); // Run every 7 days (weekly)
-
-  const { startDailyCrawlerScheduler } = require('./jobs/dailyCrawlerJob');
-  if (liveJobs) startDailyCrawlerScheduler();
-
-  // Automatic tasks (services/autoTasksService.js): leads, reschedules, renewals, availability…
-  require('./services/autoTasksService').startAutoTasks();
-
-  // Booking sweeper (services/sessionCreationService.js): finishes the Meet link /
-  // email / WhatsApp of any website booking whose background work was lost (restart,
-  // crash). Live server only by default: a laptop on the same database would otherwise
-  // send messages for live bookings. BOOKING_SWEEPER=on / off overrides.
-  const sweeperOn = env.BOOKING_SWEEPER === true
-    || (env.NODE_ENV === 'production' && env.BOOKING_SWEEPER !== false);
-  if (sweeperOn) {
-    const { sweepUnfinishedBookings } = require('./services/sessionCreationService');
-    const sweep = () => sweepUnfinishedBookings().catch((e) => console.warn('⚠️ Booking sweeper:', e?.message || e));
-    setTimeout(sweep, 30 * 1000);
-    setInterval(sweep, 2 * 60 * 1000);
-    console.log('🧹 Booking sweeper on (every 2 minutes)');
-  }
-
-  // Analytics outbox: turns verified payments into funnel events (never on the booking path)
-  require('./analytics/analyticsWorker').startAnalyticsWorker();
-  
-  // Start Slot Lock Cleanup Job (releases expired slots and cleans up abandoned payments, runs every 10 minutes)
-  const { releaseExpiredSlots, cleanupAbandonedPendingPayments } = require('./services/slotLockService');
-  setInterval(async () => {
-    try {
-      await releaseExpiredSlots();
-      await cleanupAbandonedPendingPayments();
-    } catch (error) {
-      console.error('❌ Error in slot lock cleanup:', error);
-    }
-  }, 10 * 60 * 1000); // Every 10 minutes
-  // Run immediately on startup
-  releaseExpiredSlots().catch(err => {
-    console.error('❌ Error in initial slot lock cleanup:', err);
-  });
-  cleanupAbandonedPendingPayments().catch(err => {
-    console.error('❌ Error in initial abandoned payments cleanup:', err);
-  });
+  // No job runs or is scheduled here (story 13.4b; AD-19): every scheduled job is listed in
+  // jobs/registry.js and runs in its own process, `node worker.js`. An API deployed without
+  // the worker runs no jobs. The in-memory sweeps (token revocation cache, bot detector,
+  // security monitor metrics, security alert list) only tidy this process and stay here.
 });
 
 module.exports = app;

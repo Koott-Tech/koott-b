@@ -5,7 +5,6 @@
  * Results are logged to console only.
  */
 
-const cron = require('node-cron');
 const { supabaseAdmin } = require('../config/supabase');
 const googleCalendarService = require('../utils/googleCalendarService');
 const calendarSyncService = require('./calendarSyncService');
@@ -19,38 +18,6 @@ dayjs.extend(timezone);
 class CalendarConflictMonitorService {
   constructor() {
     this.isRunning = false;
-  }
-
-  /**
-   * Start the daily conflict monitor service
-   * Runs every day at 1:00 AM
-   */
-  start() {
-    console.log('🔍 Starting Daily Calendar Conflict Monitor Service...');
-    console.log('   Schedule: Every day at 1:00 AM');
-    console.log('   Notifications: Console logs only\n');
-
-    // Run every day at 1:00 AM
-    // Cron format: '0 1 * * *' = minute 0, hour 1, every day, every month, every day of week
-    cron.schedule('0 1 * * *', async () => {
-      if (this.isRunning) {
-        console.log('⏭️  Calendar conflict check already running, skipping...');
-        return;
-      }
-
-      this.isRunning = true;
-      console.log('🕐 Running daily calendar conflict check (1:00 AM)...');
-
-      try {
-        await this.checkForConflicts();
-      } catch (error) {
-        console.error('❌ Error in calendar conflict check:', error);
-      } finally {
-        this.isRunning = false;
-      }
-    });
-
-    console.log('✅ Calendar Conflict Monitor Service started');
   }
 
   /**

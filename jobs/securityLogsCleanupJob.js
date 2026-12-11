@@ -6,7 +6,8 @@
  * 
  * This job:
  * - Deletes logs older than retention period (default 90 days)
- * - Runs weekly (every 7 days)
+ * - Runs weekly: `security-logs-cleanup` in jobs/registry.js, Sunday 03:00 IST, in
+ *   `node worker.js` (story 13.4b); never at boot
  * - Logs cleanup statistics
  */
 
@@ -121,44 +122,7 @@ const runSecurityLogsCleanup = async () => {
   }
 };
 
-/**
- * Start cleanup job scheduler
- * 
- * Runs cleanup job weekly (every 7 days)
- * 
- * @param {number} intervalDays - Interval in days (default: 7)
- * @returns {number} Interval ID for clearInterval (graceful shutdown)
- */
-const startSecurityLogsCleanupScheduler = (intervalDays = 7) => {
-  // Validate intervalDays parameter (min 1, max 24 to avoid setInterval overflow)
-  const validatedIntervalDays = Number.isFinite(intervalDays) && intervalDays >= 1 && intervalDays <= 24 && Number.isInteger(intervalDays)
-    ? intervalDays
-    : 7;
-  
-  if (intervalDays !== validatedIntervalDays) {
-    console.warn(`⚠️ Invalid intervalDays (${intervalDays}), using default ${validatedIntervalDays}`);
-  }
-
-  console.log(`⏰ Starting security logs cleanup scheduler (every ${validatedIntervalDays} days)`);
-
-  // Run immediately on start
-  runSecurityLogsCleanup().catch(err => {
-    console.error('❌ Error in initial security logs cleanup run:', err);
-  });
-
-  // Schedule recurring runs (weekly)
-  const intervalMs = validatedIntervalDays * 24 * 60 * 60 * 1000;
-  const intervalId = setInterval(() => {
-    runSecurityLogsCleanup().catch(err => {
-      console.error('❌ Error in scheduled security logs cleanup:', err);
-    });
-  }, intervalMs);
-
-  return intervalId;
-};
-
 module.exports = {
-  runSecurityLogsCleanup,
-  startSecurityLogsCleanupScheduler
+  runSecurityLogsCleanup
 };
 

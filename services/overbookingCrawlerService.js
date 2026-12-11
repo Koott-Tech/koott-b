@@ -11,7 +11,6 @@
  */
 
 const env = require('../config/env');
-const cron = require('node-cron');
 const { supabaseAdmin } = require('../config/supabase');
 const emailService = require('../utils/emailService');
 const dayjs = require('dayjs');
@@ -28,19 +27,6 @@ const ACTIVE_STATUSES = ['booked', 'rescheduled', 'reschedule_requested', 'confi
 class OverbookingCrawlerService {
   constructor() {
     this.isRunning = false;
-  }
-
-  /**
-   * Start the daily crawler. Runs at 05:30 AM IST every day.
-   * Cron runs in the server's local timezone; we schedule with an explicit
-   * Asia/Kolkata timezone so it fires at 05:30 IST regardless of host TZ.
-   */
-  start() {
-    console.log('🕷️  Starting Daily Overbooking Crawler...');
-    cron.schedule('30 5 * * *', async () => {
-      await this.run();
-    }, { timezone: 'Asia/Kolkata' });
-    console.log(`✅ Overbooking Crawler scheduled (daily 05:30 IST → alerts to ${ALERT_EMAIL || 'nobody: set OVERBOOKING_ALERT_EMAIL'})`);
   }
 
   /**

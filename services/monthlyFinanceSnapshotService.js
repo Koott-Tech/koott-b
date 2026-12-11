@@ -1,4 +1,3 @@
-const cron = require('node-cron');
 const { supabaseAdmin } = require('../config/supabase');
 
 const LOG_PREFIX = '[monthlyFinanceSnapshot]';
@@ -112,35 +111,18 @@ async function generateMonthlySnapshot(year, month) {
   console.log(`${LOG_PREFIX} snapshot saved for ${year}-${String(month).padStart(2, '0')}`);
 }
 
+/**
+ * The `monthly-finance-snapshot` job (jobs/registry.js; 00:10 IST daily in `node worker.js`,
+ * story 13.4b). Nothing here schedules itself.
+ */
 class MonthlyFinanceSnapshotService {
-  start() {
-    console.log(`${LOG_PREFIX} starting scheduler`);
-
-    // Daily at 00:10 IST; always snapshot previous month so month-end is persisted.
-    cron.schedule('10 0 * * *', async () => {
-      try {
-        const now = new Date();
-        const prevMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-        const year = prevMonthDate.getFullYear();
-        const month = prevMonthDate.getMonth() + 1;
-        await generateMonthlySnapshot(year, month);
-      } catch (err) {
-        console.error(`${LOG_PREFIX} scheduled run failed:`, err);
-      }
-    }, { timezone: 'Asia/Kolkata' });
-
-    // One-shot bootstrap at startup to ensure previous month exists.
-    (async () => {
-      try {
-        const now = new Date();
-        const prevMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-        await generateMonthlySnapshot(prevMonthDate.getFullYear(), prevMonthDate.getMonth() + 1);
-      } catch (err) {
-        console.error(`${LOG_PREFIX} startup backfill failed:`, err);
-      }
-    })();
-
-    console.log(`${LOG_PREFIX} scheduled (daily 00:10 IST)`);
+  /** Snapshots the previous month, so month-end is persisted. */
+  async runDaily() {
+    const now = new Date();
+    const prevMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    const year = prevMonthDate.getFullYear();
+    const month = prevMonthDate.getMonth() + 1;
+    await generateMonthlySnapshot(year, month);
   }
 }
 

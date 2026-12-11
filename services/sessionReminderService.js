@@ -1,4 +1,3 @@
-const cron = require('node-cron');
 const { supabaseAdmin } = require('../config/supabase');
 const interaktService = require('../utils/interaktService');
 const { getClientDisplayName } = require('../utils/sessionTitleFormatter');
@@ -33,34 +32,6 @@ dayjs.extend(timezone);
 class SessionReminderService {
   constructor() {
     this.isRunning = false;
-  }
-
-  /**
-   * Start the session reminder service
-   * Runs every hour to check for sessions in the next 2 hours.
-   */
-  start() {
-    console.log('🔔 Starting Session Reminder Service...');
-
-    // Run shortly after boot too. Production hosts can restart between cron ticks; waiting
-    // up to an hour meant reminders could be missed before the first scheduled run.
-    setTimeout(() => {
-      this.checkAndSendReminders().catch((err) => {
-        console.error('❌ Initial session reminder check failed:', err);
-      });
-    }, 30 * 1000);
-
-    // Run every hour in IST. The startup check above covers deploy/restart gaps.
-    cron.schedule('0 * * * *', async () => {
-      if (this.isRunning) {
-        console.log('⏭️  Session reminder check already running, skipping...');
-        return;
-      }
-      
-      await this.checkAndSendReminders();
-    }, { timezone: 'Asia/Kolkata' });
-
-    console.log('✅ Session Reminder Service scheduled (runs every hour, Asia/Kolkata)');
   }
 
   /**

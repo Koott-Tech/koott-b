@@ -1,0 +1,148 @@
+/**
+ * Story 13.4b, requirement 3 (AD-19; CH-12): `node worker.js` schedules every registry job in
+ * Asia/Kolkata and runs none at start; each job's next run is the same instant whether the
+ * server's TZ is UTC or Asia/Kolkata, at the IST time the job's code or comment stated; on
+ * SIGTERM it schedules nothing more and waits up to 25 seconds for a running job.
+ *
+ * Clocks are fixed instants (13.2's rule: new Date('…Z')).
+ */
+const path = require('path');
+const { spawnSync } = require('child_process');
+const { JOBS, TIMEZONE } = require('../jobs/registry');
+const { createRunner } = require('../jobs/runner');
+const worker = require('../worker');
+
+const silent = { info() {}, warn() {}, error() {} };
+
+/** Each job's next run from `now`, in a process whose TZ is `tz` (support/workerNextRuns.cjs). */
+function nextRunsAt(now, tz) {
+  const r = spawnSync(process.execPath, ['-r', path.join(__dirname, 'support', 'noDotenv.cjs'), path.join(__dirname, 'support', 'workerNextRuns.cjs'), now.toISOString()], {
+    cwd: path.join(__dirname, '..'),
+    env: { PATH: process.env.PATH, TZ: tz, NODE_ENV: 'test', LOG_LEVEL: 'silent' },
+    encoding: 'utf8',
+  });
+  if (r.status !== 0) throw new Error(`workerNextRuns failed under TZ=${tz}: ${r.stderr}`);
+  const { localHour, ran, next } = JSON.parse(r.stdout);
+  return { out: next, ran, localHour };
+}
+
+describe('schedules in IST, whatever TZ the server has', () => {
+  // Friday 11 December 2026, 15:30 IST.
+  const NOW = new Date('2026-12-11T10:00:00Z');
+  const utc = nextRunsAt(NOW, 'UTC');
+  const ist = nextRunsAt(NOW, 'Asia/Kolkata');
+
+  it('really ran under two time zones', () => {
+    expect(utc.localHour).toBe(10);
+    expect(ist.localHour).toBe(15);
+  });
+
+  it('gives every job the same next run under TZ=UTC and TZ=Asia/Kolkata', () => {
+    expect(Object.keys(utc.out)).toHaveLength(JOBS.length);
+    expect(utc.out).toEqual(ist.out);
+  });
+
+  it('keeps the IST time each job stated', () => {
+    expect(utc.out).toEqual({
+      'daily-availability': '2026-12-11T18:30:00.000Z', // 00:00 IST, 12 Dec
+      'missing-links-crawler': '2026-12-11T18:30:00.000Z', // 00:00 IST
+      'monthly-finance-snapshot': '2026-12-11T18:40:00.000Z', // 00:10 IST
+      'calendar-conflict-alert': '2026-12-11T19:30:00.000Z', // 01:00 IST
+      'analytics-purge': '2026-12-11T21:50:00.000Z', // 03:20 IST
+      'overbooking-crawler': '2026-12-12T00:00:00.000Z', // 05:30 IST
+      'security-logs-cleanup': '2026-12-12T21:30:00.000Z', // Sunday 13 Dec, 03:00 IST
+      'audit-logs-cleanup': '2026-12-12T21:30:00.000Z', // Sunday 13 Dec, 03:00 IST
+      'session-reminders': '2026-12-11T10:30:00.000Z', // 16:00 IST, on the IST hour
+      'calendar-sync': '2026-12-11T10:15:00.000Z', // every 15 minutes
+      'auto-tasks': '2026-12-11T10:15:00.000Z', // every 15 minutes
+      'slot-lock-cleanup': '2026-12-11T10:10:00.000Z', // every 10 minutes
+      'booking-recovery': '2026-12-11T10:05:00.000Z', // every 5 minutes
+      'booking-sweeper': '2026-12-11T10:02:00.000Z', // every 2 minutes
+      'analytics-outbox': '2026-12-11T10:01:00.000Z', // every minute
+    });
+  });
+
+  it('runs no job at start', () => {
+    expect(utc.ran).toBe(0);
+    expect(ist.ran).toBe(0);
+  });
+});
+
+describe('scheduling', () => {
+  it('creates one Asia/Kolkata task per job, started, whose tick runs that job', async () => {
+    const created = [];
+    const fakeCron = {
+      createTask: (expr, fn, opts) => {
+        const t = { expr, fn, opts, started: false, stopped: false, start() { this.started = true; }, stop() { this.stopped = true; } };
+        created.push(t);
+        return t;
+      },
+    };
+    const runner = { run: jest.fn(async () => ({ status: 'ok' })), idle: async () => ({ done: true, running: [] }) };
+    const handlers = {};
+    const { tasks, shutdown } = worker.startWorker({
+      cron: fakeCron,
+      runner,
+      log: silent,
+      onSignal: (sig, fn) => { handlers[sig] = fn; },
+      exit: jest.fn(),
+    });
+    expect(tasks).toHaveLength(JOBS.length);
+    created.forEach((t, i) => {
+      expect(t.expr).toBe(JOBS[i].schedule);
+      expect(t.opts).toEqual({ timezone: TIMEZONE, name: JOBS[i].name });
+      expect(t.started).toBe(true);
+    });
+    expect(runner.run).not.toHaveBeenCalled();
+    await created[0].fn();
+    expect(runner.run).toHaveBeenCalledWith(JOBS[0]);
+    expect(Object.keys(handlers).sort()).toEqual(['SIGINT', 'SIGTERM']);
+    expect(typeof shutdown).toBe('function');
+  });
+});
+
+describe('SIGTERM', () => {
+  it('waits up to 25 seconds', () => {
+    expect(worker.SHUTDOWN_GRACE_MS).toBe(25000);
+  });
+
+  const setup = (handler) => {
+    const job = { name: 'slow-job', schedule: '* * * * *', handler, lockKey: [1, 2], live: false, switch: null };
+    const runner = createRunner({ log: silent });
+    const stops = [];
+    const fakeCron = { createTask: () => ({ start() {}, stop() { stops.push(true); } }) };
+    const handlers = {};
+    const exit = jest.fn();
+    worker.startWorker({ jobs: [job], cron: fakeCron, runner, log: silent, onSignal: (sig, fn) => { handlers[sig] = fn; }, exit });
+    return { job, runner, stops, handlers, exit };
+  };
+
+  it('stops every schedule, waits for the running job, then exits 0', async () => {
+    let finish;
+    const { job, runner, stops, handlers, exit } = setup(() => new Promise((r) => { finish = r; }));
+    const run = runner.run(job);
+    const stopping = handlers.SIGTERM();
+    expect(stops).toEqual([true]);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(exit).not.toHaveBeenCalled();
+    finish();
+    await run;
+    await stopping;
+    expect(exit).toHaveBeenCalledWith(0);
+    expect(handlers.SIGTERM()).toBe(stopping); // a second signal changes nothing
+  });
+
+  it('gives up on a job still running after the grace period', async () => {
+    const runner = createRunner({ log: silent });
+    const job = { name: 'stuck-job', handler: () => new Promise(() => {}), lockKey: [1, 3] };
+    runner.run(job);
+    const warn = jest.fn();
+    const waited = await worker.stopWorker({ tasks: [], runner, graceMs: 30, log: { ...silent, warn } });
+    expect(waited).toEqual({ done: false, running: ['stuck-job'] });
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+});
+
+it('the settings check is the API one', () => {
+  expect(worker.workerProblems()).toEqual(require('../config/env').check());
+});

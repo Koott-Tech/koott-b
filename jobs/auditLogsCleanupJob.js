@@ -6,7 +6,8 @@
  * 
  * This job:
  * - Deletes logs older than 7 days
- * - Runs weekly (every 7 days)
+ * - Runs weekly: `audit-logs-cleanup` in jobs/registry.js, Sunday 03:00 IST, in
+ *   `node worker.js` (story 13.4b); never at boot
  * - Logs cleanup statistics
  */
 
@@ -101,51 +102,6 @@ const runAuditLogsCleanup = async () => {
   }
 };
 
-/**
- * Start cleanup job scheduler
- * 
- * Runs cleanup job weekly (every 7 days)
- * 
- * @param {number} intervalDays - Interval in days (default: 7)
- * @returns {Function} Stop function to cancel the scheduler
- */
-const startAuditLogsCleanupScheduler = (intervalDays = 7) => {
-  console.log(`⏰ Starting audit logs cleanup scheduler (every ${intervalDays} days)`);
-
-  let intervalId = null;
-  let inFlightPromise = null;
-
-  // Run immediately on start
-  inFlightPromise = runAuditLogsCleanup().catch(err => {
-    console.error('❌ Error in initial audit logs cleanup run:', err);
-  });
-
-  // Schedule recurring runs (weekly)
-  const intervalMs = intervalDays * 24 * 60 * 60 * 1000;
-  intervalId = setInterval(() => {
-    inFlightPromise = runAuditLogsCleanup().catch(err => {
-      console.error('❌ Error in scheduled audit logs cleanup:', err);
-    });
-  }, intervalMs);
-
-  // Return stop function
-  return function stopAuditLogsCleanup() {
-    if (intervalId) {
-      clearInterval(intervalId);
-      intervalId = null;
-    }
-    // Note: inFlightPromise will complete naturally, we don't cancel it
-  };
-};
-
 module.exports = {
-  runAuditLogsCleanup,
-  startAuditLogsCleanupScheduler
-};
-
-// Export stop function separately for convenience
-module.exports.stopAuditLogsCleanupScheduler = function(stopFn) {
-  if (stopFn && typeof stopFn === 'function') {
-    stopFn();
-  }
+  runAuditLogsCleanup
 };
