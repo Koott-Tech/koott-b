@@ -7,6 +7,16 @@ const crypto = require('crypto');
 const { buildKoottSessionTitle } = require('./sessionTitleFormatter');
 
 /**
+ * An instant in iCalendar's UTC form, YYYYMMDDTHHMMSSZ (story 13.4b; koott-backend 05d5301).
+ *
+ * The session's date and time are IST wall-clock values, parsed with their +05:30 offset into
+ * the real instant. Written in UTC, every calendar app converts it to the viewer's own time:
+ * 21:00 in India, 15:30 in London. Before, the .ics was built from the server's local clock
+ * fields and labelled Asia/Kolkata, so on a UTC server every invite landed 5h30m early.
+ */
+const icsUtc = (date) => date.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+
+/**
  * Generate a calendar invite (.ics) file content
  * @param {Object} sessionData - Session details
  * @returns {string} - iCalendar file content
@@ -29,22 +39,9 @@ function generateCalendarInvite(sessionData) {
   const sessionDateTime = new Date(`${sessionDate}T${sessionTime}+05:30`);
   const endDateTime = new Date(sessionDateTime.getTime() + (duration * 60000));
 
-  // Format dates for iCalendar in IST timezone (YYYYMMDDTHHMMSS)
-  const formatICalDateIST = (date) => {
-    // Format the date in IST timezone without converting to UTC
-    const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const day = String(date.getDate()).padStart(2, '0');
-    const hours = String(date.getHours()).padStart(2, '0');
-    const minutes = String(date.getMinutes()).padStart(2, '0');
-    const seconds = String(date.getSeconds()).padStart(2, '0');
-    
-    return `${year}${month}${day}T${hours}${minutes}${seconds}`;
-  };
-
-  const startDate = formatICalDateIST(sessionDateTime);
-  const endDate = formatICalDateIST(endDateTime);
-  const createdDate = formatICalDateIST(new Date());
+  const startDate = icsUtc(sessionDateTime);
+  const endDate = icsUtc(endDateTime);
+  const createdDate = icsUtc(new Date());
 
   // When no Meet link yet, avoid showing "undefined" — use a clear placeholder
   const meetText = meetLink && String(meetLink).trim() ? meetLink : 'Join link will be shared separately';
@@ -53,7 +50,7 @@ function generateCalendarInvite(sessionData) {
   // Generate unique UID
   const uid = `session-${sessionId}-${crypto.randomUUID()}@koott.com`;
 
-  // Calendar invite content with IST timezone
+  // Times are UTC instants (…Z): every calendar shows them in the viewer's own time zone.
   const sessionTitle = buildKoottSessionTitle({ clientName, psychologistName });
   const icalContent = [
     'BEGIN:VCALENDAR',
@@ -61,20 +58,11 @@ function generateCalendarInvite(sessionData) {
     'PRODID:-//Koott//Therapy Sessions//EN',
     'CALSCALE:GREGORIAN',
     'METHOD:REQUEST',
-    'BEGIN:VTIMEZONE',
-    'TZID:Asia/Kolkata',
-    'BEGIN:STANDARD',
-    'DTSTART:19700101T000000',
-    'TZOFFSETFROM:+0530',
-    'TZOFFSETTO:+0530',
-    'TZNAME:IST',
-    'END:STANDARD',
-    'END:VTIMEZONE',
     'BEGIN:VEVENT',
     `UID:${uid}`,
     `DTSTAMP:${createdDate}`,
-    `DTSTART;TZID=Asia/Kolkata:${startDate}`,
-    `DTEND;TZID=Asia/Kolkata:${endDate}`,
+    `DTSTART:${startDate}`,
+    `DTEND:${endDate}`,
     `SUMMARY:${sessionTitle}`,
     `DESCRIPTION:Online therapy session scheduled through Koott.\\n\\n` +
     `Client: ${clientName}\\n` +
@@ -154,13 +142,10 @@ function generateGoogleCalendarLink(sessionData) {
   const sessionDateTime = new Date(`${sessionDate}T${sessionTime}+05:30`);
   const endDateTime = new Date(sessionDateTime.getTime() + (duration * 60000));
 
-  // Format for Google Calendar in IST (YYYYMMDDTHHMMSS without Z for local time)
-  const formatGoogleDateIST = (date) => {
-    return date.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z/, '');
-  };
-
-  const startDate = formatGoogleDateIST(sessionDateTime);
-  const endDate = formatGoogleDateIST(endDateTime);
+  // Google reads a bare YYYYMMDDTHHMMSS as the viewer's local time; with the Z it is UTC and
+  // Google shows it in the viewer's own time zone (05d5301).
+  const startDate = icsUtc(sessionDateTime);
+  const endDate = icsUtc(endDateTime);
 
   const meetText = meetLink && String(meetLink).trim() ? meetLink : 'Join link will be shared separately';
   const title = encodeURIComponent(buildKoottSessionTitle({ clientName, psychologistName }));
@@ -198,7 +183,7 @@ function generateOutlookCalendarLink(sessionData) {
   );
   const location = encodeURIComponent(meetLink && String(meetLink).trim() ? meetLink : 'Online session - Koott');
 
-  // Use IST time for Outlook
+  // UTC instants (ISO 8601 with Z): Outlook shows them in the viewer's own time zone.
   const startDate = sessionDateTime.toISOString();
   const endDate = endDateTime.toISOString();
 
