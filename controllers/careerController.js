@@ -13,6 +13,16 @@ const errorResponse = (message, error = null, statusCode = 500) => ({
   statusCode,
 });
 
+/** A job's team chip (story 6.4, migration 0050). */
+const TEAMS = Object.freeze(['clinical', 'care', 'builders']);
+/** The team a staff body sent: a known team, '' / null → null; undefined when it is not one. */
+const teamOf = (v) => {
+  if (v === null || v === '') return null;
+  return TEAMS.includes(v) ? v : undefined;
+};
+/** Every job answers team (null before migration 0050 or when none is set). */
+const withTeam = (job) => (job ? { ...job, team: TEAMS.includes(job.team) ? job.team : null } : job);
+
 const generateSlug = (title) =>
   title
     .toLowerCase()
@@ -66,7 +76,7 @@ const getAllCareers = async (req, res) => {
 
     res.json(
       successResponse('Careers retrieved successfully', {
-        careers: data || [],
+        careers: (data || []).map(withTeam),
         pagination: {
           page: Number(page),
           limit: Number(limit),
@@ -96,7 +106,7 @@ const getCareerBySlug = async (req, res) => {
       return res.status(404).json(errorResponse('Career not found'));
     }
 
-    res.json(successResponse('Career retrieved successfully', data));
+    res.json(successResponse('Career retrieved successfully', withTeam(data)));
   } catch (error) {
     console.error('Error fetching career by slug:', error);
     res.status(500).json(errorResponse('Failed to fetch career'));
@@ -117,7 +127,7 @@ const getCareerById = async (req, res) => {
       return res.status(404).json(errorResponse('Career not found'));
     }
 
-    res.json(successResponse('Career retrieved successfully', data));
+    res.json(successResponse('Career retrieved successfully', withTeam(data)));
   } catch (error) {
     console.error('Error fetching career by id:', error);
     res.status(500).json(errorResponse('Failed to fetch career'));
@@ -152,6 +162,11 @@ const createCareer = async (req, res) => {
 
     if (!title || !description) {
       return res.status(400).json(errorResponse('Title and description are required'));
+    }
+    // The team chip (story 6.4): clinical | care | builders, or empty for none.
+    const team = req.body.team === undefined ? undefined : teamOf(req.body.team);
+    if (req.body.team !== undefined && team === undefined) {
+      return res.status(400).json(errorResponse('Team must be clinical, care, builders or empty.'));
     }
 
     let slug = providedSlug ? generateSlug(providedSlug) : generateSlug(title);
@@ -211,6 +226,7 @@ const createCareer = async (req, res) => {
           requirements,
           benefits,
           published_at,
+          ...(team !== undefined ? { team } : {}),
         },
       ])
       .select('*')
@@ -218,7 +234,7 @@ const createCareer = async (req, res) => {
 
     if (error) throw error;
 
-    res.status(201).json(successResponse('Career created successfully', data));
+    res.status(201).json(successResponse('Career created successfully', withTeam(data)));
   } catch (error) {
     console.error('Error creating career:', error);
     res.status(500).json(errorResponse('Failed to create career'));
@@ -230,6 +246,14 @@ const updateCareer = async (req, res) => {
   try {
     const { id } = req.params;
     const updates = { ...req.body, updated_at: new Date().toISOString() };
+    // The team chip (story 6.4): clinical | care | builders, or empty for none.
+    if (updates.team !== undefined) {
+      const team = teamOf(updates.team);
+      if (team === undefined) {
+        return res.status(400).json(errorResponse('Team must be clinical, care, builders or empty.'));
+      }
+      updates.team = team;
+    }
 
     if (updates.title && !updates.slug) {
       updates.slug = generateSlug(updates.title);
@@ -268,7 +292,7 @@ const updateCareer = async (req, res) => {
 
     if (error) throw error;
 
-    res.json(successResponse('Career updated successfully', data));
+    res.json(successResponse('Career updated successfully', withTeam(data)));
   } catch (error) {
     console.error('Error updating career:', error);
     res.status(500).json(errorResponse('Failed to update career'));
@@ -289,6 +313,7 @@ const deleteCareer = async (req, res) => {
 };
 
 module.exports = {
+  TEAMS,
   getAllCareers,
   getCareerBySlug,
   getCareerById,

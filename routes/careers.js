@@ -23,6 +23,8 @@ const applyLimiter = require('express-rate-limit')({
   message: { success: false, message: 'Too many requests, please try again later.' },
 });
 router.post('/slug/:slug/apply', applyLimiter, applications.apply);
+// A general application, for no listed job (story 6.4, Q25): the same body, limiter and checks.
+router.post('/apply', applyLimiter, applications.applyGeneral);
 // ?format=csv&stage=&career_id=: every matching application as a CSV download (admin redesign Phase 5)
 router.get('/admin/applications', authenticateToken, allowRoles('hr'), require('../utils/csvExport').csvOr(applications.list, require('../utils/adminCsvLists').applicationsCsv), applications.list);
 router.patch('/admin/applications/:id', authenticateToken, allowRoles('hr'), applications.update);

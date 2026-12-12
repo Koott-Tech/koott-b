@@ -22,30 +22,61 @@ const url = (v) => {
   return /^https?:\/\/\S+$/i.test(s) ? s.slice(0, 500) : null;
 };
 
+/** The title a general application (POST /api/careers/apply, story 6.4; Q25) is filed under. */
+const GENERAL_APPLICATION = 'General application';
+
+/**
+ * Store one application and give HR its review task. job null: the job is the URL's slug
+ * (404 when there is none); a general application passes { id: null, title: "General application" }.
+ */
+async function saveApplication(req, res, job) {
+  const b = req.body || {};
+  const name = String(b.name || '').trim().slice(0, 120);
+  const email = String(b.email || '').trim().toLowerCase().slice(0, 200);
+  if (!name || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return fail(res, 400, 'Your name and a valid email are needed.');
+  const career = job || (await jobOfSlug(req));
+  if (!career) return fail(res, 404, 'That job is not open.');
+  const { data, error } = await supabaseAdmin.from('job_applications').insert({
+    career_id: career.id, career_title: career.title, name, email,
+    phone: b.phone ? String(b.phone).slice(0, 30) : null,
+    resume_url: url(b.resume_url), linkedin_url: url(b.linkedin_url),
+    cover_note: b.cover_note ? String(b.cover_note).slice(0, 4000) : null,
+  }).select('id').single();
+  if (error) return handle(res, error, 'send your application');
+  try {
+    const hr = await teamByName('HR');
+    await require('./tasksController').createTask({
+      title: `Review the application: ${name} — ${career.title}`, assignee_type: 'team', assignee_id: hr.id,
+      priority: 'normal', deadline: new Date(Date.now() + 3 * 864e5).toISOString(),
+      link_type: 'application', link_id: data.id, link_label: `${name} (${career.title})`, auto_key: `application:${data.id}`,
+    }, { type: 'system' });
+  } catch (e) { console.warn('applications: review task not created:', e.message); }
+  return ok(res, { received: true }, 201);
+}
+
+/** The job behind POST /api/careers/slug/:slug/apply (any status, as before). */
+async function jobOfSlug(req) {
+  const { data: career } = await supabaseAdmin.from('careers').select('id, title, status').eq('slug', req.params.slug).maybeSingle();
+  return career || null;
+}
+
+/** POST /api/careers/slug/:slug/apply: an application for one job (unchanged). */
 async function apply(req, res) {
   try {
-    const b = req.body || {};
-    const name = String(b.name || '').trim().slice(0, 120);
-    const email = String(b.email || '').trim().toLowerCase().slice(0, 200);
-    if (!name || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return fail(res, 400, 'Your name and a valid email are needed.');
-    const { data: career } = await supabaseAdmin.from('careers').select('id, title, status').eq('slug', req.params.slug).maybeSingle();
-    if (!career) return fail(res, 404, 'That job is not open.');
-    const { data, error } = await supabaseAdmin.from('job_applications').insert({
-      career_id: career.id, career_title: career.title, name, email,
-      phone: b.phone ? String(b.phone).slice(0, 30) : null,
-      resume_url: url(b.resume_url), linkedin_url: url(b.linkedin_url),
-      cover_note: b.cover_note ? String(b.cover_note).slice(0, 4000) : null,
-    }).select('id').single();
-    if (error) return handle(res, error, 'send your application');
-    try {
-      const hr = await teamByName('HR');
-      await require('./tasksController').createTask({
-        title: `Review the application: ${name} — ${career.title}`, assignee_type: 'team', assignee_id: hr.id,
-        priority: 'normal', deadline: new Date(Date.now() + 3 * 864e5).toISOString(),
-        link_type: 'application', link_id: data.id, link_label: `${name} (${career.title})`, auto_key: `application:${data.id}`,
-      }, { type: 'system' });
-    } catch (e) { console.warn('applications: review task not created:', e.message); }
-    return ok(res, { received: true }, 201);
+    return await saveApplication(req, res, null);
+  } catch (e) {
+    return handle(res, e, 'send your application');
+  }
+}
+
+/**
+ * POST /api/careers/apply (story 6.4, requirement 4; Q25): a general application, not for a
+ * listed job. Same body, limiter and checks as the job's apply; stored with career_id null and
+ * career_title "General application"; HR gets the same review task. 201 { received: true }.
+ */
+async function applyGeneral(req, res) {
+  try {
+    return await saveApplication(req, res, { id: null, title: GENERAL_APPLICATION });
   } catch (e) {
     return handle(res, e, 'send your application');
   }
@@ -115,4 +146,4 @@ async function update(req, res) {
   }
 }
 
-module.exports = { apply, list, update };
+module.exports = { apply, applyGeneral, list, update, GENERAL_APPLICATION };
