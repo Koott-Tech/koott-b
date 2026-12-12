@@ -330,6 +330,10 @@ app.get('/api/public/psychologists/cache-version', async (req, res) => {
   }
 });
 
+// The curated reviews (story 3.13, requirement 6; H3): initials only, active ones by order, at
+// most 20. Staff edit them on /api/admin/reviews (admins and marketing); any write clears this.
+app.get('/api/public/reviews', cachePublic(10 * 60 * 1000), require('./controllers/curatedReviewsController').publicList);
+
 // One therapist's full public profile, by id: controllers/publicPsychologistsController.js.
 app.get('/api/public/psychologists/:psychologistId/details', cachePublic(10 * 60 * 1000), publicPsychologists.details);
 

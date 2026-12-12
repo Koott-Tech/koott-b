@@ -134,6 +134,12 @@ const LIST = [
   ['MARKETING_DASHBOARD_OPENED', 'MARKETING_DASHBOARD_OPENED', GENERAL],
   ['CMS_PAGE_SEO_UPDATED', 'cms.page.seo_updated', GENERAL],
   ['CMS_PAGE_PUBLISHED', 'cms.page.published', GENERAL],
+  // the curated reviews on the public site (story 3.13; /api/admin/reviews): details name the
+  // review (id, initials) and each field changed with its old and new value; a deletion keeps
+  // what the review said. Initials only: no person is named.
+  ['REVIEW_CREATED', 'REVIEW_CREATED', GENERAL],
+  ['REVIEW_UPDATED', 'REVIEW_UPDATED', GENERAL],
+  ['REVIEW_DELETED', 'REVIEW_DELETED', GENERAL],
 ];
 
 const A = Object.freeze(Object.fromEntries(LIST.map(([key, name]) => [key, name])));

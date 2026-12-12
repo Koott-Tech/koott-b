@@ -225,6 +225,17 @@ router.post('/upload/audio', require('../utils/staffRoles').allowRoles('hr'),
     }
   });
 
+// The curated reviews on the public site (story 3.13, requirement 6; H3): admins and marketing
+// only, initials only, every write audited (REVIEW_*) and clearing koott-f's `pages` tag once it
+// answers 2xx (utils/revalidate). Data and rules: controllers/curatedReviewsController.
+const curatedReviews = require('../controllers/curatedReviewsController');
+const reviewsStaff = require('../utils/staffRoles').allowRoles('marketing');
+const clearsPages = require('../utils/revalidate').revalidateAfter(['pages']);
+router.get('/reviews', reviewsStaff, curatedReviews.adminList);
+router.post('/reviews', reviewsStaff, clearsPages, curatedReviews.create);
+router.put('/reviews/:id', reviewsStaff, clearsPages, curatedReviews.update);
+router.delete('/reviews/:id', reviewsStaff, clearsPages, curatedReviews.remove);
+
 // Psychologists accessible by both Admin and Event Organizer (for dropdowns)
 router.get('/psychologists', require('../utils/staffRoles').allowRoles('operations', 'hr', 'marketing', 'finance'), adminController.getAllPsychologists);
 
