@@ -106,3 +106,36 @@ describe('publicTax, paymentTaxColumns, sessionPriceOf', () => {
     expect(sessionPriceOf({ amount: '883.82', tax_amount: '134.82', tax_mode: 'added' })).toBe(749);
   });
 });
+
+describe('utils/paidSessionFields — what a paid session takes from its payment (12.1\'s seam)', () => {
+  const { paidSessionFields, readPaymentWith0049, PAYMENT_COLUMNS_0049 } = require('../utils/paidSessionFields');
+  const FOR = { name: 'Amma Test', relationship: 'Mother', age: 58 };
+
+  it('is exactly { price: amount } with no GST and no booking_for (as every insert path wrote before)', () => {
+    expect(paidSessionFields({ amount: 1500 })).toEqual({ price: 1500 });
+    expect(paidSessionFields({ amount: 1500, tax_amount: 0, tax_mode: null, booking_for: null })).toEqual({ price: 1500 });
+  });
+
+  it('gives the subtotal under added and copies booking_for', () => {
+    expect(paidSessionFields({ amount: 1770, tax_amount: 270, tax_mode: 'added', booking_for: FOR })).toEqual({ price: 1500, booking_for: FOR });
+  });
+
+  it('reads the 0049 columns, and falls back to the old ones on a database before 0049', async () => {
+    const seen = [];
+    const query = async (cols) => {
+      seen.push(cols);
+      return seen.length === 1
+        ? { data: null, error: { code: '42703', message: 'column payments.tax_amount does not exist' } }
+        : { data: { id: 'p1', amount: 1500 }, error: null };
+    };
+    const r = await readPaymentWith0049(query, ['id', 'amount']);
+    expect(seen).toEqual([`id, amount, ${PAYMENT_COLUMNS_0049.join(', ')}`, 'id, amount']);
+    expect(r.data).toEqual({ id: 'p1', amount: 1500 });
+  });
+
+  it('does not retry on any other error', async () => {
+    const query = jest.fn(async () => ({ data: null, error: { code: '42703', message: 'column payments.other does not exist' } }));
+    await readPaymentWith0049(query, ['id']);
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+});

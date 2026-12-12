@@ -467,7 +467,8 @@ describe('requirement 2: a pack bought through the booking copies its validity',
     await createOrder(packageBody(PKG.valid, 4000));
     fake.failNext('sessions', 'insert', { code: 'XX000', message: 'boom' });
     expect((await paymentSuccess()).status).toBe(200);
-    await journey.settle();
+    // The success handler records the purchase in the background (not awaited): wait for it.
+    for (let i = 0; i < 50 && !fake.rows('client_packages').length; i += 1) await journey.settle();
     const rows = fake.rows('client_packages');
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ validity_days: 90 });
