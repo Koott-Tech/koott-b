@@ -14,12 +14,20 @@
  * free slot go last; ties fall back to display_order, then name.
  *
  * Group membership never leaves the backend: the public endpoint returns only
- * therapist ids and their next free time.
+ * therapist ids, their next free time and their availability windows.
+ *
+ * Availability windows (story 3.13, requirement 5; F2): each item's
+ * `availability: { today, tomorrow, thisWeek }` is true when the therapist has at least one
+ * bookable start on that IST day (today, tomorrow) or within the 7 IST days starting today
+ * (thisWeek). They are worked out when the answer is built, from the IST day of that moment
+ * (utils/istDate), so a snapshot computed before IST midnight never calls yesterday "today".
+ * A therapist whose slots could not be read has all three false.
  */
 
 const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 const { getBookableSlots } = require('./sessionSlots');
+const { todayIst, addDaysYmd } = require('./istDate');
 
 const PATTERN_KEY = 'therapist_listing_pattern';  // cms row — not in the public site-config whitelist
 const WINDOW_DAYS = 21;
@@ -29,11 +37,8 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const READY_MSG = 'Therapist groups need the database update — run backend/supabase/RUN_PENDING.sql in the Supabase SQL editor.';
 
 const assessmentEmail = () => (env.FREE_ASSESSMENT_PSYCHOLOGIST_EMAIL || 'assessment.koott@gmail.com').toLowerCase();
-const istToday = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
-const shiftDay = (ymd, n) => {
-  const [y, m, d] = ymd.split('-').map(Number);
-  return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
-};
+/** "This week": the 7 IST days starting today (02-listing §5 "within 7 days"). */
+const WEEK_DAYS = 7;
 const fullName = (t) => `${t.first_name || ''} ${t.last_name || ''}`.trim();
 const missingGroups = (error) => ['42P01', 'PGRST205', '42703'].includes(error?.code) || /therapist_group/.test(error?.message || '');
 
@@ -59,9 +64,10 @@ async function loadTherapists() {
 
 async function computeSnapshot() {
   const therapists = await loadTherapists();
-  const from = istToday();
-  const to = shiftDay(from, WINDOW_DAYS);
+  const from = todayIst();
+  const to = addDaysYmd(from, WINDOW_DAYS);
   const next = new Map();
+  const freeDays = new Map(); // therapist id → the IST days (YYYY-MM-DD) with at least one free start
   await mapLimit(therapists, 4, async (t) => {
     const kind = /psychiatr/i.test(t.designation || '') ? 'psychiatry_15' : 'individual';
     try {
@@ -72,12 +78,14 @@ async function computeSnapshot() {
       next.set(t.id, first
         ? { startsAt: first.startsAt, date: days[0].date, time: first.time, slots: days[0].slots.length }
         : null);
+      freeDays.set(t.id, new Set(days.filter((d) => d.slots?.length).map((d) => d.date)));
     } catch (err) {
       console.error(`therapist listing: slots unavailable for ${t.id}:`, err.message);
       next.set(t.id, null);
+      freeDays.set(t.id, new Set());
     }
   });
-  return { therapists, next };
+  return { therapists, next, freeDays };
 }
 
 // Next-availability for every therapist is a handful of queries each; cache it briefly.
@@ -146,14 +154,14 @@ async function saveListingPattern(input = {}) {
 
 /** Cards in order: [{ therapist, groupId, fromPattern }]. */
 async function orderedCards(list) {
-  const { therapists, next } = await snapshot();
+  const { therapists, next, freeDays } = await snapshot();
   const sorted = [...therapists].sort(byAvailability(next));
-  if (list !== 'booking') return { cards: sorted.map((t) => ({ therapist: t, fromPattern: false })), next, applied: false };
+  if (list !== 'booking') return { cards: sorted.map((t) => ({ therapist: t, fromPattern: false })), next, freeDays, applied: false };
 
   const { pattern, repeat } = await getListingPattern().catch(() => ({ pattern: [], repeat: true }));
   const present = new Set(therapists.map((t) => t.therapist_group_id).filter(Boolean));
   const usable = pattern.filter((g) => present.has(g));
-  if (!usable.length) return { cards: sorted.map((t) => ({ therapist: t, fromPattern: false })), next, applied: false };
+  if (!usable.length) return { cards: sorted.map((t) => ({ therapist: t, fromPattern: false })), next, freeDays, applied: false };
 
   const queues = new Map();
   usable.forEach((g) => { if (!queues.has(g)) queues.set(g, sorted.filter((t) => t.therapist_group_id === g)); });
@@ -173,12 +181,25 @@ async function orderedCards(list) {
     if (!took || !repeat) break;
   }
   sorted.forEach((t) => { if (!used.has(t.id)) cards.push({ therapist: t, fromPattern: false }); });
-  return { cards, next, applied: true };
+  return { cards, next, freeDays, applied: true };
 }
 
-/** Public: ids + next free time only. list = 'booking' | 'default'. */
+/**
+ * { today, tomorrow, thisWeek } from the IST days with a free start, against `today` (IST
+ * YYYY-MM-DD). A missing or empty set (slots not read) gives all three false.
+ */
+function availabilityWindows(days, today) {
+  const free = days instanceof Set ? days : new Set(days || []);
+  const has = (ymd) => free.has(ymd);
+  let thisWeek = false;
+  for (let i = 0; i < WEEK_DAYS && !thisWeek; i += 1) thisWeek = has(addDaysYmd(today, i));
+  return { today: has(today), tomorrow: has(addDaysYmd(today, 1)), thisWeek };
+}
+
+/** Public: ids, next free time and availability windows. list = 'booking' | 'default'. */
 async function listingOrder(list = 'default') {
-  const { cards, next, applied } = await orderedCards(list);
+  const { cards, next, applied, freeDays } = await orderedCards(list);
+  const today = todayIst();
   return {
     list,
     patternApplied: applied,
@@ -186,6 +207,7 @@ async function listingOrder(list = 'default') {
       id: therapist.id,
       nextAvailableAt: next.get(therapist.id)?.startsAt || null,
       slotsOnDay: next.get(therapist.id)?.slots ?? null,
+      availability: availabilityWindows(freeDays?.get(therapist.id), today),
     })),
   };
 }
@@ -214,4 +236,4 @@ async function listingPreview() {
   };
 }
 
-module.exports = { listingOrder, listingPreview, getListingPattern, saveListingPattern, invalidateListingCache };
+module.exports = { listingOrder, listingPreview, getListingPattern, saveListingPattern, invalidateListingCache, availabilityWindows };
