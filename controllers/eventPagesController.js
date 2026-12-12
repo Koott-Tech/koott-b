@@ -1,6 +1,39 @@
 const { supabaseAdmin } = require('../config/supabase');
 const { successResponse, errorResponse } = require('../utils/helpers');
 
+/** An instant as an ISO string (UTC), or null. */
+const isoOrNull = (v) => {
+  if (v === null || v === undefined || v === '') return null;
+  const t = new Date(v);
+  return Number.isNaN(t.getTime()) ? null : t.toISOString();
+};
+
+/**
+ * The event times and cancelled state staff save (story 6.4, requirement 5; migration 0050):
+ * starts_at / ends_at (an ISO date-time, or '' / null for none; an end before the start 400)
+ * and cancelled (true sets cancelled_at to now, or keeps the time it was first cancelled;
+ * false clears it). existing is the stored row on an update (its times count when only one
+ * is sent). → { fields } (only what the body sent) or { error }.
+ */
+function eventTimingFrom(body = {}, existing = {}) {
+  const fields = {};
+  for (const key of ['starts_at', 'ends_at']) {
+    if (body[key] === undefined) continue;
+    if (body[key] === null || body[key] === '') { fields[key] = null; continue; }
+    const iso = typeof body[key] === 'string' ? isoOrNull(body[key]) : null;
+    if (!iso) return { error: `${key === 'starts_at' ? 'Starts' : 'Ends'} must be a date and time.` };
+    fields[key] = iso;
+  }
+  const start = fields.starts_at !== undefined ? fields.starts_at : isoOrNull(existing.starts_at);
+  const end = fields.ends_at !== undefined ? fields.ends_at : isoOrNull(existing.ends_at);
+  if (start && end && Date.parse(end) < Date.parse(start)) return { error: 'The event cannot end before it starts.' };
+  if (body.cancelled !== undefined) {
+    if (body.cancelled !== true && body.cancelled !== false) return { error: 'Cancelled must be true or false.' };
+    fields.cancelled_at = body.cancelled ? (existing.cancelled_at || new Date().toISOString()) : null;
+  }
+  return { fields };
+}
+
 const mapRowToBackend = (row) => ({
   id: row.id,
   slug: row.slug,
@@ -17,6 +50,9 @@ const mapRowToBackend = (row) => ({
   starts_at: row.starts_at ?? null,
   ends_at: row.ends_at ?? null,
   event: row.content?.wix_event || null,
+  // Story 6.4: cancelled by staff (migration 0050; false / null before it).
+  cancelled: !!row.cancelled_at,
+  cancelled_at: isoOrNull(row.cancelled_at),
 });
 
 const getPublicBySlug = async (req, res) => {
@@ -158,6 +194,8 @@ const createPage = async (req, res) => {
     if (!slug) {
       return res.status(400).json(errorResponse('Valid slug is required'));
     }
+    const timing = eventTimingFrom(req.body);
+    if (timing.error) return res.status(400).json(errorResponse(timing.error));
 
     const { data: exists } = await supabaseAdmin.from('event_pages').select('id').eq('slug', slug).maybeSingle();
     if (exists) {
@@ -178,6 +216,7 @@ const createPage = async (req, res) => {
           cms_data: typeof cms_data === 'object' && cms_data !== null ? cms_data : {},
         },
         updated_at: now,
+        ...timing.fields,
       })
       .select('*')
       .single();
@@ -203,8 +242,11 @@ const updatePage = async (req, res) => {
       return res.status(404).json(errorResponse('Event page not found'));
     }
 
+    const timing = eventTimingFrom(req.body, existing);
+    if (timing.error) return res.status(400).json(errorResponse(timing.error));
+
     const currentContent = existing.content || {};
-    const update = { updated_at: new Date().toISOString() };
+    const update = { updated_at: new Date().toISOString(), ...timing.fields };
     const contentUpdate = { ...currentContent };
 
     if (status !== undefined) update.is_published = status === 'published';
@@ -245,6 +287,8 @@ const deletePage = async (req, res) => {
 };
 
 module.exports = {
+  mapRowToBackend,
+  eventTimingFrom,
   getPublicBySlug,
   listPublic,
   listAdmin,

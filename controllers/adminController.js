@@ -5626,11 +5626,21 @@ const getPackageLabels = async (req, res) => {
  * pagination: { page, limit, total } }, filtered by ?event=<slug>, ?status=<attendance> and
  * ?q= (name, email or event slug).
  */
+/**
+ * Staff's list of event registrations reads the phone-keyed workshop rows as before and, from
+ * migration 0050, each row's user_id (the signed-in user who registered on
+ * /api/events/:slug/registration; null for workshop rows) and cancelled_at (story 6.4).
+ */
+const REGISTRATION_COLUMNS = 'id, event_slug, name, email, phone, metadata, attendance_status, created_at';
+const REGISTRATION_COLUMNS_0050 = `${REGISTRATION_COLUMNS}, user_id, cancelled_at`;
+const { isUnknownColumn } = require('../utils/optionalColumns');
+const registrationLink = (row) => ({ user_id: row.user_id ?? null, cancelled_at: row.cancelled_at ?? null });
+
 const getEventRegistrationsPage = async (req, res, paging) => {
   const { pagedRows, paginationOf } = require('../utils/listPaging');
-  const filtered = (opts) => {
+  const filtered = (opts, columns = REGISTRATION_COLUMNS_0050) => {
     let q = supabaseAdmin.from('event_registrations')
-      .select('id, event_slug, name, email, phone, metadata, attendance_status, created_at', opts)
+      .select(columns, opts)
       .order('created_at', { ascending: false });
     if (req.query.event) q = q.eq('event_slug', String(req.query.event).slice(0, 200));
     if (req.query.status) q = q.eq('attendance_status', String(req.query.status).slice(0, 40));
@@ -5638,7 +5648,10 @@ const getEventRegistrationsPage = async (req, res, paging) => {
     if (term) q = q.or(`name.ilike.%${term}%,email.ilike.%${term}%,event_slug.ilike.%${term}%`);
     return q;
   };
-  const { data, count, error } = await pagedRows((opts) => filtered(opts).order('id'), paging);
+  let { data, count, error } = await pagedRows((opts) => filtered(opts).order('id'), paging);
+  if (isUnknownColumn(error)) { // before migration 0050: the phone-keyed rows as before
+    ({ data, count, error } = await pagedRows((opts) => filtered(opts, REGISTRATION_COLUMNS).order('id'), paging));
+  }
   if (error) {
     const msg = error.message || String(error);
     if (msg.includes('does not exist') || msg.includes('schema cache')) {
@@ -5669,6 +5682,7 @@ const getEventRegistrationsPage = async (req, res, paging) => {
         session_join_url: meta.session_join_url || null,
         attendance_status: row.attendance_status,
         created_at: row.created_at,
+        ...registrationLink(row),
       };
     }),
     pagination: paginationOf(paging, count),
@@ -5679,10 +5693,12 @@ const getEventRegistrations = async (req, res) => {
   try {
     const paging = require('../utils/listPaging').pagingOf(req.query);
     if (paging) return await getEventRegistrationsPage(req, res, paging);
-    const { data: rawEvents, error } = await supabaseAdmin
+    const readAll = (columns) => supabaseAdmin
       .from('event_registrations')
-      .select('id, event_slug, name, email, phone, metadata, attendance_status, created_at')
+      .select(columns)
       .order('created_at', { ascending: false });
+    let { data: rawEvents, error } = await readAll(REGISTRATION_COLUMNS_0050);
+    if (isUnknownColumn(error)) ({ data: rawEvents, error } = await readAll(REGISTRATION_COLUMNS)); // before 0050
 
     if (error) {
       const msg = error.message || String(error);
@@ -5763,6 +5779,7 @@ const getEventRegistrations = async (req, res) => {
         session_join_url: meta.session_join_url || null,
         attendance_status: row.attendance_status,
         created_at: row.created_at,
+        ...registrationLink(row),
       });
     }
 

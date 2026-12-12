@@ -163,4 +163,20 @@ router.post('/workshop-register', async (req, res) => {
   }
 });
 
+// A signed-in user's registration for an event (story 6.4, requirement 6; W4):
+// controllers/eventRegistrationController.js. The session cookie (or Bearer) signs the user in;
+// middleware/csrf.js checks the Origin of every cookie-carrying write app-wide. Registering and
+// cancelling are limited per visitor (utils/clientIp) so a loop cannot resend the messages.
+const registrations = require('../controllers/eventRegistrationController');
+const { authenticateToken } = require('../middleware/auth');
+const REGISTRATION_WRITES_PER_HOUR = 20;
+const registrationLimiter = require('express-rate-limit')({
+  windowMs: 60 * 60 * 1000, max: REGISTRATION_WRITES_PER_HOUR, standardHeaders: true, legacyHeaders: false,
+  keyGenerator: (req) => require('../utils/clientIp').limiterKey(req),
+  message: { success: false, message: 'Too many requests, please try again later.', code: 'RATE_LIMITED' },
+});
+router.get('/:slug/registration', authenticateToken, registrations.read);
+router.post('/:slug/registration', registrationLimiter, authenticateToken, registrations.register);
+router.delete('/:slug/registration', registrationLimiter, authenticateToken, registrations.cancel);
+
 module.exports = router;
