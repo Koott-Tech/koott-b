@@ -285,6 +285,13 @@ describe('requirement 3: the API reads the cookie, then the header', () => {
 
 // ── Requirement 4 ─────────────────────────────────────────────────────────────────────
 describe('requirement 4: logout, password change and reset revoke on the server', () => {
+  // Change and reset store the new password through utils/helpers.hashPassword, which hashes at the
+  // production cost (12) with no seam; reset then logs in against that hash, so it does a cost-12 hash
+  // and a cost-12 compare in bcryptjs (pure JS). That is ~0.6 s on an idle laptop but can pass Jest's
+  // 5 s default under a loaded coverage run (npm run test:money), and a timed-out test leaves its login
+  // running after teardown. The same 30 s the suite's other slow files use; nothing checked is weakened.
+  const HASHES_AT_COST_12 = 30_000;
+
   test('logout: revoked at once (the signed-in cache is warm), cookie cleared; cookie and header both 401', async () => {
     seedAccount('operations'); // staff: login fills the 60 s signed-in cache (rememberSignedIn)
     const token = journey.sessionFrom(await login());
@@ -356,7 +363,7 @@ describe('requirement 4: logout, password change and reset revoke on the server'
     expect((await profileByCookie(other)).status).toBe(401);
     expect((await profileByCookie(fresh)).status).toBe(200);
     expect(fake.rows('revoked_users')).toEqual([expect.objectContaining({ user_id: ID, reason: 'password_change' })]);
-  });
+  }, HASHES_AT_COST_12);
 
   test('password reset: every session of the user 401; a later login signs in', async () => {
     seedAccount('client');
@@ -376,7 +383,7 @@ describe('requirement 4: logout, password change and reset revoke on the server'
     const again = await login({ password: NEW_PASSWORD });
     expect(again.status).toBe(200);
     expect((await profileByCookie(journey.sessionFrom(again))).status).toBe(200);
-  });
+  }, HASHES_AT_COST_12);
 
   test('an expired session: 401', async () => {
     seedAccount('client');
