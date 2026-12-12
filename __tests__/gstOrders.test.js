@@ -40,6 +40,10 @@ jest.mock('../services/receiptService', () => stub());
 jest.mock('../analytics/analytics.service', () => stub());
 jest.mock('../utils/leads', () => stub());
 jest.mock('../utils/auditLogger', () => stub());
+jest.mock('../utils/availabilityCalendarService', () => ({
+  ...jest.requireActual('../utils/availabilityCalendarService'),
+  isTimeSlotAvailable: jest.fn(async () => true),
+}));
 
 const journey = require('./support/journeyApp.cjs');
 
@@ -50,7 +54,14 @@ const fake = require('./support/fakeSupabase.cjs');
 const logger = require('../utils/logger');
 const { IDS } = journey;
 
-const app = journey.buildApp({ '/api/payment': require('../routes/payment') });
+const path = require('path');
+
+const quiet = jest.spyOn(console, 'log').mockImplementation(() => {});
+const app = journey.buildApp({
+  '/api/payment': require('../routes/payment'),
+  '/api/clients': journey.requireWithoutBabel(path.join(__dirname, '../routes/clients.js'), require, [path.join(__dirname, '../controllers/clientController.js')]),
+});
+quiet.mockRestore();
 const clientToken = () => journey.tokenFor(IDS.user, 'client');
 
 const DATE = journey.istDate(6);
@@ -473,5 +484,30 @@ describe('requirement 2: a pack bought through the booking copies its validity',
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ validity_days: 90 });
     expect(Date.parse(rows[0].valid_until) - Date.parse(rows[0].purchased_at)).toBe(90 * DAY);
+  });
+});
+
+describe('the credit booking (a paid order that lost its slot, booked again) takes the same fields', () => {
+  const credit = (extra = {}) => ({
+    id: '0e2e3140-0000-4000-8000-0000000000d1', transaction_id: 'TXN_CREDIT_GST', client_id: IDS.client, psychologist_id: IDS.therapist,
+    status: 'pending', razorpay_payment_id: 'pay_credit_gst', session_id: null, amount: 1500, ...extra,
+  });
+  const book = () => request(app).post('/api/clients/book-session-with-credit').set('Authorization', `Bearer ${clientToken()}`)
+    .send({ psychologist_id: IDS.therapist, scheduled_date: DATE, scheduled_time: TIME, transaction_id: 'TXN_CREDIT_GST' });
+
+  it('as before with no GST and no booking_for', async () => {
+    fake.reset({ ...journey.seedPeople(), payments: [credit()] });
+    const res = await book();
+    expect(res.status).toBe(200);
+    const insert = fake.log.find((l) => l.table === 'sessions' && l.op === 'insert').payload[0];
+    expect(insert.price).toBe(1500);
+    expect(insert).not.toHaveProperty('booking_for');
+  });
+
+  it('the subtotal and who it is for, from an added-GST payment', async () => {
+    fake.reset({ ...journey.seedPeople(), payments: [credit({ amount: 1770, tax_amount: 270, tax_rate: 18, tax_mode: 'added', booking_for: FOR })] });
+    const res = await book();
+    expect(res.status).toBe(200);
+    expect(fake.rows('sessions')[0]).toMatchObject({ price: 1500, booking_for: FOR });
   });
 });

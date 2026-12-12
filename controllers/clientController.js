@@ -23,6 +23,7 @@ const { getMeetEventDurationMinutes } = require('../utils/sessionMeetDuration');
 const userInteractionLogger = require('../utils/userInteractionLogger');
 const { ensureBookableTherapist } = require('../utils/bookableTherapist');
 const { bookingForAnswer } = require('../utils/bookingFor');
+const { paidSessionFields } = require('../utils/paidSessionFields');
 const { withValidityDays, clientPackageValidity } = require('../utils/packageValidity');
 const {
   buildKoottSessionDescription,
@@ -4738,7 +4739,9 @@ const bookSessionWithCredit = async (req, res) => {
       scheduled_date: formattedDate,
       scheduled_time: formattedTime,
       status: 'booked',
-      price: payment.amount,
+      // price: as before, or without the GST under GST_MODE=added; booking_for when the client
+      // booked for someone else (story 3.14; utils/paidSessionFields).
+      ...paidSessionFields(payment),
       payment_id: payment.id,
       original_scheduled_date: formattedDate
     };
