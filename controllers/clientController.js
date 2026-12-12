@@ -22,6 +22,8 @@ const meetLinkService = require('../utils/meetLinkService');
 const { getMeetEventDurationMinutes } = require('../utils/sessionMeetDuration');
 const userInteractionLogger = require('../utils/userInteractionLogger');
 const { ensureBookableTherapist } = require('../utils/bookableTherapist');
+const { bookingForAnswer } = require('../utils/bookingFor');
+const { withValidityDays, clientPackageValidity } = require('../utils/packageValidity');
 const {
   buildKoottSessionDescription,
   buildKoottSessionTitle,
@@ -703,14 +705,16 @@ const getSessions = async (req, res) => {
             }).map(a => ({
               ...a,
               session_type: 'assessment',
-              type: 'assessment'
+              type: 'assessment',
+              booking_for: null // story 3.14: the same key as the session rows
             }));
           } else {
         // Transform assessment sessions to match session format
         assessmentSessions = (assessData || []).map(a => ({
           ...a,
           session_type: 'assessment',
-          type: 'assessment'
+          type: 'assessment',
+          booking_for: null // story 3.14: the same key as the session rows
         }));
           }
       } catch (assessError) {
@@ -783,6 +787,8 @@ const getSessions = async (req, res) => {
       // Attach package data + session_number to sessions
       const sessionsWithPackages = (sessions || []).map(session => {
         withLocation(session);
+        // Who the session is for, when not the client (story 3.14; null = the client).
+        session.booking_for = bookingForAnswer(session.booking_for);
         if (session.package_id && packagesMap[session.package_id]) {
           session.package = { ...packagesMap[session.package_id] };
           if (sessionNumberMap[session.id]) {
@@ -3079,6 +3085,8 @@ const getSession = async (req, res) => {
       }
     }
     withLocation(session);
+    // Who the session is for, when not the client (story 3.14; null = the client).
+    session.booking_for = bookingForAnswer(session.booking_for);
 
     // If session has a package_id, fetch package and calculate progress
     // Note: Can't join packages table directly, so fetch separately
@@ -3182,7 +3190,8 @@ const getPsychologistPackages = async (req, res) => {
 
     console.log(`✅ Found ${packages?.length || 0} packages for psychologist ${psychologistId}`);
     res.json(
-      successResponse({ packages: packages || [] })
+      // Each package with validity_days (integer or null; story 3.14).
+      successResponse({ packages: (packages || []).map(withValidityDays) })
     );
 
   } catch (error) {
@@ -3564,7 +3573,10 @@ const getClientPackages = async (req, res) => {
         remaining_sessions: remainingSessionsForDisplay, // For display: sessions left to complete
         remaining_sessions_for_booking: remainingSessionsForBooking, // For booking logic: sessions left to book (calculated from completed + booked)
         status: remainingSessionsForDisplay === 0 ? 'completed' : (pkg.status || 'active'),
-        currency: pkg.currency || 'INR' // Default to INR (can be enhanced to fetch from payment later)
+        currency: pkg.currency || 'INR', // Default to INR (can be enhanced to fetch from payment later)
+        // The pack's validity (story 3.14; A3): validity_days and valid_until, or null. Shown
+        // beside "Left to use"; nothing here refuses or expires a pack past valid_until.
+        ...clientPackageValidity(pkg)
       };
     });
 
@@ -5054,7 +5066,7 @@ const getClientRefunds = async (req, res) => {
     const { data, error } = await supabaseAdmin
       .from('refund_requests')
       .select(`
-        id, session_id, status, currency, amount_paid, amount_suggested, amount_refunded,
+        id, session_id, payment_id, status, currency, amount_paid, amount_suggested, amount_refunded,
         reason, failure_reason, created_at, updated_at, decided_at, refunded_at,
         session:sessions(
           id, scheduled_date, scheduled_time, session_type, status, amount, price,
@@ -5069,11 +5081,54 @@ const getClientRefunds = async (req, res) => {
       console.error('Error fetching client refunds:', error);
       return res.status(500).json(errorResponse('Failed to fetch refunds'));
     }
-    return res.json(successResponse({ refunds: data || [] }));
+    return res.json(successResponse({ refunds: await withPaymentMethod(data || [], clientId) }));
   } catch (error) {
     console.error('Error getting client refunds:', error);
     return res.status(500).json(errorResponse('Internal server error while fetching refunds'));
   }
+};
+
+/**
+ * Each refund with its payment's method and paid time (story 3.14, requirement 3; A4):
+ * payment_method (lower case, or null) and paid_at (paid_at, else completed_at, ISO, or null).
+ * The payment is the refund's payment_id, else its session's (sessions.payment_id, else the
+ * payment whose session_id is that session), and only ever one of this client's payments.
+ * Three batched reads; a read that fails leaves the two fields null, never the list down.
+ */
+const withPaymentMethod = async (refunds, clientId) => {
+  if (!refunds.length) return refunds;
+  const iso = (v) => { const t = Date.parse(v || ''); return Number.isFinite(t) ? new Date(t).toISOString() : null; };
+  const unique = (list) => [...new Set(list.filter(Boolean))];
+  let paymentsById = new Map();
+  let paymentBySession = new Map();
+  let sessionPayment = new Map();
+  try {
+    const sessionIds = unique(refunds.filter((r) => !r.payment_id).map((r) => r.session_id));
+    if (sessionIds.length) {
+      const [{ data: sessions }, { data: bySession }] = await Promise.all([
+        supabaseAdmin.from('sessions').select('id, payment_id').in('id', sessionIds).eq('client_id', clientId),
+        supabaseAdmin.from('payments').select('id, session_id, payment_method, paid_at, completed_at, created_at')
+          .in('session_id', sessionIds).eq('client_id', clientId).order('created_at', { ascending: false }),
+      ]);
+      sessionPayment = new Map((sessions || []).map((x) => [x.id, x.payment_id]));
+      (bySession || []).forEach((p) => { if (!paymentBySession.has(p.session_id)) paymentBySession.set(p.session_id, p); });
+    }
+    const paymentIds = unique([...refunds.map((r) => r.payment_id), ...sessionPayment.values()]);
+    if (paymentIds.length) {
+      const { data: payments } = await supabaseAdmin.from('payments')
+        .select('id, payment_method, paid_at, completed_at').in('id', paymentIds).eq('client_id', clientId);
+      paymentsById = new Map((payments || []).map((p) => [p.id, p]));
+    }
+  } catch (e) {
+    console.error('Refund payment details not read:', e?.message || e);
+  }
+  return refunds.map(({ payment_id: paymentId, ...refund }) => {
+    const payment = (paymentId && paymentsById.get(paymentId))
+      || (refund.session_id && (paymentsById.get(sessionPayment.get(refund.session_id)) || paymentBySession.get(refund.session_id)))
+      || null;
+    const method = typeof payment?.payment_method === 'string' && payment.payment_method.trim() ? payment.payment_method.trim().toLowerCase() : null;
+    return { ...refund, payment_method: method, paid_at: iso(payment?.paid_at) || iso(payment?.completed_at) };
+  });
 };
 
 /** The same client lookup the other handlers do, in one place. */

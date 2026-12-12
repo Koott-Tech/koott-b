@@ -27,6 +27,8 @@
  *                                       story 11.1 follow-up, 2026-12-12)
  *       opts.flag: true                 adds has_private_notes: true|false (therapist answers)
  *       opts.finance: true              also leaves out FINANCE_HIDDEN (finance answers)
+ *       (every option but client)       also leaves out booking_for (story 3.14: who a session is
+ *                                       for is answered to the client only)
  *   staffSessionNotes(row)              session_notes minus the private part: the report part
  *                                       after the separator ('' when none)
  *   staffEditedSessionNotes(stored, text) what a staff edit of session_notes stores: the
@@ -129,6 +131,9 @@ function withoutPrivateNotes(row, { flag = false, finance = false, staff = false
     }
   }
   if (finance && SESSION_MARKERS.some((k) => has(row, k))) FINANCE_HIDDEN.forEach((k) => { delete out[k]; });
+  // Who a session is for (a third person's name and age, story 3.14): only the client's own
+  // answers carry it; staff and therapist answers leave it out (held: the story's Notes).
+  if (!client && has(row, 'booking_for')) delete out.booking_for;
   return out;
 }
 

@@ -1,6 +1,7 @@
 const AUDIT = require('../utils/auditActions').A; // every audit action, one list (AD-20)
 const { supabaseAdmin } = require('../config/supabase');
 const { publicMessage, fail } = require('../utils/envelope');
+const { parseValidityDays } = require('../utils/packageValidity');
 const { isHttpsUrl } = require('../utils/helpers');
 const { voiceIntroUrlInput, concernLinesInput } = require('../utils/voiceIntro');
 const { 
@@ -2930,6 +2931,19 @@ const updatePsychologist = async (req, res) => {
       else psychologistUpdateData[field] = checked.value;
     }
 
+    // Each package's validity (story 3.14, requirement 2; A3): a whole number of days from 1 to
+    // 730, or empty → null; anything else answers 400 before anything is saved. A package sent
+    // without the key keeps its stored validity.
+    const packageValidity = new Map();
+    if (Array.isArray(packages)) {
+      for (const pkg of packages) {
+        if (!pkg || typeof pkg !== 'object' || !Object.prototype.hasOwnProperty.call(pkg, 'validity_days')) continue;
+        const checked = parseValidityDays(pkg.validity_days);
+        if (checked.error) return fail(res, 400, checked.error, { code: 'INVALID_THERAPIST_FIELD', field: 'validity_days' });
+        packageValidity.set(pkg, checked.value);
+      }
+    }
+
     // Remove only undefined values from update data (preserve null for intentional field clearing)
     Object.keys(psychologistUpdateData).forEach(key => {
       if (psychologistUpdateData[key] === undefined) {
@@ -3120,6 +3134,7 @@ const updatePsychologist = async (req, res) => {
             name: pkg.name,
             updated_at: new Date().toISOString()
           };
+          if (packageValidity.has(pkg)) packageData.validity_days = packageValidity.get(pkg);
 
           // If package has an ID (not a temp ID), update it
           if (pkg.id && !pkg.id.toString().startsWith('pkg-')) {

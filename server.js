@@ -334,6 +334,11 @@ app.get('/api/public/psychologists/cache-version', async (req, res) => {
 // most 20. Staff edit them on /api/admin/reviews (admins and marketing); any write clears this.
 app.get('/api/public/reviews', cachePublic(10 * 60 * 1000), require('./controllers/curatedReviewsController').publicList);
 
+// The GST line the booking's Review step shows, the same the order charges (story 3.14,
+// requirement 5; B2): { mode: 'off' | 'included' | 'added', ratePercent } from GST_MODE /
+// GST_RATE_PERCENT (utils/tax.js; ratePercent 0 when off). Settings change only with a restart.
+app.get('/api/public/tax', cachePublic(10 * 60 * 1000), (req, res) => res.json({ success: true, data: require('./utils/tax').publicTax() }));
+
 // One therapist's full public profile, by id: controllers/publicPsychologistsController.js.
 app.get('/api/public/psychologists/:psychologistId/details', cachePublic(10 * 60 * 1000), publicPsychologists.details);
 
@@ -363,7 +368,8 @@ app.get('/api/public/psychologists/:psychologistId/packages', cachePublic(10 * 6
     console.log(`✅ Found ${packages?.length || 0} packages for psychologist ${psychologistId}`);
     res.json({
       success: true,
-      data: { packages: packages || [] }
+      // Each package with validity_days (integer or null; story 3.14).
+      data: { packages: (packages || []).map(require('./utils/packageValidity').withValidityDays) }
     });
 
   } catch (error) {
