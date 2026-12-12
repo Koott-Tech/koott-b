@@ -75,8 +75,8 @@ describe('GET /api/blogs/categories', () => {
     const res = await request(app).get('/api/blogs/categories').expect(200);
     expect(res.body.success).toBe(true);
     expect(res.body.data.categories).toEqual([
-      { slug: 'grief', label: 'Grief', description: 'About grief', display_position: 1, cover_image_url: null, seo_title: null, seo_description: null, path: '/blog/categories/grief', post_count: 1 },
-      { slug: 'adhd', label: 'ADHD', description: null, display_position: 37, cover_image_url: null, seo_title: null, seo_description: null, path: '/blog/categories/adhd', post_count: 2 },
+      { slug: 'grief', label: 'Grief', description: 'About grief', display_position: 1, cover_image_url: null, seo_title: null, seo_description: null, path: '/blog/categories/grief', topic_slug: null, post_count: 1 },
+      { slug: 'adhd', label: 'ADHD', description: null, display_position: 37, cover_image_url: null, seo_title: null, seo_description: null, path: '/blog/categories/adhd', topic_slug: null, post_count: 2 },
     ]);
     noPrivate(res.body);
   });
@@ -88,9 +88,9 @@ describe('GET /api/blogs/categories/:slug', () => {
     expect(res.body.data.category).toMatchObject({ slug: 'adhd', label: 'ADHD', post_count: 2 });
     expect(res.body.data.posts.map((p) => p.slug)).toEqual(['adult-adhd-test', 'types-of-adhd']);
     expect(Object.keys(res.body.data.posts[0]).sort()).toEqual([
-      'author_name', 'author_slug', 'categories', 'excerpt', 'featured_image_url', 'id', 'modified_at', 'published_at',
+      'author_name', 'author_slug', 'categories', 'excerpt', 'featured_image_url', 'id', 'is_editors_pick', 'modified_at', 'published_at',
       'read_time_minutes', 'seo_description', 'seo_title', 'slug', 'tags', 'title',
-    ]);
+    ]); // is_editors_pick and topic_slug: story 6.4, additive
     noPrivate(res.body);
   });
 

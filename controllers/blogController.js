@@ -7,6 +7,8 @@ const {
   extractImagesFromContent 
 } = require('../utils/blogContentProcessor');
 const { postExtras } = require('./blogContentController');
+const { articleFieldsFrom } = require('../utils/blogArticleFields');
+const { selectOptional } = require('../utils/optionalColumns');
 
 // Helper function for consistent error responses
 const errorResponse = (message, error = null, statusCode = 500) => ({
@@ -41,50 +43,70 @@ const getAllBlogs = async (req, res) => {
     const pageNum = Math.max(parseInt(page, 10) || 1, 1);
     const limitNum = Math.min(Math.max(parseInt(limit, 10) || 10, 1), 200);
     const offset = (pageNum - 1) * limitNum;
+    // ?editors_pick=true (story 6.4): only flagged published posts, newest first.
+    const editorsPick = req.query.editors_pick === 'true';
 
     // Lists show cards, so they get card fields only; the article body (content /
     // structured_content, ~5 KB a post) and SEO fields come with ?fields=full. This used
     // to select * and ignore `limit`, sending every published post (~1 MB) to show 3–6 cards.
-    const CARD_FIELDS = 'id, slug, title, excerpt, featured_image_url, author_name, status, tags, categories, read_time_minutes, created_at, updated_at, published_at';
+    const CARD_FIELDS = ['id', 'slug', 'title', 'excerpt', 'featured_image_url', 'author_name', 'status', 'tags', 'categories', 'read_time_minutes', 'created_at', 'updated_at', 'published_at'];
 
-    // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
-    let query = supabaseAdmin
-      .from('blogs')
-      .select(fields === 'full' ? '*' : CARD_FIELDS)
-      .order('created_at', { ascending: false })
-      .range(offset, offset + limitNum - 1);
+    const build = (columns) => {
+      // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
+      let query = supabaseAdmin
+        .from('blogs')
+        .select(columns);
+      query = editorsPick
+        ? query.order('published_at', { ascending: false, nullsFirst: false }).order('created_at', { ascending: false })
+        : query.order('created_at', { ascending: false });
+      query = query.range(offset, offset + limitNum - 1);
 
-    // Filter by status
-    if (status && status !== 'all') {
-      query = query.eq('status', status);
+      // Filter by status
+      if (status && status !== 'all') {
+        query = query.eq('status', status);
+      }
+
+      // Search functionality
+      if (search) {
+        query = query.or(`title.ilike.%${search}%,content.ilike.%${search}%,excerpt.ilike.%${search}%`);
+      }
+
+      // For public access, only show published blogs
+      if (!req.user || req.user.role === 'client' || editorsPick) {
+        query = query.eq('status', 'published');
+      }
+      if (editorsPick) query = query.eq('is_editors_pick', true);
+      return query;
+    };
+
+    // is_editors_pick comes with migration 0050; before it, cards answer false and the
+    // editors-pick list is empty.
+    let { data: blogs, error } = fields === 'full'
+      ? await build('*')
+      : await selectOptional(build, CARD_FIELDS, ['is_editors_pick'], '0050');
+    const pickColumnMissing = editorsPick && require('../utils/optionalColumns').isUnknownColumn(error);
+    if (pickColumnMissing) {
+      blogs = [];
+      error = null;
     }
-
-    // Search functionality
-    if (search) {
-      query = query.or(`title.ilike.%${search}%,content.ilike.%${search}%,excerpt.ilike.%${search}%`);
-    }
-
-    // For public access, only show published blogs
-    if (!req.user || req.user.role === 'client') {
-      query = query.eq('status', 'published');
-    }
-
-    const { data: blogs, error } = await query;
     
     if (error) throw error;
 
     // Get total count for pagination
-    const { count, error: countError } = await supabaseAdmin
+    let countQuery = supabaseAdmin
       .from('blogs')
       .select('*', { count: 'exact', head: true })
       .eq(status && status !== 'all' ? 'status' : 'id', status && status !== 'all' ? status : '*');
+    if (editorsPick) countQuery = countQuery.eq('status', 'published').eq('is_editors_pick', true);
+    const { count } = pickColumnMissing ? { count: 0 } : await countQuery;
 
     // Transform blog data
     const formattedBlogs = blogs.map(blog => ({
       ...blog,
       featured_image_url: blog.featured_image_url || null, // no cover → pages show none, not the logo
       tags: blog.tags || [],
-      read_time_minutes: blog.read_time_minutes || 5
+      read_time_minutes: blog.read_time_minutes || 5,
+      is_editors_pick: blog.is_editors_pick === true, // story 6.4 (false before 0050)
     }));
 
     res.json(successResponse('Blogs retrieved successfully', {
@@ -137,6 +159,10 @@ const getBlogBySlug = async (req, res) => {
       tags: blog.tags || [],
       author: extras.author,
       category_refs: extras.category_refs,
+      // Story 6.4: the reviewer in the author's shape (or null), the flag and the key points.
+      verified_by: extras.verified_by,
+      is_editors_pick: blog.is_editors_pick === true,
+      key_points: Array.isArray(blog.key_points) ? blog.key_points : [],
     }));
   } catch (error) {
     console.error('Error fetching blog:', error);
@@ -199,6 +225,10 @@ const createBlog = async (req, res) => {
     if (!title || (!content && !structured_content)) {
       return res.status(400).json(errorResponse('Title and content (or structured_content) are required'));
     }
+
+    // Verified by, Editor's pick, Key points (story 6.4): checked before anything is written.
+    const article = await articleFieldsFrom(req.body);
+    if (article.error) return res.status(400).json(errorResponse(article.error));
 
     // Use provided slug or generate from title
     let slug = providedSlug ? generateSlug(providedSlug) : generateSlug(title);
@@ -281,7 +311,8 @@ const createBlog = async (req, res) => {
         seo_description: seo_description || excerpt || null,
         focus_keyword: focus_keyword || null,
         canonical_url: canonical_url || null,
-        view_count: 0
+        view_count: 0,
+        ...article.fields,
       }])
       .select('*')
       .single();
@@ -341,6 +372,10 @@ const updateBlog = async (req, res) => {
       }
       throw fetchError;
     }
+
+    // Verified by, Editor's pick, Key points (story 6.4): only the keys the body sends.
+    const article = await articleFieldsFrom(req.body);
+    if (article.error) return res.status(400).json(errorResponse(article.error));
 
     let published_at = existingBlog.published_at;
 
@@ -435,6 +470,7 @@ const updateBlog = async (req, res) => {
     if (seo_description !== undefined) updateData.seo_description = seo_description || null;
     if (focus_keyword !== undefined) updateData.focus_keyword = focus_keyword || null;
     if (canonical_url !== undefined) updateData.canonical_url = canonical_url || null;
+    Object.assign(updateData, article.fields);
     
     updateData.published_at = published_at;
 

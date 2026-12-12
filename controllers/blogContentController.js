@@ -9,6 +9,8 @@
  *   GET /api/blogs/categories/:slug    { category: Category & { post_count }, posts: [PostCard] }
  *   GET /api/blogs/authors             { authors: [Author & { post_count }] }
  *   GET /api/blogs/authors/:slug       { author: Author & { post_count }, posts: [PostCard] }
+ *   PUT /api/blogs/admin/categories/:slug  (marketing) { topic_slug } → { category: Category }
+ *                                      (story 6.4; clears koott-f's `blog` tag)
  *   (all wrapped as { success, message, data }, 404 { success: false } when the slug is unknown)
  *
  * Only published posts are listed, newest first (published_at, then created_at).
@@ -18,8 +20,13 @@ const { supabaseAdmin } = require('../config/supabase');
 const ok = (res, message, data) => res.json({ success: true, message, data });
 // One error envelope for every failure (story 13.3, AD-10): { success: false, message, code }.
 const { fail } = require('../utils/envelope');
+const logger = require('../utils/logger');
 
-const POST_CARD_COLUMNS = 'id, slug, title, excerpt, featured_image_url, author_name, author_slug, tags, categories, read_time_minutes, published_at, modified_at, created_at, seo_title, seo_description';
+const { selectOptional } = require('../utils/optionalColumns');
+
+const POST_CARD_COLUMNS = ['id', 'slug', 'title', 'excerpt', 'featured_image_url', 'author_name', 'author_slug', 'tags', 'categories', 'read_time_minutes', 'published_at', 'modified_at', 'created_at', 'seo_title', 'seo_description'];
+/** Card columns added by migration 0050 (story 6.4); a database before it answers without them. */
+const POST_CARD_COLUMNS_0050 = ['is_editors_pick'];
 
 /** A post as a list shows it. */
 const postCard = (b) => ({
@@ -37,6 +44,7 @@ const postCard = (b) => ({
   modified_at: b.modified_at ?? null,
   seo_title: b.seo_title ?? null,
   seo_description: b.seo_description ?? null,
+  is_editors_pick: b.is_editors_pick === true, // story 6.4
 });
 
 const profilePath = (slug) => `/members-area/${encodeURIComponent(slug)}/profile`;
@@ -59,15 +67,17 @@ const categoryOut = (c) => ({
   seo_title: c.seo_title ?? null,
   seo_description: c.seo_description ?? null,
   path: `/blog/categories/${encodeURIComponent(c.slug)}`,
+  topic_slug: c.topic_slug ?? null, // story 6.4: the blog topic it belongs to (blog_topics.slug)
 });
 
 const newestFirst = (a, b) => String(b.published_at || b.created_at || '').localeCompare(String(a.published_at || a.created_at || ''));
 const byPosition = (a, b) => (a.display_position ?? 1e9) - (b.display_position ?? 1e9) || String(a.label).localeCompare(String(b.label));
 
 async function publishedPosts(filter) {
-  let q = supabaseAdmin.from('blogs').select(POST_CARD_COLUMNS).eq('status', 'published');
-  q = filter(q);
-  const { data, error } = await q;
+  const { data, error } = await selectOptional(
+    (columns) => filter(supabaseAdmin.from('blogs').select(columns).eq('status', 'published')),
+    POST_CARD_COLUMNS, POST_CARD_COLUMNS_0050, '0050',
+  );
   if (error) throw error;
   return (data || []).sort(newestFirst).map(postCard);
 }
@@ -146,12 +156,19 @@ const getAuthor = async (req, res) => {
 };
 
 /**
- * The author and slug-keyed categories of one post, for GET /api/blogs/slug/:slug. Never
- * throws: before migration 0042 (or on any error) the post answers as it did before.
- * @returns {Promise<{ author: object|null, category_refs: Array<{slug,label,path}> }>}
+ * The author, reviewer and slug-keyed categories of one post, for GET /api/blogs/slug/:slug.
+ * Never throws: before migration 0042 (or on any error) the post answers as it did before.
+ * verified_by (story 6.4) is the reviewer (blogs.verified_by_slug) in the author's shape.
+ * @returns {Promise<{ author: object|null, verified_by: object|null, category_refs: Array<{slug,label,path}> }>}
  */
 async function postExtras(blog) {
-  const out = { author: null, category_refs: [] };
+  const out = { author: null, verified_by: null, category_refs: [] };
+  try {
+    if (blog.verified_by_slug) {
+      const { data: v } = await supabaseAdmin.from('blog_authors').select('*').eq('slug', blog.verified_by_slug).maybeSingle();
+      if (v) out.verified_by = authorOut(v);
+    }
+  } catch { /* the post answers verified_by null */ }
   try {
     if (blog.author_slug) {
       const { data: a } = await supabaseAdmin.from('blog_authors').select('*').eq('slug', blog.author_slug).maybeSingle();
@@ -169,6 +186,38 @@ async function postExtras(blog) {
   return out;
 }
 
+/**
+ * PUT /api/blogs/admin/categories/:slug (marketing; story 6.4, requirement 3): body
+ * { topic_slug }: a blog_topics slug, or '' / null → null. An unknown topic 400, an unknown
+ * category 404. Answers { category: Category }. Only topic_slug changes; the category's URL
+ * and every other field stay. The route clears koott-f's `blog` tag.
+ */
+const updateCategoryTopic = async (req, res) => {
+  try {
+    const body = req.body || {};
+    if (!Object.prototype.hasOwnProperty.call(body, 'topic_slug')) return fail(res, 400, 'topic_slug is required (a topic slug, or empty for none).');
+    const raw = body.topic_slug === null ? '' : String(body.topic_slug).trim();
+    let topicSlug = null;
+    if (raw) {
+      const { data: topic, error: te } = await supabaseAdmin.from('blog_topics').select('slug').eq('slug', raw).maybeSingle();
+      if (te) throw te;
+      if (!topic) return fail(res, 400, 'Unknown topic.');
+      topicSlug = topic.slug;
+    }
+    const { data: cat, error } = await supabaseAdmin.from('blog_categories').select('id').eq('slug', req.params.slug).maybeSingle();
+    if (error) throw error;
+    if (!cat) return fail(res, 404, 'Category not found');
+    const { data: rows, error: ue } = await supabaseAdmin.from('blog_categories')
+      .update({ topic_slug: topicSlug }).eq('id', cat.id).select('*');
+    if (ue) throw ue;
+    return ok(res, 'Category updated successfully', { category: categoryOut((rows || [])[0] || { ...cat, slug: req.params.slug, topic_slug: topicSlug }) });
+  } catch (e) {
+    logger.error({ event: 'blog.category-topic-failed', code: e && e.code }, 'Saving a category topic failed');
+    return fail(res, 500, 'Failed to update category');
+  }
+};
+
 module.exports = {
   listCategories, getCategory, listAuthors, getAuthor, postExtras, postCard, authorOut, categoryOut,
+  updateCategoryTopic, publishedPosts, byPosition,
 };

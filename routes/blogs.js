@@ -23,6 +23,10 @@ router.get('/categories', cachePublic(10 * 60 * 1000), blogContent.listCategorie
 router.get('/categories/:slug', cachePublic(10 * 60 * 1000), blogContent.getCategory);
 router.get('/authors', cachePublic(10 * 60 * 1000), blogContent.listAuthors);
 router.get('/authors/:slug', cachePublic(10 * 60 * 1000), blogContent.getAuthor);
+// The five blog topics over the categories (story 6.4, Q22; migration 0050)
+const blogTopics = require('../controllers/blogTopicsController');
+router.get('/topics', cachePublic(10 * 60 * 1000), blogTopics.listTopics);
+router.get('/topics/:slug', cachePublic(10 * 60 * 1000), blogTopics.getTopic);
 
 // Admin routes
 // A post saved or deleted tells koott-f to drop its cached `blog` reads (story 6.2; AD-8).
@@ -32,6 +36,8 @@ router.get('/admin/:id', authenticateToken, allowRoles('marketing'), getBlogById
 router.post('/admin', authenticateToken, allowRoles('marketing'), clearsBlog, createBlog);
 router.put('/admin/:id', authenticateToken, allowRoles('marketing'), clearsBlog, updateBlog);
 router.delete('/admin/:id', authenticateToken, allowRoles('marketing'), clearsBlog, deleteBlog);
+// A category's topic (story 6.4): { topic_slug } → { category }; the category URL is unchanged.
+router.put('/admin/categories/:slug', authenticateToken, allowRoles('marketing'), clearsBlog, blogContent.updateCategoryTopic);
 
 // Image upload route
 router.post('/admin/upload-image', authenticateToken, allowRoles('marketing'), upload.single('image'), uploadBlogImage);
