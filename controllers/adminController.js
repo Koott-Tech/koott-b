@@ -2,6 +2,7 @@ const AUDIT = require('../utils/auditActions').A; // every audit action, one lis
 const { supabaseAdmin } = require('../config/supabase');
 const { publicMessage, fail } = require('../utils/envelope');
 const { isHttpsUrl } = require('../utils/helpers');
+const { voiceIntroUrlInput, concernLinesInput } = require('../utils/voiceIntro');
 const { 
   successResponse, 
   errorResponse,
@@ -2916,6 +2917,17 @@ const updatePsychologist = async (req, res) => {
 
     if (psychologistUpdateData.session_modes !== undefined) {
       psychologistUpdateData.session_modes = cleanSessionModes(psychologistUpdateData.session_modes);
+    }
+
+    // The voice intro and the concern lines (story 3.13, requirement 2; migration 0048): an
+    // https:// link (or the upload's own Supabase link) or empty → null, and text or empty → null.
+    // A database without 0048 has neither column: an empty value is then left out, not written.
+    for (const [field, check] of [['voice_intro_url', voiceIntroUrlInput], ['concern_lines', concernLinesInput]]) {
+      if (psychologistUpdateData[field] === undefined) continue;
+      const checked = check(psychologistUpdateData[field]);
+      if (checked.error) return fail(res, 400, checked.error, { code: 'INVALID_THERAPIST_FIELD', field });
+      if (checked.value === null && !(field in psychologist)) delete psychologistUpdateData[field];
+      else psychologistUpdateData[field] = checked.value;
     }
 
     // Remove only undefined values from update data (preserve null for intentional field clearing)

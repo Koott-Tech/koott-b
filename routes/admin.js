@@ -180,6 +180,51 @@ router.post('/upload/document', require('../utils/staffRoles').allowRoles('marke
   }
 });
 
+// The therapist's voice intro (story 3.13, requirement 2; P5): the roles that may save a therapist
+// (PUT /psychologists/:id: admins and HR). audio/mpeg, mp4, x-m4a, aac, ogg, webm up to 10 MB (the
+// first bytes must be that audio); stored under a generated name in the public `therapist-voice`
+// bucket (created public on first use, through utils/storage) and answered with its public URL,
+// which the staff form saves as voice_intro_url. Any other type or a bigger file: 400, nothing stored.
+const voiceIntro = require('../utils/voiceIntro');
+const uploadAudio = multer({ storage: memoryStorage, limits: { fileSize: voiceIntro.MAX_AUDIO_BYTES, files: 1 } });
+const AUDIO_ONLY = 'Upload an MP3, M4A, AAC, OGG or WebM audio file.';
+router.post('/upload/audio', require('../utils/staffRoles').allowRoles('hr'),
+  (req, res, next) => uploadAudio.single('file')(req, res, (err) => {
+    if (!err) return next();
+    if (err.code === 'LIMIT_FILE_SIZE') return fail(res, 400, 'Audio files can be up to 10 MB.', 'FILE_TOO_LARGE');
+    return fail(res, 400, AUDIO_ONLY, 'UNSUPPORTED_FILE_TYPE');
+  }),
+  async (req, res) => {
+    try {
+      if (!req.file) return fail(res, 400, 'No file uploaded', 'NO_FILE');
+      const mimetype = String(req.file.mimetype || '').toLowerCase();
+      const ext = voiceIntro.AUDIO_TYPES[mimetype];
+      if (!ext || !voiceIntro.audioMatches(mimetype, req.file.buffer)) return fail(res, 400, AUDIO_ONLY, 'UNSUPPORTED_FILE_TYPE');
+
+      const bucket = voiceIntro.VOICE_BUCKET;
+      const objectPath = `${require('crypto').randomUUID()}${ext}`; // never the client's file name
+      const { error: uploadError, bucketCreateFailed } = await storage.put(bucket, objectPath, req.file.buffer, {
+        contentType: mimetype,
+        upsert: false,
+        cacheControl: '31536000', // a generated name is never reused
+        create: { public: true, allowedMimeTypes: Object.keys(voiceIntro.AUDIO_TYPES), fileSizeLimit: voiceIntro.MAX_AUDIO_BYTES },
+      });
+      if (bucketCreateFailed || uploadError) {
+        logger.error({ event: 'upload.audio-failed', bucket, err: uploadError || undefined }, 'Voice intro upload failed');
+        return fail(res, 500, 'The audio could not be uploaded. Please try again.');
+      }
+      const { url, error: urlError } = storage.publicUrl(bucket, objectPath);
+      if (!url) {
+        logger.error({ event: 'upload.audio-failed', bucket, err: urlError }, 'Voice intro public URL unavailable');
+        return fail(res, 500, 'The audio could not be uploaded. Please try again.');
+      }
+      return res.json({ success: true, url, bucket, path: objectPath });
+    } catch (error) {
+      logger.error({ event: 'upload.audio-failed', err: error }, 'Voice intro upload failed');
+      return fail(res, 500, 'The audio could not be uploaded. Please try again.');
+    }
+  });
+
 // Psychologists accessible by both Admin and Event Organizer (for dropdowns)
 router.get('/psychologists', require('../utils/staffRoles').allowRoles('operations', 'hr', 'marketing', 'finance'), adminController.getAllPsychologists);
 
@@ -285,10 +330,12 @@ router.get('/psychologists/:psychologistId/recurring-blocks', psychologistContro
 router.post('/psychologists/:psychologistId/recurring-blocks', psychologistController.addRecurringBlock);
 router.delete('/psychologists/:psychologistId/recurring-blocks/:blockId', psychologistController.deleteRecurringBlock);
 
-// The tag vocabulary: read every kind including the internal ones, and edit.
+// The tag vocabulary: read every kind including the internal ones, and edit. An Expertise row's
+// conditions decide every therapist's public `expertise` (story 3.13), so a save clears koott-f's
+// `therapists` tag once it answers 2xx (utils/revalidate).
 const tagOptionsController = require('../controllers/tagOptionsController');
 router.get('/tags', tagOptionsController.adminTags);
-router.post('/tags', tagOptionsController.upsertTag);
+router.post('/tags', require('../utils/revalidate').revalidateAfter(['therapists']), tagOptionsController.upsertTag);
 
 // The plans Koott sells (story 8.1): admins and superadmins only (a plan's price is money;
 // H38 keeps marketing out), never deleted, every write audited (PLAN_*) and clearing koott-f's

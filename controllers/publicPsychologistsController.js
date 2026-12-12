@@ -12,13 +12,19 @@
  *                                              koott.in URL still opens (is_active = false) is
  *                                              found too, with bookable: false. 404 when unknown.
  *
+ * The list, by-slug (the same card fields as the list) and /details also carry the 12 Dec
+ * fields (story 3.13): voice_intro_url, therapy_methods and expertise
+ * (utils/publicPsychologistFormat therapistDataFields), and /details concern_lines
+ * ([{ condition, line }], utils/profileLists).
+ *
  * All answers are built from whitelists (utils/publicPsychologistFormat.js): never email,
  * phone, user_id, password, Google or calendar fields. The free-assessment account is never returned.
  */
 const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
-const { formatPublicPsychologist, formatPublicPsychologistCard } = require('../utils/publicPsychologistFormat');
-const { profileLists } = require('../utils/profileLists');
+const { formatPublicPsychologist, formatPublicPsychologistCard, therapistDataFields } = require('../utils/publicPsychologistFormat');
+const { profileLists, parseConcernLines } = require('../utils/profileLists');
+const { readVocabulary } = require('../utils/expertise');
 const { profileStats } = require('../utils/therapistStats');
 
 const LIST_COLUMNS = [
@@ -27,16 +33,23 @@ const LIST_COLUMNS = [
   'designation', 'specialist_category', 'better_parent_pricing', 'session_modes', 'languages',
   'slug', 'seo_title', 'seo_description',
 ];
+/** The card columns plus the 12 Dec ones (story 3.13); read through selectTolerant, so a database before 0048 still answers. */
+const CARD_COLUMNS = [...LIST_COLUMNS, 'therapy_methods', 'voice_intro_url'];
 
 /** Lower-case letters, digits and single hyphens (the 0041 check). */
 const SLUG_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
 const assessmentEmail = () => (env.FREE_ASSESSMENT_PSYCHOLOGIST_EMAIL || 'assessment.koott@gmail.com').toLowerCase();
 
-/** "column … does not exist" for one of the optional columns: card_intro (0003) or slug/seo (0041). */
+/**
+ * "column … does not exist" for one of the optional columns: card_intro (0003), therapy_methods
+ * (0020), slug/seo (0041) or voice_intro_url (0048).
+ */
 const OPTIONAL = [
   { re: /card_intro/, cols: ['card_intro'], migration: '0003_psychologist_card_intro.sql' },
+  { re: /therapy_methods/, cols: ['therapy_methods'], migration: '0020_therapist_tags.sql' },
   { re: /slug|seo_title|seo_description/, cols: ['slug', 'seo_title', 'seo_description'], migration: '0041_psychologist_slug_seo.sql' },
+  { re: /voice_intro_url/, cols: ['voice_intro_url'], migration: '0048_therapist_voice_expertise_reviews.sql' },
 ];
 
 /**
@@ -44,11 +57,11 @@ const OPTIONAL = [
  * the migration has not reached yet), drops those columns and tries again rather than
  * taking the page down.
  */
-async function selectTolerant(query, columns) {
+async function selectTolerant(query, columns, optional = OPTIONAL) {
   let cols = [...columns];
   let result = await query(cols.join(', '));
-  for (let i = 0; i < OPTIONAL.length && result.error?.code === '42703'; i += 1) {
-    const missing = OPTIONAL.find((o) => o.re.test(result.error.message || '') && o.cols.some((c) => cols.includes(c)));
+  for (let i = 0; i < optional.length && result.error?.code === '42703'; i += 1) {
+    const missing = optional.find((o) => o.re.test(result.error.message || '') && o.cols.some((c) => cols.includes(c)));
     if (!missing) break;
     console.warn(`psychologists is missing ${missing.cols.join('/')} — run supabase/migrations/${missing.migration}`);
     cols = cols.filter((c) => !missing.cols.includes(c));
@@ -69,12 +82,15 @@ function byDisplayOrder(a, b) {
 
 async function list(req, res) {
   try {
-    const { data, error } = await selectTolerant((columns) => supabaseAdmin
-      .from('psychologists')
-      .select(columns)
-      .neq('email', assessmentEmail())
-      .eq('is_active', true) // Only listed therapists on client-facing pages
-      .order('created_at', { ascending: false }), LIST_COLUMNS);
+    const [{ data, error }, vocab] = await Promise.all([
+      selectTolerant((columns) => supabaseAdmin
+        .from('psychologists')
+        .select(columns)
+        .neq('email', assessmentEmail())
+        .eq('is_active', true) // Only listed therapists on client-facing pages
+        .order('created_at', { ascending: false }), CARD_COLUMNS),
+      readVocabulary(),
+    ]);
 
     if (error) {
       console.error('Error fetching psychologists:', error.message);
@@ -82,7 +98,12 @@ async function list(req, res) {
     }
 
     const psychologists = [...(data || [])].sort(byDisplayOrder);
-    const formattedPsychologists = psychologists.map(formatPublicPsychologistCard).filter(Boolean);
+    const formattedPsychologists = psychologists
+      .map((p) => {
+        const card = formatPublicPsychologistCard(p);
+        return card && { ...card, ...therapistDataFields(p, vocab.expertise) };
+      })
+      .filter(Boolean);
 
     // 5 minutes browser cache, 1 hour CDN (egress reduction)
     res.set({
@@ -108,12 +129,17 @@ async function bySlug(req, res) {
   const slug = String(req.params.slug || '').toLowerCase();
   if (!SLUG_RE.test(slug) || slug.length > 120) return notFound(res);
   try {
-    const { data, error } = await supabaseAdmin
-      .from('psychologists')
-      .select([...LIST_COLUMNS, 'is_active'].join(', '))
-      .eq('slug', slug)
-      .neq('email', assessmentEmail())
-      .maybeSingle();
+    const [{ data, error }, vocab] = await Promise.all([
+      selectTolerant((columns) => supabaseAdmin
+        .from('psychologists')
+        .select(columns)
+        .eq('slug', slug)
+        .neq('email', assessmentEmail())
+        // Before 0041 there are no slugs, so nothing can be found (404 below): only the
+        // 12 Dec columns are dropped when missing.
+        .maybeSingle(), [...CARD_COLUMNS, 'is_active'], OPTIONAL.filter((o) => !o.cols.includes('slug'))),
+      readVocabulary(),
+    ]);
 
     if (error) {
       // Before migration 0041 there are no slugs, so nothing can be found.
@@ -123,7 +149,7 @@ async function bySlug(req, res) {
     }
     if (!data) return notFound(res);
 
-    const psychologist = { ...formatPublicPsychologistCard(data), bookable: data.is_active === true };
+    const psychologist = { ...formatPublicPsychologistCard(data), ...therapistDataFields(data, vocab.expertise), bookable: data.is_active === true };
     res.json({ success: true, data: { psychologist } });
   } catch (error) {
     console.error('Error fetching psychologist by slug:', error.message);
@@ -135,11 +161,14 @@ async function bySlug(req, res) {
 async function details(req, res) {
   try {
     const { psychologistId } = req.params;
-    const { data: psychologist, error } = await supabaseAdmin
-      .from('psychologists')
-      .select('*')
-      .eq('id', psychologistId)
-      .single();
+    const [{ data: psychologist, error }, vocab] = await Promise.all([
+      supabaseAdmin
+        .from('psychologists')
+        .select('*')
+        .eq('id', psychologistId)
+        .single(),
+      readVocabulary(),
+    ]);
 
     if (error || !psychologist) {
       if (error && error.code !== 'PGRST116' && error.code !== '22P02') console.error('Error fetching psychologist details:', error.message);
@@ -168,6 +197,10 @@ async function details(req, res) {
       intro_video_url: psychologist.intro_video_url ?? null,
       intro_video_thumb: psychologist.intro_video_thumb ?? null,
       ...profileLists(psychologist),
+      // The 12 Dec profile (story 3.13): voice intro, methods, Expertise, and the short line per
+      // concern (only lines naming an active condition).
+      ...therapistDataFields(psychologist, vocab.expertise),
+      concern_lines: parseConcernLines(psychologist.concern_lines, vocab.conditions),
     });
 
     // The design's two numbers and its reviews (tracker K-165, K-171), counted from
@@ -182,4 +215,4 @@ async function details(req, res) {
   }
 }
 
-module.exports = { list, bySlug, details, LIST_COLUMNS, SLUG_RE };
+module.exports = { list, bySlug, details, LIST_COLUMNS, CARD_COLUMNS, SLUG_RE };

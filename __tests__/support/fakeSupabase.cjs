@@ -88,6 +88,8 @@ const storage = {
       if (!o) return { data: null, error: NOT_FOUND_OBJECT() };
       return { data: { signedUrl: `http://127.0.0.1:54321/storage/v1/object/sign/${name}/${key}?token=fake-signed&expires_in=${seconds}` }, error: null };
     },
+    // As supabase-js: built from the project URL, whether or not the object exists (story 3.13).
+    getPublicUrl: (key) => ({ data: { publicUrl: `http://127.0.0.1:54321/storage/v1/object/public/${name}/${key}` } }),
     remove: async (keys) => {
       const b = buckets.get(name);
       (keys || []).forEach((k) => b?.objects.delete(k));

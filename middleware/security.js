@@ -200,15 +200,20 @@ const createSlowDown = () => {
 };
 
 // Request Size Limiter
+// Routes that take a bigger body than 5 MB, and their limit: the voice-intro upload takes audio up
+// to 10 MB (story 3.13, requirement 2), plus room for the multipart wrapping.
+const LARGER_BODY_PATHS = Object.freeze({ '/api/admin/upload/audio': 10 * 1024 * 1024 + 256 * 1024 });
+
 const requestSizeLimiter = (req, res, next) => {
   const contentLength = parseInt(req.headers['content-length'] || '0');
-  const maxSize = 5 * 1024 * 1024; // 5MB
+  const maxSize = (req.method === 'POST' && LARGER_BODY_PATHS[req.path]) || 5 * 1024 * 1024; // 5MB
 
   if (contentLength > maxSize) {
+    const mb = `${Math.floor(maxSize / (1024 * 1024))}MB`;
     return res.status(413).json({
       error: 'Request too large',
-      message: 'Request size exceeds 5MB limit',
-      maxSize: '5MB'
+      message: `Request size exceeds ${mb} limit`,
+      maxSize: mb
     });
   }
 
@@ -273,6 +278,7 @@ module.exports = {
   createEmailAddressLimiter,
   createSlowDown,
   requestSizeLimiter,
+  LARGER_BODY_PATHS,
   memoryMonitor,
   requestValidator
 };

@@ -9,6 +9,7 @@
  *   await storage.download(bucket, key)                 → { data: Blob | null, error }
  *   await storage.list(bucket, prefix, { limit, offset, sortBy })
  *   await storage.signedUrl(bucket, key, seconds)       → { url | null, error }
+ *   storage.publicUrl(bucket, key)                      → { url | null, error } (public buckets only)
  *   await storage.ensureBucket(bucket, opts)            creates it when missing (private buckets private)
  *   await storage.setBucketPrivate(bucket)              the bucket stops serving public URLs
  *   storage.withClient(client)                          the same calls on another Supabase client
@@ -225,7 +226,23 @@ function makeStorage(getClient) {
     }
   }
 
-  return { put, remove, download, list, signedUrl, ensureBucket, getBucket, setBucketPrivate };
+  /**
+   * The public URL of an object in a public bucket (story 3.13: the therapist voice intros, which
+   * a browser's audio player fetches directly, with range requests). Never for a private bucket
+   * (throws: a coding error). → { url | null, error }
+   */
+  function publicUrl(bucket, key) {
+    if (isPrivateBucket(bucket)) throw new RangeError('publicUrl: a private bucket has no public URL');
+    try {
+      const { data } = st().from(bucket).getPublicUrl(key);
+      if (!data?.publicUrl) return { url: null, error: { message: 'No public URL' } };
+      return { url: data.publicUrl, error: null };
+    } catch (err) {
+      return { url: null, error: err };
+    }
+  }
+
+  return { put, remove, download, list, signedUrl, publicUrl, ensureBucket, getBucket, setBucketPrivate };
 }
 
 const api = makeStorage(defaultClient);
