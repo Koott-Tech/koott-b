@@ -15,6 +15,7 @@ const { supabaseAdmin } = require('../config/supabase');
 const { recordSlotBooking } = require('../utils/slotEvents');
 const { assertClientPackageHasAvailableSlot, ensureClientPackageRecord } = require('./packageService');
 const { updateSlotLockStatus } = require('./slotLockService');
+const { paidSessionFields, readPaymentWith0049 } = require('../utils/paidSessionFields');
 const meetLinkService = require('../utils/meetLinkService');
 const { getMeetEventDurationMinutes } = require('../utils/sessionMeetDuration');
 const emailService = require('../utils/emailService');
@@ -43,12 +44,13 @@ const createSessionFromSlotLock = async (slotLock) => {
     // Check if session already exists for this slot lock
     // We can check by looking for a session with matching details
     // (the payment lookup below runs at the same time)
-    const paymentLookup = supabaseAdmin
+    // With the 0049 columns (GST, booking_for), or without them on a database before 0049.
+    const paymentLookup = readPaymentWith0049((columns) => supabaseAdmin
       .from('payments')
-      .select('id, amount, package_id, session_type, razorpay_params')
+      .select(columns)
       .eq('razorpay_order_id', slotLock.order_id)
-      .maybeSingle()
-      .then((r) => r); // .then starts the request now (query builders are lazy)
+      .maybeSingle(), ['id', 'amount', 'package_id', 'session_type', 'razorpay_params']);
+    paymentLookup.catch(() => {}); // awaited below
     const { data: existingSession, error: checkError } = await supabaseAdmin
       .from('sessions')
       .select('id, status, payment_id')
@@ -117,7 +119,9 @@ const createSessionFromSlotLock = async (slotLock) => {
       scheduled_date: slotLock.scheduled_date,
       scheduled_time: slotLock.scheduled_time,
       status: 'booked',
-      price: paymentRecord.amount,
+      // price: as before, or without the GST under GST_MODE=added; booking_for when the client
+      // booked for someone else (story 3.14; utils/paidSessionFields).
+      ...paidSessionFields(paymentRecord),
       payment_id: paymentRecord.id,
       original_scheduled_date: slotLock.scheduled_date,
       // Bookings the client made themselves on the site. Admin-created rows carry

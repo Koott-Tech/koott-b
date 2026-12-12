@@ -20,6 +20,7 @@ const { getRazorpayConfig, verifyWebhookSignature } = require('../config/razorpa
 const { getSlotLockByOrderId, updateSlotLockStatus } = require('../services/slotLockService');
 const { classifyFailedAttempt } = require('../utils/paymentAttempts');
 const { createSessionFromSlotLock } = require('../services/sessionCreationService');
+const { paidSessionFields, readPaymentWith0049 } = require('../utils/paidSessionFields');
 const userInteractionLogger = require('../utils/userInteractionLogger');
 
 /**
@@ -296,12 +297,13 @@ const processPaymentCapturedUnlocked = async (payload, eventId, skipSignatureChe
     }
 
     // The payment record and slot lock lookups below start now, alongside this one.
-    const paymentRecordLookup = supabaseAdmin
+    // With the 0049 columns (GST, booking_for: story 3.14), or without them before 0049.
+    const paymentRecordLookup = readPaymentWith0049((columns) => supabaseAdmin
       .from('payments')
-      .select('id, amount, razorpay_order_id, razorpay_payment_id, psychologist_id, client_id, package_id, session_id, razorpay_params, status')
+      .select(columns)
       .eq('razorpay_order_id', orderId)
-      .maybeSingle()
-      .then((r) => r); // .then starts the request now (query builders are lazy)
+      .maybeSingle(), ['id', 'amount', 'razorpay_order_id', 'razorpay_payment_id', 'psychologist_id', 'client_id', 'package_id', 'session_id', 'razorpay_params', 'status']);
+    paymentRecordLookup.catch(() => {}); // awaited below
     const slotLockLookup = getSlotLockByOrderId(orderId);
     slotLockLookup.catch(() => {}); // awaited below
 
@@ -815,7 +817,9 @@ const handleLegacyPaymentDirect = async (paymentRecord, paymentId, amount) => {
       scheduled_date: scheduledDate,
       scheduled_time: scheduledTime,
       status: 'booked',
-      price: paymentRecord.amount,
+      // price: as before, or without the GST under GST_MODE=added; booking_for when the client
+      // booked for someone else (story 3.14; utils/paidSessionFields).
+      ...paidSessionFields(paymentRecord),
       payment_id: paymentRecord.id,
       original_scheduled_date: scheduledDate
     };

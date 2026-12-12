@@ -1,4 +1,5 @@
 const { supabaseAdmin } = require('../config/supabase');
+const { purchaseValidity } = require('../utils/packageValidity');
 
 /**
  * Derive the number of sessions that belong to a package.
@@ -225,7 +226,10 @@ const ensureClientPackageRecord = async ({
       amount_paid: effectivePackage.price,
       status: remainingSessions > 0 ? 'active' : 'completed',
       purchased_at: purchasedAt,
-      first_session_id: sessionId || null
+      first_session_id: sessionId || null,
+      // The package's validity, copied at purchase, and valid_until = purchase + that many
+      // days (story 3.14, requirement 2; shown, never enforced). Nothing when it has none.
+      ...purchaseValidity(effectivePackage, purchasedAt)
     };
 
     const { data: inserted, error: insertError } = await supabaseAdmin

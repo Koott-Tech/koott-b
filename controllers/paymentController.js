@@ -23,11 +23,19 @@ const { isValidZone, saveClientTimeZone } = require('../utils/clientTimeZone');
 const { normalizePhone, phoneFromToken } = require('../utils/phoneVerification');
 const { classifyFailedAttempt } = require('../utils/paymentAttempts');
 const { ensureBookableTherapist } = require('../utils/bookableTherapist');
+const { taxFor, paymentTaxColumns } = require('../utils/tax');
+const { parseBookingFor, INVALID_CODE: BOOKING_FOR_INVALID, INVALID_MESSAGE: BOOKING_FOR_MESSAGE } = require('../utils/bookingFor');
+const { paidSessionFields } = require('../utils/paidSessionFields');
+const { fail } = require('../utils/envelope');
+const logger = require('../utils/logger');
 const { ADMINS, ADMIN_ROUTE_RULES } = require('../utils/staffRoles');
 const { FINANCE_ROLES } = require('../middleware/auth');
 
 // Where "booking failed after payment" / risk-check alerts go (set in .env).
 const PAYMENT_ALERT_EMAIL = env.PAYMENT_ALERT_EMAIL || env.COMPANY_ADMIN_EMAIL;
+
+/** A payment row for a log line: who the booking is for is never logged (story 3.14). */
+const withoutBookingFor = ({ booking_for: _bookingFor, ...rest }) => (_bookingFor ? { ...rest, booking_for: '[redacted]' } : rest);
 const {
   buildKoottSessionDescription,
   buildKoottSessionTitle,
@@ -806,6 +814,11 @@ const createPaymentOrder = async (req, res) => {
       });
     }
 
+    // Who the session is for, when not the client (story 3.14, requirement 4; B4): checked
+    // before any coupon, Razorpay order, slot lock or payment row. Never logged.
+    const bookingFor = parseBookingFor(req.body.bookingFor);
+    if (bookingFor.error) return fail(res, 400, BOOKING_FOR_MESSAGE, BOOKING_FOR_INVALID);
+
     // Only an active (is_active) therapist can be paid for: checked before any coupon,
     // Razorpay order, slot lock or payment row (utils/bookableTherapist.js).
     if (!(await ensureBookableTherapist(res, psychologistId))) return;
@@ -979,6 +992,12 @@ const createPaymentOrder = async (req, res) => {
         final: couponResult.finalAmount,
       });
     }
+
+    // GST (story 3.14, requirement 6; B2): on the amount after the coupon. GST_MODE=off (the
+    // default) leaves chargeableAmount exactly as it was; `added` puts the GST on top.
+    const subtotal = chargeableAmount;
+    const tax = taxFor(subtotal);
+    chargeableAmount = tax.total;
 
     // Convert amount to paise (Razorpay uses smallest currency unit)
     const amountInPaise = Math.round(chargeableAmount * 100);
@@ -1193,6 +1212,11 @@ const createPaymentOrder = async (req, res) => {
       paymentData.original_amount = appliedCoupon.originalAmount;
     }
 
+    // The GST in `amount` (none under GST_MODE=off: the row is written as before), and who
+    // the session is for (only when the client books for someone else). Story 3.14.
+    Object.assign(paymentData, paymentTaxColumns(tax));
+    if (bookingFor.value) paymentData.booking_for = bookingFor.value;
+
     // Add assessment_session_id if assessment booking (only if column exists)
     if (assessmentSessionId) {
       paymentData.assessment_session_id = assessmentSessionId;
@@ -1200,20 +1224,33 @@ const createPaymentOrder = async (req, res) => {
     }
     
     console.log('🔍 Final payment data (excluding razorpay_params):', {
-      ...paymentData,
+      ...withoutBookingFor(paymentData),
       razorpay_params: '[REDACTED]'
     });
     
     // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
-    const { data: paymentRecord, error: paymentError } = await supabaseAdmin
+    let { data: paymentRecord, error: paymentError } = await supabaseAdmin
       .from('payments')
       .insert([paymentData])
       .select()
       .single();
 
+    // A database before migration 0049 has no payments.booking_for: the booking still goes
+    // through, without who it is for (story 3.14). The GST columns are not dropped: GST is
+    // switched on only where 0049 is applied.
+    if (paymentError?.code === '42703' && paymentData.booking_for && /booking_for/.test(paymentError.message || '')) {
+      logger.warn({ event: 'payment.booking-for-column-missing' }, 'payments.booking_for missing — run migration 0049; order saved without it');
+      delete paymentData.booking_for;
+      ({ data: paymentRecord, error: paymentError } = await supabaseAdmin
+        .from('payments')
+        .insert([paymentData])
+        .select()
+        .single());
+    }
+
     if (paymentError) {
       console.error('❌ Error creating payment record:', paymentError);
-      console.error('❌ Payment data attempted:', JSON.stringify(paymentData, null, 2));
+      console.error('❌ Payment data attempted:', JSON.stringify(withoutBookingFor(paymentData), null, 2));
       console.error('❌ Full error details:', {
         message: paymentError.message,
         code: paymentError.code,
@@ -1289,6 +1326,12 @@ const createPaymentOrder = async (req, res) => {
         originalAmount: appliedCoupon ? appliedCoupon.originalAmount : amount,
         discountAmount: appliedCoupon ? appliedCoupon.discountAmount : 0,
         couponCode: appliedCoupon ? appliedCoupon.coupon.code : null,
+        // The GST line (story 3.14): the amount after the coupon, the GST in `amount`, its
+        // rate and how it was charged (off: 0, 0, 'off', and amount = subtotal as before).
+        subtotal,
+        taxAmount: tax.taxAmount,
+        taxRatePercent: tax.ratePercent,
+        taxMode: tax.mode,
         currency: 'INR',
         keyId: razorpayConfig.keyId,
         name: 'Koott',
@@ -1964,6 +2007,9 @@ const handlePaymentSuccess = async (req, res) => {
       payment_id: paymentRecord.id,
       original_scheduled_date: actualScheduledDate
     };
+    // The price without the GST under GST_MODE=added, and who the session is for (story 3.14;
+    // utils/paidSessionFields — 12.1's insertSessionRow keeps both). Otherwise as before.
+    Object.assign(sessionData, paidSessionFields(paymentRecord));
 
     // Only add package_id if it's provided and valid (not individual)
     if (actualPackageId && actualPackageId !== 'null' && actualPackageId !== 'undefined' && actualPackageId !== 'individual') {
