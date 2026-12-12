@@ -30,7 +30,7 @@
  * POST /api/events/workshop-register and its phone-keyed rows (user_id null) are untouched.
  */
 const { supabaseAdmin } = require('../config/supabase');
-const { fail } = require('../utils/envelope');
+const { fail, publicMessage } = require('../utils/envelope');
 const logger = require('../utils/logger');
 const { isUnknownColumn } = require('../utils/optionalColumns');
 
@@ -50,7 +50,8 @@ function normalizePhoneNumber(input) {
 }
 
 class Refusal extends Error {
-  constructor(status, message, code) { super(message); this.status = status; this.code = code; }
+  /** A refusal written for the caller: its message is meant to be shown (expose). */
+  constructor(status, message, code) { super(message); this.status = status; this.code = code; this.expose = true; }
 }
 
 const linkOf = (page) => String(page?.content?.cms_data?.sessionJoinUrl || '').trim() || null;
@@ -110,7 +111,7 @@ const stateOf = (row, page) => (row
   : { registered: false, registeredAt: null, joinUrl: null });
 
 function refuse(res, e, what) {
-  if (e instanceof Refusal) return fail(res, e.status, e.message, e.code);
+  if (e instanceof Refusal) return fail(res, e.status, publicMessage(e), e.code);
   logger.error({ event: `event-registration.${what}-failed`, code: e && e.code }, 'Event registration failed');
   return fail(res, 500, 'Something went wrong. Please try again.');
 }
