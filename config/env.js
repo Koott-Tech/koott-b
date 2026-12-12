@@ -121,6 +121,8 @@ const SETTINGS = Object.freeze([
   S('Payments', 'PAYMENT_ALERT_EMAIL', 'string', { doc: 'Gets payment problem alerts; unset: COMPANY_ADMIN_EMAIL' }),
   S('Payments', 'RECEIPT_TEMPLATE_PATH', 'string', { doc: 'Another receipt PDF template than templates/template.pdf' }),
   S('Payments', 'REFUND_EMAILS', 'flag', { default: true, doc: 'off: no refund emails to clients' }),
+  S('Payments', 'GST_MODE', 'enum', { default: 'off', values: ['off', 'included', 'added'], doc: 'GST on session orders (utils/tax.js): off = no GST, every amount as before; included = the price holds GST at GST_RATE_PERCENT; added = GST added on top of the price (after any coupon). Stays off until the go-live GST check' }),
+  S('Payments', 'GST_RATE_PERCENT', 'number', { default: 18, min: 0, max: 28, doc: 'GST rate in percent (0 to 28) used when GST_MODE is included or added' }),
 
   // ── Email ──────────────────────────────────────────────────────────────────────
   S('Email', 'EMAIL_USER', 'string', { doc: 'Mailbox koott-b sends from (SMTP login). Unset: no email is sent' }),
