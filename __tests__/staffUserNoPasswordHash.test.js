@@ -100,10 +100,13 @@ describe('PUT /api/auth/change-password still checks the current password', () =
     expect(fake.rows('users')[0].password_hash).toBe(HASH);
   });
 
+  // The change stores the new password through utils/helpers.hashPassword at the production
+  // cost 12 (bcryptjs, pure JS): fine idle, but it can pass Jest's 5 s default under a loaded coverage
+  // run (npm run test:money). 30 s, as the suite's other slow tests; nothing checked is weakened.
   test('the right current password changes it', async () => {
     seed('admin');
     const res = await change(journey.tokenFor(ID, 'admin'), PASSWORD);
     expect(res.status).toBe(200);
     expect(fake.rows('users')[0].password_hash).not.toBe(HASH);
-  });
+  }, 30_000);
 });

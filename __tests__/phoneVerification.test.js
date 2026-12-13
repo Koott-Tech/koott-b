@@ -142,6 +142,9 @@ describe('required age', () => {
     expect(inserts).toHaveLength(0);
   });
 
+  // CreateAccount stores a password through utils/helpers.hashPassword at the production
+  // cost 12 (bcryptjs, pure JS): fine idle, but it can pass Jest's 5 s default under a loaded coverage
+  // run (npm run test:money). 30 s, as the suite's other slow tests; nothing checked is weakened.
   it('createAccount stores age and year of birth for a new number', async () => {
     tables.clients = [];
     tables.users = null;
@@ -151,7 +154,7 @@ describe('required age', () => {
     expect(result.created).toBe(true);
     const client = inserts.find((i) => i.table === 'clients').row;
     expect(client).toMatchObject({ age: 25, year_of_birth: year - 25, gender: 'Man' });
-  });
+  }, 30_000);
 });
 
 describe('routes', () => {

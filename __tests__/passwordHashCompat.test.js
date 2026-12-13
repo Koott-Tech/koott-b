@@ -8,6 +8,12 @@
 const bcrypt = require('bcryptjs');
 const { hashPassword, comparePassword } = require('../utils/helpers');
 
+// Every test here hashes or compares at the stored cost (12 or 10) in bcryptjs, which is pure JS:
+// up to six cost-12 rounds in one test, ~1-2 s on an idle laptop but past Jest's 5 s default under
+// a loaded coverage run (npm run test:money). The cost is what this file checks, so it stays; the
+// tests get the 30 s the suite's other slow files use. Nothing checked is weakened.
+jest.setTimeout(30_000);
+
 const PASSWORD = 'Stored-Before-13.6!';
 const STORED = {
   'bcryptjs 2.4.3, cost 12 ($2a$)': '$2a$12$kBhJmkhqmET7cZdoaQg9QOCOI3dZymIqmfTvvr/3KsYKVmbBY/jvi',

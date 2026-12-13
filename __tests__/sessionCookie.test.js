@@ -58,6 +58,14 @@ const ID = '0e2e0000-0000-4000-8000-0000000000a1';
 const CLIENT_ROW = '0e2e0000-0000-4000-8000-0000000000a2';
 const EMAIL = 'person@e2e.test';
 const DAY = 24 * 60 * 60;
+
+// Registration, phone create-account, password change and reset store the new password through
+// utils/helpers.hashPassword, which hashes at the production cost (12) with no seam; reset then logs
+// in against that hash, so it does a cost-12 hash and a cost-12 compare in bcryptjs (pure JS). That is
+// ~0.6 s on an idle laptop but can pass Jest's 5 s default under a loaded coverage run (npm run
+// test:money), and a timed-out test leaves its request running after teardown. Those four tests take
+// the same 30 s the suite's other slow files use; nothing checked is weakened.
+const HASHES_AT_COST_12 = 30_000;
 const STAFF_ROLES = ['admin', 'superadmin', 'finance', 'hr', 'operations', 'marketing', 'staff'];
 
 /** One account, so the login's lookups (ilike is not modelled by the fake) find only it. */
@@ -170,7 +178,7 @@ describe('requirement 1: every login sets the session cookie, and no body carrie
     expect(res.status).toBe(201);
     expectCookie(res, { maxAge: 30 * DAY });
     expect(Object.keys(res.body.data)).toEqual(['user']);
-  });
+  }, HASHES_AT_COST_12);
 
   test('Google exchange: cookie, body keeps user only', async () => {
     // Story 10.4: the client is linked by the Google subject stored on the account.
@@ -210,7 +218,7 @@ describe('requirement 1: every login sets the session cookie, and no body carrie
     expect(created.status).toBe(200);
     expectCookie(created); // Remember me off
     expect(Object.keys(created.body.data.auth)).toEqual(['user']);
-  });
+  }, HASHES_AT_COST_12);
 });
 
 // ── Requirement 2 ─────────────────────────────────────────────────────────────────────
@@ -285,13 +293,6 @@ describe('requirement 3: the API reads the cookie, then the header', () => {
 
 // ── Requirement 4 ─────────────────────────────────────────────────────────────────────
 describe('requirement 4: logout, password change and reset revoke on the server', () => {
-  // Change and reset store the new password through utils/helpers.hashPassword, which hashes at the
-  // production cost (12) with no seam; reset then logs in against that hash, so it does a cost-12 hash
-  // and a cost-12 compare in bcryptjs (pure JS). That is ~0.6 s on an idle laptop but can pass Jest's
-  // 5 s default under a loaded coverage run (npm run test:money), and a timed-out test leaves its login
-  // running after teardown. The same 30 s the suite's other slow files use; nothing checked is weakened.
-  const HASHES_AT_COST_12 = 30_000;
-
   test('logout: revoked at once (the signed-in cache is warm), cookie cleared; cookie and header both 401', async () => {
     seedAccount('operations'); // staff: login fills the 60 s signed-in cache (rememberSignedIn)
     const token = journey.sessionFrom(await login());

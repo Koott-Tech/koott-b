@@ -175,6 +175,9 @@ describe('requirement 2: the public routes send no password-reset or email-chang
 });
 
 describe('requirement 3: a public send never wipes another flow\'s pending code', () => {
+  // The reset stores the new password through utils/helpers.hashPassword at the production
+  // cost 12 (bcryptjs, pure JS): fine idle, but it can pass Jest's 5 s default under a loaded coverage
+  // run (npm run test:money). 30 s, as the suite's other slow tests; nothing checked is weakened.
   test('a client\'s password-reset code still resets after a stranger\'s registration send', async () => {
     const forgot = await request(srv).post('/api/auth/forgot-password').set('X-Forwarded-For', nextIp()).send({ email: CLIENT_EMAIL });
     expect(forgot.status).toBe(200);
@@ -191,7 +194,7 @@ describe('requirement 3: a public send never wipes another flow\'s pending code'
       .send({ email: CLIENT_EMAIL, otp: resetCode, newPassword: 'Fresh-Garden-71!' });
     expect(reset.status).toBe(200);
     expect(reset.body).toMatchObject({ success: true, message: 'Password reset successfully' });
-  });
+  }, 30_000);
 
   test('a second registration send replaces the first (tries and expiry kept)', async () => {
     const email = address('twice');

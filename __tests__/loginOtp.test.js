@@ -167,6 +167,9 @@ describe('POST /api/phone-verification/create-account', () => {
     phoneToken, name: 'New Client', email: 'new.client@e2e.test', yearOfBirth: new Date().getFullYear() - 30, ...extra,
   });
 
+  // Create-account stores a password through utils/helpers.hashPassword at the production
+  // cost 12 (bcryptjs, pure JS): fine idle, but it can pass Jest's 5 s default under a loaded coverage
+  // run (npm run test:money). 30 s, as the suite's other slow tests; nothing checked is weakened.
   it('creates and signs in a client for a verified new number', async () => {
     await send(NEW);
     const { token } = (await verify(NEW, sentCode())).body.data;
@@ -180,7 +183,7 @@ describe('POST /api/phone-verification/create-account', () => {
     expect(res.body.data.auth.token).toBeUndefined(); // story 10.2
     expect(jwt.verify(journey.sessionFrom(res), process.env.JWT_SECRET)).toMatchObject({ userId: user.id, role: 'client' });
     expect(res.body.data.auth.user.profile.password_hash).toBeUndefined();
-  });
+  }, 30_000);
 
   it('refuses without a verified phone token (400 PHONE_NOT_VERIFIED)', async () => {
     const res = await createAccount(about('not-a-token'));

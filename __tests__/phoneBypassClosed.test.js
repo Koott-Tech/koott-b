@@ -102,6 +102,9 @@ describe('requirement 1: the testing-phase code opens no existing account', () =
     expect(JSON.stringify(c.body)).not.toMatch(/holder@e2e\.test|token|auth/i);
   });
 
+  // Create-account stores a password through utils/helpers.hashPassword at the production
+  // cost 12 (bcryptjs, pure JS): fine idle, but it can pass Jest's 5 s default under a loaded coverage
+  // run (npm run test:money). 30 s, as the suite's other slow tests; nothing checked is weakened.
   test('a number with no account still goes on to create one, signed in', async () => {
     const v = await post('/verify', { phone: FREE, code: '123456' });
     expect(v.status).toBe(200);
@@ -111,7 +114,7 @@ describe('requirement 1: the testing-phase code opens no existing account', () =
     expect(c.status).toBe(200);
     expect(c.body.data).toMatchObject({ created: true, auth: { user: { role: 'client', email: 'new-tester@e2e.test' } } });
     expect(sessionCookies(c)).toHaveLength(1);
-  });
+  }, 30_000);
 
   test('a signed-in client adds the number to their own account as today', async () => {
     const res = await post('/verify', { phone: FREE, code: '123456' }, { Authorization: `Bearer ${journey.tokenFor(OTHER_USER, 'client')}` });
