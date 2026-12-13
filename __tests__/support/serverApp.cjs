@@ -31,7 +31,8 @@
  * Why one server per file: request(app) opens and closes a server per request. On macOS,
  * with Node's keep-alive agent and Jest's parallel workers, hundreds of short-lived ports
  * (the rate limit tests send 500+ requests) let a request now and then reach another
- * worker's server. A single server per file keeps every request on this app.
+ * worker's server. A single server per file keeps every request on this app, and listen()
+ * binds it on 127.0.0.1 so no other process can share its port (see listen()).
  */
 const path = require('path');
 const journey = require('./journeyApp.cjs');
@@ -81,10 +82,18 @@ function loadServer(jestRequire, env = {}, opts = {}) {
   }
 }
 
-/** Listen on a free port (all interfaces, as supertest does); resolves the http.Server. */
+/**
+ * Listen on a free port of 127.0.0.1, the address supertest sends request(srv) to; resolves
+ * the http.Server. Not the wildcard address: on macOS another process may bind 127.0.0.1 on
+ * a port a wildcard listener holds, and connections to 127.0.0.1 then reach that process.
+ * Supertest 7.3 binds request(app) servers on 127.0.0.1, so another Jest worker's file could
+ * take this file's port and answer its requests (story 6.4: eventCancelledAndRegistration
+ * once got 404 on every request, 33 of 37 tests). A 127.0.0.1 listener cannot be shared
+ * that way: a second bind fails with EADDRINUSE.
+ */
 function listen(app) {
   const http = require('http');
-  return new Promise((resolve) => { const server = http.createServer(app).listen(0, () => resolve(server)); });
+  return new Promise((resolve) => { const server = http.createServer(app).listen(0, '127.0.0.1', () => resolve(server)); });
 }
 
 const close = (server) => new Promise((resolve) => (server ? server.close(() => resolve()) : resolve()));
