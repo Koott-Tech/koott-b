@@ -57,6 +57,39 @@ const formLimiter = ({ windowMs, max }, keyOf, extra = {}) => rateLimit({
 /** POST /api/coupons/validate: 10 per 15 minutes per client (requirement 1). */
 const createCouponValidateLimiter = () => formLimiter(COUPON_VALIDATE_LIMIT, (req) => `coupon-validate-${limiterKey(req)}`);
 
+/** POST /api/events/workshop-register: 5 per hour per visitor, before the form is read (requirement 4). */
+const createWorkshopVisitorLimiter = () => formLimiter(WORKSHOP_VISITOR_LIMIT, (req) => `workshop-visitor-${limiterKey(req)}`);
+
+/**
+ * POST /api/events/workshop-register: 3 per hour per recipient, across visitors (requirement 4).
+ * `kind` names the counter ('email' or 'phone'); `recipientOf(req)` gives the recipient's key
+ * (the route reads the form first, so a bad form spends no one's sends). Never logged.
+ */
+const createWorkshopRecipientLimiter = (kind, recipientOf) => formLimiter(
+  WORKSHOP_RECIPIENT_LIMIT,
+  (req) => `workshop-${kind}-${recipientOf(req)}`,
+  { skip: (req) => !recipientOf(req) }
+);
+
+/**
+ * POST /api/auth/forgot-password and /api/auth/reset-password (story 12.2, requirement 4; SB-18):
+ * 3 per hour per address and IP, every request counted. forgot-password always answers 200 (it
+ * never says whether an account exists), so a limit that skipped successes never limited it.
+ * One instance per route: a code request does not spend the reset's tries.
+ */
+const createPasswordResetLimiter = () => rateLimit({
+  windowMs: 60 * 60 * 1000, // 1 hour
+  max: 3, // 3 per hour per address and IP
+  message: {
+    error: 'Password reset limit exceeded',
+    message: 'Too many password reset attempts. Please try again in 1 hour.',
+    retryAfter: '1 hour'
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `password-reset-${clientIp(req)}-${addressKey(req.body?.email) || 'unknown'}`
+});
+
 // Advanced Rate Limiting Strategies
 const createRateLimiters = () => {
   // 1. General API Rate Limiter (More lenient for legitimate devices and international users)
@@ -151,10 +184,11 @@ const createRateLimiters = () => {
     }
   });
 
-  // 3. File Upload Rate Limiter
+  // 3. File Upload Rate Limiter: 10 failed uploads per hour per IP (successes do not count);
+  // mounted on every upload route in server.js (story 12.2).
   const uploadLimiter = rateLimit({
     windowMs: 60 * 60 * 1000, // 1 hour
-    max: 10, // Only 10 uploads per hour
+    max: 10, // 10 failed uploads per hour
     message: {
       error: 'Upload limit exceeded',
       message: 'Too many file uploads. Please try again in 1 hour.',
@@ -166,22 +200,9 @@ const createRateLimiters = () => {
     keyGenerator: (req) => clientIp(req)
   });
 
-  // 4. Password Reset Rate Limiter
-  const passwordResetLimiter = rateLimit({
-    windowMs: 60 * 60 * 1000, // 1 hour
-    max: 3, // Only 3 password reset attempts per hour
-    message: {
-      error: 'Password reset limit exceeded',
-      message: 'Too many password reset attempts. Please try again in 1 hour.',
-      retryAfter: '1 hour'
-    },
-    standardHeaders: true,
-    legacyHeaders: false,
-    skipSuccessfulRequests: true,
-    keyGenerator: (req) => {
-      return `password-reset-${clientIp(req)}-${req.body?.email || 'unknown'}`;
-    }
-  });
+  // 4. Password Reset Rate Limiter: every request counted (story 12.2); mounted on
+  // /api/auth/forgot-password in server.js (reset-password gets its own instance).
+  const passwordResetLimiter = createPasswordResetLimiter();
 
   // 5. Email Verification Rate Limiter: every /api/email-verification request from one IP
   // counts, successes included, across all addresses (story 10.5; SB-18). Before, only
@@ -306,6 +327,9 @@ module.exports = {
   WORKSHOP_RECIPIENT_LIMIT,
   RATE_LIMITED_BODY,
   createCouponValidateLimiter,
+  createWorkshopVisitorLimiter,
+  createWorkshopRecipientLimiter,
+  createPasswordResetLimiter,
   createSlowDown,
   requestSizeLimiter,
   LARGER_BODY_PATHS,

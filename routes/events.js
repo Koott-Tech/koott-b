@@ -27,18 +27,42 @@ function fail(res, error, status = 400) {
   return require('../utils/envelope').fail(res, status, error, { error });
 }
 
-router.post('/workshop-register', async (req, res) => {
-  try {
-    const fullName = String(req.body?.fullName || '').trim();
-    const email = String(req.body?.email || '').trim().toLowerCase();
-    const countryCode = String(req.body?.countryCode || '').trim();
-    const phone = String(req.body?.phone || '').trim().replace(/\s+/g, '');
-    const eventSlug = String(req.body?.eventSlug || 'Koott-summer-workshops-2026').trim();
+// Limits (story 12.2, requirement 4; SB-18, SB-26, SF-11): every request counts, successes
+// included, and a refused one sends nothing and stores nothing. 5 per hour per visitor
+// (utils/clientIp limiterKey: koott-f's relay with CONTACT_RELAY_SECRET is counted per visitor,
+// as /api/leads/inbound is), then, once the form is read, 3 per hour per recipient, by email
+// and by phone, across visitors. Numbers: middleware/security.js.
+const {
+  createWorkshopVisitorLimiter,
+  createWorkshopRecipientLimiter,
+} = require('../middleware/security');
 
-    if (!fullName || fullName.length < 2) return fail(res, 'Please enter your full name.');
-    if (!email || !EMAIL_RE.test(email)) return fail(res, 'Please enter a valid email address.');
-    if (!countryCode) return fail(res, 'Please select a country code.');
-    if (!phone || phone.length < 6) return fail(res, 'Please enter a valid phone number.');
+const workshopVisitorLimiter = createWorkshopVisitorLimiter();
+const workshopEmailLimiter = createWorkshopRecipientLimiter('email', (req) => req.workshopForm?.email);
+const workshopPhoneLimiter = createWorkshopRecipientLimiter('phone', (req) => req.workshopForm?.phoneKey);
+
+/** Read and check the form (the same checks and messages as before) into req.workshopForm. */
+function readWorkshopForm(req, res, next) {
+  const fullName = String(req.body?.fullName || '').trim();
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const countryCode = String(req.body?.countryCode || '').trim();
+  const phone = String(req.body?.phone || '').trim().replace(/\s+/g, '');
+  const eventSlug = String(req.body?.eventSlug || 'Koott-summer-workshops-2026').trim();
+
+  if (!fullName || fullName.length < 2) return fail(res, 'Please enter your full name.');
+  if (!email || !EMAIL_RE.test(email)) return fail(res, 'Please enter a valid email address.');
+  if (!countryCode) return fail(res, 'Please select a country code.');
+  if (!phone || phone.length < 6) return fail(res, 'Please enter a valid phone number.');
+
+  // The recipient's phone as digits of its E.164 form, so spacing or a missing + count as one.
+  const phoneKey = String(normalizePhoneNumber(`${countryCode}${phone}`) || '').replace(/\D/g, '');
+  req.workshopForm = { fullName, email, countryCode, phone, eventSlug, phoneKey };
+  return next();
+}
+
+router.post('/workshop-register', workshopVisitorLimiter, readWorkshopForm, workshopEmailLimiter, workshopPhoneLimiter, async (req, res) => {
+  try {
+    const { fullName, email, countryCode, phone, eventSlug } = req.workshopForm;
 
     const { data: eventPage, error: pageError } = await supabaseAdmin
       .from('event_pages')

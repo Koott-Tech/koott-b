@@ -393,6 +393,20 @@ app.use('/api/images', imageProxyRoutes);
 // Private files (session attachments, payment proofs): login-checked, logged, 5-minute signed links (story 11.2; AD-17)
 app.use('/api/files', require('./routes/files'));
 
+// Password reset: 3 per hour per address and IP, every request counted (forgot-password always
+// answers 200); each route its own count (story 12.2, requirement 4; SB-18).
+app.post('/api/auth/forgot-password', passwordResetLimiter);
+app.post('/api/auth/reset-password', require('./middleware/security').createPasswordResetLimiter());
+// Uploads: 10 failed uploads per hour per IP (successes do not count: staff upload many
+// files from one office). Every route that takes a file (story 12.2, requirement 4).
+const UPLOAD_PATHS = [
+  '/api/admin/upload/image', '/api/admin/upload/document', '/api/admin/upload/audio',
+  '/api/blogs/admin/upload-image', '/api/blogs/admin/upload-multiple-images',
+  '/api/assessments/admin/upload-image', '/api/counselling/admin/upload-image',
+  '/api/psychologists/upload/file', '/api/tasks/:id/attachments', '/api/documents',
+];
+app.post(UPLOAD_PATHS, uploadLimiter);
+
 // API routes
 app.use('/api/auth', authLimiter, authRoutes);
 // A client's own answers: no therapist's private notes (summary_notes, the part of
