@@ -441,6 +441,29 @@ const withLocation = (session) => {
 };
 
 // Get client sessions
+/**
+ * Marks sessions with the requests still open for them, in place (list and single reads alike):
+ *   cancel_request  { status: 'pending', requested_at }  a client cancellation waiting for
+ *                   Operations (client cancelled within 24 h): "Cancellation requested"
+ *   change_request  { kind, requested_at }  a cancel / reschedule / switch request sent to
+ *                   Operations (an open task): "Request sent"
+ * A table that isn't set up yet means no badges, never an error.
+ */
+async function attachOpenRequests(sessions) {
+  const ids = (sessions || []).map((x) => x?.id).filter(Boolean);
+  if (!ids.length) return;
+  try {
+    const { data: reqs } = await supabaseAdmin.from('refund_requests').select('session_id, status, created_at, source')
+      .in('session_id', ids).eq('source', 'client_request').in('status', ['pending', 'failed', 'processing']);
+    const byS = new Map((reqs || []).map((r) => [r.session_id, r]));
+    sessions.forEach((x) => { const r = x && byS.get(x.id); if (r) x.cancel_request = { status: 'pending', requested_at: r.created_at }; });
+  } catch (_) { /* table not set up yet: no badges */ }
+  try {
+    const open = await require('../utils/clientRequests').openRequestsFor(ids);
+    sessions.forEach((x) => { const r = x && open.get(x.id); if (r) x.change_request = r; });
+  } catch (_) { /* tasks not set up yet: no badges */ }
+}
+
 const getSessions = async (req, res) => {
   try {
     const userId = req.user.id;
@@ -832,22 +855,7 @@ const getSessions = async (req, res) => {
         ? (upcomingTotalCount || 0) + assessmentSessions.length
         : (sessionsCount + assessmentCount);
 
-      // A cancellation request waiting for Operations (client cancelled within 24 h):
-      // the profile shows "Cancellation requested" on that session.
-      try {
-        const ids = (allSessions || []).map((x) => x.id).filter(Boolean);
-        if (ids.length) {
-          const { data: reqs } = await supabaseAdmin.from('refund_requests').select('session_id, status, created_at, source')
-            .in('session_id', ids).eq('source', 'client_request').in('status', ['pending', 'failed', 'processing']);
-          const byS = new Map((reqs || []).map((r) => [r.session_id, r]));
-          allSessions.forEach((x) => { const r = byS.get(x.id); if (r) x.cancel_request = { status: 'pending', requested_at: r.created_at }; });
-        }
-      } catch (_) { /* table not set up yet: no badges */ }
-      // A cancel / reschedule / switch request sent to Operations (an open task): "Request sent".
-      try {
-        const open = await require('../utils/clientRequests').openRequestsFor((allSessions || []).map((x) => x.id).filter(Boolean));
-        allSessions.forEach((x) => { const r = open.get(x.id); if (r) x.change_request = r; });
-      } catch (_) { /* tasks not set up yet: no badges */ }
+      await attachOpenRequests(allSessions);
 
       res.json(
         successResponse({
@@ -2033,7 +2041,10 @@ const rescheduleSession = async (req, res) => {
         excludeSessionId: session.id
       });
       if (!slotCheck.ok) {
-        return res.status(409).json(errorResponse(slotCheck.message));
+        // A taken time carries code SLOT_TAKEN (story 5.2 koott-b follow-up); status and message as before.
+        const body = errorResponse(slotCheck.message);
+        if (slotCheck.code) body.code = slotCheck.code;
+        return res.status(409).json(body);
       }
     }
 
@@ -2062,11 +2073,14 @@ const rescheduleSession = async (req, res) => {
     // - Always if within 24 hours
     // - Always from the second reschedule onwards (reschedule_count >= 1),
     //   even if it's still beyond 24 hours
-    const requiresApproval = hoursUntilSession <= 24 || rescheduleCount >= 1;
+    // The window is CLIENT_CHANGE_HOURS (default 24), as in the late check above (story 5.2
+    // koott-b follow-up; was a hard-coded 24).
+    const changeHours = require('../utils/clientRequests').CLIENT_CHANGE_HOURS;
+    const requiresApproval = hoursUntilSession <= changeHours || rescheduleCount >= 1;
 
     if (requiresApproval) {
       console.log('⚠️ Session requires admin approval for reschedule', {
-        reason: hoursUntilSession <= 24 ? 'within_24_hours' : 'multiple_reschedules',
+        reason: hoursUntilSession <= changeHours ? 'within_24_hours' : 'multiple_reschedules',
         hoursUntilSession: hoursUntilSession.toFixed(2),
         rescheduleCount
       });
@@ -3090,6 +3104,8 @@ const getSession = async (req, res) => {
     withLocation(session);
     // Who the session is for, when not the client (story 3.14; null = the client).
     session.booking_for = bookingForAnswer(session.booking_for);
+    // The same open-request badges as the list read (story 5.2 koott-b follow-up).
+    await attachOpenRequests([session]);
 
     // If session has a package_id, fetch package and calculate progress
     // Note: Can't join packages table directly, so fetch separately

@@ -414,7 +414,7 @@ async function checkSlotBookable({ psychologistId, date, time, packageType, igno
     psychologistId, date, date, sessionKind(packageType), { ignoreClientId, excludeSessionId },
   );
   if (day && day.slots.some((s) => toMinutes(s.time) === target)) return { ok: true };
-  return { ok: false, message: 'That time is no longer available for this session. Please pick another slot.' };
+  return { ok: false, code: 'SLOT_TAKEN', message: 'That time is no longer available for this session. Please pick another slot.' };
 }
 
 /**
