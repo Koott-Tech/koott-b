@@ -17,6 +17,8 @@ const dayjs = require('dayjs');
 const utc = require('dayjs/plugin/utc');
 const timezone = require('dayjs/plugin/timezone');
 const { toMinutes, sessionMinutesForPackageType } = require('../utils/sessionSlots');
+// Names and addresses in the alert go through the one HTML escaper (story 12.2, requirement 5).
+const { escapeHtml } = require('../utils/escapeHtml');
 
 dayjs.extend(utc);
 dayjs.extend(timezone);
@@ -114,21 +116,21 @@ class OverbookingCrawlerService {
   buildEmailHtml(clashes, pMap, cMap, scanned) {
     const fmtPsych = (id) => {
       const p = pMap.get(id);
-      return p ? `${[p.first_name, p.last_name].filter(Boolean).join(' ')}${p.email ? ` &lt;${p.email}&gt;` : ''}` : id;
+      return p ? `${escapeHtml([p.first_name, p.last_name].filter(Boolean).join(' '))}${p.email ? ` &lt;${escapeHtml(p.email)}&gt;` : ''}` : escapeHtml(id);
     };
     const fmtClient = (s) => {
       const c = cMap.get(s.client_id);
       if (!c) return '(no client)';
       const email = Array.isArray(c.user) ? c.user?.[0]?.email : c.user?.email;
-      return `${[c.first_name, c.last_name].filter(Boolean).join(' ')}${c.phone_number ? ` · ${c.phone_number}` : ''}${email ? ` · ${email}` : ''}`;
+      return `${escapeHtml([c.first_name, c.last_name].filter(Boolean).join(' '))}${c.phone_number ? ` · ${escapeHtml(c.phone_number)}` : ''}${email ? ` · ${escapeHtml(email)}` : ''}`;
     };
 
     const blocks = clashes.map((g, i) => {
       const { psychologist_id, scheduled_date, scheduled_time } = g[0];
       const rows = g.map((s) => `
         <li style="margin:4px 0;">
-          <strong>${s.scheduled_time} · ${fmtClient(s)}</strong>
-          <span style="color:#6b7280;"> — status: ${s.status} · source: ${s.source || '-'} · session: ${s.id}</span>
+          <strong>${escapeHtml(s.scheduled_time)} · ${fmtClient(s)}</strong>
+          <span style="color:#6b7280;"> — status: ${escapeHtml(s.status)} · source: ${escapeHtml(s.source || '-')} · session: ${escapeHtml(s.id)}</span>
         </li>`).join('');
       return `
         <div style="margin:0 0 18px 0;padding:14px 16px;border:1px solid #fecaca;background:#fef2f2;border-radius:10px;">

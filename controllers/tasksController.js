@@ -64,7 +64,8 @@ function safeLinkUrl(v) {
   if (/^\/(?!\/)/.test(s) || /^https?:\/\//i.test(s)) return s;
   throw bad('Links must start with https:// or /.');
 }
-const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// The one HTML escaper (story 12.2, requirement 5).
+const { escapeHtml: esc } = require('../utils/escapeHtml');
 
 const ok = (res, data, status = 200) => res.status(status).json({ success: true, data });
 // One error envelope for every failure (story 13.3, AD-10): { success: false, message, code }.

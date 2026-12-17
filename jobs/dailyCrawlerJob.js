@@ -1,6 +1,8 @@
 const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 const EmailService = require('../utils/emailService');
+// Names, addresses and phones in the alert go through the one HTML escaper (story 12.2, requirement 5).
+const { escapeHtml } = require('../utils/escapeHtml');
 const { regenerateSessionMeet } = require('../services/sessionMeetRepairService');
 
 /**
@@ -169,11 +171,11 @@ const runDailyCrawler = async () => {
 
         htmlBody += `
               <tr>
-                <td style="padding: 10px; border: 1px solid #ddd;">${sess.scheduled_time}</td>
-                <td style="padding: 10px; border: 1px solid #ddd;">${clientName}</td>
-                <td style="padding: 10px; border: 1px solid #ddd;">${clientEmail}</td>
-                <td style="padding: 10px; border: 1px solid #ddd;">${clientPhone}</td>
-                <td style="padding: 10px; border: 1px solid #ddd;">${psychName}</td>
+                <td style="padding: 10px; border: 1px solid #ddd;">${escapeHtml(sess.scheduled_time)}</td>
+                <td style="padding: 10px; border: 1px solid #ddd;">${escapeHtml(clientName)}</td>
+                <td style="padding: 10px; border: 1px solid #ddd;">${escapeHtml(clientEmail)}</td>
+                <td style="padding: 10px; border: 1px solid #ddd;">${escapeHtml(clientPhone)}</td>
+                <td style="padding: 10px; border: 1px solid #ddd;">${escapeHtml(psychName)}</td>
                 <td style="padding: 10px; border: 1px solid #ddd; color: #d9534f;">${missingItems.join(', ')}</td>
                 <td style="padding: 10px; border: 1px solid #ddd; color: #777;">${(sess.reasons || []).join('<br>') || '—'}</td>
               </tr>

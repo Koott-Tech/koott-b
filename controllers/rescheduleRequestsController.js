@@ -56,7 +56,8 @@ const MOVABLE = ['booked', 'scheduled', 'confirmed', 'reschedule_requested', 're
 // One error envelope for every failure (story 13.3, AD-10): { success: false, message, code }.
 const { fail } = require('../utils/envelope');
 const hhmmss = (t) => String(t || '').slice(0, 8).padEnd(8, ':00');
-const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// The one HTML escaper (story 12.2, requirement 5).
+const { escapeHtml } = require('../utils/escapeHtml');
 
 /** '9:05 PM' | '21:05' | '21:05:00' → '21:05:00'; null when unreadable. */
 function parseTime(raw) {

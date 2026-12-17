@@ -27,13 +27,10 @@ const stamp = (d) => d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '')
 
 /**
  * A calendar's own escaping: commas, semicolons and backslashes are special, and a real
- * newline inside a value ends the line, so it has to be written as \n.
+ * newline inside a value ends the line, so it has to be written as \n. It lives beside the
+ * HTML escaper in utils/escapeHtml.js (story 12.2, requirement 5).
  */
-const esc = (s) => String(s || '')
-  .replace(/\\/g, '\\\\')
-  .replace(/;/g, '\\;')
-  .replace(/,/g, '\\,')
-  .replace(/\r?\n/g, '\\n');
+const { escapeIcsText: esc } = require('./escapeHtml');
 
 /**
  * A line longer than 75 octets has to be folded, or strict readers reject the file.

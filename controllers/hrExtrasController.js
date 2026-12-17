@@ -17,6 +17,8 @@ const crypto = require('crypto');
 const { supabaseAdmin } = require('../config/supabase');
 const { isAdmin, personOf, UUID_RE } = require('../utils/staffRoles');
 const { key, namesFor, isMissingTable } = require('../utils/people');
+// The one HTML escaper (story 12.2, requirement 5).
+const { escapeHtml } = require('../utils/escapeHtml');
 const { pagingOf, pagedRows, paginationOf } = require('../utils/listPaging');
 
 const NOT_READY = 'Documents and safety alerts need backend/supabase/RUN_PENDING_0022.sql to be run in Supabase.';
@@ -214,9 +216,9 @@ async function raiseAlert(req, res) {
       await Promise.all([...new Set(to)].map((addr) => emailService.sendEmail({
         to: addr,
         subject: `URGENT safety concern from ${from}`,
-        html: `<p><strong>${String(from).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)}</strong> raised an urgent safety concern${clientRef ? ` about client ${clientRef}` : ''}.</p>
-<p style="white-space:pre-wrap">${summary.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)}</p>
-${alert.contact_now ? `<p>Reach them now: <strong>${String(alert.contact_now).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)}</strong></p>` : ''}
+        html: `<p><strong>${escapeHtml(from)}</strong> raised an urgent safety concern${clientRef ? ` about client ${clientRef}` : ''}.</p>
+<p style="white-space:pre-wrap">${escapeHtml(summary)}</p>
+${alert.contact_now ? `<p>Reach them now: <strong>${escapeHtml(alert.contact_now)}</strong></p>` : ''}
 <p><a href="${site}/admin/safety">Open the alert</a> and acknowledge it so they know you have it.</p>`,
       }).catch((e) => console.error('safety alert email failed:', e.message))));
     }

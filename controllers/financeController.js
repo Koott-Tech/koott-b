@@ -210,14 +210,8 @@ const mapSalaryEmployeeForApi = (row) => ({
   location: row.location || 'Calicut, India',
 });
 
-function escapeHtml(value = '') {
-  return String(value)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
+// The one HTML escaper (story 12.2, requirement 5).
+const { escapeHtml } = require('../utils/escapeHtml');
 
 function sanitizeReceiptFileName(value = 'koott-receipt.pdf') {
   const cleaned = String(value || 'koott-receipt.pdf')

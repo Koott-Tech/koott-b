@@ -22,6 +22,8 @@ const { classifyFailedAttempt } = require('../utils/paymentAttempts');
 const { createSessionFromSlotLock, insertSessionRow } = require('../services/sessionCreationService');
 const { readPaymentWith0049 } = require('../utils/paidSessionFields');
 const userInteractionLogger = require('../utils/userInteractionLogger');
+// Values in the emails below go through the one HTML escaper (story 12.2, requirement 5).
+const { escapeHtml } = require('../utils/escapeHtml');
 
 /**
  * Handle Razorpay webhook
@@ -201,13 +203,13 @@ const refundTakenSlot = async ({ paymentRecord, slotLock, paymentId, amount, cla
         <h2>${refund ? 'Refunded automatically' : 'Automatic refund failed — please refund in Razorpay'}</h2>
         <p>The client paid after their 15-minute hold ran out, and the time had been booked meanwhile, so no session was created.</p>
         <ul>
-          <li>Client: ${notes.clientName || '-'} (${notes.clientEmail || '-'})</li>
-          <li>Therapist id: ${slotLock.psychologist_id}</li>
-          <li>Time: ${whenIst}</li>
-          <li>Amount: ₹${amountInr}</li>
-          <li>Razorpay order: ${orderId} · payment: ${paymentId}</li>
-          <li>${refund ? `Refund id: ${refund.id}` : `Refund error: ${refundError}`}</li>
-          <li>Clashes with: ${clashes.map((c) => `${c.source} ${c.id}`).join(', ')}</li>
+          <li>Client: ${escapeHtml(notes.clientName || '-')} (${escapeHtml(notes.clientEmail || '-')})</li>
+          <li>Therapist id: ${escapeHtml(slotLock.psychologist_id)}</li>
+          <li>Time: ${escapeHtml(whenIst)}</li>
+          <li>Amount: ₹${escapeHtml(amountInr)}</li>
+          <li>Razorpay order: ${escapeHtml(orderId)} · payment: ${escapeHtml(paymentId)}</li>
+          <li>${refund ? `Refund id: ${escapeHtml(refund.id)}` : `Refund error: ${escapeHtml(refundError)}`}</li>
+          <li>Clashes with: ${escapeHtml(clashes.map((c) => `${c.source} ${c.id}`).join(', '))}</li>
         </ul>
         <p>Please contact the client to offer another time.</p>`,
     }).catch((e) => console.error('❌ Could not send the refund alert email:', e?.message));
@@ -217,8 +219,8 @@ const refundTakenSlot = async ({ paymentRecord, slotLock, paymentId, amount, cla
       to: notes.clientEmail,
       subject: 'Your Koott booking could not be completed',
       html: `
-        <p>Hi ${notes.clientName || 'there'},</p>
-        <p>Your payment of ₹${amountInr} came through after the time you picked (${whenIst}) had been booked by someone else, so we could not book it for you.</p>
+        <p>Hi ${escapeHtml(notes.clientName || 'there')},</p>
+        <p>Your payment of ₹${escapeHtml(amountInr)} came through after the time you picked (${escapeHtml(whenIst)}) had been booked by someone else, so we could not book it for you.</p>
         <p>${refund
           ? 'We have refunded the full amount. Refunds usually reach your account in 5–7 working days.'
           : 'We will refund the full amount. Our team has been told and will be in touch.'}</p>

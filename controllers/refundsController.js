@@ -37,7 +37,8 @@ const handle = (res, e, what) => {
 };
 const ATTENTION = ['pending', 'failed'];
 const clientRef = (id) => (id ? `K-${String(id).replace(/-/g, '').slice(0, 6).toUpperCase()}` : null);
-const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+// The one HTML escaper (story 12.2, requirement 5).
+const { escapeHtml: esc } = require('../utils/escapeHtml');
 const inr = (n) => `₹${Number(n || 0).toLocaleString('en-IN')}`;
 
 /** An email to the client about their refund / request (never demo addresses). */

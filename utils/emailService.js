@@ -1,6 +1,9 @@
 const env = require('../config/env');
 const nodemailer = require('nodemailer');
 const { resolveSessionDurationMinutes } = require('./sessionMeetDuration');
+// Every value a person supplied goes into the HTML through these (story 12.2, requirement 5;
+// SB-18): escapeHtml for text, safeHref for a link (https: or Koott's own, else empty).
+const { escapeHtml, safeHref } = require('./escapeHtml');
 const { clientSessionTime, clientSessionTimeFor } = require('./clientTimeZone');
 
 // Public site base for email assets and links: SITE_URL, PUBLIC_APP_URL, else FRONTEND_URL
@@ -477,9 +480,9 @@ class EmailService {
       const completed = packageInfo.completedSessions || 0;
       const booked = Math.min(total, completed + 1);
       const left = Math.max(total - booked, 0);
-      packageLine = `• Specialist: ${psychologistName} (Session ${booked} of ${total})<br>`;
+      packageLine = `• Specialist: ${escapeHtml(psychologistName)} (Session ${escapeHtml(booked)} of ${escapeHtml(total)})<br>`;
     } else {
-      packageLine = `• Specialist: ${psychologistName}<br>`;
+      packageLine = `• Specialist: ${escapeHtml(psychologistName)}<br>`;
     }
 
     // Format price for display
@@ -519,7 +522,7 @@ class EmailService {
                   <!-- Main Content -->
                   <tr>
                     <td class="content-td" style="padding: 40px 30px; background-color: #ffffff;">
-                      <h2 class="greeting" style="color: #1a202c; margin: 0 0 20px 0; font-size: 20px; font-weight: 600;">Hey${firstName ? ` ${firstName}` : ''},</h2>
+                      <h2 class="greeting" style="color: #1a202c; margin: 0 0 20px 0; font-size: 20px; font-weight: 600;">Hey${firstName ? ` ${escapeHtml(firstName)}` : ''},</h2>
 
                       <p class="body-text" style="color: #4a5568; font-size: 16px; line-height: 1.6; margin: 0 0 25px 0;">
                         Your session with <strong>Koott</strong> is scheduled.
@@ -531,8 +534,8 @@ class EmailService {
                         <h3 class="reminder-title" style="color: #064e3b; margin: 0 0 10px 0; font-size: 16px; font-weight: 700;">Your Account is Ready!</h3>
                         <p class="reminder-title" style="color: #064e3b; font-size: 14px; margin: 0 0 15px 0;">We have created an account for you to manage your sessions.</p>
                         <div style="background: rgba(255, 255, 255, 0.6); padding: 15px; border-radius: 8px;">
-                          <p class="reminder-title" style="margin: 0; font-size: 14px; color: #064e3b;"><strong>Email:</strong> ${to}</p>
-                          <p class="reminder-title" style="margin: 5px 0 0 0; font-size: 14px; color: #064e3b;"><strong>Password:</strong> ${tempPassword}</p>
+                          <p class="reminder-title" style="margin: 0; font-size: 14px; color: #064e3b;"><strong>Email:</strong> ${escapeHtml(to)}</p>
+                          <p class="reminder-title" style="margin: 5px 0 0 0; font-size: 14px; color: #064e3b;"><strong>Password:</strong> ${escapeHtml(tempPassword)}</p>
                         </div>
                         <p class="reminder-title" style="color: #15803d; font-size: 12px; margin: 10px 0 0 0;">You can change your password after logging in.</p>
                       </div>
@@ -543,11 +546,11 @@ class EmailService {
                       <!-- Session Details -->
                       <div class="detail-text" style="color: #4a5568; font-size: 16px; line-height: 2; margin: 0 0 30px 0;">
                         ${packageLine}
-                        • Date: ${formattedDateShort}<br>
-                        ${clientTime ? `• Time: ${clientTime.timeLabel}<br>
-                        • India time: ${clientTime.istLabel}<br>` : `• Time: ${scheduledTime} (IST)<br>`}
-                        • Duration: ${durationMinutes} min<br>
-                        ${formattedPrice ? `• Price: ₹${formattedPrice}` : ''}
+                        • Date: ${escapeHtml(formattedDateShort)}<br>
+                        ${clientTime ? `• Time: ${escapeHtml(clientTime.timeLabel)}<br>
+                        • India time: ${escapeHtml(clientTime.istLabel)}<br>` : `• Time: ${escapeHtml(scheduledTime)} (IST)<br>`}
+                        • Duration: ${escapeHtml(durationMinutes)} min<br>
+                        ${formattedPrice ? `• Price: ₹${escapeHtml(formattedPrice)}` : ''}
                       </div>
 
                       ${googleMeetLink ? `
@@ -555,11 +558,11 @@ class EmailService {
                       <table role="presentation" style="width: 100%; border-collapse: collapse; margin: 0 0 30px 0;">
                         <tr>
                           <td style="padding: 0 0 20px 0;">
-                            <a href="${googleMeetLink}" target="_blank" style="display: inline-block; background-color: #189e4f; color: #ffffff; padding: 16px 40px; text-decoration: none; border-radius: 12px; font-weight: 600; font-size: 18px; margin-bottom: 20px;">
+                            <a href="${safeHref(googleMeetLink)}" target="_blank" style="display: inline-block; background-color: #189e4f; color: #ffffff; padding: 16px 40px; text-decoration: none; border-radius: 12px; font-weight: 600; font-size: 18px; margin-bottom: 20px;">
                               Join Your Session
                             </a>
                             <p class="body-text" style="color: #4a5568; font-size: 15px; margin: 0; line-height: 1.5;">
-                              Or join using this link: <a href="${googleMeetLink}" class="detail-link" style="color: #189e4f; text-decoration: none;">${googleMeetLink}</a>
+                              Or join using this link: <a href="${safeHref(googleMeetLink)}" class="detail-link" style="color: #189e4f; text-decoration: none;">${safeHref(googleMeetLink)}</a>
                             </p>
                           </td>
                         </tr>
@@ -571,7 +574,7 @@ class EmailService {
                         <tr>
                           <td>
                             ${googleCalendarLink ? `
-                            <a href="${googleCalendarLink}" target="_blank" class="btn-pill" style="display: inline-block; border: 1.5px solid #189e4f; color: #189e4f; padding: 12px 24px; text-decoration: none; border-radius: 100px; font-weight: 600; font-size: 14px; margin-right: 12px; margin-bottom: 12px;">
+                            <a href="${safeHref(googleCalendarLink)}" target="_blank" class="btn-pill" style="display: inline-block; border: 1.5px solid #189e4f; color: #189e4f; padding: 12px 24px; text-decoration: none; border-radius: 100px; font-weight: 600; font-size: 14px; margin-right: 12px; margin-bottom: 12px;">
                               <img src="https://img.icons8.com/ios-filled/100/189e4f/calendar.png" alt="" style="width: 18px; height: 18px; vertical-align: middle; margin-right: 8px;"> Add to Google Calendar
                             </a>
                             ` : ''}
@@ -679,7 +682,7 @@ class EmailService {
                   <!-- Main Content -->
                   <tr>
                     <td class="content-td" style="padding: 40px 30px; background-color: #ffffff;">
-                      <h2 class="greeting" style="color: #1a202c; margin: 0 0 20px 0; font-size: 20px; font-weight: 600;">Hey${firstName ? ` ${firstName}` : ''},</h2>
+                      <h2 class="greeting" style="color: #1a202c; margin: 0 0 20px 0; font-size: 20px; font-weight: 600;">Hey${firstName ? ` ${escapeHtml(firstName)}` : ''},</h2>
 
                       <p class="body-text" style="color: #4a5568; font-size: 16px; line-height: 1.6; margin: 0 0 25px 0;">
                         A new session has been scheduled with you on <strong>Koott</strong>.
@@ -689,11 +692,11 @@ class EmailService {
 
                       <!-- Session Details -->
                       <div class="detail-text" style="color: #4a5568; font-size: 16px; line-height: 2; margin: 0 0 30px 0;">
-                        • Client: ${clientName}<br>
-                        • Date: ${scheduledDate}<br>
-                        • Time: ${scheduledTime} (IST)<br>
-                        • Duration: ${durationMinutes} min<br>
-                        ${packageInfo && packageInfo.totalSessions ? `• Session: ${Math.min((packageInfo.completedSessions || 0) + 1, packageInfo.totalSessions)} of ${packageInfo.totalSessions} (package)<br>` : ''}
+                        • Client: ${escapeHtml(clientName)}<br>
+                        • Date: ${escapeHtml(scheduledDate)}<br>
+                        • Time: ${escapeHtml(scheduledTime)} (IST)<br>
+                        • Duration: ${escapeHtml(durationMinutes)} min<br>
+                        ${packageInfo && packageInfo.totalSessions ? `• Session: ${Math.min((packageInfo.completedSessions || 0) + 1, packageInfo.totalSessions)} of ${escapeHtml(packageInfo.totalSessions)} (package)<br>` : ''}
                       </div>
 
                       ${googleMeetLink ? `
@@ -701,11 +704,11 @@ class EmailService {
                       <table role="presentation" style="width: 100%; border-collapse: collapse; margin: 0 0 30px 0;">
                         <tr>
                           <td style="padding: 0 0 20px 0;">
-                            <a href="${googleMeetLink}" target="_blank" style="display: inline-block; background-color: #189e4f; color: #ffffff; padding: 16px 40px; text-decoration: none; border-radius: 12px; font-weight: 600; font-size: 18px; margin-bottom: 20px;">
+                            <a href="${safeHref(googleMeetLink)}" target="_blank" style="display: inline-block; background-color: #189e4f; color: #ffffff; padding: 16px 40px; text-decoration: none; border-radius: 12px; font-weight: 600; font-size: 18px; margin-bottom: 20px;">
                               Join Your Session
                             </a>
                             <p class="body-text" style="color: #4a5568; font-size: 15px; margin: 0; line-height: 1.5;">
-                              Or join using this link: <a href="${googleMeetLink}" class="detail-link" style="color: #189e4f; text-decoration: none;">${googleMeetLink}</a>
+                              Or join using this link: <a href="${safeHref(googleMeetLink)}" class="detail-link" style="color: #189e4f; text-decoration: none;">${safeHref(googleMeetLink)}</a>
                             </p>
                           </td>
                         </tr>
@@ -738,7 +741,7 @@ class EmailService {
                       <table role="presentation" style="width: 100%; border-collapse: collapse; margin: 0 0 40px 0;">
                         <tr>
                           <td>
-                            <a href="${googleCalendarLink}" target="_blank" class="btn-pill" style="display: inline-block; border: 1.5px solid #189e4f; color: #189e4f; padding: 12px 24px; text-decoration: none; border-radius: 100px; font-weight: 600; font-size: 14px; margin-bottom: 12px;">
+                            <a href="${safeHref(googleCalendarLink)}" target="_blank" class="btn-pill" style="display: inline-block; border: 1.5px solid #189e4f; color: #189e4f; padding: 12px 24px; text-decoration: none; border-radius: 100px; font-weight: 600; font-size: 14px; margin-bottom: 12px;">
                               <img src="https://img.icons8.com/ios-filled/100/189e4f/calendar.png" alt="" style="width: 18px; height: 18px; vertical-align: middle; margin-right: 8px;"> Add to Google Calendar
                             </a>
                           </td>
@@ -874,44 +877,44 @@ class EmailService {
                             <table role="presentation" style="width: 100%; border-collapse: collapse;">
                               <tr>
                                 <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Session type:</strong></td>
-                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${sessionTypeLabel}</td>
+                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${escapeHtml(sessionTypeLabel)}</td>
                               </tr>
                               <tr>
                                 <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Price:</strong></td>
-                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${priceLabel}</td>
+                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${escapeHtml(priceLabel)}</td>
                               </tr>
                               <tr>
                                 <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Date:</strong></td>
-                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${scheduledDate}</td>
+                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${escapeHtml(scheduledDate)}</td>
                               </tr>
                               <tr>
                                 <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Time:</strong></td>
-                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${scheduledTime} (IST)</td>
+                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${escapeHtml(scheduledTime)} (IST)</td>
                               </tr>
                               <tr>
                                 <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Client:</strong></td>
-                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${clientName}</td>
+                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${escapeHtml(clientName)}</td>
                               </tr>
                               <tr>
                                 <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Therapist:</strong></td>
-                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${psychologistName}</td>
+                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${escapeHtml(psychologistName)}</td>
                               </tr>
                               ${sessionId ? `
                               <tr>
                                 <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Session ID:</strong></td>
-                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right; font-family: monospace;">${sessionId}</td>
+                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right; font-family: monospace;">${escapeHtml(sessionId)}</td>
                               </tr>
                               ` : ''}
                               ${clientId ? `
                               <tr>
                                 <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Client ID:</strong></td>
-                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right; font-family: monospace;">${clientId}</td>
+                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right; font-family: monospace;">${escapeHtml(clientId)}</td>
                               </tr>
                               ` : ''}
                               ${packageId ? `
                               <tr>
                                 <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Package ID:</strong></td>
-                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right; font-family: monospace;">${packageId}</td>
+                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right; font-family: monospace;">${escapeHtml(packageId)}</td>
                               </tr>
                               ` : ''}
                             </table>
@@ -1062,42 +1065,42 @@ class EmailService {
                             <table role="presentation" style="width: 100%; border-collapse: collapse;">
                               <tr>
                                 <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Client:</strong></td>
-                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${clientName}</td>
+                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${escapeHtml(clientName)}</td>
                               </tr>
                               <tr>
                                 <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Therapist:</strong></td>
-                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${psychologistName}</td>
+                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${escapeHtml(psychologistName)}</td>
                               </tr>
                               <tr>
                                 <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">From:</strong></td>
-                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${formattedFromDate} at ${formattedFromTime}</td>
+                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${escapeHtml(formattedFromDate)} at ${escapeHtml(formattedFromTime)}</td>
                               </tr>
                               <tr>
                                 <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">To:</strong></td>
-                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${formattedToDate} at ${formattedToTime}</td>
+                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${escapeHtml(formattedToDate)} at ${escapeHtml(formattedToTime)}</td>
                               </tr>
                               ${sessionId ? `
                               <tr>
                                 <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Session ID:</strong></td>
-                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right; font-family: monospace;">${sessionId}</td>
+                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right; font-family: monospace;">${escapeHtml(sessionId)}</td>
                               </tr>
                               ` : ''}
                               ${clientId ? `
                               <tr>
                                 <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Client ID:</strong></td>
-                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right; font-family: monospace;">${clientId}</td>
+                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right; font-family: monospace;">${escapeHtml(clientId)}</td>
                               </tr>
                               ` : ''}
                               ${psychologistId ? `
                               <tr>
                                 <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Psychologist ID:</strong></td>
-                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right; font-family: monospace;">${psychologistId}</td>
+                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right; font-family: monospace;">${escapeHtml(psychologistId)}</td>
                               </tr>
                               ` : ''}
                               ${reasonText ? `
                               <tr>
                                 <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Reason:</strong></td>
-                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${reasonText}</td>
+                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${escapeHtml(reasonText)}</td>
                               </tr>
                               ` : ''}
                             </table>
@@ -1222,7 +1225,7 @@ class EmailService {
                     <td style="padding: 30px 20px;">
                       <h2 style="color: #1a202c; margin: 0 0 20px 0; font-size: 24px; font-weight: 600;">Admin Notification</h2>
                       
-                      <p style="color: #4a5568; font-size: 16px; line-height: 1.6; margin: 0 0 30px 0;">A new ${roleLabel.toLowerCase()} has created an account on the platform. Here are the details:</p>
+                      <p style="color: #4a5568; font-size: 16px; line-height: 1.6; margin: 0 0 30px 0;">A new ${escapeHtml(roleLabel.toLowerCase())} has created an account on the platform. Here are the details:</p>
                       
                       <!-- User Details Card -->
                       <table role="presentation" style="width: 100%; border-collapse: collapse; margin: 0 0 30px 0;">
@@ -1232,40 +1235,40 @@ class EmailService {
                             <table role="presentation" style="width: 100%; border-collapse: collapse;">
                               <tr>
                                 <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Role:</strong></td>
-                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${roleLabel}</td>
+                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${escapeHtml(roleLabel)}</td>
                               </tr>
                               <tr>
                                 <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Email:</strong></td>
-                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${email || '—'}</td>
+                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${escapeHtml(email || '—')}</td>
                               </tr>
                               <tr>
                                 <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Name:</strong></td>
-                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${fullName}</td>
+                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${escapeHtml(fullName)}</td>
                               </tr>
                               <tr>
                                 <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Phone:</strong></td>
-                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${phone || '—'}</td>
+                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${escapeHtml(phone || '—')}</td>
                               </tr>
                               ${role === 'client' && (childName || childAge) ? `
                               <tr>
                                 <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Child Name:</strong></td>
-                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${childName || '—'}</td>
+                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${escapeHtml(childName || '—')}</td>
                               </tr>
                               <tr>
                                 <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Child Age:</strong></td>
-                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${childAge != null ? childAge + ' years' : '—'}</td>
+                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${childAge != null ? escapeHtml(`${childAge} years`) : '—'}</td>
                               </tr>
                               ` : ''}
                               ${userId ? `
                               <tr>
                                 <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">User ID:</strong></td>
-                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right; font-family: monospace;">${userId}</td>
+                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right; font-family: monospace;">${escapeHtml(userId)}</td>
                               </tr>
                               ` : ''}
                               ${clientId ? `
                               <tr>
                                 <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Client ID:</strong></td>
-                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right; font-family: monospace;">${clientId}</td>
+                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right; font-family: monospace;">${escapeHtml(clientId)}</td>
                               </tr>
                               ` : ''}
                               ${createdAt ? `
@@ -1557,7 +1560,7 @@ class EmailService {
                   <!-- Main Content -->
                   <tr>
                     <td style="padding: 40px 30px;">
-                      <p style="color: #1a202c; margin: 0 0 20px 0; font-size: 18px; font-weight: 500;">Hey${firstName ? ` ${firstName}` : ''},</p>
+                      <p style="color: #1a202c; margin: 0 0 20px 0; font-size: 18px; font-weight: 500;">Hey${firstName ? ` ${escapeHtml(firstName)}` : ''},</p>
                       
                       <p style="color: #4a5568; font-size: 16px; line-height: 1.6; margin: 0 0 25px 0;">
                         Your session with <span style="font-style: italic; color: #3d985c; font-weight: 600;">Koott</span> has been rescheduled.
@@ -1567,9 +1570,9 @@ class EmailService {
                       
                       <!-- Session Details -->
                       <div style="color: #4a5568; font-size: 15px; line-height: 1.8; margin: 0 0 30px 0;">
-                        •⁠  ⁠Old: ${formattedOldDate}, ${formattedOldTime}<br>
-                        •⁠  ⁠New: ${formattedNewDate}, ${formattedNewTime}<br>
-                        ${psychologistName ? `•⁠  ⁠Therapist: ${psychologistName}<br>` : ''}
+                        •⁠  ⁠Old: ${escapeHtml(formattedOldDate)}, ${escapeHtml(formattedOldTime)}<br>
+                        •⁠  ⁠New: ${escapeHtml(formattedNewDate)}, ${escapeHtml(formattedNewTime)}<br>
+                        ${psychologistName ? `•⁠  ⁠Therapist: ${escapeHtml(psychologistName)}<br>` : ''}
                       </div>
                       
                       ${meetLink ? `
@@ -1577,11 +1580,11 @@ class EmailService {
                       <table role="presentation" style="width: 100%; border-collapse: collapse; margin: 0 0 30px 0;">
                         <tr>
                           <td style="padding: 0 0 20px 0; text-align: center;">
-                            <a href="${meetLink}" target="_blank" style="display: inline-block; background: #3d985c; color: #ffffff; padding: 14px 32px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 16px; margin-bottom: 15px;">
+                            <a href="${safeHref(meetLink)}" target="_blank" style="display: inline-block; background: #3d985c; color: #ffffff; padding: 14px 32px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 16px; margin-bottom: 15px;">
                               Join Your Session
                             </a>
                             <p style="color: #4a5568; font-size: 13px; margin: 15px 0 0 0; word-break: break-all;">
-                              Or copy this link: <a href="${meetLink}" style="color: #3d985c; text-decoration: underline;">${meetLink}</a>
+                              Or copy this link: <a href="${safeHref(meetLink)}" style="color: #3d985c; text-decoration: underline;">${safeHref(meetLink)}</a>
                             </p>
                           </td>
                         </tr>
@@ -1605,12 +1608,12 @@ class EmailService {
                         <tr>
                           <td style="padding: 0 0 20px 0; text-align: center;">
                             ${googleCalendarLink ? `
-                            <a href="${googleCalendarLink}" target="_blank" style="display: inline-block; background: #3d985c; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 8px; margin: 5px; font-weight: 600; font-size: 14px;">
+                            <a href="${safeHref(googleCalendarLink)}" target="_blank" style="display: inline-block; background: #3d985c; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 8px; margin: 5px; font-weight: 600; font-size: 14px;">
                               Add to Google Calendar
                             </a>
                             ` : ''}
                             ${outlookCalendarLink ? `
-                            <a href="${outlookCalendarLink}" target="_blank" style="display: inline-block; background: #3d985c; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 8px; margin: 5px; font-weight: 600; font-size: 14px;">
+                            <a href="${safeHref(outlookCalendarLink)}" target="_blank" style="display: inline-block; background: #3d985c; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 8px; margin: 5px; font-weight: 600; font-size: 14px;">
                               Add to Outlook
                             </a>
                             ` : ''}
@@ -1788,7 +1791,7 @@ class EmailService {
                   <!-- Main Content -->
                   <tr>
                     <td style="padding: 30px 20px;">
-                      <h2 style="color: #1a202c; margin: 0 0 20px 0; font-size: 24px; font-weight: 600;">Hello ${clientName},</h2>
+                      <h2 style="color: #1a202c; margin: 0 0 20px 0; font-size: 24px; font-weight: 600;">Hello ${escapeHtml(clientName)},</h2>
                       
                       <p style="color: #4a5568; font-size: 16px; line-height: 1.6; margin: 0 0 30px 0;">Your free assessment session has been successfully scheduled. Here are the details:</p>
                       
@@ -1800,15 +1803,15 @@ class EmailService {
                             <table role="presentation" style="width: 100%; border-collapse: collapse;">
                               <tr>
                                 <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Assessment Number:</strong></td>
-                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${assessmentNumber} of ${totalAssessments}</td>
+                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${escapeHtml(assessmentNumber)} of ${escapeHtml(totalAssessments)}</td>
                               </tr>
                               <tr>
                                 <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Date:</strong></td>
-                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${assessmentDate}</td>
+                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${escapeHtml(assessmentDate)}</td>
                               </tr>
                               <tr>
                                 <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Time:</strong></td>
-                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${assessmentTime}</td>
+                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${escapeHtml(assessmentTime)}</td>
                               </tr>
                               <tr>
                                 <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Duration:</strong></td>
@@ -1816,7 +1819,7 @@ class EmailService {
                               </tr>
                               <tr>
                                 <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Therapist:</strong></td>
-                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${psychologistName}</td>
+                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${escapeHtml(psychologistName)}</td>
                               </tr>
                               <tr>
                                 <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Type:</strong></td>
@@ -1824,7 +1827,7 @@ class EmailService {
                               </tr>
                               <tr>
                                 <td colspan="2" style="padding: 15px 0 8px 0;">
-                                  <p style="margin: 0; color: #3d985c; font-weight: 600; font-size: 14px;">You have ${remainingAssessments} free assessment${remainingAssessments !== 1 ? 's' : ''} remaining</p>
+                                  <p style="margin: 0; color: #3d985c; font-weight: 600; font-size: 14px;">You have ${escapeHtml(remainingAssessments)} free assessment${remainingAssessments !== 1 ? 's' : ''} remaining</p>
                                 </td>
                               </tr>
                             </table>
@@ -1839,11 +1842,11 @@ class EmailService {
                           <td style="padding: 0 0 20px 0; text-align: center;">
                             <h3 style="color: #2d3748; margin: 0 0 15px 0; font-size: 18px; font-weight: 600;">Join Your Session</h3>
                             <p style="color: #4a5568; font-size: 14px; margin: 0 0 20px 0;">Click the button below to join your Google Meet session:</p>
-                            <a href="${googleMeetLink}" target="_blank" style="display: inline-block; background: #3d985c; color: #ffffff; padding: 14px 32px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 16px; margin-bottom: 15px;">
+                            <a href="${safeHref(googleMeetLink)}" target="_blank" style="display: inline-block; background: #3d985c; color: #ffffff; padding: 14px 32px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 16px; margin-bottom: 15px;">
                               Join Google Meet
                             </a>
                             <p style="color: #4a5568; font-size: 12px; margin: 15px 0 0 0; word-break: break-all;">
-                              Or copy this link: <a href="${googleMeetLink}" style="color: #3d985c; text-decoration: underline;">${googleMeetLink}</a>
+                              Or copy this link: <a href="${safeHref(googleMeetLink)}" style="color: #3d985c; text-decoration: underline;">${safeHref(googleMeetLink)}</a>
                             </p>
                           </td>
                         </tr>
@@ -1989,7 +1992,7 @@ The Koott Team
                   <!-- Main Content -->
                   <tr>
                     <td style="padding: 30px 20px;">
-                      <h2 style="color: #1a202c; margin: 0 0 20px 0; font-size: 24px; font-weight: 600;">Hello ${psychologistName},</h2>
+                      <h2 style="color: #1a202c; margin: 0 0 20px 0; font-size: 24px; font-weight: 600;">Hello ${escapeHtml(psychologistName)},</h2>
                       
                       <p style="color: #4a5568; font-size: 16px; line-height: 1.6; margin: 0 0 30px 0;">A free assessment session has been scheduled with you. Here are the details:</p>
                       
@@ -2001,19 +2004,19 @@ The Koott Team
                             <table role="presentation" style="width: 100%; border-collapse: collapse;">
                               <tr>
                                 <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Client Name:</strong></td>
-                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${clientName}</td>
+                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${escapeHtml(clientName)}</td>
                               </tr>
                               <tr>
                                 <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Assessment Number:</strong></td>
-                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${assessmentNumber} of 3</td>
+                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${escapeHtml(assessmentNumber)} of 3</td>
                               </tr>
                               <tr>
                                 <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Date:</strong></td>
-                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${assessmentDate}</td>
+                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${escapeHtml(assessmentDate)}</td>
                               </tr>
                               <tr>
                                 <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Time:</strong></td>
-                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${assessmentTime}${assessmentTime && !assessmentTime.includes('(IST)') ? ' (IST)' : ''}</td>
+                                <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${escapeHtml(assessmentTime)}${assessmentTime && !assessmentTime.includes('(IST)') ? ' (IST)' : ''}</td>
                               </tr>
                               <tr>
                                 <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Duration:</strong></td>
@@ -2035,11 +2038,11 @@ The Koott Team
                           <td style="padding: 0 0 20px 0; text-align: center;">
                             <h3 style="color: #2d3748; margin: 0 0 15px 0; font-size: 18px; font-weight: 600;">Join Your Session</h3>
                             <p style="color: #4a5568; font-size: 14px; margin: 0 0 20px 0;">Click the button below to join your Google Meet session:</p>
-                            <a href="${googleMeetLink}" target="_blank" style="display: inline-block; background: #3d985c; color: #ffffff; padding: 14px 32px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 16px; margin-bottom: 15px;">
+                            <a href="${safeHref(googleMeetLink)}" target="_blank" style="display: inline-block; background: #3d985c; color: #ffffff; padding: 14px 32px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 16px; margin-bottom: 15px;">
                               Join Google Meet
                             </a>
                             <p style="color: #4a5568; font-size: 12px; margin: 15px 0 0 0; word-break: break-all;">
-                              Or copy this link: <a href="${googleMeetLink}" style="color: #3d985c; text-decoration: underline;">${googleMeetLink}</a>
+                              Or copy this link: <a href="${safeHref(googleMeetLink)}" style="color: #3d985c; text-decoration: underline;">${safeHref(googleMeetLink)}</a>
                             </p>
                           </td>
                         </tr>
@@ -2200,9 +2203,9 @@ The Koott Team
                     <!-- Main Content -->
                     <tr>
                       <td style="padding: 30px 20px;">
-                        <h2 style="color: #1a202c; margin: 0 0 20px 0; font-size: 24px; font-weight: 600;">Hello ${recipientName},</h2>
+                        <h2 style="color: #1a202c; margin: 0 0 20px 0; font-size: 24px; font-weight: 600;">Hello ${escapeHtml(recipientName)},</h2>
                         
-                        <p style="color: #4a5568; font-size: 16px; line-height: 1.6; margin: 0 0 30px 0;">Your therapy session with <strong>${otherParty}</strong> has been cancelled.</p>
+                        <p style="color: #4a5568; font-size: 16px; line-height: 1.6; margin: 0 0 30px 0;">Your therapy session with <strong>${escapeHtml(otherParty)}</strong> has been cancelled.</p>
                         
                         <!-- Cancelled Session Details -->
                         <table role="presentation" style="width: 100%; border-collapse: collapse; margin: 0 0 30px 0;">
@@ -2212,11 +2215,11 @@ The Koott Team
                               <table role="presentation" style="width: 100%; border-collapse: collapse;">
                                 <tr>
                                   <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Date:</strong></td>
-                                  <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${formattedDate}</td>
+                                  <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${escapeHtml(formattedDate)}</td>
                                 </tr>
                                 <tr>
                                   <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Time:</strong></td>
-                                  <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${formattedTime}</td>
+                                  <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${escapeHtml(formattedTime)}</td>
                                 </tr>
                               </table>
                             </td>
@@ -2325,8 +2328,8 @@ The Koott Team
 
       const recipientName = isPsychologist ? newPsychologistName : clientName;
       const intro = isPsychologist
-        ? `A session with <strong>${clientName}</strong> has been transferred to you${oldPsychologistName ? ` from <strong>${oldPsychologistName}</strong>` : ''}.`
-        : `Your session has been transferred${oldPsychologistName ? ` from <strong>${oldPsychologistName}</strong>` : ''} to <strong>${newPsychologistName}</strong>.`;
+        ? `A session with <strong>${escapeHtml(clientName)}</strong> has been transferred to you${oldPsychologistName ? ` from <strong>${escapeHtml(oldPsychologistName)}</strong>` : ''}.`
+        : `Your session has been transferred${oldPsychologistName ? ` from <strong>${escapeHtml(oldPsychologistName)}</strong>` : ''} to <strong>${escapeHtml(newPsychologistName)}</strong>.`;
       const contactEmail = 'hey@koott.com';
       const contactPhone = '+91-9539007766';
 
@@ -2369,7 +2372,7 @@ The Koott Team
 
                     <tr>
                       <td style="padding: 30px 20px;">
-                        <h2 style="color: #1a202c; margin: 0 0 20px 0; font-size: 24px; font-weight: 600;">Hello ${recipientName},</h2>
+                        <h2 style="color: #1a202c; margin: 0 0 20px 0; font-size: 24px; font-weight: 600;">Hello ${escapeHtml(recipientName)},</h2>
 
                         <p style="color: #4a5568; font-size: 16px; line-height: 1.6; margin: 0 0 30px 0;">${intro}</p>
 
@@ -2380,20 +2383,20 @@ The Koott Team
                               <table role="presentation" style="width: 100%; border-collapse: collapse;">
                                 <tr>
                                   <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Therapist:</strong></td>
-                                  <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${newPsychologistName}</td>
+                                  <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${escapeHtml(newPsychologistName)}</td>
                                 </tr>
                                 ${isPsychologist ? `
                                 <tr>
                                   <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Client:</strong></td>
-                                  <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${clientName}</td>
+                                  <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${escapeHtml(clientName)}</td>
                                 </tr>` : ''}
                                 <tr>
                                   <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Date:</strong></td>
-                                  <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${formattedDate}</td>
+                                  <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${escapeHtml(formattedDate)}</td>
                                 </tr>
                                 <tr>
                                   <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Time:</strong></td>
-                                  <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${formattedTime}</td>
+                                  <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${escapeHtml(formattedTime)}</td>
                                 </tr>
                               </table>
                             </td>
@@ -2403,14 +2406,14 @@ The Koott Team
                         ${slotChanged ? `
                         <p style="color: #744210; font-size: 14px; line-height: 1.8; margin: 0 0 30px 0; padding: 15px; background-color: #fffaf0; border-left: 4px solid #f6ad55; border-radius: 4px;">
                           <strong>⏰ The date/time has also changed.</strong><br>
-                          Previously: ${formattedOldDate} at ${formattedOldTime}
+                          Previously: ${escapeHtml(formattedOldDate)} at ${escapeHtml(formattedOldTime)}
                         </p>` : ''}
 
                         ${meetLink ? `
                         <table role="presentation" style="width: 100%; border-collapse: collapse; margin: 0 0 30px 0;">
                           <tr>
                             <td style="padding: 0 0 20px 0; text-align: center;">
-                              <a href="${meetLink}" target="_blank" style="display: inline-block; background: #3d985c; color: #ffffff; padding: 12px 30px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 15px;">
+                              <a href="${safeHref(meetLink)}" target="_blank" style="display: inline-block; background: #3d985c; color: #ffffff; padding: 12px 30px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 15px;">
                                 Join Session
                               </a>
                               <p style="color: #718096; font-size: 13px; margin: 12px 0 0 0;">This is a new meeting link — please use this one.</p>
@@ -2514,9 +2517,9 @@ The Koott Team
                     <!-- Main Content -->
                     <tr>
                       <td style="padding: 30px 20px;">
-                        <h2 style="color: #1a202c; margin: 0 0 20px 0; font-size: 24px; font-weight: 600;">Hello ${clientName},</h2>
+                        <h2 style="color: #1a202c; margin: 0 0 20px 0; font-size: 24px; font-weight: 600;">Hello ${escapeHtml(clientName)},</h2>
                         
-                        <p style="color: #4a5568; font-size: 16px; line-height: 1.6; margin: 0 0 30px 0;">We noticed that you didn't attend your scheduled therapy session with <strong>${psychologistName}</strong>.</p>
+                        <p style="color: #4a5568; font-size: 16px; line-height: 1.6; margin: 0 0 30px 0;">We noticed that you didn't attend your scheduled therapy session with <strong>${escapeHtml(psychologistName)}</strong>.</p>
                         
                         <!-- Missed Session Details -->
                         <table role="presentation" style="width: 100%; border-collapse: collapse; margin: 0 0 30px 0;">
@@ -2526,15 +2529,15 @@ The Koott Team
                               <table role="presentation" style="width: 100%; border-collapse: collapse;">
                                 <tr>
                                   <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Date:</strong></td>
-                                  <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${formattedDate}</td>
+                                  <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${escapeHtml(formattedDate)}</td>
                                 </tr>
                                 <tr>
                                   <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Time:</strong></td>
-                                  <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${formattedTime}</td>
+                                  <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${escapeHtml(formattedTime)}</td>
                                 </tr>
                                 <tr>
                                   <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Psychologist:</strong></td>
-                                  <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${psychologistName}</td>
+                                  <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${escapeHtml(psychologistName)}</td>
                                 </tr>
                               </table>
                             </td>
@@ -2659,9 +2662,9 @@ The Koott Team
                     <!-- Main Content -->
                     <tr>
                       <td style="padding: 30px 20px;">
-                        <h2 style="color: #1a202c; margin: 0 0 20px 0; font-size: 24px; font-weight: 600;">Hello ${clientName},</h2>
+                        <h2 style="color: #1a202c; margin: 0 0 20px 0; font-size: 24px; font-weight: 600;">Hello ${escapeHtml(clientName)},</h2>
                         
-                        <p style="color: #4a5568; font-size: 16px; line-height: 1.6; margin: 0 0 30px 0;">Great news! Your therapy session with <strong>${psychologistName}</strong> has been completed.</p>
+                        <p style="color: #4a5568; font-size: 16px; line-height: 1.6; margin: 0 0 30px 0;">Great news! Your therapy session with <strong>${escapeHtml(psychologistName)}</strong> has been completed.</p>
                         
                         <!-- Session Details -->
                         <table role="presentation" style="width: 100%; border-collapse: collapse; margin: 0 0 30px 0;">
@@ -2671,19 +2674,19 @@ The Koott Team
                               <table role="presentation" style="width: 100%; border-collapse: collapse;">
                                 <tr>
                                   <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Child:</strong></td>
-                                  <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${childName}</td>
+                                  <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${escapeHtml(childName)}</td>
                                 </tr>
                                 <tr>
                                   <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Date:</strong></td>
-                                  <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${sessionDate}</td>
+                                  <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${escapeHtml(sessionDate)}</td>
                                 </tr>
                                 <tr>
                                   <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Time:</strong></td>
-                                  <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${sessionTime}</td>
+                                  <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${escapeHtml(sessionTime)}</td>
                                 </tr>
                                 <tr>
                                   <td style="padding: 8px 0; color: #4a5568; font-size: 15px;"><strong style="color: #2d3748;">Psychologist:</strong></td>
-                                  <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${psychologistName}</td>
+                                  <td style="padding: 8px 0; color: #2d3748; font-size: 15px; text-align: right;">${escapeHtml(psychologistName)}</td>
                                 </tr>
                               </table>
                             </td>
@@ -2800,16 +2803,16 @@ The Koott Team
 
                 <tr>
                   <td style="padding: 30px 20px;">
-                    <h2 style="color: #1a202c; margin: 0 0 20px 0; font-size: 24px; font-weight: 600;">Hi ${safeName},</h2>
+                    <h2 style="color: #1a202c; margin: 0 0 20px 0; font-size: 24px; font-weight: 600;">Hi ${escapeHtml(safeName)},</h2>
                     <p style="color: #4a5568; font-size: 16px; line-height: 1.6; margin: 0 0 20px 0;">
-                      Thanks for registering for <strong>${safeTitle}</strong>. Your spot is reserved.
+                      Thanks for registering for <strong>${escapeHtml(safeTitle)}</strong>. Your spot is reserved.
                     </p>
 
                     <table role="presentation" style="width: 100%; border-collapse: collapse; margin: 0 0 24px 0;">
                       <tr>
                         <td style="padding: 16px; background: #f8f5ff; border: 1px solid #e9ddff; border-radius: 10px;">
                           <p style="margin: 0 0 8px 0; color: #3d985c; font-size: 15px; font-weight: 700;">Event</p>
-                          <p style="margin: 0; color: #2d3748; font-size: 15px;">${safeTitle}</p>
+                          <p style="margin: 0; color: #2d3748; font-size: 15px;">${escapeHtml(safeTitle)}</p>
                         </td>
                       </tr>
                     </table>
@@ -2827,14 +2830,14 @@ The Koott Team
                       </tr>
                       <tr>
                         <td style="text-align: center;">
-                          <a href="${safeJoin}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background: #3d985c; color: #ffffff; padding: 12px 28px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 15px;">
+                          <a href="${safeHref(safeJoin)}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background: #3d985c; color: #ffffff; padding: 12px 28px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 15px;">
                             Join Session
                           </a>
                         </td>
                       </tr>
                       <tr>
                         <td style="padding-top: 12px;">
-                          <p style="margin: 0; color: #718096; font-size: 13px; word-break: break-all;">${safeJoin}</p>
+                          <p style="margin: 0; color: #718096; font-size: 13px; word-break: break-all;">${safeHref(safeJoin)}</p>
                         </td>
                       </tr>
                     </table>
@@ -2932,7 +2935,7 @@ The Koott Team
                   <!-- Main Content -->
                   <tr>
                     <td style="padding: 40px 30px;">
-                      <p style="color: #1a202c; margin: 0 0 20px 0; font-size: 18px; font-weight: 500;">Hey${firstName ? ` ${firstName}` : ''},</p>
+                      <p style="color: #1a202c; margin: 0 0 20px 0; font-size: 18px; font-weight: 500;">Hey${firstName ? ` ${escapeHtml(firstName)}` : ''},</p>
                       
                       <p style="color: #4a5568; font-size: 16px; line-height: 1.6; margin: 0 0 25px 0;">
                         We're thrilled to have you join <span style="font-style: italic; color: #3d985c; font-weight: 600;">Koott</span>. Your account has been created successfully.
@@ -2947,11 +2950,11 @@ The Koott Team
                             <table role="presentation" style="width: 100%; border-collapse: collapse;">
                               <tr>
                                 <td style="padding: 8px 0; color: #64748b; font-size: 14px; width: 100px;">Email:</td>
-                                <td style="padding: 8px 0; color: #1e293b; font-size: 15px; font-weight: 600;">${to}</td>
+                                <td style="padding: 8px 0; color: #1e293b; font-size: 15px; font-weight: 600;">${escapeHtml(to)}</td>
                               </tr>
                               <tr>
                                 <td style="padding: 8px 0; color: #64748b; font-size: 14px;">Password:</td>
-                                <td style="padding: 8px 0; color: #1e293b; font-size: 15px; font-weight: 600; font-family: monospace; letter-spacing: 0.5px;">${tempPassword}</td>
+                                <td style="padding: 8px 0; color: #1e293b; font-size: 15px; font-weight: 600; font-family: monospace; letter-spacing: 0.5px;">${escapeHtml(tempPassword)}</td>
                               </tr>
                             </table>
                           </td>
@@ -2962,7 +2965,7 @@ The Koott Team
                       <table role="presentation" style="width: 100%; border-collapse: collapse; margin: 0 0 30px 0;">
                         <tr>
                           <td style="text-align: center;">
-                            <a href="${loginUrl}" target="_blank" style="display: inline-block; background: #3d985c; color: #ffffff; padding: 14px 32px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 16px;">
+                            <a href="${safeHref(loginUrl)}" target="_blank" style="display: inline-block; background: #3d985c; color: #ffffff; padding: 14px 32px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 16px;">
                               Log In to Your Dashboard
                             </a>
                           </td>
@@ -3068,7 +3071,7 @@ The Koott Team
                   <!-- Main Content -->
                   <tr>
                     <td style="padding: 40px 30px;">
-                      <p style="color: #1a202c; margin: 0 0 20px 0; font-size: 18px; font-weight: 500;">Hello Dr. ${firstName},</p>
+                      <p style="color: #1a202c; margin: 0 0 20px 0; font-size: 18px; font-weight: 500;">Hello Dr. ${escapeHtml(firstName)},</p>
                       
                       <p style="color: #4a5568; font-size: 16px; line-height: 1.6; margin: 0 0 25px 0;">
                         We are delighted to have you on board with <span style="font-style: italic; color: #3d985c; font-weight: 600;">Koott</span>. Your therapist account has been set up, and you can now access your dedicated dashboard.
@@ -3083,11 +3086,11 @@ The Koott Team
                             <table role="presentation" style="width: 100%; border-collapse: collapse;">
                               <tr>
                                 <td style="padding: 8px 0; color: #64748b; font-size: 14px; width: 100px;">Login Email:</td>
-                                <td style="padding: 8px 0; color: #1e293b; font-size: 15px; font-weight: 600;">${to}</td>
+                                <td style="padding: 8px 0; color: #1e293b; font-size: 15px; font-weight: 600;">${escapeHtml(to)}</td>
                               </tr>
                               <tr>
                                 <td style="padding: 8px 0; color: #64748b; font-size: 14px;">Temp Password:</td>
-                                <td style="padding: 8px 0; color: #1e293b; font-size: 15px; font-weight: 600; font-family: monospace; letter-spacing: 0.5px;">${tempPassword}</td>
+                                <td style="padding: 8px 0; color: #1e293b; font-size: 15px; font-weight: 600; font-family: monospace; letter-spacing: 0.5px;">${escapeHtml(tempPassword)}</td>
                               </tr>
                             </table>
                           </td>
@@ -3098,7 +3101,7 @@ The Koott Team
                       <table role="presentation" style="width: 100%; border-collapse: collapse; margin: 0 0 30px 0;">
                         <tr>
                           <td style="text-align: center;">
-                            <a href="${loginUrl}" target="_blank" style="display: inline-block; background: #3d985c; color: #ffffff; padding: 14px 32px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 16px;">
+                            <a href="${safeHref(loginUrl)}" target="_blank" style="display: inline-block; background: #3d985c; color: #ffffff; padding: 14px 32px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 16px;">
                               Log In to Therapist Dashboard
                             </a>
                           </td>
@@ -3254,10 +3257,10 @@ The Koott Team
           </div>
           
           <div style="padding: 30px 20px;">
-            <p style="font-size: 16px;">Dear <strong>${fullName}</strong>,</p>
+            <p style="font-size: 16px;">Dear <strong>${escapeHtml(fullName)}</strong>,</p>
             
             <p style="font-size: 16px; margin-bottom: 20px;">
-              Thank you for participating in the event <strong>"${eventTitle}"</strong>. We greatly appreciate your engagement and hope you found the session valuable and insightful.
+              Thank you for participating in the event <strong>"${escapeHtml(eventTitle)}"</strong>. We greatly appreciate your engagement and hope you found the session valuable and insightful.
             </p>
             
             <p style="font-size: 16px; margin-bottom: 25px;">
