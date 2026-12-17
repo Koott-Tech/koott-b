@@ -3141,10 +3141,14 @@ const updatePsychologist = async (req, res) => {
         // Get existing packages for this psychologist
         const { data: existingPackages } = await supabaseAdmin
           .from('packages')
-          .select('id')
+          .select('id, package_type')
           .eq('psychologist_id', psychologistId);
 
         const existingPackageIds = (existingPackages || []).map(p => p.id);
+        // A stored type that isn't a plain therapy pack (couple, psychiatry, Wix-era `package`)
+        // is kept on update; plain `package_<n>` / `individual` rows are still typed from their
+        // session count (story 3.14 follow-up, H68).
+        const storedTypeById = new Map((existingPackages || []).map(p => [String(p.id), p.package_type]));
 
         // Delete packages if deletePackages flag is set
         if (updateData.deletePackages) {
@@ -3168,9 +3172,12 @@ const updatePsychologist = async (req, res) => {
         for (const pkg of updateData.packages) {
           if (!pkg.name || !pkg.price || !pkg.sessions) continue;
 
+          const storedType = pkg.id ? storedTypeById.get(String(pkg.id)) : undefined;
+          const keepStoredType = typeof storedType === 'string' && storedType !== ''
+            && !/^(package_\d+|individual)$/.test(storedType);
           const packageData = {
             psychologist_id: psychologistId,
-            package_type: pkg.sessions > 1 ? `package_${pkg.sessions}` : 'individual',
+            package_type: keepStoredType ? storedType : (pkg.sessions > 1 ? `package_${pkg.sessions}` : 'individual'),
             session_count: pkg.sessions,
             price: parseFloat(pkg.price),
             name: pkg.name,
