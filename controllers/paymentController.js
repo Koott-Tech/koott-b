@@ -3150,10 +3150,44 @@ const handlePaymentSuccess = async (req, res) => {
   }
 };
 
-// Handle Razorpay failure response
+// What a failure report may store (story 12.2, requirement 3; SB-22): Razorpay's failure
+// fields and the order id koott-f sends, each string capped; nothing else from the body.
+const FAILURE_TEXT_MAX = 500;
+const FAILURE_ERROR_FIELDS = ['code', 'description', 'source', 'step', 'reason'];
+const FAILURE_METADATA_FIELDS = ['order_id', 'payment_id'];
+const cappedText = (v) => (typeof v === 'string' ? v.slice(0, FAILURE_TEXT_MAX) : undefined);
+const pickStrings = (from, keys) => {
+  const out = {};
+  if (!from || typeof from !== 'object') return out;
+  keys.forEach((k) => { const v = cappedText(from[k]); if (v !== undefined) out[k] = v; });
+  return out;
+};
+
+/**
+ * The stored form of a failure report: { razorpay_order_id, error: { code, description,
+ * source, step, reason, metadata: { order_id, payment_id } } }, only the string fields that
+ * were sent, each at most FAILURE_TEXT_MAX characters. (koott-f's checkoutApi.reportFailure
+ * sends { razorpay_order_id, error: <Razorpay's payment.failed error> } and nothing else.)
+ */
+function failureReport(body) {
+  const b = body && typeof body === 'object' ? body : {};
+  const out = {};
+  const orderId = cappedText(b.razorpay_order_id);
+  if (orderId !== undefined) out.razorpay_order_id = orderId;
+  if (b.error && typeof b.error === 'object') {
+    const error = pickStrings(b.error, FAILURE_ERROR_FIELDS);
+    const metadata = pickStrings(b.error.metadata, FAILURE_METADATA_FIELDS);
+    if (Object.keys(metadata).length) error.metadata = metadata;
+    out.error = error;
+  }
+  return out;
+}
+
+// Handle Razorpay failure response. Signed in (routes/payment.js), and only the payer's own
+// order: anyone else's answers exactly as an unknown order (story 12.2, requirement 3; SB-22).
 const handlePaymentFailure = async (req, res) => {
   try {
-    const params = req.body;
+    const params = failureReport(req.body);
     const { razorpay_order_id, error } = params;
 
     if (!razorpay_order_id) {
@@ -3171,7 +3205,9 @@ const handlePaymentFailure = async (req, res) => {
       .eq('razorpay_order_id', razorpay_order_id)
       .single();
 
-    if (paymentError || !paymentRecord) {
+    const payerClientId = paymentRecord && req.user?.role === 'client' ? await resolveOwnClientId(req) : null;
+    const isPayer = !!payerClientId && !!paymentRecord.client_id && String(paymentRecord.client_id) === String(payerClientId);
+    if (paymentError || !paymentRecord || !isPayer) {
       console.error('Payment record not found for order:', razorpay_order_id);
       return res.status(404).json({
         success: false,
@@ -3649,6 +3685,7 @@ module.exports = {
   createCashPayment,
   handlePaymentSuccess,
   handlePaymentFailure,
+  FAILURE_TEXT_MAX,
   getPaymentStatus,
   generateAndStoreReceipt,
   generateReceiptPDF

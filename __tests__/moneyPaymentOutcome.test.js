@@ -128,8 +128,12 @@ describe('payment failure', () => {
     error: { code: 'BAD_REQUEST_ERROR', description: 'Payment declined (test)', reason: 'payment_failed', metadata: { payment_id: paymentId, order_id: ORDER } },
   });
 
+  // The payer, signed in (story 12.2: the route needs a login and the payer's own order).
+  const reportFailure = (body) => request(app).post('/api/payment/failure')
+    .set('Authorization', `Bearer ${journey.tokenFor(IDS.user, 'client')}`).send(body);
+
   it('POST /api/payment/failure records the attempt; the payment stays pending and the slot stays held', async () => {
-    const res = await request(app).post('/api/payment/failure').send(failedAttempt('pay_E2EFAILED01'));
+    const res = await reportFailure(failedAttempt('pay_E2EFAILED01'));
     expect(res.status).toBe(200);
     const [payment] = fake.rows('payments');
     expect(payment.status).toBe('pending');
@@ -153,7 +157,7 @@ describe('payment failure', () => {
   });
 
   it('a retry on the same order after a failed attempt still books', async () => {
-    await request(app).post('/api/payment/failure').send(failedAttempt('pay_E2EFAILED03'));
+    await reportFailure(failedAttempt('pay_E2EFAILED03'));
     const res = await success({ razorpay_order_id: ORDER, razorpay_payment_id: PAY, razorpay_signature: journey.checkoutSignature(ORDER, PAY) });
     expect(res.status).toBe(200);
     expect(fake.rows('sessions')).toHaveLength(1);

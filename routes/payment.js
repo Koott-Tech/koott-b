@@ -70,8 +70,9 @@ router.post('/verify-signature', verifySignatureLimiter, verifyPaymentSignature)
 
 router.post('/success', paymentSuccessLimiter, handlePaymentSuccess);
 
-// Legacy endpoints (kept for backward compatibility)
-router.post('/failure', handlePaymentFailure);
+// The booking screens report a failed Razorpay attempt (koott-f checkoutApi.reportFailure, with
+// the session cookie): signed in, and only for the payer's own order (story 12.2; SB-22).
+router.post('/failure', authenticateToken, handlePaymentFailure);
 
 // Get payment status (requires authentication)
 router.get('/status/:transactionId', authenticateToken, getPaymentStatus);

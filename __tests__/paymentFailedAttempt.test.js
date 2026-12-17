@@ -46,6 +46,9 @@ const attempt = (paymentId) => ({
 
 beforeEach(() => { writes.length = 0; mockRelease.mockClear(); });
 
+// The payer, signed in (story 12.2: the route needs a login, and only the payer's order is theirs).
+const payer = { id: 'u1', role: 'client', client_id: 'c1' };
+
 describe('classifyFailedAttempt', () => {
   it('records a failed attempt on a pending payment', () => {
     expect(classifyFailedAttempt({ status: 'pending' }, attempt('pay_1'))).toBe('record');
@@ -71,9 +74,9 @@ describe('classifyFailedAttempt', () => {
 
 describe('POST /payment/failure', () => {
   it('keeps the payment pending and the slot held after a failed attempt', async () => {
-    paymentRow = { id: 'p1', status: 'pending', transaction_id: 'TXN_1', razorpay_response: null };
+    paymentRow = { id: 'p1', client_id: 'c1', status: 'pending', transaction_id: 'TXN_1', razorpay_response: null };
     const r = res();
-    await handlePaymentFailure({ body: attempt('pay_1') }, r);
+    await handlePaymentFailure({ body: attempt('pay_1'), user: payer }, r);
 
     expect(mockRelease).not.toHaveBeenCalled();
     const paymentWrites = writes.filter((w) => w.table === 'payments');
@@ -84,9 +87,9 @@ describe('POST /payment/failure', () => {
   });
 
   it('does not touch a payment that already succeeded', async () => {
-    paymentRow = { id: 'p1', status: 'success', transaction_id: 'TXN_1' };
+    paymentRow = { id: 'p1', client_id: 'c1', status: 'success', transaction_id: 'TXN_1' };
     const r = res();
-    await handlePaymentFailure({ body: attempt('pay_9') }, r);
+    await handlePaymentFailure({ body: attempt('pay_9'), user: payer }, r);
 
     expect(writes).toHaveLength(0);
     expect(mockRelease).not.toHaveBeenCalled();
@@ -94,9 +97,9 @@ describe('POST /payment/failure', () => {
   });
 
   it('ignores the same attempt posted twice', async () => {
-    paymentRow = { id: 'p1', status: 'pending', transaction_id: 'TXN_1', razorpay_response: attempt('pay_1') };
+    paymentRow = { id: 'p1', client_id: 'c1', status: 'pending', transaction_id: 'TXN_1', razorpay_response: attempt('pay_1') };
     const r = res();
-    await handlePaymentFailure({ body: attempt('pay_1') }, r);
+    await handlePaymentFailure({ body: attempt('pay_1'), user: payer }, r);
 
     expect(writes).toHaveLength(0);
     expect(r.body.duplicate).toBe(true);
