@@ -28,6 +28,12 @@ const DEFAULTS = {
   phone_verifications: { attempts: 0, verified_at: null }, // 0009
 };
 
+// Unique keys the code relies on (from the migrations): an insert that repeats one answers
+// 23505 as Postgres does, so a claim-by-insert guard can be tested.
+const UNIQUE = {
+  manual_booking_requests: ['request_key'], // 0051_manual_booking_request_key.sql (story 12.1)
+};
+
 const clone = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
 const table = (name) => (tables[name] = tables[name] || []);
 
@@ -218,6 +224,8 @@ function run(name, st) {
 
   if (st.op === 'insert' || st.op === 'upsert') {
     const items = Array.isArray(st.payload) ? st.payload : [st.payload];
+    const clash = st.op === 'insert' && (UNIQUE[name] || []).find((col) => items.some((item) => item[col] != null && t.some((r) => TESTS.eq(r[col], item[col]))));
+    if (clash) return { data: null, error: { code: '23505', message: `duplicate key value violates unique constraint "${name}_${clash}_key"` }, count: null };
     items.forEach((item) => {
       const keys = String(st.onConflict || 'id').split(',').map((k) => k.trim());
       const existing = st.op === 'upsert' && t.find((r) => keys.every((k) => item[k] !== undefined && TESTS.eq(r[k], item[k])));

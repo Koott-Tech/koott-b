@@ -650,12 +650,44 @@ const createRecordOnlyPackage = async (req, res) => {
 
 // Create manual booking (admin only - for edge cases)
 // Rebuilt from scratch to match normal booking flow with proper error handling
+/** The manual booking's answer: the session with its client, therapist and package. */
+async function readManualBookingAnswer(sessionId) {
+  const { data } = await supabaseAdmin
+    .from('sessions')
+    .select(`
+        *,
+        client:clients(
+          id,
+          first_name,
+          last_name,
+          child_name,
+          phone_number,
+          user:users(email)
+        ),
+        psychologist:psychologists!sessions_psychologist_id_fkey(
+          id,
+          first_name,
+          last_name,
+          email
+        ),
+        package:packages(*)
+      `)
+    .eq('id', sessionId)
+    .single();
+  return data || null;
+}
+
 const createManualBooking = async (req, res) => {
   // Track created resources for rollback on error
   let paymentRecord = null;
   let session = null;
   let meetData = null;
   let meetUserAuth = null;
+  // The form's request_key, once this request holds it (story 12.1, requirement 4): released
+  // in `finally` unless the booking was made, so the same form can try again.
+  const requestKeys = require('../services/manualBookingRequests');
+  let heldRequestKey = null;
+  let booked = false;
 
   try {
     // ============================================
@@ -675,6 +707,9 @@ const createManualBooking = async (req, res) => {
       payment_method,
       receipt_url,
       payment_screenshot_url,
+      // One key per opened form (koott-f ManualBookingForm, a new one after a success). The same
+      // key again gets the first submit's booking back instead of a second one (story 12.1).
+      request_key,
       notes 
     } = req.body;
 
@@ -733,6 +768,33 @@ const createManualBooking = async (req, res) => {
       return res.status(400).json(
         errorResponse('payment_received_date is required for manual bookings')
       );
+    }
+
+    // ============================================
+    // STEP 1.5: THE FORM'S REQUEST KEY (story 12.1, requirement 4; production 9df1da3)
+    // ============================================
+    // Claimed before anything is looked up, paid for or put on a calendar. A repeat of the same
+    // form (in sequence or at the same moment) creates nothing and answers the first booking.
+    // No key: as before.
+    if (request_key !== undefined && request_key !== null && request_key !== '') {
+      if (!requestKeys.validKey(request_key)) {
+        return fail(res, 400, "This form couldn't be sent. Close it, open it again and retry.", 'REQUEST_KEY_INVALID');
+      }
+      const claim = await requestKeys.claim(request_key, req.user?.id);
+      if (claim.replay) {
+        const first = await readManualBookingAnswer(claim.replay);
+        if (first) {
+          return res.status(201).json({ ...successResponse(first, 'Manual booking created successfully'), duplicate_submission: true });
+        }
+        return fail(res, 409, 'This form was already used for a booking. Open a new form to book again.', 'REQUEST_ALREADY_USED');
+      }
+      if (claim.used) {
+        return fail(res, 409, 'This form was already used for a booking. Open a new form to book again.', 'REQUEST_ALREADY_USED');
+      }
+      if (claim.inProgress) {
+        return fail(res, 409, 'This booking is still being created. Check the bookings list before trying again.', 'REQUEST_IN_PROGRESS');
+      }
+      if (claim.claimed) heldRequestKey = request_key;
     }
 
     // ============================================
@@ -881,6 +943,35 @@ const createManualBooking = async (req, res) => {
         console.error('❌ [MANUAL BOOKING] Error validating package:', packageValidationError);
         return res.status(500).json(
           errorResponse('Failed to validate package availability')
+        );
+      }
+    }
+
+    // DUPLICATE GUARD — refuse to create a second record for a session that already exists.
+    // Manually "recording" a session that already exists produced a duplicate row AND a
+    // phantom package group, which then swallowed follow-up bookings
+    // (a real incident: the same 8pm session existed twice, splitting a client's package).
+    // A therapist cannot hold two sessions at the same instant, so this is always an error.
+    // Runs before the payment row and the calendar event (story 12.1; production 9df1da3): after
+    // them, every rejected repeat left an invite and a Meet link behind.
+    {
+      const { data: clash } = await supabaseAdmin
+        .from('sessions')
+        .select('id, status, source')
+        .eq('client_id', client.id)
+        .eq('psychologist_id', psychologist_id)
+        .eq('scheduled_date', scheduled_date)
+        .eq('scheduled_time', scheduledTimeNormalized)
+        .not('status', 'in', '("cancelled","deleted","refunded")');
+      if (clash && clash.length) {
+        const existing = clash[0];
+        console.warn(`[MANUAL BOOKING] duplicate blocked — session ${existing.id} already exists at ${scheduled_date} ${scheduledTimeNormalized}`);
+        return res.status(409).json(
+          errorResponse(
+            `A session already exists for this client with this therapist at ${scheduled_date} ${scheduledTimeNormalized} ` +
+            `(source: ${existing.source || 'admin'}). Edit that session instead of creating a duplicate.`,
+            { existing_session_id: existing.id }
+          )
         );
       }
     }
@@ -1061,38 +1152,8 @@ const createManualBooking = async (req, res) => {
     }
 
     // ============================================
-    // STEP 8: CREATE SESSION
+    // STEP 8: CREATE SESSION (the duplicate guard ran before the payment, above)
     // ============================================
-    // DUPLICATE GUARD — refuse to create a second record for a session that already exists.
-    // Manually "recording" a session that already exists produced a duplicate row AND a
-    // phantom package group, which then swallowed follow-up bookings
-    // (a real incident: the same 8pm session existed twice, splitting a client's package).
-    // A therapist cannot hold two sessions at the same instant, so this is always an error.
-    {
-      const { data: clash } = await supabaseAdmin
-        .from('sessions')
-        .select('id, status, source')
-        .eq('client_id', client.id)
-        .eq('psychologist_id', psychologist_id)
-        .eq('scheduled_date', scheduled_date)
-        .eq('scheduled_time', scheduledTimeNormalized)
-        .not('status', 'in', '("cancelled","deleted","refunded")');
-      if (clash && clash.length) {
-        const existing = clash[0];
-        if (paymentRecord) {
-          await supabaseAdmin.from('payments').delete().eq('id', paymentRecord.id);
-        }
-        console.warn(`[MANUAL BOOKING] duplicate blocked — session ${existing.id} already exists at ${scheduled_date} ${scheduledTimeNormalized}`);
-        return res.status(409).json(
-          errorResponse(
-            `A session already exists for this client with this therapist at ${scheduled_date} ${scheduledTimeNormalized} ` +
-            `(source: ${existing.source || 'admin'}). Edit that session instead of creating a duplicate.`,
-            { existing_session_id: existing.id }
-          )
-        );
-      }
-    }
-
     const sessionData = {
       client_id: client.id,
       psychologist_id: psychologist_id,
@@ -1383,28 +1444,11 @@ const createManualBooking = async (req, res) => {
     // ============================================
     // STEP 13: FETCH COMPLETE SESSION FOR RESPONSE
     // ============================================
-    const { data: completeSession } = await supabaseAdmin
-      .from('sessions')
-      .select(`
-        *,
-        client:clients(
-          id,
-          first_name,
-          last_name,
-          child_name,
-          phone_number,
-          user:users(email)
-        ),
-        psychologist:psychologists!sessions_psychologist_id_fkey(
-          id,
-          first_name,
-          last_name,
-          email
-        ),
-        package:packages(*)
-      `)
-      .eq('id', session.id)
-      .single();
+    const completeSession = await readManualBookingAnswer(session.id);
+
+    // The form's key now answers this booking to any repeat (story 12.1).
+    booked = true;
+    if (heldRequestKey) await requestKeys.complete(heldRequestKey, session.id);
 
     console.log('✅ [MANUAL BOOKING] Manual booking created successfully');
 
@@ -1452,6 +1496,9 @@ const createManualBooking = async (req, res) => {
     return res.status(500).json(
       errorResponse('Internal server error while creating manual booking')
     );
+  } finally {
+    // Not booked: the form may try again with the same key.
+    if (heldRequestKey && !booked) await requestKeys.release(heldRequestKey).catch(() => {});
   }
 };
 
