@@ -2,6 +2,12 @@ const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 const { successResponse, errorResponse } = require('../utils/helpers');
 
+// A failed read answers the standard error (H96): before, it answered 200 with [], so the
+// client's Receipts page showed "no receipts" instead of its error state. No rows stays 200 [].
+const receiptsReadError = (res) => res.status(500).json(
+  errorResponse('Internal server error while fetching receipts')
+);
+
 // Get all receipts for a client
 const getClientReceipts = async (req, res) => {
   try {
@@ -34,7 +40,7 @@ const getClientReceipts = async (req, res) => {
 
     if (sessionsError) {
       console.error('❌ Error fetching client sessions:', sessionsError);
-      return res.json(successResponse([], 'No receipts found'));
+      return receiptsReadError(res);
     }
 
     console.log('📊 Sessions for client:', clientSessions?.length || 0);
@@ -54,7 +60,7 @@ const getClientReceipts = async (req, res) => {
 
     if (receiptsError) {
       console.error('❌ Error fetching receipts:', receiptsError);
-      return res.json(successResponse([], 'No receipts found'));
+      return receiptsReadError(res);
     }
 
     console.log('📊 Receipts found for client sessions:', receipts?.length || 0);
@@ -71,10 +77,11 @@ const getClientReceipts = async (req, res) => {
         .select('id, transaction_id, amount, status, completed_at, created_at')
         .in('id', paymentIdList);
       if (paymentsError) {
+        // Without payments every receipt would be dropped below: an error, not an empty list.
         console.error('❌ Error fetching payments:', paymentsError);
-      } else {
-        payments = paymentsData || [];
+        return receiptsReadError(res);
       }
+      payments = paymentsData || [];
     }
     const paymentMap = new Map(payments.map(p => [p.id, p]));
 
@@ -164,10 +171,7 @@ const getClientReceipts = async (req, res) => {
 
   } catch (error) {
     console.error('Get client receipts error:', error);
-    // Return empty array instead of error
-    res.json(
-      successResponse([], 'No receipts found')
-    );
+    receiptsReadError(res);
   }
 };
 
