@@ -1,8 +1,8 @@
 /**
  * POST /api/payment/cash ("pay at clinic" for an assessment) writes a payment row and books
  * the reserved assessment session for a client. Who that client is:
- *   - a client: always their own client row. A body clientId that names anyone else is
- *     refused 403 before anything is written (koott-f sends the client's own id; that works).
+ *   - a client: refused 403 CASH_STAFF_ONLY (story 12.1: cash is staff-only; a client pays
+ *     online), before anything is written.
  *   - booking staff (admin, superadmin, operations — the admin Bookings area) may name a client.
  *   - any other role (therapist, finance, hr, ...) gets 403; no token gets 401.
  * The reserved assessment session must belong to that client too.
@@ -111,27 +111,18 @@ afterEach(async () => {
 });
 
 describe('POST /api/payment/cash: a client', () => {
-  it('books their own hold when koott-f sends their own clientId (unchanged)', async () => {
-    const res = await cash(as(IDS.user, 'client')).send(body({ clientId: IDS.client }));
-    expectBooked(res, MY_HOLD, IDS.client);
-  });
-
-  it('books their own hold with no clientId in the body', async () => {
-    const res = await cash(as(IDS.user, 'client')).send(body());
-    expectBooked(res, MY_HOLD, IDS.client);
-  });
-
-  it("is refused 403 naming another client's id, and nothing is written", async () => {
-    const res = await cash(as(IDS.user, 'client')).send(body({ clientId: OTHER_CLIENT }));
+  // Story 12.1, requirement 1 (SB-07): cash is staff-only. A client is refused 403
+  // CASH_STAFF_ONLY whatever the body says (their own id, none, or someone else's), before
+  // anything is read or written; they pay online instead.
+  it.each([
+    ['their own clientId', () => body({ clientId: IDS.client })],
+    ['no clientId', () => body()],
+    ["another client's id", () => body({ clientId: OTHER_CLIENT })],
+    ["another client's reserved session with their own id", () => body({ clientId: IDS.client, assessmentSessionId: OTHER_HOLD })],
+  ])('is refused 403 CASH_STAFF_ONLY with %s, and nothing is written', async (_label, make) => {
+    const res = await cash(as(IDS.user, 'client')).send(make());
     expect(res.status).toBe(403);
-    expect(res.body).toEqual({ success: false, message: 'You can only book and pay for yourself.' });
-    expectNothingWritten();
-  });
-
-  it("is refused 403 settling another client's reserved session with their own id", async () => {
-    const res = await cash(as(IDS.user, 'client')).send(body({ clientId: IDS.client, assessmentSessionId: OTHER_HOLD }));
-    expect(res.status).toBe(403);
-    expect(res.body.success).toBe(false);
+    expect(res.body).toMatchObject({ success: false, code: 'CASH_STAFF_ONLY' });
     expectNothingWritten();
   });
 });

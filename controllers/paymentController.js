@@ -30,6 +30,13 @@ const { fail } = require('../utils/envelope');
 const logger = require('../utils/logger');
 const { ADMINS, ADMIN_ROUTE_RULES } = require('../utils/staffRoles');
 const { FINANCE_ROLES } = require('../middleware/auth');
+const auditLogger = require('../utils/auditLogger');
+const AUDIT = require('../utils/auditActions').A; // every audit action, one list (AD-20)
+
+// What a refused price says (story 12.1). The codes are what koott-f reads.
+const PRICE_NOT_SET_MESSAGE = "This session can't be booked online right now. Chat with us to book.";
+const PRICE_MISMATCH_MESSAGE = 'Payment amount does not match selected package/session price. Please refresh and try again.';
+const CASH_STAFF_ONLY_MESSAGE = 'Cash payments are recorded by Koott staff. Please pay online to book.';
 
 // Where "booking failed after payment" / risk-check alerts go (set in .env).
 const PAYMENT_ALERT_EMAIL = env.PAYMENT_ALERT_EMAIL || env.COMPANY_ADMIN_EMAIL;
@@ -825,10 +832,34 @@ const createPaymentOrder = async (req, res) => {
 
     // SECURITY FIX: Server-side price validation
     // Validate amount against package/psychologist pricing
+    // The server's price is the only price (story 12.1, requirement 2; SB-12, SF-12): an
+    // assessment's from its own reservation, a package's from packages.price, a session's from
+    // the therapist's individual_session_price. With none, no order. The body's amount is only
+    // compared with it; what Razorpay is asked for is computed from it below.
     let expectedPrice = null;
     let packageType = 'individual';
 
-    if (packageId && packageId !== 'individual' && packageId !== 'null' && packageId !== 'undefined') {
+    if (assessmentSessionId) {
+      // An assessment order: the caller's own reservation, still 'reserved' (someone else's
+      // answers like an unknown one). Its amount was set by reserveAssessmentSlot from
+      // assessments.assessment_price.
+      const { data: hold, error: holdError } = await supabaseAdmin
+        .from('assessment_sessions')
+        .select('id, client_id, status, amount')
+        .eq('id', assessmentSessionId)
+        .maybeSingle();
+      if (holdError) {
+        console.error('❌ Assessment reservation lookup failed:', holdError.code);
+        return fail(res, 500, 'Failed to load assessment session');
+      }
+      if (!hold || String(hold.client_id) !== String(actualClientId)) {
+        return fail(res, 404, 'Assessment session not found', 'ASSESSMENT_NOT_FOUND');
+      }
+      if (hold.status !== 'reserved') {
+        return fail(res, 409, 'This assessment time is no longer held. Please pick a time again.', 'ASSESSMENT_NOT_RESERVED');
+      }
+      expectedPrice = hold.amount;
+    } else if (packageId && packageId !== 'individual' && packageId !== 'null' && packageId !== 'undefined') {
       // Package booking - validate against package price
       // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
       const { data: packageData, error: packageError } = await supabaseAdmin
@@ -884,8 +915,15 @@ const createPaymentOrder = async (req, res) => {
     // is computed here on the server and applied to `chargeableAmount`, which is
     // what actually reaches Razorpay. See applyCouponIfPresent further down.
 
+    // No server price (null or 0): no coupon, Razorpay order, slot lock or payments row.
+    const serverPrice = Number(expectedPrice);
+    if (expectedPrice == null || !Number.isFinite(serverPrice) || serverPrice <= 0) {
+      console.error('❌ No server price for this order:', { psychologistId, packageId: packageId || 'individual', assessment: Boolean(assessmentSessionId) });
+      return fail(res, 400, PRICE_NOT_SET_MESSAGE, 'PRICE_NOT_SET');
+    }
+
     // Validate amount matches expected price (allow 0.01 INR tolerance for rounding)
-    if (expectedPrice && Math.abs(amount - expectedPrice) > 0.01) {
+    if (!(Math.abs(Number(amount) - serverPrice) <= 0.01)) {
       console.error('❌ Price mismatch detected:', {
         expectedPrice,
         providedAmount: amount,
@@ -911,9 +949,10 @@ const createPaymentOrder = async (req, res) => {
       
       return res.status(400).json({
         success: false,
-        message: 'Payment amount does not match selected package/session price. Please refresh and try again.',
+        message: PRICE_MISMATCH_MESSAGE,
         error: 'PRICE_MISMATCH',
-        expectedPrice: expectedPrice
+        code: 'PRICE_MISMATCH',
+        expectedPrice: serverPrice
       });
     }
 
@@ -964,13 +1003,14 @@ const createPaymentOrder = async (req, res) => {
     // so a forged discount cannot reach Razorpay. If the code is invalid we
     // fail the request rather than silently charging full price — the client
     // has been shown a discounted total and must not be surprised.
-    let chargeableAmount = amount;
+    // From the server's price, never the body's amount (story 12.1).
+    let chargeableAmount = serverPrice;
     let appliedCoupon = null;
 
     if (couponCode) {
       const couponResult = await couponService.validateCoupon({
         code: couponCode,
-        amount,
+        amount: serverPrice,
         clientId: actualClientId,
       });
 
@@ -1323,7 +1363,7 @@ const createPaymentOrder = async (req, res) => {
         // and `discountAmount` let the checkout show the saving.
         amount: chargeableAmount,
         amountInPaise: amountInPaise,
-        originalAmount: appliedCoupon ? appliedCoupon.originalAmount : amount,
+        originalAmount: appliedCoupon ? appliedCoupon.originalAmount : serverPrice,
         discountAmount: appliedCoupon ? appliedCoupon.discountAmount : 0,
         couponCode: appliedCoupon ? appliedCoupon.coupon.code : null,
         // The GST line (story 3.14): the amount after the coupon, the GST in `amount`, its
@@ -3367,6 +3407,12 @@ const createCashPayment = async (req, res) => {
       assessmentType
     } = req.body;
 
+    // Cash is staff-only (story 12.1, requirement 1; SB-07): a client pays online. Refused
+    // before anything is read or written.
+    if (req.user?.role === 'client') {
+      return fail(res, 403, CASH_STAFF_ONLY_MESSAGE, 'CASH_STAFF_ONLY');
+    }
+
     const payer = await resolveCashPaymentClient(req);
     if (payer.status) return res.status(payer.status).json(payer.body);
     const { clientId } = payer;
@@ -3384,7 +3430,7 @@ const createCashPayment = async (req, res) => {
     // someone else's hold, and staff can't attach it to a different client).
     const { data: heldSession, error: heldError } = await supabaseAdmin
       .from('assessment_sessions')
-      .select('id, client_id')
+      .select('id, client_id, status, amount')
       .eq('id', assessmentSessionId)
       .maybeSingle();
     if (heldError) {
@@ -3397,6 +3443,19 @@ const createCashPayment = async (req, res) => {
       return res.status(403).json({ success: false, message: 'This assessment session belongs to another client.' });
     }
 
+    // The amount is the reservation's (set by reserveAssessmentSlot from
+    // assessments.assessment_price), never the body's: the body's is only compared (story 12.1).
+    if (heldSession.status !== 'reserved') {
+      return fail(res, 409, 'This assessment is no longer reserved.', 'ASSESSMENT_NOT_RESERVED');
+    }
+    const serverAmount = Number(heldSession.amount);
+    if (!(serverAmount > 0)) {
+      return fail(res, 400, PRICE_NOT_SET_MESSAGE, 'PRICE_NOT_SET');
+    }
+    if (!(Math.abs(Number(amount) - serverAmount) <= 0.01)) {
+      return fail(res, 400, PRICE_MISMATCH_MESSAGE, { code: 'PRICE_MISMATCH', error: 'PRICE_MISMATCH', expectedPrice: serverAmount });
+    }
+
     // Generate transaction ID
     const txnid = generateTransactionId();
 
@@ -3407,7 +3466,7 @@ const createCashPayment = async (req, res) => {
         transaction_id: txnid,
         client_id: clientId,
         psychologist_id: psychologistId,
-        amount: amount,
+        amount: serverAmount,
         currency: 'INR',
         status: 'cash', // Cash payment status
         payment_method: 'cash',
@@ -3564,6 +3623,14 @@ const createCashPayment = async (req, res) => {
       .from('payments')
       .update({ status: 'cash', completed_at: new Date().toISOString() })
       .eq('id', paymentRecord.id);
+
+    // One audit entry per staff cash booking (money, protected): ids and the amount only.
+    await Promise.resolve(auditLogger.logRequest(req, AUDIT.CASH_PAYMENT_RECORDED, 'payment', paymentRecord.id, {
+      assessmentSessionId: assessmentSession.id,
+      clientId,
+      psychologistId,
+      amount: serverAmount,
+    })).catch(() => {});
 
     return res.json({
       success: true,

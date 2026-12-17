@@ -162,8 +162,9 @@ describe('POST /api/payment/create-order', () => {
 });
 
 describe('POST /api/payment/cash', () => {
+  // Staff record cash (story 12.1: a client is refused cash outright, before this check).
   it('refuses an inactive therapist before writing a payment', async () => {
-    const res = await asClient(request(app).post('/api/payment/cash')).send({
+    const res = await request(app).post('/api/payment/cash').set('Authorization', `Bearer ${journey.tokenFor(IDS.ops, 'operations')}`).send({
       psychologistId: INACTIVE, clientId: IDS.client, amount: 1500, scheduledDate: DATE, scheduledTime: TIME,
       assessmentSessionId: '0e2e0000-0000-4000-8000-0000000000f5',
     });
