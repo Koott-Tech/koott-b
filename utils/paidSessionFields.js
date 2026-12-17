@@ -15,9 +15,11 @@
  *                                exist", 42703) runs it again without them, so a booking never
  *                                fails because the migration has not reached that database
  *
- * Every session-writing path of a paid online booking uses it: paymentController
- * handlePaymentSuccess (the insert and its retry), razorpayWebhookController
- * handleLegacyPaymentDirect, sessionCreationService createSessionFromSlotLock.
+ * Every session-writing path of a paid online booking uses it through
+ * services/sessionCreationService.insertSessionRow(row, { paidBy: payment }) (story 12.1):
+ * paymentController handlePaymentSuccess (the insert and its retry), razorpayWebhookController
+ * handleLegacyPaymentDirect, sessionCreationService createSessionFromSlotLock and
+ * clientController bookSessionWithCredit.
  */
 const { sessionPriceOf } = require('./tax');
 const { bookingForAnswer } = require('./bookingFor');

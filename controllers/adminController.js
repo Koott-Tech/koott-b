@@ -28,6 +28,8 @@ const emailService = require('../utils/emailService');
 const { generateCertificate } = require('../utils/certificateService');
 const { markManualChannel } = require('../utils/paymentChannel');
 const { logChanges, change } = require('../utils/accessLog');
+// The one place a session row is written (story 12.1, requirement 3; CH-06).
+const { insertSessionRow } = require('../services/sessionCreationService');
 
 /** Statuses that still occupy a therapist's slot (a cancelled/no-show/completed row does not). */
 const SLOT_OCCUPYING_STATUSES = ['booked', 'scheduled', 'confirmed', 'reschedule_requested', 'rescheduled'];
@@ -240,7 +242,7 @@ async function createOneManualPackageSession({
   if (meetData.meetLink) { sessionRow.google_meet_link = meetData.meetLink; sessionRow.google_meet_join_url = meetData.meetLink; sessionRow.google_meet_start_url = meetData.meetLink; }
   if (meetData.calendarLink) sessionRow.google_calendar_link = meetData.calendarLink;
 
-  const { data: session, error: sessionError } = await supabaseAdmin.from('sessions').insert([sessionRow]).select('*').single();
+  const { data: session, error: sessionError } = await insertSessionRow(sessionRow, { source: 'createOneManualPackageSession' });
   if (sessionError) throw new Error(`Session ${sessionNumber} creation failed: ${sessionError.message}`);
 
   // 3. Block the slot in availability
@@ -610,7 +612,7 @@ const createRecordOnlyPackage = async (req, res) => {
       };
       // Completed records need completion_date so finance counts them.
       if (status === 'completed') row.completion_date = r.scheduled_date;
-      const { data: sess, error: sErr } = await supabaseAdmin.from('sessions').insert([row]).select('id, package_session_number, scheduled_date, status').single();
+      const { data: sess, error: sErr } = await insertSessionRow(row, { select: 'id, package_session_number, scheduled_date, status', source: 'createRecordOnlyPackage' });
       if (sErr) {
         console.error('[createRecordOnlyPackage] session insert failed:', sErr.message);
         return res.status(500).json(errorResponse(`Failed to create record ${num}`));
@@ -1124,11 +1126,7 @@ const createManualBooking = async (req, res) => {
             }
           }
 
-    const { data: createdSession, error: sessionError } = await supabaseAdmin
-      .from('sessions')
-      .insert([sessionData])
-      .select('*')
-      .single();
+    const { data: createdSession, error: sessionError } = await insertSessionRow(sessionData, { source: 'createManualBooking' });
 
     if (sessionError) {
       console.error('❌ [MANUAL BOOKING] Session creation failed:', sessionError);
@@ -1661,11 +1659,7 @@ const createRecordOnlyBooking = async (req, res) => {
       sessionData.google_meet_start_url = meetLinkTrimmed;
     }
 
-    const { data: createdSession, error: sessionError } = await supabaseAdmin
-      .from('sessions')
-      .insert([sessionData])
-      .select('*')
-      .single();
+    const { data: createdSession, error: sessionError } = await insertSessionRow(sessionData, { source: 'createRecordOnlyBooking' });
 
     if (sessionError) {
       if (paymentRecord) {
@@ -5204,11 +5198,7 @@ const bookPackageNextSession = async (req, res) => {
       booking_created_at: nowIso,
     };
 
-    const { data: session, error: sessionError } = await supabaseAdmin
-      .from('sessions')
-      .insert([sessionData])
-      .select('*')
-      .single();
+    const { data: session, error: sessionError } = await insertSessionRow(sessionData, { source: 'bookPackageNextSession' });
 
     if (sessionError) {
       if (sessionError.code === '23505' || sessionError.message?.includes('unique') || sessionError.message?.includes('duplicate')) {

@@ -19,8 +19,8 @@ const { recordRazorpayFee } = require('../utils/paymentChannel');
 const { getRazorpayConfig, verifyWebhookSignature } = require('../config/razorpay');
 const { getSlotLockByOrderId, updateSlotLockStatus } = require('../services/slotLockService');
 const { classifyFailedAttempt } = require('../utils/paymentAttempts');
-const { createSessionFromSlotLock } = require('../services/sessionCreationService');
-const { paidSessionFields, readPaymentWith0049 } = require('../utils/paidSessionFields');
+const { createSessionFromSlotLock, insertSessionRow } = require('../services/sessionCreationService');
+const { readPaymentWith0049 } = require('../utils/paidSessionFields');
 const userInteractionLogger = require('../utils/userInteractionLogger');
 
 /**
@@ -817,9 +817,7 @@ const handleLegacyPaymentDirect = async (paymentRecord, paymentId, amount) => {
       scheduled_date: scheduledDate,
       scheduled_time: scheduledTime,
       status: 'booked',
-      // price: as before, or without the GST under GST_MODE=added; booking_for when the client
-      // booked for someone else (story 3.14; utils/paidSessionFields).
-      ...paidSessionFields(paymentRecord),
+      // price and booking_for: insertSessionRow's paidBy below (story 3.14; utils/paidSessionFields).
       payment_id: paymentRecord.id,
       original_scheduled_date: scheduledDate
     };
@@ -828,11 +826,10 @@ const handleLegacyPaymentDirect = async (paymentRecord, paymentId, amount) => {
       sessionData.package_id = paymentRecord.package_id;
     }
 
-    const { data: session, error: sessionError } = await supabaseAdmin
-      .from('sessions')
-      .insert([sessionData])
-      .select('*')
-      .single();
+    const { data: session, error: sessionError } = await insertSessionRow(sessionData, {
+      paidBy: paymentRecord,
+      source: 'handleLegacyPaymentDirect',
+    });
 
     if (sessionError) {
       // Check if it's a duplicate (race condition)

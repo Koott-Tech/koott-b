@@ -1,0 +1,415 @@
+// Jest Snapshot v1, https://jestjs.io/docs/snapshot-testing
+
+exports[`a client books a remaining package session bookRemainingSession 1`] = `
+[
+  {
+    "booking_created_at": "<now>",
+    "client_id": "<client>",
+    "google_calendar_event_id": null,
+    "google_calendar_link": null,
+    "google_meet_link": "https://meet.google.com/new?hs=122&authuser=0",
+    "original_scheduled_date": "2031-03-11",
+    "package_id": "<package>",
+    "price": 0,
+    "psychologist_id": "<therapist>",
+    "scheduled_date": "2031-03-11",
+    "scheduled_time": "11:00:00",
+    "session_type": "Package Session",
+    "source": "website",
+    "status": "booked",
+  },
+]
+`;
+
+exports[`paid online bookings the credit booking (bookSessionWithCredit) 1`] = `
+[
+  {
+    "booking_for": {
+      "age": 58,
+      "name": "Amma Test",
+      "relationship": "Mother",
+    },
+    "client_id": "<client>",
+    "google_calendar_event_id": "evt_row_1",
+    "google_calendar_link": "https://calendar.google.com/event?eid=row1",
+    "google_meet_link": "https://meet.google.com/abc-defg-hij",
+    "original_scheduled_date": "2031-03-11",
+    "payment_id": "<id-1>",
+    "price": 1500,
+    "psychologist_id": "<therapist>",
+    "scheduled_date": "2031-03-11",
+    "scheduled_time": "11:00:00",
+    "status": "booked",
+  },
+]
+`;
+
+exports[`paid online bookings the success handler's own insert (handlePaymentSuccess), after the slot-lock insert fails 1`] = `
+[
+  {
+    "booking_created_at": "<now>",
+    "booking_for": {
+      "age": 58,
+      "name": "Amma Test",
+      "relationship": "Mother",
+    },
+    "client_id": "<client>",
+    "original_scheduled_date": "2031-03-11",
+    "payment_id": "<id-1>",
+    "price": 1500,
+    "psychologist_id": "<therapist>",
+    "scheduled_date": "2031-03-11",
+    "scheduled_time": "11:00:00",
+    "session_type": "Individual Session",
+    "source": "website",
+    "status": "booked",
+  },
+  {
+    "booking_for": {
+      "age": 58,
+      "name": "Amma Test",
+      "relationship": "Mother",
+    },
+    "client_id": "<client>",
+    "original_scheduled_date": "2031-03-11",
+    "payment_id": "<id-1>",
+    "price": 1500,
+    "psychologist_id": "<therapist>",
+    "scheduled_date": "2031-03-11",
+    "scheduled_time": "11:00:00",
+    "session_mode": "video",
+    "session_place": "online",
+    "status": "booked",
+  },
+]
+`;
+
+exports[`paid online bookings the success handler's retry without session_mode / session_place (before 0033) 1`] = `
+[
+  {
+    "booking_created_at": "<now>",
+    "client_id": "<client>",
+    "original_scheduled_date": "2031-03-11",
+    "payment_id": "<id-1>",
+    "price": 1500,
+    "psychologist_id": "<therapist>",
+    "scheduled_date": "2031-03-11",
+    "scheduled_time": "11:00:00",
+    "session_type": "Individual Session",
+    "source": "website",
+    "status": "booked",
+  },
+  {
+    "client_id": "<client>",
+    "original_scheduled_date": "2031-03-11",
+    "payment_id": "<id-1>",
+    "price": 1500,
+    "psychologist_id": "<therapist>",
+    "scheduled_date": "2031-03-11",
+    "scheduled_time": "11:00:00",
+    "session_mode": "video",
+    "session_place": "online",
+    "status": "booked",
+  },
+  {
+    "client_id": "<client>",
+    "original_scheduled_date": "2031-03-11",
+    "payment_id": "<id-1>",
+    "price": 1500,
+    "psychologist_id": "<therapist>",
+    "scheduled_date": "2031-03-11",
+    "scheduled_time": "11:00:00",
+    "status": "booked",
+  },
+]
+`;
+
+exports[`paid online bookings webhook through the slot lock (createSessionFromSlotLock): individual 1`] = `
+[
+  {
+    "booking_created_at": "<now>",
+    "client_id": "<client>",
+    "original_scheduled_date": "2031-03-11",
+    "payment_id": "<id-1>",
+    "price": 1500,
+    "psychologist_id": "<therapist>",
+    "scheduled_date": "2031-03-11",
+    "scheduled_time": "11:00:00",
+    "session_type": "Individual Session",
+    "source": "website",
+    "status": "booked",
+  },
+]
+`;
+
+exports[`paid online bookings webhook through the slot lock: a package, booked for someone else 1`] = `
+[
+  {
+    "booking_created_at": "<now>",
+    "booking_for": {
+      "age": 58,
+      "name": "Amma Test",
+      "relationship": "Mother",
+    },
+    "client_id": "<client>",
+    "original_scheduled_date": "2031-03-11",
+    "package_id": "<package>",
+    "payment_id": "<id-1>",
+    "price": 4000,
+    "psychologist_id": "<therapist>",
+    "scheduled_date": "2031-03-11",
+    "scheduled_time": "11:00:00",
+    "session_type": "Package Session",
+    "source": "website",
+    "status": "booked",
+  },
+]
+`;
+
+exports[`paid online bookings webhook with no slot lock (handleLegacyPaymentDirect) 1`] = `
+[
+  {
+    "client_id": "<client>",
+    "original_scheduled_date": "2031-03-11",
+    "package_id": "<package>",
+    "payment_id": "<id-1>",
+    "price": 4000,
+    "psychologist_id": "<therapist>",
+    "scheduled_date": "2031-03-11",
+    "scheduled_time": "11:00:00",
+    "status": "booked",
+  },
+]
+`;
+
+exports[`staff bookings book next package session (bookPackageNextSession) 1`] = `
+[
+  {
+    "booking_created_at": "<now>",
+    "client_id": "<client>",
+    "google_calendar_event_id": null,
+    "google_calendar_link": null,
+    "google_meet_link": "https://meet.google.com/new?hs=122&authuser=0",
+    "original_scheduled_date": "2031-03-11",
+    "package_group_id": "<client-package>",
+    "package_id": "<package>",
+    "package_session_number": 2,
+    "price": 0,
+    "psychologist_id": "<therapist>",
+    "scheduled_date": "2031-03-11",
+    "scheduled_time": "11:00:00",
+    "session_count": 3,
+    "session_type": "package",
+    "status": "booked",
+  },
+]
+`;
+
+exports[`staff bookings manual booking (createManualBooking): individual 1`] = `
+[
+  {
+    "booking_created_at": "<now>",
+    "client_id": "<client>",
+    "created_at": "<now>",
+    "google_calendar_event_id": "evt_row_1",
+    "google_calendar_link": "https://calendar.google.com/event?eid=row1",
+    "google_meet_join_url": "https://meet.google.com/abc-defg-hij",
+    "google_meet_link": "https://meet.google.com/abc-defg-hij",
+    "google_meet_start_url": "https://meet.google.com/abc-defg-hij",
+    "original_scheduled_date": "2031-03-11",
+    "package_id": null,
+    "package_session_number": null,
+    "payment_id": "<id-1>",
+    "price": 1500,
+    "psychologist_id": "<therapist>",
+    "scheduled_date": "2031-03-11",
+    "scheduled_time": "11:00",
+    "session_count": 1,
+    "session_notes": "paid by upi",
+    "session_type": "individual",
+    "status": "booked",
+    "therapist_commission": 600,
+    "updated_at": "<now>",
+  },
+]
+`;
+
+exports[`staff bookings manual booking: a catalogue package 1`] = `
+[
+  {
+    "booking_created_at": "<now>",
+    "client_id": "<client>",
+    "created_at": "<now>",
+    "google_calendar_event_id": "evt_row_1",
+    "google_calendar_link": "https://calendar.google.com/event?eid=row1",
+    "google_meet_join_url": "https://meet.google.com/abc-defg-hij",
+    "google_meet_link": "https://meet.google.com/abc-defg-hij",
+    "google_meet_start_url": "https://meet.google.com/abc-defg-hij",
+    "original_scheduled_date": "2031-03-11",
+    "package_id": "<package>",
+    "package_session_number": 1,
+    "payment_id": "<id-1>",
+    "price": 4000,
+    "psychologist_id": "<therapist>",
+    "scheduled_date": "2031-03-11",
+    "scheduled_time": "11:00",
+    "session_count": 3,
+    "session_notes": "paid by upi",
+    "session_type": "package",
+    "status": "booked",
+    "therapist_commission": 600,
+    "updated_at": "<now>",
+  },
+]
+`;
+
+exports[`staff bookings manual package booked upfront (createOneManualPackageSession, via createManualPackageBooking) 1`] = `
+[
+  {
+    "booking_created_at": "<now>",
+    "client_id": "<client>",
+    "created_at": "<now>",
+    "google_calendar_event_id": "evt_row_1",
+    "google_calendar_link": "https://calendar.google.com/event?eid=row1",
+    "google_meet_join_url": "https://meet.google.com/abc-defg-hij",
+    "google_meet_link": "https://meet.google.com/abc-defg-hij",
+    "google_meet_start_url": "https://meet.google.com/abc-defg-hij",
+    "original_scheduled_date": "2031-03-11",
+    "package_group_id": "<id-1>",
+    "package_id": "<couple-package>",
+    "package_session_number": 1,
+    "payment_id": "<id-2>",
+    "price": 6000,
+    "psychologist_id": "<therapist>",
+    "scheduled_date": "2031-03-11",
+    "scheduled_time": "11:00:00",
+    "session_count": 3,
+    "session_notes": "three dates",
+    "session_type": "couple",
+    "status": "booked",
+    "therapist_commission": 900,
+    "updated_at": "<now>",
+  },
+  {
+    "booking_created_at": "<now>",
+    "client_id": "<client>",
+    "created_at": "<now>",
+    "google_calendar_event_id": "evt_row_1",
+    "google_calendar_link": "https://calendar.google.com/event?eid=row1",
+    "google_meet_join_url": "https://meet.google.com/abc-defg-hij",
+    "google_meet_link": "https://meet.google.com/abc-defg-hij",
+    "google_meet_start_url": "https://meet.google.com/abc-defg-hij",
+    "original_scheduled_date": "2031-03-18",
+    "package_group_id": "<id-1>",
+    "package_id": "<couple-package>",
+    "package_session_number": 2,
+    "payment_id": "<id-2>",
+    "price": 0,
+    "psychologist_id": "<therapist>",
+    "scheduled_date": "2031-03-18",
+    "scheduled_time": "11:00:00",
+    "session_count": 3,
+    "session_notes": "three dates",
+    "session_type": "couple",
+    "status": "booked",
+    "therapist_commission": 900,
+    "updated_at": "<now>",
+  },
+  {
+    "booking_created_at": "<now>",
+    "client_id": "<client>",
+    "created_at": "<now>",
+    "google_calendar_event_id": "evt_row_1",
+    "google_calendar_link": "https://calendar.google.com/event?eid=row1",
+    "google_meet_join_url": "https://meet.google.com/abc-defg-hij",
+    "google_meet_link": "https://meet.google.com/abc-defg-hij",
+    "google_meet_start_url": "https://meet.google.com/abc-defg-hij",
+    "original_scheduled_date": "2031-03-25",
+    "package_group_id": "<id-1>",
+    "package_id": "<couple-package>",
+    "package_session_number": 3,
+    "payment_id": "<id-2>",
+    "price": 0,
+    "psychologist_id": "<therapist>",
+    "scheduled_date": "2031-03-25",
+    "scheduled_time": "11:00:00",
+    "session_count": 3,
+    "session_notes": "three dates",
+    "session_type": "couple",
+    "status": "booked",
+    "therapist_commission": 900,
+    "updated_at": "<now>",
+  },
+]
+`;
+
+exports[`staff bookings record-only booking (createRecordOnlyBooking) 1`] = `
+[
+  {
+    "booking_created_at": "<now>",
+    "client_id": "<client>",
+    "created_at": "<now>",
+    "google_meet_join_url": "https://meet.google.com/rec-ord-only",
+    "google_meet_link": "https://meet.google.com/rec-ord-only",
+    "google_meet_start_url": "https://meet.google.com/rec-ord-only",
+    "original_scheduled_date": "2026-11-02",
+    "package_id": null,
+    "payment_id": "<id-1>",
+    "price": 1500,
+    "psychologist_id": "<therapist>",
+    "scheduled_date": "2026-11-02",
+    "scheduled_time": "11:00",
+    "session_notes": "paid by upi",
+    "source": "admin_manual",
+    "status": "completed",
+    "therapist_commission": 600,
+    "updated_at": "<now>",
+  },
+]
+`;
+
+exports[`staff bookings record-only package (createRecordOnlyPackage) 1`] = `
+[
+  {
+    "booking_created_at": "<now>",
+    "client_id": "<client>",
+    "completion_date": "2026-10-02",
+    "created_at": "<now>",
+    "original_scheduled_date": "2026-10-02",
+    "package_group_id": "<id-1>",
+    "package_id": "<package>",
+    "package_session_number": 1,
+    "payment_id": "<id-2>",
+    "price": 4000,
+    "psychologist_id": "<therapist>",
+    "scheduled_date": "2026-10-02",
+    "scheduled_time": "10:00:00",
+    "session_count": 3,
+    "session_notes": "offline",
+    "session_type": "package",
+    "source": "admin_manual",
+    "status": "completed",
+    "updated_at": "<now>",
+  },
+  {
+    "booking_created_at": "<now>",
+    "client_id": "<client>",
+    "created_at": "<now>",
+    "original_scheduled_date": "2026-10-09",
+    "package_group_id": "<id-1>",
+    "package_id": "<package>",
+    "package_session_number": 2,
+    "payment_id": null,
+    "price": 0,
+    "psychologist_id": "<therapist>",
+    "scheduled_date": "2026-10-09",
+    "scheduled_time": "10:00:00",
+    "session_count": 3,
+    "session_notes": "offline",
+    "session_type": "package",
+    "source": "admin_manual",
+    "status": "no_show",
+    "updated_at": "<now>",
+  },
+]
+`;

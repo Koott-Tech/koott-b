@@ -28,6 +28,61 @@ const {
 } = require('../utils/sessionTitleFormatter');
 
 /**
+ * The one place a session row is written (story 12.1, requirement 3; CH-06; AD-15). Every
+ * live booking path calls it; a test (__tests__/sessionInsertOnePlace.test.js) fails on any
+ * other `.from('sessions').insert` / `.upsert` in controllers/, services/, utils/ or jobs/.
+ * It writes through supabaseAdmin (no ORM, no raw SQL) and owns:
+ *
+ *   - the insert itself: `row` is written as the caller built it; nothing is added but paidBy's
+ *     fields, so each path's columns and values are what they were (sessionInsertRows.test.js);
+ *   - the paid-booking fields (story 3.14): with `paidBy` (the payments row of a paid booking),
+ *     utils/paidSessionFields is written over the row: `price` is the payment's amount, or
+ *     without the GST under GST_MODE=added, and `booking_for` when the client booked for
+ *     someone else;
+ *   - the retry without session_mode / session_place: a database before migration 0033 answers
+ *     42703 for those columns, and the row is written again without them (only when the row has
+ *     one of them), so a booking never fails over the answer to one screen;
+ *   - the error shape: `{ data, error, uniqueViolation }`, data the row read back with `select`
+ *     (or null), error Supabase's error (or null), uniqueViolation true for a unique / duplicate
+ *     violation (code 23505, or "unique" / "duplicate" in the message or hint), so a caller tells
+ *     a double booking from any other failure.
+ *
+ * Meet links, notifications, calendar invites, slot-lock and payment updates stay with the
+ * caller, in the order they were. Never throws for a database error (it is returned).
+ *
+ * @param {Object} row                    the sessions columns to write
+ * @param {Object} [options]
+ * @param {Object} [options.paidBy]       payments row of a paid booking (amount, tax_mode, tax_amount, booking_for)
+ * @param {string} [options.select='*']   columns to read back
+ * @param {string} [options.source]       which path is writing (for the log line only)
+ * @returns {Promise<{ data: Object|null, error: Object|null, uniqueViolation: boolean }>}
+ */
+async function insertSessionRow(row, { paidBy = null, select = '*', source = 'session insert' } = {}) {
+  const write = async (values) => supabaseAdmin
+    .from('sessions')
+    .insert([values])
+    .select(select)
+    .single();
+
+  const values = paidBy ? { ...row, ...paidSessionFields(paidBy) } : { ...row };
+  let { data, error } = await write(values);
+
+  /* 0033 adds session_mode and session_place. Until it is run those columns are not there,
+     and a booking must never fail over the answer to one screen, so the row goes in without
+     them. */
+  if (error?.code === '42703' && (values.session_mode || values.session_place)) {
+    console.warn(`⚠️ sessions.session_mode/session_place missing — run migration 0033; ${source} without them`);
+    delete values.session_mode;
+    delete values.session_place;
+    ({ data, error } = await write(values));
+  }
+
+  const text = `${error?.message || ''} ${error?.hint || ''}`.toLowerCase();
+  const uniqueViolation = Boolean(error) && (error.code === '23505' || text.includes('unique') || text.includes('duplicate'));
+  return { data: error ? null : (data || null), error: error || null, uniqueViolation };
+}
+
+/**
  * Create session from slot lock (idempotent)
  * 
  * @param {Object} slotLock - Slot lock record
@@ -119,9 +174,7 @@ const createSessionFromSlotLock = async (slotLock) => {
       scheduled_date: slotLock.scheduled_date,
       scheduled_time: slotLock.scheduled_time,
       status: 'booked',
-      // price: as before, or without the GST under GST_MODE=added; booking_for when the client
-      // booked for someone else (story 3.14; utils/paidSessionFields).
-      ...paidSessionFields(paymentRecord),
+      // price and booking_for: insertSessionRow's paidBy below (story 3.14; utils/paidSessionFields).
       payment_id: paymentRecord.id,
       original_scheduled_date: slotLock.scheduled_date,
       // Bookings the client made themselves on the site. Admin-created rows carry
@@ -188,11 +241,10 @@ const createSessionFromSlotLock = async (slotLock) => {
     }
 
     // Try to create session
-    const { data: session, error: sessionError } = await supabaseAdmin
-      .from('sessions')
-      .insert([sessionData])
-      .select('*')
-      .single();
+    const { data: session, error: sessionError } = await insertSessionRow(sessionData, {
+      paidBy: paymentRecord,
+      source: 'createSessionFromSlotLock',
+    });
 
     if (!sessionError && session) {
       // A booking does not change the availability array — a taken slot is
@@ -869,6 +921,7 @@ async function sweepUnfinishedBookings({ onlyIds = null } = {}) {
 }
 
 module.exports = {
+  insertSessionRow,
   sweepUnfinishedBookings,
   createSessionFromSlotLock,
   enqueueMeetLinkCreation

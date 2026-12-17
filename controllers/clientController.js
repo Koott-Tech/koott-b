@@ -23,7 +23,7 @@ const { getMeetEventDurationMinutes } = require('../utils/sessionMeetDuration');
 const userInteractionLogger = require('../utils/userInteractionLogger');
 const { ensureBookableTherapist } = require('../utils/bookableTherapist');
 const { bookingForAnswer } = require('../utils/bookingFor');
-const { paidSessionFields } = require('../utils/paidSessionFields');
+const { insertSessionRow } = require('../services/sessionCreationService');
 const { withValidityDays, clientPackageValidity } = require('../utils/packageValidity');
 const {
   buildKoottSessionDescription,
@@ -3808,11 +3808,7 @@ const bookRemainingSession = async (req, res) => {
       booking_created_at: new Date().toISOString()
     };
 
-    const { data: session, error: sessionError } = await supabaseAdmin
-      .from('sessions')
-      .insert([sessionData])
-      .select('*')
-      .single();
+    const { data: session, error: sessionError } = await insertSessionRow(sessionData, { source: 'bookRemainingSession' });
 
     if (sessionError) {
       console.error('Session creation failed:', sessionError);
@@ -4739,9 +4735,7 @@ const bookSessionWithCredit = async (req, res) => {
       scheduled_date: formattedDate,
       scheduled_time: formattedTime,
       status: 'booked',
-      // price: as before, or without the GST under GST_MODE=added; booking_for when the client
-      // booked for someone else (story 3.14; utils/paidSessionFields).
-      ...paidSessionFields(payment),
+      // price and booking_for: insertSessionRow's paidBy below (story 3.14; utils/paidSessionFields).
       payment_id: payment.id,
       original_scheduled_date: formattedDate
     };
@@ -4752,11 +4746,10 @@ const bookSessionWithCredit = async (req, res) => {
       if (meetData.calendarLink) sessionInsert.google_calendar_link = meetData.calendarLink;
     }
 
-    const { data: session, error: sessionError } = await supabaseAdmin
-      .from('sessions')
-      .insert([sessionInsert])
-      .select('*')
-      .single();
+    const { data: session, error: sessionError } = await insertSessionRow(sessionInsert, {
+      paidBy: payment,
+      source: 'bookSessionWithCredit',
+    });
 
     if (sessionError) {
       console.error('❌ Session creation failed for credit booking:', sessionError);

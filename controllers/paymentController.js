@@ -25,7 +25,7 @@ const { classifyFailedAttempt } = require('../utils/paymentAttempts');
 const { ensureBookableTherapist } = require('../utils/bookableTherapist');
 const { taxFor, paymentTaxColumns } = require('../utils/tax');
 const { parseBookingFor, INVALID_CODE: BOOKING_FOR_INVALID, INVALID_MESSAGE: BOOKING_FOR_MESSAGE } = require('../utils/bookingFor');
-const { paidSessionFields } = require('../utils/paidSessionFields');
+const { insertSessionRow } = require('../services/sessionCreationService');
 const { fail } = require('../utils/envelope');
 const logger = require('../utils/logger');
 const { ADMINS, ADMIN_ROUTE_RULES } = require('../utils/staffRoles');
@@ -2047,9 +2047,8 @@ const handlePaymentSuccess = async (req, res) => {
       payment_id: paymentRecord.id,
       original_scheduled_date: actualScheduledDate
     };
-    // The price without the GST under GST_MODE=added, and who the session is for (story 3.14;
-    // utils/paidSessionFields — 12.1's insertSessionRow keeps both). Otherwise as before.
-    Object.assign(sessionData, paidSessionFields(paymentRecord));
+    // The price without the GST under GST_MODE=added, and who the session is for (story 3.14):
+    // insertSessionRow's paidBy below writes them over price. Otherwise as before.
 
     // Only add package_id if it's provided and valid (not individual)
     if (actualPackageId && actualPackageId !== 'null' && actualPackageId !== 'undefined' && actualPackageId !== 'individual') {
@@ -2112,26 +2111,12 @@ const handlePaymentSuccess = async (req, res) => {
 
     // Don't add meet data yet - will be added asynchronously
 
-    // Try to insert session - if duplicate key error, another request already created it
-    let { data: session, error: sessionError } = await supabaseAdmin
-      .from('sessions')
-      .insert([sessionData])
-      .select('*')
-      .single();
-
-    /* 0033 adds session_mode and session_place. Until it is run those columns
-       are not there, and a paid booking must never fail over the answer to one
-       screen — so the row goes in without them. */
-    if (sessionError?.code === '42703' && (sessionData.session_mode || sessionData.session_place)) {
-      console.warn('⚠️ sessions.session_mode/session_place missing — run migration 0033; booking without them');
-      delete sessionData.session_mode;
-      delete sessionData.session_place;
-      ({ data: session, error: sessionError } = await supabaseAdmin
-        .from('sessions')
-        .insert([sessionData])
-        .select('*')
-        .single());
-    }
+    // Try to insert session - if duplicate key error, another request already created it.
+    // insertSessionRow retries without session_mode / session_place on a database before 0033.
+    const { data: session, error: sessionError } = await insertSessionRow(sessionData, {
+      paidBy: paymentRecord,
+      source: 'handlePaymentSuccess',
+    });
 
     if (sessionError) {
       console.error('❌ Session creation failed:', sessionError);
