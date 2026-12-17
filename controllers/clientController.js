@@ -25,6 +25,8 @@ const { ensureBookableTherapist } = require('../utils/bookableTherapist');
 const { bookingForAnswer } = require('../utils/bookingFor');
 const { insertSessionRow } = require('../services/sessionCreationService');
 const { withValidityDays, clientPackageValidity } = require('../utils/packageValidity');
+const planPurchaseService = require('../services/planPurchaseService'); // story 8.2
+const { fail } = require('../utils/envelope');
 const {
   buildKoottSessionDescription,
   buildKoottSessionTitle,
@@ -3541,12 +3543,36 @@ const getClientPackages = async (req, res) => {
         else if (session.package_id) tally(ungroupedByPlan, session.package_id, session.status);
       });
     }
+    // Plan purchases (story 8.2): their sessions have no catalogue package, so they are counted
+    // from their group (package_group_id = the purchase), and the plan's name and slug are read.
+    // Nothing is read when the client has none, so therapist packages are answered as before.
+    const planPurchases = (clientPackages || []).filter((pkg) => pkg.plan_id);
+    const plansById = {};
+    if (planPurchases.length) {
+      const [{ data: planSessions }, { data: planRows }] = await Promise.all([
+        supabaseAdmin.from('sessions').select('id, package_id, package_group_id, status').in('package_group_id', planPurchases.map((pkg) => pkg.id)),
+        supabaseAdmin.from('plans').select('id, name, slug').in('id', [...new Set(planPurchases.map((pkg) => pkg.plan_id))]),
+      ]);
+      (planSessions || []).forEach((session) => { if (!session.package_id) tally(byPurchase, session.package_group_id, session.status); });
+      (planRows || []).forEach((plan) => { plansById[plan.id] = plan; });
+    }
+
     const oldestPurchaseOfPlan = {};
     [...(clientPackages || [])]
       .sort(comparePurchases)
       .forEach((pkg) => { if (!oldestPurchaseOfPlan[pkg.package_id]) oldestPurchaseOfPlan[pkg.package_id] = pkg.id; });
 
-    const normalizedPackages = (clientPackages || []).map(pkg => {
+    const normalizedPackages = (clientPackages || []).map((row) => {
+      // 0053's columns (story 8.2) are answered for plan purchases only: a therapist package is
+      // answered exactly as before 0053. The payment link is never answered.
+      const { plan_id: planId, payment_id: _paymentId, expires_at: expiresAt, plan_therapist_types: planTypes, ...pkg } = row;
+      const planKeys = planId ? {
+        plan_id: planId,
+        plan_name: plansById[planId]?.name || null,
+        plan_slug: plansById[planId]?.slug || null,
+        expires_at: expiresAt ? new Date(expiresAt).toISOString() : null,
+        plan_therapist_types: Array.isArray(planTypes) ? planTypes : [],
+      } : {};
       const totalSessions = deriveSessionCount(pkg);
       const own = byPurchase[pkg.id] || { completed: 0, booked: 0 };
       const legacy = oldestPurchaseOfPlan[pkg.package_id] === pkg.id ? (ungroupedByPlan[pkg.package_id] || { completed: 0, booked: 0 }) : { completed: 0, booked: 0 };
@@ -3577,7 +3603,8 @@ const getClientPackages = async (req, res) => {
         currency: pkg.currency || 'INR', // Default to INR (can be enhanced to fetch from payment later)
         // The pack's validity (story 3.14; A3): validity_days and valid_until, or null. Shown
         // beside "Left to use"; nothing here refuses or expires a pack past valid_until.
-        ...clientPackageValidity(pkg)
+        ...clientPackageValidity(pkg),
+        ...planKeys
       };
     });
 
@@ -3670,30 +3697,55 @@ const bookRemainingSession = async (req, res) => {
       .single();
 
     if (packageError || !clientPackage) {
+      // Another client's plan purchase (story 8.2): 403. Anything else: 404, as before.
+      const { data: foreign } = await supabaseAdmin
+        .from('client_packages').select('id, plan_id').eq('id', package_id).maybeSingle();
+      if (foreign?.plan_id) return fail(res, 403, planPurchaseService.MESSAGES.NOT_YOUR_PLAN, 'NOT_YOUR_PLAN');
       return res.status(404).json(
         errorResponse('Package not found or access denied')
       );
     }
 
-    const quotaCheck = await assertClientPackageHasAvailableSlot(
-      supabaseAdmin,
-      clientId,
-      clientPackage.package
-    );
-    if (!quotaCheck.ok) {
-      return res.status(quotaCheck.httpStatus || 400).json(
-        errorResponse(quotaCheck.message || 'No remaining sessions in this package')
+    // A plan purchase (story 8.2, requirement 7): bought on Pricing with no therapist, bound to
+    // the first one booked with it, usable until expires_at, counted per purchase (a cancelled
+    // session is given back). Each refusal comes before anything is written.
+    const isPlan = planPurchaseService.isPlanPurchase(clientPackage);
+    let psychologistId;
+    let planRoom = null;
+    if (isPlan) {
+      psychologistId = req.body.psychologist_id || clientPackage.psychologist_id;
+      if (!psychologistId) return fail(res, 400, planPurchaseService.MESSAGES.THERAPIST_REQUIRED, 'PSYCHOLOGIST_REQUIRED');
+      const refusal = await planPurchaseService.planBookingRefusal(clientPackage, psychologistId, {
+        scheduledDate: formatDate(scheduled_date),
+        scheduledTime: formatTime(scheduled_time),
+      });
+      if (refusal) return fail(res, refusal.status, refusal.message, refusal.code);
+      planRoom = await purchaseHasRoom(clientPackage);
+      if (!planRoom.ok) {
+        if (planRoom.httpStatus === 500) return res.status(500).json(errorResponse(planRoom.message));
+        return fail(res, 409, planPurchaseService.MESSAGES.PLAN_USED_UP, 'PLAN_USED_UP');
+      }
+    } else {
+      const quotaCheck = await assertClientPackageHasAvailableSlot(
+        supabaseAdmin,
+        clientId,
+        clientPackage.package
       );
-    }
-    // …and THIS purchase must have a free slot (two purchases of one plan are counted apart).
-    const roomCheck = await purchaseHasRoom({ ...clientPackage, session_count: clientPackage.session_count ?? clientPackage.package?.session_count });
-    if (!roomCheck.ok) {
-      return res.status(roomCheck.httpStatus || 400).json(
-        errorResponse(roomCheck.message || 'No remaining sessions in this package')
-      );
-    }
+      if (!quotaCheck.ok) {
+        return res.status(quotaCheck.httpStatus || 400).json(
+          errorResponse(quotaCheck.message || 'No remaining sessions in this package')
+        );
+      }
+      // …and THIS purchase must have a free slot (two purchases of one plan are counted apart).
+      const roomCheck = await purchaseHasRoom({ ...clientPackage, session_count: clientPackage.session_count ?? clientPackage.package?.session_count });
+      if (!roomCheck.ok) {
+        return res.status(roomCheck.httpStatus || 400).json(
+          errorResponse(roomCheck.message || 'No remaining sessions in this package')
+        );
+      }
 
-    const psychologistId = clientPackage.package.psychologist_id;
+      psychologistId = clientPackage.package.psychologist_id;
+    }
     // Already paid for (package): a switched-off therapist gets the "contact our team" answer.
     if (!(await ensureBookableTherapist(res, psychologistId, { paid: 'package' }))) return;
 
@@ -3701,7 +3753,8 @@ const bookRemainingSession = async (req, res) => {
     // couple 80 min, 10-min break after each (utils/sessionSlots.js). Packages outside those
     // rules (child-specialist cs_*, psychiatrist) keep the hourly schedule check.
     const { checkSlotBookable, isStandardTherapyType } = require('../utils/sessionSlots');
-    const remainingPackageType = clientPackage.package?.package_type;
+    // A plan session is an individual 50-minute session (story 8.2).
+    const remainingPackageType = isPlan ? 'individual' : clientPackage.package?.package_type;
     if (isStandardTherapyType(remainingPackageType)) {
       const slotCheck = await checkSlotBookable({
         psychologistId,
@@ -3790,8 +3843,37 @@ const bookRemainingSession = async (req, res) => {
     // Create session record first (use fallback Meet link initially to prevent timeout)
     // Meet link will be created asynchronously after response is sent
     const fallbackMeetLink = 'https://meet.google.com/new?hs=122&authuser=0';
+
+    // The first plan booking binds the plan to this therapist (compare-and-set: of two first
+    // bookings at once for two therapists, one binds; the other is refused). Given back below if
+    // the session is not written.
+    let boundNow = false;
+    if (isPlan) {
+      const binding = await planPurchaseService.bindPlan(clientPackage, psychologistId);
+      if (!binding.ok) {
+        return fail(res, 403, planPurchaseService.MESSAGES.PLAN_NOT_FOR_THERAPIST, 'PLAN_NOT_FOR_THERAPIST');
+      }
+      boundNow = binding.boundNow;
+    }
     
-    const sessionData = {
+    const sessionData = isPlan ? {
+      client_id: clientId,
+      psychologist_id: psychologistId,
+      package_id: null,
+      // The purchase is the session's group from the start, so it counts against the plan.
+      package_group_id: clientPackage.id,
+      package_session_number: planRoom.used + 1,
+      scheduled_date: formatDate(scheduled_date),
+      scheduled_time: formatTime(scheduled_time),
+      status: 'booked',
+      google_calendar_event_id: null,
+      google_meet_link: fallbackMeetLink,
+      google_calendar_link: null,
+      original_scheduled_date: formatDate(scheduled_date),
+      session_type: 'Individual Session',
+      source: 'website',
+      booking_created_at: new Date().toISOString()
+    } : {
       client_id: clientId,
       psychologist_id: psychologistId,
       package_id: clientPackage.package.id,
@@ -3808,10 +3890,18 @@ const bookRemainingSession = async (req, res) => {
       booking_created_at: new Date().toISOString()
     };
 
-    const { data: session, error: sessionError } = await insertSessionRow(sessionData, { source: 'bookRemainingSession' });
+    // A plan session records its share of the plan's price (paidBy: the plan's price ÷ its
+    // sessions), so finance reads it like a package session; therapist pay for it is held.
+    const { data: session, error: sessionError } = isPlan
+      ? await require('../services/sessionCreationService').insertSessionRow(sessionData, {
+        paidBy: { amount: planPurchaseService.perSessionPrice(clientPackage) },
+        source: 'bookFromPlan',
+      })
+      : await insertSessionRow(sessionData, { source: 'bookRemainingSession' });
 
     if (sessionError) {
       console.error('Session creation failed:', sessionError);
+      if (boundNow) await planPurchaseService.unbindPlan(clientPackage, psychologistId);
       
       // Check if it's a duplicate key violation (double booking)
       if (sessionError.code === '23505' || 
@@ -3828,15 +3918,21 @@ const bookRemainingSession = async (req, res) => {
       );
     }
 
-    // The session joins the purchase it was booked from (group id = purchase id).
-    const grouped = await assignSessionToPurchase(session.id, { ...clientPackage, session_count: clientPackage.session_count ?? clientPackage.package?.session_count });
-    if (!grouped.ok) console.error('bookRemainingSession: could not group session', session.id, grouped.error?.message);
+    // The session joins the purchase it was booked from (group id = purchase id). A plan
+    // session was written in its group.
+    if (!isPlan) {
+      const grouped = await assignSessionToPurchase(session.id, { ...clientPackage, session_count: clientPackage.session_count ?? clientPackage.package?.session_count });
+      if (!grouped.ok) console.error('bookRemainingSession: could not group session', session.id, grouped.error?.message);
+    }
 
     const totalSessions = deriveSessionCount(clientPackage);
     const currentRemaining = Number.isFinite(clientPackage.remaining_sessions)
       ? clientPackage.remaining_sessions
       : Math.max(totalSessions - 1, 0);
-    const updatedRemaining = Math.max(currentRemaining - 1, 0);
+    // A plan's sessions left are its total less the sessions now in it (a cancelled one was given back).
+    const updatedRemaining = isPlan
+      ? Math.max(totalSessions - (planRoom.used + 1), 0)
+      : Math.max(currentRemaining - 1, 0);
 
     // Calculate completed sessions by counting actual completed sessions from database
     // This ensures accuracy regardless of package size (3, 6, 8, etc.)
@@ -3872,7 +3968,7 @@ const bookRemainingSession = async (req, res) => {
       totalSessions: totalSessions,
       completedSessions: completedSessions,
       remainingSessions: updatedRemaining,
-      packageType: clientPackage.package?.package_type || null
+      packageType: isPlan ? 'individual' : (clientPackage.package?.package_type || null)
     };
 
     // Send response immediately (don't wait for Meet link or notifications)

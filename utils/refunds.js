@@ -53,8 +53,11 @@ function sessionAmount(session, payment) {
 async function createRefundRequest({ sessionId, source = 'staff', requestedBy = null, reason = null }) {
   try {
     const { data: session } = await supabaseAdmin.from('sessions')
-      .select('id, client_id, psychologist_id, payment_id, package_id, amount, price, status').eq('id', sessionId).maybeSingle();
+      .select('id, client_id, psychologist_id, payment_id, package_id, package_group_id, amount, price, status').eq('id', sessionId).maybeSingle();
     if (!session) return null;
+    // A plan session (story 8.2) is given back to its plan when cancelled, as a package session
+    // is; it is never refunded on its own (plan refunds are held).
+    if (await require('../services/planPurchaseService').isPlanSession(session)) return null;
     const { data: open } = await supabaseAdmin.from('refund_requests').select('*').eq('session_id', session.id).in('status', OPEN).maybeSingle();
     if (open) return open;
 
