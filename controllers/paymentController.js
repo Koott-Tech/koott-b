@@ -1107,6 +1107,31 @@ const createPaymentOrder = async (req, res) => {
         .then(({ error }) => { if (error) console.warn('⚠️ Could not save age/emergency contact:', error.message); });
     }
 
+    // Claim the coupon's use now, before Razorpay is asked for an order (story 12.2,
+    // requirement 1; SB-11): the limit check and the redemption are one SQL statement
+    // (couponService.redeemCoupon → redeem_coupon, migration 0052), so of two orders racing for
+    // the last use, the second gets validateCoupon's own "limit reached" answer. The use is
+    // given back if this order is not made (any answer but 2xx); the order and payment ids are
+    // written on it once they exist, below. A coupon still counts when the order is created.
+    let couponRedemptionId = null;
+    if (appliedCoupon) {
+      const claim = await couponService.redeemCoupon({
+        couponId: appliedCoupon.coupon.id,
+        clientId: actualClientId,
+        originalAmount: appliedCoupon.originalAmount,
+        discountAmount: appliedCoupon.discountAmount,
+        finalAmount: appliedCoupon.finalAmount,
+      });
+      if (!claim.ok) {
+        return res.status(400).json({ success: false, message: claim.reason, code: 'COUPON_INVALID' });
+      }
+      couponRedemptionId = claim.redemptionId;
+      res.once('finish', () => {
+        if (res.statusCode >= 200 && res.statusCode < 300) return;
+        couponService.releaseRedemption(couponRedemptionId).catch(() => {});
+      });
+    }
+
     console.log('📦 Creating Razorpay order...');
     try {
       // Add timeout for Razorpay API call (30 seconds)
@@ -1333,23 +1358,10 @@ const createPaymentOrder = async (req, res) => {
       req,
     }).catch(() => {});
     
-    // Record the redemption only now that the order and payment row exist, so an
-    // abandoned checkout never consumes a coupon. A failure here must not fail
-    // the payment — it is logged and reconciled from payments.coupon_id.
-    if (appliedCoupon && paymentRecord) {
-      try {
-        await couponService.recordRedemption({
-          couponId: appliedCoupon.coupon.id,
-          clientId: actualClientId,
-          orderId: razorpayOrder.id,
-          paymentId: paymentRecord.id,
-          originalAmount: appliedCoupon.originalAmount,
-          discountAmount: appliedCoupon.discountAmount,
-          finalAmount: appliedCoupon.finalAmount,
-        });
-      } catch (redemptionError) {
-        console.error('🎟️ Coupon redemption not recorded:', redemptionError);
-      }
+    // The coupon's use (claimed above, before the Razorpay order) now names its order and
+    // payment. A failure here must not fail the payment: it is logged, and the use still counts.
+    if (couponRedemptionId && paymentRecord) {
+      await couponService.attachRedemption(couponRedemptionId, { orderId: razorpayOrder.id, paymentId: paymentRecord.id });
     }
 
     // Prepare response data

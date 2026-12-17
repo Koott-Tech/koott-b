@@ -6,7 +6,8 @@
  * uses: select / insert / update / upsert / delete, the eq / neq / in / is / gt / gte / lt /
  * lte / not / match filters, order, limit, range, single, maybeSingle and count. Embedded
  * selects ("user:users(email)") are resolved by the <alias>_id or <table>_id column.
- * Anything it does not model (or, ilike, contains, rpc) is accepted and ignored.
+ * Anything it does not model (or, ilike, contains) is accepted and ignored; rpc runs the SQL
+ * functions in RPC below and ignores any other.
  *
  * Kept as .cjs so jest's testMatch (**\/__tests__/**\/*.js) does not run it as a suite.
  *
@@ -273,9 +274,54 @@ function run(name, st) {
   return { data, error: null };
 }
 
+// SQL functions the code relies on (from the migrations), run against the in-memory tables.
+// Each runs without an await inside, so two calls never interleave: the same guarantee the
+// real function's row lock gives (story 12.2). Any other rpc is accepted and ignored.
+// fake.failNext('rpc:redeem_coupon', 'rpc', { code: 'PGRST202', message: '…' }) fails one call.
+const RPC = {
+  // 0052_coupon_redeem_function.sql
+  redeem_coupon: (a) => {
+    const coupon = table('coupons').find((c) => TESTS.eq(c.id, a.p_coupon_id));
+    if (!coupon) return { ok: false, reason: 'not_found' };
+    const used = table('coupon_redemptions').filter((r) => TESTS.eq(r.coupon_id, a.p_coupon_id));
+    if (coupon.max_redemptions != null && used.length >= coupon.max_redemptions) return { ok: false, reason: 'limit_reached' };
+    if (a.p_client_id != null && coupon.per_user_limit != null
+      && used.filter((r) => TESTS.eq(r.client_id, a.p_client_id)).length >= coupon.per_user_limit) {
+      return { ok: false, reason: 'user_limit_reached' };
+    }
+    const row = {
+      id: crypto.randomUUID(), coupon_id: a.p_coupon_id, client_id: a.p_client_id ?? null, order_id: null, payment_id: null,
+      session_id: null, original_amount: a.p_original_amount, discount_amount: a.p_discount_amount, final_amount: a.p_final_amount,
+      redeemed_at: new Date().toISOString(),
+    };
+    table('coupon_redemptions').push(row);
+    coupon.redemption_count = (coupon.redemption_count || 0) + 1;
+    return { ok: true, redemption_id: row.id };
+  },
+  release_coupon_redemption: (a) => {
+    const t = table('coupon_redemptions');
+    const hit = t.find((r) => TESTS.eq(r.id, a.p_redemption_id));
+    if (!hit) return false;
+    tables.coupon_redemptions = t.filter((r) => r !== hit);
+    const coupon = table('coupons').find((c) => TESTS.eq(c.id, hit.coupon_id));
+    if (coupon) coupon.redemption_count = Math.max((coupon.redemption_count || 0) - 1, 0);
+    return true;
+  },
+};
+
+async function rpc(fn, args = {}) {
+  log.push({ table: `rpc:${fn}`, op: 'rpc', filters: [], payload: clone(args), select: null });
+  const fi = failures.findIndex((f) => f.table === `rpc:${fn}` && f.op === 'rpc');
+  if (fi >= 0) {
+    const [f] = failures.splice(fi, 1);
+    return { data: null, error: f.error };
+  }
+  return { data: RPC[fn] ? RPC[fn](args) : null, error: null };
+}
+
 const client = {
   from: (name) => builder(name),
-  rpc: async () => ({ data: null, error: null }),
+  rpc,
   auth: { getUser: async () => ({ data: { user: null }, error: { message: 'not a Supabase token (test)' } }) },
   storage,
 };

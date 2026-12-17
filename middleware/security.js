@@ -4,7 +4,7 @@ const slowDown = require('express-slow-down');
 const securityMonitor = require('../utils/securityMonitor');
 const securityNotifications = require('../utils/securityNotifications');
 // Every limiter's IP comes from one helper: IPv4 as is, IPv6 per /64 (story 13.3).
-const { clientIp } = require('../utils/clientIp');
+const { clientIp, limiterKey } = require('../utils/clientIp');
 
 // The email-code limits' window and body (story 10.5: today's body, unchanged).
 const EMAIL_CODE_WINDOW_MS = 15 * 60 * 1000;
@@ -31,6 +31,31 @@ const createEmailAddressLimiter = () => rateLimit({
   skip: (req) => !addressKey(req.body?.email),
   keyGenerator: (req) => `email-verify-addr-${addressKey(req.body?.email)}`
 });
+
+// ── Story 12.2 (R12; SB-11, SB-18, SB-26, SF-11): the public forms' own limits ──────────────
+// Each is one constant here. Every request counts, successes included (no
+// skipSuccessfulRequests): a script that succeeds is limited too. The visitor is keyed through
+// utils/clientIp limiterKey: a forged first X-Forwarded-For hop changes nothing, and koott-f's
+// relay with the right CONTACT_RELAY_SECRET is counted per visitor, not per Next server.
+const COUPON_VALIDATE_LIMIT = Object.freeze({ windowMs: 15 * 60 * 1000, max: 10 }); // per client
+const WORKSHOP_VISITOR_LIMIT = Object.freeze({ windowMs: 60 * 60 * 1000, max: 5 }); // per visitor
+const WORKSHOP_RECIPIENT_LIMIT = Object.freeze({ windowMs: 60 * 60 * 1000, max: 3 }); // per email, per phone
+
+/** The AD-10 envelope every one of these answers with on 429. */
+const RATE_LIMITED_BODY = Object.freeze({ success: false, message: 'Too many requests, please try again later.', code: 'RATE_LIMITED' });
+
+const formLimiter = ({ windowMs, max }, keyOf, extra = {}) => rateLimit({
+  windowMs,
+  max,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => keyOf(req),
+  handler: (req, res) => res.status(429).json(RATE_LIMITED_BODY),
+  ...extra,
+});
+
+/** POST /api/coupons/validate: 10 per 15 minutes per client (requirement 1). */
+const createCouponValidateLimiter = () => formLimiter(COUPON_VALIDATE_LIMIT, (req) => `coupon-validate-${limiterKey(req)}`);
 
 // Advanced Rate Limiting Strategies
 const createRateLimiters = () => {
@@ -276,6 +301,11 @@ const requestValidator = (req, res, next) => {
 module.exports = {
   createRateLimiters,
   createEmailAddressLimiter,
+  COUPON_VALIDATE_LIMIT,
+  WORKSHOP_VISITOR_LIMIT,
+  WORKSHOP_RECIPIENT_LIMIT,
+  RATE_LIMITED_BODY,
+  createCouponValidateLimiter,
   createSlowDown,
   requestSizeLimiter,
   LARGER_BODY_PATHS,

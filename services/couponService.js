@@ -1,4 +1,5 @@
 const { supabaseAdmin } = require('../config/supabase');
+const logger = require('../utils/logger');
 
 /**
  * Coupon rules live here so the public "check this code" endpoint and the
@@ -36,17 +37,24 @@ function computeDiscount(coupon, orderAmount) {
   return { discount: round2(discount), final: round2(amount - discount) };
 }
 
-/** Fetch by code, case-insensitively. */
+/**
+ * The stored form of a typed code: trimmed and upper-cased (codes are saved upper-case,
+ * couponController.buildRow). Story 12.2 (SB-11): compared with .eq, never a pattern, so `%`
+ * and `_` are just characters and match nothing a caller did not type.
+ */
+const normaliseCode = (code) => String(code ?? '').trim().toUpperCase();
+
+/** Fetch by exact code (any case typed, trimmed). */
 async function findByCode(code) {
-  const clean = String(code || '').trim();
+  const clean = normaliseCode(code);
   if (!clean) return null;
   const { data, error } = await supabaseAdmin
     .from('coupons')
     .select('*')
-    .ilike('code', clean)
+    .eq('code', clean)
     .maybeSingle();
   if (error) {
-    console.error('[couponService.findByCode]', error);
+    logger.error({ event: 'coupon.lookup-failed', code: error.code }, 'Coupon lookup failed');
     return null;
   }
   return data || null;
@@ -148,49 +156,84 @@ async function validateCoupon({ code, amount, clientId, couponPromise = null }) 
   };
 }
 
+// The answers redeem_coupon's refusals give, the same words validateCoupon uses.
+const REDEEM_REASONS = Object.freeze({
+  not_found: 'That coupon code is not recognised.',
+  limit_reached: 'That coupon has reached its usage limit.',
+  user_limit_reached: 'You have already used this coupon.',
+});
+const COULD_NOT_VERIFY = 'We could not verify that coupon just now.';
+
+/** PostgREST / Postgres answer for a function that is not there (0052 not applied yet). */
+const isMissingFunction = (error) => error?.code === 'PGRST202' || error?.code === '42883'
+  || /could not find the function|function .* does not exist/i.test(error?.message || '');
+
 /**
- * Record a redemption. Called only after a payment order is actually created,
- * so an abandoned checkout does not consume a coupon.
+ * Claim one use of a coupon for an order about to be made (story 12.2, requirement 1; SB-11).
+ * The limit check and the insert are one SQL function, redeem_coupon (migration 0052): it
+ * locks the coupon row, counts against max_redemptions and per_user_limit, and inserts the
+ * redemption, so the second of two orders racing for the last use is refused. Called before
+ * the Razorpay order; the order and payment ids are added after (attachRedemption), and a
+ * claim whose order is never made is given back (releaseRedemption). A coupon still counts as
+ * used when the order is created, as before.
+ *
+ * → { ok: true, redemptionId } | { ok: false, reason } (reason: words for the client).
  */
-async function recordRedemption({
-  couponId, clientId, orderId, paymentId, sessionId,
-  originalAmount, discountAmount, finalAmount,
-}) {
-  const { data, error } = await supabaseAdmin
-    .from('coupon_redemptions')
-    .insert([{
-      coupon_id: couponId,
-      client_id: clientId || null,
-      order_id: orderId || null,
-      payment_id: paymentId || null,
-      session_id: sessionId || null,
-      original_amount: originalAmount,
-      discount_amount: discountAmount,
-      final_amount: finalAmount,
-    }])
-    .select('id')
-    .single();
-
-  if (error) {
-    console.error('[couponService.recordRedemption]', error);
-    return null;
-  }
-
-  // Keep the denormalised counter roughly in step. A failure here is not fatal:
-  // validateCoupon counts the redemption rows, not this column.
-  const { error: bumpErr } = await supabaseAdmin.rpc('increment_coupon_redemptions', {
+async function redeemCoupon({ couponId, clientId, originalAmount, discountAmount, finalAmount }) {
+  const { data, error } = await supabaseAdmin.rpc('redeem_coupon', {
     p_coupon_id: couponId,
+    p_client_id: clientId || null,
+    p_original_amount: originalAmount,
+    p_discount_amount: discountAmount,
+    p_final_amount: finalAmount,
   });
-  if (bumpErr) {
-    const { data: fresh } = await supabaseAdmin
-      .from('coupons').select('redemption_count').eq('id', couponId).maybeSingle();
-    await supabaseAdmin
-      .from('coupons')
-      .update({ redemption_count: (fresh?.redemption_count || 0) + 1 })
-      .eq('id', couponId);
-  }
 
-  return data?.id || null;
+  if (error && isMissingFunction(error)) {
+    // A database without 0052: record the use as before (validateCoupon's count check only).
+    logger.warn({ event: 'coupon.redeem-function-missing' }, 'redeem_coupon missing (apply migration 0052): recording the use without the lock');
+    const { data: row, error: insertError } = await supabaseAdmin
+      .from('coupon_redemptions')
+      .insert([{
+        coupon_id: couponId,
+        client_id: clientId || null,
+        original_amount: originalAmount,
+        discount_amount: discountAmount,
+        final_amount: finalAmount,
+      }])
+      .select('id')
+      .single();
+    if (insertError) logger.error({ event: 'coupon.redemption-not-recorded', code: insertError.code }, 'Coupon redemption not recorded');
+    return { ok: true, redemptionId: row?.id || null };
+  }
+  if (error || !data || typeof data !== 'object') {
+    logger.error({ event: 'coupon.redeem-failed', code: error?.code }, 'Coupon could not be redeemed');
+    return { ok: false, reason: COULD_NOT_VERIFY };
+  }
+  if (data.ok !== true) return { ok: false, reason: REDEEM_REASONS[data.reason] || COULD_NOT_VERIFY };
+  return { ok: true, redemptionId: data.redemption_id || null };
+}
+
+/** Put the order's ids on its redemption row. A failure is logged, never fatal. */
+async function attachRedemption(redemptionId, { orderId, paymentId, sessionId } = {}) {
+  if (!redemptionId) return;
+  const patch = {};
+  if (orderId) patch.order_id = orderId;
+  if (paymentId) patch.payment_id = paymentId;
+  if (sessionId) patch.session_id = sessionId;
+  const { error } = await supabaseAdmin.from('coupon_redemptions').update(patch).eq('id', redemptionId);
+  if (error) logger.error({ event: 'coupon.redemption-attach-failed', code: error.code }, 'Order ids not written on the coupon redemption');
+}
+
+/** Give back a claimed use whose order was never made (release_coupon_redemption, 0052). */
+async function releaseRedemption(redemptionId) {
+  if (!redemptionId) return;
+  const { error } = await supabaseAdmin.rpc('release_coupon_redemption', { p_redemption_id: redemptionId });
+  if (!error) return;
+  if (isMissingFunction(error)) {
+    const { error: deleteError } = await supabaseAdmin.from('coupon_redemptions').delete().eq('id', redemptionId);
+    if (!deleteError) return;
+  }
+  logger.error({ event: 'coupon.release-failed', code: error.code }, 'Coupon use not given back');
 }
 
 module.exports = {
@@ -198,7 +241,10 @@ module.exports = {
   FIXED,
   computeDiscount,
   findByCode,
+  normaliseCode,
   validateCoupon,
-  recordRedemption,
+  redeemCoupon,
+  attachRedemption,
+  releaseRedemption,
   round2,
 };

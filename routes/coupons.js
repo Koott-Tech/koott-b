@@ -7,8 +7,11 @@ const {
 } = require('../controllers/couponController');
 const { authenticateToken, requireAdmin } = require('../middleware/auth');
 
-/* Checkout: signed in so per-user redemption limits can be enforced. */
-router.post('/validate', authenticateToken, checkCoupon);
+/* Checkout: signed in so per-user redemption limits can be enforced. Every check counts
+ * toward 10 per 15 minutes per client, successes included (story 12.2; SB-11), so codes
+ * cannot be found by trying many. */
+const validateLimiter = require('../middleware/security').createCouponValidateLimiter();
+router.post('/validate', validateLimiter, authenticateToken, checkCoupon);
 
 /* Admin dashboard. */
 // ?format=csv: every coupon as a CSV download (admin redesign Phase 5)
