@@ -614,6 +614,12 @@ const deleteAvailability = async (req, res) => {
       );
     }
 
+    // A therapist deletes only their own days (story 12.2, requirement 2; SB-06); staff
+    // (the route lets only availability staff through besides therapists) any therapist's.
+    if (req.user?.role === 'psychologist' && String(availability.psychologist_id) !== String(req.user.id)) {
+      return require('../utils/envelope').fail(res, 403, 'You can only change your own availability.', 'NOT_YOUR_AVAILABILITY');
+    }
+
     // Check if there are any sessions on this date
     // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
     const { data: sessions } = await supabaseAdmin
@@ -1056,8 +1062,19 @@ const syncGoogleCalendar = async (req, res) => {
   }
 };
 
-// Get Google Calendar busy times for a psychologist
+// The longest window a busy-times read covers: any booking screen looks at most two weeks
+// ahead (story 12.2, requirement 2).
+const BUSY_TIMES_MAX_DAYS = 14;
+
+/**
+ * GET /google-calendar-busy-times?psychologist_id&start_date&end_date: when one therapist is
+ * busy in their Google Calendar, as { start, end } per busy period (story 12.2, requirement 2;
+ * SB-06). Any signed-in user may ask (the booking pages check for a clash before booking), so
+ * the answer never carries what an event is: no title, description, location, Meet link,
+ * conference data or event id. Cancelled events are not busy. One therapist, at most 14 days.
+ */
 const getGoogleCalendarBusyTimes = async (req, res) => {
+  const { fail } = require('../utils/envelope');
   try {
     const { psychologist_id, start_date, end_date } = req.query;
 
@@ -1066,12 +1083,23 @@ const getGoogleCalendarBusyTimes = async (req, res) => {
         errorResponse('Missing required query parameters: psychologist_id, start_date, end_date')
       );
     }
+    if (typeof psychologist_id !== 'string' || typeof start_date !== 'string' || typeof end_date !== 'string') {
+      return fail(res, 400, 'Ask for one therapist and one date range.', 'INVALID_QUERY');
+    }
+    const from = new Date(start_date);
+    const to = new Date(end_date);
+    if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime()) || to < from) {
+      return fail(res, 400, 'start_date and end_date must be dates, the end not before the start.', 'INVALID_RANGE');
+    }
+    if (to.getTime() - from.getTime() > BUSY_TIMES_MAX_DAYS * 24 * 60 * 60 * 1000) {
+      return fail(res, 400, `Busy times cover at most ${BUSY_TIMES_MAX_DAYS} days.`, 'RANGE_TOO_LONG');
+    }
 
     // Get psychologist with Google Calendar credentials
     // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
     const { data: psychologist, error: psychologistError } = await supabaseAdmin
       .from('psychologists')
-      .select('id, first_name, last_name, google_calendar_credentials')
+      .select('id, google_calendar_credentials')
       .eq('id', psychologist_id)
       .single();
 
@@ -1090,10 +1118,12 @@ const getGoogleCalendarBusyTimes = async (req, res) => {
     // Get busy time slots from Google Calendar
     const result = await googleCalendarService.getBusyTimeSlots(
       psychologist.google_calendar_credentials,
-      new Date(start_date),
-      new Date(end_date)
+      from,
+      to
     );
-    const busySlots = result.busySlots || [];
+    const busySlots = (result.busySlots || [])
+      .filter((slot) => slot && slot.status !== 'cancelled')
+      .map((slot) => ({ start: slot.start, end: slot.end }));
 
     res.json(
       successResponse(busySlots, 'Google Calendar busy times retrieved successfully')
@@ -1114,5 +1144,6 @@ module.exports = {
   deleteAvailability,
   setBulkAvailability,
   syncGoogleCalendar,
-  getGoogleCalendarBusyTimes
+  getGoogleCalendarBusyTimes,
+  BUSY_TIMES_MAX_DAYS
 };
