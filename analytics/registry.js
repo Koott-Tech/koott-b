@@ -28,7 +28,8 @@ const t = {
 };
 
 const BOOKING_STEPS = ['phone', 'type', 'time', 'plan', 'about', 'review'];
-const ITEM_KIND = t.oneOf('session', 'package');
+// `plan`: a plan bought on Pricing (story 8.2, requirement 9).
+const ITEM_KIND = t.oneOf('session', 'package', 'plan');
 
 /** Browser events: name → allowed props. `psychologist` = may carry psychologistId; `value` = may carry a price. */
 const BROWSER_EVENTS = {

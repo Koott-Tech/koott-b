@@ -300,11 +300,15 @@ const processPaymentCapturedUnlocked = async (payload, eventId, skipSignatureChe
 
     // The payment record and slot lock lookups below start now, alongside this one.
     // With the 0049 columns (GST, booking_for: story 3.14), or without them before 0049.
-    const paymentRecordLookup = readPaymentWith0049((columns) => supabaseAdmin
+    // With 0053's plan_id (story 8.2) too; on a database before 0053, without it.
+    const paymentColumns = ['id', 'amount', 'razorpay_order_id', 'razorpay_payment_id', 'psychologist_id', 'client_id', 'package_id', 'session_id', 'razorpay_params', 'status'];
+    const readPayment = (columns) => readPaymentWith0049((select) => supabaseAdmin
       .from('payments')
-      .select(columns)
+      .select(select)
       .eq('razorpay_order_id', orderId)
-      .maybeSingle(), ['id', 'amount', 'razorpay_order_id', 'razorpay_payment_id', 'psychologist_id', 'client_id', 'package_id', 'session_id', 'razorpay_params', 'status']);
+      .maybeSingle(), columns);
+    const paymentRecordLookup = readPayment([...paymentColumns, 'plan_id', 'transaction_id', 'session_count', 'completed_at'])
+      .then((result) => (result?.error?.code === '42703' && /plan_id/.test(String(result.error.message || '')) ? readPayment(paymentColumns) : result));
     paymentRecordLookup.catch(() => {}); // awaited below
     const slotLockLookup = getSlotLockByOrderId(orderId);
     slotLockLookup.catch(() => {}); // awaited below
@@ -346,6 +350,13 @@ const processPaymentCapturedUnlocked = async (payload, eventId, skipSignatureChe
         success: false,
         message: 'Payment record not found'
       };
+    }
+
+    // A plan bought on Pricing (story 8.2, requirement 5): no slot, no session. The plan is
+    // granted once per payment however often this runs (planPurchaseService, 0053's unique link).
+    if (paymentRecord.plan_id) {
+      const { grantPlanPurchase } = require('../services/planPurchaseService');
+      return await grantPlanPurchase({ paymentRecord, payment });
     }
 
     // CRITICAL FIX: Ensure razorpay_payment_id is stored for idempotency

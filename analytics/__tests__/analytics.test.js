@@ -121,6 +121,30 @@ describe('recordBrowserBatch', () => {
     expect(checkout).toMatchObject({ channel: 'paid_social', utm_campaign: 'uae', value: 1299, currency: 'INR', device_class: 'desktop' });
   });
 
+  // Story 8.2, requirement 9 (R8; OKR-2): a plan bought on Pricing is funnel item kind `plan`.
+  test('item kind plan is accepted for plan_selected, checkout_started and payment_opened; anything else still dropped', async () => {
+    const r = await service.recordBrowserBatch({
+      userAgent: UA,
+      body: {
+        context: ctx(),
+        events: [
+          ev('plan_selected', { item_kind: 'plan' }, { value: 4500 }),
+          ev('checkout_started', { item_kind: 'plan' }, { value: 4500 }),
+          ev('payment_opened', { item_kind: 'plan' }, { value: 4500 }),
+          ev('plan_selected', { item_kind: 'bundle' }, { value: 4500 }),  // not a kind
+          ev('checkout_started', { item_kind: 'Plan' }, { value: 4500 }), // exact values only
+          ev('payment_attempt_failed', { item_kind: 'plan' }),            // not a prop of this event
+          ev('ui_click', { element: 'buy_now', item_kind: 'plan' }),      // nor of this one
+          ev('payment_opened', { item_kind: 'package' }, { value: 4000 }), // today's kinds still pass
+        ],
+      },
+    });
+    expect(r).toEqual({ accepted: 4, rejected: 4 });
+    expect(__inserted.map((x) => [x.event_name, x.props.item_kind, x.value])).toEqual([
+      ['plan_selected', 'plan', 4500], ['checkout_started', 'plan', 4500], ['payment_opened', 'plan', 4500], ['payment_opened', 'package', 4000],
+    ]);
+  });
+
   test('staff pages are never recorded, and query strings are stripped', async () => {
     await service.recordBrowserBatch({
       userAgent: UA,

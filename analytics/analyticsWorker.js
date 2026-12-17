@@ -30,6 +30,8 @@ function log(fields) {
 
 /** Business meaning of a payment, without anything clinical: session vs package, and the broad kind. */
 function describePayment(p) {
+  // A plan bought on Pricing (story 8.2): create-order writes session_type 'plan'.
+  if (p.plan_id || String(p.session_type || '').toLowerCase() === 'plan') return { item_kind: 'plan', kind: 'plan' };
   const pkg = Number(p.session_count) > 1 || /package/i.test(p.package_type || '') || /package/i.test(p.session_type || '');
   let kind = 'individual';
   if (p.assessment_session_id) kind = 'assessment';

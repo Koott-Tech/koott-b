@@ -33,6 +33,8 @@ const DEFAULTS = {
 // 23505 as Postgres does, so a claim-by-insert guard can be tested.
 const UNIQUE = {
   manual_booking_requests: ['request_key'], // 0051_manual_booking_request_key.sql (story 12.1)
+  client_packages: ['payment_id'], // 0053_plan_purchases.sql (story 8.2): one plan purchase per payment
+  receipts: ['receipt_number'], // 0001 receipts_receipt_number_key
 };
 
 const clone = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));

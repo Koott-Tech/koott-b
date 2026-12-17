@@ -28,6 +28,8 @@ const { ensureBookableTherapist } = require('../utils/bookableTherapist');
 const { taxFor, paymentTaxColumns } = require('../utils/tax');
 const { parseBookingFor, INVALID_CODE: BOOKING_FOR_INVALID, INVALID_MESSAGE: BOOKING_FOR_MESSAGE } = require('../utils/bookingFor');
 const { insertSessionRow } = require('../services/sessionCreationService');
+const planService = require('../services/planService');
+const planPurchaseService = require('../services/planPurchaseService'); // story 8.2
 const { fail } = require('../utils/envelope');
 const logger = require('../utils/logger');
 const { ADMINS, ADMIN_ROUTE_RULES } = require('../utils/staffRoles');
@@ -805,7 +807,11 @@ const createPaymentOrder = async (req, res) => {
         message: 'Client profile not found. Please complete your profile setup.'
       });
     }
-    
+
+    // A plan bought on Pricing (story 8.2): no therapist, time or slot; priced from the plan.
+    const plan = planPurchaseService.planRef(req.body);
+    if (plan) return await createPlanOrder(req, res, { clientId: actualClientId, ref: plan });
+
     // Validate required fields
     if (!scheduledDate || !scheduledTime || !psychologistId || !amount || !clientName || !clientEmail) {
       console.log('❌ Missing fields:', {
@@ -1445,6 +1451,138 @@ const createPaymentOrder = async (req, res) => {
   }
 };
 
+/**
+ * A plan order (story 8.2, requirement 4; 12.1's rule). The plan's price, read here, is the only
+ * price: a plan planService.isBuyable does not call buyable (draft, retired, per-session, or a
+ * package missing its price, sessions or validity) — or no such plan — answers 400 PRICE_NOT_SET
+ * before any Razorpay call or payments row; a coupon answers 400 COUPON_NOT_ALLOWED (coupons on
+ * plans are held); a body amount more than ₹0.01 away answers 400 PRICE_MISMATCH. Razorpay is
+ * charged the plan's price, then 3.14's GST line. No therapist, slot lock or time. The payments
+ * row records plan_id and the signed-in client (session_type 'plan'), pending, as other orders.
+ * The plan is granted when the payment is confirmed (planPurchaseService.grantPlanPurchase).
+ */
+const createPlanOrder = async (req, res, { clientId, ref }) => {
+  const { amount, couponCode, clientName, clientEmail, clientPhone, clientTimeZone } = req.body;
+
+  const plan = await planPurchaseService.findPlan(ref);
+  const serverPrice = plan ? Number(plan.price) : NaN;
+  if (!plan || !planService.isBuyable(plan) || !Number.isFinite(serverPrice) || serverPrice <= 0) {
+    console.error('❌ Plan order for a plan that cannot be bought:', { plan: ref.slug || ref.id, found: Boolean(plan), status: plan?.status || null });
+    return fail(res, 400, planPurchaseService.MESSAGES.PRICE_NOT_SET, 'PRICE_NOT_SET');
+  }
+  if (couponCode !== undefined && couponCode !== null && String(couponCode).trim() !== '') {
+    return fail(res, 400, planPurchaseService.MESSAGES.COUPON_NOT_ALLOWED, 'COUPON_NOT_ALLOWED');
+  }
+  if (!(Math.abs(Number(amount) - serverPrice) <= 0.01)) {
+    console.error('❌ Plan price mismatch:', { plan: plan.slug, expectedPrice: serverPrice, providedAmount: amount });
+    return res.status(400).json({
+      success: false,
+      message: PRICE_MISMATCH_MESSAGE,
+      error: 'PRICE_MISMATCH',
+      code: 'PRICE_MISMATCH',
+      expectedPrice: serverPrice
+    });
+  }
+
+  const razorpayConfig = getRazorpayConfig();
+  if (!razorpayConfig || !razorpayConfig.keyId) {
+    console.error('❌ Invalid Razorpay configuration (plan order)');
+    return res.status(500).json({ success: false, message: 'Payment gateway configuration error' });
+  }
+  const razorpay = getRazorpayInstance();
+  const txnid = generateTransactionId();
+  const tax = taxFor(serverPrice);
+  const chargeableAmount = tax.total;
+  const amountInPaise = Math.round(chargeableAmount * 100);
+  const notes = planPurchaseService.orderNotes(plan, clientId);
+  const orderOptions = { amount: amountInPaise, currency: 'INR', receipt: txnid, payment_capture: 1, notes };
+
+  saveClientTimeZone(clientId, clientTimeZone).catch(() => {});
+
+  let razorpayOrder;
+  try {
+    const timeoutPromise = new Promise((_, reject) =>
+      setTimeout(() => reject(new Error('Razorpay API timeout - server is taking too long to respond')), 30000)
+    );
+    razorpayOrder = await Promise.race([razorpay.orders.create(orderOptions), timeoutPromise]);
+  } catch (razorpayError) {
+    console.error('❌ Razorpay order creation failed (plan order):', razorpayError?.message);
+    const isTimeout = /timeout/i.test(String(razorpayError?.message || ''));
+    return res.status(500).json({
+      success: false,
+      message: isTimeout
+        ? 'Payment gateway is taking too long to respond. Please try again in a moment.'
+        : 'Failed to create payment order with Razorpay',
+      error: 'Razorpay API error',
+      isTimeout
+    });
+  }
+
+  const paymentData = {
+    transaction_id: txnid,
+    razorpay_order_id: razorpayOrder.id,
+    session_id: null,
+    psychologist_id: null,
+    client_id: clientId,
+    package_id: null,
+    plan_id: plan.id,
+    amount: chargeableAmount,
+    session_type: 'plan',
+    session_count: plan.session_count,
+    status: 'pending',
+    razorpay_params: { orderId: razorpayOrder.id, amount: amountInPaise, currency: 'INR', receipt: txnid, notes },
+    created_at: new Date().toISOString(),
+    ...paymentTaxColumns(tax),
+  };
+  const { data: paymentRecord, error: paymentError } = await supabaseAdmin
+    .from('payments')
+    .insert([paymentData])
+    .select()
+    .single();
+  if (paymentError) {
+    console.error('❌ Error creating plan payment record:', paymentError.code, paymentError.message);
+    return res.status(500).json({ success: false, message: 'Failed to create payment record', error: publicMessage(paymentError, 'Database error') });
+  }
+
+  // Where this purchase came from; writes payment_initiated with item kind plan. Never awaited.
+  recordBookingAttribution({
+    paymentId: paymentRecord.id,
+    clientId,
+    psychologistId: null,
+    amount: chargeableAmount,
+    itemKind: 'plan',
+    rawContext: req.body.analytics,
+    req,
+  }).catch(() => {});
+
+  return res.json({
+    success: true,
+    data: {
+      paymentId: paymentRecord.id,
+      transactionId: txnid,
+      orderId: razorpayOrder.id,
+      amount: chargeableAmount,
+      amountInPaise,
+      originalAmount: serverPrice,
+      discountAmount: 0,
+      couponCode: null,
+      subtotal: serverPrice,
+      taxAmount: tax.taxAmount,
+      taxRatePercent: tax.ratePercent,
+      taxMode: tax.mode,
+      currency: 'INR',
+      keyId: razorpayConfig.keyId,
+      name: 'Koott',
+      description: `Plan - ${plan.name}`,
+      prefill: { name: clientName || '', email: clientEmail || '', contact: clientPhone || '' },
+      notes,
+      slotHeldUntil: null,
+      plan: { slug: plan.slug, name: plan.name, session_count: plan.session_count, validity_days: plan.validity_days },
+      theme: { color: '#3b82f6' }
+    }
+  });
+};
+
 // Handle Razorpay success response
 const handlePaymentSuccess = async (req, res) => {
   try {
@@ -1641,6 +1779,29 @@ const handlePaymentSuccess = async (req, res) => {
     }
 
     console.log('✅ Payment signature verified successfully');
+
+    // A plan payment (story 8.2, requirement 5): granted through the same path as the webhook
+    // (processPaymentCaptured → planPurchaseService.grantPlanPurchase), once however often either
+    // fires; a replay answers the same purchase. No session is made.
+    if (paymentRecord.plan_id) {
+      const planResult = await processPaymentCaptured({
+        payment: { entity: { id: razorpay_payment_id, order_id: razorpay_order_id, amount: Math.round(Number(paymentRecord.amount) * 100), currency: 'INR', status: 'captured' } }
+      }, `handlePaymentSuccess_${razorpay_payment_id}`, true);
+      if (!planResult.success || !planResult.planPurchase) {
+        console.error('❌ Plan payment could not be granted yet:', planResult.message);
+        return res.status(500).json({ success: false, message: 'Failed to confirm the plan payment' });
+      }
+      return res.json({
+        success: true,
+        message: planResult.alreadyProcessed ? 'Payment already processed' : 'Payment verified and plan granted',
+        data: {
+          planPurchase: planResult.planPurchase,
+          transactionId: paymentRecord.transaction_id,
+          razorpayPaymentId: razorpay_payment_id,
+          amount: paymentRecord.amount
+        }
+      });
+    }
 
     // Use data from payment record (clientId already defined above)
     const actualPsychologistId = paymentRecord.psychologist_id;
