@@ -1,4 +1,5 @@
 const AUDIT = require('../utils/auditActions').A; // every audit action, one list (AD-20)
+const auditLogger = require('../utils/auditLogger');
 const { supabaseAdmin } = require('../config/supabase');
 const { publicMessage, fail } = require('../utils/envelope');
 const { parseValidityDays } = require('../utils/packageValidity');
@@ -3962,6 +3963,37 @@ function sessionChanges(before, after, revertOf = null, via = 'edit') {
   return list;
 }
 
+/** Fields whose before / after values a SESSION_UPDATED entry records (ids, dates, statuses, amounts). */
+const SESSION_AUDIT_VALUE_FIELDS = [
+  'scheduled_date', 'scheduled_time', 'original_scheduled_date', 'status', 'psychologist_id', 'client_id',
+  'price', 'therapist_commission', 'session_type', 'session_count', 'package_session_number', 'package_id', 'package_group_id',
+];
+
+/**
+ * A SESSION_UPDATED entry's details (story 12.1, requirement 6): `fields`, every column the edit
+ * changed (by name only for notes, summaries, reports and links: no clinical text); `changes`,
+ * { from, to } for the ids, dates, statuses and amounts among them; and how it was made.
+ */
+function sessionUpdateAudit(before, after, updateData, { via, wasCompleted }) {
+  const norm = (f, v) => (v == null ? '' : f === 'scheduled_time' ? String(v).slice(0, 8) : String(v));
+  const fields = [];
+  const changes = {};
+  Object.keys(updateData || {}).forEach((f) => {
+    const from = before?.[f] ?? null;
+    const to = (after && Object.prototype.hasOwnProperty.call(after, f)) ? after[f] : updateData[f];
+    if (norm(f, from) === norm(f, to)) return;
+    fields.push(f);
+    if (SESSION_AUDIT_VALUE_FIELDS.includes(f)) changes[f] = { from, to: to ?? null };
+  });
+  return {
+    fields,
+    changes,
+    via,
+    slotMoved: Boolean(changes.scheduled_date || changes.scheduled_time),
+    wasCompleted: Boolean(wasCompleted),
+  };
+}
+
 /** True when a session's session_notes are the therapist's (completed, or notes + report). */
 const holdsTherapistNotes = (session) => Boolean(session) && (session.status === 'completed'
   || require('../utils/privateNotes').splitSessionNotes(session.session_notes).hasSeparator);
@@ -4033,6 +4065,16 @@ const updateSession = async (req, res) => {
     const isSessionWithMeet = ['booked', 'rescheduled', 'reschedule_requested', 'scheduled', 'confirmed'].includes(
       (status || currentSession.status)?.toLowerCase?.() || status || currentSession.status
     );
+
+    // A completed session's date and time stay put (story 12.1, requirement 6; production
+    // 452c27a): the work is done and its pay may already be settled in that month's payout.
+    // Refused before any calendar work or write. Reopening it (status back to another value in
+    // the same request) is a deliberate act and may still move it, as 452c27a allows.
+    const wasCompleted = String(currentSession.status || '').toLowerCase() === 'completed';
+    const reopening = Boolean(status) && String(status).toLowerCase() !== 'completed';
+    if (wasCompleted && scheduleChanged && !reopening) {
+      return fail(res, 409, "This session is completed; its date can't be changed.", 'SESSION_COMPLETED');
+    }
 
     // Refuse to move a session onto a slot the therapist already has taken. This endpoint is
     // what the admin bookings page uses to reschedule, and it had no conflict check at all —
@@ -4420,6 +4462,13 @@ const updateSession = async (req, res) => {
       console.error('Error updating session:', updateError);
       return res.status(500).json(errorResponse('Failed to update session'));
     }
+
+    // One SESSION_UPDATED entry per admin session edit (story 12.1, requirement 6; AD-20):
+    // the session, who (the request's user), and the fields changed. Notes, summaries and
+    // reports are named, never quoted.
+    await Promise.resolve(auditLogger.logRequest(req, AUDIT.SESSION_UPDATED, 'session', sessionId,
+      sessionUpdateAudit(currentSession, updatedSession, updateData, { via: req.auditVia || 'edit', wasCompleted })))
+      .catch(() => {});
 
     // No-show reschedule fee: record the additional payment collected before rescheduling
     // a no-show session (client's mistake → they pay a top-up). Only fires when provided.
@@ -5148,12 +5197,12 @@ const bookPackageNextSession = async (req, res) => {
     const purchaseGroupId = clientPackage.id;
     let { data: packageSessions } = await supabaseAdmin
       .from('sessions')
-      .select('id, status, package_group_id, scheduled_date, scheduled_time')
+      .select('id, status, package_group_id, scheduled_date, scheduled_time, session_type')
       .eq('package_group_id', purchaseGroupId);
     if (!packageSessions || packageSessions.length === 0) {
       const { data: ungrouped } = await supabaseAdmin
         .from('sessions')
-        .select('id, status, package_group_id, scheduled_date, scheduled_time')
+        .select('id, status, package_group_id, scheduled_date, scheduled_time, session_type')
         .eq('package_id', clientPackage.package.id)
         .eq('client_id', client_id)
         .is('package_group_id', null)
@@ -5216,7 +5265,13 @@ const bookPackageNextSession = async (req, res) => {
     // (completedCount + bookedCount were computed above from packageSessions.)
     const nextSessionNumber = completedCount + bookedCount + 1;
     const packageType = String(clientPackage.package?.package_type || '').toLowerCase();
-    const isCouplePackage = packageType.includes('couple');
+    // A package's follow-up takes the type of the sessions already in it (story 12.1,
+    // requirement 5; production 3735dd5). Typing it from packages.package_type alone made the
+    // follow-ups of a Wix-era couple package typed `package` individual package sessions, and
+    // the commission (computeSessionDoctorWallet reads session_type) paid the package rate.
+    // No stored row is changed (the data fix for old rows is held, H2).
+    const siblingIsCouple = (packageSessions || []).some((row) => /couple|cpl/i.test(String(row?.session_type || '')));
+    const isCouplePackage = packageType.includes('couple') || siblingIsCouple;
     const sessionTypeForPackage = isCouplePackage ? 'couple' : 'package';
 
     const fallbackMeetLink = 'https://meet.google.com/new?hs=122&authuser=0';
