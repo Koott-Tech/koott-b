@@ -16,42 +16,42 @@
         {
           "label": "Consultant Psychologist",
           "href": "/experts/consultant-psychologist",
-          "live": false
+          "live": true
         },
         {
           "label": "Clinical Psychologist",
           "href": "/experts/clinical-psychologist",
-          "live": false
+          "live": true
         },
         {
           "label": "Couple Therapist",
           "href": "/experts/couple-therapist",
-          "live": false
+          "live": true
         },
         {
           "label": "Psychiatrists",
           "href": "/experts/psychiatrists",
-          "live": false
+          "live": true
         },
         {
           "label": "Sex & Intimacy Specialist",
           "href": "/experts/sex-and-intimacy-specialist",
-          "live": false
+          "live": true
         },
         {
           "label": "Child Psychologists",
           "href": "/experts/child-psychologists",
-          "live": false
+          "live": true
         },
         {
           "label": "Parenting Specialists",
           "href": "/experts/parenting-specialists",
-          "live": false
+          "live": true
         },
         {
           "label": "Geriatric (Elderly) Specialist",
           "href": "/experts/geriatric-specialist",
-          "live": false
+          "live": true
         }
       ]
     },
@@ -118,7 +118,7 @@
         {
           "label": "View All Locations",
           "href": "/locations",
-          "live": false,
+          "live": true,
           "tag": "Worldwide"
         }
       ]
