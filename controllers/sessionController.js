@@ -26,6 +26,7 @@ const { notifySessionTransfer } = require('../utils/sessionTransferNotifier');
 const { getMeetEventDurationMinutes } = require('../utils/sessionMeetDuration');
 const { early, late } = require('../utils/queryOverlap');
 const { logChanges, change } = require('../utils/accessLog');
+const { ilikeValue } = require('../utils/searchTerm');
 function isPendingAdminSessionStatus(status) {
   return ['booked', 'scheduled', 'rescheduled', 'reschedule_requested', 'confirmed'].includes(
     String(status || '').toLowerCase()
@@ -394,7 +395,7 @@ const getAllSessions = async (req, res) => {
       // blows the row cap when a name contains a short one — "Anagha Baiju T" would also match
       // `%T%` across thousands of clients, pushing the real match outside the limit.
       const pivot = terms.reduce((a, b) => (b.length > a.length ? b : a), terms[0] || '');
-      const anyWord = (cols) => cols.map((c) => `${c}.ilike.%${pivot}%`).join(',');
+      const anyWord = (cols) => cols.map((c) => `${c}.ilike.${ilikeValue(pivot)}`).join(','); // quoted: H148
       const matchesAllWords = (...parts) => {
         const hay = parts.filter(Boolean).join(' ').toLowerCase();
         return terms.every((t) => hay.includes(t.toLowerCase()));

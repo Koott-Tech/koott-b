@@ -1,5 +1,6 @@
 const { supabaseAdmin } = require('../config/supabase');
 const { successResponse, errorResponse } = require('../utils/helpers');
+const { searchTerm, ilikeAny } = require('../utils/searchTerm');
 
 // Admin list
 const getAllBetterParentingAdmin = async (req, res) => {
@@ -12,8 +13,8 @@ const getAllBetterParentingAdmin = async (req, res) => {
       .select('*', { count: 'exact' })
       .order('created_at', { ascending: false });
 
-    if (search) {
-      query = query.or(`slug.ilike.%${search}%,hero_title.ilike.%${search}%,seo_title.ilike.%${search}%`);
+    if (searchTerm(search)) {
+      query = query.or(ilikeAny(['slug', 'hero_title', 'seo_title'], searchTerm(search)));
     }
 
     const { data: rows, error, count } = await query.range(offset, offset + limit - 1);
@@ -41,8 +42,8 @@ const getAllBetterParenting = async (req, res) => {
       .order('menu_order', { ascending: true })
       .order('created_at', { ascending: false });
 
-    if (search) {
-      query = query.or(`slug.ilike.%${search}%,hero_title.ilike.%${search}%,seo_title.ilike.%${search}%`);
+    if (searchTerm(search)) {
+      query = query.or(ilikeAny(['slug', 'hero_title', 'seo_title'], searchTerm(search)));
     }
 
     const { data: rows, error, count } = await query.range(offset, offset + limit - 1);

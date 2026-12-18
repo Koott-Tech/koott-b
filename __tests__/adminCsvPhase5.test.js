@@ -263,7 +263,7 @@ describe('Event registrations', () => {
     const q = tableQ('event_registrations');
     expect(q.calls).toEqual(expect.arrayContaining([
       ['eq', 'event_slug', 'parenting-101'], ['eq', 'attendance_status', 'attended'], ['range', 30, 59],
-      ['or', 'name.ilike.%p@q%,email.ilike.%p@q%,event_slug.ilike.%p@q%'],
+      ['or', 'name.ilike."%p@q%",email.ilike."%p@q%",event_slug.ilike."%p@q%"'], // quoted LIKE literals (H148)
     ]));
   });
 

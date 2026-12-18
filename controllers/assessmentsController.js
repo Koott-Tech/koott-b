@@ -1,6 +1,7 @@
 const { supabaseAdmin } = require('../config/supabase');
 const { successResponse, errorResponse } = require('../utils/helpers');
 const multer = require('multer');
+const { searchTerm, ilikeAny } = require('../utils/searchTerm');
 
 // List (admin)
 const getAllAssessmentsAdmin = async (req, res) => {
@@ -13,8 +14,8 @@ const getAllAssessmentsAdmin = async (req, res) => {
       .select('*', { count: 'exact' })
       .order('created_at', { ascending: false });
 
-    if (search) {
-      query = query.or(`slug.ilike.%${search}%,hero_title.ilike.%${search}%,seo_title.ilike.%${search}%`);
+    if (searchTerm(search)) {
+      query = query.or(ilikeAny(['slug', 'hero_title', 'seo_title'], searchTerm(search)));
     }
 
     let { data: rows, error, count } = await query.range(offset, offset + limit - 1);
@@ -91,8 +92,8 @@ const getAllAssessments = async (req, res) => {
       .eq('status', 'published')
       .order('created_at', { ascending: false });
 
-    if (search) {
-      query = query.or(`slug.ilike.%${search}%,hero_title.ilike.%${search}%,seo_title.ilike.%${search}%`);
+    if (searchTerm(search)) {
+      query = query.or(ilikeAny(['slug', 'hero_title', 'seo_title'], searchTerm(search)));
     }
 
     const { data: rows, error, count } = await query.range(offset, offset + limit - 1);

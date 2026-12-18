@@ -35,6 +35,7 @@ const { getBookingTimeColumnKey, appendBookingTimeSelectFragment } = require('..
 const dayjs = require('dayjs');
 const timezone = require('dayjs/plugin/timezone');
 const utc = require('dayjs/plugin/utc');
+const { searchTerm, ilikeAny } = require('../utils/searchTerm');
 dayjs.extend(utc);
 dayjs.extend(timezone);
 
@@ -8334,8 +8335,8 @@ const getFreeAssessments = async (req, res) => {
     if (status) {
       query = query.eq('status', status);
     }
-    if (search) {
-      query = query.or(`id.ilike.%${search}%,assessment_number.ilike.%${search}%`);
+    if (searchTerm(search)) {
+      query = query.or(ilikeAny(['id', 'assessment_number'], searchTerm(search)));
     }
 
     // Pagination

@@ -1,5 +1,6 @@
 const { supabaseAdmin } = require('../config/supabase');
 const { successResponse, errorResponse } = require('../utils/helpers');
+const { searchTerm, ilikeAny } = require('../utils/searchTerm');
 
 /** An instant as an ISO string (UTC), or null. */
 const isoOrNull = (v) => {
@@ -127,8 +128,8 @@ const listAdmin = async (req, res) => {
       .select('*', { count: 'exact' })
       .order('updated_at', { ascending: false });
 
-    if (search) {
-      q = q.or(`slug.ilike.%${search}%,title.ilike.%${search}%`);
+    if (searchTerm(search)) {
+      q = q.or(ilikeAny(['slug', 'title'], searchTerm(search)));
     }
 
     const { data, error, count } = await q.range(offset, offset + lim - 1);

@@ -9,6 +9,7 @@ const {
 const { postExtras } = require('./blogContentController');
 const { articleFieldsFrom } = require('../utils/blogArticleFields');
 const { selectOptional } = require('../utils/optionalColumns');
+const { searchTerm, ilikeAny } = require('../utils/searchTerm');
 
 // Helper function for consistent error responses
 const errorResponse = (message, error = null, statusCode = 500) => ({
@@ -67,8 +68,8 @@ const getAllBlogs = async (req, res) => {
       }
 
       // Search functionality
-      if (search) {
-        query = query.or(`title.ilike.%${search}%,content.ilike.%${search}%,excerpt.ilike.%${search}%`);
+      if (searchTerm(search)) {
+        query = query.or(ilikeAny(['title', 'content', 'excerpt'], searchTerm(search)));
       }
 
       // For public access, only show published blogs

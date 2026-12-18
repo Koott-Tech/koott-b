@@ -7,6 +7,7 @@
  */
 
 const { supabaseAdmin } = require('../config/supabase');
+const { searchTerm, ilikeAny } = require('../utils/searchTerm');
 
 const STATUSES = ['verified', 'details', 'account', 'booked'];
 
@@ -21,8 +22,8 @@ const list = async (req, res) => {
       .order('updated_at', { ascending: false })
       .limit(limit);
     if (STATUSES.includes(status)) query = query.eq('status', status);
-    const term = String(q).replace(/[%,()*]/g, '').trim();
-    if (term) query = query.or(`phone.ilike.%${term}%,name.ilike.%${term}%,email.ilike.%${term}%`);
+    const term = searchTerm(q);
+    if (term) query = query.or(ilikeAny(['phone', 'name', 'email'], term));
 
     const [{ data: leads, error }, { data: all, error: countError }] = await Promise.all([
       query,

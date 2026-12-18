@@ -1,5 +1,6 @@
 const { supabaseAdmin } = require('../config/supabase');
 const { successResponse, errorResponse } = require('../utils/helpers');
+const { searchTerm, ilikeAny } = require('../utils/searchTerm');
 
 // Get all counselling services (admin - includes drafts)
 const getAllCounsellingServicesAdmin = async (req, res) => {
@@ -14,8 +15,8 @@ const getAllCounsellingServicesAdmin = async (req, res) => {
       .order('created_at', { ascending: false });
 
     // Add search functionality
-    if (search) {
-      query = query.or(`slug.ilike.%${search}%,hero_title.ilike.%${search}%,seo_title.ilike.%${search}%`);
+    if (searchTerm(search)) {
+      query = query.or(ilikeAny(['slug', 'hero_title', 'seo_title'], searchTerm(search)));
     }
 
     const { data: services, error, count } = await query
@@ -55,8 +56,8 @@ const getAllCounsellingServices = async (req, res) => {
       .order('created_at', { ascending: false });
 
     // Add search functionality
-    if (search) {
-      query = query.or(`slug.ilike.%${search}%,hero_title.ilike.%${search}%,seo_title.ilike.%${search}%`);
+    if (searchTerm(search)) {
+      query = query.or(ilikeAny(['slug', 'hero_title', 'seo_title'], searchTerm(search)));
     }
 
     const { data: services, error, count } = await query

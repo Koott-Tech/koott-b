@@ -1,4 +1,5 @@
 const { supabaseAdmin } = require('../config/supabase');
+const { searchTerm, ilikeAny } = require('../utils/searchTerm');
 
 const successResponse = (message, data = null) => ({
   success: true,
@@ -59,10 +60,8 @@ const getAllCareers = async (req, res) => {
       query = query.eq('status', status);
     }
 
-    if (search) {
-      query = query.or(
-        `title.ilike.%${search}%,short_description.ilike.%${search}%,department.ilike.%${search}%`
-      );
+    if (searchTerm(search)) {
+      query = query.or(ilikeAny(['title', 'short_description', 'department'], searchTerm(search)));
     }
     if (department) {
       query = query.eq('department', department);

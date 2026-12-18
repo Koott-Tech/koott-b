@@ -20,6 +20,7 @@ const { pagingOf, pagedRows, paginationOf } = require('../utils/listPaging');
 const ok = (res, data, status = 200) => res.status(status).json({ success: true, data });
 // One error envelope for every failure (story 13.3, AD-10): { success: false, message, code }.
 const { fail, publicMessage } = require('../utils/envelope');
+const { searchTerm, ilikeAny } = require('../utils/searchTerm');
 const handle = (res, e, what) => {
   if (isMissingTable(e)) return fail(res, 503, NOT_READY);
   console.error(`leads: ${what}:`, e?.message || e);
@@ -102,8 +103,8 @@ async function listLeads(req, res) {
     if (req.query.owner === 'me') { const me = personOf(req.user); q = q.eq('owner_type', me.type).eq('owner_id', me.id); }
     if (req.query.due === '1') q = q.lte('next_follow_up_at', new Date().toISOString()).in('stage', ['new', 'contacted', 'follow_up']);
     if (req.query.q) {
-      const t = String(req.query.q).replace(/[%,()]/g, ' ').trim().slice(0, 60);
-      if (t) q = q.or(`name.ilike.%${t}%,phone.ilike.%${t}%,email.ilike.%${t}%`);
+      const t = searchTerm(req.query.q, { max: 60 });
+      if (t) q = q.or(ilikeAny(['name', 'phone', 'email'], t));
     }
     // Counts as COUNT queries (polled every minute by each Operations screen): no rows are
     // downloaded, and they stay right past Supabase's 1,000-row answer limit.

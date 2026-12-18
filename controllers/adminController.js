@@ -31,6 +31,7 @@ const { markManualChannel } = require('../utils/paymentChannel');
 const { logChanges, change } = require('../utils/accessLog');
 // The one place a session row is written (story 12.1, requirement 3; CH-06).
 const { insertSessionRow } = require('../services/sessionCreationService');
+const { searchTerm, ilikeAny, ilikeValue } = require('../utils/searchTerm');
 
 /** Statuses that still occupy a therapist's slot (a cancelled/no-show/completed row does not). */
 const SLOT_OCCUPYING_STATUSES = ['booked', 'scheduled', 'confirmed', 'reschedule_requested', 'rescheduled'];
@@ -1837,12 +1838,13 @@ const getAllUsers = async (req, res) => {
         ? supabaseAdmin.from('clients').select(clientSelectCols)
         : supabaseAdmin.from('clients').select(clientSelectCols, { count: 'exact' });
 
-      if (search) {
-        const escapedSearch = escapeLike(search);
+      const cleanSearch = searchTerm(search);
+      if (cleanSearch) {
+        const escapedSearch = escapeLike(cleanSearch);
         let emailMatchedUserIds = [];
         // Emails never contain spaces, so a multi-word search can't match one — skip the
         // extra email lookup query entirely in that case (one less full scan).
-        const skipEmailLookup = /\s/.test(search);
+        const skipEmailLookup = /\s/.test(cleanSearch);
         // Cap email matches: each id becomes a 36-char UUID inside the `.or()` filter,
         // so a broad search (e.g. "a") that matches hundreds of emails would build a
         // multi-KB query string and the PostgREST request fails (500). 100 keeps the
@@ -1861,21 +1863,23 @@ const getAllUsers = async (req, res) => {
           emailMatchedUserIds = (matchedUsers || []).map((row) => row.id).filter(Boolean);
         }
 
+        // Quoted LIKE literals inside the .or() filter (H148): a comma or bracket in the search
+        // can't add or close a filter.
         const searchTerms = [
-          `first_name.ilike.%${escapedSearch}%`,
-          `last_name.ilike.%${escapedSearch}%`,
-          `child_name.ilike.%${escapedSearch}%`,
+          `first_name.ilike.${ilikeValue(cleanSearch)}`,
+          `last_name.ilike.${ilikeValue(cleanSearch)}`,
+          `child_name.ilike.${ilikeValue(cleanSearch)}`,
         ];
 
         // Multi-word search (e.g. "abhishek ravi"): match first token against
         // first_name AND the rest against last_name (and the reverse), so a full
         // "first last" name is found even though no single column holds the whole string.
-        const parts = escapedSearch.split(/\s+/).filter(Boolean);
+        const parts = cleanSearch.split(/\s+/).filter(Boolean);
         if (parts.length >= 2) {
           const head = parts[0];
           const tail = parts.slice(1).join(' ');
-          searchTerms.push(`and(first_name.ilike.%${head}%,last_name.ilike.%${tail}%)`);
-          searchTerms.push(`and(first_name.ilike.%${tail}%,last_name.ilike.%${head}%)`);
+          searchTerms.push(`and(first_name.ilike.${ilikeValue(head)},last_name.ilike.${ilikeValue(tail)})`);
+          searchTerms.push(`and(first_name.ilike.${ilikeValue(tail)},last_name.ilike.${ilikeValue(head)})`);
         }
 
         if (emailMatchedUserIds.length > 0) {
@@ -1946,9 +1950,8 @@ const getAllUsers = async (req, res) => {
       let query = supabaseAdmin.from('users').select('*', { count: 'exact' });
       
       if (role) query = query.eq('role', role);
-      if (search) {
-        const escapedSearch = escapeLike(search);
-        query = query.or(`email.ilike.%${escapedSearch}%`);
+      if (searchTerm(search)) {
+        query = query.or(ilikeAny(['email'], searchTerm(search)));
       }
       
       query = query.range(offset, offset + limit - 1).order('created_at', { ascending: false });
@@ -2349,9 +2352,8 @@ const searchUsers = async (req, res) => {
     }
 
     // Filter by search query using database-level filtering
-    if (searchQuery) {
-      const escapedSearch = escapeLike(searchQuery);
-      supabaseQuery = supabaseQuery.or(`email.ilike.%${escapedSearch}%,role.ilike.%${escapedSearch}%`);
+    if (searchTerm(searchQuery)) {
+      supabaseQuery = supabaseQuery.or(ilikeAny(['email', 'role'], searchTerm(searchQuery)));
     }
 
     // Add pagination at database level
@@ -5743,8 +5745,8 @@ const getEventRegistrationsPage = async (req, res, paging) => {
       .order('created_at', { ascending: false });
     if (req.query.event) q = q.eq('event_slug', String(req.query.event).slice(0, 200));
     if (req.query.status) q = q.eq('attendance_status', String(req.query.status).slice(0, 40));
-    const term = String(req.query.q || '').replace(/[%,()*\\]/g, ' ').trim().slice(0, 80);
-    if (term) q = q.or(`name.ilike.%${term}%,email.ilike.%${term}%,event_slug.ilike.%${term}%`);
+    const term = searchTerm(req.query.q, { max: 80 });
+    if (term) q = q.or(ilikeAny(['name', 'email', 'event_slug'], term));
     return q;
   };
   let { data, count, error } = await pagedRows((opts) => filtered(opts).order('id'), paging);
