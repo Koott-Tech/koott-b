@@ -14,7 +14,8 @@
  *
  * The list, by-slug (the same card fields as the list) and /details also carry the 12 Dec
  * fields (story 3.13): voice_intro_url, therapy_methods and expertise
- * (utils/publicPsychologistFormat therapistDataFields), and /details concern_lines
+ * (utils/publicPsychologistFormat therapistDataFields), qualifications { roles, degrees }
+ * (migration 0054; 18 Dec design update D0.1), and /details concern_lines
  * ([{ condition, line }], utils/profileLists).
  *
  * All answers are built from whitelists (utils/publicPsychologistFormat.js): never email,
@@ -33,8 +34,11 @@ const LIST_COLUMNS = [
   'designation', 'specialist_category', 'better_parent_pricing', 'session_modes', 'languages',
   'slug', 'seo_title', 'seo_description',
 ];
-/** The card columns plus the 12 Dec ones (story 3.13); read through selectTolerant, so a database before 0048 still answers. */
-const CARD_COLUMNS = [...LIST_COLUMNS, 'therapy_methods', 'voice_intro_url'];
+/**
+ * The card columns plus the 12 Dec ones (story 3.13) and qualifications (0054, D0.1); read
+ * through selectTolerant, so a database before 0048 / 0054 still answers.
+ */
+const CARD_COLUMNS = [...LIST_COLUMNS, 'therapy_methods', 'voice_intro_url', 'qualifications'];
 
 /** Lower-case letters, digits and single hyphens (the 0041 check). */
 const SLUG_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
@@ -43,13 +47,14 @@ const assessmentEmail = () => (env.FREE_ASSESSMENT_PSYCHOLOGIST_EMAIL || 'assess
 
 /**
  * "column … does not exist" for one of the optional columns: card_intro (0003), therapy_methods
- * (0020), slug/seo (0041) or voice_intro_url (0048).
+ * (0020), slug/seo (0041), voice_intro_url (0048) or qualifications (0054).
  */
 const OPTIONAL = [
   { re: /card_intro/, cols: ['card_intro'], migration: '0003_psychologist_card_intro.sql' },
   { re: /therapy_methods/, cols: ['therapy_methods'], migration: '0020_therapist_tags.sql' },
   { re: /slug|seo_title|seo_description/, cols: ['slug', 'seo_title', 'seo_description'], migration: '0041_psychologist_slug_seo.sql' },
   { re: /voice_intro_url/, cols: ['voice_intro_url'], migration: '0048_therapist_voice_expertise_reviews.sql' },
+  { re: /qualifications/, cols: ['qualifications'], migration: '0054_psychologist_qualifications.sql' },
 ];
 
 /**

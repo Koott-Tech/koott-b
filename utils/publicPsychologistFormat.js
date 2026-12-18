@@ -5,6 +5,7 @@
  * Moved out of server.js unchanged, plus slug / seo_title / seo_description (0041).
  */
 const { expertiseFor } = require('./expertise');
+const { publicQualifications } = require('./qualifications');
 
 /** slug, seo_title, seo_description — null when the row has none (or before migration 0041). */
 const seoFields = (psych) => ({
@@ -93,12 +94,15 @@ const formatPublicPsychologistCard = (psych) => {
  *   voice_intro_url  the voice intro's public URL, or null (migration 0048; null before it)
  *   therapy_methods  the stored method values (kind 'method'; labels from GET /api/tags), [] when none
  *   expertise        the Expertise values mapped from the therapist's conditions (utils/expertise)
+ *   qualifications   { roles: [text], degrees: [text] } (migration 0054, utils/qualifications;
+ *                    empty lists when not set or before it). 18 Dec design update, D0.1 (F2)
  * `expertiseRows` is readVocabulary().expertise.
  */
 const therapistDataFields = (psych, expertiseRows) => ({
   voice_intro_url: typeof psych?.voice_intro_url === 'string' && psych.voice_intro_url.trim() ? psych.voice_intro_url.trim() : null,
   therapy_methods: Array.isArray(psych?.therapy_methods) ? psych.therapy_methods.filter((m) => typeof m === 'string' && m) : [],
   expertise: expertiseFor(psych?.area_of_expertise, expertiseRows),
+  qualifications: publicQualifications(psych?.qualifications),
 });
 
 module.exports = { formatPublicPsychologist, formatPublicPsychologistCard, seoFields, therapistDataFields };

@@ -5,6 +5,7 @@ const { publicMessage, fail } = require('../utils/envelope');
 const { parseValidityDays } = require('../utils/packageValidity');
 const { isHttpsUrl } = require('../utils/helpers');
 const { voiceIntroUrlInput, concernLinesInput } = require('../utils/voiceIntro');
+const { qualificationsInput } = require('../utils/qualifications');
 const { 
   successResponse, 
   errorResponse,
@@ -2967,7 +2968,9 @@ const updatePsychologist = async (req, res) => {
     // The voice intro and the concern lines (story 3.13, requirement 2; migration 0048): an
     // https:// link (or the upload's own Supabase link) or empty → null, and text or empty → null.
     // A database without 0048 has neither column: an empty value is then left out, not written.
-    for (const [field, check] of [['voice_intro_url', voiceIntroUrlInput], ['concern_lines', concernLinesInput]]) {
+    // Qualifications (0054; 18 Dec design update D0.1, F2): { roles: [], degrees: [] } or null,
+    // checked and spelled canonically by utils/qualifications.
+    for (const [field, check] of [['voice_intro_url', voiceIntroUrlInput], ['concern_lines', concernLinesInput], ['qualifications', qualificationsInput]]) {
       if (psychologistUpdateData[field] === undefined) continue;
       const checked = check(psychologistUpdateData[field]);
       if (checked.error) return fail(res, 400, checked.error, { code: 'INVALID_THERAPIST_FIELD', field });
