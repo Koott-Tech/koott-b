@@ -54,11 +54,21 @@ const REQUEST = '0e2e0000-0000-4000-8000-0000000000c3';
 const RZP_PAY = 'pay_E2EREFUND001';
 
 /** A paid, booked session `days` ahead, as the booking journey leaves it. */
-const seedPaidSession = ({ days = 5, refundRequests = [], status = 'booked' } = {}) => fake.reset({
+/**
+ * IST date and hour `hours` from now. A fractional `days` with a fixed 10:00 start landed in the
+ * past between 10:00 and 12:00 IST (istDate(0.5) is still today then), so the "under 24 h" case
+ * failed for two hours a day; `hours` puts the session exactly that far ahead.
+ */
+const istIn = (hours) => {
+  const t = new Date(Date.now() + 330 * 60000 + hours * 3600000).toISOString();
+  return { scheduled_date: t.slice(0, 10), scheduled_time: `${t.slice(11, 13)}:00:00` };
+};
+const seedPaidSession = ({ days = 5, hours = null, refundRequests = [], status = 'booked' } = {}) => fake.reset({
   ...journey.seedPeople(),
   sessions: [{
     id: SESSION, client_id: IDS.client, psychologist_id: IDS.therapist, payment_id: PAYMENT, status,
-    scheduled_date: journey.istDate(days), scheduled_time: '10:00:00', price: 1500, session_type: 'Individual Session',
+    ...(hours == null ? { scheduled_date: journey.istDate(days), scheduled_time: '10:00:00' } : istIn(hours)),
+    price: 1500, session_type: 'Individual Session',
   }],
   payments: [{
     id: PAYMENT, session_id: SESSION, client_id: IDS.client, psychologist_id: IDS.therapist, amount: 1500, currency: 'INR',
@@ -136,7 +146,7 @@ describe('client refund request: PUT /api/clients/sessions/:id/cancel', () => {
   });
 
   it('under 24 h ahead: nothing is cancelled or refunded (409 WITHIN_24H)', async () => {
-    seedPaidSession({ days: 0.5 });
+    seedPaidSession({ hours: 12 });
     const res = await asClient(request(app).put(`/api/clients/sessions/${SESSION}/cancel`)).send({});
     expect(res.status).toBe(409);
     expect(res.body.code).toBe('WITHIN_24H');
@@ -202,7 +212,7 @@ describe('refund approve: POST /api/refunds/:id/refund (Operations)', () => {
   });
 
   it('a client\'s cancellation request: approving cancels the session, then refunds', async () => {
-    seedPaidSession({ days: 0.5, refundRequests: [openRequest({ source: 'client_request' })] });
+    seedPaidSession({ hours: 12, refundRequests: [openRequest({ source: 'client_request' })] });
     capturedAtRazorpay();
     refundMade('pending');
 
