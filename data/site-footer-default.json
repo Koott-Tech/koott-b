@@ -61,7 +61,7 @@
         {
           "label": "Individual Therapy",
           "href": "/services/individual-therapy",
-          "live": false
+          "live": true
         },
         {
           "label": "Couple Therapy",
@@ -71,27 +71,27 @@
         {
           "label": "Psychiatry Care",
           "href": "/services/psychiatry-care",
-          "live": false
+          "live": true
         },
         {
           "label": "Child & Teen Care",
           "href": "/services/child-and-teen-care",
-          "live": false
+          "live": true
         },
         {
           "label": "Sexual Care",
           "href": "/services/sexual-care",
-          "live": false
+          "live": true
         },
         {
           "label": "Parenting Support",
           "href": "/services/parenting-support",
-          "live": false
+          "live": true
         },
         {
           "label": "Elderly Care",
           "href": "/services/elderly-care",
-          "live": false
+          "live": true
         },
         {
           "label": "Psychological Assessments",
@@ -129,27 +129,27 @@
         {
           "label": "Evidence-Based Psychotherapy",
           "href": "/treatment-approaches/evidence-based-psychotherapy",
-          "live": false
+          "live": true
         },
         {
           "label": "Trauma-Informed & Trauma-Focused Care",
           "href": "/treatment-approaches/trauma-informed-care",
-          "live": false
+          "live": true
         },
         {
           "label": "Psychodynamic & Integrative Approaches",
           "href": "/treatment-approaches/psychodynamic-and-integrative",
-          "live": false
+          "live": true
         },
         {
           "label": "Mindfulness & Body-Based Approaches",
           "href": "/treatment-approaches/mindfulness-and-body-based",
-          "live": false
+          "live": true
         },
         {
           "label": "Creative & Expressive Therapies",
           "href": "/treatment-approaches/creative-and-expressive",
-          "live": false
+          "live": true
         }
       ]
     },
@@ -204,7 +204,7 @@
         {
           "label": "Content Library",
           "href": "/content-library",
-          "live": false
+          "live": true
         },
         {
           "label": "Articles",
@@ -214,7 +214,7 @@
         {
           "label": "Videos",
           "href": "/videos",
-          "live": false
+          "live": true
         },
         {
           "label": "Free Assessments",
@@ -224,7 +224,7 @@
         {
           "label": "Support Kit",
           "href": "/support-kit",
-          "live": false
+          "live": true
         }
       ]
     }
@@ -330,7 +330,8 @@
   "copyright": "© Koott 2026",
   "sitemap": {
     "label": "Sitemap",
-    "href": "/sitemap.xml"
+    "href": "/site-map",
+    "live": true
   },
   "crisis": "If you or someone you know is in immediate danger or facing a serious mental health crisis, please don't face it alone. Reach out to a trusted person and contact a helpline or visit the nearest hospital for immediate support.",
   "helpline": "For urgent mental health support, call Tele-MANAS: 1-800-891-4416.",
