@@ -1,0 +1,38 @@
+/** Default footer JSON + validation + production guard for seedFooterConfig.js. Pure. */
+const fs = require('fs');
+const path = require('path');
+const { productionRefIn } = require('../wix-backup/load');
+
+const DEFAULT_JSON = path.join(__dirname, '..', '..', 'data', 'site-footer-default.json');
+
+function validateFooter(f) {
+  if (!f || typeof f !== 'object') throw new Error('footer must be an object');
+  for (const k of ['columns', 'lowerColumns']) {
+    if (f[k] === undefined && k === 'lowerColumns') continue;
+    if (!Array.isArray(f[k])) throw new Error(`footer.${k} must be an array`);
+    f[k].forEach((c, i) => {
+      if (!c || !Array.isArray(c.links)) throw new Error(`footer.${k}[${i}].links must be an array`);
+      c.links.forEach((l, j) => {
+        if (!l || typeof l.label !== 'string' || typeof l.href !== 'string') {
+          throw new Error(`footer.${k}[${i}].links[${j}] needs string label and href`);
+        }
+      });
+    });
+  }
+  if (!f.columns.length) throw new Error('footer.columns is empty');
+  return f;
+}
+
+function loadFooter(file = DEFAULT_JSON) {
+  return validateFooter(JSON.parse(fs.readFileSync(file, 'utf8')));
+}
+
+const countLinks = (f) => [...(f.columns || []), ...(f.lowerColumns || [])].reduce((a, c) => a + c.links.length, 0);
+
+/** Refusal reason if this run points at production (same check as wix-backup/load.js), else null. */
+function productionRefusal(argv = process.argv, env = process.env) {
+  const ref = productionRefIn(argv, env);
+  return ref ? `"${ref}" is a production Supabase project. Production is never a target.` : null;
+}
+
+module.exports = { DEFAULT_JSON, validateFooter, loadFooter, countLinks, productionRefusal };

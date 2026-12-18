@@ -1,0 +1,347 @@
+{
+  "brand": {
+    "company": "Koott Care Pvt. Ltd.",
+    "address": [
+      "Mini Bypass Road, Puthiyara",
+      "Kozhikode, Kerala 673004"
+    ],
+    "email": "care@koott.in",
+    "phone": "+91 86060 40400",
+    "whatsapp": "https://wa.me/918606040400"
+  },
+  "columns": [
+    {
+      "heading": "Experts",
+      "links": [
+        {
+          "label": "Consultant Psychologist",
+          "href": "/experts/consultant-psychologist",
+          "live": false
+        },
+        {
+          "label": "Clinical Psychologist",
+          "href": "/experts/clinical-psychologist",
+          "live": false
+        },
+        {
+          "label": "Couple Therapist",
+          "href": "/experts/couple-therapist",
+          "live": false
+        },
+        {
+          "label": "Psychiatrists",
+          "href": "/experts/psychiatrists",
+          "live": false
+        },
+        {
+          "label": "Sex & Intimacy Specialist",
+          "href": "/experts/sex-and-intimacy-specialist",
+          "live": false
+        },
+        {
+          "label": "Child Psychologists",
+          "href": "/experts/child-psychologists",
+          "live": false
+        },
+        {
+          "label": "Parenting Specialists",
+          "href": "/experts/parenting-specialists",
+          "live": false
+        },
+        {
+          "label": "Geriatric (Elderly) Specialist",
+          "href": "/experts/geriatric-specialist",
+          "live": false
+        }
+      ]
+    },
+    {
+      "heading": "Services",
+      "links": [
+        {
+          "label": "Individual Therapy",
+          "href": "/services/individual-therapy",
+          "live": false
+        },
+        {
+          "label": "Couple Therapy",
+          "href": "/online-couples-therapy",
+          "live": true
+        },
+        {
+          "label": "Psychiatry Care",
+          "href": "/services/psychiatry-care",
+          "live": false
+        },
+        {
+          "label": "Child & Teen Care",
+          "href": "/services/child-and-teen-care",
+          "live": false
+        },
+        {
+          "label": "Sexual Care",
+          "href": "/services/sexual-care",
+          "live": false
+        },
+        {
+          "label": "Parenting Support",
+          "href": "/services/parenting-support",
+          "live": false
+        },
+        {
+          "label": "Elderly Care",
+          "href": "/services/elderly-care",
+          "live": false
+        },
+        {
+          "label": "Psychological Assessments",
+          "href": "/assessments",
+          "live": true
+        }
+      ]
+    },
+    {
+      "heading": "Locations",
+      "links": [
+        {
+          "label": "Calicut",
+          "href": "/best-online-psychologist-in-kozhikode",
+          "live": true,
+          "tag": "Offline coming soon"
+        },
+        {
+          "label": "Kochi",
+          "href": "/best-psychologist-in-kochi",
+          "live": true,
+          "tag": "Offline coming soon"
+        },
+        {
+          "label": "View All Locations",
+          "href": "/locations",
+          "live": false,
+          "tag": "Worldwide"
+        }
+      ]
+    },
+    {
+      "heading": "Treatment Approaches",
+      "links": [
+        {
+          "label": "Evidence-Based Psychotherapy",
+          "href": "/treatment-approaches/evidence-based-psychotherapy",
+          "live": false
+        },
+        {
+          "label": "Trauma-Informed & Trauma-Focused Care",
+          "href": "/treatment-approaches/trauma-informed-care",
+          "live": false
+        },
+        {
+          "label": "Psychodynamic & Integrative Approaches",
+          "href": "/treatment-approaches/psychodynamic-and-integrative",
+          "live": false
+        },
+        {
+          "label": "Mindfulness & Body-Based Approaches",
+          "href": "/treatment-approaches/mindfulness-and-body-based",
+          "live": false
+        },
+        {
+          "label": "Creative & Expressive Therapies",
+          "href": "/treatment-approaches/creative-and-expressive",
+          "live": false
+        }
+      ]
+    },
+    {
+      "heading": "Conditions",
+      "links": [
+        {
+          "label": "Anxiety",
+          "href": "/anxiety-treatment",
+          "live": true
+        },
+        {
+          "label": "Depression",
+          "href": "/depression-treatment",
+          "live": true
+        },
+        {
+          "label": "Adult ADHD",
+          "href": "/adhd-treatment",
+          "live": true
+        },
+        {
+          "label": "Trauma",
+          "href": "/counselling-for-trauma",
+          "live": true
+        },
+        {
+          "label": "Addictions",
+          "href": "/addiction-treatment",
+          "live": true
+        },
+        {
+          "label": "Personality Disorder",
+          "href": "/personality-disorder-management",
+          "live": true
+        },
+        {
+          "label": "Women's health",
+          "href": "/womens-mental-health",
+          "live": true
+        },
+        {
+          "label": "View more",
+          "href": "/counselling",
+          "live": true
+        }
+      ]
+    },
+    {
+      "heading": "Resources",
+      "links": [
+        {
+          "label": "Content Library",
+          "href": "/content-library",
+          "live": false
+        },
+        {
+          "label": "Articles",
+          "href": "/blog",
+          "live": true
+        },
+        {
+          "label": "Videos",
+          "href": "/videos",
+          "live": false
+        },
+        {
+          "label": "Free Assessments",
+          "href": "/assessments",
+          "live": true
+        },
+        {
+          "label": "Support Kit",
+          "href": "/support-kit",
+          "live": false
+        }
+      ]
+    }
+  ],
+  "lowerColumns": [
+    {
+      "heading": "About Koott",
+      "links": [
+        {
+          "label": "About Us",
+          "href": "/about-us",
+          "live": true
+        },
+        {
+          "label": "Events",
+          "href": "/event-list",
+          "live": true
+        },
+        {
+          "label": "Careers",
+          "href": "/jobs",
+          "live": true
+        },
+        {
+          "label": "Contact us",
+          "href": "/get-in-touch",
+          "live": true
+        },
+        {
+          "label": "FAQ’s",
+          "href": "/faq",
+          "live": true
+        }
+      ]
+    },
+    {
+      "heading": "Links",
+      "links": [
+        {
+          "label": "Therapy Agreement",
+          "href": "/agreement",
+          "live": true
+        },
+        {
+          "label": "Refund Policy",
+          "href": "/refundpolicy",
+          "live": true
+        },
+        {
+          "label": "Privacy Policy",
+          "href": "/privacy-policy",
+          "live": true
+        },
+        {
+          "label": "Terms & Conditions",
+          "href": "/terms-and-conditions",
+          "live": true
+        },
+        {
+          "label": "Clinical Report Release Policy",
+          "href": "/privacy-policy",
+          "live": true
+        },
+        {
+          "label": "Minor Reporting Policy",
+          "href": "/agreement",
+          "live": true
+        },
+        {
+          "label": "Information & Security Policy",
+          "href": "/privacy-policy",
+          "live": true
+        }
+      ]
+    }
+  ],
+  "join": {
+    "label": "Join us",
+    "href": "/jobs"
+  },
+  "socials": [
+    {
+      "icon": "instagram",
+      "label": "Instagram",
+      "href": "https://www.instagram.com/koott.in/"
+    },
+    {
+      "icon": "facebook",
+      "label": "Facebook",
+      "href": "https://www.facebook.com/koott.in/"
+    },
+    {
+      "icon": "youtube",
+      "label": "YouTube",
+      "href": "https://www.youtube.com/@koott"
+    },
+    {
+      "icon": "linkedin",
+      "label": "LinkedIn",
+      "href": "https://www.linkedin.com/company/koott-in/"
+    }
+  ],
+  "copyright": "© Koott 2026",
+  "sitemap": {
+    "label": "Sitemap",
+    "href": "/sitemap.xml"
+  },
+  "crisis": "If you or someone you know is in immediate danger or facing a serious mental health crisis, please don't face it alone. Reach out to a trusted person and contact a helpline or visit the nearest hospital for immediate support.",
+  "helpline": "For urgent mental health support, call Tele-MANAS: 1-800-891-4416.",
+  "marks": [
+    {
+      "icon": "hipaa",
+      "label": "HIPAA"
+    },
+    {
+      "icon": "certified",
+      "label": "CERTIFIED"
+    }
+  ]
+}

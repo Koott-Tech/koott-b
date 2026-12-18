@@ -2,9 +2,15 @@
 /**
  * Seed `cms.key = 'site_footer'` with the footer configuration.
  *
- * The footer renders from this row and falls back to
- * frontend/src/data/footerConfig.js when it is absent, so seeding is optional —
- * it is what makes the footer editable without a deploy.
+ * The footer renders from this row and falls back to koott-f's
+ * src/data/footerConfig.js when it is absent, so seeding is optional; it is what
+ * makes the footer editable without a deploy.
+ *
+ * Seeds from data/site-footer-default.json (a snapshot of koott-f's DEFAULT_FOOTER).
+ * Refresh it after the koott-f footer changes: node scripts/footer/exportFooterDefault.js
+ *
+ * Targets whatever Supabase project the env (.env) points at. Production refs are
+ * refused wherever they appear (args, SUPABASE_REF, Supabase URL, database URL).
  *
  * Usage:
  *   node scripts/seedFooterConfig.js          seed only if missing
@@ -13,30 +19,18 @@
  */
 
 require('dotenv').config();
-const fs = require('fs');
-const { supabaseAdmin } = require('../config/supabase');
+const { loadFooter, countLinks, productionRefusal } = require('./footer/footerData');
 
 const KEY = 'site_footer';
 
-// The footer config lives in frontend/src/data/footerConfig.js — that file is
-// what the component falls back to, so this script reads it rather than keeping
-// a second copy that can drift out of step. It is an ES module, so the object
-// literal is lifted out and evaluated rather than required.
-const path = require('path');
-
-function loadFooterConfig() {
-  const file = path.join(__dirname, '..', '..', 'frontend', 'src', 'data', 'footerConfig.js');
-  const src = fs.readFileSync(file, 'utf8');
-  const from = src.indexOf('export const DEFAULT_FOOTER = ');
-  if (from < 0) throw new Error('DEFAULT_FOOTER not found in ' + file);
-  const open = src.indexOf('{', from);
-  const close = src.indexOf('\n};', open);
-  if (close < 0) throw new Error('could not find the end of DEFAULT_FOOTER');
-  // eslint-disable-next-line no-eval
-  return eval('(' + src.slice(open, close + 2) + ')');
+const refusal = productionRefusal(process.argv, process.env);
+if (refusal) {
+  console.error(`Refusing to run: ${refusal} Nothing done.`);
+  process.exit(1);
 }
 
-const FOOTER = loadFooterConfig();
+const FOOTER = loadFooter();
+const { supabaseAdmin } = require('../config/supabase');
 
 (async () => {
   const argv = process.argv.slice(2);
@@ -68,8 +62,7 @@ const FOOTER = loadFooterConfig();
     process.exit(1);
   }
 
-  const count = (cols) => (cols || []).reduce((a, c) => a + c.links.length, 0);
-  const total = count(FOOTER.columns) + count(FOOTER.lowerColumns);
+  const total = countLinks(FOOTER);
   console.log(`seeded '${KEY}': ${FOOTER.columns.length} columns, ${total} links`);
   process.exit(0);
 })();
