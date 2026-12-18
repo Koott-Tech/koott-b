@@ -1,0 +1,12 @@
+{
+  "about": "koott.in pages missing from the 10 Dec backup (published after its 8 Dec baseline), listed in the 18 Dec URL audit (design-update-2026-12-18/url-audit.md, decision U3). scripts/wix-backup/recapture.js reads these. Add any new post or author page here before the go-live re-run.",
+  "urls": [
+    "/post/adhd-signs-5-everyday-behaviours-we-often-miss",
+    "/post/adhd-symptoms-in-adults-5-everyday-signs-we-often-miss",
+    "/post/career-change-at-30-35-or-40-how-to-make-a-thoughtful-decision",
+    "/post/ocd-self-test",
+    "/members-area/a6ce2f99-a3f9-4f94-8832-bd4223a5384124137/profile",
+    "/members-area/finance2476/profile",
+    "/members-area/harikrznan77440/profile"
+  ]
+}
