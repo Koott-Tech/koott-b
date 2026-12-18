@@ -339,6 +339,11 @@ app.get('/api/public/reviews', cachePublic(10 * 60 * 1000), require('./controlle
 // GST_RATE_PERCENT (utils/tax.js; ratePercent 0 when off). Settings change only with a restart.
 app.get('/api/public/tax', cachePublic(10 * 60 * 1000), (req, res) => res.json({ success: true, data: require('./utils/tax').publicTax() }));
 
+// Home's Our Services "From ₹X" (18 Dec design update D0.2; H5): the lowest listed-therapist
+// price per service, { currency, prices: { individual, couple, psychiatry, child, sexual,
+// parenting, elderly, assessment } } (null = none): controllers/publicServicePricesController.js.
+app.get('/api/public/services/prices', cachePublic(10 * 60 * 1000), require('./controllers/publicServicePricesController').prices);
+
 // One therapist's full public profile, by id: controllers/publicPsychologistsController.js.
 app.get('/api/public/psychologists/:psychologistId/details', cachePublic(10 * 60 * 1000), publicPsychologists.details);
 
