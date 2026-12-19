@@ -5,7 +5,10 @@
  * The live Wix site keeps each intro in its "Team1" CMS collection (field `photo11`, a
  * wix:audio:// link; shown in the therapist repeaters on the service landing pages such as
  * /pre-marital-counselling and /chronic-illness-counseling). The files were copied, unchanged,
- * from static.wixstatic.com/mp3/<id> into data/voice-intros/<slug>.<ext> (list below).
+ * from static.wixstatic.com/mp3/<id> into data/voice-intros/<slug>.<ext> (list below). On 19 Dec
+ * the user sent seven recordings of their own, which replace any live copy. Every file is stored
+ * as a 96 kbps mono MP3 (ffmpeg, metadata stripped): raw .aac (ADTS) does not play in every
+ * browser, MP3 does.
  *
  * For each file: upload it to the public `therapist-voice` bucket as live/<slug>.<ext> (upsert:
  * the same object each time) and set psychologists.voice_intro_url to its public URL,
@@ -34,9 +37,16 @@ const MIME = { '.mp3': 'audio/mpeg', '.aac': 'audio/aac' };
 
 /** slug → file in data/voice-intros, with the live source it was copied from (Team1 title, Wix file name). */
 const INTROS = [
-  { slug: 'dr-aswathy-balan', file: 'dr-aswathy-balan.aac', source: 'Dr. Aswathy Balan — 624142_377a8146cb3048158ea1e417b29484f6.aac "Note 1-1 - Dr. Aswathy Balan.aac"' },
-  { slug: 'fathima-hiba', file: 'fathima-hiba.aac', source: 'Fathima Hiba — 624142_c1358663c5d7485bb619cd39520efede.aac "Hib - Fathima Hiba.aac"' },
-  { slug: 'jalita-james', file: 'jalita-james.mp3', source: 'Jalita James — 624142_c4b285a15b8c498e995e1c24447b7f54.mp3 "Jalita.mp3"' },
+  // Sent by the user on 19 Dec (their own copies; these replace any live-site copy):
+  { slug: 'dr-aswathi-usha-raman', file: 'dr-aswathi-usha-raman.mp3', source: 'user, 19 Dec: "Aswathi Usha Raman Chief Consultant Psychologist Koott.aac"' },
+  { slug: 'irene-mariam', file: 'irene-mariam.mp3', source: 'user, 19 Dec: "Irene Audio koott (1) (1).mp3" (Irene Cherian)' },
+  { slug: 'aswathy-sampath', file: 'aswathy-sampath.mp3', source: 'user, 19 Dec: "Aswathy Sampath.aac"' },
+  { slug: 'prijitha', file: 'prijitha.mp3', source: 'user, 19 Dec: "Prijitha.aac"' },
+  { slug: 'dr-aswathy-balan', file: 'dr-aswathy-balan.mp3', source: 'user, 19 Dec: "Note 1-1 - Dr. Aswathy Balan (1).aac"' },
+  { slug: 'shuhaima-katti', file: 'shuhaima-katti.mp3', source: 'user, 19 Dec: "Shuhaima Katti Koott Psychologist.aac"' },
+  { slug: 'jalita-james', file: 'jalita-james.mp3', source: 'user, 19 Dec: "Jalita.mp3"' },
+  // From the live site's Team1 collection (static.wixstatic.com/mp3/<id>):
+  { slug: 'fathima-hiba', file: 'fathima-hiba.mp3', source: 'Fathima Hiba — 624142_c1358663c5d7485bb619cd39520efede.aac "Hib - Fathima Hiba.aac"' },
   { slug: 'jerin-abraham-k', file: 'jerin-abraham-k.mp3', source: 'Jerin Abraham K — 624142_f51737c5b70d49a084adf799087767ef.mp3 "Jerin Audio.mp3"' },
   { slug: 'pameela-ajithkumar', file: 'pameela-ajithkumar.mp3', source: 'Pameela Ajithkumar — 624142_7681bc287aaa4b4eb9a4cd10c6d66623.mp3 "Pameela (1).mp3"' },
   { slug: 'soumyata-pc', file: 'soumyata-pc.mp3', source: 'Soumyata PC — 624142_3fffa286d6c2459caa404a9438663079.mp3 "Soumyta.mp3"' },
