@@ -14,7 +14,8 @@
  *
  * How a phrase is read:
  *   - lower case; "&" and "+" read as " and "/nothing; every other non-letter or digit is a space;
- *   - each word is made singular ("disorders" → "disorder", "difficulties" → "difficulty");
+ *   - each word is made singular ("disorders" → "disorder", "difficulties" → "difficulty") and
+ *     US spellings read as British ("behavioral" → "behavioural", "counseling" → "counselling");
  *   - the curated patterns below are tried longest first, as whole words; a match consumes
  *     its words, so a shorter pattern cannot reuse them ("post traumatic stress" is trauma,
  *     and its "stress" is then gone). A pattern may stand for no condition at all, only to
@@ -23,11 +24,16 @@
  * condition value still counts as itself (utils/expertise).
  */
 
-/** condition value → phrases that name it. Written naturally; they go through normalise(). */
+/**
+ * condition value → phrases that name it. Written naturally, in British spelling and singular;
+ * they go through normalise(), so "&"/"and", plurals, hyphens and US spellings ("behavior",
+ * "counseling", "generalized") need no entry of their own (SPELLING below). Two-word forms that
+ * people also write as one ("burn out" / "burnout") are both listed.
+ */
 const SYNONYMS = {
   anxiety: [
-    'anxiety', 'anxiety disorder', 'anxious', 'anxiousness', 'worry', 'worrying', 'worries', 'excessive worry',
-    'constant worrying', 'nervousness', 'gad', 'generalised anxiety', 'generalized anxiety', 'phobia',
+    'anxiety', 'anxiety disorder', 'anxious', 'anxiousness', 'worry', 'worrying', 'excessive worry',
+    'constant worrying', 'nervousness', 'gad', 'generalised anxiety', 'phobia',
   ],
   'social-anxiety': ['social anxiety', 'social phobia'],
   'panic-attacks': ['panic', 'panic attack', 'panic disorder'],
@@ -36,8 +42,8 @@ const SYNONYMS = {
     'persistent sadness', 'loss of interest',
   ],
   relationships: [
-    'relationship', 'interpersonal', 'family', 'family conflict', 'family counselling', 'family counseling',
-    'breakup', 'break up', 'trust issue', 'rebuilding trust', 'attachment',
+    'relationship', 'interpersonal', 'family', 'family conflict', 'family counselling', 'breakup', 'break up',
+    'trust issue', 'rebuilding trust', 'attachment', 'mutual support',
   ],
   couples: ['couple', 'couples therapy', 'marital', 'marriage', 'premarital', 'pre marital', 'intimacy'],
   stress: ['stress', 'stress management', 'stress related', 'caregiver stress'],
@@ -50,15 +56,18 @@ const SYNONYMS = {
     'alcohol', 'porn',
   ],
   anger: ['anger', 'anger management', 'difficulty controlling reaction'],
-  grief: ['grief', 'grief counselling', 'grief counseling', 'loss', 'bereavement'],
+  grief: ['grief', 'grief counselling', 'loss', 'bereavement'],
   loneliness: ['loneliness', 'lonely'],
-  motivation: ['motivation', 'lack of motivation', 'procrastination'],
-  'negative-thinking': ['negative thinking', 'negative thought', 'unhelpful thought', 'unhelpful thought pattern'],
+  motivation: ['motivation', 'lack of motivation', 'procrastination', 'time management', 'productivity'],
+  'negative-thinking': [
+    'negative thinking', 'negative thought', 'unhelpful thought', 'unhelpful thought pattern', 'perfectionism',
+    'perfectionist', 'fear of mistake', 'self criticism', 'self critical',
+  ],
   overthinking: ['overthinking', 'over thinking', 'repetitive thought', 'rumination'],
   'self-esteem': [
     'self esteem', 'self confidence', 'confidence', 'low confidence', 'self doubt', 'personal growth',
     'self development', 'self improvement', 'self exploration', 'personality development', 'self efficacy',
-    'self acceptance', 'resilience', 'empowerment',
+    'self acceptance', 'resilience', 'empowerment', 'stigma', 'discrimination',
   ],
   sleep: ['sleep', 'insomnia', 'sleep disorder'],
   bipolar: ['bipolar', 'bipolar disorder'],
@@ -84,11 +93,18 @@ const SYNONYMS = {
     'trauma', 'traumatic', 'trauma related', 'ptsd', 'post traumatic', 'post traumatic stress',
     'post traumatic stress disorder', 'trauma and stressor related', 'trauma and stressor related disorder',
   ],
+  dissociation: [
+    'dissociation', 'dissociative', 'dissociative disorder', 'depersonalisation', 'derealisation',
+  ],
   eating: ['eating', 'eating disorder', 'anorexia', 'bulimia', 'binge eating'],
   autism: ['autism', 'autistic', 'asd', 'autism spectrum'],
   geriatric: ['geriatric', 'elderly', 'old age', 'older adult', 'dementia'],
   'fertility-pregnancy': ['fertility', 'infertility', 'pregnancy', 'prenatal', 'antenatal', 'perinatal'],
   postpartum: ['postpartum', 'post partum', 'postnatal'],
+  'womens-health': [
+    "women's health", "women's mental health", 'menopause', 'menopausal', 'perimenopause', 'perimenopausal',
+    'post menopausal', 'postmenopausal', 'premenstrual', 'pmdd', 'pcos',
+  ],
   parenting: ['parenting', 'parental', 'parent child', 'parental guidance', 'parental support'],
   'life-transitions': ['life transition', 'transition', 'adjustment', 'adjustmental', 'adjustment issue'],
   'exam-stress': [
@@ -96,6 +112,30 @@ const SYNONYMS = {
     'learning difficulty', 'dyslexia', 'remedial',
   ],
   communication: ['communication', 'assertiveness', 'conflict resolution'],
+  'emotional-regulation': [
+    'emotional regulation', 'emotion regulation', 'emotional dysregulation', 'emotion dysregulation',
+    'regulating emotion', 'managing emotion', 'emotional difficulty', 'emotional need', 'coping skill',
+    'behavioural concern', 'behavioural issue', 'behavioural problem', 'behavioural difficulty',
+  ],
+  // Picking this concern shows the Tele MANAS helpline too (koott-f TherapistSearch, Listing).
+  'suicide-self-harm': [
+    'suicide', 'suicidal', 'suicidality', 'suicide prevention', 'suicidal thought', 'suicidal ideation',
+    'self harm', 'self harming', 'self injury', 'deliberate self harm',
+  ],
+  crisis: ['crisis', 'crisis intervention', 'crisis support', 'acute distress'],
+  'memory-cognition': [
+    'memory', 'memory difficulty', 'memory problem', 'memory loss', 'cognitive difficulty', 'cognitive decline',
+    'cognitive impairment', 'cognitive retraining', 'cognitive rehabilitation', 'cognitive remediation',
+  ],
+  somatic: [
+    'somatic', 'somatic symptom', 'somatic symptom and related disorder', 'somatoform', 'psychosomatic',
+    'medically unexplained', 'conversion disorder',
+  ],
+  // Children and teens: koott-f's "Child & teen" option (lib/filters/childTeen) reads the same
+  // words, so no Concerns row maps this; it is here so the words are not read as anything else.
+  'child-behaviour': [
+    'child', 'children', 'childhood', 'kid', 'teen', 'teenager', 'teenage', 'adolescent', 'adolescence', 'youth',
+  ],
 };
 
 /** Phrases that name more than one condition, or a condition by words another one also uses. */
@@ -108,13 +148,38 @@ const COMPOUND = [
   ['sexual and intimacy', ['sexual-dysfunction', 'couples']],
   ['parent child relationship', ['parenting']],
   ['gender transition', ['lgbtqia']],
+  ['health anxiety', ['somatic', 'anxiety']],
+  ['illness anxiety', ['somatic', 'anxiety']],
+  // A child's behaviour and emotions are Child & teen, not the adult Managing emotions row.
+  ['behavioural and emotional difficulty in child', ['child-behaviour']],
+  ['behavioural and emotional difficulty in children', ['child-behaviour']],
+  ['emotional and behavioural difficulty in child', ['child-behaviour']],
+  ['emotional and behavioural difficulty in children', ['child-behaviour']],
+  ['child behaviour', ['child-behaviour']],
+  ['child and adolescent mental health', ['child-behaviour']],
 ];
 
-/** Words consumed without naming a condition, so a shorter pattern cannot misread them. */
+/**
+ * Words consumed without naming a condition, so a shorter pattern cannot misread them.
+ * Therapy approaches belong to /treatment-approaches and psychometric assessment is a service
+ * (testing a therapist offers), not a concern a client has.
+ */
 const BLOCKERS = [
-  'fear of mistake', // perfectionism, not anxiety
   'stress hormone',
+  'behaviour therapy', 'behavioural therapy', 'cognitive behavioural therapy', 'cbt', 'psychodynamic',
+  'psychodynamic therapy', 'psychometric assessment', 'psychometric testing',
 ];
+
+/** US spellings read as British, so one entry covers both. */
+const SPELLING = {
+  behavior: 'behaviour',
+  behavioral: 'behavioural',
+  counseling: 'counselling',
+  counselor: 'counsellor',
+  generalized: 'generalised',
+  depersonalization: 'depersonalisation',
+  derealization: 'derealisation',
+};
 
 /** Singular form of one lower-case word (enough for this vocabulary; "stress", "analysis" stay). */
 function singular(word) {
@@ -135,7 +200,8 @@ function normalise(text) {
     .trim()
     .split(/\s+/)
     .filter(Boolean)
-    .map(singular);
+    .map(singular)
+    .map((w) => SPELLING[w] || w);
 }
 
 /** Every pattern as { words, conditions }, longest first. */

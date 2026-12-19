@@ -42,6 +42,45 @@ describe('matchPhrase: real phrases from the data', () => {
     expect(matchPhrase(phrase)).toEqual(expected);
   });
 
+  test.each([
+    // the 32 phrases the first demo run left unmatched (concerns-mapping.html, 19 Dec)
+    ['Emotional Regulation & Coping Skills', ['emotional-regulation']],
+    ['Emotional Regulation and Coping Skills', ['emotional-regulation']],
+    ['Emotional regulation', ['emotional-regulation']],
+    ['Emotional regulation difficulties', ['emotional-regulation']],
+    ['Emotional needs and mutual support', ['emotional-regulation', 'relationships']],
+    ['Behavioural concerns', ['emotional-regulation']],
+    ['Psychological and Behavioural Concerns', ['emotional-regulation']],
+    ['Adolescent issues', ['child-behaviour']],
+    ['Adolescent Counselling', ['child-behaviour']],
+    ['Adolescent mental health', ['child-behaviour']],
+    ['Child & Adolescent Mental Health', ['child-behaviour']],
+    ['child-behaviour', ['child-behaviour']],
+    ['Suicide And Self-Harm Prevention And Management', ['suicide-self-harm']],
+    ['Crisis intervention', ['crisis']],
+    ['Crisis Support and Acute Distress', ['crisis']],
+    ['Dissociative Disorders', ['dissociation']],
+    ['Somatic Symptom and Related Disorders', ['somatic']],
+    ['Peri & Post-Menopausal Mental Health Support', ['womens-health']],
+    ['Fear of mistakes, perfectionism', ['negative-thinking']],
+    ['Memory, attention, and cognitive difficulties', ['memory-cognition']],
+    ['Cognitive retraining & rehabilitation', ['memory-cognition']],
+    ['Time Management', ['motivation']],
+    ['Mental health concerns linked to stigma or discrimination', ['self-esteem']],
+  ])('new: %s', (phrase, expected) => {
+    expect(matchPhrase(phrase)).toEqual(expected);
+  });
+
+  test('spelling variants read the same: US/British, "&"/"and", singular/plural, hyphens', () => {
+    expect(matchPhrase('Family Counseling')).toEqual(matchPhrase('Family counselling'));
+    expect(matchPhrase('Generalized anxiety')).toEqual(['anxiety']);
+    expect(matchPhrase('Behavioral concerns')).toEqual(matchPhrase('Behavioural concern'));
+    expect(matchPhrase('Suicide & self harm')).toEqual(matchPhrase('suicide and self-harm'));
+    expect(matchPhrase('Depersonalization')).toEqual(['dissociation']);
+    expect(matchPhrase('Perimenopause')).toEqual(['womens-health']);
+    expect(matchPhrase("Women's Health")).toEqual(['womens-health']);
+  });
+
   test('stored slugs read as words', () => {
     expect(matchPhrase('bipolar-disorder')).toEqual(['bipolar']);
     expect(matchPhrase('school-stress')).toEqual(['exam-stress']);
@@ -72,11 +111,26 @@ describe('matchPhrase: no false positives', () => {
     expect(matchPhrase('Address panicky clients')).toEqual([]);
   });
 
-  test('approaches and other phrases that name no concern stay untagged', () => {
-    for (const p of ['Behaviour Therapy', 'Cognitive Behavioral Therapy (CBT)', 'Psychodynamic Therapy',
-      'Emotional Regulation', 'Fear of mistakes, perfectionism', 'Adolescent Issues', '', '  ']) {
+  test('therapy approaches and psychometric assessments stay untagged (not concerns)', () => {
+    for (const p of ['Behaviour Therapy', 'Behavioral Therapy & Interventions', 'Cognitive Behavioral Therapy (CBT)',
+      'Psychodynamic Therapy', 'Psychometric Assessments', '', '  ']) {
       expect(matchPhrase(p)).toEqual([]);
     }
+  });
+
+  test('an approach next to a concern leaves only the concern', () => {
+    expect(matchPhrase('Behaviour therapy and parental support')).toEqual(['parenting']);
+    expect(matchPhrase('Cognitive Restructuring and Unhelpful Thought Patterns')).toEqual(['negative-thinking']);
+  });
+
+  test('"memory loss" is memory, not grief; "health anxiety" is somatic and anxiety', () => {
+    expect(matchPhrase('Memory loss')).toEqual(['memory-cognition']);
+    expect(matchPhrase('Health anxiety')).toEqual(['somatic', 'anxiety']);
+  });
+
+  test("a child's behaviour and emotions are Child & teen, not the adult emotions row", () => {
+    expect(matchPhrase('Behavioral and Emotional Difficulties in Children and Adolescents')).toEqual(['child-behaviour']);
+    expect(matchPhrase('Child Psychotherapy & Behavioral Management')).toEqual(['child-behaviour']);
   });
 });
 
