@@ -18,10 +18,12 @@
  *   introVideoFor(row)           → { intro_video_url, intro_video_thumb }
  *   categoryFor(row)             → specialist_category (tag_options kind 'type'), by title
  *
- * Clips are koott-f's placeholder portrait clips (public/demo); thumbnails are the therapist's
- * own photo. All of it is DEMO copy: review before production.
+ * Clips are koott-f's placeholder portrait clips (public/demo). Each story's thumbnail is a photo
+ * fitting its title (mediaImages.js, D11.15); the intro ("Meet <name>") keeps the therapist's own
+ * photo. All of it is DEMO copy: review before production.
  */
 const D = require('./derive');
+const { imagesFor, ROOM } = require('./mediaImages');
 
 /** Koott's clinic, as Home's "Offline - Kozhikode" option writes it (koott-f koottHomeContent). */
 const CALICUT_ADDRESS = '2nd floor, 7M-450, 4th Main Rd, Nadakkavu, Kozhikode';
@@ -234,19 +236,19 @@ function videosFor(row) {
   const k = kinds(row);
   const h = D.hash(row.id, 'stories');
   const clip = (i) => D.CLIPS[(h + i) % D.CLIPS.length];
-  const thumb = (i) => photoOf(row) || D.THUMBS[(h + i) % D.THUMBS.length];
   let third = 'Is therapy right for me?';
   if (psychiatrist(row)) third = 'Medicines: the common questions';
   else if (k.has('child')) third = 'Helping your child open up';
   else if (k.has('couple')) third = 'When couples should reach out';
   const titles = ['What a first session looks like', t[0] ? `How I work with ${t[0]}` : 'How I work', third];
-  return titles.map((title, i) => [title, thumb(i), clip(i)].join(' | ')).join('\n');
+  const thumbs = imagesFor(titles.map((title) => ({ title, type: 'story' })));
+  return titles.map((title, i) => [title, thumbs[i], clip(i)].join(' | ')).join('\n');
 }
 
 function introVideoFor(row) {
   const h = D.hash(row.id, 'intro-video');
   const url = D.CLIPS[h % D.CLIPS.length];
-  return { intro_video_url: url, intro_video_thumb: photoOf(row) || url.replace(/\.mp4$/, '.webp') };
+  return { intro_video_url: url, intro_video_thumb: photoOf(row) || ROOM };
 }
 
 /* ── Type ── */

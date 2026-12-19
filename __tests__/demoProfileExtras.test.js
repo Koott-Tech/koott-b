@@ -7,8 +7,9 @@ jest.mock('dotenv', () => ({ config: () => ({ parsed: {} }) }));
 jest.mock('../config/supabase', () => ({ supabaseAdmin: {} }));
 
 const X = require('../scripts/demo-therapist-data/profileExtras');
-const { patchFor, defaultModes } = require('../scripts/seedDemoProfileExtras');
-const { parseApproaches, parseVideos } = require('../utils/profileLists');
+const { patchFor, defaultModes, placeholderSwaps } = require('../scripts/seedDemoProfileExtras');
+const { parseApproaches, parseVideos, parseMedia } = require('../utils/profileLists');
+const IMG = require('../scripts/demo-therapist-data/mediaImages');
 const { formatPublicPsychologist, inPersonCity } = require('../utils/publicPsychologistFormat');
 
 const psychologist = {
@@ -65,11 +66,14 @@ describe('profileExtras', () => {
     expect(X.sessionModesFor(psychologist, 'Calicut')).toContain('offline');
   });
 
-  test('stories and intro use the demo clips and their own photo', () => {
+  test('stories use the demo clips with a topic photo each; the intro keeps their own photo', () => {
     const v = parseVideos(X.videosFor(psychologist));
     expect(v).toHaveLength(3);
-    v.forEach((x) => { expect(x.thumb).toBe('/therapists/anu-k.webp'); expect(x.url).toMatch(/^\/demo\/story-[12]\.mp4$/); });
+    v.forEach((x) => { expect(IMG.ALL).toContain(x.thumb); expect(x.url).toMatch(/^\/demo\/story-[12]\.mp4$/); });
+    expect(new Set(v.map((x) => x.thumb)).size).toBe(3);
+    expect(v[0].thumb).toBe(IMG.ROOM);
     expect(X.introVideoFor(psychologist).intro_video_thumb).toBe('/therapists/anu-k.webp');
+    expect(X.introVideoFor({ id: 'x' }).intro_video_thumb).toBe(IMG.ROOM);
   });
 });
 
@@ -90,6 +94,35 @@ describe('seedDemoProfileExtras patchFor', () => {
     expect(patch.therapy_methods).toEqual(['narrative']);
     expect(defaultModes(['online'])).toBe(true);
     expect(defaultModes(['online', 'audio'])).toBe(false);
+  });
+});
+
+describe('topic photos (D11.15)', () => {
+  test('a title gets the photo of its topic, without repeats in one list', () => {
+    expect(IMG.imageFor('Living with anxiety: five small steps that help', 'article')).toBe('/design/profile-media/calm-lake-ripples.webp');
+    expect(IMG.imageFor('Koott Conversations: grief', 'podcast')).toBe('/design/profile-media/candle-in-wildflowers.webp');
+    expect(IMG.imageFor('Sleep and the racing mind', 'video')).toBe('/design/profile-media/bed-by-window.webp');
+    expect(IMG.imageFor('Koott Conversations', 'podcast')).toBe('/design/profile-media/studio-microphone.webp');
+    const two = IMG.imagesFor([{ title: 'How I work with relationships' }, { title: 'When couples should reach out' }]);
+    expect(two[0]).not.toBe(two[1]);
+  });
+
+  test('swaps only what is still a placeholder; a second run changes nothing', () => {
+    const row = {
+      ...psychologist,
+      profile_videos: 'What a first session looks like | /therapists/anu-k.webp | /demo/story-1.mp4\nMy own | /uploads/mine.webp | /uploads/mine.mp4',
+      profile_media: 'article | Living with anxiety | 5 min read | /blog | /design/cta-1.webp\npodcast | Mine | 20 min | /a.m4a | /uploads/cover.webp',
+      intro_video_thumb: '/demo/story-2.webp',
+    };
+    const out = placeholderSwaps(row);
+    const v = parseVideos(out.profile_videos);
+    expect(v[0].thumb).toBe(IMG.ROOM);
+    expect(v[1]).toEqual({ title: 'My own', thumb: '/uploads/mine.webp', url: '/uploads/mine.mp4' });
+    const m = parseMedia(out.profile_media);
+    expect(m[0].thumb).toBe('/design/profile-media/calm-lake-ripples.webp');
+    expect(m[1].thumb).toBe('/uploads/cover.webp');
+    expect(out.intro_video_thumb).toBe('/therapists/anu-k.webp');
+    expect(placeholderSwaps({ ...row, ...out })).toEqual({});
   });
 });
 

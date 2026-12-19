@@ -144,6 +144,8 @@ describe('educationFor', () => {
   });
 });
 
+const { ALL: ALL_IMAGES } = require('../scripts/demo-therapist-data/mediaImages');
+
 describe('mediaFor', () => {
   test('two of each kind on the therapist\'s concerns, with local assets, parsed by the profile reader', () => {
     const media = parseMedia(D.mediaFor(row({}), ['anxiety-disorders', 'grief-and-loss'], VOCAB));
@@ -151,7 +153,7 @@ describe('mediaFor', () => {
     media.forEach((m) => {
       expect(m.title).toMatch(/anxiety|grief/i);
       expect(m.url).toMatch(/^\/(blog|demo\/story-[12]\.mp4|audio\/voice-placeholder\.m4a)$/);
-      expect(D.THUMBS).toContain(m.thumb);
+      expect(ALL_IMAGES).toContain(m.thumb);
       expect(m.meta).not.toMatch(/-\d/);
     });
   });

@@ -17,6 +17,7 @@
  * 'expertise', the list the filters use.
  */
 const { matchPhrase } = require('../../utils/concernMatcher');
+const { imagesFor } = require('./mediaImages');
 
 /** The demo's first places, in order (the user's list, 19 Dec). "Irene" twice: see priorityPlan. */
 const DEMO_ORDER = ['Dr. Aswathi Raman', 'Irene', 'Sampath', 'Prijitha', 'Balan', 'Irene', 'Shuhaima', 'Jalita', 'Dr. Sangeetha'];
@@ -321,7 +322,7 @@ function educationFor(row) {
 
 /* ── Media ── */
 
-/** Thumbnails that ship with koott-f (public/; the same set as its src/data/demoProfileMedia.js), so nothing renders broken. */
+/** The earlier placeholder thumbnails (koott-f public/design); kept for reference — thumbs now come from mediaImages.js (D11.15). */
 const THUMBS = [
   '/design/helps-2.webp', '/design/cta-1.webp', '/design/cta-2.webp', '/design/cta-3.webp',
   '/design/about-mobile.webp', '/design/why-video.webp', '/design/types.webp', '/design/hero.webp',
@@ -366,7 +367,8 @@ const PODCAST_TITLES = [
 /**
  * Two articles, two videos and two podcasts on the therapist's first Concerns:
  * "type | Title | meta | url | thumb" lines (utils/profileLists parseMedia). Articles open the
- * blog, videos and podcasts play the placeholder clips and audio koott-f ships.
+ * blog, videos and podcasts play the placeholder clips and audio koott-f ships; each thumb is a
+ * photo fitting its title (mediaImages.js).
  */
 function mediaFor(row, concerns, rows) {
   const label = new Map(rows.map((r) => [r.value, r.label]));
@@ -375,17 +377,18 @@ function mediaFor(row, concerns, rows) {
   const at = (i) => labels[i % labels.length];
   const h = hash(row.id, 'media');
   const pick = (list, i) => list[(h + i) % list.length];
-  const thumb = (i) => THUMBS[(h + i * 3) % THUMBS.length];
   const month = (i) => `${MONTHS[(h + i) % MONTHS.length]} 2026`;
   const line = (...parts) => parts.join(' | ');
-  return [
-    line('article', pick(ARTICLE_TITLES, 0)(at(0)), `${4 + (h % 4)} min read · ${month(0)}`, '/blog', thumb(0)),
-    line('article', pick(ARTICLE_TITLES, 1)(at(1)), `${5 + ((h >>> 3) % 4)} min read · ${month(2)}`, '/blog', thumb(1)),
-    line('video', pick(VIDEO_TITLES, 0)(at(2)), `${2 + (h % 3)} min · Video`, CLIPS[h % 2], thumb(2)),
-    line('video', pick(VIDEO_TITLES, 1)(at(0)), `${3 + ((h >>> 2) % 3)} min · Video`, CLIPS[(h + 1) % 2], thumb(3)),
-    line('podcast', pick(PODCAST_TITLES, 0)(at(1)), `${18 + (h % 15)} min · Episode ${3 + (h % 20)}`, PODCAST_AUDIO, thumb(4)),
-    line('podcast', pick(PODCAST_TITLES, 1)(at(3)), `${20 + ((h >>> 4) % 15)} min · Episode ${4 + ((h >>> 5) % 20)}`, PODCAST_AUDIO, thumb(5)),
-  ].join('\n');
+  const items = [
+    ['article', pick(ARTICLE_TITLES, 0)(at(0)), `${4 + (h % 4)} min read · ${month(0)}`, '/blog'],
+    ['article', pick(ARTICLE_TITLES, 1)(at(1)), `${5 + ((h >>> 3) % 4)} min read · ${month(2)}`, '/blog'],
+    ['video', pick(VIDEO_TITLES, 0)(at(2)), `${2 + (h % 3)} min · Video`, CLIPS[h % 2]],
+    ['video', pick(VIDEO_TITLES, 1)(at(0)), `${3 + ((h >>> 2) % 3)} min · Video`, CLIPS[(h + 1) % 2]],
+    ['podcast', pick(PODCAST_TITLES, 0)(at(1)), `${18 + (h % 15)} min · Episode ${3 + (h % 20)}`, PODCAST_AUDIO],
+    ['podcast', pick(PODCAST_TITLES, 1)(at(3)), `${20 + ((h >>> 4) % 15)} min · Episode ${4 + ((h >>> 5) % 20)}`, PODCAST_AUDIO],
+  ];
+  const thumbs = imagesFor(items.map(([type, title]) => ({ type, title })));
+  return items.map((parts, i) => line(...parts, thumbs[i])).join('\n');
 }
 
 module.exports = {
