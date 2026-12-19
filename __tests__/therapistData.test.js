@@ -145,7 +145,8 @@ const noPrivate = (obj) => {
 const CARD_KEYS = ['id', 'name', 'first_name', 'last_name', 'designation', 'experience_years', 'cover_image_url', 'price',
   'short_description', 'card_intro', 'description', 'personality_traits', 'area_of_expertise', 'specialist_category',
   'session_modes', 'languages', 'slug', 'seo_title', 'seo_description'];
-const NEW_KEYS = ['voice_intro_url', 'therapy_methods', 'expertise', 'qualifications']; // qualifications: 0054 (D0.1)
+const NEW_KEYS = ['voice_intro_url', 'therapy_methods', 'expertise', 'qualifications', // qualifications: 0054 (D0.1)
+  'concerns', 'therapy_kinds', 'card_tags', 'registration_number']; // 0056 (D11.1)
 
 // ── requirement 2–4: the public reads ─────────────────────────────────────────────────────
 describe('GET /api/public/psychologists', () => {

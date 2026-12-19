@@ -38,7 +38,11 @@ const LIST_COLUMNS = [
  * The card columns plus the 12 Dec ones (story 3.13) and qualifications (0054, D0.1); read
  * through selectTolerant, so a database before 0048 / 0054 still answers.
  */
-const CARD_COLUMNS = [...LIST_COLUMNS, 'therapy_methods', 'voice_intro_url', 'qualifications'];
+const CARD_COLUMNS = [
+  ...LIST_COLUMNS, 'therapy_methods', 'voice_intro_url', 'qualifications', 'registration_number',
+  // D11.1 (0056): pinned place, Concerns most central first, therapy kinds, card tags.
+  'listing_priority', 'concerns', 'therapy_kinds', 'card_tags',
+];
 
 /** Lower-case letters, digits and single hyphens (the 0041 check). */
 const SLUG_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
@@ -55,6 +59,12 @@ const OPTIONAL = [
   { re: /slug|seo_title|seo_description/, cols: ['slug', 'seo_title', 'seo_description'], migration: '0041_psychologist_slug_seo.sql' },
   { re: /voice_intro_url/, cols: ['voice_intro_url'], migration: '0048_therapist_voice_expertise_reviews.sql' },
   { re: /qualifications/, cols: ['qualifications'], migration: '0054_psychologist_qualifications.sql' },
+  { re: /registration_number/, cols: ['registration_number'], migration: '0031 (registration_number)' },
+  {
+    re: /listing_priority|concerns|therapy_kinds|card_tags/,
+    cols: ['listing_priority', 'concerns', 'therapy_kinds', 'card_tags'],
+    migration: '0056_therapist_listing_priority_concerns_kinds_tags.sql',
+  },
 ];
 
 /**
@@ -75,8 +85,21 @@ async function selectTolerant(query, columns, optional = OPTIONAL) {
   return result;
 }
 
-/** display_order first (ascending), unordered after; newest first within a tie. */
+/** A pinned place (listing_priority, 0056; D11.1) as a number, or null. */
+const priorityOf = (t) => (Number.isInteger(t?.listing_priority) && t.listing_priority >= 1 ? t.listing_priority : null);
+
+/**
+ * Pinned therapists first (listing_priority ascending), then display_order (ascending),
+ * unordered after; newest first within a tie.
+ */
 function byDisplayOrder(a, b) {
+  const aPin = priorityOf(a);
+  const bPin = priorityOf(b);
+  if (aPin !== null || bPin !== null) {
+    if (aPin === null) return 1;
+    if (bPin === null) return -1;
+    if (aPin !== bPin) return aPin - bPin;
+  }
   const aOrder = a.display_order ?? null;
   const bOrder = b.display_order ?? null;
   if (aOrder !== null && bOrder === null) return -1;
@@ -220,4 +243,4 @@ async function details(req, res) {
   }
 }
 
-module.exports = { list, bySlug, details, LIST_COLUMNS, CARD_COLUMNS, SLUG_RE };
+module.exports = { list, bySlug, details, byDisplayOrder, LIST_COLUMNS, CARD_COLUMNS, SLUG_RE };

@@ -9,6 +9,9 @@
  *            pattern, groups that ran out — follows by soonest availability.
  *   default  home page and condition / CMS pages — soonest availability first.
  *
+ * Pinned first, on both lists (D11.1, migration 0056): therapists with a listing_priority lead,
+ * lowest first, before the pattern and the availability order; everyone else follows as above.
+ *
  * "Soonest availability" is the first bookable start in the next 21 days
  * (individual 50-min grid; psychiatrists on 15-min consults). Therapists with no
  * free slot go last; ties fall back to display_order, then name.
@@ -40,6 +43,7 @@ const assessmentEmail = () => (env.FREE_ASSESSMENT_PSYCHOLOGIST_EMAIL || 'assess
 /** "This week": the 7 IST days starting today (02-listing §5 "within 7 days"). */
 const WEEK_DAYS = 7;
 const fullName = (t) => `${t.first_name || ''} ${t.last_name || ''}`.trim();
+const missingPriority = (error) => error?.code === '42703' && /listing_priority/.test(error?.message || '');
 const missingGroups = (error) => ['42P01', 'PGRST205', '42703'].includes(error?.code) || /therapist_group/.test(error?.message || '');
 
 async function mapLimit(items, limit, fn) {
@@ -56,8 +60,11 @@ async function loadTherapists() {
     .select(cols)
     .eq('is_active', true)
     .neq('email', assessmentEmail());
-  let { data, error } = await run('id, first_name, last_name, designation, display_order, therapist_group_id');
-  if (error && missingGroups(error)) ({ data, error } = await run('id, first_name, last_name, designation, display_order'));
+  const base = 'id, first_name, last_name, designation, display_order';
+  let { data, error } = await run(`${base}, therapist_group_id, listing_priority`);
+  // Before 0056 there is no listing_priority; before the groups update, no therapist_group_id.
+  if (error && missingPriority(error)) ({ data, error } = await run(`${base}, therapist_group_id`));
+  if (error && missingGroups(error)) ({ data, error } = await run(base));
   if (error) throw error;
   return data || [];
 }
@@ -152,9 +159,28 @@ async function saveListingPattern(input = {}) {
   };
 }
 
-/** Cards in order: [{ therapist, groupId, fromPattern }]. */
+/** A pinned place (listing_priority >= 1), or null. */
+const priorityOf = (t) => (Number.isInteger(t?.listing_priority) && t.listing_priority >= 1 ? t.listing_priority : null);
+
+/**
+ * Splits off the pinned therapists, lowest priority first (ties by name): { pinned, rest }.
+ */
+function splitPinned(therapists) {
+  const pinned = therapists.filter((t) => priorityOf(t) !== null)
+    .sort((a, b) => priorityOf(a) - priorityOf(b) || fullName(a).localeCompare(fullName(b)));
+  return { pinned, rest: therapists.filter((t) => priorityOf(t) === null) };
+}
+
+/** Cards in order: [{ therapist, groupId, fromPattern }]; the pinned ones lead (D11.1). */
 async function orderedCards(list) {
-  const { therapists, next, freeDays } = await snapshot();
+  const snap = await snapshot();
+  const { pinned, rest } = splitPinned(snap.therapists);
+  const out = await orderedRest(list, { ...snap, therapists: rest });
+  return { ...out, cards: [...pinned.map((t) => ({ therapist: t, fromPattern: false })), ...out.cards] };
+}
+
+/** The unpinned cards: the booking pattern, or soonest availability. */
+async function orderedRest(list, { therapists, next, freeDays }) {
   const sorted = [...therapists].sort(byAvailability(next));
   if (list !== 'booking') return { cards: sorted.map((t) => ({ therapist: t, fromPattern: false })), next, freeDays, applied: false };
 
@@ -236,4 +262,4 @@ async function listingPreview() {
   };
 }
 
-module.exports = { listingOrder, listingPreview, getListingPattern, saveListingPattern, invalidateListingCache, availabilityWindows };
+module.exports = { listingOrder, listingPreview, getListingPattern, saveListingPattern, invalidateListingCache, availabilityWindows, splitPinned };

@@ -96,13 +96,40 @@ const formatPublicPsychologistCard = (psych) => {
  *   expertise        the Expertise values mapped from the therapist's conditions (utils/expertise)
  *   qualifications   { roles: [text], degrees: [text] } (migration 0054, utils/qualifications;
  *                    empty lists when not set or before it). 18 Dec design update, D0.1 (F2)
+ *   concerns         Concerns values, most central first (0056, D11.1); also counted in expertise
+ *   therapy_kinds    any of individual, couple, sexual, child, in that order (0056)
+ *   card_tags        up to 3 role tags for the card (0056)
+ *   registration_number  text or null
  * `expertiseRows` is readVocabulary().expertise.
  */
-const therapistDataFields = (psych, expertiseRows) => ({
-  voice_intro_url: typeof psych?.voice_intro_url === 'string' && psych.voice_intro_url.trim() ? psych.voice_intro_url.trim() : null,
-  therapy_methods: Array.isArray(psych?.therapy_methods) ? psych.therapy_methods.filter((m) => typeof m === 'string' && m) : [],
-  expertise: expertiseFor(psych?.area_of_expertise, expertiseRows),
-  qualifications: publicQualifications(psych?.qualifications),
-});
+const strings = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim()) : []);
+const THERAPY_KINDS = ['individual', 'couple', 'sexual', 'child'];
+
+/**
+ * The therapist's Concerns, most central first (psychologists.concerns, migration 0056; D11.1):
+ * only values of active Concerns rows (`expertiseRows`), each once, in the stored order.
+ */
+const concernsOf = (psych, expertiseRows) => {
+  const active = new Set((Array.isArray(expertiseRows) ? expertiseRows : []).map((e) => e.value));
+  return [...new Set(strings(psych?.concerns))].filter((c) => active.has(c));
+};
+
+const therapistDataFields = (psych, expertiseRows) => {
+  const concerns = concernsOf(psych, expertiseRows);
+  const matched = new Set([...expertiseFor(psych?.area_of_expertise, expertiseRows), ...concerns]);
+  return {
+    voice_intro_url: typeof psych?.voice_intro_url === 'string' && psych.voice_intro_url.trim() ? psych.voice_intro_url.trim() : null,
+    therapy_methods: Array.isArray(psych?.therapy_methods) ? psych.therapy_methods.filter((m) => typeof m === 'string' && m) : [],
+    // The stored Concerns count for the filter too, so a card's concerns and the filter agree.
+    expertise: (Array.isArray(expertiseRows) ? expertiseRows : []).map((e) => e.value).filter((v) => matched.has(v)),
+    qualifications: publicQualifications(psych?.qualifications),
+    // D11.1 (migration 0056; empty before it): Concerns most central first, the kinds of therapy
+    // offered, the card's role tags, and the registration number (0031) on the card too.
+    concerns,
+    therapy_kinds: THERAPY_KINDS.filter((k) => strings(psych?.therapy_kinds).includes(k)),
+    card_tags: strings(psych?.card_tags).slice(0, 3),
+    registration_number: typeof psych?.registration_number === 'string' && psych.registration_number.trim() ? psych.registration_number.trim() : null,
+  };
+};
 
 module.exports = { formatPublicPsychologist, formatPublicPsychologistCard, seoFields, therapistDataFields };
