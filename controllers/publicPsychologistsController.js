@@ -27,6 +27,7 @@ const { formatPublicPsychologist, formatPublicPsychologistCard, therapistDataFie
 const { profileLists, parseConcernLines } = require('../utils/profileLists');
 const { readVocabulary } = require('../utils/expertise');
 const { profileStats } = require('../utils/therapistStats');
+const { withDemoReviews } = require('../utils/demoReviews');
 
 const LIST_COLUMNS = [
   'id', 'first_name', 'last_name', 'area_of_expertise', 'description', 'card_intro',
@@ -233,8 +234,9 @@ async function details(req, res) {
 
     // The design's two numbers and its reviews (tracker K-165, K-171), counted from
     // completed sessions. This answer is cached for ten minutes, so the counting runs
-    // at most that often per therapist.
-    Object.assign(formattedPsychologist, await profileStats(psychologistId));
+    // at most that often per therapist. The demo reviews (0058, D11.9; demo database only) follow
+    // the real ones; the rating stays the real sessions'.
+    Object.assign(formattedPsychologist, withDemoReviews(await profileStats(psychologistId), psychologist.demo_reviews));
 
     res.json({ success: true, data: { psychologist: formattedPsychologist } });
   } catch (error) {

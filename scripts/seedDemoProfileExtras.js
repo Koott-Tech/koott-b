@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * The rest of each therapist's profile for the full demo (19 Dec batch, D11.1c). Needs migrations
- * 0056 and 0057. Runs after scripts/seedDemoTherapistData.js (it reads the concerns and therapy
+ * The rest of each therapist's profile for the full demo (19 Dec batch, D11.1c; reviews D11.9).
+ * Needs migrations 0056, 0057 and 0058. Runs after scripts/seedDemoTherapistData.js (it reads the concerns and therapy
  * kinds that one fills).
  *
  * For every therapist (the free-assessment account left out), from the row's own fields and the
@@ -17,13 +17,15 @@
  *   profile_videos      3 "See how … works" stories: koott-f's demo clips, their own photo as thumb
  *   intro_video_url / intro_video_thumb   the first story, "Meet <name>"
  *   specialist_category migration 0020's rule from the job title
+ *   demo_reviews        "What clients say": 2–3 made-up reviews from the Concerns and role
+ *                       (scripts/demo-therapist-data/demoReviews.js; D11.9)
  * Written only where the row has nothing yet (--force rewrites what this script derives), so staff
  * edits stay and a second run changes nothing. voice_intro_url is never touched (only the real
- * recordings, scripts/seedLiveVoiceIntros.js). Reviews and the rating are not seeded: they come
- * only from completed sessions (utils/therapistStats).
+ * recordings, scripts/seedLiveVoiceIntros.js). The rating is not seeded: it comes only from
+ * completed sessions (utils/therapistStats); the demo reviews are sent after the real ones.
  *
  * DEMO content: every FAQ answer, intro, story and approach not stated on the live page is made up
- * from the profile. Copy review before production; never run it there.
+ * from the profile, and so is every demo review. Copy review before production; never run it there.
  *
  * Targets whatever Supabase the env (.env) points at. Production refs are refused wherever they
  * appear (args, env, URLs).
@@ -37,13 +39,14 @@ const fs = require('fs');
 const path = require('path');
 const { productionRefusal } = require('./footer/footerData');
 const X = require('./demo-therapist-data/profileExtras');
+const { reviewsFor } = require('./demo-therapist-data/demoReviews');
 
 const DATA_DIR = path.join(__dirname, '..', 'data');
 const COLUMNS = [
   'id', 'first_name', 'last_name', 'email', 'slug', 'designation', 'description', 'languages', 'concerns', 'therapy_kinds',
   'cover_image_url', 'profile_picture_url', 'office_address', 'approaches', 'therapy_methods', 'card_intro',
   'faq_question_1', 'faq_answer_1', 'faq_question_2', 'faq_answer_2', 'faq_question_3', 'faq_answer_3',
-  'session_modes', 'profile_videos', 'intro_video_url', 'intro_video_thumb', 'specialist_category', 'qualifications',
+  'session_modes', 'profile_videos', 'intro_video_url', 'intro_video_thumb', 'specialist_category', 'qualifications', 'demo_reviews',
 ].join(', ');
 
 const blank = (v) => v === null || v === undefined || (typeof v === 'string' && !v.trim()) || (Array.isArray(v) && !v.length);
@@ -74,6 +77,7 @@ function patchFor(row, { live = new Map(), force = false } = {}) {
   derived.profile_videos = X.videosFor(row);
   Object.assign(derived, X.introVideoFor(row));
   derived.specialist_category = X.categoryFor(row);
+  derived.demo_reviews = reviewsFor(row);
 
   const patch = {};
   for (const [k, v] of Object.entries(derived)) {
@@ -99,7 +103,7 @@ async function main() {
   process.stdout.write(`Target: ${new URL(env.SUPABASE_URL).host}${dryRun ? ' (dry run)' : ''}\n`);
 
   const { data, error } = await supabaseAdmin.from('psychologists').select(COLUMNS);
-  if (error) throw new Error(`psychologists: ${error.message}${error.code === '42703' ? ' — run migrations 0056 and 0057 first' : ''}`);
+  if (error) throw new Error(`psychologists: ${error.message}${error.code === '42703' ? ' — run migrations 0056, 0057 and 0058 first' : ''}`);
   const rows = (data || []).filter((r) => String(r.email || '').toLowerCase() !== assessment);
   const live = livePages();
 
