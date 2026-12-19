@@ -105,14 +105,14 @@
       "links": [
         {
           "label": "Calicut",
-          "href": "/best-online-psychologist-in-kozhikode",
-          "live": true,
+          "href": "/locations/calicut-offline",
+          "live": false,
           "tag": "Live"
         },
         {
           "label": "Kochi",
-          "href": "/best-psychologist-in-kochi",
-          "live": true,
+          "href": "/locations/kochi-offline",
+          "live": false,
           "tag": "Soon"
         },
         {
@@ -217,8 +217,8 @@
         },
         {
           "label": "Free Assessments",
-          "href": "/assessments",
-          "live": true
+          "href": "/free-assessments",
+          "live": false
         },
         {
           "label": "Support Kit",
@@ -284,18 +284,18 @@
         },
         {
           "label": "Clinical Report Release Policy",
-          "href": "/privacy-policy",
-          "live": true
+          "href": "/clinical-report-release-policy",
+          "live": false
         },
         {
           "label": "Minor Reporting Policy",
-          "href": "/agreement",
-          "live": true
+          "href": "/minor-reporting-policy",
+          "live": false
         },
         {
           "label": "Information & Security Policy",
-          "href": "/privacy-policy",
-          "live": true
+          "href": "/information-security-policy",
+          "live": false
         }
       ]
     }
