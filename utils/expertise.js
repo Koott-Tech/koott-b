@@ -6,7 +6,8 @@
  * values). Each active `tag_options` row of kind 'expertise' names the conditions it stands for
  * (`conditions`); a therapist "has" an Expertise when any of those conditions is in their
  * area_of_expertise. The public list and /details answer that as `expertise` (the Expertise
- * values, in sort_order).
+ * values, in sort_order). The conditions are the exact values stored plus those the free text
+ * names (utils/concernMatcher, 18 Dec design update): most rows came from Wix as phrases.
  *
  *   const vocab = await readVocabulary();       // one read of tag_options; never throws
  *   expertiseFor(psych.area_of_expertise, vocab.expertise)   → ['anxiety-disorders', ...]
@@ -17,6 +18,7 @@
  * and answers empty, so the therapist pages still load.
  */
 const logger = require('./logger');
+const { conditionsFor } = require('./concernMatcher');
 
 const missingColumn = (error) => error?.code === '42703' || /conditions/.test(error?.message || '');
 const missingTable = (error) => ['42P01', 'PGRST205'].includes(error?.code);
@@ -60,9 +62,15 @@ async function readVocabulary() {
   }
 }
 
-/** The Expertise values any of whose conditions the therapist carries, in sort order ([] when none). */
+/**
+ * The Expertise values any of whose conditions the therapist carries, in sort order ([] when none).
+ * A therapist carries a condition when area_of_expertise holds its value exactly (as admin and the
+ * seeds store it) or names it in free text, as the Wix import does (utils/concernMatcher): the two
+ * add up, so a value staff type in admin always counts.
+ */
 function expertiseFor(areaOfExpertise, expertiseRows) {
-  const tags = new Set(Array.isArray(areaOfExpertise) ? areaOfExpertise : []);
+  const areas = Array.isArray(areaOfExpertise) ? areaOfExpertise : [];
+  const tags = new Set([...areas, ...conditionsFor(areas)]);
   if (!tags.size || !Array.isArray(expertiseRows)) return [];
   return expertiseRows.filter((e) => e.conditions.some((c) => tags.has(c))).map((e) => e.value);
 }
