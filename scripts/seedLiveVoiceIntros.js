@@ -6,7 +6,9 @@
  * wix:audio:// link; shown in the therapist repeaters on the service landing pages such as
  * /pre-marital-counselling and /chronic-illness-counseling). The files were copied, unchanged,
  * from static.wixstatic.com/mp3/<id> into data/voice-intros/<slug>.<ext> (list below). On 19 Dec
- * the user sent seven recordings of their own, which replace any live copy. Every file is stored
+ * the user sent seven recordings of their own, which replace any live copy. Later on 19 Dec the
+ * user sent noise-enhanced versions ("-enhanced-v2") of every intro except Aswathy Sampath's; those
+ * replaced the files here (same lengths, same slugs). Every file is stored
  * as a 96 kbps mono MP3 (ffmpeg, metadata stripped): raw .aac (ADTS) does not play in every
  * browser, MP3 does.
  *
