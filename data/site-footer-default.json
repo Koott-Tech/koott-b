@@ -107,19 +107,18 @@
           "label": "Calicut",
           "href": "/best-online-psychologist-in-kozhikode",
           "live": true,
-          "tag": "Offline coming soon"
+          "tag": "Live"
         },
         {
           "label": "Kochi",
           "href": "/best-psychologist-in-kochi",
           "live": true,
-          "tag": "Offline coming soon"
+          "tag": "Soon"
         },
         {
-          "label": "View All Locations",
+          "label": "View all locations",
           "href": "/locations",
-          "live": true,
-          "tag": "Worldwide"
+          "live": true
         }
       ]
     },
@@ -327,14 +326,14 @@
       "href": "https://www.linkedin.com/company/koott-in/"
     }
   ],
-  "copyright": "© Koott 2026",
+  "copyright": "© Copyright 2026 Koott. All Rights Reserved.",
   "sitemap": {
     "label": "Sitemap",
     "href": "/site-map",
     "live": true
   },
-  "crisis": "If you or someone you know is in immediate danger or facing a serious mental health crisis, please don't face it alone. Reach out to a trusted person and contact a helpline or visit the nearest hospital for immediate support.",
-  "helpline": "For urgent mental health support, call Tele-MANAS: 1-800-891-4416.",
+  "crisis": "If you or someone you know is experiencing at-risk behaviors or safety concerns, or any other life-threatening extreme-case issues or critical mental health situation, contact a helpline or go to the nearest hospital or extreme-case support room. Having a close family member or friend with you for support can be invaluable during this time.",
+  "helpline": "For extreme-case mental health support, please call the national Tele MANAS helpline at 1-800-891-4416.",
   "marks": [
     {
       "icon": "hipaa",
