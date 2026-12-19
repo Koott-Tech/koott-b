@@ -14,6 +14,20 @@ const seoFields = (psych) => ({
   seo_description: psych?.seo_description ?? null,
 });
 
+/**
+ * The city of an in-person therapist, for the profile's "In person · Kochi" (D11.1c): read from
+ * office_address (Kochi / Ernakulam → Kochi, Kozhikode / Calicut → Calicut), only when their
+ * session_modes include offline. null otherwise; the address itself is not sent.
+ */
+const inPersonCity = (psych) => {
+  const modes = Array.isArray(psych?.session_modes) ? psych.session_modes : [];
+  if (!modes.includes('offline') && !modes.includes('in_person')) return null;
+  const a = String(psych?.office_address || '');
+  if (/kochi|cochin|ernakulam/i.test(a)) return 'Kochi';
+  if (/calicut|kozhikode/i.test(a)) return 'Calicut';
+  return null;
+};
+
 const formatPublicPsychologist = (psych) => {
   if (!psych) return null;
 
@@ -50,6 +64,7 @@ const formatPublicPsychologist = (psych) => {
     specialist_category: psych.specialist_category ?? null,
     better_parent_pricing: psych.better_parent_pricing ?? null,
     session_modes: psych.session_modes?.length ? psych.session_modes : ['online'],
+    city: inPersonCity(psych),
     // Public URL slug and hand-written SEO text (migration 0041); null when not set.
     ...seoFields(psych)
     // OPTIMIZED: Removed unused fields (phone, ug_college, pg_college, phd_college, faq fields)
@@ -132,4 +147,4 @@ const therapistDataFields = (psych, expertiseRows) => {
   };
 };
 
-module.exports = { formatPublicPsychologist, formatPublicPsychologistCard, seoFields, therapistDataFields };
+module.exports = { formatPublicPsychologist, formatPublicPsychologistCard, seoFields, therapistDataFields, inPersonCity };

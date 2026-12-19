@@ -403,5 +403,8 @@ module.exports = {
   mediaFor,
   SHORT_LINES,
   THUMBS,
+  TOPIC,
+  CLIPS,
+  isPsychiatrist,
   MIN_CONCERNS,
 };
