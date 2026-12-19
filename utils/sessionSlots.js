@@ -113,9 +113,14 @@ function istInstant(date, min) {
   return new Date(Date.UTC(y, m - 1, d, 0, min) - IST_OFFSET_MINUTES * 60000).toISOString();
 }
 
-/** Today's IST date and the minutes elapsed in it. */
+/** The least notice a session can be booked with: every therapist's next slot is at
+    least this far ahead (user, 19 Dec: "a minimum wait of 15 mins"). */
+const MIN_LEAD_MINUTES = 15;
+
+/** The earliest bookable moment, now plus MIN_LEAD_MINUTES, as an IST date and the
+    minutes elapsed in it (past midnight it is tomorrow's date). */
 function nowInIst() {
-  const ist = new Date(Date.now() + IST_OFFSET_MINUTES * 60000);
+  const ist = new Date(Date.now() + (IST_OFFSET_MINUTES + MIN_LEAD_MINUTES) * 60000);
   return { date: ist.toISOString().slice(0, 10), minutes: ist.getUTCHours() * 60 + ist.getUTCMinutes() };
 }
 
@@ -271,7 +276,7 @@ function daysFromRows(availabilityRows, recurringBlocks, busy, duration, now) {
     if (!row.is_available || row.date < now.date) return;
     const hours = filterSlotsByRecurringBlocks(row.time_slots || [], row.date, recurringBlocks);
     const starts = cutSessions(workingWindows(hours), duration)
-      .filter((s) => row.date > now.date || s > now.minutes)
+      .filter((s) => row.date > now.date || s >= now.minutes)
       .filter((s) => !clashes(s, duration, busy[row.date] || []));
     if (!starts.length) return;
     days.push({
@@ -436,6 +441,7 @@ const busyLabel = (b) => toLabel(b.start);
 
 module.exports = {
   SESSION_MINUTES,
+  MIN_LEAD_MINUTES,
   BREAK_MINUTES,
   ACTIVE_SESSION_STATUSES,
   isPsychiatryType,
