@@ -1,0 +1,1155 @@
+{
+ "madeWith": "utils/redact.js and utils/auditLogger.js before story 5.9; every value is made up",
+ "texts": [
+  {
+   "text": "",
+   "log": "",
+   "audit": ""
+  },
+  {
+   "text": "ok",
+   "log": "ok",
+   "audit": "ok"
+  },
+  {
+   "text": "an event",
+   "log": "an event",
+   "audit": "an event"
+  },
+  {
+   "text": "zebulon.quill@example.test",
+   "log": "[redacted]",
+   "audit": "z***l@example.test"
+  },
+  {
+   "text": "Login failed for zebulon.quill@example.test",
+   "log": "Login failed for [redacted]",
+   "audit": "Login failed for zebulon.quill@example.test"
+  },
+  {
+   "text": "<meera@example.com>",
+   "log": "<[redacted]>",
+   "audit": "<***a@example.com>"
+  },
+  {
+   "text": "\"meera@example.com\"",
+   "log": "\"[redacted]\"",
+   "audit": "\"***a@example.com\""
+  },
+  {
+   "text": "mailto:meera@example.com?subject=Hi",
+   "log": "mailto:[redacted]?subject=Hi",
+   "audit": "m***a@example.com?subject=Hi"
+  },
+  {
+   "text": "a@b.co,c@d.in;e@f.org",
+   "log": "[redacted],[redacted];[redacted]",
+   "audit": "a@b.co,c@d.in;e@f.org"
+  },
+  {
+   "text": "meera@example.com.",
+   "log": "[redacted].",
+   "audit": "m***a@example.com."
+  },
+  {
+   "text": "meera@example.com1x@other.org",
+   "log": "[redacted][redacted]",
+   "audit": "meera@example.com1x@other.org"
+  },
+  {
+   "text": "first.last+tag%x@mail-1.sub.example.co.in ok",
+   "log": "[redacted] ok",
+   "audit": "first.last+tag%x@mail-1.sub.example.co.in ok"
+  },
+  {
+   "text": "meera@example",
+   "log": "meera@example",
+   "audit": "meera@example"
+  },
+  {
+   "text": "meera@example.c",
+   "log": "meera@example.c",
+   "audit": "m***a@example.c"
+  },
+  {
+   "text": "meera@.com",
+   "log": "meera@.com",
+   "audit": "meera@.com"
+  },
+  {
+   "text": "@example.com",
+   "log": "@example.com",
+   "audit": "@example.com"
+  },
+  {
+   "text": "meera@@example.com",
+   "log": "meera@@example.com",
+   "audit": "meera@@example.com"
+  },
+  {
+   "text": "meera@a@example.com",
+   "log": "meera@[redacted]",
+   "audit": "meera@a@example.com"
+  },
+  {
+   "text": "meera @example.com",
+   "log": "meera @example.com",
+   "audit": "meera @example.com"
+  },
+  {
+   "text": "MEERA@EXAMPLE.COM",
+   "log": "[redacted]",
+   "audit": "M***A@EXAMPLE.COM"
+  },
+  {
+   "text": "josé@example.com",
+   "log": "josé@example.com",
+   "audit": "j***é@example.com"
+  },
+  {
+   "text": "meera@bücher.example",
+   "log": "meera@bücher.example",
+   "audit": "m***a@bücher.example"
+  },
+  {
+   "text": "x@y.z1",
+   "log": "x@y.z1",
+   "audit": "***@y.z1"
+  },
+  {
+   "text": "a.b.c.d",
+   "log": "a.b.c.d",
+   "audit": "a.b.c.d"
+  },
+  {
+   "text": "--__--@example.com",
+   "log": "[redacted]",
+   "audit": "-***-@example.com"
+  },
+  {
+   "text": "Sent WhatsApp to +91 98765 43210 at 10:00",
+   "log": "Sent WhatsApp to [redacted] at 10:00",
+   "audit": "Sent WhatsApp to +91 98765 43210 at 10:00"
+  },
+  {
+   "text": "OTP for 9876543210.",
+   "log": "OTP for [redacted].",
+   "audit": "OTP for 9876543210."
+  },
+  {
+   "text": "98765-43210",
+   "log": "[redacted]",
+   "audit": "98765-43210"
+  },
+  {
+   "text": "919876543210",
+   "log": "[redacted]",
+   "audit": "919876543210"
+  },
+  {
+   "text": "+919876543210",
+   "log": "[redacted]",
+   "audit": "+919876543210"
+  },
+  {
+   "text": "(98765) 43210",
+   "log": "(98765) 43210",
+   "audit": "(98765) 43210"
+  },
+  {
+   "text": "+1 415 555 0100",
+   "log": "[redacted]",
+   "audit": "+1 415 555 0100"
+  },
+  {
+   "text": "tel:9876543210",
+   "log": "tel:9876543210",
+   "audit": "tel:9876543210"
+  },
+  {
+   "text": "call 9876543210, then 9123456780",
+   "log": "call [redacted], then [redacted]",
+   "audit": "call 9876543210, then 9123456780"
+  },
+  {
+   "text": "9876543210@example.com",
+   "log": "[redacted]",
+   "audit": "9***0@example.com"
+  },
+  {
+   "text": "phone=9876543210",
+   "log": "phone=[redacted]",
+   "audit": "phone=9876543210"
+  },
+  {
+   "text": "id_9876543210",
+   "log": "id_9876543210",
+   "audit": "id_9876543210"
+  },
+  {
+   "text": "9876543210abc",
+   "log": "9876543210abc",
+   "audit": "9876543210abc"
+  },
+  {
+   "text": "98765  43210",
+   "log": "98765  43210",
+   "audit": "98765  43210"
+  },
+  {
+   "text": "1234567890123456",
+   "log": "1234567890123456",
+   "audit": "1234567890123456"
+  },
+  {
+   "text": "123456789",
+   "log": "123456789",
+   "audit": "123456789"
+  },
+  {
+   "text": "2026-12-11 10:00:00",
+   "log": "2026-12-11 10:00:00",
+   "audit": "2026-12-11 10:00:00"
+  },
+  {
+   "text": "2026-12-11T04:30:00.000Z",
+   "log": "2026-12-11T04:30:00.000Z",
+   "audit": "2026-12-11T04:30:00.000Z"
+  },
+  {
+   "text": "session 0e2e0000-0000-4000-8000-0000000000b1 on 2026-12-11 10:00:00 for 150000 paise",
+   "log": "session 0e2e0000-0000-4000-8000-0000000000b1 on 2026-12-11 10:00:00 for 150000 paise",
+   "audit": "session 0e2e0000-0000-4000-8000-0000000000b1 on 2026-12-11 10:00:00 for 150000 paise"
+  },
+  {
+   "text": "1 2 3 4 5 6 7 8 9 0 1 2",
+   "log": "[redacted]",
+   "audit": "1 2 3 4 5 6 7 8 9 0 1 2"
+  },
+  {
+   "text": "1.2345678901",
+   "log": "1.2345678901",
+   "audit": "1.2345678901"
+  },
+  {
+   "text": "₹1,500.00 paid",
+   "log": "₹1,500.00 paid",
+   "audit": "₹1,500.00 paid"
+  },
+  {
+   "text": "Date 1766448000000",
+   "log": "Date [redacted]",
+   "audit": "Date 1766448000000"
+  },
+  {
+   "text": "20261223 101530",
+   "log": "[redacted]",
+   "audit": "20261223 101530"
+  },
+  {
+   "text": "Header was Bearer tok_9f8e7d6c5b4a3210",
+   "log": "Header was Bearer [redacted]",
+   "audit": "Header was Bearer tok_9f8e7d6c5b4a3210"
+  },
+  {
+   "text": "authorization: bearer eyJhbGciOiJIUzI1NiJ9.eyJ1c2VySWQiOiJ1LTEifQ.c2lnbmF0dXJlLXZhbHVl",
+   "log": "authorization: bearer [redacted]",
+   "audit": "authorization: bearer eyJhbGciOiJIUzI1NiJ9.eyJ1c2VySWQiOiJ1LTEifQ.c2lnbmF0dXJlLXZhbHVl"
+  },
+  {
+   "text": "Basic dXNlcjpwYXNz==",
+   "log": "Basic [redacted]",
+   "audit": "Basic dXNlcjpwYXNz=="
+  },
+  {
+   "text": "Basic plan chosen",
+   "log": "Basic [redacted] chosen",
+   "audit": "Basic plan chosen"
+  },
+  {
+   "text": "Bearer",
+   "log": "Bearer",
+   "audit": "Bearer"
+  },
+  {
+   "text": "Bearer ",
+   "log": "Bearer ",
+   "audit": "Bearer "
+  },
+  {
+   "text": "Bearer  a",
+   "log": "Bearer [redacted]",
+   "audit": "Bearer  a"
+  },
+  {
+   "text": "xBearer abc",
+   "log": "xBearer abc",
+   "audit": "xBearer abc"
+  },
+  {
+   "text": "Bearer\nabc",
+   "log": "Bearer [redacted]",
+   "audit": "Bearer\nabc"
+  },
+  {
+   "text": "token eyJhbGciOiJIUzI1NiJ9.eyJ1c2VySWQiOiJ1LTEifQ.c2lnbmF0dXJlLXZhbHVl rejected",
+   "log": "token [redacted] rejected",
+   "audit": "token eyJhbGciOiJIUzI1NiJ9.eyJ1c2VySWQiOiJ1LTEifQ.c2lnbmF0dXJlLXZhbHVl rejected"
+  },
+  {
+   "text": "eyJhbGciOiJIUzI1NiJ9.eyJ1c2VySWQiOiJ1LTEifQ.c2lnbmF0dXJlLXZhbHVl.more",
+   "log": "[redacted].more",
+   "audit": "eyJhbGciOiJIUzI1NiJ9.eyJ1c2VySWQiOiJ1LTEifQ.c2lnbmF0dXJlLXZhbHVl.more"
+  },
+  {
+   "text": "eyJhbGciOiJIUzI1NiJ9.eyJ1c2VySWQiOiJ1LTEifQ.c2lnbmF0dXJlLXZhbHVl,eyJhbGciOiJIUzI1NiJ9.eyJ1c2VySWQiOiJ1LTEifQ.c2lnbmF0dXJlLXZhbHVl",
+   "log": "[redacted],[redacted]",
+   "audit": "eyJhbGciOiJIUzI1NiJ9.eyJ1c2VySWQiOiJ1LTEifQ.c2lnbmF0dXJlLXZhbHVl,eyJhbGciOiJIUzI1NiJ9.eyJ1c2VySWQiOiJ1LTEifQ.c2lnbmF0dXJlLXZhbHVl"
+  },
+  {
+   "text": "eyJabc.def.ghi",
+   "log": "eyJabc.def.ghi",
+   "audit": "eyJabc.def.ghi"
+  },
+  {
+   "text": "eyJabcde.fghij",
+   "log": "eyJabcde.fghij",
+   "audit": "eyJabcde.fghij"
+  },
+  {
+   "text": "eyJabcde.fghij.",
+   "log": "[redacted]",
+   "audit": "eyJabcde.fghij."
+  },
+  {
+   "text": "eyJ-eyJabcdefg.hijkl.m",
+   "log": "[redacted]",
+   "audit": "eyJ-eyJabcdefg.hijkl.m"
+  },
+  {
+   "text": "xeyJabcde.fghij.k",
+   "log": "xeyJabcde.fghij.k",
+   "audit": "xeyJabcde.fghij.k"
+  },
+  {
+   "text": "x-eyJabcde.fghij.k",
+   "log": "x-[redacted]",
+   "audit": "x-eyJabcde.fghij.k"
+  },
+  {
+   "text": "eyJaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "log": "eyJaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "audit": "eyJaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  {
+   "text": "/api/x?email=meera@example.com&n=1",
+   "log": "/api/x?email=[redacted]&n=1",
+   "audit": "/***a@example.com&n=1"
+  },
+  {
+   "text": "/api/x?email=meera%40example.com",
+   "log": "/api/x?email=meera%40example.com",
+   "audit": "/api/x?email=meera%40example.com"
+  },
+  {
+   "text": "/api/public/psychologists?list=booking&page=2",
+   "log": "/api/public/psychologists?list=booking&page=2",
+   "audit": "/api/public/psychologists?list=booking&page=2"
+  },
+  {
+   "text": "https://koott.example/reset?token=eyJhbGciOiJIUzI1NiJ9.eyJ1c2VySWQiOiJ1LTEifQ.c2lnbmF0dXJlLXZhbHVl",
+   "log": "https://koott.example/reset?token=[redacted]",
+   "audit": "https://koott.example/reset?token=eyJhbGciOiJIUzI1NiJ9.eyJ1c2VySWQiOiJ1LTEifQ.c2lnbmF0dXJlLXZhbHVl"
+  },
+  {
+   "text": "GET /api/sessions/0e2e0000-0000-4000-8000-0000000000b1 200 35ms",
+   "log": "GET /api/sessions/0e2e0000-0000-4000-8000-0000000000b1 200 35ms",
+   "audit": "GET /api/sessions/0e2e0000-0000-4000-8000-0000000000b1 200 35ms"
+  },
+  {
+   "text": "order_NkR4x7yZpQ1abc",
+   "log": "order_NkR4x7yZpQ1abc",
+   "audit": "order_NkR4x7yZpQ1abc"
+  },
+  {
+   "text": "pay_NkR4x7yZpQ1abc",
+   "log": "pay_NkR4x7yZpQ1abc",
+   "audit": "pay_NkR4x7yZpQ1abc"
+  },
+  {
+   "text": "cus_00000000000001",
+   "log": "cus_00000000000001",
+   "audit": "cus_00000000000001"
+  },
+  {
+   "text": "rzp_test_journey",
+   "log": "rzp_test_journey",
+   "audit": "rzp_test_journey"
+  },
+  {
+   "text": "✅ Razorpay Success Response received: { razorpay_order_id: 'order_1', razorpay_payment_id: 'pay_1', has_signature: true }",
+   "log": "✅ Razorpay Success Response received: { razorpay_order_id: 'order_1', razorpay_payment_id: 'pay_1', has_signature: true }",
+   "audit": "✅ Razorpay Success Response received: { razorpay_order_id: 'order_1', razorpay_payment_id: 'pay_1', has_signature: true }"
+  },
+  {
+   "text": "🔍 Looking up payment record for order: order_1",
+   "log": "🔍 Looking up payment record for order: order_1",
+   "audit": "🔍 Looking up payment record for order: order_1"
+  },
+  {
+   "text": "duplicate key value violates unique constraint \"users_email_key\" Key (email)=(meera@example.com) already exists.",
+   "log": "duplicate key value violates unique constraint \"users_email_key\" Key (email)=([redacted]) already exists.",
+   "audit": "duplicate key value violates unique constraint \"users_email_key\" Key (email)=(meera@example.com) already exists."
+  },
+  {
+   "text": "TypeError: Cannot read properties of undefined (reading 'id')\n    at handler (/app/controllers/x.js:10:15)\n    at process.processTicksAndRejections (node:internal/process/task_queues:105:5)",
+   "log": "TypeError: Cannot read properties of undefined (reading 'id')\n    at handler (/app/controllers/x.js:10:15)\n    at process.processTicksAndRejections (node:internal/process/task_queues:105:5)",
+   "audit": "TypeError: Cannot read properties of undefined (reading 'id')\n    at handler (/app/controllers/x.js:10:15)\n    at process.processTicksAndRejections (node:internal/process/task_queues:105:5)"
+  },
+  {
+   "text": "JSON {\"email\":\"meera@example.com\",\"phone\":\"+91 98765 43210\"}",
+   "log": "JSON {\"email\":\"[redacted]\",\"phone\":\"[redacted]\"}",
+   "audit": "JSON {\"email\":\"meera@example.com\",\"phone\":\"+91 98765 43210\"}"
+  },
+  {
+   "text": "10.0.0.1",
+   "log": "10.0.0.1",
+   "audit": "10.0.xxx.xxx"
+  },
+  {
+   "text": "198.51.100.7",
+   "log": "198.51.100.7",
+   "audit": "198.51.xxx.xxx"
+  },
+  {
+   "text": "255.255.255.255",
+   "log": "255.255.255.255",
+   "audit": "255.255.xxx.xxx"
+  },
+  {
+   "text": "1.2.3",
+   "log": "1.2.3",
+   "audit": "1.2.3"
+  },
+  {
+   "text": "::1",
+   "log": "::1",
+   "audit": "::1"
+  },
+  {
+   "text": "2001:db8::1",
+   "log": "2001:db8::1",
+   "audit": "2001:db8::1"
+  },
+  {
+   "text": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+   "log": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+   "audit": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"
+  },
+  {
+   "text": "മലയാളം text 9876543210",
+   "log": "മലയാളം text [redacted]",
+   "audit": "മലയാളം text 9876543210"
+  },
+  {
+   "text": "emoji 🚨 meera@example.com 🚨",
+   "log": "emoji 🚨 [redacted] 🚨",
+   "audit": "emoji 🚨 meera@example.com 🚨"
+  },
+  {
+   "text": "tab\tmeera@example.com\tend",
+   "log": "tab\t[redacted]\tend",
+   "audit": "tab\tmeera@example.com\tend"
+  },
+  {
+   "text": "a@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.com",
+   "log": "[redacted]",
+   "audit": "***@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.com"
+  },
+  {
+   "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "log": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "audit": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  },
+  {
+   "text": "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word meera@example.com",
+   "log": "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word [redacted]",
+   "audit": "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word meera@example.com"
+  },
+  {
+   "text": "meera@example.com, +91 98765 43210; Bearer abc meera@example.com, +91 98765 43210; Bearer abc meera@example.com, +91 98765 43210; Bearer abc meera@example.com, +91 98765 43210; Bearer abc meera@example.com, +91 98765 43210; Bearer abc meera@example.com, +91 98765 43210; Bearer abc meera@example.com, +91 98765 43210; Bearer abc meera@example.com, +91 98765 43210; Bearer abc meera@example.com, +91 98765 43210; Bearer abc meera@example.com, +91 98765 43210; Bearer abc ",
+   "log": "[redacted], [redacted]; Bearer [redacted] [redacted], [redacted]; Bearer [redacted] [redacted], [redacted]; Bearer [redacted] [redacted], [redacted]; Bearer [redacted] [redacted], [redacted]; Bearer [redacted] [redacted], [redacted]; Bearer [redacted] [redacted], [redacted]; Bearer [redacted] [redacted], [redacted]; Bearer [redacted] [redacted], [redacted]; Bearer [redacted] [redacted], [redacted]; Bearer [redacted] ",
+   "audit": "meera@example.com, +91 98765 43210; Bearer abc meera@example.com, +91 98765 43210; Bearer abc meera@example.com, +91 98765 43210; Bearer abc meera@example.com, +91 98765 43210; Bearer abc meera@example.com, +91 98765 43210; Bearer abc meera@example.com, +91 98765 43210; Bearer abc meera@example.com, +91 98765 43210; Bearer abc meera@example.com, +91 98765 43210; Bearer abc meera@example.com, +91 98765 43210; Bearer abc meera@example.com, +91 98765 43210; Bearer abc "
+  }
+ ],
+ "values": [
+  {
+   "value": {
+    "password": "Hunter2-Secret-Pass"
+   },
+   "log": {
+    "password": "[redacted]"
+   },
+   "audit": {
+    "password": "[REDACTED]"
+   }
+  },
+  {
+   "value": {
+    "access_token": "t",
+    "refreshToken": "t"
+   },
+   "log": {
+    "access_token": "[redacted]",
+    "refreshToken": "[redacted]"
+   },
+   "audit": {
+    "access_token": "[REDACTED]",
+    "refreshToken": "[REDACTED]"
+   }
+  },
+  {
+   "value": {
+    "headers": {
+     "authorization": "Bearer eyJhbGciOiJIUzI1NiJ9.eyJ1c2VySWQiOiJ1LTEifQ.c2lnbmF0dXJlLXZhbHVl",
+     "cookie": "koott_session=s%3Av"
+    }
+   },
+   "log": {
+    "headers": {
+     "authorization": "[redacted]",
+     "cookie": "[redacted]"
+    }
+   },
+   "audit": {
+    "headers": {
+     "authorization": "Bearer eyJhbGciOiJIUzI1NiJ9.eyJ1c2VySWQiOiJ1LTEifQ.c2lnbmF0dXJlLXZhbHVl",
+     "cookie": "koott_session=s%3Av"
+    }
+   }
+  },
+  {
+   "value": {
+    "otp": 482913,
+    "otp_code": "482913"
+   },
+   "log": {
+    "otp": "[redacted]",
+    "otp_code": "[redacted]"
+   },
+   "audit": {
+    "otp": 482913,
+    "otp_code": "482913"
+   }
+  },
+  {
+   "value": {
+    "clientPhone": "9876543210",
+    "phone": "+91 98765 43210"
+   },
+   "log": {
+    "clientPhone": "[redacted]",
+    "phone": "[redacted]"
+   },
+   "audit": {
+    "clientPhone": "9876543210",
+    "phone": "+91 98765 43210"
+   }
+  },
+  {
+   "value": {
+    "email": "meera@example.com",
+    "user_email": "meera@example.com",
+    "user_email2": "a@b",
+    "e_mail": "me@example.com",
+    "emails": [
+     "a@b.co"
+    ]
+   },
+   "log": {
+    "email": "[redacted]",
+    "user_email": "[redacted]",
+    "user_email2": "a@b",
+    "e_mail": "[redacted]",
+    "emails": "[redacted]"
+   },
+   "audit": {
+    "email": "m***a@example.com",
+    "user_email": "m***a@example.com",
+    "user_email2": "***@b",
+    "e_mail": "***@example.com",
+    "emails": "[REDACTED]"
+   }
+  },
+  {
+   "value": {
+    "body": {
+     "anything": "free text",
+     "count": 3
+    }
+   },
+   "log": {
+    "body": "[redacted]"
+   },
+   "audit": {
+    "body": {
+     "anything": "free text",
+     "count": 3
+    }
+   }
+  },
+  {
+   "value": {
+    "a": {
+     "b": {
+      "c": {
+       "d": {
+        "e": {
+         "password": "x",
+         "list": [
+          {
+           "email": "a@b.co"
+          },
+          {
+           "phone": "9876543210"
+          }
+         ]
+        }
+       }
+      }
+     }
+    }
+   },
+   "log": {
+    "a": {
+     "b": {
+      "c": {
+       "d": {
+        "e": {
+         "password": "[redacted]",
+         "list": [
+          {
+           "email": "[redacted]"
+          },
+          {
+           "phone": "[redacted]"
+          }
+         ]
+        }
+       }
+      }
+     }
+    }
+   },
+   "audit": {
+    "a": {
+     "b": {
+      "c": {
+       "d": {
+        "e": {
+         "password": "[REDACTED]",
+         "list": [
+          {
+           "email": "***@b.co"
+          },
+          {
+           "phone": "9876543210"
+          }
+         ]
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "value": {
+    "sessionId": "s-1",
+    "status": "paid",
+    "has_password": true,
+    "amount": 1500,
+    "token": null,
+    "nothing": null
+   },
+   "log": {
+    "sessionId": "s-1",
+    "status": "paid",
+    "has_password": true,
+    "amount": 1500,
+    "token": null,
+    "nothing": null
+   },
+   "audit": {
+    "sessionId": "s-1",
+    "status": "paid",
+    "has_password": "[REDACTED]",
+    "amount": 1500,
+    "token": "[REDACTED]",
+    "nothing": null
+   }
+  },
+  {
+   "value": {
+    "err": {
+     "name": "TypeError",
+     "message": "No client for meera@example.com",
+     "code": "23505"
+    }
+   },
+   "log": {
+    "err": {
+     "name": "TypeError",
+     "message": "No client for [redacted]",
+     "code": "23505"
+    }
+   },
+   "audit": {
+    "err": {
+     "name": "TypeError",
+     "message": "No client for meera@example.com",
+     "code": "23505"
+    }
+   }
+  },
+  {
+   "value": {
+    "name": "Meera",
+    "cause": {
+     "name": "Error"
+    },
+    "error": {
+     "name": "RangeError"
+    }
+   },
+   "log": {
+    "name": "[redacted]",
+    "cause": {
+     "name": "Error"
+    },
+    "error": {
+     "name": "RangeError"
+    }
+   },
+   "audit": {
+    "name": "Meera",
+    "cause": {
+     "name": "Error"
+    },
+    "error": {
+     "name": "RangeError"
+    }
+   }
+  },
+  {
+   "value": {
+    "ip": "10.1.2.3",
+    "ip_address": "198.51.100.7",
+    "req_ip": "::1",
+    "description": "to a recipient",
+    "details": {
+     "ip": "x",
+     "tip": 5
+    }
+   },
+   "log": {
+    "ip": "10.1.2.3",
+    "ip_address": "198.51.100.7",
+    "req_ip": "::1",
+    "description": "to a recipient",
+    "details": {
+     "ip": "x",
+     "tip": 5
+    }
+   },
+   "audit": {
+    "ip": "10.1.xxx.xxx",
+    "ip_address": "198.51.xxx.xxx",
+    "req_ip": "xxx.xxx.xxx.xxx",
+    "description": "xxx.xxx.xxx.xxx",
+    "details": {
+     "ip": "xxx.xxx.xxx.xxx",
+     "tip": "xxx.xxx.xxx.xxx"
+    }
+   }
+  },
+  {
+   "value": {
+    "user_id": "u-1",
+    "user_role": "admin",
+    "action": "LOGIN_SUCCESS",
+    "resource": "user",
+    "endpoint": "/api/auth/login?x=1",
+    "details": {
+     "note": "call meera@example.com on 9876543210",
+     "who": "meera@example.com",
+     "from": "10.1.2.3",
+     "requestId": "r-1"
+    },
+    "user_agent": "Mozilla/5.0",
+    "timestamp": "2026-12-23T00:00:00.000Z"
+   },
+   "log": {
+    "user_id": "u-1",
+    "user_role": "admin",
+    "action": "LOGIN_SUCCESS",
+    "resource": "user",
+    "endpoint": "/api/auth/login?x=1",
+    "details": {
+     "note": "call [redacted] on [redacted]",
+     "who": "[redacted]",
+     "from": "10.1.2.3",
+     "requestId": "r-1"
+    },
+    "user_agent": "Mozilla/5.0",
+    "timestamp": "2026-12-23T00:00:00.000Z"
+   },
+   "audit": {
+    "user_id": "[REDACTED]",
+    "user_role": "admin",
+    "action": "LOGIN_SUCCESS",
+    "resource": "user",
+    "endpoint": "/api/auth/login?x=1",
+    "details": {
+     "note": "call meera@example.com on 9876543210",
+     "who": "m***a@example.com",
+     "from": "10.1.xxx.xxx",
+     "requestId": "r-1"
+    },
+    "user_agent": "Mozilla/5.0",
+    "timestamp": "2026-12-23T00:00:00.000Z"
+   }
+  },
+  {
+   "value": [
+    1,
+    "a@b.co",
+    null,
+    true,
+    [
+     [
+      "9876543210"
+     ]
+    ]
+   ],
+   "log": [
+    1,
+    "[redacted]",
+    null,
+    true,
+    [
+     [
+      "[redacted]"
+     ]
+    ]
+   ],
+   "audit": [
+    1,
+    "***@b.co",
+    null,
+    true,
+    [
+     [
+      "9876543210"
+     ]
+    ]
+   ]
+  },
+  {
+   "value": {
+    "one": {
+     "two": {
+      "three": {
+       "four": {
+        "five": {
+         "six": {
+          "seven": {
+           "eight": {
+            "nine": {
+             "ten": {
+              "eleven": "deep"
+             }
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   },
+   "log": {
+    "one": {
+     "two": {
+      "three": {
+       "four": {
+        "five": {
+         "six": {
+          "seven": {
+           "eight": {
+            "nine": {
+             "ten": {
+              "eleven": "deep"
+             }
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   },
+   "audit": {
+    "one": {
+     "two": {
+      "three": {
+       "four": {
+        "five": {
+         "six": {
+          "seven": {
+           "eight": {
+            "nine": {
+             "ten": "[MAX_DEPTH]"
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "value": {
+    "meera@example.com": 1,
+    "Content-Type": "x",
+    "x-koott-relay": "s",
+    "jobName": "reminders",
+    "eventName": "e",
+    "firstName": "M"
+   },
+   "log": {
+    "meera@example.com": 1,
+    "Content-Type": "x",
+    "x-koott-relay": "[redacted]",
+    "jobName": "reminders",
+    "eventName": "e",
+    "firstName": "[redacted]"
+   },
+   "audit": {
+    "meera@example.com": 1,
+    "Content-Type": "x",
+    "x-koott-relay": "s",
+    "jobName": "reminders",
+    "eventName": "e",
+    "firstName": "M"
+   }
+  },
+  {
+   "value": {
+    "user_email": "ab@example.com"
+   },
+   "log": {
+    "user_email": "[redacted]"
+   },
+   "audit": {
+    "user_email": "***@example.com"
+   }
+  },
+  {
+   "value": {
+    "user_email": "a@b@c.com"
+   },
+   "log": {
+    "user_email": "[redacted]"
+   },
+   "audit": {
+    "user_email": "***@***"
+   }
+  },
+  {
+   "value": {
+    "user_email": 7
+   },
+   "log": {
+    "user_email": "[redacted]"
+   },
+   "audit": {
+    "user_email": "[REDACTED]"
+   }
+  },
+  {
+   "value": {
+    "list": [
+     {
+      "id": 0,
+      "when": "2026-12-23"
+     },
+     {
+      "id": 1,
+      "when": "2026-12-23"
+     },
+     {
+      "id": 2,
+      "when": "2026-12-23"
+     },
+     {
+      "id": 3,
+      "when": "2026-12-23"
+     },
+     {
+      "id": 4,
+      "when": "2026-12-23"
+     },
+     {
+      "id": 5,
+      "when": "2026-12-23"
+     },
+     {
+      "id": 6,
+      "when": "2026-12-23"
+     },
+     {
+      "id": 7,
+      "when": "2026-12-23"
+     },
+     {
+      "id": 8,
+      "when": "2026-12-23"
+     },
+     {
+      "id": 9,
+      "when": "2026-12-23"
+     },
+     {
+      "id": 10,
+      "when": "2026-12-23"
+     },
+     {
+      "id": 11,
+      "when": "2026-12-23"
+     }
+    ]
+   },
+   "log": {
+    "list": [
+     {
+      "id": 0,
+      "when": "2026-12-23"
+     },
+     {
+      "id": 1,
+      "when": "2026-12-23"
+     },
+     {
+      "id": 2,
+      "when": "2026-12-23"
+     },
+     {
+      "id": 3,
+      "when": "2026-12-23"
+     },
+     {
+      "id": 4,
+      "when": "2026-12-23"
+     },
+     {
+      "id": 5,
+      "when": "2026-12-23"
+     },
+     {
+      "id": 6,
+      "when": "2026-12-23"
+     },
+     {
+      "id": 7,
+      "when": "2026-12-23"
+     },
+     {
+      "id": 8,
+      "when": "2026-12-23"
+     },
+     {
+      "id": 9,
+      "when": "2026-12-23"
+     },
+     {
+      "id": 10,
+      "when": "2026-12-23"
+     },
+     {
+      "id": 11,
+      "when": "2026-12-23"
+     }
+    ]
+   },
+   "audit": {
+    "list": [
+     {
+      "id": 0,
+      "when": "2026-12-23"
+     },
+     {
+      "id": 1,
+      "when": "2026-12-23"
+     },
+     {
+      "id": 2,
+      "when": "2026-12-23"
+     },
+     {
+      "id": 3,
+      "when": "2026-12-23"
+     },
+     {
+      "id": 4,
+      "when": "2026-12-23"
+     },
+     {
+      "id": 5,
+      "when": "2026-12-23"
+     },
+     {
+      "id": 6,
+      "when": "2026-12-23"
+     },
+     {
+      "id": 7,
+      "when": "2026-12-23"
+     },
+     {
+      "id": 8,
+      "when": "2026-12-23"
+     },
+     {
+      "id": 9,
+      "when": "2026-12-23"
+     },
+     {
+      "id": 10,
+      "when": "2026-12-23"
+     },
+     {
+      "id": 11,
+      "when": "2026-12-23"
+     }
+    ]
+   }
+  },
+  {
+   "value": {},
+   "log": {},
+   "audit": {}
+  },
+  {
+   "value": [],
+   "log": [],
+   "audit": []
+  }
+ ]
+}

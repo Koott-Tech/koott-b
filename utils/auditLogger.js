@@ -8,14 +8,18 @@
 const { supabaseAdmin } = require('../config/supabase');
 const env = require('../config/env');
 const auditActions = require('./auditActions');
+const { LIMITS, redactText, newBudget, takeText, copyWithin, fitText } = require('./redact');
 
 /**
  * Redact PII from audit log object
  * @param {Object} auditLog - Audit log object
  * @returns {Object} Redacted audit log
+ *
+ * Bounded like every log line (story 5.9): utils/redact.js LIMITS. A text over the limit is
+ * redacted as a log text is and cut with a mark, never passed on unchecked.
  */
 // Recursive PII redaction function
-function redactPII(obj, depth = 0, visited = new WeakSet()) {
+function redactPII(obj, depth = 0, visited = new WeakSet(), budget = newBudget()) {
   // Prevent infinite recursion
   if (depth > 10) return '[MAX_DEPTH]';
   
@@ -26,8 +30,10 @@ function redactPII(obj, depth = 0, visited = new WeakSet()) {
   if (typeof obj !== 'object') {
     // Check if string looks like email or IP
     if (typeof obj === 'string') {
-      // Email pattern
-      if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(obj)) {
+      const max = takeText(obj, budget);
+      if (obj.length > max) return redactText(obj, max);
+      // Email pattern (the domain's first dot is found once: trying every dot is slow)
+      if (/^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/.test(obj)) {
         const emailParts = obj.split('@');
         if (emailParts.length === 2) {
           const local = emailParts[0];
@@ -57,49 +63,51 @@ function redactPII(obj, depth = 0, visited = new WeakSet()) {
   
   // Handle arrays
   if (Array.isArray(obj)) {
-    return obj.map(item => redactPII(item, depth + 1, visited));
+    return copyWithin(obj, budget, (item, _, room) => redactPII(item, depth + 1, visited, room));
   }
   
   // Handle objects
-  const redacted = {};
   const sensitiveKeys = ['user_email', 'email', 'ip_address', 'ip', 'user_id', 'password', 'token', 'secret'];
   
-  for (const [key, value] of Object.entries(obj)) {
+  return copyWithin(obj, budget, (value, key, room) => {
     const lowerKey = key.toLowerCase();
-    if (sensitiveKeys.some(sk => lowerKey.includes(sk.toLowerCase()))) {
-      // Redact sensitive keys
-      if (lowerKey.includes('email')) {
-        if (typeof value === 'string' && value.includes('@')) {
-          const emailParts = value.split('@');
-          if (emailParts.length === 2) {
-            const local = emailParts[0];
-            const maskedLocal = local.length > 2 
-              ? local.substring(0, 1) + '***' + local.substring(local.length - 1)
-              : '***';
-            redacted[key] = `${maskedLocal}@${emailParts[1]}`;
-          } else {
-            redacted[key] = '***@***';
-          }
-        } else {
-          redacted[key] = '[REDACTED]';
-        }
-      } else if (lowerKey.includes('ip')) {
-        if (typeof value === 'string' && /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(value)) {
-          const ipParts = value.split('.');
-          redacted[key] = `${ipParts[0]}.${ipParts[1]}.xxx.xxx`;
-        } else {
-          redacted[key] = 'xxx.xxx.xxx.xxx';
-        }
-      } else {
-        redacted[key] = '[REDACTED]';
-      }
-    } else {
+    if (!sensitiveKeys.some(sk => lowerKey.includes(sk.toLowerCase()))) {
       // Recursively redact nested objects
-      redacted[key] = redactPII(value, depth + 1, visited);
+      return redactPII(value, depth + 1, visited, room);
     }
-  }
-  
-  return redacted;
+    // Redact sensitive keys
+    if (lowerKey.includes('email')) {
+      if (typeof value !== 'string' || value.length > takeText(value, room) || !value.includes('@')) return '[REDACTED]';
+      const emailParts = value.split('@');
+      if (emailParts.length !== 2) return '***@***';
+      const local = emailParts[0];
+      const maskedLocal = local.length > 2 
+        ? local.substring(0, 1) + '***' + local.substring(local.length - 1)
+        : '***';
+      return `${maskedLocal}@${emailParts[1]}`;
+    }
+    if (lowerKey.includes('ip')) {
+      if (typeof value === 'string' && /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(value)) {
+        const ipParts = value.split('.');
+        return `${ipParts[0]}.${ipParts[1]}.xxx.xxx`;
+      }
+      return 'xxx.xxx.xxx.xxx';
+    }
+    return '[REDACTED]';
+  });
+}
+
+/**
+ * One console line: the label and the redacted value as JSON. When it is longer than a log
+ * line may be, the long values get less room, so that the address, the browser and the time
+ * behind a long `details` stay in it.
+ */
+function writeRedacted(write, label, value) {
+  const max = LIMITS.text - label.length - 1;
+  const render = (budget) => JSON.stringify(redactPII(value, 0, new WeakSet(), budget), null, 2);
+  const budget = newBudget();
+  const text = render(budget);
+  write(label, budget.over || text.length > max ? fitText(render, max) : text);
 }
 
 class AuditLogger {
@@ -172,7 +180,7 @@ class AuditLogger {
           if (error.code === '23502' && error.message.includes('user_id')) {
             // user_id is required but we don't have it (failed login attempt)
             // Log to console for security monitoring, but don't fail the request
-            const redacted = redactPII({
+            writeRedacted(console.warn, '⚠️ Audit log skipped (null user_id):', {
               action,
               user_email: userEmail,
               user_role: userRole,
@@ -180,7 +188,6 @@ class AuditLogger {
               ip_address: ip,
               reason: 'user_id is null (failed authentication attempt)'
             });
-            console.warn('⚠️ Audit log skipped (null user_id):', JSON.stringify(redacted, null, 2));
             // Return success since we've logged it to console
             return { success: true, loggedToConsole: true };
           }
@@ -188,18 +195,15 @@ class AuditLogger {
           // Table might not exist - this is a critical security issue
           if (error.code === '42P01') { // Table doesn't exist
             console.error('🚨 CRITICAL: audit_logs table not found! Run migration: create_audit_logs_table.sql');
-            const redacted = redactPII(auditLog);
-            console.error('🚨 Audit log (console only, redacted):', JSON.stringify(redacted, null, 2));
+            writeRedacted(console.error, '🚨 Audit log (console only, redacted):', auditLog);
             // Don't throw - allow request to continue, but log critical error
             // In production, you might want to send alert to monitoring system
             return { success: false, error: 'Audit logs table not found', fallbackLogged: true };
           } else {
             // Other database errors - log and alert
             console.error('🚨 CRITICAL: Failed to write audit log:', error.message || error);
-            const redacted = redactPII(auditLog);
-            const redactedError = redactPII(error);
-            console.error('🚨 Audit log (console only, redacted):', JSON.stringify(redacted, null, 2));
-            console.error('🚨 Error details (redacted):', JSON.stringify(redactedError, null, 2));
+            writeRedacted(console.error, '🚨 Audit log (console only, redacted):', auditLog);
+            writeRedacted(console.error, '🚨 Error details (redacted):', error);
             // Consider sending alert to monitoring system
             return { success: false, error: error.message || 'Failed to write audit log', fallbackLogged: true };
           }
@@ -211,10 +215,8 @@ class AuditLogger {
       } catch (dbError) {
         // Critical error - log and alert
         console.error('🚨 CRITICAL: Exception writing audit log:', dbError.message || dbError);
-        const redacted = redactPII(auditLog);
-        const redactedError = redactPII(dbError);
-        console.error('🚨 Audit log (console only, redacted):', JSON.stringify(redacted, null, 2));
-        console.error('🚨 Error details (redacted):', JSON.stringify(redactedError, null, 2));
+        writeRedacted(console.error, '🚨 Audit log (console only, redacted):', auditLog);
+        writeRedacted(console.error, '🚨 Error details (redacted):', dbError);
         // In production, send alert to monitoring system
         // Don't throw - allow request to continue, but ensure monitoring is aware
         return { success: false, error: dbError.message || 'Exception writing audit log', fallbackLogged: true };

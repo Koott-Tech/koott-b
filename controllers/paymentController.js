@@ -1593,6 +1593,9 @@ const handlePaymentSuccess = async (req, res) => {
     
     const razorpayConfig = getRazorpayConfig();
     const params = req.body;
+    // Anyone can post here, and what they send is logged before it is checked: a text as it
+    // is (utils/redact.js cuts a long one), a list or an object only as '[not a text]'.
+    const forLog = (id) => (id !== null && typeof id === 'object' ? '[not a text]' : id);
     
     // Log payment success callback received (before we have clientId from payment record)
     await userInteractionLogger.logInteraction({
@@ -1601,15 +1604,15 @@ const handlePaymentSuccess = async (req, res) => {
       action: 'payment_success_callback',
       status: 'received',
       details: {
-        razorpayOrderId: params?.razorpay_order_id,
-        razorpayPaymentId: params?.razorpay_payment_id,
+        razorpayOrderId: forLog(params?.razorpay_order_id),
+        razorpayPaymentId: forLog(params?.razorpay_payment_id),
         hasSignature: !!params?.razorpay_signature
       }
     });
 
     console.log('✅ Razorpay Success Response received:', {
-      razorpay_order_id: params?.razorpay_order_id,
-      razorpay_payment_id: params?.razorpay_payment_id,
+      razorpay_order_id: forLog(params?.razorpay_order_id),
+      razorpay_payment_id: forLog(params?.razorpay_payment_id),
       has_signature: !!params?.razorpay_signature
     });
 
@@ -1627,7 +1630,7 @@ const handlePaymentSuccess = async (req, res) => {
     // Find payment record by Razorpay order ID
     // Use FOR UPDATE lock in PostgreSQL to prevent concurrent processing
     // Note: Supabase doesn't support FOR UPDATE directly, so we'll use atomic updates instead
-    console.log('🔍 Looking up payment record for order:', razorpay_order_id);
+    console.log('🔍 Looking up payment record for order:', forLog(razorpay_order_id));
     // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
     const { data: paymentRecord, error: paymentError } = await supabaseAdmin
       .from('payments')
@@ -1649,7 +1652,7 @@ const handlePaymentSuccess = async (req, res) => {
         action: 'payment_record_lookup',
         status: 'failure',
         details: {
-          razorpayOrderId: razorpay_order_id,
+          razorpayOrderId: forLog(razorpay_order_id),
           errorCode: paymentError.code,
           errorMessage: paymentError.message
         },
@@ -1664,7 +1667,7 @@ const handlePaymentSuccess = async (req, res) => {
     }
 
     if (!paymentRecord) {
-      console.error('❌ Payment record not found for order:', razorpay_order_id);
+      console.error('❌ Payment record not found for order:', forLog(razorpay_order_id));
       console.error('   No error returned, but paymentRecord is null/undefined');
       
       // Log payment record not found
@@ -1674,7 +1677,7 @@ const handlePaymentSuccess = async (req, res) => {
         action: 'payment_record_lookup',
         status: 'failure',
         details: {
-          razorpayOrderId: razorpay_order_id,
+          razorpayOrderId: forLog(razorpay_order_id),
           errorMessage: 'Payment record not found (null/undefined)'
         },
         error: new Error('Payment record not found')
@@ -1697,7 +1700,7 @@ const handlePaymentSuccess = async (req, res) => {
     // Verify payment signature
     console.log('🔍 Verifying payment signature...');
     console.log('   Order ID:', razorpay_order_id);
-    console.log('   Payment ID:', razorpay_payment_id);
+    console.log('   Payment ID:', forLog(razorpay_payment_id));
     console.log('   Has signature:', !!razorpay_signature);
     console.log('   Has key secret:', !!razorpayConfig.keySecret);
     
@@ -1723,7 +1726,7 @@ const handlePaymentSuccess = async (req, res) => {
         status: 'failure',
         details: {
           razorpayOrderId: razorpay_order_id,
-          razorpayPaymentId: razorpay_payment_id,
+          razorpayPaymentId: forLog(razorpay_payment_id),
           paymentId: paymentRecord.id,
           errorType: 'signature_verification_exception',
           errorMessage: sigError.message
@@ -1750,7 +1753,7 @@ const handlePaymentSuccess = async (req, res) => {
       status: isValidSignature ? 'success' : 'failure',
       details: {
         razorpayOrderId: razorpay_order_id,
-        razorpayPaymentId: razorpay_payment_id,
+        razorpayPaymentId: forLog(razorpay_payment_id),
         paymentId: paymentRecord.id
       }
     });

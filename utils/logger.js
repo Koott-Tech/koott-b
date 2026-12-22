@@ -27,7 +27,7 @@ const env = require('../config/env');
 const util = require('util');
 const { AsyncLocalStorage } = require('async_hooks');
 const pino = require('pino');
-const { redactValue, redactText, errorToObject } = require('./redact');
+const { LIMITS, redactValue, redactText, errorToObject, fitText, redactParts } = require('./redact');
 
 const LEVELS = ['trace', 'debug', 'info', 'warn', 'error', 'fatal', 'silent'];
 const levelFromEnv = () => {
@@ -116,10 +116,11 @@ let originals = null;
 function logConsoleArgs(level, args) {
   const errIndex = args.findIndex((a) => a instanceof Error);
   const err = errIndex >= 0 ? args[errIndex] : undefined;
-  const rest = args
-    .filter((_, i) => i !== errIndex)
-    .map((a) => (a && typeof a === 'object' ? redactValue(a) : a));
-  let msg = rest.length ? util.formatWithOptions({ depth: 6, breakLength: Infinity, compact: true }, ...rest) : '';
+  const rest = args.filter((_, i) => i !== errIndex);
+  const format = (parts) => util.formatWithOptions({ depth: 6, breakLength: Infinity, compact: true }, ...parts);
+  let msg = rest.length ? format(rest.map((a) => (a && typeof a === 'object' ? redactValue(a) : a))) : '';
+  // Over the limit, redactText would cut off the end: the long values get less room instead.
+  if (msg.length > LIMITS.text) msg = fitText((budget) => format(redactParts(rest, budget)));
   if (!msg && err) msg = err.message;
   if (err) logger[level]({ err }, '%s', msg);
   else logger[level]('%s', msg);

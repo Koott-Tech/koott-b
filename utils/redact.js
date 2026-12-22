@@ -12,9 +12,34 @@
  * (has_password: true says nothing), so are null and undefined.
  *
  * Used by utils/logger.js for every line it writes; nothing here writes anything.
+ *
+ * Bounded work (story 5.9). A visitor can put a long value in a log line (an address, an
+ * order id), and Node answers nobody else while a line is made, so:
+ *   - every pattern here takes time in step with the text's length, never with its square;
+ *   - LIMITS caps one text, one key and one whole value. What is over is left out, never
+ *     passed on unchecked, and '[cut: ...]' stands in its place. cutText() cuts before an
+ *     email address, phone number or token that stands across the cut.
+ *   - a line over the limits keeps its short facts: the long values get less room.
+ * __tests__/redactLongText.test.js times every pattern in this file and utils/auditLogger.js,
+ * and fails on one it does not know.
  */
 
 const REDACTED = '[redacted]';
+
+const LIMITS = Object.freeze({
+  text: 20000, // characters of one text
+  key: 256, // characters of one key
+  totalText: 60000, // characters of all keys and texts in one value
+  totalItems: 3000, // fields and list items in one value, at any depth
+});
+const CUT_ITEMS = '[cut: too many values to check]';
+const CUT_KEY = '[cut]';
+// A line over the limits is made again with less room (redactValue, fitText):
+const LESS_ROOM = { items: 1000, fair: true };
+const ROOMS = [{ text: 9000, items: 500 }, { text: 4000, items: 200 }, { text: 1000, items: 50 }];
+const SHORT_TEXT = 200; // characters of a text that counts as a short fact
+const MAX_SHARES = 8; // long values that share what is left at one time
+const SEAM = 64; // characters read on each side of the seam between two parts of a message
 
 // Words that make a key sensitive wherever they appear in it (otp_code, clientPhone,
 // x-koott-relay is matched whole below).
@@ -23,6 +48,9 @@ const SENSITIVE_WORDS = new Set([
   'authorization', 'cookie', 'cookies', 'otp', 'phone', 'phones', 'mobile', 'whatsapp',
   'email', 'emails', 'credential', 'credentials', 'apikey', 'signature',
 ]);
+// The same words, found anywhere: a key without one is not split into words at all. Most keys
+// have none, and splitting is most of the work. A test keeps the two lists the same.
+const MAY_HOLD_WORD = /password|passwd|pwd|secret|token|authorization|cookie|otp|phone|mobile|whatsapp|email|credential|apikey|signature/;
 // Whole keys (letters and digits only, lower case) that are sensitive.
 const SENSITIVE_KEYS = new Set([
   'body', 'reqbody', 'requestbody', 'rawbody', 'payload', 'setcookie', 'xkoottrelay',
@@ -49,24 +77,46 @@ function isSensitiveKey(key, parentKey) {
   // else (a person's name) does not.
   if (flat === 'name' && /^(err|error|cause)$/i.test(String(parentKey || ''))) return false;
   if (SENSITIVE_KEYS.has(flat)) return true;
-  return keyWords(key).some((w) => SENSITIVE_WORDS.has(w));
+  return MAY_HOLD_WORD.test(flat) && keyWords(key).some((w) => SENSITIVE_WORDS.has(w));
 }
 
-const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+// EMAIL and JWT take a whole run of letters in one step, with or without the rest of an
+// address or token after it; only a run that has the rest is replaced. Looking for the rest
+// from every letter of the run is what made a long run slow.
+const EMAIL = /[A-Za-z0-9._%+-]+(@[A-Za-z0-9.-]+\.[A-Za-z]{2,})?/g;
 const BEARER = /\b(Bearer|Basic)\s+[A-Za-z0-9\-._~+/]+=*/gi;
-const JWT = /\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*/g;
+const JWT = /\beyJ[A-Za-z0-9_-]{5,}(\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*)?/g;
 // 10 to 15 digits, optionally with a leading + and single spaces / hyphens between groups
 // (+91 98765 43210, 98765-43210, 919876543210). Not part of a longer word, id, decimal or
 // date-time: "2026-12-11 10:00" has a ':' after it, a UUID's groups have hex letters.
 const PHONE = /(?<![\w.:/-])\+?\d(?:[ -]?\d){9,14}(?![\w:]|[./-]\w)/g;
 
-function redactText(s) {
+// Every character an email address or a token is made of, and those of a phone number.
+const WORD_CHAR = /[A-Za-z0-9._%+\-@~/=]/;
+const PHONE_CHAR = /[\d\s+-]/;
+
+/**
+ * A text over `max` characters: its start, less whatever may be the first part of an email
+ * address, a phone number or a token that goes on after the cut, then the mark. Walks back
+ * one character at a time: a pattern ending in $ would be slow here.
+ */
+function cutText(s, max = LIMITS.text) {
+  if (s.length <= max) return s;
+  let end = max;
+  while (end > 0 && WORD_CHAR.test(s[end - 1])) end -= 1;
+  while (end > 0 && PHONE_CHAR.test(s[end - 1])) end -= 1;
+  return `${s.slice(0, end)}[cut: ${s.length} characters, too long to check]`;
+}
+
+const replaceAll = (s) => s
+  .replace(BEARER, (m, scheme) => `${scheme} ${REDACTED}`)
+  .replace(JWT, (m, rest) => (rest ? REDACTED : m))
+  .replace(EMAIL, (m, rest) => (rest ? REDACTED : m))
+  .replace(PHONE, REDACTED);
+
+function redactText(s, max = LIMITS.text) {
   if (typeof s !== 'string' || s === '') return s;
-  return s
-    .replace(BEARER, (m, scheme) => `${scheme} ${REDACTED}`)
-    .replace(JWT, REDACTED)
-    .replace(EMAIL, REDACTED)
-    .replace(PHONE, REDACTED);
+  return replaceAll(cutText(s, max));
 }
 
 function errorToObject(err) {
@@ -78,26 +128,159 @@ function errorToObject(err) {
   return out;
 }
 
-function redactValue(value, parentKey, depth = 0, seen = new WeakSet()) {
-  if (value === null || value === undefined) return value;
-  if (typeof value === 'string') return redactText(value);
-  if (typeof value !== 'object') return value;
-  if (depth > 10) return '[depth]';
-  if (seen.has(value)) return '[circular]';
-  seen.add(value);
-  if (value instanceof Error) return redactValue(errorToObject(value), 'err', depth + 1, seen);
-  if (value instanceof Date) return value;
-  if (Buffer.isBuffer(value)) return `[buffer ${value.length} bytes]`;
-  if (Array.isArray(value)) return value.map((v) => redactValue(v, parentKey, depth + 1, seen));
-  const out = {};
-  for (const [k, v] of Object.entries(value)) {
-    if (isSensitiveKey(k, parentKey) && v !== null && v !== undefined && typeof v !== 'boolean') {
-      out[k] = REDACTED;
-    } else {
-      out[k] = redactValue(v, k, depth + 1, seen);
-    }
+/**
+ * What one whole value may still use of LIMITS.totalText and LIMITS.totalItems. `over` says
+ * that something was left out for it. `fair` shares it out (copyShared below).
+ */
+const newBudget = ({ text = LIMITS.totalText, items = LIMITS.totalItems, fair = false } = {}) => ({ text, items, fair, over: false });
+
+/** How much of `s` may be checked; takes that off the budget. */
+function takeText(s, budget) {
+  const max = Math.min(LIMITS.text, budget.text);
+  if (s.length > max && max < LIMITS.text) budget.over = true;
+  budget.text -= Math.min(s.length, max);
+  return max;
+}
+
+function chargeKey(k, budget) {
+  const length = Math.min(k.length, LIMITS.key);
+  if (length > budget.text) budget.over = true;
+  budget.text = Math.max(0, budget.text - length);
+}
+const keyToShow = (k) => (k.length > LIMITS.key ? redactText(k, LIMITS.key) : k);
+
+/**
+ * A copy of a list or an object's own fields, each value made by each(value, key, budget). A
+ * key over LIMITS.key is redacted and cut. Stops as soon as the budget cannot hold it all:
+ * `over` is then set, and the caller makes the whole copy again with a fair budget.
+ */
+function copyWithin(value, budget, each) {
+  if (budget.fair) return copyShared(value, budget, each);
+  const isList = Array.isArray(value);
+  const keys = isList ? null : Object.keys(value);
+  const size = isList ? value.length : keys.length;
+  const out = isList ? [] : {};
+  budget.items -= size;
+  if (budget.items < 0) budget.over = true;
+  for (let i = 0; i < size && !budget.over; i += 1) {
+    if (!isList) {
+      const k = keys[i];
+      chargeKey(k, budget);
+      out[keyToShow(k)] = each(value[k], k, budget);
+    } else if (i in value) out[i] = each(value[i], undefined, budget);
+    else out.length = i + 1; // a gap stays a gap
   }
   return out;
 }
 
-module.exports = { REDACTED, redactText, redactValue, isSensitiveKey, errorToObject };
+/**
+ * The same copy for a value that is over the limits, so that a long value does not push the
+ * short facts beside it (a status, a code, a time) out of the line: these come first, then
+ * each long text, list and object gets a share of what is left. The order stays as it was.
+ */
+function copyShared(value, budget, each) {
+  const isList = Array.isArray(value);
+  const keys = isList ? null : Object.keys(value);
+  const size = isList ? value.length : keys.length;
+  const looked = Math.min(size, budget.items);
+  const copies = new Array(looked); // by place; a place that got no room stays a gap
+  const copy = (i, room) => {
+    const k = isList ? undefined : keys[i];
+    room.items -= 1;
+    if (!isList) chargeKey(k, room);
+    copies[i] = each(value[isList ? i : k], k, room);
+  };
+  const short = [];
+  const long = [];
+  for (let i = 0; i < looked; i += 1) {
+    const v = value[isList ? i : keys[i]];
+    const isLong = typeof v === 'string' ? v.length > SHORT_TEXT : v !== null && typeof v === 'object';
+    (isLong ? long : short).push(i);
+  }
+  const kept = long.length ? { text: budget.text / 2, items: budget.items / 2 } : { text: 0, items: 0 };
+  for (const i of short) {
+    if (budget.text <= kept.text || budget.items <= kept.items) break;
+    copy(i, budget);
+  }
+  long.forEach((i, n) => {
+    const shares = Math.min(long.length - n, MAX_SHARES);
+    const room = { ...budget, text: Math.floor(budget.text / shares), items: Math.floor(budget.items / shares) };
+    if (room.text <= 0 || room.items <= 0) return;
+    budget.text -= room.text;
+    budget.items -= room.items;
+    copy(i, room);
+    budget.text += room.text; // what it did not use
+    budget.items += room.items;
+  });
+  let left = size;
+  const list = [];
+  const out = {};
+  copies.forEach((v, i) => { // steps over the gaps
+    left -= 1;
+    if (isList) list.push(v); else out[keyToShow(keys[i])] = v;
+  });
+  if (left && isList) list.push(CUT_ITEMS);
+  if (left && !isList) out[CUT_KEY] = CUT_ITEMS;
+  return isList ? list : out;
+}
+
+function redactWithin(value, budget, parentKey, depth = 0, seen = new WeakSet()) {
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'string') return redactText(value, takeText(value, budget));
+  if (typeof value !== 'object') return value;
+  if (depth > 10) return '[depth]';
+  if (seen.has(value)) return '[circular]';
+  seen.add(value);
+  if (value instanceof Error) return redactWithin(errorToObject(value), budget, 'err', depth + 1, seen);
+  if (value instanceof Date) return value;
+  if (Buffer.isBuffer(value)) return `[buffer ${value.length} bytes]`;
+  if (Array.isArray(value)) return copyWithin(value, budget, (v, _, room) => redactWithin(v, room, parentKey, depth + 1, seen));
+  return copyWithin(value, budget, (v, k, room) => {
+    // Nobody reads a key over the limit in full, so its value is not trusted to be harmless.
+    const sensitive = k.length > LIMITS.key || isSensitiveKey(k, parentKey);
+    if (sensitive && v !== null && v !== undefined && typeof v !== 'boolean') return REDACTED;
+    return redactWithin(v, room, k, depth + 1, seen);
+  });
+}
+
+function redactValue(value, parentKey) {
+  const budget = newBudget();
+  const out = redactWithin(value, budget, parentKey);
+  return budget.over ? redactWithin(value, newBudget(LESS_ROOM), parentKey) : out;
+}
+
+/**
+ * A finished text that came out over `max`: made again by render(budget) with less and less
+ * room, shared fairly, until it fits.
+ */
+function fitText(render, max = LIMITS.text) {
+  let text = '';
+  for (const room of ROOMS) {
+    text = render(newBudget({ ...room, fair: true }));
+    if (text.length <= max) break;
+  }
+  return text;
+}
+
+/**
+ * The parts of a message (console.log's arguments), redacted within a fair budget. A cut may
+ * take the "Bearer" or the first digits off the end of one part, so a next part that only
+ * together with them reads as a token or a phone number is not shown.
+ */
+function redactParts(parts, budget) {
+  const copies = redactWithin(parts, budget);
+  if (copies.length !== parts.length) return [CUT_ITEMS];
+  let before = '';
+  return parts.map((part, i) => {
+    if (part !== null && typeof part === 'object') { before = ''; return copies[i]; }
+    const start = String(part).trimStart().slice(0, SEAM);
+    const joined = replaceAll(`${before} ${start}`) !== `${replaceAll(before)} ${replaceAll(start)}`;
+    before = `${before} ${String(part).trimEnd().slice(-SEAM)}`.slice(-SEAM);
+    return joined ? REDACTED : copies[i];
+  });
+}
+
+module.exports = {
+  REDACTED, LIMITS, SENSITIVE_WORDS, redactText, redactValue, isSensitiveKey, errorToObject,
+  newBudget, takeText, copyWithin, fitText, redactParts, // utils/auditLogger.js and logger.js keep to the same limits
+};
