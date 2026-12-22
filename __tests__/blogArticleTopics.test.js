@@ -183,7 +183,7 @@ describe('wix_post_id, the live feed\'s guid (story 8.2, migration 0062)', () =>
   const ID = '6b1f8bc97d53e0f266e85571';
   const withId = () => fake.reset({
     users: [{ id: MARKETING, email: 'marketing-64@e2e.test', role: 'marketing', is_active: true }],
-    blogs: [post({ id: BLOG.picked, slug: 'picked', wix_post_id: ID, is_editors_pick: true }), post({ id: BLOG.plain, slug: 'plain' })],
+    blogs: [post({ id: BLOG.picked, slug: 'picked', wix_post_id: ID, is_editors_pick: true }), post({ id: BLOG.plain, slug: 'plain', wix_post_id: null })],
   });
 
   test.each(['', '?fields=full'])('GET /api/blogs%s and the single post send it, null for a post written here', async (query) => {
@@ -195,13 +195,21 @@ describe('wix_post_id, the live feed\'s guid (story 8.2, migration 0062)', () =>
     if (!query) expect(fake.log.find((l) => l.table === 'blogs' && l.op === 'select').select).toContain('wix_post_id');
   });
 
-  test('before 0062: the list answers null and keeps is_editors_pick', async () => {
+  test('before 0062: the cards leave the field out and keep is_editors_pick', async () => {
     fake.reset({ blogs: [post({ id: BLOG.picked, slug: 'picked', is_editors_pick: true })] });
     fake.failNext('blogs', 'select', { code: '42703', message: 'column blogs.wix_post_id does not exist' });
     const { body } = await request(srv).get('/api/blogs').expect(200);
-    expect(body.data.blogs).toEqual([expect.objectContaining({ slug: 'picked', wix_post_id: null, is_editors_pick: true })]);
+    expect(body.data.blogs).toEqual([expect.objectContaining({ slug: 'picked', is_editors_pick: true })]);
+    expect(body.data.blogs[0]).not.toHaveProperty('wix_post_id');
     const selects = fake.log.filter((l) => l.table === 'blogs' && l.op === 'select' && l.select !== '*').map((l) => l.select);
     expect([selects.length, selects[1]]).toEqual([2, expect.stringMatching(/is_editors_pick$/)]);
+  });
+
+  // null would tell the feed "written here", and every old post would go out as a new one.
+  test('before 0062: the full list and the single post leave the field out', async () => {
+    fake.reset({ blogs: [post({ id: BLOG.picked, slug: 'picked' })] });
+    expect((await request(srv).get('/api/blogs?fields=full').expect(200)).body.data.blogs[0]).not.toHaveProperty('wix_post_id');
+    expect((await request(srv).get('/api/blogs/slug/picked').expect(200)).body.data).not.toHaveProperty('wix_post_id');
   });
 
   test('staff can neither set nor change it, and an edit keeps it', async () => {
