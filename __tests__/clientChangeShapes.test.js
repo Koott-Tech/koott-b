@@ -9,6 +9,8 @@
  *   3. A reschedule onto a taken time answers 409 with code SLOT_TAKEN (status and message as
  *      before); checkSlotBookable's other refusal (a malformed date or time) stays code-less.
  *
+ * And both session reads ask for the therapist's designation, which the pages show.
+ *
  * No network: Supabase is in memory, side effects are stubbed.
  */
 const path = require('path');
@@ -111,6 +113,23 @@ describe('1. GET /api/clients/sessions/:id answers the open requests, as the lis
     expect(one.status).toBe(200);
     expect(one.body.data).not.toHaveProperty('cancel_request');
     expect(one.body.data).not.toHaveProperty('change_request');
+  });
+
+  /** The columns asked of the therapist in the reads of `table`, one list per read. */
+  const therapistColumns = (table) => fake.log
+    .filter((e) => e.table === table && e.op === 'select' && /psychologist:psychologists/.test(e.select || ''))
+    .map((e) => /psychologist:psychologists[^(]*\(([^()]*)\)/.exec(e.select)[1].split(',').map((c) => c.trim()));
+
+  // The pages call a therapist with no designation "Psychologist", a psychiatrist too.
+  it('asks for the therapist\'s designation, as the list read does, for sessions and assessment sessions', async () => {
+    expect((await asClient(request(app).get(`/api/clients/sessions/${SESSION}`))).status).toBe(200);
+    expect(therapistColumns('sessions')).toEqual([expect.arrayContaining(['designation'])]);
+
+    seed();
+    expect((await asClient(request(app).get('/api/clients/sessions'))).status).toBe(200);
+    for (const table of ['sessions', 'assessment_sessions']) {
+      expect(therapistColumns(table)).toEqual([expect.arrayContaining(['designation'])]);
+    }
   });
 
   it('only the asked session\'s requests', async () => {

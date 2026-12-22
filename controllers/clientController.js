@@ -695,6 +695,7 @@ const getSessions = async (req, res) => {
               first_name,
               last_name,
               area_of_expertise,
+              designation,
               profile_picture_url
             )
           `)
@@ -3075,7 +3076,8 @@ const getSession = async (req, res) => {
           id,
           first_name,
           last_name,
-          area_of_expertise${officeColumns}
+          area_of_expertise,
+          designation${officeColumns}
         )
       `)
       .eq('id', sessionId)
