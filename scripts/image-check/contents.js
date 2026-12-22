@@ -7,7 +7,7 @@
  */
 const { SETTINGS } = require('../../config/env');
 
-const APP_FILE = /^(package(-lock)?\.json|(server|worker)\.js|(analytics|config|controllers|jobs|middleware|routes|services|utils)\/([\w.-]+\/)*[\w.-]+\.js|assets\/(Certificate\.png|GreatVibes-Regular\.ttf)|templates\/[\w-]+\.pdf|scripts\/(bootstrap-database|migrate|list-missing-prices|healthcheck)\.js|supabase\/migrations\/\d{4}_\w+\.sql)$/;
+const APP_FILE = /^(package(-lock)?\.json|(server|worker)\.js|(analytics|config|controllers|jobs|middleware|routes|services|utils)\/([\w.-]+\/)*[\w.-]+\.js|assets\/(Certificate\.png|GreatVibes-Regular\.ttf|koott-letterhead(-bigfive|-kalyana)?\.pdf|kalyana-couple-comparison-template\.pdf)|templates\/[\w-]+\.pdf|scripts\/(bootstrap-database|migrate|list-missing-prices|healthcheck)\.js|supabase\/migrations\/\d{4}_\w+\.sql)$/;
 const NEVER = /(^|\/)(\.env[^/]*|\.git|\.npmrc|\.aws|\.ssh|oauth-tokens\.json|tokens\.json|google-service-account\.json|id_(rsa|ed25519))(\/|$)|\.(p12|pfx|key)$/i;
 const TESTS = /(^|\/)(__tests__|coverage)(\/|$)|\.(test|spec)\.js$/;
 /** npm's own empty file, in the Node image. */

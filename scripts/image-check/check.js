@@ -208,7 +208,7 @@ try { fs.writeFileSync('/app/x', ''); written = 'written'; } catch (e) { written
 (async () => {
   let receipt = 0;
   try { receipt = (await require('/app/node_modules/pdf-lib').PDFDocument.load(fs.readFileSync('/app/templates/template.pdf'))).getPageCount(); } catch (_) {}
-  const missingAssets = ['Certificate.png', 'GreatVibes-Regular.ttf'].filter((f) => !fs.existsSync('/app/assets/' + f));
+  const missingAssets = ['Certificate.png', 'GreatVibes-Regular.ttf', 'koott-letterhead.pdf', 'koott-letterhead-bigfive.pdf', 'koott-letterhead-kalyana.pdf', 'kalyana-couple-comparison-template.pdf'].filter((f) => !fs.existsSync('/app/assets/' + f));
   console.log(JSON.stringify({ node: process.version, uid: process.getuid(), arch: process.arch, missing, packages, written, receipt, missingAssets }));
 })();`;
 
@@ -219,7 +219,7 @@ async function inside() {
   check('Node 26, not root', /^v26\./.test(got.node) && got.uid !== 0, `${got.node} ${got.arch}, uid ${got.uid}`);
   check('every file and package the code and the scripts require is in the image', !got.missing.length, got.missing.slice(0, 10).join(', '));
   check('every package of the lock file is installed, and none for development', !got.packages.length, got.packages.slice(0, 10).join(', '));
-  check('receipt template, certificate picture and font are in the image', got.receipt > 0 && !got.missingAssets.length, got.missingAssets.join(', '));
+  check('receipt template, certificate picture, font and assessment letterheads are in the image', got.receipt > 0 && !got.missingAssets.length, got.missingAssets.join(', '));
   check('the disk is read-only', got.written === 'EROFS', got.written);
 }
 

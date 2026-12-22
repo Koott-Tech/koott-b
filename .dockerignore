@@ -16,9 +16,11 @@
 !utils/**/*.js
 
 # Read at runtime: utils/certificateService.js, controllers/paymentController.js,
-# utils/screeningReport.js
+# utils/screeningReport.js, utils/assessments/{reportTheme,reports}.js
 !assets/Certificate.png
 !assets/GreatVibes-Regular.ttf
+!assets/koott-letterhead*.pdf
+!assets/kalyana-couple-comparison-template.pdf
 !templates/*.pdf
 
 # The one-off tasks and the health check; no other script runs in a container

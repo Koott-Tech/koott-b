@@ -14,6 +14,7 @@ const EXPECTED = [
   'overbooking-crawler', 'monthly-finance-snapshot', 'booking-recovery', 'security-logs-cleanup',
   'audit-logs-cleanup', 'missing-links-crawler', 'auto-tasks', 'booking-sweeper',
   'analytics-outbox', 'analytics-purge', 'slot-lock-cleanup', 'listing-refresh',
+  'assessment-reports', // story 5.1
 ];
 
 describe('the registry', () => {

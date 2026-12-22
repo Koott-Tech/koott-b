@@ -178,6 +178,7 @@ const SETTINGS = Object.freeze([
   S('Email', 'THERAPIST_EMAIL_HEADER_URL', 'url', { doc: 'Header image of therapist booking emails; unset: <FRONTEND_URL>/NewKoottBooking.webp' }),
   S('Email', 'TASK_EMAILS', 'flag', { default: true, doc: 'off: no task assignment emails' }),
   S('Email', 'OVERBOOKING_ALERT_EMAIL', 'string', { doc: 'Gets the daily overbooking report (comma-separated); unset: COMPANY_ADMIN_EMAIL' }),
+  S('Email', 'ASSESSMENT_REPORT_EMAIL', 'list', { doc: "Staff addresses that get each assessment report (Big Five, DASS-21, Kalyana Raman), comma-separated; health data. Unset: submissions are stored, their reports wait, and koott-b says so at start" }),
   S('Email', 'CRAWLER_ALERT_RECIPIENTS', 'string', { doc: "Get the daily missing-links alert (comma-separated); unset: COMPANY_ADMIN_EMAIL" }),
 
   // ── WhatsApp and phone codes ───────────────────────────────────────────────────

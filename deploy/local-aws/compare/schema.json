@@ -1088,7 +1088,7 @@
     {
      "name": "test_slug",
      "type": "text",
-     "notNull": true,
+     "notNull": false,
      "default": null,
      "generated": null,
      "identity": null,
@@ -1210,6 +1210,87 @@
      "generated": null,
      "identity": null,
      "collation": null
+    },
+    {
+     "name": "assessment",
+     "type": "text",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "partner",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "couple_code",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "address",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "request_key",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "email_due_at",
+     "type": "timestamp with time zone",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "email_attempts",
+     "type": "integer",
+     "notNull": true,
+     "default": "0",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "email_error",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "email_sent_to",
+     "type": "text[]",
+     "notNull": true,
+     "default": "'{}'::text[]",
+     "generated": null,
+     "identity": null,
+     "collation": null
     }
    ],
    "constraints": [
@@ -1220,7 +1301,8 @@
     }
    ],
    "unique": [
-    "CREATE UNIQUE INDEX assessment_submissions_pkey ON public.assessment_submissions USING btree (id)"
+    "CREATE UNIQUE INDEX assessment_submissions_pkey ON public.assessment_submissions USING btree (id)",
+    "CREATE UNIQUE INDEX assessment_submissions_request_key_key ON public.assessment_submissions USING btree (request_key)"
    ],
    "triggers": null,
    "rls": true

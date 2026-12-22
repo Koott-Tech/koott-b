@@ -3161,7 +3161,7 @@ The Koott Team
    * Generic email sender for internal/ops alerts (e.g. overbooking crawler).
    * @param {{ to: string, subject: string, html: string, text?: string }} opts
    */
-  async sendCustomEmail({ to, subject, html, text, attachments }) {
+  async sendCustomEmail({ to, subject, html, text, attachments, headers }) {
     if (!this.transporter) {
       console.error('📧 Email Service - Transporter not initialized (sendCustomEmail)');
       throw new Error('Email service not properly initialized');
@@ -3177,6 +3177,7 @@ The Koott Team
       html,
       ...(text ? { text } : {}),
       ...(attachments ? { attachments } : {}),
+      ...(headers ? { headers } : {}),
     };
     const finalMailOptions = this.addEmailHeaders(mailOptions);
     return this.transporter.sendMail(finalMailOptions);

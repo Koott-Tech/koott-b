@@ -26,6 +26,7 @@ const log = [];
 // Column defaults the code relies on (from the migrations), applied on insert.
 const DEFAULTS = {
   refund_requests: { status: 'pending', source: 'staff', currency: 'INR' }, // 0023_refund_requests.sql
+  assessment_submissions: { email_attempts: 0, email_error: null, emailed_at: null, email_sent_to: [] }, // 0060
   phone_verifications: { attempts: 0, verified_at: null }, // 0009
 };
 
@@ -34,6 +35,7 @@ const DEFAULTS = {
 const UNIQUE = {
   manual_booking_requests: ['request_key'], // 0051_manual_booking_request_key.sql (story 12.1)
   client_packages: ['payment_id'], // 0053_plan_purchases.sql (story 8.2): one plan purchase per payment
+  assessment_submissions: ['request_key'], // 0060_assessment_submissions_one_shape.sql (story 5.1)
   receipts: ['receipt_number'], // 0001 receipts_receipt_number_key
 };
 

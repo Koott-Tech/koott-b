@@ -128,10 +128,17 @@ const maskPhoneNumber = (phone) => {
   return '***' + digits.slice(-keepDigits);
 };
 
-// Validate email format
-const isValidEmail = (email) => {
-  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-  return emailRegex.test(email);
+/**
+ * An email address by shape: one @, something before it, and a dot inside the part after it. The
+ * same rule as /^[^\s@]+@[^\s@]+\.[^\s@]+$/, whose cost grows with the square of the length: a
+ * 100 KB value holds the process for many seconds. Here the length is checked first (254 is the
+ * most mail can carry), and the check is linear.
+ */
+const isValidEmail = (email, maxLength = 254) => {
+  if (typeof email !== 'string' || email.length > maxLength || !/^[^\s@]+@[^\s@]+$/.test(email)) return false;
+  const domain = email.slice(email.indexOf('@') + 1);
+  const dot = domain.indexOf('.', 1);
+  return dot > 0 && dot < domain.length - 1;
 };
 
 // Format currency

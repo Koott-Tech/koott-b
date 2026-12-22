@@ -59,6 +59,7 @@ describe('schedules in IST, whatever TZ the server has', () => {
       'booking-recovery': '2026-12-11T10:05:00.000Z', // every 5 minutes
       'booking-sweeper': '2026-12-11T10:02:00.000Z', // every 2 minutes
       'analytics-outbox': '2026-12-11T10:01:00.000Z', // every minute
+      'assessment-reports': '2026-12-11T10:01:00.000Z', // every minute (story 5.1)
       'listing-refresh': '2026-12-11T10:00:20.000Z', // every 20 seconds
     });
   });

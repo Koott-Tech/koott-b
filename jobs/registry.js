@@ -92,6 +92,10 @@ const JOBS = Object.freeze([
     () => require('../services/sessionCreationService').sweepUnfinishedBookings(),
     { switch: 'BOOKING_SWEEPER', doc: 'Finishes the Meet link, email and WhatsApp of website bookings whose after-booking work was lost (every 2 minutes)' }),
 
+  job('assessment-reports', '* * * * *',
+    () => require('../services/assessmentReportService').sendWaitingReports(),
+    { doc: 'Emails staff the report of each submitted assessment, and tries failed ones again (every minute)' }),
+
   job('analytics-outbox', '* * * * *',
     () => require('../analytics/analyticsWorker').processBatch(),
     { switch: 'ANALYTICS_OUTBOX_ENABLED', doc: 'Turns verified payments into analytics events (every minute)' }),

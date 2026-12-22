@@ -154,6 +154,7 @@ async function main(argv = process.argv.slice(2), exit = (code) => process.exit(
     return exitWhenIdle({ code, limitCode: 1, limitMs: RUN_LIMIT_MS });
   }
   process.on('uncaughtException', (err) => observability.handleUncaughtException(err));
+  require('./services/assessmentReportService').reportSetup();
   startWorker({ health: serveScheduleHealth });
   return undefined;
 }

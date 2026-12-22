@@ -21,7 +21,7 @@ it('.dockerignore leaves everything out first, then names what goes in', () => {
   allowed.forEach((r) => expect(r).toMatch(/\.(js|json|sql|pdf|png|ttf)$/));
   // Everything but the code folders, name by name: nothing more, and nothing koott-b reads is left out.
   expect(allowed.filter((r) => !r.endsWith('/**/*.js')).sort()).toEqual([
-    'assets/Certificate.png', 'assets/GreatVibes-Regular.ttf', 'package-lock.json', 'package.json',
+    'assets/Certificate.png', 'assets/GreatVibes-Regular.ttf', 'assets/kalyana-couple-comparison-template.pdf', 'assets/koott-letterhead*.pdf', 'package-lock.json', 'package.json',
     'scripts/bootstrap-database.js', 'scripts/healthcheck.js', 'scripts/list-missing-prices.js', 'scripts/migrate.js',
     'server.js', 'supabase/migrations/*.sql', 'templates/*.pdf', 'worker.js',
   ]);
@@ -68,4 +68,11 @@ it('no setting but NODE_ENV and the commit is in the image, and no other label',
   expect(all('ENV')).toEqual(['NODE_ENV=production', 'GIT_COMMIT=$GIT_COMMIT']);
   expect(all('ARG')).toEqual(['GIT_COMMIT=""']);
   expect(all('LABEL')).toEqual(['org.opencontainers.image.revision=$GIT_COMMIT']);
+});
+
+it('the assessment letterheads are allowed in: without one, every report fails (story 5.1)', () => {
+  ['utils/assessments/reportTheme.js', 'utils/assessments/reports.js'].flatMap((f) => read(f).match(/[\w-]+\.pdf/g)).forEach((pdf) => {
+    expect(fs.existsSync(path.join(__dirname, '..', 'assets', pdf))).toBe(true);
+    expect(rules.some((r) => path.matchesGlob(`assets/${pdf}`, r.slice(1)))).toBe(true);
+  });
 });

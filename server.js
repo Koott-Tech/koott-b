@@ -236,6 +236,10 @@ try {
   console.warn('   This reduces egress by 60-80% - highly recommended!');
 }
 
+// The three public assessments (story 5.1): health data, with a body limit of its own, so it goes
+// before the app's 10 MB parser.
+app.use('/api/assessment-reports', require('./routes/assessmentReports'));
+
 // Body parsing middleware
 app.use(express.json({
   limit: '10mb',
@@ -530,6 +534,9 @@ shutdown.watch(app.listen(PORT, (err) => {
 console.log(`🚀 Koott Backend running on port ${PORT}`);
   console.log(`📊 Health check: http://localhost:${PORT}/health`);
   console.log(`🔐 Environment: ${env.NODE_ENV}`);
+
+  // Assessment reports that no one would get (story 5.1).
+  require('./services/assessmentReportService').reportSetup();
 
   // Auth env check (development): ensure backend uses same Supabase project as frontend
   if (env.NODE_ENV === 'development') {

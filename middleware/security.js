@@ -40,6 +40,7 @@ const createEmailAddressLimiter = () => rateLimit({
 const COUPON_VALIDATE_LIMIT = Object.freeze({ windowMs: 15 * 60 * 1000, max: 10 }); // per client
 const WORKSHOP_VISITOR_LIMIT = Object.freeze({ windowMs: 60 * 60 * 1000, max: 5 }); // per visitor
 const WORKSHOP_RECIPIENT_LIMIT = Object.freeze({ windowMs: 60 * 60 * 1000, max: 3 }); // per email, per phone
+const ASSESSMENT_LIMIT = Object.freeze({ windowMs: 60 * 60 * 1000, max: 20 }); // per visitor, over the three assessments (story 5.1)
 
 /** The AD-10 envelope every one of these answers with on 429. */
 const RATE_LIMITED_BODY = Object.freeze({ success: false, message: 'Too many requests, please try again later.', code: 'RATE_LIMITED' });
@@ -70,6 +71,9 @@ const createWorkshopRecipientLimiter = (kind, recipientOf) => formLimiter(
   (req) => `workshop-${kind}-${recipientOf(req)}`,
   { skip: (req) => !recipientOf(req) }
 );
+
+/** POST /api/assessment-reports/*: 20 per hour per visitor, before the body is read (story 5.1). */
+const createAssessmentLimiter = () => formLimiter(ASSESSMENT_LIMIT, (req) => `assessment-${limiterKey(req)}`);
 
 /**
  * POST /api/auth/forgot-password and /api/auth/reset-password (story 12.2, requirement 4; SB-18):
@@ -325,10 +329,12 @@ module.exports = {
   COUPON_VALIDATE_LIMIT,
   WORKSHOP_VISITOR_LIMIT,
   WORKSHOP_RECIPIENT_LIMIT,
+  ASSESSMENT_LIMIT,
   RATE_LIMITED_BODY,
   createCouponValidateLimiter,
   createWorkshopVisitorLimiter,
   createWorkshopRecipientLimiter,
+  createAssessmentLimiter,
   createPasswordResetLimiter,
   createSlowDown,
   requestSizeLimiter,
