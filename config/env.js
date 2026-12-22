@@ -99,7 +99,6 @@ const SETTINGS = Object.freeze([
   S('Runtime', 'TRUST_PROXY_HOPS', 'int', { default: 1, min: 0, max: 10, doc: 'Proxies in front of koott-b (1: nginx; 2: CloudFront + load balancer). Sets trust proxy and the rate-limit client IP' }),
   S('Runtime', 'LOG_LEVEL', 'enum', { default: 'info', values: ['trace', 'debug', 'info', 'warn', 'error', 'fatal', 'silent'], doc: 'Lowest level written to stdout' }),
   S('Runtime', 'ERROR_TRACKING', 'flag', { default: false, doc: 'on: one "event":"exception" JSON line per error, for CloudWatch (utils/observability)' }),
-  S('Runtime', 'JEST_WORKER_ID', 'string', { template: false, doc: 'Set by Jest itself; never set by hand' }),
 
   // ── Database ───────────────────────────────────────────────────────────────────
   S('Database', 'SUPABASE_URL', 'url', { required: true, doc: 'Supabase project URL, for the database, files and sign-in. Laptop: the local Supabase, http://127.0.0.1:54321. This and the two keys below are not needed when DATABASE_API_URL, STORAGE_URL and AUTH_URL are all set' }),

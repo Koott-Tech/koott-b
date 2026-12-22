@@ -39,7 +39,8 @@ const context = new AsyncLocalStorage();
 const getContext = () => context.getStore();
 
 const toStdout = (line) => process.stdout.write(line);
-let sink = env.JEST_WORKER_ID ? null : toStdout;
+// `jest` is handed to a file by Jest itself, so no setting can silence a container.
+let sink = typeof jest === 'undefined' ? toStdout : null;
 const destination = { write(line) { if (sink) sink(line); } };
 
 const logger = pino({

@@ -81,8 +81,9 @@ function requireWithoutBabel(absPath, jestRequire, alsoRaw = []) {
       const resolved = spec.startsWith('.') ? require.resolve(path.resolve(dir, spec)) : spec;
       return raw.has(resolved) ? load(resolved) : jestRequire(resolved);
     };
+    // `jest` as Jest gives it to every file it loads: server.js knows by it that it is under test.
     // eslint-disable-next-line no-new-func
-    new Function('exports', 'require', 'module', '__filename', '__dirname', fs.readFileSync(file, 'utf8'))(mod.exports, req, mod, file, dir);
+    new Function('exports', 'require', 'module', '__filename', '__dirname', 'jest', fs.readFileSync(file, 'utf8'))(mod.exports, req, mod, file, dir, jest);
     return mod.exports;
   };
   return load(require.resolve(absPath));

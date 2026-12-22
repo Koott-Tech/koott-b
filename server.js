@@ -12,8 +12,10 @@ const logger = require('./utils/logger');
 
 // A missing or invalid setting stops koott-b here, before anything starts or listens: one
 // line naming every bad setting, never a value (story 13.4a). Tests load this file with
-// their own fake settings (support/serverApp.cjs) and skip the check.
-if (!env.JEST_WORKER_ID) {
+// their own fake settings (support/serverApp.cjs) and skip the check: `jest` is something Jest
+// hands to every file it loads, so no setting can have a container skip it.
+const underJest = typeof jest !== 'undefined';
+if (!underJest) {
   const problems = env.check();
   if (problems.length) {
     logger.fatal({ settings: problems.map((p) => p.name) }, env.describe(problems));
@@ -24,7 +26,7 @@ if (!env.JEST_WORKER_ID) {
 // SIGTERM / SIGINT: stop taking requests, finish the ones in flight, exit 0 within 25 seconds
 // (utils/shutdown.js). Here, before the routes load, so a stop during start is not missed.
 const shutdown = require('./utils/shutdown').createShutdown();
-if (!env.JEST_WORKER_ID) shutdown.onSignals();
+if (!underJest) shutdown.onSignals();
 const { fail, envelopeMiddleware } = require('./utils/envelope');
 // Errors reach the tracker (CloudWatch, through stdout) only through this wrapper (AD-21).
 const observability = require('./utils/observability');

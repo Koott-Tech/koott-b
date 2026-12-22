@@ -18,8 +18,10 @@
 #   NODE_ENV=production, with which koott-b does not start until KOOTT_ENV is set.
 # - Runs as uid 1000 and needs no writable disk at all: use --read-only (ECS:
 #   readonlyRootFilesystem).
-# - node is process 1 and handles SIGTERM itself (utils/shutdown.js). It starts no child
-#   processes, so it needs no init process. Allow it 30 seconds to stop (the ECS default).
+# - Run it with an init process (docker run --init; ECS: initProcessEnabled). node handles SIGTERM
+#   itself (utils/shutdown.js), but as process 1 it does not hear one that comes before it listens
+#   for it: about 100 ms after the start at 0.25 CPU, longer when slower. The container would then
+#   run on until it is killed. Allow it 30 seconds to stop (the ECS default).
 # - What goes in is the allow-list in .dockerignore. `npm run check:image -- <image>` checks it.
 #
 # To move to a newer Node: change the tag and the digest together. The digest is the

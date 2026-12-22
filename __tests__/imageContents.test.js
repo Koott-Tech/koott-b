@@ -9,14 +9,22 @@ const path = require('path');
 const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
 const rules = read('.dockerignore').split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
 const dockerfile = read('Dockerfile');
+/** The Dockerfile's instructions, comments out and continued lines joined: [['FROM', '…'], …]. */
+const steps = dockerfile.replace(/^\s*#.*\n/gm, '').replace(/\\\n\s*/g, ' ').split('\n').map((l) => l.trim()).filter(Boolean)
+  .map((l) => [l.split(/\s+/)[0].toUpperCase(), l.replace(/^\S+\s+/, '')]);
+const all = (name) => steps.filter(([n]) => n === name).map(([, rest]) => rest);
 
 it('.dockerignore leaves everything out first, then names what goes in', () => {
   expect(rules[0]).toBe('*');
   const allowed = rules.filter((r) => r.startsWith('!')).map((r) => r.slice(1));
   // No whole folder and no bare wildcard: a new kind of file stays out.
   allowed.forEach((r) => expect(r).toMatch(/\.(js|json|sql|pdf|png|ttf)$/));
-  expect(allowed.filter((r) => /^(data|supabase|scripts|__tests__|coverage)\b/.test(r)).sort())
-    .toEqual(['scripts/bootstrap-database.js', 'scripts/healthcheck.js', 'scripts/list-missing-prices.js', 'scripts/migrate.js', 'supabase/migrations/*.sql']);
+  // Everything but the code folders, name by name: nothing more, and nothing koott-b reads is left out.
+  expect(allowed.filter((r) => !r.endsWith('/**/*.js')).sort()).toEqual([
+    'assets/Certificate.png', 'assets/GreatVibes-Regular.ttf', 'package-lock.json', 'package.json',
+    'scripts/bootstrap-database.js', 'scripts/healthcheck.js', 'scripts/list-missing-prices.js', 'scripts/migrate.js',
+    'server.js', 'supabase/migrations/*.sql', 'templates/*.pdf', 'worker.js',
+  ]);
   expect(rules.slice(rules.findLastIndex((r) => r.startsWith('!')) + 1)).toEqual(['**/__tests__', '**/*.test.js', '**/*.spec.js', '**/.*']);
 });
 
@@ -38,13 +46,26 @@ it('every file a script in the image requires exists and is allowed in', () => {
 });
 
 it('the Dockerfile pins its one base image by version and digest', () => {
-  const from = dockerfile.match(/^FROM .*$/gm);
-  expect(from[0]).toMatch(/^FROM node:26\.\d+\.\d+-[a-z]+-slim@sha256:[0-9a-f]{64} AS base$/);
-  from.slice(1).forEach((l) => expect(l).toMatch(/^FROM base\b/));
+  const [first, ...rest] = all('FROM');
+  expect(first).toMatch(/^node:26\.\d+\.\d+-[a-z]+-slim@sha256:[0-9a-f]{64} AS base$/);
+  rest.forEach((l) => expect(l).toMatch(/^base\b/));
 });
 
 it('it starts node directly, as a user that is not root', () => {
-  expect(dockerfile).toMatch(/^USER [1-9]\d*:[1-9]\d*$/m);
-  expect(dockerfile).toMatch(/^ENTRYPOINT \[\]$/m);
-  expect(dockerfile).toMatch(/^CMD \["node", "server\.js"\]$/m);
+  expect(all('USER')).toEqual(['1000:1000']); // one, so no later line takes root back
+  expect(steps.findIndex(([n]) => n === 'USER')).toBeGreaterThan(steps.findLastIndex(([n]) => n === 'FROM'));
+  expect(all('ENTRYPOINT')).toEqual(['[]']);
+  expect(all('CMD')).toEqual(['["node", "server.js"]']);
+});
+
+it('it installs exactly the lock file, and copies only what .dockerignore lets in', () => {
+  expect(all('RUN')).toEqual(['npm ci --omit=dev --ignore-scripts --no-audit --no-fund']);
+  expect(all('COPY')).toEqual(['package.json package-lock.json ./', '--from=deps /app/node_modules ./node_modules', '. .']);
+  expect(all('ADD')).toEqual([]);
+});
+
+it('no setting but NODE_ENV and the commit is in the image, and no other label', () => {
+  expect(all('ENV')).toEqual(['NODE_ENV=production', 'GIT_COMMIT=$GIT_COMMIT']);
+  expect(all('ARG')).toEqual(['GIT_COMMIT=""']);
+  expect(all('LABEL')).toEqual(['org.opencontainers.image.revision=$GIT_COMMIT']);
 });
