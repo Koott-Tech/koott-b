@@ -7,6 +7,7 @@ const {
 } = require('../utils/helpers');
 const { validatePassword } = require('../utils/passwordPolicy');
 const auditLogger = require('../utils/auditLogger');
+const { clientRecordsOf, refuseClientRecord } = require('../utils/clientRecord');
 
 // Create admin user
 const createAdmin = async (req, res) => {
@@ -128,6 +129,11 @@ const deleteUser = async (req, res) => {
       return res.status(403).json(
         errorResponse('Cannot delete superadmin user')
       );
+    }
+
+    // A staff login that also has a client record is not deleted (the admin route does the same).
+    if (user.role !== 'client' && (await clientRecordsOf(supabaseAdmin, userId)).ids.length) {
+      return refuseClientRecord(res);
     }
 
     // Store user info for audit log before deletion

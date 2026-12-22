@@ -2,6 +2,7 @@ const AUDIT = require('../utils/auditActions').A; // every audit action, one lis
 const auditLogger = require('../utils/auditLogger');
 const { supabaseAdmin } = require('../config/supabase');
 const { publicMessage, fail } = require('../utils/envelope');
+const { clientRecordsOf, refuseClientRecord } = require('../utils/clientRecord');
 const logger = require('../utils/logger');
 const { parseValidityDays } = require('../utils/packageValidity');
 const { isHttpsUrl } = require('../utils/helpers');
@@ -3710,35 +3711,29 @@ const deleteUser = async (req, res) => {
       );
     }
 
+    // Nobody deletes a superadmin, as DELETE /api/superadmin/users/:userId already answers.
+    if (user.role === 'superadmin') {
+      return res.status(403).json(
+        errorResponse('Cannot delete superadmin user')
+      );
+    }
+
+    // The client record, whatever the role is now. A failed read is an error, and not "no
+    // record": nothing has been deleted yet.
+    const { ids: clientIds, othersRecord } = await clientRecordsOf(supabaseAdmin, userId);
+    if (user.role !== 'client' && clientIds.length) return refuseClientRecord(res);
+
     // If client, delete all related data first
     let clientId = null;
     if (user.role === 'client') {
-      // Find client record (for new system, client.id != user.id). A failed read, or two records
-      // for this user, is an error here and not "no record": nothing has been deleted yet.
-      const { data: clientRecord, error: clientError } = await supabaseAdmin
-        .from('clients')
-        .select('id')
-        .eq('user_id', userId)
-        .maybeSingle();
-      if (clientError) {
-        throw new Error(`Failed to read the client record, nothing was deleted: ${clientError.message}`);
+      if (clientIds.length > 1) {
+        throw new Error('This user has more than one client record, nothing was deleted');
       }
-
-      clientId = clientRecord?.id;
-
-      // Old system: the client record had the user's own id, and may have no user_id.
-      if (!clientRecord) {
-        const { data: sameId, error: sameIdError } = await supabaseAdmin
-          .from('clients')
-          .select('id, user_id')
-          .eq('id', userId)
-          .maybeSingle();
-        if (sameIdError) {
-          throw new Error(`Failed to read the client record, nothing was deleted: ${sameIdError.message}`);
-        }
-        // Another user's record that happens to have this id: that client's rows are not ours to delete.
-        const othersRecord = Boolean(sameId?.user_id && sameId.user_id !== userId);
+      [clientId] = clientIds;
+      if (!clientId) {
         logger.warn({ event: 'user.delete.no-client-record', userId, othersRecord }, 'Deleting a client user with no client record');
+        // Rows kept under the user's own id (old system) go too, unless that id is another
+        // user's record: that client's rows are not ours to delete.
         clientId = othersRecord ? null : userId;
       }
     }
