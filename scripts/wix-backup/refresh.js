@@ -9,6 +9,7 @@
  *     --json        also write the result there as JSON (below)
  *     --out         the backup folder            (default data/wix-backup-2026-12-10)
  *     --therapists  the therapist profiles file  (default data/live-therapists-2026-12-09.json)
+ *     --let-go      accept that a page no longer has something its saved copy has (below)
  *     --on          the date written on pages that changed, YYYY-MM-DD (default today)
  *
  * THE LIST: a text file, one address a line. A path (/post/ocd-self-test) or the whole
@@ -26,6 +27,18 @@
  * An author or a category that a listed post names and the backup lacks is read too. An author's
  * list of posts, and a category's, follow from the posts.
  *
+ * WHAT IS REFUSED. A page is taken only when it holds what its kind must hold and its canonical
+ * names its own address; a category must show as many posts as it says it has. And a page is not
+ * taken, and any saved copy kept, when
+ *   - the saved copy has something (a cover, the categories, a description) and the page has none;
+ *   - its text, its blocks or a category's posts have shrunk to about half or less (`text`, `blocks`,
+ *     `posts`; the limits are at LEFT_AT_MOST);
+ *   - it lacks what every such page has: a post its `author`, a therapist `price_low` or `photo_url`,
+ *     a job its type (`labels`) or the text of a section (`sections`).
+ * Wix may have changed its layout, or sent half a page. When it is right all the same:
+ *     --let-go /post/ocd-self-test=cover,text     (once for each page; the reason names the fields)
+ * A name the page does not need is an error. A missing canonical, title or text is never accepted.
+ *
  * THE RESULT (--json; the readable one is printed):
  *   { version: 1, ok, backup, therapists_file,
  *     totals: { added, changed, unchanged, failed },                      pages, not pictures
@@ -33,24 +46,27 @@
  *              { added: [address], changed: [address], unchanged: [address], failed: [{ url, reason }] } },
  *     pictures: { added: [file], changed: [file], unchanged: [file], failed: [{ url, used_by: [address], reason }] },
  *     skipped: [{ url, reason }],       service pages that are not a person (the peer-listener plans)
- *     unavailable: [{ url, reason }] }  an author or category a post names whose page is gone
+ *     unavailable: [{ url, reason }],   an author or category a post names whose page is gone
+ *     let_go: [{ url, fields: [name] }],  what --let-go let a page lose or lack
+ *     sizes: [{ url, before, after }] }  each changed page's { text, blocks } or { posts }
  *
  * Exit code: 0 everything on the list was read; 1 a page or picture could not be read (the others
  * were still done, and that page's saved copy is as it was); 2 it stopped before the end: a bad
- * list or option (nothing was read or written), or a file that could not be read or written.
+ * list or option, or another run on this backup (nothing was read or written), or a file that could
+ * not be read or written.
  *
- * At most 4 requests at a time, with pauses, time-outs and retries (fetch.js). A page is only taken
- * when it holds what its kind must hold, so a block page or a half page never replaces a good copy.
+ * At most 4 requests at a time, with pauses, time-outs and retries (fetch.js).
  * A saved copy with the same content is left alone, its date too, so a second run changes no file.
  * Each file is replaced in one step: a run stopped half-way leaves whole files, and the next run
- * finishes the work. Do not start two runs on one backup at once.
+ * finishes the work. One run at a time: <out>/refresh.lock and <therapists>.lock hold the process id
+ * of the run. After a run that was killed they are still there; the next one says which to delete.
  */
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { isDeepStrictEqual } = require('util');
 const { get, pool, PAGE_HOSTS } = require('./fetch');
-const { squash, textOf } = require('./html');
+const { squash, textOf, canonicalOf } = require('./html');
 const { wixImageUrl, mediaId } = require('./richContent');
 const {
   kindOf, norm, fileFor, PARSERS, picturesOf, morePagesOf, feedPostsOf, categoryRecord, newestFirst,
@@ -93,16 +109,82 @@ function targetsFrom(text) {
 /** What a page of each kind must hold; otherwise it is a block page, a half page or another page. */
 const MISSING = {
   post: (r) => (!r.title && 'its title') || (!r.published_at && 'its date') || (!r.blocks.length && 'its text'),
-  category: (r) => (!r.wix_id && 'its category') || (!r.label && 'its name'),
+  category: (r) => (!r.wix_id && 'its category') || (!r.label && 'its name') || (r.post_count === null && 'its number of posts'),
   member: (r) => (!r.wix_member_id && 'its profile') || (!r.name && 'the name'),
-  event: (r) => (!r.wix_event_id && 'its event') || (!r.title && 'its title') || (!r.start && !r.schedule_tbd && 'its date'),
-  job: (r) => (!r.title && 'its title') || (!r.sections.length && 'its text'),
-  therapist: (r) => (!r.name && 'the name') || (!r.description_full && 'the profile text') || (!r.photo_url && 'the photo'),
+  event: (r) => (!r.wix_event_id && 'its event') || (!r.title && 'its title') || (!r.start && !r.schedule_tbd && 'its date') || (!r.description && !r.blocks.length && 'its text'),
+  job: (r) => (!r.title && 'its title') || (!r.sections.some((s) => s.blocks.length) && 'its text'),
+  therapist: (r) => (!r.name && 'the name') || (!r.description_full && 'the profile text'),
 };
+/** What every page has today and a real one could lack: { field: words }. Only --let-go takes it without. */
+const EXPECTED = {
+  post: (r) => ({ ...(!r.author.name && { author: 'its author' }) }),
+  job: (r) => ({ ...(!r.labels.length && { labels: 'its job type' }), ...(r.sections.some((s) => !s.blocks.length) && { sections: 'text in every section' }) }),
+  therapist: (r) => ({ ...(!r.price_low && { price_low: 'the price' }), ...(!r.photo_url && { photo_url: 'the photo' }) }),
+};
+
+/** Not compared below: written by us, taken from other pages, or a second reading of the same text. */
+const NOT_COMPARED = ['in_baseline', 'found_by', 'recaptured_on', 'all_posts', 'categories_on_page', 'status', 'ld', 'approaches_prose', 'shown_posts'];
+const isEmpty = (v) => v === null || v === undefined || v === '' || (Array.isArray(v) ? !v.length : typeof v === 'object' && Object.values(v).every(isEmpty));
+
+/** What the saved copy has and the page does not: ['cover', 'author.slug', ...]. A picture's file name is ours. */
+function lostFields(saved, rec) {
+  if (!saved) return [];
+  return Object.keys(saved).filter((k) => !NOT_COMPARED.includes(k) && !isEmpty(saved[k])).flatMap((k) => {
+    if (isEmpty(rec[k])) return k === 'posts' && rec.post_count !== undefined ? [] : [k]; // a category's posts: its feed_posts say it
+    if (Array.isArray(saved[k]) || typeof saved[k] !== 'object') return [];
+    return Object.keys(saved[k]).filter((f) => f !== 'file' && !isEmpty(saved[k][f]) && isEmpty(rec[k][f])).map((f) => `${k}.${f}`);
+  });
+}
+
+/** The words in a list of blocks, without their second copy as HTML and without addresses. */
+const wordsOf = (v) => {
+  if (typeof v === 'string') return v;
+  if (Array.isArray(v)) return v.map(wordsOf).join(' ');
+  return v && typeof v === 'object' ? Object.entries(v).filter(([k]) => !['type', 'html', 'uri', 'src', 'file'].includes(k)).map(([, x]) => wordsOf(x)).join(' ') : '';
+};
+const lengthOf = (v) => squash(wordsOf(v)).length;
+/** How big a record is: characters of text and number of blocks, or number of posts. */
+const SIZES = {
+  post: (r) => ({ text: lengthOf(r.blocks), blocks: r.blocks.length }),
+  event: (r) => ({ text: lengthOf([r.description, r.blocks]), blocks: r.blocks.length }),
+  job: (r) => ({ text: lengthOf(r.sections), blocks: r.sections.reduce((n, s) => n + s.blocks.length, 0) }),
+  therapist: (r) => ({ text: lengthOf(r.description_full), blocks: r.description_full.split('\n').filter((l) => l.trim()).length }),
+  category: (r) => ({ posts: r.post_count }),
+  member: (r) => ({ posts: r.posts.length }),
+};
+/**
+ * A page has shrunk too much when 55% or less is left and at least this much is gone. The smallest
+ * real copy (22 Dec 2026) has 1,206 characters and a post at least 8 blocks, so half of any of them
+ * is caught, while a short page, or a few posts in a category, may change freely.
+ */
+const LEFT_AT_MOST = 0.55;
+const GONE_AT_LEAST = { text: 300, blocks: 4, posts: 4 };
+const UNIT = { text: 'characters', blocks: 'blocks', posts: 'posts' };
+
+function shrunk(kind, saved, rec) {
+  if (!saved) return [];
+  const [before, after] = [SIZES[kind](saved), SIZES[kind](rec)];
+  return Object.keys(before).filter((k) => after[k] <= before[k] * LEFT_AT_MOST && before[k] - after[k] >= GONE_AT_LEAST[k])
+    .map((k) => ({ field: k, before: before[k], after: after[k] }));
+}
+
+/** What only --let-go can accept about a page: { fields, reason }. */
+function doubtsOf(kind, saved, rec) {
+  const lacking = EXPECTED[kind]?.(rec) || {};
+  const lost = lostFields(saved, rec);
+  const smaller = shrunk(kind, saved, rec);
+  const reason = [
+    Object.keys(lacking).length && `the page does not hold ${Object.values(lacking).join(', ')}`,
+    lost.length && `the page no longer has what the saved copy has: ${lost.join(', ')}`,
+    ...smaller.map((s) => `its ${s.field === 'text' ? 'text' : `number of ${s.field}`} falls from ${s.before} to ${s.after}${s.field === 'text' ? ' characters' : ''}`),
+  ].filter(Boolean).join('; ');
+  return { fields: [...new Set([...Object.keys(lacking), ...lost, ...smaller.map((s) => s.field)])], reason };
+}
 
 const reasonOf = (e, url) => String(e.message).replace(`${url}: `, '');
 
-async function readPage(p) {
+/** The page at an address; `alsoNamed`: another address its canonical may give (a category's page 2). */
+async function readPage(p, alsoNamed = p) {
   const url = `${SITE}${p}`;
   let res;
   try { res = await get(url); } catch (e) { throw new Error(reasonOf(e, url)); }
@@ -111,6 +193,13 @@ async function readPage(p) {
   if (norm(at) !== norm(p)) throw new Error(`redirects to ${at || '/'}`);
   if (!/<\/html>/i.test(res.body)) {
     throw new Error(`the page is not complete${squash(textOf(res.body)) ? '' : ' (it is empty)'}`);
+  }
+  const canonical = canonicalOf(res.body);
+  if (!canonical) throw new Error('the page does not hold its canonical address');
+  let named = null;
+  try { named = new URL(canonical, SITE); } catch { /* refused below */ }
+  if (!named || !PAGE_HOSTS.includes(named.hostname) || ![norm(p), norm(alsoNamed)].includes(norm(named.pathname.replace(/\/+$/, '')))) {
+    throw new Error(`the page says it is another one: its canonical address is ${canonical.slice(0, 200)}`);
   }
   return res.body;
 }
@@ -168,11 +257,56 @@ function categoriesOfPost(post, saved, feeds) {
 
 // ── files ────────────────────────────────────────────────────────────────────────
 
-/** Replace a file in one step. A left-over .tmp is never read, is not in git, and is overwritten. */
+/** Replace a file in one step. The .tmp name is this process's own, is never read and not in git. */
 function writeWhole(file, data) {
-  const tmp = `${file}.tmp`;
-  fs.writeFileSync(tmp, data);
-  fs.renameSync(tmp, file);
+  const tmp = `${file}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(tmp, data);
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    fs.rmSync(tmp, { force: true });
+    throw e;
+  }
+}
+
+/** One run on a backup at a time: a file holding this process's id, made only if it is not there. */
+function lock(files) {
+  const mine = [];
+  const release = () => { mine.splice(0).forEach((f) => fs.rmSync(f, { force: true })); };
+  process.on('exit', release);
+  [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]].forEach(([s, code]) => process.on(s, () => process.exit(code)));
+  const held = [];
+  files.forEach((f) => {
+    // After one is held the others are only looked at, so every file to delete is named at once.
+    if (held.length && !fs.existsSync(f)) return;
+    if (!held.length) {
+      try {
+        fs.writeFileSync(f, `${process.pid}\n`, { flag: 'wx' });
+        mine.push(f);
+        return;
+      } catch (e) {
+        if (e.code !== 'EEXIST') throw e;
+      }
+    }
+    const pid = Number(fs.readFileSync(f, 'utf8')) || null;
+    let runs = true;
+    try { if (pid) process.kill(pid, 0); } catch (e) { runs = e.code !== 'ESRCH'; }
+    held.push({ f, pid, runs });
+  });
+  if (!held.length) return;
+  const who = [...new Map(held.map((h) => [h.pid, h])).values()]
+    .map((h) => `process ${h.pid || 'unknown'}${h.runs ? '' : ', which is not running any more'}`).join(' and ');
+  const what = `elete ${held.map((h) => h.f).join(' and ')} and run again`;
+  throw new Error(`another refresh holds this backup: ${who}. ${held.some((h) => h.runs) ? 'If no refresh is running, d' : 'D'}${what}. Nothing was read or written`);
+}
+
+/** What killed runs left of the files this command writes; only while this run holds the lock. */
+function clearLeftovers(outDir, therapistsFile) {
+  const ours = (f) => /\.(json|webp|png|jpe?g|gif|avif|svg)\.\d+\.tmp$/i.test(f);
+  const clear = (dir, which) => fs.existsSync(dir) && fs.readdirSync(dir).filter(which).forEach((f) => fs.rmSync(path.join(dir, f)));
+  clear(outDir, ours);
+  clear(path.join(outDir, 'images'), ours);
+  clear(path.dirname(therapistsFile), (f) => ours(f) && f.startsWith(`${path.basename(therapistsFile)}.`));
 }
 
 function writeJson(file, before, after) {
@@ -228,7 +362,7 @@ async function fetchPictures(wanted, manifest, dir) {
 
 // ── the run ──────────────────────────────────────────────────────────────────────
 
-async function refresh({ targets, outDir, therapistsFile, on, log = console.log }) {
+async function refresh({ targets, outDir, therapistsFile, on, letGo = new Map(), log = console.log }) {
   const read = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
   const docs = Object.fromEntries(KINDS.map((k) => [k, read(k === 'therapist' ? therapistsFile : path.join(outDir, FILES[k]))]));
   const imagesDoc = read(path.join(outDir, 'images.json'));
@@ -239,13 +373,23 @@ async function refresh({ targets, outDir, therapistsFile, on, log = console.log 
 
   const failed = new Map(); // address -> { url, kind, reason }
   const unavailable = [];
+  const gone = []; // what --let-go let a page lose or lack
+  const sizes = new Map(); // address -> { url, before, after } of a changed page
   const notPeople = new Set(docs.therapist.skipped.map((s) => `/service-page/${s}`));
+  const unread = targets.filter((t) => notPeople.has(norm(t.url)) && letGo.has(norm(t.url)));
+  if (unread.length) throw new Error(`--let-go names a page that is not read: ${unread.map((t) => t.url).join(', ')}`);
   const skipped = targets.filter((t) => notPeople.has(norm(t.url))).map((t) => ({ url: t.url, reason: 'a plan, not a person' }));
 
   const readOne = async (t) => {
     const url = (t.kind !== 'therapist' && all[t.kind].get(t.url)?.url) || t.url; // as the backup spells it
     try {
       const rec = await readRecord({ ...t, url });
+      const { fields, reason } = doubtsOf(t.kind, all[t.kind].get(url), rec);
+      const accepted = letGo.get(norm(url)) || [];
+      if (fields.some((f) => !accepted.includes(f))) throw new Error(`${reason} (if that is right: --let-go ${url}=${fields.join(',')})`);
+      const stray = accepted.filter((f) => !fields.includes(f));
+      if (stray.length) throw new Error(`--let-go names ${stray.join(', ')}, which this page does not need: misspelt, or the page has it`);
+      if (fields.length) gone.push({ url, fields });
       log(`read    ${t.kind.padEnd(9)} ${url}`);
       return { ...t, url, rec };
     } catch (e) {
@@ -276,11 +420,18 @@ async function refresh({ targets, outDir, therapistsFile, on, log = console.log 
   const further = new Map();
   await pool(got.filter((g) => g.kind === 'category').flatMap((g) => morePagesOf(g.rec).map((p) => ({ ...p, owner: g.url }))), async (p) => {
     try {
-      further.set(p.url, feedPostsOf(await readPage(p.url)));
+      further.set(p.url, feedPostsOf(await readPage(p.url, p.owner)));
     } catch (e) {
       failed.set(norm(p.owner), { url: p.owner, kind: 'category', reason: `page ${p.n}: ${e.message}` });
       log(`FAILED  category  ${p.url}: ${e.message}`);
     }
+  });
+
+  got.filter((g) => g.kind === 'category' && !failed.has(norm(g.url))).forEach(({ url, rec }) => {
+    const shown = new Set([rec.feed_posts, ...morePagesOf(rec).map((p) => further.get(p.url))].flat().map((p) => p.slug)).size;
+    if (shown === rec.post_count) return;
+    failed.set(norm(url), { url, kind: 'category', reason: `it says it has ${rec.post_count} posts and shows ${shown}` });
+    log(`FAILED  category  ${url}: it says it has ${rec.post_count} posts and shows ${shown}`);
   });
 
   // Pictures. A page with a picture that cannot be read, and that the backup lacks, is not taken:
@@ -305,7 +456,12 @@ async function refresh({ targets, outDir, therapistsFile, on, log = console.log 
     ...(saved ? (saved.found_by && { found_by: saved.found_by }) : { found_by: g.found_by || 'refresh' }),
     recaptured_on: on,
   });
-  const take = (g, rec = g.rec) => all[g.kind].put(g.url, rec, marks(g));
+  const take = (g, rec = g.rec) => {
+    const saved = all[g.kind].get(g.url);
+    all[g.kind].put(g.url, rec, marks(g));
+    if (!saved || all[g.kind].state.get(norm(g.url)) !== 'changed') return;
+    sizes.set(norm(g.url), { url: g.url, before: sizes.get(norm(g.url))?.before || SIZES[g.kind](saved), after: SIZES[g.kind](rec) });
+  };
   const ofKind = (k) => got.filter((g) => g.kind === k);
 
   const feeds = ofKind('category').map((g) => {
@@ -352,13 +508,17 @@ async function refresh({ targets, outDir, therapistsFile, on, log = console.log 
       failed: [...failed.values()].filter((f) => f.kind === k).map(({ url, reason }) => ({ url, reason })).sort(sortBy('url')),
     }];
   }));
+  // From the records themselves, so a row that a stopped run did not write comes with the next one.
   const rows = new Map((summary.recaptures || []).map((r) => [norm(r.url), r]));
-  KINDS.forEach((k) => [...pages[k].added, ...pages[k].changed].forEach((url) => rows.set(norm(url), { url, kind: k, recaptured_on: on, ok: true })));
-  writeJson(path.join(outDir, 'summary.json'), summary, { ...summary, recaptures: [...rows.values()].sort(sortBy('url')) });
+  KINDS.forEach((k) => all[k].items().filter((r) => r.recaptured_on).forEach((r) => {
+    const url = k === 'therapist' ? `/service-page/${r.slug}` : r.url;
+    if (rows.get(norm(url))?.recaptured_on !== r.recaptured_on) rows.set(norm(url), { url, kind: k, recaptured_on: r.recaptured_on, ok: true });
+  }));
+  writeJson(path.join(outDir, 'summary.json'), summary, rows.size ? { ...summary, recaptures: [...rows.values()].sort(sortBy('url')) } : summary);
 
   const filesAs = (how) => [...pictures.state].filter(([, s]) => s === how).map(([f]) => f).sort();
   const total = (how) => KINDS.reduce((n, k) => n + pages[k][how].length, 0);
-  return {
+  const result = {
     version: 1,
     ok: !failed.size && !pictures.failed.length,
     backup: path.relative(ROOT, outDir),
@@ -371,18 +531,23 @@ async function refresh({ targets, outDir, therapistsFile, on, log = console.log 
     },
     skipped,
     unavailable: unavailable.sort(sortBy('url')),
+    let_go: gone.filter((g) => !failed.has(norm(g.url))).sort(sortBy('url')),
+    sizes: [...sizes.values()].sort(sortBy('url')),
   };
+  return { result, isSaved: (kind, url) => Boolean(all[kind].get(url)) };
 }
 
-function readable(r) {
+function readable(r, isSaved) {
+  const sizeOf = new Map(r.sizes.map((s) => [s.url, ` (${Object.keys(s.before).map((k) => `${s.before[k]} -> ${s.after[k]} ${UNIT[k]}`).join(', ')})`]));
   const out = ['', 'kind        added  changed  unchanged  failed'];
   const line = (name, x) => `${name.padEnd(10)} ${String(x.added.length).padStart(6)} ${String(x.changed.length).padStart(8)} ${String(x.unchanged.length).padStart(10)} ${String(x.failed.length).padStart(7)}`;
   KINDS.forEach((k) => out.push(line(k, r.pages[k])));
   out.push(line('pictures', r.pictures));
-  ['added', 'changed'].forEach((how) => KINDS.forEach((k) => r.pages[k][how].forEach((url) => out.push(`${how}: ${url}`))));
+  ['added', 'changed'].forEach((how) => KINDS.forEach((k) => r.pages[k][how].forEach((url) => out.push(`${how}: ${url}${how === 'changed' ? sizeOf.get(url) || '' : ''}`))));
   r.skipped.forEach((s) => out.push(`skipped: ${s.url} (${s.reason})`));
   r.unavailable.forEach((s) => out.push(`not on the live site: ${s.url} (${s.reason})`));
-  KINDS.forEach((k) => r.pages[k].failed.forEach((f) => out.push(`COULD NOT BE READ, saved copy kept: ${f.url} (${f.reason})`)));
+  r.let_go.forEach((g) => out.push(`let go: ${g.url} is taken without, or with less of: ${g.fields.join(', ')}`));
+  KINDS.forEach((k) => r.pages[k].failed.forEach((f) => out.push(`COULD NOT BE READ, ${isSaved(k, f.url) ? 'saved copy kept' : 'not added'}: ${f.url} (${f.reason})`)));
   r.pictures.failed.forEach((f) => out.push(`PICTURE COULD NOT BE READ: ${f.url} (${f.reason})`));
   if (r.pages.therapist.added.length || r.pages.therapist.changed.length) {
     out.push('Therapist profiles changed: run node scripts/live-therapists/production/build-sql.js and commit its file too.');
@@ -394,7 +559,14 @@ function readable(r) {
 async function main() {
   const argv = process.argv.slice(2);
   const options = { '--out': 'data/wix-backup-2026-12-10', '--therapists': 'data/live-therapists-2026-12-09.json', '--on': new Date().toISOString().slice(0, 10), '--list': null, '--json': null };
+  const letGo = new Map();
   for (let i = 0; i < argv.length; i += 2) {
+    if (argv[i] === '--let-go') {
+      const [, url, fields] = String(argv[i + 1]).match(/^([^=]+)=([\w.]+(?:,[\w.]+)*)$/) || [];
+      if (!url) throw new Error('--let-go needs <address>=<field>,<field>');
+      letGo.set(norm(url), fields.split(','));
+      continue;
+    }
     if (!(argv[i] in options) || !argv[i + 1]) throw new Error(`"${argv[i]}" is not an option, or has no value`);
     options[argv[i]] = argv[i + 1];
   }
@@ -402,15 +574,19 @@ async function main() {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(options['--on'])) throw new Error('--on must be YYYY-MM-DD');
   const { targets, refused } = targetsFrom(fs.readFileSync(options['--list'], 'utf8'));
   if (refused.length) throw new Error(`not a post, category, author, event, job or therapist address of ${SITE}: ${refused.join(', ')}`);
+  const stray = [...letGo.keys()].filter((u) => !targets.some((t) => norm(t.url) === u));
+  if (stray.length) throw new Error(`--let-go names an address that is not on the list: ${stray.join(', ')}`);
 
-  const result = await refresh({
-    targets, on: options['--on'], outDir: path.resolve(ROOT, options['--out']), therapistsFile: path.resolve(ROOT, options['--therapists']),
-  });
-  console.log(readable(result));
+  const outDir = path.resolve(ROOT, options['--out']);
+  const therapistsFile = path.resolve(ROOT, options['--therapists']);
+  lock([path.join(outDir, 'refresh.lock'), `${therapistsFile}.lock`]);
+  clearLeftovers(outDir, therapistsFile);
+  const { result, isSaved } = await refresh({ targets, on: options['--on'], outDir, therapistsFile, letGo });
+  console.log(readable(result, isSaved));
   if (options['--json']) writeWhole(path.resolve(options['--json']), `${JSON.stringify(result, null, 2)}\n`);
   process.exitCode = result.ok ? 0 : 1;
 }
 
 if (require.main === module) main().catch((e) => { console.error(`Stopped: ${e.message}`); process.exitCode = 2; });
 
-module.exports = { targetsFrom, categoriesOfPost };
+module.exports = { targetsFrom, categoriesOfPost, MISSING, SIZES, doubtsOf };

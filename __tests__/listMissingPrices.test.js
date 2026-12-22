@@ -82,14 +82,19 @@ async function order(body) {
     amount: 1, sessionType: 'Session', clientName: 'Test Client', clientEmail: 'client@e2e.test', clientPhone: '+919999999999',
     scheduledDate: DATE, scheduledTime: `${String(hour).padStart(2, '0')}:00:00`, ...body,
   });
-  return { status: res.status, code: res.body.code, charged: mockRzp.orders.create.mock.calls.length };
+  const charged = (await Promise.allSettled(mockRzp.orders.create.mock.results.map((r) => r.value))).filter((r) => r.status === 'fulfilled').length;
+  return { status: res.status, code: res.body.code, charged };
 }
 const BOUGHT = { status: 200, code: undefined, charged: 1 };
 const REFUSED = { status: 400, code: 'PRICE_NOT_SET', charged: 0 };
 
 beforeEach(() => {
   let n = 0;
-  mockRzp.orders.create.mockImplementation(async (opts) => ({ id: `order_${n += 1}`, amount: opts.amount, currency: 'INR', receipt: opts.receipt, status: 'created' }));
+  mockRzp.orders.create.mockImplementation(async (opts) => {
+    // Razorpay's documented minimum (razorpay.com/docs, Standard Checkout).
+    if (opts.amount < 100) throw Object.assign(new Error('BAD_REQUEST_ERROR'), { statusCode: 400, error: { code: 'BAD_REQUEST_ERROR', description: 'Order amount less than minimum amount allowed' } });
+    return { id: `order_${n += 1}`, amount: opts.amount, currency: 'INR', receipt: opts.receipt, status: 'created' };
+  });
   ['log', 'warn', 'error', 'info'].forEach((m) => jest.spyOn(console, m).mockImplementation(() => {}));
 });
 afterEach(async () => { await journey.settle(); jest.restoreAllMocks(); });
@@ -121,7 +126,7 @@ describe('criterion 5\'s made-up therapists', () => {
 });
 
 describe('the same rule: on the list exactly when checkout refuses', () => {
-  const PRICES = [null, 0, '0.00', -500, 'abc', '', 0.5, 1200, '1200.00'];
+  const PRICES = [null, 0, '0.00', -500, 'abc', '', 0.5, 0.99, 1, 1200, '1200.00'];
 
   test.each(PRICES.map((p) => [JSON.stringify(p), p]))('a stored price of %s, for every way to buy', async (_, price) => {
     seed({
@@ -147,9 +152,12 @@ describe('the same rule: on the list exactly when checkout refuses', () => {
       ...[31, 32, 33].map((n) => [uuid(n), { psychologistId: uuid(3), packageId: uuid(n), amount }]),
       [uuid(71), { planSlug: 'pack-of-three', amount }],
     ];
+    const tooSmall = Number(price) > 0 && Number(price) < 1; // checkout takes it, Razorpay does not
+    const refused = tooSmall ? expect.objectContaining({ charged: 0 }) : REFUSED;
     for (const [id, body] of orders) {
-      expect([body, await order(body)]).toEqual([body, listed.has(id) ? REFUSED : BOUGHT]);
+      expect([body, await order(body)]).toEqual([body, listed.has(id) ? refused : BOUGHT]);
     }
+    if (tooSmall) expect(new Set(missing.map((m) => m.reason))).toEqual(new Set([`the price is ${price}: Razorpay takes no order under ₹1`]));
 
     // An assessment is reserved first, and ordered at the reservation's amount.
     const held = await asClient(request(app).post('/api/clients/assessments/reserve-slot'))
@@ -157,10 +165,48 @@ describe('the same rule: on the list exactly when checkout refuses', () => {
     expect(held.status).toBeLessThan(300);
     const [hold] = fake.rows('assessment_sessions');
     expect(await order({ psychologistId: uuid(2), packageId: null, assessmentSessionId: hold.id, assessmentType: 'assessment', amount: Number(hold.amount) || 1 }))
-      .toEqual(listed.has(uuid(81)) ? REFUSED : BOUGHT);
+      .toEqual(listed.has(uuid(81)) ? refused : BOUGHT);
 
     // Not vacuous: what a person would expect of this price.
-    expect(listed.size).toBe(Number(price) > 0 ? 0 : (price === null || price === 0 || price === '' ? 9 : 9 + Number(listed.has(uuid(81)))));
+    expect(listed.size).toBe(Number(price) >= 1 ? 0 : (price === null || price === 0 || price === '' ? 9 : 9 + Number(listed.has(uuid(81)))));
+  });
+
+  test('one session sold from a package row only is not a gap; without either price it is', async () => {
+    seed({
+      psychologists: [person(1, 'Pack'), person(2, 'Couple'), person(3, 'Off'), person(4, 'Both'), person(5, 'Many')],
+      packages: [
+        pack(11, 1, 'individual', 1200), pack(21, 2, 'couple', 1200), pack(31, 3, 'individual', 1200, { is_active: false }),
+        pack(41, 4, 'individual', 0), pack(51, 5, 'package_3', 3000, { session_count: 3 }),
+      ],
+    });
+    const result = await list();
+    expect(result.missing.map((m) => [m.kind, m.therapist])).toEqual([
+      ['session', 'Couple Test'], ['session', 'Off Test'], ['session', 'Both Test'], ['session', 'Many Test'], ['package', 'Both Test'],
+    ]);
+    expect(result.sessions_by_package_only).toBe(1);
+    expect(await order({ psychologistId: uuid(1), packageId: uuid(11), amount: 1200 })).toEqual(BOUGHT);
+    expect(await order({ psychologistId: uuid(4), packageId: uuid(41) })).toEqual(REFUSED);
+    expect(await order({ psychologistId: uuid(3), packageId: 'individual' })).toEqual(REFUSED); // no page offers its switched-off package
+  });
+
+  test('a psychiatrist with no 30-minute row is listed for it, whatever the old column says', async () => {
+    seed({ psychologists: [person(1, 'Doctor', { designation: 'Psychiatrist', psychiatrist_30min_price: 2999 })], packages: [pack(11, 1, 'psychiatry_15', 1699)] });
+    expect((await list()).missing.map((m) => [m.kind, m.name])).toEqual([['psychiatry', '30-minute consultation']]);
+    expect((await order({ psychologistId: uuid(1), packageId: 'individual-30', amount: 2999 })).charged).toBe(0);
+    expect(await order({ psychologistId: uuid(1), packageId: uuid(11), amount: 1699 })).toEqual(BOUGHT);
+  });
+
+  test.each([
+    ['off', '18', 0.99, true], ['included', '18', 0.99, true], ['added', '18', 0.9, false], ['added', '18', 0.84, true], ['added', '5', 0.9, true], ['off', '18', 0.996, false],
+  ])('GST %s at %s%%, a price of %s: under ₹1 after tax = %s', async (mode, rate, price, small) => {
+    process.env.GST_MODE = mode;
+    process.env.GST_RATE_PERCENT = rate;
+    try {
+      seed({ psychologists: [person(1, 'Small', { individual_session_price: price })], plans: [plan(71, 'small', { price })] });
+      expect((await list()).missing.map((m) => m.kind)).toEqual(small ? ['session', 'plan'] : []);
+      const answers = [await order({ psychologistId: uuid(1), packageId: 'individual', amount: price }), await order({ planSlug: 'small', amount: price })];
+      expect(answers.map((a) => a.charged)).toEqual(small ? [0, 0] : [1, 1]);
+    } finally { delete process.env.GST_MODE; delete process.env.GST_RATE_PERCENT; }
   });
 
   test('plans: on sale and missing anything is listed and refused; a draft or per-session one is not a choice', async () => {
@@ -203,7 +249,8 @@ describe('the command', () => {
       const table = url.pathname.replace('/rest/v1/', '');
       asked.push({ method: req.method, table, query: url.searchParams });
       const answer = (status, body) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
-      if (fail && fail(table, asked)) return answer(500, { message: 'stand-in is down' });
+      const failure = fail && fail(table, asked);
+      if (failure) return answer(...(Array.isArray(failure) ? failure : [500, { message: 'stand-in is down' }]));
       const q = url.searchParams;
       const cols = q.get('select').split(',').map((c) => c.trim());
       const rows = (tables[table] || [])
@@ -218,8 +265,8 @@ describe('the command', () => {
   afterAll(async () => { server.closeAllConnections(); await new Promise((r) => { server.close(r); }); });
   beforeEach(() => { tables = CRITERION; asked = []; limit = 1000; fail = null; });
 
-  const run = (args = [], vars = {}) => new Promise((resolve) => {
-    const child = spawn(process.execPath, ['-r', path.join(__dirname, 'support', 'noDotenv.cjs'), 'scripts/list-missing-prices.js', ...args], {
+  const run = (args = [], vars = {}, preload = []) => new Promise((resolve) => {
+    const child = spawn(process.execPath, ['-r', path.join(__dirname, 'support', 'noDotenv.cjs'), ...preload.flatMap((f) => ['-r', f]), 'scripts/list-missing-prices.js', ...args], {
       cwd: ROOT, env: { PATH: process.env.PATH, ...REQUIRED_OK, SUPABASE_URL: `http://${address}`, ...vars },
     });
     let out = '';
@@ -255,6 +302,15 @@ describe('the command', () => {
     expect([r.code, r.out]).toEqual([0, expect.stringContaining('Everything a client can choose has a price.')]);
   });
 
+  test('a therapist only the old page refuses: named with that page, and nothing says everything can be bought', async () => {
+    tables = { psychologists: [person(1, 'Pack'), person(2, 'Priced', { individual_session_price: 900 })], packages: [pack(11, 1, 'individual', 1200)] };
+    const r = await run();
+    expect(r.code).toBe(0);
+    expect(r.out).toMatch(/^The old page \/online-child-psychologist\/<slug> cannot sell one session with 1, .*: Pack Test$/m);
+    expect(r.out).not.toMatch(/Everything a client can choose/);
+    expect(JSON.parse((await run(['--json'])).out)).toMatchObject({ missing: [], sessions_by_package_only: 1, package_only_therapists: [{ id: uuid(1), therapist: 'Pack Test' }] });
+  });
+
   test.each([1000, 400])('reads past 1,000 rows when the server gives %i at a time', async (most) => {
     limit = most;
     tables = { psychologists: Array.from({ length: 2300 }, (_, i) => person(i + 1, `P${i + 1}`, { individual_session_price: i === 2299 ? null : 900 })) };
@@ -266,20 +322,50 @@ describe('the command', () => {
     limit = 2;
     fail = (table, all) => table === 'packages' && all.filter((a) => a.table === 'packages').length > 1;
     const r = await run();
-    expect([r.code, r.out]).toEqual([2, expect.stringMatching(/^Stopped: packages could not be read/)]);
+    expect(r.code).toBe(2);
+    expect(r.out).toContain('COULD NOT BE READ: packages could not be read');
+    expect(r.out).toContain('Nothing found in what could be read; the rest is not checked.');
+    expect(r.out).not.toMatch(/Everything a client can choose/);
     clean(r.out);
+  });
+
+  test('a database with no plans table: named on its own line, the gaps found are shown, exit 2', async () => {
+    fail = (table) => table === 'plans' && [404, { code: 'PGRST205', message: "Could not find the table 'public.plans' in the schema cache" }];
+    const r = await run();
+    expect(r.code).toBe(2);
+    expect(r.out).toContain("COULD NOT BE READ: plans could not be read: Could not find the table 'public.plans'");
+    expect(r.out).toContain('Can be chosen but not bought: 4 (not the whole list: see above)');
+    expect(r.out).toMatch(/Unpriced Test: one session/);
+    const json = await run(['--json']);
+    expect([json.code, JSON.parse(json.out)]).toEqual([2, expect.objectContaining({ unread: [{ table: 'plans', reason: expect.any(String) }], checked: { therapists: 5, packages: 2, plans: null, assessments: 0 } })]);
+    expect(JSON.parse(json.out).missing).toHaveLength(4);
+  });
+
+  test.each([['demo', 'KOOTT_ENV=demo', 'demo'], [undefined, 'KOOTT_ENV is not set', null]])('says which environment: %s', async (value, line, inJson) => {
+    const vars = value ? { KOOTT_ENV: value } : { NODE_ENV: 'development' };
+    expect((await run([], vars)).out).toContain(`Environment: ${line}\n`);
+    expect(JSON.parse((await run(['--json'], vars)).out).environment).toBe(inJson);
   });
 
   test('no answer: exit 2, and a password in the address is not printed', async () => {
     for (const vars of [{ SUPABASE_URL: `http://user:url-password@${address}` }, { SUPABASE_URL: 'http://127.0.0.1:1' }]) {
       const r = await run([], vars);
-      expect([r.code, r.out]).toEqual([2, 'Stopped: psychologists could not be read: no answer from the database\n']);
+      expect(r.code).toBe(2);
+      expect(r.out.match(/COULD NOT BE READ: \w+ could not be read: no answer from the database\n/g)).toHaveLength(4);
+      clean(r.out);
     }
   });
 
   test('a production project is refused unless KOOTT_ENV says production', async () => {
     const r = await run([], { NODE_ENV: 'development', SUPABASE_URL: 'https://radviiokxmrzwzwxxssd.supabase.co' });
     expect([r.code, r.out, asked]).toEqual([2, expect.stringMatching(/^Stopped: nothing was read; fix these settings: SUPABASE_URL/), []]);
+  });
+
+  test('the command itself is guarded: a write tried through its own database client never leaves', async () => {
+    const r = await run([], {}, [path.join(__dirname, 'support', 'tryToWrite.cjs')]);
+    expect(r.out.match(/^write tried: .*refused: this command only reads/gm)).toHaveLength(3);
+    expect(r.code).toBe(1);
+    expect(new Set(asked.map((a) => a.method))).toEqual(new Set(['GET']));
   });
 
   test('reading is all it can do: any other request is refused before it is sent', async () => {

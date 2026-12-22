@@ -172,6 +172,8 @@ sessions/
 tmp/
 temp/
 *.tmp
+data/*.lock
+data/*/refresh.lock
 
 # Backup files
 *.bak

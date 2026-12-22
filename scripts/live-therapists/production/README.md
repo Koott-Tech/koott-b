@@ -21,6 +21,10 @@
      they are not in the table);
    - `how` (`slug` already set, exact `name`, or unique `prefix`), `row_id`, `row_name`,
      `is_active`, and `would_set` (the empty fields section B will fill).
+   **Read A1 before you run B, every time.** Section B writes to whoever A1 matched, without asking.
+   A `prefix` match only means one row's name begins like the live name, or the other way round, so
+   it can be another person with a similar name; that person would then get this address and its
+   search text. Compare `row_name` with the slug on every `prefix` row.
    Check every `match` names the right person. Anything `none` / `ambiguous` / `conflict` is
    left alone by section B; fix those by hand (or tell us) before or after.
    In the Supabase SQL editor only the last result shows, so paste A0 and A1 separately.

@@ -9,6 +9,8 @@ const { build, lit, typed } = require('../scripts/live-therapists/production/bui
 
 const DIR = path.join(__dirname, '..', 'scripts', 'live-therapists', 'production');
 const committed = fs.readFileSync(path.join(DIR, '0041-slug-load.sql'), 'utf8');
+const { addIfMissing } = require('../scripts/live-therapists/match');
+
 const bundle = require('../data/live-therapists-2026-12-09.json');
 
 describe('0041-slug-load.sql', () => {
@@ -27,11 +29,13 @@ describe('0041-slug-load.sql', () => {
     expect(b.trim().endsWith('commit;')).toBe(true);
   });
 
-  it('lists every live slug and inserts only the people we lack, switched off: Neeraja, Renima and Madhuri', () => {
+  it('lists every live slug and inserts only the people we lack, switched off', () => {
     const live = committed.match(/^ {4}\(\d+, '[a-z0-9-]+'/gm);
     expect(live).toHaveLength(2 * bundle.therapists.length);
     const inserts = committed.match(/insert into public\.psychologists[\s\S]*?on conflict do nothing;/g);
-    expect(inserts).toHaveLength(3);
+    const lacking = bundle.therapists.filter(addIfMissing).map((t) => t.slug);
+    expect(inserts.map((s) => lacking.find((slug) => s.includes(`'${slug}'::text`)))).toEqual(lacking);
+    expect(lacking).toEqual(expect.arrayContaining(['neeraja-s-mahesh', 'renima-k-prema-1', 'madhuri-anil-pawar']));
     inserts.forEach((s) => {
       expect(s).toMatch(/\bfalse,\n/);
       expect(s).not.toMatch(/"user_id"/);

@@ -38,22 +38,24 @@ const category = (slug, posts, count = posts.length) => page(slug, warm({
 }));
 const event = (slug) => page(slug, warm({
   '140603ad-af8d-84a5-2c80-a0f60cb47351': { EventsPageInitialState: { event: { event: {
-    id: `id-${slug}`, slug, title: slug, scheduling: { config: { startDate: '2027-01-05T10:00:00Z' } }, mainImage: { id: `poster_${slug}~mv2.jpg`, width: 1000, height: 500 },
+    id: `id-${slug}`, slug, title: slug, description: 'A talk.', scheduling: { config: { startDate: '2027-01-05T10:00:00Z' } }, mainImage: { id: `poster_${slug}~mv2.jpg`, width: 1000, height: 500 },
   } } } },
 }));
-const job = (slug) => page(slug, `<div id="SITE_PAGES"><h1>${slug}</h1><h2>About the Role</h2><p>Work with us.</p></div><div id="SITE_FOOTER"></div>`);
+const job = (slug) => page(slug, `<div id="SITE_PAGES"><h1>${slug}</h1><p>Job Type</p><p>Remote</p><p>Full-time</p><h2>About the Role</h2><p>Work with us.</p></div><div id="SITE_FOOTER"></div>`);
 const therapist = (name, { text = 'I am a psychologist.', photo = 'photo_new~mv2.jpg' } = {}) => page(name, `<h1 data-hook="title-and-tagline-title">${name}</h1>`, {
   '@type': 'Service', name, description: text, image: [{ contentUrl: `${PICTURES}/${photo}/v1/fill/x.jpg`, width: 540, height: 625 }], offers: { lowPrice: 999, priceCurrency: 'INR' },
 });
 
 const LISTED = ['/post/new', '/members-area/ravi2/profile', '/blog/categories/adhd', '/event-details/talk', '/jobs/writer', '/service-page/madhuri'];
+/** A page as served at an address: its canonical names it. */
+const at = (p, body) => (/rel="canonical"/.test(body) ? body : body.replace('</head>', `<link rel="canonical" href="${SITE}${p}"/></head>`));
 const site = (more = {}) => {
   const pages = {
     '/post/new': post('new'), '/post/old': post('old'), '/members-area/asha1/profile': member('asha1'), '/members-area/ravi2/profile': member('ravi2', 'Ravi'),
     '/blog/categories/adhd': category('adhd', ['new', 'old', 'a'], 4), '/blog/categories/adhd/page/2': category('adhd', ['b'], 4),
     '/event-details/talk': event('talk'), '/jobs/writer': job('writer'), '/service-page/madhuri': therapist('Madhuri'), ...more,
   };
-  return Object.fromEntries(Object.entries(pages).map(([p, a]) => [`${SITE}${p}`, typeof a === 'string' ? { body: a } : a]));
+  return Object.fromEntries(Object.entries(pages).map(([p, a]) => [`${SITE}${p}`, typeof a === 'string' ? { body: at(p, a) } : (a.body && !a.asIs ? { ...a, body: at(p, a.body) } : a)]));
 };
 
 // ── the made-up backup, and the command ─────────────────────────────────────────────
@@ -77,7 +79,7 @@ beforeEach(() => {
 });
 afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
 
-function run(list, answers, { on = '2026-12-22', env = {} } = {}) {
+function run(list, answers, { on = '2026-12-22', env = {}, args = [] } = {}) {
   // Every picture the pages name is there, unless the test says otherwise.
   const all = { ...answers };
   const text = JSON.stringify(all);
@@ -93,7 +95,7 @@ function run(list, answers, { on = '2026-12-22', env = {} } = {}) {
   fs.rmSync(file('result.json'), { force: true });
   fs.writeFileSync(file('list.txt'), Array.isArray(list) ? list.join('\n') : list);
   const r = spawnSync(process.execPath, ['-r', path.join(__dirname, 'support', 'liveSiteStandIn.cjs'), 'scripts/wix-backup/refresh.js',
-    '--list', file('list.txt'), '--json', file('result.json'), '--out', file('backup'), '--therapists', file('therapists.json'), '--on', on],
+    '--list', file('list.txt'), '--json', file('result.json'), '--out', file('backup'), '--therapists', file('therapists.json'), '--on', on, ...args],
   { cwd: ROOT, env: { PATH: process.env.PATH, LIVE_SITE: file('site'), ...env }, encoding: 'utf8' });
   const asked = fs.existsSync(file('site/asked.log')) ? fs.readFileSync(file('site/asked.log'), 'utf8').trim().split('\n').map((l) => l.split(' ')) : [];
   return {
@@ -151,7 +153,7 @@ describe('new pages', () => {
         event: { ...none, added: ['/event-details/talk'] }, job: { ...none, added: ['/jobs/writer'] }, therapist: { ...none, added: ['/service-page/madhuri'] },
       },
       pictures: { ...none, added: ['cover_new-mv2-w800.jpg', 'face_asha1-mv2-w300.png', 'face_ravi2-mv2-w300.png', 'photo_new-mv2-w540.jpg', 'poster_talk-mv2-w1000.jpg'] },
-      skipped: [], unavailable: [],
+      skipped: [], unavailable: [], let_go: [], sizes: [],
     });
     expect(r.most).toBeGreaterThan(1);
     expect(r.most).toBeLessThanOrEqual(4);
@@ -205,7 +207,7 @@ describe('a page that cannot be read', () => {
   test.each([
     ['gone', { status: 404, body: '<html>no</html>' }, /HTTP 404/],
     ['a block page', BLOCKED, /HTTP 403 \(check page\)/],
-    ['a block page that says 200', { body: '<html><title>Please wait</title><body></body></html>' }, /does not hold its title/],
+    ['a block page that says 200', { body: '<html><title>Please wait</title><body></body></html>' }, /does not hold its canonical/],
     ['a post without its text', { body: post('new').replace('post-description', 'x') }, /does not hold its text/],
     ['cut off half-way', { body: post('new').replace('</html>', '') }, /not complete/],
     ['empty', { body: '' }, /not complete/],
@@ -226,7 +228,7 @@ describe('a page that cannot be read', () => {
   });
 
   test('refused twice, then answered: it waits and tries again', () => {
-    const r = run(['/post/new'], site({ '/post/new': [{ status: 429, retryAfter: '5' }, BLOCKED, { networkError: true }, { body: post('new') }] }));
+    const r = run(['/post/new'], site({ '/post/new': [{ status: 429, retryAfter: '5' }, BLOCKED, { networkError: true }, { body: at('/post/new', post('new')) }] }));
     expect([r.code, r.result.pages.post.added]).toEqual([0, ['/post/new']]);
     expect(r.asked.filter((u) => u === `${SITE}/post/new`)).toHaveLength(4);
   });
@@ -258,7 +260,7 @@ describe('a page that cannot be read', () => {
 describe('nothing is taken out', () => {
   test('a page gone from the live site stays, in its category and its author\'s list too', () => {
     run([...LISTED, '/post/old'], site());
-    const r = run([...LISTED, '/post/old'], site({ '/post/old': { status: 404 }, '/blog/categories/adhd': category('adhd', ['new', 'a', 'b']) }));
+    const r = run([...LISTED, '/post/old'], site({ '/post/old': { status: 404 }, '/blog/categories/adhd': category('adhd', ['new', 'a', 'b']), '/blog/categories/adhd/page/2': { status: 404 } }));
     expect([r.code, r.result.pages.post.failed.map((f) => f.url)]).toEqual([1, ['/post/old']]);
     expect(readJson('backup/posts.json').items.map((p) => p.slug)).toEqual(['new', 'old']);
     expect(readJson('backup/categories.json').items[0].posts).toEqual(['new', 'a', 'b', 'old']);
@@ -288,7 +290,18 @@ test('killed half-way: every file is whole, and the next run finishes the work',
   const kill = `${PICTURES}/poster_talk~mv2.jpg/v1/fill/w_1000,h_500,al_c,q_85/poster_talk~mv2.jpg`;
   expect(run(LISTED, site(), { env: { LIVE_SITE_KILL_AT: kill } }).code).toBeNull();
   expect(readJson('backup/posts.json')).toEqual(before);
-  fs.writeFileSync(file('backup/posts.json.tmp'), '{"half":'); // what a stop inside a write leaves
+  const pid = fs.readFileSync(file('backup/refresh.lock'), 'utf8').trim();
+  fs.writeFileSync(file(`backup/posts.json.${pid}.tmp`), '{"half":'); // what a stop inside a write leaves
+  // The killed run's locks are still there: the next run stops, and says what to delete.
+  const locks = [file('backup/refresh.lock'), file('therapists.json.lock')];
+  const says = (which) => `process ${pid}, which is not running any more. Delete ${which.join(' and ')} and run again`;
+  const stopped = run(LISTED, site());
+  expect([stopped.code, stopped.asked, stopped.out]).toEqual([2, [], expect.stringContaining(says(locks))]);
+  fs.rmSync(locks[0]);
+  const again = run(LISTED, site());
+  expect([again.code, again.asked, again.out]).toEqual([2, [], expect.stringContaining(says([locks[1]]))]);
+  expect(fs.existsSync(locks[0])).toBe(false); // it gave back the one it had taken
+  fs.rmSync(locks[1]);
   const r = run(LISTED, site());
   expect([r.code, r.result.totals]).toEqual([0, { added: 5, changed: 0, unchanged: 1, failed: 0 }]); // the category came with /post/old
   expect(fs.readdirSync(file('backup'), { recursive: true }).filter((f) => f.endsWith('.tmp'))).toEqual([]);
@@ -300,4 +313,239 @@ test('capture.js does not start over on a folder that holds a backup', () => {
     { cwd: ROOT, env: { PATH: process.env.PATH, LIVE_SITE: (fs.writeFileSync(file('site/answers.json'), '{}'), file('site')) }, encoding: 'utf8' });
   expect([r.status, r.stderr]).toEqual([1, expect.stringMatching(/already holds a backup: use refresh\.js/)]);
   expect(fs.existsSync(file('site/asked.log'))).toBe(false);
+});
+
+// ── faults the review of 22 Dec reproduced ──────────────────────────────────────────
+
+describe('a page that answers 200 with the wrong content does not replace a good copy', () => {
+  const KIND_OF = {
+    '/post/new': 'post', '/members-area/ravi2/profile': 'member', '/blog/categories/adhd': 'category',
+    '/event-details/talk': 'event', '/jobs/writer': 'job', '/service-page/madhuri': 'therapist',
+  };
+  const MAINTENANCE = page('Koott', '<h1>We will be right back</h1><h2>Maintenance</h2><p>Please come back in an hour.</p>');
+  const BLOCK = page('Please wait', '<p>One moment.</p>');
+
+  test.each(LISTED.flatMap((url) => [
+    ['a block page', url, BLOCK], ['a maintenance page', url, MAINTENANCE],
+    ['a block page with status 403', url, { status: 403, body: BLOCK }],
+  ]))('%s at %s', (_, url, answer) => {
+    run(LISTED, site());
+    const before = snapshot();
+    const r = run([url], site({ [url]: answer }));
+    expect([r.code, r.result.pages[KIND_OF[url]].failed]).toEqual([1, [{ url, reason: expect.any(String) }]]);
+    expect(snapshot()).toEqual(before);
+  });
+
+  test.each([
+    ['a post whose author, categories and cover are no longer found', '/post/new',
+      post('new').replace('"BlogPosting"', '"Article"').replace('Post categories', 'Categories')
+        .replace('</head>', '<meta property="article:published_time" content="2026-12-01T00:00:00Z"/></head>'), /does not hold its author/],
+    ['another post, by its canonical', '/post/new', post('other').replace('</head>', `<link rel="canonical" href="${SITE}/post/other"/></head>`),
+      /says it is another one: its canonical address is https:\/\/www\.koott\.in\/post\/other/],
+    ['a canonical on another site', '/post/new', post('new').replace('</head>', '<link rel="canonical" href="https://evil.example/post/new"/></head>'), /evil\.example/],
+    ['no canonical', '/post/new', { asIs: true, body: post('new') }, /does not hold its canonical/],
+    ['a category whose posts are no longer found', '/blog/categories/adhd', category('adhd', [], 4), /feed_posts/],
+    ['a therapist page without its Service data', '/service-page/madhuri',
+      page('x', '<h1 data-hook="title-and-tagline-title">Services</h1><p data-hook="description">Loading</p>').replace('</head>', `<meta property="og:image" content="${PICTURES}/photo_logo~mv2.png"></head>`),
+      /does not hold the price/],
+    ['a job without its text', '/jobs/writer', job('writer').replace('<p>Work with us.</p>', ''), /does not hold its text/],
+  ])('%s', (_, url, answer, reason) => {
+    run(LISTED, site());
+    const before = snapshot();
+    const r = run([url], site({ [url]: answer, '/blog/categories/adhd/page/2': category('adhd', url.includes('adhd') ? [] : ['b'], 4) }));
+    expect([r.code, r.result.pages[KIND_OF[url]].failed]).toEqual([1, [{ url, reason: expect.stringMatching(reason) }]]);
+    expect(r.out).toContain(`saved copy kept: ${url}`);
+    expect(snapshot()).toEqual(before);
+  });
+
+  test('a new category that shows fewer posts than it says it has is not taken', () => {
+    const r = run(['/blog/categories/adhd'], site({ '/blog/categories/adhd/page/2': category('adhd', [], 4) }));
+    expect([r.code, r.result.pages.category.failed]).toEqual([1, [{ url: '/blog/categories/adhd', reason: 'it says it has 4 posts and shows 3' }]]);
+    expect(readJson('backup/categories.json').items).toEqual([]);
+  });
+
+  test('something the saved copy has and the page has not: refused, until --let-go names it', () => {
+    run(LISTED, site());
+    const before = snapshot();
+    const bare = site({ '/post/new': post('new', { cats: [] }).replace('<meta name="description" content="About Post new"/>', '') });
+    const refused = run(['/post/new'], bare);
+    const fields = 'categories,seo_description,seo.description';
+    const failure = refused.result.pages.post.failed[0];
+    expect([refused.code, failure.url]).toEqual([1, '/post/new']);
+    fields.split(',').forEach((f) => expect(failure.reason).toContain(f));
+    expect(snapshot()).toEqual(before);
+
+    const part = run(['/post/new'], bare, { args: ['--let-go', '/post/new=categories'] });
+    expect([part.code, part.result.let_go]).toEqual([1, []]);
+    expect(snapshot()).toEqual(before);
+
+    const r = run(['/post/new'], bare, { args: ['--let-go', failure.reason.match(/--let-go (\S+)\)/)[1]] });
+    expect([r.code, r.result.pages.post.changed]).toEqual([0, ['/post/new']]);
+    expect(r.result.let_go).toEqual([{ url: '/post/new', fields: expect.arrayContaining(fields.split(',')) }]);
+    expect(r.out).toContain('let go: /post/new is taken without, or with less of: ');
+    expect(readJson('backup/posts.json').items[0]).toMatchObject({ categories: [], seo_description: null, title: 'Post new' });
+  });
+
+  test.each([['/post/new'], ['/post/old=cover'], ['=cover']])('--let-go %s is not usable: nothing is read', (value) => {
+    const r = run(['/post/new'], site(), { args: ['--let-go', value] });
+    expect([r.code, r.asked]).toEqual([2, []]);
+  });
+
+  test('every page in the real backup has what a page must hold, so none is refused for how koott.in is made', () => {
+    const { MISSING, SIZES, doubtsOf } = require('../scripts/wix-backup/refresh');
+    const real = (f) => JSON.parse(fs.readFileSync(path.join(ROOT, 'data', f), 'utf8'));
+    const all = Object.entries({ post: 'posts', category: 'categories', member: 'members', event: 'events', job: 'jobs' })
+      .flatMap(([kind, f]) => real(`wix-backup-2026-12-10/${f}.json`).items.map((r) => [kind, r]))
+      .concat(real('live-therapists-2026-12-09.json').therapists.map((r) => ['therapist', r]));
+    expect(all.length).toBeGreaterThan(300);
+    expect(all.map(([kind, r]) => MISSING[kind](r)).filter(Boolean)).toEqual([]);
+    expect(all.flatMap(([kind, r]) => doubtsOf(kind, r, r).fields)).toEqual([]);
+    // Half of any real text is refused; losing a tenth of it never is.
+    const withText = all.filter(([kind]) => ['post', 'event', 'job', 'therapist'].includes(kind));
+    const cut = (kind, r, left) => {
+      const text = 'x'.repeat(Math.floor(SIZES[kind](r).text * left));
+      const blocks = [{ type: 'paragraph', text }];
+      return { ...r, blocks: r.blocks && blocks, description: kind === 'event' ? 'x' : r.description, sections: kind === 'job' ? [{ heading: '', blocks }] : r.sections, description_full: r.description_full && text };
+    };
+    const refused = (left) => withText.filter(([kind, r]) => doubtsOf(kind, r, cut(kind, r, left)).fields.includes('text')).length;
+    expect([refused(0.5), refused(0.9)]).toEqual([withText.length, 0]);
+    expect(all.filter(([kind, r]) => kind === 'category' && new Set(r.feed_posts.map((p) => p.slug)).size !== r.post_count)).toEqual([]);
+  });
+});
+
+describe('two runs at once', () => {
+  const pids = [];
+  afterEach(() => pids.splice(0).forEach((c) => c.kill('SIGKILL')));
+  const cli = (list, answers, slow) => {
+    const { spawn } = require('child_process');
+    fs.writeFileSync(file(`${list.length}${slow}.txt`), list.join('\n'));
+    const child = spawn(process.execPath, ['-r', path.join(__dirname, 'support', 'liveSiteStandIn.cjs'), 'scripts/wix-backup/refresh.js',
+      '--list', file(`${list.length}${slow}.txt`), '--out', file('backup'), '--therapists', file('therapists.json')],
+    { cwd: ROOT, env: { PATH: process.env.PATH, LIVE_SITE: file('site'), LIVE_SITE_WAIT_MS: String(slow) } });
+    pids.push(child);
+    let out = '';
+    [child.stdout, child.stderr].forEach((s) => s.on('data', (c) => { out += c; }));
+    return { child, done: new Promise((r) => { child.on('close', (code) => r({ code, out })); }) };
+  };
+
+  test('the second stops with 2 and names the first, which loses nothing; its lock goes with it', async () => {
+    run([], site({ '/post/one': post('one'), '/post/two': post('two') })); // writes the answers
+    const first = cli(['/post/one'], null, 700);
+    for (let i = 0; i < 200 && !fs.existsSync(file('site/asked.log')); i += 1) await new Promise((r) => { setTimeout(r, 25); });
+    const second = await cli(['/post/two'], null, 1).done;
+    expect([second.code, second.out]).toEqual([2, expect.stringMatching(new RegExp(`^Stopped: another refresh holds this backup: process ${first.child.pid}\\. If no refresh is running, delete .*refresh\\.lock`))]);
+    expect((await first.done).code).toBe(0);
+    expect(fs.existsSync(file('backup/refresh.lock')) || fs.existsSync(file('therapists.json.lock'))).toBe(false);
+    expect((await cli(['/post/two'], null, 1).done).code).toBe(0);
+    expect(readJson('backup/posts.json').items.map((p) => p.slug)).toEqual(['one', 'two']);
+  });
+
+  test('a run stopped from the keyboard takes its lock away', async () => {
+    run([], site({ '/post/one': post('one') }));
+    const r = cli(['/post/one'], null, 5000);
+    for (let i = 0; i < 200 && !fs.existsSync(file('site/asked.log')); i += 1) await new Promise((x) => { setTimeout(x, 25); });
+    r.child.kill('SIGINT');
+    expect((await r.done).code).toBe(130);
+    expect(fs.readdirSync(file('backup')).filter((f) => /lock|tmp/.test(f))).toEqual([]);
+  });
+});
+
+test('stopped after a page was written and before summary.json: the next run writes its row', () => {
+  run(['/jobs/writer', '/service-page/madhuri'], site(), { on: '2026-12-20' });
+  const whole = readJson('backup/summary.json');
+  expect(whole.recaptures.map((r) => r.url)).toEqual(['/jobs/writer', '/service-page/madhuri']);
+  save('backup/summary.json', { captured_on: '2026-12-10' });
+  const r = run(['/jobs/writer'], site());
+  expect([r.code, r.result.totals.unchanged]).toEqual([0, 1]);
+  expect(readJson('backup/summary.json')).toEqual(whole);
+});
+
+describe('a page cut short does not replace the full copy', () => {
+  const paragraphs = (n) => Array.from({ length: n }, (_, i) => `Paragraph ${i} with some words in it.`).join('</p><p>');
+  const LONG = Array.from({ length: 30 }, (_, i) => `Line ${i} of a long profile.`).join('\n');
+
+  test('a post from 40 paragraphs to 1: named with both sizes, kept, and taken only with --let-go', () => {
+    run(['/post/new'], site({ '/post/new': post('new', { text: paragraphs(40) }) }));
+    const before = snapshot();
+    const short = site({ '/post/new': post('new', { text: 'Read more' }) });
+    const r = run(['/post/new'], short);
+    const [{ url, reason }] = r.result.pages.post.failed;
+    expect([r.code, url]).toEqual([1, '/post/new']);
+    expect(reason).toMatch(/^its text falls from \d{4} to 9 characters; its number of blocks falls from 40 to 1 \(if that is right: --let-go \/post\/new=text,blocks\)$/);
+    expect(snapshot()).toEqual(before);
+
+    const taken = run(['/post/new'], short, { args: ['--let-go', '/post/new=text,blocks'] });
+    expect([taken.code, taken.result.let_go]).toEqual([0, [{ url: '/post/new', fields: ['text', 'blocks'] }]]);
+    expect(taken.result.sizes).toEqual([{ url: '/post/new', before: { text: expect.any(Number), blocks: 40 }, after: { text: 9, blocks: 1 } }]);
+  });
+
+  test.each([
+    ['a therapist profile', '/service-page/madhuri', therapist('Madhuri', { text: LONG }), therapist('Madhuri', { text: 'Loading...' }), /text falls from \d+ to 10 characters/],
+    ['a job', '/jobs/writer', job('writer').replace('Work with us.', LONG), job('writer'), /text falls from/],
+    ['an event', '/event-details/talk', event('talk').replace('A talk.', LONG.replace(/\n/g, ' ')), event('talk'), /text falls from/],
+    ['a category', '/blog/categories/adhd', category('adhd', ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'], 8), category('adhd', ['a', 'b'], 2), /number of posts falls from 8 to 2/],
+  ])('%s', (_, url, full, short, reason) => {
+    const further = Object.fromEntries([2, 3].map((n) => [`/blog/categories/adhd/page/${n}`, category('adhd', [], 8)]));
+    expect(run([url], site({ ...further, [url]: full })).code).toBe(0);
+    const before = snapshot();
+    const r = run([url], site({ ...further, [url]: short }));
+    expect([r.code, Object.values(r.result.pages).flatMap((k) => k.failed)]).toEqual([1, [{ url, reason: expect.stringMatching(reason) }]]);
+    expect(snapshot()).toEqual(before);
+  });
+
+  test('a smaller loss is taken, with both sizes beside the page; a short page may change freely', () => {
+    run(['/post/new', '/post/old'], site({ '/post/new': post('new', { text: paragraphs(40) }), '/post/old': post('old', { text: 'A short post with a few words.' }) }));
+    const r = run(['/post/new', '/post/old'], site({ '/post/new': post('new', { text: paragraphs(30) }), '/post/old': post('old', { text: 'Short.' }) }));
+    expect([r.code, r.result.pages.post.changed]).toEqual([0, ['/post/new', '/post/old']]);
+    expect(r.out).toMatch(/^changed: \/post\/new \(\d+ -> \d+ characters, 40 -> 30 blocks\)$/m);
+    expect(r.out).toMatch(/^changed: \/post\/old \(30 -> 6 characters, 1 -> 1 blocks\)$/m);
+  });
+});
+
+describe('a page the backup does not have yet', () => {
+  const MAINTENANCE = page('Koott', '<h1>We will be right back</h1><h2>Maintenance</h2><p>Please come back in an hour.</p>');
+  test.each(LISTED)('a maintenance page at %s is not added', (url) => {
+    const before = snapshot();
+    const r = run([url], site({ [url]: MAINTENANCE }));
+    const failed = Object.values(r.result.pages).flatMap((k) => k.failed);
+    expect([r.code, failed]).toEqual([1, [{ url, reason: expect.stringMatching(/does not hold/) }]]);
+    expect(r.out).toContain(`COULD NOT BE READ, not added: ${url}`);
+    expect(r.out).not.toContain('saved copy kept');
+    expect(snapshot()).toEqual(before);
+  });
+
+  const twoSections = job('writer').replace('<p>Work with us.</p>', '<p>Work with us.</p><h2>Benefits</h2>');
+  test.each([
+    ['a therapist with no price', '/service-page/madhuri', therapist('Madhuri').replace('"lowPrice":999,', ''), 'price_low'],
+    ['a therapist with no photo', '/service-page/madhuri', therapist('Madhuri').replace(/"image":\[[^\]]*\],/, ''), 'photo_url'],
+    ['a post with no author', '/post/new', post('new').replace(/"author":\{[^}]*\},/, ''), 'author'],
+    ['a job with no Job Type', '/jobs/writer', job('writer').replace('<p>Job Type</p><p>Remote</p><p>Full-time</p>', ''), 'labels'],
+    ['a job with one empty section', '/jobs/writer', twoSections, 'sections'],
+  ])('%s is added when --let-go names it, and only then', (_, url, body, field) => {
+    const refused = run([url], site({ [url]: body }));
+    const [failure] = Object.values(refused.result.pages).flatMap((k) => k.failed);
+    expect([refused.code, failure.reason]).toEqual([1, expect.stringContaining(`(if that is right: --let-go ${url}=${field})`)]);
+    const r = run([url], site({ [url]: body }), { args: ['--let-go', `${url}=${field}`] });
+    expect([r.code, Object.values(r.result.pages).flatMap((k) => k.added), r.result.let_go]).toEqual([0, expect.arrayContaining([url]), [{ url, fields: [field] }]]);
+  });
+
+  test.each([
+    ['its canonical', { asIs: true, body: job('writer') }, 'canonical'],
+    ['its title', job('writer').replace('<h1>writer</h1>', ''), 'title'],
+    ['any text', job('writer').replace('<p>Work with us.</p>', ''), 'sections'],
+  ])('a page without %s is never accepted', (_, answer, field) => {
+    const r = run(['/jobs/writer'], site({ '/jobs/writer': answer }), { args: ['--let-go', `/jobs/writer=${field}`] });
+    expect([r.code, r.result.pages.job.failed]).toEqual([1, [{ url: '/jobs/writer', reason: expect.stringMatching(/does not hold/) }]]);
+    expect(r.result.pages.job.failed[0].reason).not.toContain('--let-go');
+  });
+
+  test.each([['covr'], ['cover']])('--let-go naming %s, which the page does not need, is an error', (field) => {
+    const r = run(['/post/new'], site(), { args: ['--let-go', `/post/new=${field}`] });
+    expect([r.code, r.result.pages.post.failed]).toEqual([1, [{ url: '/post/new', reason: `--let-go names ${field}, which this page does not need: misspelt, or the page has it` }]]);
+    expect(readJson('backup/posts.json').items).toEqual([]);
+  });
+
+  test('--let-go for a page that is skipped is an error too', () => {
+    expect(run(['/service-page/koottukaari'], site(), { args: ['--let-go', '/service-page/koottukaari=price_low'] }).code).toBe(2);
+  });
 });
