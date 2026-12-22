@@ -4,8 +4,10 @@
  * deleted; a failed call keeps them. The trigger itself is proved by deploy/local-aws/prove.js.
  */
 jest.mock('../config/supabase', () => require('./support/fakeSupabase.cjs').mockModule());
+jest.mock('../utils/observability', () => ({ ...jest.requireActual('../utils/observability'), captureException: jest.fn() }));
 const fake = require('./support/fakeSupabase.cjs');
-const { runListingRefresh, DELETE_CHUNK } = require('../jobs/listingRefreshJob');
+const { captureException } = require('../utils/observability');
+const { runListingRefresh, DELETE_CHUNK, TIMEOUT_MS } = require('../jobs/listingRefreshJob');
 const { createRunner, offReason } = require('../jobs/runner');
 const { byName } = require('../jobs/registry');
 
@@ -77,4 +79,85 @@ it('runs with LIVE_JOBS off: it messages no one and changes no business data', (
   process.env.LIVE_JOBS = 'off';
   expect(offReason(byName('listing-refresh'))).toBeNull();
   if (before === undefined) delete process.env.LIVE_JOBS; else process.env.LIVE_JOBS = before;
+});
+
+it('gives up on an address that never answers', async () => {
+  fake.reset({ listing_changes: changes(1), internal_webhooks: [HOOK] });
+  const timeout = jest.spyOn(AbortSignal, 'timeout').mockImplementation(() => AbortSignal.abort());
+  fetch.mockImplementation((url, { signal } = {}) => new Promise((resolve, reject) => {
+    if (signal && signal.aborted) reject(signal.reason);
+  }));
+  const gaveUp = await Promise.race([runListingRefresh(), new Promise((r) => { setTimeout(() => r('still waiting'), 500); })]);
+  expect(timeout).toHaveBeenCalledWith(TIMEOUT_MS);
+  timeout.mockRestore();
+  expect(gaveUp).toEqual({ success: false, reason: 'unreachable' });
+  expect(TIMEOUT_MS).toBeLessThan(20000); // the next run
+});
+
+describe('rows that wait for more than a day', () => {
+  const ago = (hours) => new Date(Date.now() - hours * 3600000).toISOString();
+  const left = () => fake.rows('listing_changes').map((r) => r.id);
+  beforeEach(() => fetch.mockImplementation(async () => answer(500)));
+
+  it('go when a newer one is kept, though the call failed', async () => {
+    fake.reset({ listing_changes: [{ id: 1, changed_at: ago(50) }, { id: 2, changed_at: ago(25) }, { id: 3, changed_at: ago(23) }, { id: 4, changed_at: ago(0) }], internal_webhooks: [HOOK] });
+    expect(await runListingRefresh()).toEqual({ success: false, reason: 'status 500' });
+    expect(left()).toEqual([3, 4]);
+  });
+  it('all of them old: the last stays, so the refresh is still owed', async () => {
+    fake.reset({ listing_changes: [{ id: 1, changed_at: ago(50) }, { id: 2, changed_at: ago(40) }], internal_webhooks: [HOOK] });
+    await runListingRefresh();
+    expect(left()).toEqual([2]);
+    await runListingRefresh();
+    expect(left()).toEqual([2]);
+  });
+});
+
+describe('a refresh that keeps failing', () => {
+  const setup = () => {
+    const log = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
+    const lock = { acquire: jest.fn(async () => true), release: jest.fn(async () => true) };
+    const runner = createRunner({ log, lock });
+    const job = byName('listing-refresh');
+    const times = async (n, handler) => { for (let i = 0; i < n; i += 1) await runner.run({ ...job, handler }); }; // eslint-disable-line no-await-in-loop
+    return { log, lock, times, after: job.reportAfter };
+  };
+  const refused = async () => ({ success: false, reason: 'status 401' });
+  beforeEach(() => captureException.mockClear());
+
+  it('logs why each time, and is reported once after several in a row, not every 20 seconds', async () => {
+    const { log, times, after } = setup();
+    expect(after).toBeGreaterThan(2);
+    await times(after - 1, refused);
+    expect(captureException).not.toHaveBeenCalled();
+    await times(after * 3, refused);
+    expect(captureException).toHaveBeenCalledTimes(1);
+    expect(captureException.mock.calls[0]).toEqual([expect.objectContaining({ message: 'Job listing-refresh keeps failing: status 401' }), { job: 'listing-refresh', failures: after }]);
+    expect(log.warn.mock.calls[2]).toEqual([expect.objectContaining({ reason: 'status 401', failures: 3 }), expect.stringMatching(/: status 401$/)]);
+  });
+  it('a run that worked starts the count again', async () => {
+    const { times, after } = setup();
+    await times(after - 1, refused);
+    await times(1, async () => ({ idle: true }));
+    await times(after - 1, refused);
+    expect(captureException).not.toHaveBeenCalled();
+    await times(1, refused);
+    expect(captureException).toHaveBeenCalledTimes(1);
+  });
+  it('the same for a database that is away: thrown errors and a lock that cannot be taken', async () => {
+    const { lock, times, after } = setup();
+    const down = async () => { throw new Error('connect ECONNREFUSED'); };
+    await times(after - 2, down);
+    lock.acquire.mockRejectedValue(new Error('connect ECONNREFUSED'));
+    await times(after * 2, down);
+    expect(captureException).toHaveBeenCalledTimes(1);
+  });
+  it('a job that runs seldom is still reported at its first error', async () => {
+    const log = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
+    const seldom = { name: 'seldom', lockKey: [1, 1], handler: async () => { throw new Error('x'); } };
+    const runner = createRunner({ log });
+    await runner.run(seldom);
+    await runner.run(seldom);
+    expect(captureException).toHaveBeenCalledTimes(2);
+  });
 });

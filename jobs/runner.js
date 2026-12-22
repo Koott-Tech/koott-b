@@ -14,8 +14,10 @@
  *   - another process holds its lock (jobs/lock.js).
  * A handler that returns { idle: true } found nothing to do: no line is logged.
  * A handler that throws, or returns { success: false }, is a failed run: logged and reported
- * through utils/observability; the lock is released either way. Log lines name the job only,
- * never what it worked on.
+ * through utils/observability; the lock is released either way. A job with `reportAfter` runs so
+ * often that a lasting fault would be reported all day: it is reported once, at that many failures
+ * in a row (a lock that cannot be taken is one), and again only after a run that worked. Log lines
+ * name the job, a short `reason` when its handler gives one, and never what it worked on.
  */
 const env = require('../config/env');
 const logger = require('../utils/logger');
@@ -38,6 +40,18 @@ const OFF_MESSAGES = {
 
 function createRunner({ lock = null, log = logger } = {}) {
   const running = new Map();
+  const failures = new Map(); // job name -> failures in a row
+
+  /** Counts a failure and reports it, or not yet. A handler that only answers { success: false } has no error. */
+  const report = (job, err, reason) => {
+    const n = (failures.get(job.name) || 0) + 1;
+    failures.set(job.name, n);
+    if (!job.reportAfter) {
+      if (err) captureException(err, { job: job.name });
+    } else if (n === job.reportAfter) {
+      captureException(err || new Error(`Job ${job.name} keeps failing${reason ? `: ${reason}` : ''}`), { job: job.name, failures: n });
+    }
+  };
 
   const skip = (job, reason, msg) => {
     log.info({ job: job.name, event: 'job.skipped', reason }, msg);
@@ -51,7 +65,7 @@ function createRunner({ lock = null, log = logger } = {}) {
         acquired = await lock.acquire(job.lockKey);
       } catch (err) {
         log.error({ job: job.name, event: 'job.skipped', reason: 'lock-error', err }, `Job ${job.name} skipped: its lock could not be taken`);
-        captureException(err, { job: job.name });
+        report(job, err);
         return { status: 'skipped', reason: 'lock-error' };
       }
       if (!acquired) return skip(job, 'locked', `Job ${job.name} skipped: another worker is running it`);
@@ -61,16 +75,19 @@ function createRunner({ lock = null, log = logger } = {}) {
     try {
       const result = await job.handler();
       if (result && result.success === false) {
-        log.warn({ job: job.name, event: 'job.failed', ms: Date.now() - started }, `Job ${job.name} reported a failure`);
+        const reason = typeof result.reason === 'string' ? result.reason : undefined;
+        report(job, null, reason);
+        log.warn({ job: job.name, event: 'job.failed', reason, failures: failures.get(job.name), ms: Date.now() - started }, `Job ${job.name} reported a failure${reason ? `: ${reason}` : ''}`);
         return { status: 'failed', result };
       }
+      failures.delete(job.name);
       // Nothing to do is not worth a line: listing-refresh looks every 20 seconds.
       if (result && result.idle) return { status: 'ok', result };
       log.info({ job: job.name, event: 'job.done', ms: Date.now() - started }, `Job ${job.name} done`);
       return { status: 'ok', result };
     } catch (err) {
       log.error({ job: job.name, event: 'job.failed', ms: Date.now() - started, err }, `Job ${job.name} failed`);
-      captureException(err, { job: job.name });
+      report(job, err);
       return { status: 'failed', error: err };
     } finally {
       if (lock) {

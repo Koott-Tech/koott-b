@@ -21,6 +21,21 @@ it('names net only inside text, so the function works where that schema does not
   expect(sql).toContain("to_regprocedure('net.http_post(text, jsonb, jsonb, jsonb, integer)') is not null");
 });
 
+it('works with its owner\'s rights: the writer needs none on the address or the outbox', () => {
+  expect(sql).toMatch(/function public\.notify_listing_changed\(\) returns trigger language plpgsql security definer set search_path = pg_catalog, pg_temp/);
+});
+
+it('fires once per statement for an insert, an update and a delete, and takes no lock that stops a read', () => {
+  const triggers = [...sql.matchAll(/create or replace trigger (\w+) after (\w+) on public\.psychologists referencing ([^;]*?) for each statement execute function public\.notify_listing_changed\(\);/g)].map((m) => m.slice(1));
+  expect(triggers).toEqual([
+    ['psychologists_listing_changed', 'update', 'old table as old_rows new table as new_rows'],
+    ['psychologists_listing_added', 'insert', 'new table as new_rows'],
+    ['psychologists_listing_removed', 'delete', 'old table as old_rows'],
+  ]);
+  expect(plain(read('0037'))).toContain('create trigger psychologists_listing_changed '); // the name it takes over
+  expect(sql).not.toMatch(/for each row|drop trigger|alter table public\.psychologists/i);
+});
+
 it('adds a row per change and never updates a shared one', () => {
   expect(sql).toContain('insert into public.listing_changes (table_name, op) values (tg_table_name, tg_op);');
   expect(sql).not.toMatch(/update public\.listing_changes|on conflict/i);

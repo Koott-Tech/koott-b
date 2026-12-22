@@ -12,6 +12,8 @@
  *             LIVE_JOBS=on (config/env.js), off by default on a laptop and in CI
  *   switch    an older per-job off switch (BOOKING_SWEEPER, AUTO_TASKS,
  *             ANALYTICS_OUTBOX_ENABLED): set to off, the job stays off even with LIVE_JOBS=on
+ *   reportAfter  for a job that runs often: a failure is reported once, when this many runs in a
+ *             row have failed, and again only after a run that worked. Without it, every error is
  *
  * Times are those the job's code or comment stated before this story; the ones that had no
  * time zone ran 5h30m late on a UTC server (CH-12). The two log cleanups ran every 7 days
@@ -30,13 +32,14 @@ function lockKeyOf(name) {
   return [LOCK_SPACE, crypto.createHash('sha256').update(`koott-job:${name}`).digest().readInt32BE(0)];
 }
 
-const job = (name, schedule, handler, { live = true, switch: offSwitch = null, doc } = {}) => Object.freeze({
+const job = (name, schedule, handler, { live = true, switch: offSwitch = null, reportAfter = null, doc } = {}) => Object.freeze({
   name,
   schedule,
   handler,
   lockKey: Object.freeze(lockKeyOf(name)),
   live,
   switch: offSwitch,
+  reportAfter,
   doc,
 });
 
@@ -109,7 +112,7 @@ const JOBS = Object.freeze([
   // koott-b to read the therapist list again. Off, a stack without pg_net shows an old list.
   job('listing-refresh', '*/20 * * * * *',
     () => require('./listingRefreshJob').runListingRefresh(),
-    { live: false, doc: 'Refreshes the therapist list after a change, on a database without pg_net (every 20 seconds)' }),
+    { live: false, reportAfter: 6, doc: 'Refreshes the therapist list after a change, on a database without pg_net (every 20 seconds)' }),
 ]);
 
 const byName = (name) => JOBS.find((j) => j.name === name) || null;
