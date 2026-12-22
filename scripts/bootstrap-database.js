@@ -4,8 +4,13 @@
  * on it as they do on Supabase (story 1.2; AD-15, AD-16). Run once per database server by its
  * admin login, before scripts/migrate.js; safe to run again.
  *
- *   ADMIN_DATABASE_URL=postgresql://<admin>:<password>@<host>:5432/postgres \
+ *   ADMIN_DATABASE_URL='postgresql://<admin>:<password>@<host>:5432/postgres?sslmode=verify-full&sslrootcert=<file>' \
  *   DB_OWNER_PASSWORD=… DB_AUTHENTICATOR_PASSWORD=… node scripts/bootstrap-database.js
+ *
+ * RDS for PostgreSQL 15 and later refuses a connection without TLS, here and in DATABASE_URL
+ * afterwards. <file> is AWS's certificate bundle, which Node does not know by itself:
+ * https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem. Leave both options out for a
+ * server on this machine.
  *
  *   DB_NAME                    the database to make (default koott)
  *   DB_ICU_LOCALE              its sort order (default en-US, as local Supabase); `none` takes the
@@ -15,7 +20,8 @@
  * Before it connects it refuses what scripts/migrate.js refuses, by the same rules (its
  * refusals()), read against ADMIN_DATABASE_URL: production without --allow-production; a
  * production project while KOOTT_ENV says local, demo or staging; a remote database nothing
- * names; an address without a host or a user. So a real server needs KOOTT_ENV set.
+ * names; an address without a host or a user. So a real server needs KOOTT_ENV set. Once
+ * connected it refuses a Supabase database, before it makes anything: Supabase has all this.
  *
  * THE SORT ORDER CANNOT BE CHANGED LATER: Postgres sets it when a database is created. A database
  * of this name with another one stops this script. So let this script make the database; on RDS,
@@ -31,18 +37,19 @@
  *
  * The admin needs CREATEROLE and CREATEDB, as the RDS master user has, never superuser.
  *
+ * service_role ON RDS: AWS describes the master user without BYPASSRLS, and Postgres 16 and later
+ * let only a holder give it. So expect the note that this admin may not grant it.
+ * scripts/migrate.js then gives service_role a policy on every table: the same rows, still no right
+ * to change a table (being a member of the owner would give that). The stack on this Mac works that
+ * way too, and prove.js asks every table on it.
+ *
  * TO ANSWER ON A REAL RDS FIRST (story 10.1): AWS's pages do not say. In psql, as the master user:
- *   1. May it give BYPASSRLS? Postgres 16 and later ask that the giver holds it, and AWS's
- *      description of the master user does not name it.
- *        create role koott_try bypassrls;
- *        drop role koott_try;
- *      The first is refused ("permission denied to create role")? Then this script says so and goes
- *      on, and scripts/migrate.js gives service_role a policy on every table instead: the same rows,
- *      still no right to change a table (being a member of the owner would give that).
- *   2. May it make a database that sorts by ICU?
+ *   1. May it make a database that sorts by ICU?
  *        create database koott_try template template0 encoding 'UTF8' locale_provider icu icu_locale 'en-US';
  *        select datname, datlocprovider, datlocale from pg_database;   -- koott_try | i | en-US
  *      then `drop database koott_try;`. Refused? DB_ICU_LOCALE=none, and some lists sort differently.
+ *   2. Does it hold BYPASSRLS after all? Either answer works; it only tells which path runs.
+ *        select rolbypassrls from pg_roles where rolname = current_user;
  *
  * The comparison is with local Supabase. Epic 2 reads production's own order before the copy:
  *   select datlocprovider, datlocale, datcollate from pg_database where datname = current_database();
@@ -56,6 +63,8 @@ const { refusals, describeTarget } = require('./migrate');
 
 const OWNER = 'koott_owner';
 const API_ROLES = Object.freeze(['anon', 'authenticated', 'service_role']);
+/** Default grants: pg_default_acl's letter for each kind of new object, and its name in SQL. */
+const GRANTED = Object.freeze({ r: 'tables', S: 'sequences', f: 'functions' });
 const NAME = /^[a-z_][a-z0-9_]{0,62}$/;
 
 const literal = (s) => `'${String(s).replace(/'/g, "''")}'`;
@@ -129,9 +138,10 @@ async function makeDatabase(c, { name, icuLocale, out }) {
   await c.query(`alter database ${name} owner to ${OWNER}`);
 }
 
-/** Inside the new database, as its owner. */
+/** Inside the new database, as its owner. In one transaction: stopped half-way, none of it is there. */
 async function fillDatabase(c, { name, out }) {
-  await c.query(`set role ${OWNER}`);
+  await c.query('begin');
+  await c.query(`set local role ${OWNER}`);
   // Supabase's values: UTC, and floats written with 15 digits.
   await c.query(`alter database ${name} set timezone = 'UTC'`);
   await c.query(`alter database ${name} set extra_float_digits = 0`);
@@ -141,16 +151,22 @@ async function fillDatabase(c, { name, out }) {
   await c.query('create extension if not exists pgcrypto with schema extensions');
   await c.query('create extension if not exists "uuid-ossp" with schema extensions');
 
-  // Once only: migration 0046 later takes functions back from anon and authenticated.
+  // Each kind once only: migration 0046 later takes functions back from anon and authenticated.
   const { rows } = await c.query(
-    "select 1 from pg_default_acl where defaclrole = $1::regrole and defaclnamespace = 'public'::regnamespace limit 1", [OWNER],
+    "select defaclobjtype::text as kind from pg_default_acl where defaclrole = $1::regrole and defaclnamespace = 'public'::regnamespace", [OWNER],
   );
-  if (!rows.length) {
-    for (const kind of ['tables', 'sequences', 'functions']) {
-      await c.query(`alter default privileges in schema public grant all on ${kind} to ${API_ROLES.join(', ')}`);
-    }
-    out('set the default grants on new tables, sequences and functions');
+  const missing = Object.entries(GRANTED).filter(([kind]) => !rows.some((r) => r.kind === kind)).map(([, things]) => things);
+  for (const things of missing) {
+    await c.query(`alter default privileges in schema public grant all on ${things} to ${API_ROLES.join(', ')}`);
   }
+  await c.query('commit');
+  if (missing.length) out(`set the default grants on new ${missing.join(', ')}`);
+}
+
+/** Supabase has these roles, grants and extensions already, under its own rules. */
+async function refuseSupabase(c) {
+  const { rows } = await c.query("select 1 from pg_roles where rolname = 'supabase_admin'");
+  if (rows.length) throw new Error('this is a Supabase database (it has the role supabase_admin). It needs no bootstrap, and nothing was changed');
 }
 
 /** One run. Returns the exit code; everything it touches is passed in, for the tests. */
@@ -181,6 +197,7 @@ async function run({ argv = [], env = {}, Client = require('pg').Client, out = (
   let client;
   try {
     client = await connect(env.ADMIN_DATABASE_URL);
+    await refuseSupabase(client);
     await makeRoles(client, {
       ownerPassword: env.DB_OWNER_PASSWORD,
       authenticatorPassword: env.DB_AUTHENTICATOR_PASSWORD,

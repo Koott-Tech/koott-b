@@ -66,12 +66,29 @@ it('the verifier is the one Postgres makes', () => {
 
 it('a second run makes no role or database again and leaves the default grants 0046 changed', async () => {
   const { code, all } = await go({ answers: [
-    [/from pg_roles/, ['anon', 'authenticated', 'service_role', 'authenticator', 'koott_owner'].map((rolname) => ({ rolname, rolbypassrls: rolname === 'service_role' }))],
+    [/rolbypassrls from pg_roles/, ['anon', 'authenticated', 'service_role', 'authenticator', 'koott_owner'].map((rolname) => ({ rolname, rolbypassrls: rolname === 'service_role' }))],
     [/from pg_database/, [{ datlocprovider: 'i', datlocale: 'en-US' }]],
-    [/pg_default_acl/, [{}]],
+    [/pg_default_acl/, ['r', 'S', 'f'].map((kind) => ({ kind }))],
   ] });
   expect(code).toBe(0);
   expect(all).not.toMatch(/create role|create database|alter default privileges|role service_role bypassrls/);
+});
+
+it('stopped half-way, it is taken back; what an older run left out is added', async () => {
+  const GRANT = (things) => `koott: alter default privileges in schema public grant all on ${things} to anon, authenticated, service_role`;
+  const first = await go();
+  const inside = first.sent.slice(first.sent.indexOf('koott: begin') + 1, first.sent.indexOf('koott: commit'));
+  expect(inside.filter((s) => /default privileges/.test(s))).toEqual(['tables', 'sequences', 'functions'].map(GRANT));
+  expect(first.sent.filter((s) => /^koott: /.test(s))).toHaveLength(inside.length + 2);
+  const later = await go({ answers: [[/pg_default_acl/, [{ kind: 'r' }]]] });
+  expect(later.sent.filter((s) => /default privileges/.test(s))).toEqual(['sequences', 'functions'].map(GRANT));
+});
+
+it('refuses a Supabase database before it makes anything', async () => {
+  const { code, sent, text } = await go({ answers: [[/supabase_admin/, [{}]]] });
+  expect(code).toBe(1);
+  expect(sent).toEqual([expect.stringMatching(/^postgres: select 1 from pg_roles/)]);
+  expect(text).toMatch(/this is a Supabase database/);
 });
 
 it('an admin that may not grant BYPASSRLS: says so and goes on, and gives no owner rights instead', async () => {
