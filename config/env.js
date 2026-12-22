@@ -27,42 +27,64 @@
  * stops the server at boot. No default names a real host (AD-18): a setting that needs one is
  * required, or defaults to a local address.
  *
- *   check()       problems with the current settings: [{ name, problem }] (never a value),
- *                 including the local-data rule: with NODE_ENV=development, SUPABASE_URL,
- *                 NEXT_PUBLIC_SUPABASE_URL and DATABASE_URL must point at a local address,
- *                 and only NODE_ENV=production may name a production Supabase project;
- *                 and the phone-code rule (story 10.3, AD-18): PHONE_OTP_ANY_NUMBER,
- *                 PHONE_OTP_TEST_NUMBERS and PHONE_OTP_DEV_ECHO stop the boot against a
- *                 production Supabase project, and with NODE_ENV=production when
- *                 PRODUCTION_SUPABASE_REFS is unset (koott-b cannot tell the demo from
- *                 production then, so it fails closed)
+ *   check()       problems with the current settings: [{ name, problem }] (never a value): each
+ *                 missing or wrong setting, then the guards below
  *   productionSupabaseRefs()  the production refs: the built-in list and PRODUCTION_SUPABASE_REFS
+ *   serviceAddresses()  { database, files, auth }: the address and key of each (story 1.4)
+ *   serviceAddressProblems()  what is wrong with those (config/supabase.js throws on it)
  *   describe(problems)  one line naming them, for the boot log
  *   template()    the text of koott-b/.env.example (`npm run env:example` writes it)
  *   SETTINGS      the declarations, for the template and the tests
+ *
+ * The guards (stories 13.4a, 10.3 and 1.4; AD-18). KOOTT_ENV names the environment; the address
+ * settings (DATA_SETTINGS) are what they look at:
+ *   - A known production project in any address means production, whatever KOOTT_ENV says: with
+ *     KOOTT_ENV local, demo or staging koott-b does not start. No setting removes a built-in ref.
+ *   - KOOTT_ENV=production needs NODE_ENV=production, and no phone code bypass
+ *     (PHONE_BYPASS_SETTINGS) on any address.
+ *   - KOOTT_ENV=local: every address is on this machine (LOCAL_HOSTS) or a container named in
+ *     LOCAL_SERVICE_HOSTS, whatever NODE_ENV is. A bypass is fine there.
+ *   - NODE_ENV=production without KOOTT_ENV does not start; nor does any other NODE_ENV than
+ *     development and test.
+ *   - NODE_ENV=development needs local data, and only NODE_ENV=production may name a production
+ *     project. KOOTT_ENV=demo or staging does not lift this.
+ *   - A bypass with NODE_ENV=production, except on KOOTT_ENV=local, needs
+ *     PRODUCTION_SUPABASE_REFS set (fails closed).
  */
 
-/** Addresses a laptop (NODE_ENV=development) may point SUPABASE_URL / DATABASE_URL at. */
+/** Hosts that are this machine: all a laptop (NODE_ENV=development) may point an address at. */
 const LOCAL_HOSTS = Object.freeze(['127.0.0.1', 'localhost', '::1', '[::1]', 'host.docker.internal']);
 
 /**
  * Production Supabase projects known to the code (the same refs scripts/wix-backup/load.js and
- * scripts/live-therapists/load.js refuse). Only NODE_ENV=production may name one. The
- * PRODUCTION_SUPABASE_REFS setting adds to this list (productionSupabaseRefs()).
+ * scripts/live-therapists/load.js refuse). Only production may name one. The
+ * PRODUCTION_SUPABASE_REFS setting adds to this list (productionSupabaseRefs()); nothing removes
+ * from it.
  */
 const KNOWN_PRODUCTION_SUPABASE_REFS = Object.freeze(['radviiokxmrzwzwxxssd', 'iylutfwntoqcnqnjdnnp']);
 
 /** Settings that let a phone code through without WhatsApp: never against production (10.3). */
 const PHONE_BYPASS_SETTINGS = Object.freeze(['PHONE_OTP_ANY_NUMBER', 'PHONE_OTP_TEST_NUMBERS', 'PHONE_OTP_DEV_ECHO']);
 
-/** The settings that point koott-b at a database: checked against the two lists above. */
-const DATA_SETTINGS = Object.freeze(['SUPABASE_URL', 'NEXT_PUBLIC_SUPABASE_URL', 'DATABASE_URL']);
+/** The settings that point koott-b at data: every one is checked by the guards. */
+const DATA_SETTINGS = Object.freeze(['SUPABASE_URL', 'NEXT_PUBLIC_SUPABASE_URL', 'DATABASE_URL', 'DATABASE_API_URL', 'STORAGE_URL', 'AUTH_URL']);
+
+/** The parts that can have an address of their own (story 1.4), each with its key. */
+const SERVICE_SETTINGS = Object.freeze({
+  database: Object.freeze({ url: 'DATABASE_API_URL', key: 'DATABASE_API_KEY' }),
+  files: Object.freeze({ url: 'STORAGE_URL', key: 'STORAGE_KEY' }),
+  auth: Object.freeze({ url: 'AUTH_URL', key: 'AUTH_KEY' }),
+});
+/** Required, unless all three parts have an address of their own. */
+const SUPABASE_REQUIRED = Object.freeze(['SUPABASE_URL', 'SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY']);
 
 const S = (group, name, type, opts) => ({ group, name, type, ...opts });
 
 const SETTINGS = Object.freeze([
   // ── Runtime ────────────────────────────────────────────────────────────────────
   S('Runtime', 'NODE_ENV', 'string', { required: true, doc: 'development on a laptop, test in CI, production on the demo and production servers. development refuses anything but local data' }),
+  S('Runtime', 'KOOTT_ENV', 'enum', { values: ['local', 'demo', 'staging', 'production'], doc: 'Which environment this is: local, demo, staging or production. Needed with NODE_ENV=production. production refuses every phone code bypass, and scripts/migrate.js then needs --allow-production; local (containers on this machine) accepts only this machine and LOCAL_SERVICE_HOSTS' }),
+  S('Runtime', 'LOCAL_SERVICE_HOSTS', 'list', { doc: 'Comma-separated container names the address settings may use when KOOTT_ENV=local, e.g. postgres,postgrest. One word each: no dots, no IP addresses. Not used in any other environment' }),
   S('Runtime', 'PORT', 'port', { default: 5001, doc: 'Port the API listens on' }),
   S('Runtime', 'REGION', 'string', { default: 'unknown', doc: 'Region name shown by GET /health' }),
   S('Runtime', 'GIT_COMMIT', 'string', { doc: 'Commit the build was made from (set by the build, E17); /health shows its first 7 characters, or unknown' }),
@@ -73,12 +95,18 @@ const SETTINGS = Object.freeze([
   S('Runtime', 'JEST_WORKER_ID', 'string', { template: false, doc: 'Set by Jest itself; never set by hand' }),
 
   // ── Database ───────────────────────────────────────────────────────────────────
-  S('Database', 'SUPABASE_URL', 'url', { required: true, doc: 'Supabase project URL. Laptop: the local Supabase, http://127.0.0.1:54321' }),
+  S('Database', 'SUPABASE_URL', 'url', { required: true, doc: 'Supabase project URL, for the database, files and sign-in. Laptop: the local Supabase, http://127.0.0.1:54321. This and the two keys below are not needed when DATABASE_API_URL, STORAGE_URL and AUTH_URL are all set' }),
   S('Database', 'SUPABASE_ANON_KEY', 'string', { required: true, secret: true, doc: 'Supabase anon key (the local one on a laptop: `supabase status`)' }),
   S('Database', 'SUPABASE_SERVICE_ROLE_KEY', 'string', { required: true, secret: true, doc: 'Supabase service-role key; every query koott-b makes uses it' }),
-  S('Database', 'PRODUCTION_SUPABASE_REFS', 'list', { doc: 'Comma-separated refs of the production Supabase projects (the <ref> of https://<ref>.supabase.co). koott-b will not start with PHONE_OTP_ANY_NUMBER, PHONE_OTP_TEST_NUMBERS or PHONE_OTP_DEV_ECHO against one of them, nor with NODE_ENV=production while this is unset. Demo and production: the production project ref. Laptop: leave unset' }),
+  S('Database', 'PRODUCTION_SUPABASE_REFS', 'list', { doc: 'Comma-separated refs of the production Supabase projects (the <ref> of https://<ref>.supabase.co); for a production on plain Postgres, a part of its host name that nothing else has. koott-b will not start with PHONE_OTP_ANY_NUMBER, PHONE_OTP_TEST_NUMBERS or PHONE_OTP_DEV_ECHO against one of them, nor with NODE_ENV=production while this is unset (KOOTT_ENV=local aside). Demo and production: the production project ref. Laptop: leave unset' }),
   S('Database', 'NEXT_PUBLIC_SUPABASE_URL', 'url', { doc: 'If set, used instead of SUPABASE_URL (shared with koott-f). Leave unset' }),
   S('Database', 'NEXT_PUBLIC_SUPABASE_ANON_KEY', 'string', { secret: true, doc: 'If set, used instead of SUPABASE_ANON_KEY. Leave unset' }),
+  S('Database', 'DATABASE_API_URL', 'url', { service: true, doc: 'Address of the database API (PostgREST), exactly as it is served, e.g. http://postgrest:3000. Unset: SUPABASE_URL + /rest/v1' }),
+  S('Database', 'DATABASE_API_KEY', 'string', { secret: true, doc: 'Service-role key for DATABASE_API_URL. Required with it: the Supabase key is never sent there' }),
+  S('Database', 'STORAGE_URL', 'url', { service: true, adds: 'storage/v1', doc: 'Address of file storage, without /storage/v1 (koott-b adds it). Unset: SUPABASE_URL' }),
+  S('Database', 'STORAGE_KEY', 'string', { secret: true, doc: 'Service-role key for STORAGE_URL. Required with it: the Supabase key is never sent there' }),
+  S('Database', 'AUTH_URL', 'url', { service: true, adds: 'auth/v1', doc: 'Address of the sign-in service that checks a Google sign-in, without /auth/v1 (koott-b adds it). Unset: SUPABASE_URL' }),
+  S('Database', 'AUTH_KEY', 'string', { secret: true, doc: 'Anon key for AUTH_URL. Required with it: the Supabase key is never sent there' }),
   S('Database', 'SUPABASE_TIMEOUT_MS', 'int', { default: 20000, min: 1, doc: 'Every Supabase call gives up after this many ms (file storage: at least 2 minutes)' }),
   S('Database', 'DATABASE_URL', 'postgres', { secret: true, doc: 'Postgres URL. Required by the worker (job locks) and the migration runner; the API opens no connection of its own. Laptop: the local Supabase, postgresql://postgres:postgres@127.0.0.1:54322/postgres' }),
 
@@ -241,7 +269,13 @@ function parseNumber(def, raw, integer) {
 const PARSERS = {
   string: (def, raw) => ok(raw),
   url: (def, raw) => {
-    try { new URL(String(raw).trim()); return ok(raw); } catch (_) { return bad('not a URL'); }
+    let u;
+    try { u = new URL(String(raw).trim()); } catch (_) { return bad('not a URL'); }
+    if (!def.service) return ok(raw);
+    if (!/^https?:$/.test(u.protocol)) return bad('must start with http:// or https://');
+    if (u.username || u.password || u.search || u.hash) return bad('must be an address only: no user, password, ? or #');
+    if (def.adds && u.pathname.replace(/\/+$/, '').endsWith(`/${def.adds}`)) return bad(`leave /${def.adds} off: koott-b adds it`);
+    return ok(raw);
   },
   list: (def, raw) => ok(String(raw).split(',').map((v) => v.trim()).filter(Boolean)),
   int: (def, raw) => parseNumber(def, raw, true),
@@ -284,9 +318,81 @@ function read(name, source = process.env) {
   return r.ok ? r.value : copyDefault(def.default);
 }
 
-// ── Local data only on a laptop (SB-20) ──────────────────────────────────────────
-function hostOf(raw) {
-  try { return new URL(String(raw).trim()).hostname.toLowerCase(); } catch (_) { return null; }
+// ── Where the database, files and sign-in are (story 1.4) ─────────────────────────
+/**
+ * { database, files, auth }, each { own, url, key }. A part with no address of its own uses
+ * the Supabase project (own: false), as before story 1.4: the service-role key for the database
+ * and files, the anon key for sign-in. An address of its own comes with its own key only
+ * (undefined when missing), never the Supabase one; its url has no slash at the end.
+ */
+function serviceAddresses(source = process.env) {
+  const url = read('NEXT_PUBLIC_SUPABASE_URL', source) || read('SUPABASE_URL', source);
+  const service = read('SUPABASE_SERVICE_ROLE_KEY', source);
+  const anon = read('NEXT_PUBLIC_SUPABASE_ANON_KEY', source) || read('SUPABASE_ANON_KEY', source);
+  const part = (name, key) => {
+    const names = SERVICE_SETTINGS[name];
+    if (isUnset(source[names.url])) return { own: false, url, key };
+    const address = read(names.url, source);
+    const u = address && new URL(address.trim());
+    return {
+      own: true,
+      url: u ? `${u.origin}${u.pathname.replace(/\/+$/, '')}` : undefined,
+      key: isUnset(source[names.key]) ? undefined : String(source[names.key]).trim(),
+    };
+  };
+  return { database: part('database', service), files: part('files', service), auth: part('auth', anon) };
+}
+
+/** An address set without its key. Never a value. */
+function missingKeyProblems(source = process.env) {
+  return Object.values(SERVICE_SETTINGS)
+    .filter(({ url, key }) => !isUnset(source[url]) && isUnset(source[key]))
+    .map(({ url, key }) => ({ name: key, problem: `required with ${url}, not set` }));
+}
+
+/** Every problem with the parts' own addresses: a wrong address, or a missing key. */
+function serviceAddressProblems(source = process.env) {
+  const wrong = Object.values(SERVICE_SETTINGS)
+    .map(({ url }) => ({ name: url, result: parse(BY_NAME.get(url), source[url]) }))
+    .filter(({ result }) => !result.ok)
+    .map(({ name, result }) => ({ name, problem: result.problem }));
+  return wrong.concat(missingKeyProblems(source));
+}
+
+// ── Which data this is (SB-20; story 1.4) ────────────────────────────────────────
+/**
+ * Every host an address can connect to ([] when it is not a URL). `pg` lets `?host=` in a
+ * Postgres URL replace the host before it, so both count.
+ */
+function hostsOf(raw) {
+  let u;
+  try { u = new URL(String(raw).trim()); } catch (_) { return []; }
+  const given = /^postgres(ql)?:$/.test(u.protocol)
+    ? ['host', 'hostaddr'].flatMap((k) => u.searchParams.getAll(k)).filter(Boolean) : [];
+  return (u.hostname || !given.length ? [u.hostname, ...given] : given).map((h) => h.toLowerCase());
+}
+
+/** A container name: one label, no dot, and not a number (which a resolver reads as an IP). */
+const isServiceName = (host) => /^[a-z0-9]([a-z0-9_-]*[a-z0-9])?$/i.test(host) && !/^(\d+|0x[0-9a-f]*)$/i.test(host);
+
+const everyHostIn = (raw, allowed) => {
+  const hosts = hostsOf(raw);
+  return hosts.length > 0 && hosts.every((h) => allowed.includes(h));
+};
+/** On this machine? */
+const isThisMachine = (raw) => everyHostIn(raw, LOCAL_HOSTS);
+/** On this machine, or a container named in LOCAL_SERVICE_HOSTS (for KOOTT_ENV=local). */
+const isLocalStack = (raw, source = process.env) => everyHostIn(raw, [
+  ...LOCAL_HOSTS, ...(read('LOCAL_SERVICE_HOSTS', source) || []).filter(isServiceName).map((h) => h.toLowerCase()),
+]);
+
+/** The environment KOOTT_ENV names, or null when it is unset or not one of the accepted words. */
+const koottEnv = (source = process.env) => read('KOOTT_ENV', source) || null;
+
+/** KOOTT_ENV is unset where it is needed: NODE_ENV is set to anything but development or test. */
+function needsKoottEnv(source = process.env) {
+  const nodeEnv = String(source.NODE_ENV || '').trim().toLowerCase();
+  return isUnset(source.KOOTT_ENV) && nodeEnv !== '' && !['development', 'test'].includes(nodeEnv);
 }
 
 /** The production Supabase refs: the built-in list and the PRODUCTION_SUPABASE_REFS setting. */
@@ -294,25 +400,59 @@ function productionSupabaseRefs(source = process.env) {
   return [...new Set([...KNOWN_PRODUCTION_SUPABASE_REFS, ...(read('PRODUCTION_SUPABASE_REFS', source) || [])])];
 }
 
-/** Does a database setting's value name a production project? */
-const namesProduction = (raw, refs) => !isUnset(raw) && refs.some((ref) => String(raw).includes(ref));
+/**
+ * Text as a resolver would read it: %xx decoded, full-width letters folded, invisible characters
+ * and spaces dropped, lower case. So a ref is found however it is written.
+ */
+function plainText(raw) {
+  let text = String(raw);
+  let before;
+  do {
+    before = text;
+    text = text.replace(/(%[0-9a-f]{2})+/gi, (m) => Buffer.from(m.replace(/%/g, ''), 'hex').toString('utf8'));
+  } while (text !== before);
+  return text.normalize('NFKC').replace(/[\p{Default_Ignorable_Code_Point}\s]/gu, '').toLowerCase();
+}
 
-/** Problems with where the database settings point, for this NODE_ENV. Never a value. */
+/** The production ref an address names (its host, user or anywhere else in it), or null. */
+function productionRefIn(raw, refs = productionSupabaseRefs()) {
+  if (isUnset(raw)) return null;
+  const text = plainText(raw);
+  return refs.find((ref) => plainText(ref) && text.includes(plainText(ref))) || null;
+}
+
+/** The address settings that name a production project. */
+function atProduction(source = process.env) {
+  const refs = productionSupabaseRefs(source);
+  return DATA_SETTINGS.filter((name) => productionRefIn(source[name], refs));
+}
+
+/** Problems with where the address settings point, for this KOOTT_ENV and NODE_ENV. Never a value. */
 function dataProblems(source = process.env) {
   const nodeEnv = String(source.NODE_ENV || '').trim();
-  const refs = productionSupabaseRefs(source);
+  const environment = koottEnv(source);
+  if (environment === 'production') {
+    return isUnset(nodeEnv) || nodeEnv === 'production' ? []
+      : [{ name: 'NODE_ENV', problem: 'must be production when KOOTT_ENV is production' }];
+  }
+  const production = atProduction(source);
   const out = [];
+  if (environment && production.length) {
+    out.push({ name: 'KOOTT_ENV', problem: `${production.join(', ')} points at a production Supabase project: only KOOTT_ENV=production may` });
+  }
   DATA_SETTINGS.forEach((name) => {
-    const raw = source[name];
-    if (isUnset(raw)) return;
-    if (nodeEnv !== 'production' && namesProduction(raw, refs)) {
-      out.push({ name, problem: `points at a production Supabase project; only NODE_ENV=production may (NODE_ENV is ${nodeEnv || 'unset'})` });
-      return;
-    }
-    if (nodeEnv === 'development' && !LOCAL_HOSTS.includes(hostOf(raw))) {
+    if (isUnset(source[name])) return;
+    if (production.includes(name)) {
+      if (!environment && nodeEnv !== 'production') out.push({ name, problem: 'points at a production Supabase project; only NODE_ENV=production may' });
+    } else if (environment === 'local') {
+      if (!isLocalStack(source[name], source)) out.push({ name, problem: `must point at this machine (${LOCAL_HOSTS.join(', ')}) or a container named in LOCAL_SERVICE_HOSTS when KOOTT_ENV is local` });
+    } else if (nodeEnv === 'development' && !isThisMachine(source[name])) {
       out.push({ name, problem: `must point at local data in development (${LOCAL_HOSTS.join(', ')})` });
     }
   });
+  if (!out.length && needsKoottEnv(source)) {
+    out.push({ name: 'KOOTT_ENV', problem: `required unless NODE_ENV is development or test: set ${BY_NAME.get('KOOTT_ENV').values.join(', ')}` });
+  }
   return out;
 }
 
@@ -327,38 +467,46 @@ function bypassesOn(source = process.env) {
 }
 
 /**
- * Each bypass setting that is on, when koott-b points at a production project, or runs with
- * NODE_ENV=production and no PRODUCTION_SUPABASE_REFS (fail closed: the demo also runs
- * NODE_ENV=production, so only the list tells them apart). Never a value.
+ * Each bypass setting that is on, when koott-b points at a production project, or KOOTT_ENV is
+ * production, or it runs with NODE_ENV=production and no PRODUCTION_SUPABASE_REFS (fail closed:
+ * an address nobody listed may be production). On KOOTT_ENV=local that last rule is not needed:
+ * dataProblems() has every address on this machine. Never a value.
  */
 function bypassProblems(source = process.env) {
   const on = bypassesOn(source);
   if (!on.length) return [];
-  const atProduction = DATA_SETTINGS.some((name) => namesProduction(source[name], productionSupabaseRefs(source)));
-  if (atProduction) {
+  const environment = koottEnv(source);
+  if (atProduction(source).length) {
     return on.map((name) => ({ name, problem: 'a phone code bypass must not run against a production Supabase project (PRODUCTION_SUPABASE_REFS)' }));
   }
-  const nodeEnv = String(source.NODE_ENV || '').trim();
+  if (environment === 'production') {
+    return on.map((name) => ({ name, problem: 'a phone code bypass must not run in production: turn it off (KOOTT_ENV is production)' }));
+  }
+  const nodeEnv = String(source.NODE_ENV || '').trim().toLowerCase();
   const listed = read('PRODUCTION_SUPABASE_REFS', source) || [];
-  if (nodeEnv === 'production' && !listed.length) {
+  if (environment !== 'local' && nodeEnv === 'production' && !listed.length) {
     return on.map((name) => ({ name, problem: 'a phone code bypass with NODE_ENV=production needs PRODUCTION_SUPABASE_REFS set, so production can be told from the demo' }));
   }
   return [];
 }
 
-/** Every missing or invalid setting, and any database setting a laptop may not use. */
+/** Every missing or invalid setting, and everything the guards refuse. */
 function check(source = process.env) {
   const problems = [];
+  const allOwn = Object.values(serviceAddresses(source)).every((part) => part.own);
   SETTINGS.forEach((def) => {
     const raw = source[def.name];
     if (isUnset(raw)) {
-      if (def.required) problems.push({ name: def.name, problem: 'required, not set' });
+      if (def.required && !(allOwn && SUPABASE_REQUIRED.includes(def.name))) problems.push({ name: def.name, problem: 'required, not set' });
       return;
     }
     const r = PARSERS[def.type](def, raw);
     if (!r.ok) problems.push({ name: def.name, problem: r.problem });
   });
-  return problems.concat(dataProblems(source), bypassProblems(source));
+  if (!(read('LOCAL_SERVICE_HOSTS', source) || []).every(isServiceName)) {
+    problems.push({ name: 'LOCAL_SERVICE_HOSTS', problem: 'takes container names only: one word each, no dots, no IP addresses' });
+  }
+  return problems.concat(missingKeyProblems(source), dataProblems(source), bypassProblems(source));
 }
 
 /** One line naming every problem (names and reasons only, never a value). */
@@ -406,7 +554,18 @@ const api = {
   LOCAL_HOSTS,
   KNOWN_PRODUCTION_SUPABASE_REFS,
   PHONE_BYPASS_SETTINGS,
+  DATA_SETTINGS,
+  serviceAddresses,
+  serviceAddressProblems,
+  hostsOf,
+  isLocalStack,
+  isThisMachine,
+  koottEnv,
+  needsKoottEnv,
   productionSupabaseRefs,
+  productionRefIn,
+  atProduction,
+  bypassesOn,
   check,
   dataProblems,
   bypassProblems,

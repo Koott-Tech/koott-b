@@ -104,7 +104,7 @@ function convertImageUrl(imageUrl, frontendUrl = env.FRONTEND_URL) {
 
   // Otherwise return as-is (or convert to Supabase URL if it's a proxy URL)
   if (imageUrl.includes('/api/images/')) {
-    const supabaseUrl = convertToSupabaseUrl(imageUrl, env.SUPABASE_URL);
+    const supabaseUrl = convertToSupabaseUrl(imageUrl, env.serviceAddresses().files.url);
     return supabaseUrl || imageUrl;
   }
 

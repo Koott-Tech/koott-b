@@ -159,7 +159,8 @@ describe('requirement 2: no phone bypass against production', () => {
     ['PHONE_OTP_TEST_NUMBERS', '+919800000009'],
     ['PHONE_OTP_DEV_ECHO', 'on'],
   ];
-  const prod = { ...REQUIRED_OK, NODE_ENV: 'production', SUPABASE_URL: `https://${MADE_UP_PROD}.supabase.co` };
+  // KOOTT_ENV: needed with NODE_ENV=production since story 1.4.
+  const prod = { ...REQUIRED_OK, NODE_ENV: 'production', KOOTT_ENV: 'production', SUPABASE_URL: `https://${MADE_UP_PROD}.supabase.co` };
 
   test('PRODUCTION_SUPABASE_REFS is declared in config/env.js with its doc', () => {
     const def = loadEnv().SETTINGS.find((s) => s.name === 'PRODUCTION_SUPABASE_REFS');
@@ -174,7 +175,7 @@ describe('requirement 2: no phone bypass against production', () => {
   });
 
   test.each(BYPASSES)('%s with NODE_ENV=production and no PRODUCTION_SUPABASE_REFS stops the boot (fails closed)', (name, value) => {
-    const problems = loadEnv().check({ ...prod, SUPABASE_URL: `https://${MADE_UP_DEMO}.supabase.co`, [name]: value });
+    const problems = loadEnv().check({ ...prod, KOOTT_ENV: 'demo', SUPABASE_URL: `https://${MADE_UP_DEMO}.supabase.co`, [name]: value });
     expect(problems).toEqual([{ name, problem: expect.stringMatching(/needs PRODUCTION_SUPABASE_REFS/) }]);
   });
 
@@ -194,7 +195,7 @@ describe('requirement 2: no phone bypass against production', () => {
 
   test.each(BYPASSES)('%s on the demo (NODE_ENV=production, its own project, the list set) starts as today', (name, value) => {
     expect(loadEnv().check({
-      ...prod, SUPABASE_URL: `https://${MADE_UP_DEMO}.supabase.co`, PRODUCTION_SUPABASE_REFS: MADE_UP_PROD, [name]: value,
+      ...prod, KOOTT_ENV: 'demo', SUPABASE_URL: `https://${MADE_UP_DEMO}.supabase.co`, PRODUCTION_SUPABASE_REFS: MADE_UP_PROD, [name]: value,
     })).toEqual([]);
   });
 

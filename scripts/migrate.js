@@ -12,7 +12,8 @@
  *   node scripts/migrate.js --baseline <file>   record every file up to and including <file> as
  *                                               applied, without running any; only on an empty
  *                                               ledger (a database that already has them)
- *   --allow-production                          needed to touch a production Supabase project
+ *   --allow-production                          needed to touch production: KOOTT_ENV=production,
+ *                                               or a production Supabase project
  *                                               (config/env.js productionSupabaseRefs()); the
  *                                               user's own act (AD-22)
  *
@@ -26,6 +27,12 @@
  *     stops `--status` (exit 1) and a run (nothing is applied): applied files never change.
  *   - It refuses to apply onto a database that has tables but an empty ledger: baseline first.
  *   - It prints the target as host:port/database, never the user or password.
+ *   - Before it connects it refuses (refusals(), story 1.4), for every mode:
+ *       production without --allow-production; a production Supabase project while KOOTT_ENV says
+ *       local, demo or staging, even with the flag; KOOTT_ENV=production with a phone code bypass
+ *       on; NODE_ENV=production without KOOTT_ENV; KOOTT_ENV=local with a database that is not on
+ *       this machine or in LOCAL_SERVICE_HOSTS; and, without KOOTT_ENV, a remote database that is
+ *       not Supabase, because nothing says what it is.
  *   - Two runners at once: the second waits on an advisory lock, then sees the first's rows.
  *
  * The ledger (created when missing, RLS on with no policies, service role only):
@@ -34,6 +41,7 @@
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
+const env = require('../config/env');
 
 const MIGRATIONS_DIR = path.join(__dirname, '..', 'supabase', 'migrations');
 /** A migration file name (AD-16; checked by scripts/check-migrations.js). */
@@ -80,16 +88,52 @@ function describeTarget(connectionString) {
   try {
     const u = new URL(connectionString);
     const db = decodeURIComponent(u.pathname.replace(/^\//, '')) || 'postgres';
-    return `${u.hostname}:${u.port || 5432}/${db}`;
+    // pg connects to ?host= / ?port= when the URL has them.
+    const last = (name) => u.searchParams.getAll(name).pop();
+    return `${last('host') || u.hostname}:${last('port') || u.port || 5432}/${db}`;
   } catch (_) {
     return '(unreadable DATABASE_URL)';
   }
 }
 
 /** The production project ref DATABASE_URL names, if any (host or pooler user). */
-function productionRefIn(connectionString, refs) {
-  const text = String(connectionString || '').toLowerCase();
-  return refs.find((ref) => text.includes(String(ref).toLowerCase())) || null;
+const productionRefIn = (connectionString, refs) => env.productionRefIn(connectionString, refs);
+
+const isSupabaseHost = (host) => /\.supabase\.(co|com)$/.test(host);
+
+/**
+ * Why this run may not touch the database, or [] (story 1.4). `source` is the settings
+ * (process.env). Names settings, never a value.
+ */
+function refusals({ connectionString, productionRefs = [], allowProduction = false, source = process.env }) {
+  const environment = env.koottEnv(source);
+  if (!environment && String(source.KOOTT_ENV || '').trim()) return ['KOOTT_ENV is not local, demo, staging or production. Fix it.'];
+  if (env.needsKoottEnv(source)) {
+    return ['KOOTT_ENV is not set, and NODE_ENV is not development or test. Set KOOTT_ENV to local, demo, staging or production.'];
+  }
+  // The built-in refs always count, whatever the caller passes.
+  const ref = productionRefIn(connectionString, [...productionRefs, ...env.productionSupabaseRefs(source)]);
+  if (environment && environment !== 'production') {
+    const names = [...new Set([...(ref ? ['DATABASE_URL'] : []), ...env.atProduction({ ...source, DATABASE_URL: connectionString })])];
+    if (names.length) return [`${names.join(', ')} names a production Supabase project, but KOOTT_ENV does not say production. Fix one of them; --allow-production does not change this.`];
+  }
+  const out = [];
+  if (ref && !allowProduction) {
+    out.push('DATABASE_URL names a production Supabase project. Only the user runs this, with --allow-production (AD-22).');
+  } else if (environment === 'production' && !allowProduction) {
+    out.push('KOOTT_ENV is production. Only the user runs this, with --allow-production (AD-22).');
+  }
+  // Only when KOOTT_ENV says so: a laptop's own .env has a bypass on, and may still be used
+  // with --allow-production on a listed project.
+  const bypasses = environment === 'production' ? env.bypassesOn(source) : [];
+  if (bypasses.length) out.push(`${bypasses.join(', ')}: a phone code bypass must not be on in production. Turn it off.`);
+  if (environment === 'local' && !env.isLocalStack(connectionString, source)) {
+    out.push('KOOTT_ENV is local, but DATABASE_URL is not on this machine or a container named in LOCAL_SERVICE_HOSTS.');
+  }
+  if (!environment && !ref && !env.isThisMachine(connectionString) && !env.hostsOf(connectionString).every(isSupabaseHost)) {
+    out.push('DATABASE_URL is a remote database and nothing says which one. Set KOOTT_ENV to demo, staging or production.');
+  }
+  return out;
 }
 
 function parseArgs(argv) {
@@ -114,7 +158,7 @@ const USAGE = [
   '  (no flag)          apply every migration not yet in public.schema_migrations',
   '  --status           list applied and pending files; exit 1 on a changed applied file',
   '  --baseline <file>  record every file up to <file> as applied without running it (empty ledger only)',
-  '  --allow-production needed for a production Supabase project',
+  '  --allow-production needed for production (KOOTT_ENV=production, or a production Supabase project)',
 ].join('\n');
 
 async function ledgerRows(client) {
@@ -255,6 +299,7 @@ async function run({
   dir = MIGRATIONS_DIR,
   Client = require('pg').Client,
   productionRefs = [],
+  source = process.env,
   out = (line) => console.log(line),
 } = {}) {
   const args = parseArgs(argv);
@@ -272,9 +317,9 @@ async function run({
     return 1;
   }
   out(`Target: ${describeTarget(connectionString)}`);
-  const ref = productionRefIn(connectionString, productionRefs);
-  if (ref && !args.allowProduction) {
-    out('Refusing: DATABASE_URL names a production Supabase project. Only the user runs this, with --allow-production (AD-22).');
+  const refused = refusals({ connectionString, productionRefs, allowProduction: args.allowProduction, source });
+  if (refused.length) {
+    refused.forEach((reason) => out(`Refusing: ${reason}`));
     return 1;
   }
 
@@ -307,6 +352,7 @@ module.exports = {
   splitStatements,
   describeTarget,
   productionRefIn,
+  refusals,
   parseArgs,
   FILE_PATTERN,
   LEDGER_SQL,
@@ -314,9 +360,8 @@ module.exports = {
 };
 
 if (require.main === module) {
-  // A scripts/ CLI: the same .env as the API, then the one settings module (13.4a).
+  // A scripts/ CLI: the same .env as the API; config/env.js (13.4a) reads each setting when asked.
   require('dotenv').config({ path: path.join(__dirname, '..', '.env'), quiet: true });
-  const env = require('../config/env');
   run({ connectionString: env.DATABASE_URL, productionRefs: env.productionSupabaseRefs() })
     .then((code) => process.exit(code))
     .catch((err) => {

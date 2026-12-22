@@ -4,7 +4,7 @@
  *
  *   node scripts/seed-initial-data.js
  *
- * Reads SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY from .env. Idempotent: every row
+ * Writes to the database in .env (config/supabase.js). Idempotent: every row
  * is upserted on a natural key, so re-running updates rather than duplicating.
  *
  * Passwords come from the environment when set, otherwise a random one is

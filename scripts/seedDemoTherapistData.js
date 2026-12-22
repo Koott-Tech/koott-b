@@ -103,7 +103,7 @@ async function main() {
   const env = require('../config/env');
   const { supabaseAdmin } = require('../config/supabase');
   const assessment = (env.FREE_ASSESSMENT_PSYCHOLOGIST_EMAIL || 'assessment.koott@gmail.com').toLowerCase();
-  process.stdout.write(`Target: ${new URL(env.SUPABASE_URL).host}${dryRun ? ' (dry run)' : ''}\n`);
+  process.stdout.write(`Target: ${new URL(env.serviceAddresses().database.url).host}${dryRun ? ' (dry run)' : ''}\n`);
 
   const vocab = await readVocab(supabaseAdmin);
   if (!vocab.rows.length) throw new Error('No active Concerns rows (tag_options kind expertise): run migrations 0048 and 0055 first.');

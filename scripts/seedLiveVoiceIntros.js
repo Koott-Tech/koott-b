@@ -63,12 +63,11 @@ async function main() {
   }
   const dryRun = argv.includes('--dry-run');
   const force = argv.includes('--force');
-  const env = require('../config/env');
-  const { createClient } = require('@supabase/supabase-js');
-  const storage = require('../utils/storage').withClient(createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, { auth: { persistSession: false } }));
+  const at = require('../config/env').serviceAddresses();
+  const storage = require('../utils/storage');
   const { supabaseAdmin } = require('../config/supabase');
   const { VOICE_BUCKET, AUDIO_TYPES, MAX_AUDIO_BYTES, audioMatches } = require('../utils/voiceIntro');
-  process.stdout.write(`Target: ${new URL(env.SUPABASE_URL).host}${dryRun ? ' (dry run)' : ''}\n`);
+  process.stdout.write(`Target: ${new URL(at.database.url).host}, files at ${new URL(at.files.url).host}${dryRun ? ' (dry run)' : ''}\n`);
 
   const { data, error } = await supabaseAdmin.from('psychologists').select('id, slug, voice_intro_url').in('slug', INTROS.map((i) => i.slug));
   if (error) throw new Error(`psychologists: ${error.message}${error.code === '42703' ? ' — run migration 0048 first' : ''}`);

@@ -8,14 +8,14 @@
  *   node scripts/storage-private-buckets.js           change them
  *   node scripts/storage-private-buckets.js --check   only print each bucket's state
  *
- * Settings: SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY from .env (config/env.js).
+ * Settings: STORAGE_URL and STORAGE_KEY, else SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY, from
+ * .env (config/env.js).
  */
 require('dotenv').config({ quiet: true });
-const { createClient } = require('@supabase/supabase-js');
 const env = require('../config/env');
-const storageModule = require('../utils/storage');
+const storage = require('../utils/storage');
 
-const BUCKETS = storageModule.FILE_ENDPOINT_BUCKETS; // session-attachments, manual-bookings
+const BUCKETS = storage.FILE_ENDPOINT_BUCKETS; // session-attachments, manual-bookings
 const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
 function localTarget(url) {
@@ -28,12 +28,11 @@ function localTarget(url) {
 }
 
 async function main() {
-  const target = localTarget(env.SUPABASE_URL);
+  const target = localTarget(env.serviceAddresses().files.url);
   if (!target) {
-    process.stderr.write('Refusing: SUPABASE_URL is not the local Supabase (127.0.0.1). Demo and production: set the buckets private in the dashboard.\n');
+    process.stderr.write('Refusing: file storage (STORAGE_URL, else SUPABASE_URL) is not on this machine (127.0.0.1). Demo and production: set the buckets private in the dashboard.\n');
     process.exit(1);
   }
-  const storage = storageModule.withClient(createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, { auth: { persistSession: false } }));
   const check = process.argv.includes('--check');
   process.stdout.write(`Target: ${target}\n`);
   for (const bucket of BUCKETS) {

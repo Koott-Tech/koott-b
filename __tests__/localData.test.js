@@ -45,7 +45,8 @@ describe('requirement 6: a laptop runs on local data only', () => {
 
   it('NODE_ENV=production may name a production project', () => {
     const env = loadEnv();
-    expect(env.check({ ...REQUIRED_OK, NODE_ENV: 'production', SUPABASE_URL: `https://${env.KNOWN_PRODUCTION_SUPABASE_REFS[0]}.supabase.co` })).toEqual([]);
+    // KOOTT_ENV: needed with NODE_ENV=production since story 1.4.
+    expect(env.check({ ...REQUIRED_OK, NODE_ENV: 'production', KOOTT_ENV: 'production', SUPABASE_URL: `https://${env.KNOWN_PRODUCTION_SUPABASE_REFS[0]}.supabase.co` })).toEqual([]);
   });
 });
 

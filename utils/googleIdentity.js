@@ -24,7 +24,8 @@
  * Supabase id stored in google_id is recognised. An identity whose email is not confirmed
  * (Google's email_verified, and through Supabase also email_confirmed_at) is refused here,
  * so `emailVerified` is always true on a returned identity (story 10.4).
- * When Supabase Auth is retired, only this module changes.
+ * The Supabase check goes to the sign-in address (AUTH_URL when set, else SUPABASE_URL;
+ * config/supabase.js). When Supabase Auth is retired, only this module changes.
  *
  * Failures throw IdentityError: code 'invalid' (bad, expired, altered or non-Google token, or
  * an unconfirmed email: the caller answers 401; `reason` says which, for the audit) or

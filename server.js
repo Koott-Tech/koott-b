@@ -523,8 +523,7 @@ console.log(`🚀 Koott Backend running on port ${PORT}`);
 
   // Auth env check (development): ensure backend uses same Supabase project as frontend
   if (env.NODE_ENV === 'development') {
-    const supabaseUrl = env.SUPABASE_URL || '';
-    const supabaseAnon = env.SUPABASE_ANON_KEY || '';
+    const { url: supabaseUrl, key: supabaseAnon } = env.serviceAddresses().auth;
     if (supabaseUrl && supabaseAnon) {
       console.log('🔑 Auth Supabase URL (must match frontend NEXT_PUBLIC_SUPABASE_URL):', supabaseUrl);
     } else {

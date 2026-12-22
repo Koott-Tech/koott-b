@@ -1,7 +1,8 @@
 /**
  * koott-b's one way to Supabase Storage (story 11.2, requirement 3; AD-17). Nothing else in
  * koott-b calls `.storage` or `getPublicUrl` (__tests__/storageModule.test.js scans for it), so
- * the move to S3 (E17) changes this file only.
+ * the move to S3 (E17) changes this file only. Files are at STORAGE_URL when set, else
+ * SUPABASE_URL (config/supabase.js).
  *
  *   const storage = require('../utils/storage');
  *   await storage.put(bucket, key, buffer, { contentType, create: { allowedMimeTypes, fileSizeLimit } })

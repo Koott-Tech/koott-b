@@ -9,8 +9,8 @@
  *   audioMatches(mime, buf) the file's first bytes are that kind of audio (a file labelled audio
  *                           that is not refuses the upload)
  *   voiceIntroUrlInput(v)   PUT /api/admin/psychologists/:id `voice_intro_url`: an https:// URL, or
- *                           the public URL of the configured Supabase (http only on a laptop's
- *                           local Supabase, which is what the upload answers there); '' / null →
+ *                           the public URL of the configured file storage (http only on a
+ *                           laptop, which is what the upload answers there); '' / null →
  *                           null. → { value } | { error }
  *   concernLinesInput(v)    `concern_lines`: text (one "condition value | short line" a line,
  *                           parsed for the public answer by utils/profileLists); '' / null → null.
@@ -52,11 +52,11 @@ function audioMatches(mimetype, buffer) {
   try { return Boolean(check(buffer)); } catch (_) { return false; }
 }
 
-/** The configured Supabase's public-object prefix, e.g. http://127.0.0.1:54321/storage/v1/object/public/ */
+/** File storage's public-object prefix (what an upload answers), e.g. http://127.0.0.1:54321/storage/v1/object/public/ */
 function supabasePublicPrefix() {
   try {
-    const u = new URL(env.SUPABASE_URL);
-    return `${u.origin}/storage/v1/object/public/`;
+    const { url } = env.serviceAddresses().files;
+    return new URL('storage/v1/object/public/', `${url.trim().replace(/\/+$/, '')}/`).href;
   } catch (_) {
     return null;
   }

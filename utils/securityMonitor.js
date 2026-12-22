@@ -195,7 +195,8 @@ class SecurityMonitor {
     try {
       // Check if environment variables are loaded
       // If not, skip loading metrics (will retry later)
-      if (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) {
+      const { url, key } = env.serviceAddresses().database;
+      if (!url || !key) {
         // Environment variables not loaded yet - this is expected on startup
         // Don't log as error, just return silently
         return;
@@ -268,7 +269,8 @@ class SecurityMonitor {
       this.metrics.suspiciousIPs = uniqueIPs;
     } catch (error) {
       // Only log errors if environment variables are loaded (avoid startup noise)
-      if (env.SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY) {
+      const { url, key } = env.serviceAddresses().database;
+      if (url && key) {
         // Environment is loaded but query failed - this is a real error
         if (env.NODE_ENV === 'development') {
           console.error('Failed to load security metrics from database:', error.message);

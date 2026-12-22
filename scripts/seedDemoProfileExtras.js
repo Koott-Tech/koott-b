@@ -147,7 +147,7 @@ async function main() {
   const env = require('../config/env');
   const { supabaseAdmin } = require('../config/supabase');
   const assessment = (env.FREE_ASSESSMENT_PSYCHOLOGIST_EMAIL || 'assessment.koott@gmail.com').toLowerCase();
-  process.stdout.write(`Target: ${new URL(env.SUPABASE_URL).host}${dryRun ? ' (dry run)' : ''}\n`);
+  process.stdout.write(`Target: ${new URL(env.serviceAddresses().database.url).host}${dryRun ? ' (dry run)' : ''}\n`);
 
   const { data, error } = await supabaseAdmin.from('psychologists').select(COLUMNS);
   if (error) throw new Error(`psychologists: ${error.message}${error.code === '42703' ? ' — run migrations 0056, 0057 and 0058 first' : ''}`);

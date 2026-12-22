@@ -8,22 +8,21 @@
  *   node scripts/storage-voice-bucket.js           create it (public; audio types; 10 MB)
  *   node scripts/storage-voice-bucket.js --check   only print its state
  *
- * Settings: SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY from .env (config/env.js).
+ * Settings: STORAGE_URL and STORAGE_KEY, else SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY, from
+ * .env (config/env.js).
  */
 require('dotenv').config({ quiet: true });
-const { createClient } = require('@supabase/supabase-js');
 const env = require('../config/env');
-const storageModule = require('../utils/storage');
+const storage = require('../utils/storage');
 const { VOICE_BUCKET, AUDIO_TYPES, MAX_AUDIO_BYTES } = require('../utils/voiceIntro');
 const { localTarget } = require('./storage-private-buckets');
 
 async function main() {
-  const target = localTarget(env.SUPABASE_URL);
+  const target = localTarget(env.serviceAddresses().files.url);
   if (!target) {
-    process.stderr.write('Refusing: SUPABASE_URL is not the local Supabase (127.0.0.1). Demo and production: create the bucket in the dashboard.\n');
+    process.stderr.write('Refusing: file storage (STORAGE_URL, else SUPABASE_URL) is not on this machine (127.0.0.1). Demo and production: create the bucket in the dashboard.\n');
     process.exit(1);
   }
-  const storage = storageModule.withClient(createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, { auth: { persistSession: false } }));
   process.stdout.write(`Target: ${target}\n`);
   if (!process.argv.includes('--check')) {
     const made = await storage.ensureBucket(VOICE_BUCKET, { public: true, allowedMimeTypes: Object.keys(AUDIO_TYPES), fileSizeLimit: MAX_AUDIO_BYTES });
