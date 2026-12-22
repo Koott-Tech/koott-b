@@ -136,6 +136,19 @@ describe('one JSON line per event: time, level, message', () => {
     }
   });
 
+  it('why koott-b does not start is written at every level, and the level stays', () => {
+    const logger = loadLogger();
+    const before = logger.level;
+    try {
+      ['trace', 'debug', 'info', 'warn', 'error', 'fatal', 'silent'].forEach((level) => {
+        logger.level = level;
+        const { lines } = captured((l) => { l.cannotStart({ settings: ['JWT_SECRET'] }, 'why'); if (level === 'silent') l.fatal('dropped'); });
+        expect([level, lines.map((l) => [l.level, l.settings, l.msg])]).toEqual([level, [['fatal', ['JWT_SECRET'], 'why']]]);
+        expect(logger.level).toBe(level);
+      });
+    } finally { logger.level = before; }
+  });
+
   it('under Jest nothing reaches stdout unless a test captures the logger', () => {
     const write = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
     try {

@@ -13,7 +13,8 @@
  * codes, phones, emails, names and request bodies read '[redacted]' at any depth, and
  * emails, phones, Bearer tokens and JWTs are cut out of message text.
  *
- * Settings: LOG_LEVEL (trace | debug | info | warn | error | fatal | silent; default info).
+ * Settings: LOG_LEVEL (trace | debug | info | warn | error | fatal | silent; default info). The one
+ * line that says why koott-b does not start is written at every level (cannotStart).
  *
  * installConsoleBridge() — called by server.js at start: the ~2,600 existing console.*
  * calls then write the same redacted JSON lines through this logger instead of plain text.
@@ -81,6 +82,17 @@ const logger = pino({
   },
 }, destination);
 
+/**
+ * The line that says why koott-b does not start (names of settings, never a value): written at
+ * every LOG_LEVEL, silent too, or it would stop without a word.
+ */
+function cannotStart(fields, msg) {
+  const { level } = logger;
+  if (level === 'silent') logger.level = 'fatal';
+  logger.fatal(fields, msg);
+  logger.level = level;
+}
+
 /** Route test capture: lines written while capturing, parsed. Restores the old sink. */
 function capture() {
   const raw = [];
@@ -132,6 +144,7 @@ module.exports = logger;
 module.exports.logger = logger;
 module.exports.context = context;
 module.exports.getContext = getContext;
+module.exports.cannotStart = cannotStart;
 module.exports.capture = capture;
 module.exports.setSink = setSink;
 module.exports.toStdout = toStdout;

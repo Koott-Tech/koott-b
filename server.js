@@ -18,7 +18,7 @@ const underJest = typeof jest !== 'undefined';
 if (!underJest) {
   const problems = env.check();
   if (problems.length) {
-    logger.fatal({ settings: problems.map((p) => p.name) }, env.describe(problems));
+    logger.cannotStart({ settings: problems.map((p) => p.name) }, env.describe(problems));
     process.exit(1);
   }
   logger.installConsoleBridge();

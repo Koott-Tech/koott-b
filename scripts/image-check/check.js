@@ -13,23 +13,25 @@
  *   worker     the same while a job runs under its Postgres lock; its health check; --run waits
  *              for work its job left running, still under the lock
  *   settings   each missing setting stops the API, the worker and the database tasks with exit
- *              1, the setting's name and no secret value; pretending to be Jest changes nothing
+ *              1, the setting's name and no secret value; pretending to be Jest, or
+ *              LOG_LEVEL=silent, changes nothing
  *   early stop with an init process (ECS: initProcessEnabled), a SIGTERM that comes before node
  *              listens for it still ends the container
  *   tasks      bootstrap-database.js and migrate.js run from the image on an empty Postgres, and
  *              list-missing-prices.js on an empty database API
  *
  * It needs postgres:17 on this machine and pulls nothing. Its containers are named
- * koott-b-image-*, on their own network with no way out and no published port; they and the
- * network are removed at the end, also when it fails, is stopped (Ctrl-C, SIGTERM) or takes more
- * than 5 minutes. Killed with SIGKILL it cannot: the next run removes them. One run at a time.
+ * koott-b-image-*, on their own network with no way out and no published port; they, the network
+ * and the folder the image is unpacked in are removed at the end, also when it fails, is stopped
+ * (Ctrl-C, SIGTERM) or takes more than 5 minutes. Killed with SIGKILL it cannot: the next run
+ * removes them. Several may run at once: each removes only its own (run.js).
  * Every value below is made up.
  */
 const { execFile, spawn } = require('child_process');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const { ownLayers, badFiles, secretsIn, patternsIn } = require('./contents');
+const { PREFIX, LABEL, newRun, isGone, folderOf, runsWithFolder } = require('./run');
 
 const [, , IMAGE, ONLY] = process.argv;
 if (!IMAGE || (ONLY && ONLY !== '--contents')) {
@@ -37,14 +39,15 @@ if (!IMAGE || (ONLY && ONLY !== '--contents')) {
   process.exit(1);
 }
 
-const NET = 'koott-b-image-net';
-const STANDIN = 'koott-b-image-standin';
-const DB = 'koott-b-image-db';
-/** On every container this check starts, so it finds them all again. */
-const OURS = 'koott-b-image-check';
-const started = new Set();
+const RUN = newRun();
+const named = (what) => `${PREFIX}${what}-${RUN}`;
+/** On every container and network of this run, so it finds them all again, and no one else's. */
+const OURS = `${LABEL}=${RUN}`;
+const NET = named('net');
+const STANDIN = named('standin');
+const DB = named('db');
+const started = new Map(); // name: docker id
 let leaving = false; // once the end has begun, only cleanUp talks to docker
-let temporary = null; // the folder the image is unpacked in
 /** No docker command, stop or whole run may take longer. ECS kills a container 30 s after SIGTERM. */
 const LIMIT = { command: 120000, stop: 35000, run: 5 * 60 * 1000 };
 const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
@@ -90,9 +93,9 @@ const envArgs = (settings) => Object.entries(settings).flatMap(([k, v]) => ['-e'
 const LIMITS = ['--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--pids-limit', '200'];
 
 async function start(name, { args = [], settings = {}, image = IMAGE, memory = '512m', run = [] }) {
-  await docker(['rm', '-f', name]);
-  started.add(name);
-  await must(['run', '-d', '--label', OURS, '--pull', 'never', '--name', name, '--network', NET, '--memory', memory, ...args, ...envArgs(settings), image, ...run]);
+  if (started.has(name)) await docker(['rm', '-f', started.get(name)]);
+  const out = await must(['run', '-d', '--label', OURS, '--pull', 'never', '--name', name, '--network', NET, '--memory', memory, ...args, ...envArgs(settings), image, ...run]);
+  started.set(name, /^[0-9a-f]{64}$/m.exec(out)[0]);
 }
 const logs = async (name) => (await docker(['logs', name])).out;
 const events = async (name) => (await logs(name)).split('\n').flatMap((l) => { try { return [JSON.parse(l)]; } catch (_) { return []; } });
@@ -133,8 +136,8 @@ async function contents() {
   const labels = Object.entries(Labels || {}).filter(([k, v]) => k !== 'org.opencontainers.image.revision' || !commit.test(v)).map(([k]) => k);
   check('only the commit in its labels', !labels.length, labels.join(', '));
 
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'koott-b-image-'));
-  temporary = dir;
+  const dir = folderOf(RUN);
+  fs.mkdirSync(dir, { mode: 0o700 });
   try {
     const tar = async (...args) => {
       const r = await command('tar', args);
@@ -213,7 +216,7 @@ try { fs.writeFileSync('/app/x', ''); written = 'written'; } catch (e) { written
 })();`;
 
 async function inside() {
-  const r = await docker(['run', '--rm', '--label', OURS, '--pull', 'never', '--name', 'koott-b-image-inside', '--network', 'none', '--memory', '256m', ...LIMITS, IMAGE, 'node', '-e', INSIDE]);
+  const r = await docker(['run', '--rm', '--label', OURS, '--pull', 'never', '--name', named('inside'), '--network', 'none', '--memory', '256m', ...LIMITS, IMAGE, 'node', '-e', INSIDE]);
   let got;
   try { got = JSON.parse(r.out.trim().split('\n').pop()); } catch (_) { throw new Error(`the image could not be read from inside: ${r.out.slice(-300)}`); }
   check('Node 26, not root', /^v26\./.test(got.node) && got.uid !== 0, `${got.node} ${got.arch}, uid ${got.uid}`);
@@ -225,7 +228,7 @@ async function inside() {
 
 // ── API ──────────────────────────────────────────────────────────────────────
 async function api() {
-  const name = 'koott-b-image-api';
+  const name = named('api');
   await start(name, { args: [...LIMITS, '--tmpfs', '/tmp'], settings: SETTINGS });
   await until('the API', () => healthy(name, 'api'));
   check('API starts on a read-only disk and is healthy', true);
@@ -273,7 +276,7 @@ const sql = (q, database = 'postgres') => must(['exec', DB, 'psql', '-U', 'postg
 const held = `select count(*) from pg_locks where locktype = 'advisory' and granted and classid = ${require('../../jobs/registry').LOCK_SPACE}`;
 
 async function runOnce() {
-  const name = 'koott-b-image-run';
+  const name = named('run');
   await start(name, { args: LIMITS, settings: { ...SETTINGS, SUPABASE_URL: `http://${STANDIN}:3001`, LIVE_JOBS: 'on' }, run: ['node', 'worker.js', '--run', 'booking-sweeper'] });
   const done = async () => (await events(name)).find((e) => e.job === 'booking-sweeper' && e.event === 'job.done');
   await until('the job to return', done);
@@ -285,8 +288,8 @@ async function runOnce() {
 }
 
 async function worker() {
-  const idle = 'koott-b-image-worker-idle';
-  const name = 'koott-b-image-worker';
+  const idle = named('worker-idle');
+  const name = named('worker');
   await start(name, { args: LIMITS, settings: { ...SETTINGS, LIVE_JOBS: 'on' }, run: ['node', 'worker.js'] });
   await start(idle, { args: LIMITS, settings: SETTINGS, run: ['node', 'worker.js'] });
   await until('the worker', () => healthy(idle, 'worker'));
@@ -319,7 +322,7 @@ async function worker() {
 async function settings() {
   const own = { DATABASE_API_URL: 'DATABASE_API_KEY', STORAGE_URL: 'STORAGE_KEY', AUTH_URL: 'AUTH_KEY' };
   const required = ['NODE_ENV', 'KOOTT_ENV', 'SUPABASE_URL', 'SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY', 'JWT_SECRET', 'FRONTEND_URL', 'ALLOWED_ORIGINS'];
-  const listed = JSON.parse(await must(['run', '--rm', '--label', OURS, '--pull', 'never', '--name', 'koott-b-image-list', '--network', 'none', '--memory', '256m', IMAGE,
+  const listed = JSON.parse(await must(['run', '--rm', '--label', OURS, '--pull', 'never', '--name', named('list'), '--network', 'none', '--memory', '256m', IMAGE,
     'node', '-p', "JSON.stringify(require('./config/env').SETTINGS.filter((s) => s.required).map((s) => s.name))"]));
   check('every setting config/env.js requires is tried', listed.every((n) => required.includes(n)), listed.filter((n) => !required.includes(n)).join(', '));
 
@@ -333,12 +336,13 @@ async function settings() {
   const bad = [];
   const next = async () => {
     for (let r = runs.pop(); r; r = runs.pop()) {
-      const name = `koott-b-image-set-${runs.length}`;
+      const name = named(`set-${runs.length}`);
       const got = await docker(['run', '--rm', '--label', OURS, '--pull', 'never', '--name', name, '--network', 'none', '--memory', '256m', ...LIMITS, ...envArgs(r.settings), IMAGE, 'node', r.file], { ms: LIMIT.stop });
       if (got.code !== 1 || !got.out.includes(r.missing) || /made-up-value/.test(got.out)) bad.push(`${r.file} without ${r.missing}: exit ${got.code}, ${got.out.slice(-200)}`);
     }
   };
   ['server.js', 'worker.js'].forEach((file) => ['production', 'test'].forEach((mode) => runs.push({ file, missing: 'JWT_SECRET', settings: { ...SETTINGS, NODE_ENV: mode, JWT_SECRET: '', JEST_WORKER_ID: '1' } })));
+  [['server.js', 'JWT_SECRET'], ['worker.js', 'DATABASE_URL'], ['scripts/migrate.js', 'DATABASE_URL']].forEach(([file, n]) => runs.push({ file, missing: n, settings: { ...SETTINGS, [n]: '', LOG_LEVEL: 'silent' } }));
   const total = runs.length;
   await Promise.all([next(), next(), next()]);
   check(`${total} runs with one setting missing: exit 1, its name, no secret value`, !bad.length, bad.join(' | '));
@@ -346,7 +350,7 @@ async function settings() {
 
 /** On a quarter of a CPU, SIGTERM as soon as the container runs: node has no handler yet. */
 async function earlyStop() {
-  const name = 'koott-b-image-early';
+  const name = named('early');
   const ends = [];
   for (const file of ['server.js', 'worker.js']) {
     await start(name, { args: ['--init', '--cpus', '0.25', ...LIMITS], settings: SETTINGS, run: ['node', file] });
@@ -358,7 +362,7 @@ async function earlyStop() {
 }
 
 async function databaseTasks() {
-  const task = (file, more) => docker(['run', '--rm', '--label', OURS, '--pull', 'never', '--name', 'koott-b-image-task', '--network', NET, '--memory', '256m', ...LIMITS, ...envArgs({ ...SETTINGS, ...more }), IMAGE, 'node', file]);
+  const task = (file, more) => docker(['run', '--rm', '--label', OURS, '--pull', 'never', '--name', named('task'), '--network', NET, '--memory', '256m', ...LIMITS, ...envArgs({ ...SETTINGS, ...more }), IMAGE, 'node', file]);
   const password = 'made-up-value-owner';
   const boot = await task('scripts/bootstrap-database.js', { ADMIN_DATABASE_URL: SETTINGS.DATABASE_URL, DB_OWNER_PASSWORD: password, DB_AUTHENTICATOR_PASSWORD: `${password}-2` });
   check('bootstrap-database.js runs from the image', boot.code === 0, boot.code === 0 ? '' : boot.out.slice(-300));
@@ -370,17 +374,43 @@ async function databaseTasks() {
   check('none of them prints a password', !/made-up-value/.test(boot.out + r.out + prices.out));
 }
 
-/** Again until nothing is left: a container may have been starting when the stop came. */
-async function cleanUp() {
-  const quick = (...args) => command('docker', args, { ms: 20000 });
+const quick = async (...args) => {
+  const r = await command('docker', args, { ms: 20000 });
+  if (r.code !== 0) throw new Error(`docker ${args.slice(0, 2).join(' ')}: ${r.out.slice(-300)}`);
+  return r.out.split('\n').map((l) => l.trim()).filter(Boolean);
+};
+/**
+ * Removes what carries this run's id, by docker id. Again until nothing is left: a container may
+ * have been starting when the stop came, and a network goes only after its containers.
+ */
+async function cleanUp(run) {
+  const label = ['--filter', `label=${LABEL}=${run}`];
+  let left = 'something keeps coming back';
   for (let i = 0; i < 5; i += 1) {
-    const ids = (await quick('ps', '-aq', '--filter', `label=${OURS}`)).out.split(/\s+/).filter((id) => /^[0-9a-f]+$/.test(id));
-    if (ids.length) await quick('rm', '-f', '-v', ...ids);
-    await quick('network', 'rm', NET);
-    if (!ids.length && (await quick('network', 'inspect', NET)).code !== 0) break;
+    const containers = await quick('ps', '-aq', ...label);
+    const networks = await quick('network', 'ls', '-q', ...label);
+    if (!containers.length && !networks.length) { left = null; break; }
+    try {
+      if (containers.length) await quick('rm', '-f', '-v', ...containers);
+      if (networks.length) await quick('network', 'rm', ...networks);
+    } catch (err) { left = err.message; }
     await wait(200);
   }
-  if (temporary) fs.rmSync(temporary, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  fs.rmSync(folderOf(run), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  if (left) throw new Error(left);
+}
+
+/** What killed runs left. Another run may be doing the same just now, so a failure is only told. */
+async function cleanUpAfterOthers() {
+  const label = ['--filter', `label=${LABEL}`, '--format', `{{.Label "${LABEL}"}}`];
+  const runs = new Set([...await quick('ps', '-a', ...label), ...await quick('network', 'ls', ...label), ...runsWithFolder()]);
+  for (const run of runs) {
+    if (!isGone(run)) {
+      console.log(`     left alone: ${PREFIX}*${run}, its run may still be going`);
+      continue;
+    }
+    try { await cleanUp(run); } catch (err) { console.log(`     could not remove all of ${run}: ${err.message}`); }
+  }
 }
 
 async function leave(why) {
@@ -388,7 +418,7 @@ async function leave(why) {
   leaving = true;
   console.log(`FAIL ${why}; removing its containers`);
   children.forEach((p) => p.kill('SIGKILL'));
-  try { await cleanUp(); } catch (err) { console.log(`FAIL not all was removed: ${err.message}`); }
+  try { await cleanUp(RUN); } catch (err) { console.log(`FAIL not all was removed: ${err.message}`); }
   process.exit(1);
 }
 ['SIGINT', 'SIGTERM', 'SIGHUP'].forEach((s) => process.on(s, () => leave(`the check was stopped (${s})`)));
@@ -399,11 +429,11 @@ setTimeout(() => leave(`the check was not done after ${LIMIT.run / 60000} minute
 (async () => {
   const from = Date.now();
   try {
-    await cleanUp(); // what a killed run left
+    await cleanUpAfterOthers();
     await contents();
     await inside();
     if (!ONLY) {
-      await must(['network', 'create', '--internal', NET]);
+      await must(['network', 'create', '--label', OURS, '--internal', NET]);
       await start(DB, { image: 'postgres:17', memory: '256m', args: ['--tmpfs', '/var/lib/postgresql/data', '-e', 'POSTGRES_PASSWORD=made-up-value-db'] });
       await start(STANDIN, { memory: '256m', run: ['node', '-e', fs.readFileSync(path.join(__dirname, 'standin.js'), 'utf8')] });
       await until('Postgres', async () => (await docker(['exec', DB, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres'])).code === 0);
@@ -419,11 +449,11 @@ setTimeout(() => leave(`the check was not done after ${LIMIT.run / 60000} minute
   } catch (err) {
     if (leaving) return;
     check('the check itself', false, err.message);
-    for (const n of started) if (/api|worker/.test(n)) console.log(`--- ${n}\n${(await logs(n)).slice(-1500)}`);
+    for (const n of started.keys()) if (/-(api|worker)/.test(n)) console.log(`--- ${n}\n${(await logs(n)).slice(-1500)}`);
   }
   if (leaving) return;
   leaving = true;
-  await cleanUp();
+  try { await cleanUp(RUN); } catch (err) { failed += 1; console.log(`FAIL not all was removed: ${err.message}`); }
   console.log(`${failed ? `${failed} FAILED` : 'All held'}, ${Math.round((Date.now() - from) / 1000)} s`);
   process.exit(failed ? 1 : 0);
 })();

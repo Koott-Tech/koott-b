@@ -138,7 +138,7 @@ async function runOnce(name, { jobs = JOBS, lock = defaultLock(), runner = creat
 function settingsOk() {
   const problems = workerProblems();
   if (!problems.length) return true;
-  logger.fatal({ settings: problems.map((p) => p.name) }, env.describe(problems).replace('koott-b cannot start', 'koott-b worker cannot start'));
+  logger.cannotStart({ settings: problems.map((p) => p.name) }, env.describe(problems).replace('koott-b cannot start', 'koott-b worker cannot start'));
   return false;
 }
 

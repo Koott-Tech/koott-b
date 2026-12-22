@@ -55,6 +55,17 @@ describe('secrets written in the code', () => {
 });
 
 // Under Jest server.js skips its settings check and its stop handler. JEST_WORKER_ID once decided it.
+// LOG_LEVEL=silent once hid the one line that says why.
+it.each([['server.js', 'JWT_SECRET'], ['worker.js', 'DATABASE_URL']])('LOG_LEVEL=silent: %s without %s still says so, and nothing else', (file, name) => {
+  const r = spawnSync(process.execPath, ['-r', path.join(__dirname, 'support', 'noDotenv.cjs'), file], {
+    cwd: ROOT, encoding: 'utf8', timeout: 20000, env: { ...REQUIRED_OK, PATH: process.env.PATH, KOOTT_ENV: 'local', [name]: '', LOG_LEVEL: 'silent' },
+  });
+  expect(r.status).toBe(1);
+  const lines = r.stdout.trim().split('\n').map((l) => JSON.parse(l));
+  expect(lines).toEqual([expect.objectContaining({ level: 'fatal', settings: [name], msg: expect.stringContaining(name) })]);
+  Object.entries(REQUIRED_OK).filter(([k]) => /SECRET|KEY/.test(k)).forEach(([, value]) => expect(r.stdout + r.stderr).not.toContain(value));
+});
+
 it.each(['production', 'test'])('NODE_ENV=%s with JEST_WORKER_ID set: server.js still stops without JWT_SECRET', (NODE_ENV) => {
   const r = spawnSync(process.execPath, ['-r', path.join(__dirname, 'support', 'noDotenv.cjs'), 'server.js'], {
     cwd: ROOT, encoding: 'utf8', timeout: 20000, env: { ...REQUIRED_OK, PATH: process.env.PATH, NODE_ENV, KOOTT_ENV: 'local', JWT_SECRET: '', JEST_WORKER_ID: '1' },
