@@ -549,3 +549,54 @@ describe('a page the backup does not have yet', () => {
     expect(run(['/service-page/koottukaari'], site(), { args: ['--let-go', '/service-page/koottukaari=price_low'] }).code).toBe(2);
   });
 });
+
+describe('a post tied to its author by a person', () => {
+  const linked = { on: '2026-12-23', reason: 'Linked by a person: her page lists it.' };
+  /** The post's page names the author and links to no author page. */
+  const named = (over = {}, name = 'Asha') => post('new', over).replace(/"author":\{[^}]*\}/, `"author":{"name":"${name}"}`);
+  const link = () => {
+    run(['/post/new', '/members-area/asha1/profile'], site({ '/post/new': named() }));
+    const posts = readJson('backup/posts.json');
+    expect(posts.items[0].author).toEqual({ name: 'Asha', slug: null });
+    Object.assign(posts.items[0], { author: { name: 'Asha', slug: 'asha1' }, author_linked: linked });
+    save('backup/posts.json', posts);
+    run([], site()); // her own list of posts follows
+    expect(readJson('backup/members.json').items[0].all_posts).toEqual(['new']);
+  };
+
+  test('a refresh keeps the link and calls the post unchanged; no file changes', () => {
+    link();
+    const before = snapshot();
+    const r = run(['/post/new', '/members-area/asha1/profile'], site({ '/post/new': named() }), { on: '2027-01-15' });
+    expect([r.code, r.result.totals, r.result.sizes]).toEqual([0, { added: 0, changed: 0, unchanged: 2, failed: 0 }, []]);
+    expect(snapshot()).toEqual(before);
+  });
+
+  test('a post whose words changed is replaced, and keeps the link', () => {
+    link();
+    const r = run(['/post/new'], site({ '/post/new': named({ text: 'Other words.' }) }));
+    expect([r.code, r.result.pages.post.changed]).toEqual([0, ['/post/new']]);
+    expect(readJson('backup/posts.json').items[0]).toMatchObject({ author: { name: 'Asha', slug: 'asha1' }, author_linked: linked });
+    expect(readJson('backup/members.json').items[0].all_posts).toEqual(['new']);
+  });
+
+  test('the page names another author: refused, and only --let-go drops the link', () => {
+    link();
+    const before = snapshot();
+    const other = site({ '/post/new': named({}, 'Ravi') });
+    const r = run(['/post/new'], other);
+    expect([r.code, r.result.pages.post.failed[0].reason]).toEqual([1, expect.stringContaining('--let-go /post/new=author.slug)')]);
+    expect(snapshot()).toEqual(before);
+    expect(run(['/post/new'], other, { args: ['--let-go', '/post/new=author.slug'] }).code).toBe(0);
+    const [saved] = readJson('backup/posts.json').items;
+    expect([saved.author, 'author_linked' in saved]).toEqual([{ name: 'Ravi', slug: null }, false]);
+  });
+
+  test('a link the page gives itself takes its place', () => {
+    link();
+    const r = run(['/post/new'], site({ '/post/new': post('new', { author: 'ravi2' }) }));
+    expect(r.code).toBe(0);
+    const [saved] = readJson('backup/posts.json').items;
+    expect([saved.author.slug, 'author_linked' in saved]).toEqual(['ravi2', false]);
+  });
+});

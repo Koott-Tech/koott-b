@@ -39,6 +39,12 @@
  *     --let-go /post/ocd-self-test=cover,text     (once for each page; the reason names the fields)
  * A name the page does not need is an error. A missing canonical, title or text is never accepted.
  *
+ * A POST TIED TO ITS AUTHOR BY A PERSON. Some post pages name the author without a link to an author
+ * page. Where a person has decided whose page it is, the post in posts.json has the link where every
+ * reader looks (author.slug) and says so: "author_linked": { "on": date, "reason": text }. A refresh
+ * keeps both while the page names the same author and no page of its own; a page that names another
+ * author is refused (--let-go author.slug), and a link the page gives itself takes its place.
+ *
  * THE RESULT (--json; the readable one is printed):
  *   { version: 1, ok, backup, therapists_file,
  *     totals: { added, changed, unchanged, failed },                      pages, not pictures
@@ -123,7 +129,7 @@ const EXPECTED = {
 };
 
 /** Not compared below: written by us, taken from other pages, or a second reading of the same text. */
-const NOT_COMPARED = ['in_baseline', 'found_by', 'recaptured_on', 'all_posts', 'categories_on_page', 'status', 'ld', 'approaches_prose', 'shown_posts'];
+const NOT_COMPARED = ['in_baseline', 'found_by', 'recaptured_on', 'all_posts', 'categories_on_page', 'author_linked', 'status', 'ld', 'approaches_prose', 'shown_posts'];
 const isEmpty = (v) => v === null || v === undefined || v === '' || (Array.isArray(v) ? !v.length : typeof v === 'object' && Object.values(v).every(isEmpty));
 
 /** What the saved copy has and the page does not: ['cover', 'author.slug', ...]. A picture's file name is ours. */
@@ -213,6 +219,12 @@ async function readRecord({ url, kind }) {
   const missing = MISSING[kind](rec);
   if (missing) throw new Error(`the page does not hold ${missing}`);
   return clone(kind === 'therapist' ? rec : { ...rec, url });
+}
+
+/** A post's record with the author link a person made for its saved copy (see the top). */
+function withPersonsLink(saved, rec) {
+  if (!saved?.author_linked || rec.author.slug || rec.author.name !== saved.author.name) return rec;
+  return { ...rec, author: { ...rec.author, slug: saved.author.slug }, author_linked: saved.author_linked };
 }
 
 // ── merging ──────────────────────────────────────────────────────────────────────
@@ -383,8 +395,9 @@ async function refresh({ targets, outDir, therapistsFile, on, letGo = new Map(),
   const readOne = async (t) => {
     const url = (t.kind !== 'therapist' && all[t.kind].get(t.url)?.url) || t.url; // as the backup spells it
     try {
-      const rec = await readRecord({ ...t, url });
-      const { fields, reason } = doubtsOf(t.kind, all[t.kind].get(url), rec);
+      const saved = all[t.kind].get(url);
+      const rec = withPersonsLink(saved, await readRecord({ ...t, url }));
+      const { fields, reason } = doubtsOf(t.kind, saved, rec);
       const accepted = letGo.get(norm(url)) || [];
       if (fields.some((f) => !accepted.includes(f))) throw new Error(`${reason} (if that is right: --let-go ${url}=${fields.join(',')})`);
       const stray = accepted.filter((f) => !fields.includes(f));
@@ -589,4 +602,4 @@ async function main() {
 
 if (require.main === module) main().catch((e) => { console.error(`Stopped: ${e.message}`); process.exitCode = 2; });
 
-module.exports = { targetsFrom, categoriesOfPost, MISSING, SIZES, doubtsOf };
+module.exports = { targetsFrom, categoriesOfPost, MISSING, SIZES, doubtsOf, withPersonsLink, sameContent };
