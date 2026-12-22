@@ -16,7 +16,7 @@ jest.setTimeout(60000);
 
 const http = require('http');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const { ROOT, REQUIRED_OK } = require('./support/envTestKit.cjs');
 const env = require('../config/env');
 
@@ -243,6 +243,47 @@ describe('DATABASE_URL names its own host and user (pg would fill them from PGHO
 
   it.each(['4417/rest', '4417?rest', '4417#rest'])('an unencoded password %s is refused, not read as a host', (password) => {
     expect(names(env.check({ ...REQUIRED_OK, NODE_ENV: 'test', DATABASE_URL: `postgresql://app:${password}@127.0.0.1:5432/koott` }))).toEqual(['DATABASE_URL']);
+  });
+});
+
+describe('the TLS options in DATABASE_URL', () => {
+  const RDS = pg('db.madeup-plain.example.invalid');
+  const DEMO = { ...REQUIRED_OK, NODE_ENV: 'production', KOOTT_ENV: 'demo' };
+  const problem = (DATABASE_URL) => env.check({ ...DEMO, DATABASE_URL }).map((p) => `${p.name} ${p.problem}`);
+  const missing = path.join(__dirname, 'no-such-folder', 'ca.pem');
+
+  it.each(['sslrootcert', 'sslcert', 'sslkey', '%73slrootcert'])('a file in %s that cannot be read is named as that, without its path', (option) => {
+    const said = `DATABASE_URL names a certificate file that cannot be read (${option.replace('%73', 's')})`;
+    expect(problem(`${RDS}?${option}=${missing}`)).toEqual([said]);
+    expect(problem(`${RDS}?sslmode=verify-full&${option}=${encodeURIComponent(missing)}`)).toEqual([said]);
+    expect(env.hostsOf(`${RDS}?${option}=${missing}`)).toEqual([]);
+  });
+
+  it('a file that can be read is fine; verify-ca without one, where pg refuses it, is not', () => {
+    expect(problem(`${RDS}?sslmode=verify-full&sslrootcert=${__filename}`)).toEqual([]);
+    expect(problem(`${RDS}?uselibpqcompat=true&sslmode=verify-ca`)).toEqual(['DATABASE_URL sslmode=verify-ca needs sslrootcert']);
+  });
+
+  // In a process of its own: pg warns once per process, and only outside Jest's own console.
+  it("check() prints no sslmode warning, and the client's own still comes after it", () => {
+    const code = `const env = require('./config/env');
+      const url = process.env.TRY_URL;
+      env.check({ ...process.env, DATABASE_URL: url }); env.hostsOf(url); env.postgresProblem(url);
+      setImmediate(() => { console.error('CHECKED'); new (require('pg').Client)({ connectionString: url }); });`;
+    const r = spawnSync(process.execPath, ['-e', code], { cwd: ROOT, encoding: 'utf8', timeout: 20000, env: { PATH: process.env.PATH, ...DEMO, TRY_URL: `${RDS}?sslmode=require` } });
+    const [checking, connecting] = r.stderr.split('CHECKED');
+    expect([r.status, checking]).toEqual([0, '']);
+    expect(connecting).toMatch(/SECURITY WARNING.*sslmode/s);
+  });
+
+  it('no guard is looser with them: the host, the user and a production project are still seen', () => {
+    const ssl = `sslmode=require&sslrootcert=${__filename}`;
+    expect(env.hostsOf(`${pg('127.0.0.1')}?${ssl}&host=db.example.invalid`)).toEqual(expect.arrayContaining(['127.0.0.1', 'db.example.invalid']));
+    expect(names(env.check({ ...DEMO, DATABASE_URL: `${RDS}?${ssl}&host=db.${REF}.supabase.co` }))).toEqual(['KOOTT_ENV']);
+    expect(names(env.check({ ...DEMO, DATABASE_URL: `${RDS}?sslmode=${REF}` }))).toEqual(['KOOTT_ENV']);
+    expect(names(env.check({ ...DEMO, KOOTT_ENV: 'local', DATABASE_URL: `${pg('127.0.0.1')}?${ssl}&host=db.example.invalid` }))).toEqual(['DATABASE_URL']);
+    expect(problem(`postgresql://127.0.0.1/koott?${ssl}`)).toEqual([expect.stringMatching(/must name a host and a user/)]);
+    expect(problem(`postgresql://app:pw&sslmode=x@db.example.invalid?${ssl}@evil.example.invalid/koott`)).toEqual([expect.stringMatching(/percent-encode/)]);
   });
 });
 

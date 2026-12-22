@@ -54,6 +54,7 @@
  * The limit: a tunnel or port-forward to production on 127.0.0.1 looks like this machine to every
  * rule here and to scripts/migrate.js. Nothing in an address tells it apart.
  */
+const fs = require('fs');
 const { createRequire } = require('module');
 const { domainToASCII } = require('url');
 
@@ -272,8 +273,28 @@ function parseNumber(def, raw, integer) {
   return ok(n);
 }
 
-/** A Postgres URL as `pg` itself reads it: the parser is pg's own copy. */
-const parsePostgres = (raw) => createRequire(require.resolve('pg'))('pg-connection-string').parse(String(raw).trim());
+/** The options pg reads for TLS. None of them changes the host or the user. */
+const SSL_FILES = ['sslcert', 'sslkey', 'sslrootcert'];
+const SSL_OPTIONS = [...SSL_FILES, 'sslmode'];
+
+/**
+ * A Postgres URL as `pg` itself reads it: the parser is pg's own copy. It gets the TLS options
+ * under another name (`_sslmode`), because it opens the certificate files and warns about sslmode
+ * once per process: that warning belongs to the process that connects, not to a check of the
+ * settings. What pg would refuse in them is refused here: `err.problem` says why, never a path.
+ */
+function parsePostgres(raw) {
+  const [, before, query, after = ''] = /^([^?#]*)(?:\?([^#]*))?(#[^]*)?$/.exec(String(raw).trim());
+  const renamed = (query || '').split('&')
+    .map((part) => (SSL_OPTIONS.includes([...new URLSearchParams(part).keys()][0]) ? `_${part}` : part)).join('&');
+  const config = createRequire(require.resolve('pg'))('pg-connection-string').parse(`${before}${query === undefined ? '' : `?${renamed}`}${after}`);
+  const refuse = (problem) => { throw Object.assign(new Error(problem), { problem }); };
+  SSL_FILES.filter((name) => config[`_${name}`]).forEach((name) => {
+    try { fs.readFileSync(config[`_${name}`]); } catch (_) { refuse(`names a certificate file that cannot be read (${name})`); }
+  });
+  if (config.uselibpqcompat === 'true' && config._sslmode === 'verify-ca' && !config._sslrootcert) refuse('sslmode=verify-ca needs sslrootcert');
+  return config;
+}
 
 const PARSERS = {
   string: (def, raw) => ok(raw),
@@ -314,7 +335,7 @@ const PARSERS = {
       const { host, user } = parsePostgres(raw);
       if (!host || !user) return bad('must name a host and a user (pg would take them from PGHOST and PGUSER)');
       return ok(String(raw).trim()); // pg reads a URL with a space before it as something else
-    } catch (_) { return bad('not a postgres:// URL'); }
+    } catch (err) { return bad(err.problem || 'not a postgres:// URL'); }
   },
   };
 
