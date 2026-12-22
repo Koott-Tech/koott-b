@@ -2,6 +2,7 @@ const AUDIT = require('../utils/auditActions').A; // every audit action, one lis
 const auditLogger = require('../utils/auditLogger');
 const { supabaseAdmin } = require('../config/supabase');
 const { publicMessage, fail } = require('../utils/envelope');
+const logger = require('../utils/logger');
 const { parseValidityDays } = require('../utils/packageValidity');
 const { isHttpsUrl } = require('../utils/helpers');
 const { voiceIntroUrlInput, concernLinesInput } = require('../utils/voiceIntro');
@@ -3720,14 +3721,7 @@ const deleteUser = async (req, res) => {
 
       // Detect when clientRecord is missing and handle explicitly
       if (!clientRecord) {
-        const processLogger = require('../utils/processLogger');
-        const logger = processLogger || console;
-        logger.warn('⚠️ Client record not found for user deletion', {
-          userId,
-          context: 'deleteUser',
-          action: 'fallback_to_userId',
-          warning: 'Cascade deletes will use userId instead of client.id - may cause incorrect deletions'
-        });
+        logger.warn({ event: 'user.delete.no-client-record', userId }, 'Deleting a client user with no client record: related rows are matched by the user id');
       }
 
       const clientId = clientRecord?.id || userId; // Fallback to userId for old system
