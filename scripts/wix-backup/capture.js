@@ -118,6 +118,29 @@ function categoryRecord({ all_categories, feed_posts, ...c }, feed, extra) {
   };
 }
 
+const WIX_POST_ID = /^[0-9a-f]{24}$/;
+/** A post's record with its Wix id, always in the same place. */
+const withPostId = ({ url, slug, wix_post_id: _, ...rest }, id) => ({ url, slug, wix_post_id: id, ...rest });
+
+/**
+ * The Wix ids of the posts named, as a Map by slug: what /blog-feed.xml gives as each post's guid.
+ * A post's own page does not hold it. The blog's list does (/blog, /blog/page/2, ..., 20 posts
+ * each, newest first), so it is read until every post is found or the list ends.
+ */
+async function postIdsFor(slugs, readPage) {
+  const ids = new Map();
+  for (let n = 1; slugs.some((s) => !ids.has(s)); n += 1) {
+    const list = P.blogFeed(await readPage(n === 1 ? '/blog' : `/blog/page/${n}`))?.feedResponse?.postFeedPage?.posts;
+    if (!list?.posts?.length) throw new Error(`page ${n} of the blog's list holds no posts`);
+    list.posts.filter((p) => WIX_POST_ID.test(p.internalId)).forEach((p) => {
+      if (ids.has(p.slug) && ids.get(p.slug) !== p.internalId) throw new Error(`the blog's list gives two ids for /post/${p.slug}`);
+      ids.set(p.slug, p.internalId);
+    });
+    if (!list.metaData?.cursor) break; // the last page
+  }
+  return ids;
+}
+
 const newestFirst = (posts) => [...posts].sort((a, b) => String(b.published_at).localeCompare(String(a.published_at))).map((p) => p.slug);
 
 const sortBy = (k) => (a, b) => String(a[k]).localeCompare(String(b[k]));
@@ -198,7 +221,19 @@ async function main() {
     } catch (e) { listings[key] = { url: p, error: e.message }; }
   }
 
-  const posts = byKind('post').sort(sortBy('slug'));
+  let posts = byKind('post').sort(sortBy('slug'));
+  try {
+    const ids = await postIdsFor(posts.map((p) => p.slug), async (p) => {
+      const res = await readPage(p);
+      if (res.status !== 200) throw new Error(`${p}: HTTP ${res.status}`);
+      return res.body;
+    });
+    posts.filter((p) => !ids.has(p.slug)).forEach((p) => failed.push({ url: p.url, kind: 'post-id', error: 'its Wix id is not in the blog\'s list' }));
+    posts = posts.map((p) => withPostId(p, ids.get(p.slug) || null));
+  } catch (e) {
+    failed.push({ url: '/blog', kind: 'post-id', error: e.message });
+    console.error(`FAILED the posts' Wix ids: ${e.message}`);
+  }
   const members = byKind('member').sort(sortBy('slug'));
   const events = byKind('event').sort(sortBy('slug'));
   const jobs = byKind('job').sort(sortBy('slug'));
@@ -333,4 +368,6 @@ async function main() {
 
 if (require.main === module) main().catch((e) => { console.error(e.message); process.exit(1); });
 
-module.exports = { kindOf, norm, fileFor, PARSERS, picturesOf, morePagesOf, feedPostsOf, categoryRecord, newestFirst };
+module.exports = {
+  kindOf, norm, fileFor, PARSERS, picturesOf, morePagesOf, feedPostsOf, categoryRecord, newestFirst, postIdsFor, withPostId,
+};

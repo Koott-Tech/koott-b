@@ -8,7 +8,7 @@ const {
 } = require('../utils/blogContentProcessor');
 const { postExtras } = require('./blogContentController');
 const { articleFieldsFrom } = require('../utils/blogArticleFields');
-const { selectOptional } = require('../utils/optionalColumns');
+const { selectOptional, isUnknownColumn } = require('../utils/optionalColumns');
 const { searchTerm, ilikeAny } = require('../utils/searchTerm');
 
 // Helper function for consistent error responses
@@ -81,11 +81,13 @@ const getAllBlogs = async (req, res) => {
     };
 
     // is_editors_pick comes with migration 0050; before it, cards answer false and the
-    // editors-pick list is empty.
-    let { data: blogs, error } = fields === 'full'
-      ? await build('*')
-      : await selectOptional(build, CARD_FIELDS, ['is_editors_pick'], '0050');
-    const pickColumnMissing = editorsPick && require('../utils/optionalColumns').isUnknownColumn(error);
+    // editors-pick list is empty. wix_post_id comes with 0062; before it, cards answer null.
+    const readCards = async () => {
+      const all = await selectOptional(build, [...CARD_FIELDS, 'is_editors_pick'], ['wix_post_id'], '0062');
+      return isUnknownColumn(all.error) ? selectOptional(build, CARD_FIELDS, ['is_editors_pick'], '0050') : all;
+    };
+    let { data: blogs, error } = fields === 'full' ? await build('*') : await readCards();
+    const pickColumnMissing = editorsPick && isUnknownColumn(error);
     if (pickColumnMissing) {
       blogs = [];
       error = null;
@@ -108,6 +110,7 @@ const getAllBlogs = async (req, res) => {
       tags: blog.tags || [],
       read_time_minutes: blog.read_time_minutes || 5,
       is_editors_pick: blog.is_editors_pick === true, // story 6.4 (false before 0050)
+      wix_post_id: blog.wix_post_id || null, // the live feed's guid (story 8.2); null for a post written here
     }));
 
     res.json(successResponse('Blogs retrieved successfully', {
@@ -162,6 +165,7 @@ const getBlogBySlug = async (req, res) => {
       category_refs: extras.category_refs,
       // Story 6.4: the reviewer in the author's shape (or null), the flag and the key points.
       verified_by: extras.verified_by,
+      wix_post_id: blog.wix_post_id || null, // the live feed's guid (story 8.2); null for a post written here
       is_editors_pick: blog.is_editors_pick === true,
       key_points: Array.isArray(blog.key_points) ? blog.key_points : [],
     }));

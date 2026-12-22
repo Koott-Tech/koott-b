@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Load the koott.in content backup (data/wix-backup-2026-12-10/: capture.js, then refresh.js) into the local
- * database, or the koott-demo Supabase project (story 15.2). Run after migration 0042.
+ * database, or the koott-demo Supabase project (story 15.2). Run after migrations 0042 and 0062.
  *
  *   images    every file in images/ -> Storage bucket blog-images, under wix-backup/<file>
  *             (served by GET /api/images/blog-images/wix-backup/<file>); a file already there
@@ -12,7 +12,7 @@
  *   posts     blogs, matched on slug: title, excerpt, content (clean HTML), structured_content
  *             (blocks), cover, author, tags / categories (labels), dates, read time, SEO title
  *             and description, source_url; status published; created_at = the live publish
- *             date so lists keep the live order. blog_post_categories: exactly the live links.
+ *             date so lists keep the live order; wix_post_id, the live feed's guid (check-ids.js). blog_post_categories: exactly the live links.
  *   events    event_pages, matched on slug: title, dates, published, SEO text; content.wix_event
  *             holds the rest (location, image, long description); other content keys are kept.
  *   jobs      careers, matched on slug: title, description (markdown-ish: "## " sections,
@@ -162,6 +162,8 @@ function postRow(p, authorSlugs) {
   const blocks = localBlocks(p.blocks);
   return {
     slug: p.slug,
+    // Left out when the backup has none, so a load never empties one.
+    ...(p.wix_post_id && { wix_post_id: p.wix_post_id }),
     title: p.title,
     excerpt: tidy(p.excerpt),
     content: blocksToHtml(p.blocks, srcFor),

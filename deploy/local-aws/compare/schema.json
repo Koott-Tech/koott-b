@@ -2822,6 +2822,15 @@
      "generated": null,
      "identity": null,
      "collation": null
+    },
+    {
+     "name": "wix_post_id",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
     }
    ],
    "constraints": [
@@ -2853,7 +2862,8 @@
    ],
    "unique": [
     "CREATE UNIQUE INDEX blogs_pkey ON public.blogs USING btree (id)",
-    "CREATE UNIQUE INDEX blogs_slug_key ON public.blogs USING btree (slug)"
+    "CREATE UNIQUE INDEX blogs_slug_key ON public.blogs USING btree (slug)",
+    "CREATE UNIQUE INDEX blogs_wix_post_id_key ON public.blogs USING btree (wix_post_id) WHERE (wix_post_id IS NOT NULL)"
    ],
    "triggers": [
     "CREATE TRIGGER trg_blogs_updated_at BEFORE UPDATE ON public.blogs FOR EACH ROW EXECUTE FUNCTION set_updated_at()"

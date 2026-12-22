@@ -45,6 +45,11 @@
  * keeps both while the page names the same author and no page of its own; a page that names another
  * author is refused (--let-go author.slug), and a link the page gives itself takes its place.
  *
+ * A POST'S WIX ID (wix_post_id, 24 hex characters; the guid in /blog-feed.xml) is on the blog's list
+ * pages, not on the post's own, so those are read too when the list names a post. A post whose id
+ * cannot be read is not taken; a saved one that the whole list no longer names keeps its id. An id
+ * other than the saved one, or one another post has, is refused, and --let-go does not change that.
+ *
  * THE RESULT (--json; the readable one is printed):
  *   { version: 1, ok, backup, therapists_file,
  *     totals: { added, changed, unchanged, failed },                      pages, not pictures
@@ -76,6 +81,7 @@ const { squash, textOf, canonicalOf } = require('./html');
 const { wixImageUrl, mediaId } = require('./richContent');
 const {
   kindOf, norm, fileFor, PARSERS, picturesOf, morePagesOf, feedPostsOf, categoryRecord, newestFirst,
+  postIdsFor, withPostId,
 } = require('./capture');
 const { parseServicePage } = require('../live-therapists/parse');
 
@@ -129,7 +135,7 @@ const EXPECTED = {
 };
 
 /** Not compared below: written by us, taken from other pages, or a second reading of the same text. */
-const NOT_COMPARED = ['in_baseline', 'found_by', 'recaptured_on', 'all_posts', 'categories_on_page', 'author_linked', 'status', 'ld', 'approaches_prose', 'shown_posts'];
+const NOT_COMPARED = ['wix_post_id', 'in_baseline', 'found_by', 'recaptured_on', 'all_posts', 'categories_on_page', 'author_linked', 'status', 'ld', 'approaches_prose', 'shown_posts'];
 const isEmpty = (v) => v === null || v === undefined || v === '' || (Array.isArray(v) ? !v.length : typeof v === 'object' && Object.values(v).every(isEmpty));
 
 /** What the saved copy has and the page does not: ['cover', 'author.slug', ...]. A picture's file name is ours. */
@@ -414,6 +420,33 @@ async function refresh({ targets, outDir, therapistsFile, on, letGo = new Map(),
   };
 
   let got = (await pool(targets.filter((t) => !notPeople.has(norm(t.url))), readOne)).filter(Boolean);
+
+  // Each post's Wix id, from the blog's list.
+  const posts = got.filter((g) => g.kind === 'post');
+  if (posts.length) {
+    let ids = null;
+    let problem = '';
+    try { ids = await postIdsFor(posts.map((g) => g.rec.slug), readPage); } catch (e) { problem = e.message; }
+    const holders = new Map(all.post.items().filter((p) => p.wix_post_id).map((p) => [p.wix_post_id, p.url]));
+    posts.forEach((g) => {
+      const saved = all.post.get(g.url)?.wix_post_id;
+      const live = ids?.get(g.rec.slug);
+      const id = live || saved;
+      let reason = '';
+      if (!ids) reason = `its Wix id could not be read: ${problem}`;
+      else if (!id) reason = 'its Wix id is not in the blog\'s list';
+      else if (saved && id !== saved) reason = `the live site gives it another Wix id: ${live}, and the saved copy has ${saved}`;
+      else if (holders.has(id) && norm(holders.get(id)) !== norm(g.url)) reason = `its Wix id, ${id}, is that of ${holders.get(id)}`;
+      if (reason) {
+        failed.set(norm(g.url), { url: g.url, kind: 'post', reason });
+        log(`FAILED  post      ${g.url}: ${reason}`);
+        return;
+      }
+      holders.set(id, g.url);
+      g.rec = withPostId(g.rec, id);
+    });
+    got = got.filter((g) => !failed.has(norm(g.url)));
+  }
 
   // Authors and categories the posts name, that neither the backup nor the list has.
   const asked = new Set(targets.map((t) => norm(t.url)));

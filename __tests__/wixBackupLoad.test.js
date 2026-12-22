@@ -150,6 +150,56 @@ describe('plan: rows from the bundle', () => {
   });
 });
 
+describe('a post\'s Wix id (migration 0062)', () => {
+  test('is loaded from the backup; without one the column is left out, so none is emptied', () => {
+    const { postRow } = require('../scripts/wix-backup/load');
+    const p = { url: '/post/a', slug: 'a', title: 'A', blocks: [] };
+    expect(postRow({ ...p, wix_post_id: '6b1f8bc97d53e0f266e85571' }, new Set()).wix_post_id).toBe('6b1f8bc97d53e0f266e85571');
+    [p, { ...p, wix_post_id: null }].forEach((x) => expect(postRow(x, new Set())).not.toHaveProperty('wix_post_id'));
+  });
+});
+
+describe('check-ids.js: does the API serve the live ids?', () => {
+  const fs = require('fs'); const http = require('http'); const os = require('os'); const path = require('path');
+  const { spawn } = require('child_process');
+  const [A, B] = ['a'.repeat(24), 'b'.repeat(24)];
+  const check = async (blogs, feed) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'koott-ids-'));
+    const asked = [];
+    // Two pages of one post each, whatever limit is asked.
+    const server = http.createServer((req, res) => {
+      asked.push(`${req.method} ${req.url}`);
+      const n = Number(new URL(req.url, 'http://x').searchParams.get('page'));
+      res.end(JSON.stringify({ data: { blogs: blogs.slice(n - 1, n), pagination: { totalPages: blogs.length } } }));
+    });
+    await new Promise((r) => { server.listen(0, '127.0.0.1', r); });
+    fs.writeFileSync(path.join(dir, 'posts.json'), JSON.stringify({ items: [{ slug: 'one', wix_post_id: A }, { slug: 'two', wix_post_id: B }] }));
+    fs.writeFileSync(path.join(dir, 'feed.xml'), feed || `<rss><item><link>https://www.koott.in/post/one</link><guid isPermaLink="false">${A}</guid></item></rss>`);
+    const child = spawn(process.execPath, ['scripts/wix-backup/check-ids.js', '--api', `http://127.0.0.1:${server.address().port}`, '--feed', path.join(dir, 'feed.xml'), '--dir', dir], { cwd: path.join(__dirname, '..') });
+    let out = '';
+    [child.stdout, child.stderr].forEach((s) => s.on('data', (c) => { out += c; }));
+    const code = await new Promise((r) => { child.on('close', r); });
+    server.closeAllConnections(); await new Promise((r) => { server.close(r); });
+    fs.rmSync(dir, { recursive: true });
+    return { code, out, asked };
+  };
+
+  test('0 when every post in the feed and the backup has its id; every page is read, with GET', async () => {
+    const r = await check([{ slug: 'one', wix_post_id: A }, { slug: 'two', wix_post_id: B }]);
+    expect([r.code, r.out]).toEqual([0, 'feed: 1 of 1 posts have the live id\nbackup: 2 of 2 posts have the live id\n']);
+    expect(r.asked).toEqual([1, 2].map((n) => `GET /api/blogs?limit=200&page=${n}`));
+  });
+
+  test('1 naming a post with another id, with none, or not served; 2 for a feed that is not one', async () => {
+    const r = await check([{ slug: 'one', wix_post_id: B }]);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain(`/post/one: served with ${B}, live has ${A}`);
+    expect(r.out).toContain(`/post/two: not served, live has ${B}`);
+    expect((await check([{ slug: 'one', wix_post_id: null }])).out).toContain('/post/one: served with no id');
+    expect((await check([], '<html></html>')).code).toBe(2);
+  });
+});
+
 describe('upsert: column types', () => {
   const { upsert } = require('../scripts/wix-backup/load');
   const capture = () => {

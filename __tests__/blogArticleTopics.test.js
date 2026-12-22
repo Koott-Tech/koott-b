@@ -163,18 +163,55 @@ describe('GET /api/blogs (requirement 2)', () => {
     const missing = { code: '42703', message: 'column blogs.is_editors_pick does not exist' };
     // A database before 0050: the rows have no such column (the fake does not project columns).
     fake.reset({ blogs: [post({ id: 'o1', slug: 'old-one', published_at: '2026-01-01T00:00:00Z' }), post({ id: 'o2', slug: 'old-two', published_at: '2026-02-01T00:00:00Z' })] });
-    fake.failNext('blogs', 'select', missing);
+    fake.failNext('blogs', 'select', missing); // with 0062's column
+    fake.failNext('blogs', 'select', missing); // without it
+    fake.failNext('blogs', 'select', missing); // 0050's own first try
     const res = await request(srv).get('/api/blogs').expect(200);
     expect(res.body.data.blogs.length).toBe(2);
     res.body.data.blogs.forEach((b) => expect(b.is_editors_pick).toBe(false));
     const selects = fake.log.filter((l) => l.table === 'blogs' && l.op === 'select' && l.select !== '*');
     expect(selects[0].select).toContain('is_editors_pick');
-    expect(selects[1].select).not.toContain('is_editors_pick');
+    expect(selects.at(-1).select).not.toContain('is_editors_pick');
     globalCache.clear();
-    fake.failNext('blogs', 'select', missing);
-    fake.failNext('blogs', 'select', missing);
+    for (let i = 0; i < 4; i += 1) fake.failNext('blogs', 'select', missing);
     const picks = await request(srv).get('/api/blogs?editors_pick=true').expect(200);
     expect(picks.body.data.blogs).toEqual([]);
+  });
+});
+
+describe('wix_post_id, the live feed\'s guid (story 8.2, migration 0062)', () => {
+  const ID = '6b1f8bc97d53e0f266e85571';
+  const withId = () => fake.reset({
+    users: [{ id: MARKETING, email: 'marketing-64@e2e.test', role: 'marketing', is_active: true }],
+    blogs: [post({ id: BLOG.picked, slug: 'picked', wix_post_id: ID, is_editors_pick: true }), post({ id: BLOG.plain, slug: 'plain' })],
+  });
+
+  test.each(['', '?fields=full'])('GET /api/blogs%s and the single post send it, null for a post written here', async (query) => {
+    withId();
+    const { body } = await request(srv).get(`/api/blogs${query}`).expect(200);
+    expect(Object.fromEntries(body.data.blogs.map((b) => [b.slug, b.wix_post_id]))).toEqual({ picked: ID, plain: null });
+    expect((await request(srv).get('/api/blogs/slug/picked').expect(200)).body.data.wix_post_id).toBe(ID);
+    expect((await request(srv).get('/api/blogs/slug/plain').expect(200)).body.data.wix_post_id).toBeNull();
+    if (!query) expect(fake.log.find((l) => l.table === 'blogs' && l.op === 'select').select).toContain('wix_post_id');
+  });
+
+  test('before 0062: the list answers null and keeps is_editors_pick', async () => {
+    fake.reset({ blogs: [post({ id: BLOG.picked, slug: 'picked', is_editors_pick: true })] });
+    fake.failNext('blogs', 'select', { code: '42703', message: 'column blogs.wix_post_id does not exist' });
+    const { body } = await request(srv).get('/api/blogs').expect(200);
+    expect(body.data.blogs).toEqual([expect.objectContaining({ slug: 'picked', wix_post_id: null, is_editors_pick: true })]);
+    const selects = fake.log.filter((l) => l.table === 'blogs' && l.op === 'select' && l.select !== '*').map((l) => l.select);
+    expect([selects.length, selects[1]]).toEqual([2, expect.stringMatching(/is_editors_pick$/)]);
+  });
+
+  test('staff can neither set nor change it, and an edit keeps it', async () => {
+    withId();
+    await marketing(request(srv).post('/api/blogs/admin')).send({ title: 'Mine', content: '<p>x</p>', wix_post_id: 'f'.repeat(24) }).expect(201);
+    expect(fake.rows('blogs').find((b) => b.title === 'Mine')).not.toHaveProperty('wix_post_id');
+    for (const wix_post_id of ['f'.repeat(24), null, '']) {
+      await marketing(request(srv).put(`/api/blogs/admin/${BLOG.picked}`)).send({ title: 'Edited', slug: 'edited', status: 'published', wix_post_id }).expect(200);
+      expect(fake.rows('blogs').find((b) => b.id === BLOG.picked)).toMatchObject({ slug: 'edited', wix_post_id: ID });
+    }
   });
 });
 

@@ -36,6 +36,13 @@ const category = (slug, posts, count = posts.length) => page(slug, warm({
     } } }),
   },
 }));
+/** Wix's id of a made-up post, and one page of the blog's list, where live gives them. */
+const idOf = (slug) => crypto.createHash('sha1').update(slug).digest('hex').slice(0, 24);
+const blogList = (posts, cursor = '') => page('Blog', warm({
+  '14bcded7-0066-7c35-14d7-466cb3f09103': {
+    'feed-page-x': JSON.stringify({ feedResponse: { postFeedPage: { posts: { metaData: { cursor }, posts: posts.map(([slug, internalId]) => ({ id: `uuid-${slug}`, slug, internalId })) } } } }),
+  },
+}));
 const event = (slug) => page(slug, warm({
   '140603ad-af8d-84a5-2c80-a0f60cb47351': { EventsPageInitialState: { event: { event: {
     id: `id-${slug}`, slug, title: slug, description: 'A talk.', scheduling: { config: { startDate: '2027-01-05T10:00:00Z' } }, mainImage: { id: `poster_${slug}~mv2.jpg`, width: 1000, height: 500 },
@@ -55,6 +62,8 @@ const site = (more = {}) => {
     '/blog/categories/adhd': category('adhd', ['new', 'old', 'a'], 4), '/blog/categories/adhd/page/2': category('adhd', ['b'], 4),
     '/event-details/talk': event('talk'), '/jobs/writer': job('writer'), '/service-page/madhuri': therapist('Madhuri'), ...more,
   };
+  const slugs = Object.keys(pages).filter((p) => p.startsWith('/post/')).map((p) => decodeURIComponent(p.slice(6)));
+  pages['/blog'] = pages['/blog'] || blogList(slugs.map((s) => [s, idOf(s)]));
   return Object.fromEntries(Object.entries(pages).map(([p, a]) => [`${SITE}${p}`, typeof a === 'string' ? { body: at(p, a) } : (a.body && !a.asIs ? { ...a, body: at(p, a.body) } : a)]));
 };
 
@@ -598,5 +607,70 @@ describe('a post tied to its author by a person', () => {
     expect(r.code).toBe(0);
     const [saved] = readJson('backup/posts.json').items;
     expect([saved.author.slug, 'author_linked' in saved]).toEqual(['ravi2', false]);
+  });
+});
+
+describe('a post\'s Wix id, the guid of the live feed', () => {
+  const saved = (slug) => readJson('backup/posts.json').items.find((p) => p.slug === slug);
+  const other = 'f'.repeat(24);
+
+  test('is read from the blog\'s list, page after page until each post is found, and is not a change the next time', () => {
+    const pages = site({
+      '/blog': blogList([['newest', other]], 'more'), '/blog/page/2': blogList([['new', idOf('new')]], 'more'),
+      '/blog/page/3': blogList([['old', idOf('old')]], 'more'), '/blog/page/4': blogList([['a', idOf('a')]]),
+    });
+    const r = run(['/post/new', '/post/old'], pages);
+    expect([r.code, saved('new').wix_post_id, saved('old').wix_post_id]).toEqual([0, idOf('new'), idOf('old')]);
+    expect(r.asked.filter((u) => /\/blog(\/page\/\d+)?$/.test(u))).toEqual(['', '/page/2', '/page/3'].map((p) => `${SITE}/blog${p}`));
+    const before = snapshot();
+    expect(run(['/post/new', '/post/old'], pages, { on: '2027-01-15' }).result.totals.unchanged).toBe(2);
+    expect(snapshot()).toEqual(before);
+  });
+
+  test('another id for a saved post is refused, its new words too, and --let-go does not change that', () => {
+    run(['/post/new'], site());
+    const before = snapshot();
+    const pages = site({ '/post/new': post('new', { title: 'Better' }), '/blog': blogList([['new', other]]) });
+    const r = run(['/post/new'], pages);
+    expect([r.code, r.result.pages.post.failed]).toEqual([1, [{ url: '/post/new', reason: expect.stringMatching(new RegExp(`another Wix id: ${other}.*${idOf('new')}`)) }]]);
+    expect(r.out).toContain('saved copy kept: /post/new');
+    expect(run(['/post/new'], pages, { args: ['--let-go', '/post/new=wix_post_id'] }).code).toBe(1);
+    expect(snapshot()).toEqual(before);
+  });
+
+  test('a saved post keeps its id when the whole list no longer names it, and is refused when the list cannot be read', () => {
+    run(['/post/new'], site());
+    const better = { '/post/new': post('new', { title: 'Better' }) };
+    const unread = run(['/post/new'], site({ ...better, '/blog': { status: 404, body: 'no' } }));
+    expect([unread.code, saved('new').title, unread.result.pages.post.failed[0].reason]).toEqual([1, 'Post new', expect.stringContaining('its Wix id could not be read: ')]);
+    expect(run(['/post/new'], site({ ...better, '/blog': blogList([['old', idOf('old')]]) })).code).toBe(0);
+    expect([saved('new').title, saved('new').wix_post_id]).toEqual(['Better', idOf('new')]);
+  });
+
+  test.each([
+    ['none', [['old', idOf('old')]], /not in the blog's list/],
+    ['one that is not a Wix id', [['new', 'uuid-new']], /not in the blog's list/],
+    ['that of a saved post', [['new', idOf('old')]], /is that of \/post\/old/],
+    ['two', [['new', other], ['new', idOf('new')]], /two ids for \/post\/new/],
+  ])('a new post with %s is not taken', (_, list, reason) => {
+    run(['/post/old'], site());
+    const r = run(['/post/new'], site({ '/blog': blogList(list) }));
+    expect([r.code, r.result.pages.post.failed]).toEqual([1, [{ url: '/post/new', reason: expect.stringMatching(reason) }]]);
+    expect(saved('new')).toBeUndefined();
+  });
+
+  test('the first capture reads them too, and names a post that has none', () => {
+    fs.writeFileSync(file('urls.json'), JSON.stringify({ urls: ['new', 'old'].map((s) => ({ url: `/post/${s}`, kind: 'post' })) }));
+    fs.writeFileSync(file('site/answers.json'), JSON.stringify(site({ '/blog': blogList([['new', idOf('new')]]) })));
+    spawnSync(process.execPath, ['-r', path.join(__dirname, 'support', 'liveSiteStandIn.cjs'), 'scripts/wix-backup/capture.js',
+      '--urls', file('urls.json'), '--out', file('first'), '--no-sitemap', '--no-images'], { cwd: ROOT, env: { PATH: process.env.PATH, LIVE_SITE: file('site') }, encoding: 'utf8' });
+    expect(readJson('first/posts.json').items.map((p) => [p.slug, p.wix_post_id])).toEqual([['new', idOf('new')], ['old', null]]);
+    expect(JSON.stringify(readJson('first/summary.json'))).toContain('its Wix id is not in the blog\'s list');
+  });
+
+  test('the real backup has one for each post, all different', () => {
+    const { items } = JSON.parse(fs.readFileSync(path.join(ROOT, 'data/wix-backup-2026-12-10/posts.json'), 'utf8'));
+    items.forEach((p) => expect(p.wix_post_id).toMatch(/^[0-9a-f]{24}$/));
+    expect(new Set(items.map((p) => p.wix_post_id)).size).toBe(items.length);
   });
 });
