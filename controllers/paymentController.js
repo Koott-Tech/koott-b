@@ -30,6 +30,7 @@ const { parseBookingFor, INVALID_CODE: BOOKING_FOR_INVALID, INVALID_MESSAGE: BOO
 const { insertSessionRow } = require('../services/sessionCreationService');
 const planService = require('../services/planService');
 const planPurchaseService = require('../services/planPurchaseService'); // story 8.2
+const { orderPrice } = require('../utils/orderPrice');
 const { fail } = require('../utils/envelope');
 const logger = require('../utils/logger');
 const { ADMINS, ADMIN_ROUTE_RULES } = require('../utils/staffRoles');
@@ -924,8 +925,8 @@ const createPaymentOrder = async (req, res) => {
     // what actually reaches Razorpay. See applyCouponIfPresent further down.
 
     // No server price (null or 0): no coupon, Razorpay order, slot lock or payments row.
-    const serverPrice = Number(expectedPrice);
-    if (expectedPrice == null || !Number.isFinite(serverPrice) || serverPrice <= 0) {
+    const serverPrice = orderPrice(expectedPrice);
+    if (serverPrice === null) {
       console.error('❌ No server price for this order:', { psychologistId, packageId: packageId || 'individual', assessment: Boolean(assessmentSessionId) });
       return fail(res, 400, PRICE_NOT_SET_MESSAGE, 'PRICE_NOT_SET');
     }
@@ -1465,8 +1466,8 @@ const createPlanOrder = async (req, res, { clientId, ref }) => {
   const { amount, couponCode, clientName, clientEmail, clientPhone, clientTimeZone } = req.body;
 
   const plan = await planPurchaseService.findPlan(ref);
-  const serverPrice = plan ? Number(plan.price) : NaN;
-  if (!plan || !planService.isBuyable(plan) || !Number.isFinite(serverPrice) || serverPrice <= 0) {
+  const serverPrice = planService.planOrderPrice(plan);
+  if (serverPrice === null) {
     console.error('❌ Plan order for a plan that cannot be bought:', { plan: ref.slug || ref.id, found: Boolean(plan), status: plan?.status || null });
     return fail(res, 400, planPurchaseService.MESSAGES.PRICE_NOT_SET, 'PRICE_NOT_SET');
   }
@@ -3644,8 +3645,8 @@ const createCashPayment = async (req, res) => {
     if (heldSession.status !== 'reserved') {
       return fail(res, 409, 'This assessment is no longer reserved.', 'ASSESSMENT_NOT_RESERVED');
     }
-    const serverAmount = Number(heldSession.amount);
-    if (!(serverAmount > 0)) {
+    const serverAmount = orderPrice(heldSession.amount);
+    if (serverAmount === null) {
       return fail(res, 400, PRICE_NOT_SET_MESSAGE, 'PRICE_NOT_SET');
     }
     if (!(Math.abs(Number(amount) - serverAmount) <= 0.01)) {

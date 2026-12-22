@@ -1,6 +1,7 @@
 const { supabaseAdmin } = require('../config/supabase');
 const { successResponse, errorResponse } = require('../utils/helpers');
 const { ensureBookableTherapist } = require('../utils/bookableTherapist');
+const { assessmentAmount } = require('../utils/orderPrice');
 
 // Reserve assessment slot for payment
 const reserveAssessmentSlot = async (req, res) => {
@@ -169,7 +170,7 @@ const reserveAssessmentSlot = async (req, res) => {
     }
 
     // Default assessment price (can be customized per assessment later)
-    const assessmentPrice = assessmentData.assessment_price || 5000; // Default ₹5000
+    const assessmentPrice = assessmentAmount(assessmentData); // its own, or the default ₹5000
 
     // Check if there's an existing reserved session for this client
     let assessmentSession;

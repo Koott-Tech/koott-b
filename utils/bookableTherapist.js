@@ -34,6 +34,9 @@ const NO_LONGER_AVAILABLE_MESSAGES = {
   credit: 'Your therapist is no longer taking sessions. Please contact our team to use your payment with another therapist.',
 };
 
+/** The rule itself, on a psychologists row. */
+const isBookable = (row) => Boolean(row) && row.is_active !== false;
+
 /**
  * @param {string} psychologistId
  * @param {{ paid?: 'reschedule'|'assessment'|'package'|'credit' }} [opts]
@@ -65,7 +68,7 @@ async function checkBookableTherapist(psychologistId, opts = {}) {
     if (error.code === '22P02') return refuse();
     return { ok: false, status: 500, body: { success: false, message: 'Could not check the therapist. Please try again.' } };
   }
-  if (!data || data.is_active === false) return refuse();
+  if (!isBookable(data)) return refuse();
   return { ok: true, psychologist: data };
 }
 
@@ -78,6 +81,7 @@ async function ensureBookableTherapist(res, psychologistId, opts) {
 }
 
 module.exports = {
+  isBookable,
   checkBookableTherapist,
   ensureBookableTherapist,
   THERAPIST_NOT_BOOKABLE,

@@ -8,6 +8,7 @@
  *                        count and a validity
  *   missingForSale(plan) what a package still lacks: 'price', 'sessions', 'validity'
  *                        (empty for a per-session plan: that is paid through booking)
+ *   planOrderPrice(plan) what an order for it is charged, or null when it cannot be bought
  *   publicPlan(row)      the display fields a visitor gets, plus `buyable`; never who
  *                        changed it, ids, therapist types or status
  *   staffPlan(row)       every column, plus `buyable` and `missing`
@@ -17,6 +18,7 @@
  * retiring sets status 'retired', so a purchase that points at it keeps its plan.
  */
 const { supabaseAdmin } = require('../config/supabase');
+const { orderPrice } = require('../utils/orderPrice');
 
 const KINDS = Object.freeze(['per_session', 'package']);
 const STATUSES = Object.freeze(['draft', 'on_sale', 'retired']);
@@ -46,8 +48,7 @@ function normalise(row) {
 function missingForSale(plan) {
   if (!plan || plan.kind !== 'package') return [];
   const missing = [];
-  const price = priceOf(plan.price);
-  if (!(Number.isFinite(price) && price > 0)) missing.push('price');
+  if (orderPrice(priceOf(plan.price)) === null) missing.push('price');
   if (!(Number.isInteger(plan.session_count) && plan.session_count >= 1)) missing.push('sessions');
   if (!(Number.isInteger(plan.validity_days) && plan.validity_days >= 1)) missing.push('validity');
   return missing;
@@ -56,6 +57,9 @@ function missingForSale(plan) {
 function isBuyable(plan) {
   return Boolean(plan && plan.kind === 'package' && plan.status === 'on_sale' && missingForSale(plan).length === 0);
 }
+
+/** What an order for this plan is charged, or null when it cannot be bought (story 8.2's orders). */
+const planOrderPrice = (plan) => (isBuyable(plan) ? orderPrice(plan.price) : null);
 
 function publicPlan(row) {
   const plan = normalise(row);
@@ -259,6 +263,6 @@ function changesBetween(before, patch) {
 
 module.exports = {
   KINDS, STATUSES, SLUG_RE, PUBLIC_FIELDS, STAFF_FIELDS,
-  isBuyable, missingForSale, publicPlan, staffPlan, validatePlan, changesBetween,
+  isBuyable, planOrderPrice, missingForSale, publicPlan, staffPlan, validatePlan, changesBetween,
   listOnSale, listAll, getById, slugTaken, unknownTherapistTypes, insertPlan, updatePlanRow,
 };

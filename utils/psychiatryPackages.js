@@ -158,4 +158,4 @@ async function savePsychiatryPricing(psychologistId, input) {
   };
 }
 
-module.exports = { getPsychiatryPricing, savePsychiatryPricing, normalizePricing, isPsychiatryType };
+module.exports = { getPsychiatryPricing, savePsychiatryPricing, normalizePricing, isPsychiatryType, isPsychiatristDesignation };

@@ -28,7 +28,7 @@ const MAINTENANCE = [
   'createMarketingUser', 'fix-multi-session-package-types', 'releaseMetaQueue', 'seed-doctor-rates-thresiamma-akash', 'setListingWebhook',
 ];
 /** Guarded in their own way (this machine only, or --allow-production), or they write nothing. */
-const OTHERS = ['storage-private-buckets', 'storage-voice-bucket', 'migrate', 'bootstrap-database', 'check-package-types', 'check-migrations', 'check-production-commits', 'env-example'];
+const OTHERS = ['storage-private-buckets', 'storage-voice-bucket', 'migrate', 'bootstrap-database', 'check-package-types', 'check-migrations', 'check-production-commits', 'env-example', 'list-missing-prices'];
 
 let server;
 let address;
