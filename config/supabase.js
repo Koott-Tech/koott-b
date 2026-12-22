@@ -21,6 +21,7 @@ const env = require('../config/env');
 const { createClient } = require('@supabase/supabase-js');
 // Dev-only per-request database timing (DEBUG_DB_TIMING=1); a no-op otherwise.
 const dbTiming = require('../utils/dbTiming');
+const { refuseUnfiltered } = require('../utils/unfilteredWrite');
 
 // An address without its key, or a wrong one, stops here too: scripts/ do not run env.check().
 const addressProblems = env.serviceAddressProblems();
@@ -68,6 +69,9 @@ const partFetch = (api, address, root) => {
     if (!url.startsWith(prefix) || !/^([/?]|$)/.test(rest)) {
       throw new Error(`config/supabase: this client only calls the ${api} API`);
     }
+    // `root`: a database of its own, which has no safeupdate as Supabase has.
+    const refused = root && refuseUnfiltered(init.method, rest);
+    if (refused) return refused;
     return send(`${root || prefix}${rest}`, init, { url: `${api}:${rest.replace(/^\//, '')}`, files: api === 'storage' });
   };
 };
