@@ -9,6 +9,10 @@
  *   await lock.release([space, key])
  *   await lock.end()
  *
+ * With `untilExit` (`node worker.js --run`), release() and end() keep the lock and the connection
+ * until the process exits, without holding it open: work the job left running is still under the
+ * lock, so a worker does not start the same work beside it.
+ *
  * One connection, opened at the first acquire and kept. If it drops, Postgres frees every lock
  * it held; the next acquire opens a new one. A session lock is re-entrant on its own
  * connection, so the runner's in-process guard (jobs/runner.js) keeps one job from running
@@ -16,7 +20,7 @@
  */
 const logger = require('../utils/logger');
 
-function createPgLock({ connectionString, Client = require('pg').Client, log = logger }) {
+function createPgLock({ connectionString, untilExit = false, Client = require('pg').Client, log = logger }) {
   let client = null;
   let connecting = null;
 
@@ -59,6 +63,7 @@ function createPgLock({ connectionString, Client = require('pg').Client, log = l
   async function release([space, key]) {
     const c = client;
     if (!c) return false; // the connection went, and its locks with it
+    if (untilExit) return true;
     try {
       const { rows } = await c.query('select pg_advisory_unlock($1::int, $2::int) as released', [space, key]);
       return rows[0] && rows[0].released === true;
@@ -71,6 +76,10 @@ function createPgLock({ connectionString, Client = require('pg').Client, log = l
 
   async function end() {
     const c = client;
+    if (untilExit) {
+      if (c) c.unref();
+      return;
+    }
     client = null;
     if (c) await c.end().catch(() => {});
   }

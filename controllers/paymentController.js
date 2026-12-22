@@ -1146,7 +1146,7 @@ const createPaymentOrder = async (req, res) => {
       // Add timeout for Razorpay API call (30 seconds)
       const razorpayPromise = razorpay.orders.create(orderOptions);
       const timeoutPromise = new Promise((_, reject) => 
-        setTimeout(() => reject(new Error('Razorpay API timeout - server is taking too long to respond')), 30000)
+        setTimeout(() => reject(new Error('Razorpay API timeout - server is taking too long to respond')), 30000).unref()
       );
       
       razorpayOrder = await Promise.race([razorpayPromise, timeoutPromise]);
@@ -1503,7 +1503,7 @@ const createPlanOrder = async (req, res, { clientId, ref }) => {
   let razorpayOrder;
   try {
     const timeoutPromise = new Promise((_, reject) =>
-      setTimeout(() => reject(new Error('Razorpay API timeout - server is taking too long to respond')), 30000)
+      setTimeout(() => reject(new Error('Razorpay API timeout - server is taking too long to respond')), 30000).unref()
     );
     razorpayOrder = await Promise.race([razorpay.orders.create(orderOptions), timeoutPromise]);
   } catch (razorpayError) {

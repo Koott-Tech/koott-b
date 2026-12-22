@@ -80,7 +80,7 @@ function verifySignature(req, secret) {
   // Cache nonce only after signature verification succeeds (prevents DoS from caching nonces of invalid requests)
   if (verifySignature._nonceCache) {
     verifySignature._nonceCache.set(nonce, true);
-    setTimeout(() => verifySignature._nonceCache.delete(nonce), 5 * 60 * 1000);
+    setTimeout(() => verifySignature._nonceCache.delete(nonce), 5 * 60 * 1000).unref();
   }
   return { valid: true };
 }

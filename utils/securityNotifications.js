@@ -403,7 +403,7 @@ class SecurityNotificationSystem extends EventEmitter {
         new Date(alert.timestamp).getTime() > oneWeekAgo
       );
       console.log(`🧹 Cleaned up old security alerts. Current count: ${this.alerts.length}`);
-    }, 24 * 60 * 60 * 1000); // Daily cleanup
+    }, 24 * 60 * 60 * 1000).unref(); // Daily cleanup
   }
 
   // Update notification settings

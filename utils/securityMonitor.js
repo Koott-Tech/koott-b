@@ -387,7 +387,7 @@ async function initializeSecurityMonitor() {
           console.error('Failed to refresh security metrics:', err);
         }
       });
-    }, 5 * 60 * 1000);
+    }, 5 * 60 * 1000).unref();
   } catch (err) {
     // Silently fail on first load - it's expected if dotenv isn't loaded yet
     if (env.NODE_ENV === 'development') {

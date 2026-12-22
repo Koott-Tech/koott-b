@@ -365,7 +365,7 @@ const tokenRevocationService = new TokenRevocationService();
 // Periodic cleanup (every hour)
 setInterval(() => {
   tokenRevocationService.cleanup();
-}, 60 * 60 * 1000);
+}, 60 * 60 * 1000).unref();
 
 module.exports = tokenRevocationService;
 

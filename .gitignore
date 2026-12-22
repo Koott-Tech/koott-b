@@ -133,9 +133,7 @@ Thumbs.db
 # PM2 logs
 .pm2/
 
-# Docker
-.dockerignore
-Dockerfile
+# Docker (Dockerfile and .dockerignore are committed: story 1.2)
 docker-compose.yml
 docker-compose.*.yml
 

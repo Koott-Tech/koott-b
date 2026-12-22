@@ -460,6 +460,6 @@ const botDetector = new AdvancedBotDetector();
 // Cleanup every hour
 setInterval(() => {
   botDetector.cleanup();
-}, 3600000);
+}, 3600000).unref();
 
 module.exports = botDetector;

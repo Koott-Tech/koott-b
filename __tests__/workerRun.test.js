@@ -168,7 +168,7 @@ describe('node worker.js --run, as its own process (no database: live jobs off)'
     const r = run(['--run', 'booking-recovery']);
     expect(r.status).toBe(0);
     const out = lines(r.stdout);
-    expect(out.map((l) => l.msg)).toEqual(['Job booking-recovery skipped: live jobs are off here (LIVE_JOBS)']);
+    expect(out.map((l) => l.msg)).toEqual(['Job booking-recovery skipped: live jobs are off here (LIVE_JOBS)', 'Stopped: nothing left to do']);
   });
 
   it('an unknown name: exit 1, the known names listed', () => {

@@ -27,8 +27,7 @@ function listingChanged(source = 'unknown') {
     timer = null;
     logger.info({ event: 'listing.changed', source }, 'Therapist listing changed: refreshing the home page');
     tellFrontend();
-  }, DEBOUNCE_MS);
-  if (timer.unref) timer.unref();
+  }, DEBOUNCE_MS); // not unref()'d: an API that is stopping still makes this call
 }
 
 module.exports = { listingChanged, tellFrontend, DEBOUNCE_MS };

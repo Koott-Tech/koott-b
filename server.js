@@ -21,6 +21,10 @@ if (!env.JEST_WORKER_ID) {
   }
   logger.installConsoleBridge();
 }
+// SIGTERM / SIGINT: stop taking requests, finish the ones in flight, exit 0 within 25 seconds
+// (utils/shutdown.js). Here, before the routes load, so a stop during start is not missed.
+const shutdown = require('./utils/shutdown').createShutdown();
+if (!env.JEST_WORKER_ID) shutdown.onSignals();
 const { fail, envelopeMiddleware } = require('./utils/envelope');
 // Errors reach the tracker (CloudWatch, through stdout) only through this wrapper (AD-21).
 const observability = require('./utils/observability');
@@ -160,8 +164,12 @@ app.use((req, res, next) => {
 // Keep-alive headers for better connection reuse (especially for international users)
 // Cloudflare-compatible: Cloudflare manages connections but these headers help with origin connections
 app.use((req, res, next) => {
-  res.setHeader('Connection', 'keep-alive');
-  res.setHeader('Keep-Alive', 'timeout=5, max=1000');
+  if (shutdown.stopping()) {
+    res.setHeader('Connection', 'close');
+  } else {
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('Keep-Alive', 'timeout=5, max=1000');
+  }
   
   // Cloudflare-specific headers for better caching and performance
   // CF-Cache-Status will be set by Cloudflare automatically
@@ -513,7 +521,7 @@ process.on('unhandledRejection', observability.handleUnhandledRejection);
 process.on('uncaughtException', (err) => observability.handleUncaughtException(err));
 
 // Start server
-app.listen(PORT, (err) => {
+shutdown.watch(app.listen(PORT, (err) => {
   // Express 5 hands a listen error (e.g. port in use) to this callback; Express 4 let it
   // crash the process. Rethrown, it still does (uncaughtException handler above exits).
   if (err) throw err;
@@ -554,6 +562,6 @@ console.log(`🚀 Koott Backend running on port ${PORT}`);
   // jobs/registry.js and runs in its own process, `node worker.js`. An API deployed without
   // the worker runs no jobs. The in-memory sweeps (token revocation cache, bot detector,
   // security monitor metrics, security alert list) only tidy this process and stay here.
-});
+}));
 
 module.exports = app;

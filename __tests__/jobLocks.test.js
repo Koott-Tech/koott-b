@@ -218,3 +218,14 @@ it('the worker will not start without DATABASE_URL', () => {
   expect(env.SETTINGS.find((s) => s.name === 'DATABASE_URL').secret).toBe(true);
   expect(path.basename(require.resolve('../worker'))).toBe('worker.js');
 });
+
+it('--run (untilExit): after release and end the lock is still held, and does not keep the process alive', async () => {
+  const lock = createPgLock({ connectionString: URL, untilExit: true, log: quietLog() });
+  const unref = jest.fn();
+  FakeClient.prototype.unref = unref;
+  expect(await lock.acquire([1, 2])).toBe(true);
+  expect(await lock.release([1, 2])).toBe(true);
+  await lock.end();
+  expect(unref).toHaveBeenCalledTimes(1);
+  expect(await createPgLock({ connectionString: URL, log: quietLog() }).acquire([1, 2])).toBe(false);
+});

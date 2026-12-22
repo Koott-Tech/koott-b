@@ -1,0 +1,35 @@
+# An allow-list: everything is out unless named here, so a new file or folder stays out of the
+# image until someone adds it. Checked by __tests__/imageContents.test.js.
+*
+
+!package.json
+!package-lock.json
+!server.js
+!worker.js
+!analytics/**/*.js
+!config/**/*.js
+!controllers/**/*.js
+!jobs/**/*.js
+!middleware/**/*.js
+!routes/**/*.js
+!services/**/*.js
+!utils/**/*.js
+
+# Read at runtime: utils/certificateService.js, controllers/paymentController.js,
+# utils/screeningReport.js
+!assets/Certificate.png
+!assets/GreatVibes-Regular.ttf
+!templates/*.pdf
+
+# The one-off tasks and the health check; no other script runs in a container
+!scripts/bootstrap-database.js
+!scripts/migrate.js
+!scripts/list-missing-prices.js
+!scripts/healthcheck.js
+!supabase/migrations/*.sql
+
+# Out again, wherever they are
+**/__tests__
+**/*.test.js
+**/*.spec.js
+**/.*

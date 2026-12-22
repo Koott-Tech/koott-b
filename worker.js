@@ -5,8 +5,14 @@
  *   node worker.js              schedules every job in jobs/registry.js, in Asia/Kolkata
  *                               whatever the server's TZ; runs none at start
  *   node worker.js --run <name> runs that one job once, under its lock and the live-jobs
- *                               rule, and exits: 0 when it ran or was skipped, 1 when it
- *                               failed or the name is unknown (the known names are listed)
+ *                               rule, waits for work it left running (at most 10 minutes),
+ *                               and exits: 0 when it ran or was skipped, 1 when it failed,
+ *                               was not finished in time, or the name is unknown (the known
+ *                               names are listed)
+ *
+ * Until story 7.3 is in, stop the worker before `node worker.js --run booking-sweeper`, because
+ * beside a busy worker it can send a client the same message twice: the worker gives up the
+ * job's lock while the bookings it queued are still being finished.
  *
  * Live jobs (all but listing-refresh: they write data or message people) run only with LIVE_JOBS=on;
  * off by default, as on a laptop and in CI (jobs/runner.js).
@@ -14,9 +20,12 @@
  * Each run holds a Postgres advisory lock on the job's key over the worker's own connection
  * from DATABASE_URL (jobs/lock.js), so a second worker, or a --run of the same job, skips it.
  *
- * On SIGTERM (or SIGINT) it schedules nothing more, waits up to 25 seconds for a running job,
- * then exits. One worker runs per environment: a second pm2 process on the demo, a second
- * service on AWS (E17).
+ * On SIGTERM (or SIGINT) it schedules nothing more, waits up to 25 seconds for a running job
+ * and for what that job left running (utils/shutdown.js), then exits 0. Its container health
+ * check is `node scripts/healthcheck.js worker` (jobs/scheduleHealth.js).
+ *
+ * One worker runs per environment: a second pm2 process on the demo, a second service on AWS
+ * (E17).
  */
 const path = require('path');
 // Same .env as the API, read first so every module sees it.
@@ -28,9 +37,17 @@ const observability = require('./utils/observability');
 const { JOBS, TIMEZONE, byName } = require('./jobs/registry');
 const { createRunner } = require('./jobs/runner');
 const { createPgLock } = require('./jobs/lock');
+const { serveScheduleHealth } = require('./jobs/scheduleHealth');
+const { exitWhenIdle, SHUTDOWN_GRACE_MS } = require('./utils/shutdown');
 
-/** How long a stopping worker waits for a running job (Consistency conventions: Shutdown). */
-const SHUTDOWN_GRACE_MS = 25 * 1000;
+/** How long a stopping worker waits for Postgres to close the lock connection. */
+const LOCK_END_MS = 2 * 1000;
+
+/**
+ * How long `--run` waits for work its job left running. The longest is booking-sweeper's: 25
+ * bookings, three at a time, each with a Meet link, an email, WhatsApp and up to three retries.
+ */
+const RUN_LIMIT_MS = 10 * 60 * 1000;
 
 /**
  * Problems with the settings, for the worker (names and reasons only, never a value): the
@@ -45,7 +62,7 @@ function workerProblems() {
 }
 
 /** The job lock on the worker's own Postgres connection (jobs/lock.js; AD-15). */
-const defaultLock = () => createPgLock({ connectionString: env.DATABASE_URL });
+const defaultLock = (options) => createPgLock({ connectionString: env.DATABASE_URL, ...options });
 
 /**
  * Schedules every job in Asia/Kolkata and starts the schedules. Runs nothing now.
@@ -64,20 +81,29 @@ async function stopWorker({ tasks, runner, lock = null, graceMs = SHUTDOWN_GRACE
   await Promise.all(tasks.map((t) => t.stop()));
   const waited = await runner.idle(graceMs);
   if (!waited.done) log.warn({ event: 'worker.stop', running: waited.running }, `Worker stopping with ${waited.running.length} job(s) still running`);
-  if (lock) await lock.end();
+  if (lock) {
+    // A database that does not answer must not hold the exit; the lock ends with the process.
+    let timer;
+    await Promise.race([lock.end(), new Promise((resolve) => { timer = setTimeout(resolve, LOCK_END_MS); })]);
+    clearTimeout(timer);
+  }
   return waited;
 }
 
 /** `node worker.js`: schedule every job and keep running until SIGTERM / SIGINT. */
-function startWorker({ jobs = JOBS, cron = require('node-cron'), lock = defaultLock(), runner = createRunner({ lock }), log = logger, onSignal = process.once.bind(process), exit = (code) => process.exit(code) } = {}) {
+function startWorker({ jobs = JOBS, cron = require('node-cron'), lock = defaultLock(), runner = createRunner({ lock }), log = logger, onSignal = process.on.bind(process), health = null, exit = null } = {}) {
   const tasks = scheduleJobs({ jobs, runner, cron });
   log.info({ event: 'worker.start', jobs: jobs.map((j) => j.name), timezone: TIMEZONE }, `Worker started: ${jobs.length} jobs scheduled in ${TIMEZONE}`);
+
+  if (health) health(tasks);
 
   let stopping = null;
   const shutdown = (signal) => {
     if (stopping) return stopping;
+    const limit = Date.now() + SHUTDOWN_GRACE_MS;
+    const leave = exit || ((code) => exitWhenIdle({ code, limitMs: Math.max(0, limit - Date.now()), log }));
     log.info({ event: 'worker.stop', signal }, `Worker stopping (${signal})`);
-    stopping = stopWorker({ tasks, runner, lock, log }).then(() => exit(0));
+    stopping = stopWorker({ tasks, runner, lock, log }).then(() => leave(0));
     return stopping;
   };
   onSignal('SIGTERM', () => shutdown('SIGTERM'));
@@ -93,7 +119,7 @@ function runArg(argv) {
   return argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : '';
 }
 
-/** `node worker.js --run <name>`: the exit code. */
+/** `node worker.js --run <name>`: the exit code, once the job itself has returned. */
 async function runOnce(name, { jobs = JOBS, lock = defaultLock(), runner = createRunner({ lock }), log = logger } = {}) {
   const job = jobs.find((j) => j.name === name);
   if (!job) {
@@ -123,9 +149,12 @@ async function main(argv = process.argv.slice(2), exit = (code) => process.exit(
   if (!settingsOk()) return exit(1);
   logger.installConsoleBridge();
   process.on('unhandledRejection', observability.handleUnhandledRejection);
-  if (name !== null) return exit(await runOnce(name));
+  if (name !== null) {
+    const code = await runOnce(name, { lock: defaultLock({ untilExit: true }) });
+    return exitWhenIdle({ code, limitCode: 1, limitMs: RUN_LIMIT_MS });
+  }
   process.on('uncaughtException', (err) => observability.handleUncaughtException(err));
-  startWorker();
+  startWorker({ health: serveScheduleHealth });
   return undefined;
 }
 
