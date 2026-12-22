@@ -2,7 +2,7 @@
   "kind": "member",
   "source": "https://www.koott.in/members-area/<id>/profile",
   "captured_on": "2026-12-10",
-  "count": 34,
+  "count": 35,
   "items": [
     {
       "url": "/members-area/00c15560-fec3-484d-9104-6d78ec07e55d15253/profile",
@@ -377,6 +377,63 @@
         "raisingupchildren",
         "do-you-think-being-an-introvert-is-bad"
       ]
+    },
+    {
+      "url": "/members-area/78c4b254-3498-489b-b089-a1eca2e2f628/profile",
+      "slug": "78c4b254-3498-489b-b089-a1eca2e2f628",
+      "wix_member_id": "78c4b254-3498-489b-b089-a1eca2e2f628",
+      "name": "Shuhaima Hanna Katti",
+      "title": "Lifestyle blogger",
+      "about": null,
+      "roles": [
+        "blog_writer"
+      ],
+      "joined_at": "2020-12-08T06:28:10.000Z",
+      "avatar": {
+        "uri": "624142_17596887429d471d9f6c2ce666c406b0%7Emv2.jpg",
+        "src": "https://static.wixstatic.com/media/624142_17596887429d471d9f6c2ce666c406b0%7Emv2.jpg/v1/fill/w_300,h_300,al_c,q_85/624142_17596887429d471d9f6c2ce666c406b0%7Emv2.jpg",
+        "file": "624142_17596887429d471d9f6c2ce666c406b0-7Emv2-w300.jpg"
+      },
+      "posts": [
+        {
+          "slug": "suicidal-ideation",
+          "title": "Finding Hope Beyond Suicidal Ideation: A Letter Without an Expiry Date",
+          "published_at": "2025-09-11T06:08:36.311Z"
+        },
+        {
+          "slug": "women-s-day-truth",
+          "title": "Women’s Day: Celebration or Distraction? Let’s Talk About the Hard Truth",
+          "published_at": "2025-03-21T04:56:35.333Z"
+        },
+        {
+          "slug": "mental-health-at-work",
+          "title": "Mental Health at Work: Why It Matters for You and Your Company",
+          "published_at": "2024-10-10T13:52:09.515Z"
+        }
+      ],
+      "shown_posts": [
+        "suicidal-ideation",
+        "women-s-day-truth",
+        "mental-health-at-work"
+      ],
+      "seo": {
+        "title": "Member Page | Koott",
+        "description": null,
+        "canonical": "https://www.koott.in/members-area/78c4b254-3498-489b-b089-a1eca2e2f628/profile",
+        "robots": "index",
+        "h1": [
+          "Shuhaima Hanna Katti"
+        ],
+        "og_image": "https://static.wixstatic.com/media/624142_ea15ab4e7437403e9f749c71a2bc90a7%7Emv2.png/v1/fit/w_2500,h_1330,al_c/624142_ea15ab4e7437403e9f749c71a2bc90a7%7Emv2.png",
+        "ld_types": [
+          "ImageObject",
+          "ProfilePage"
+        ]
+      },
+      "in_baseline": false,
+      "found_by": "refresh",
+      "recaptured_on": "2026-12-22",
+      "all_posts": []
     },
     {
       "url": "/members-area/801f9d74-833f-4c8a-8689-a9ef623359b528773/profile",

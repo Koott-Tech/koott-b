@@ -87,6 +87,12 @@
   },
   "recaptures": [
     {
+      "url": "/members-area/78c4b254-3498-489b-b089-a1eca2e2f628/profile",
+      "kind": "member",
+      "recaptured_on": "2026-12-22",
+      "ok": true
+    },
+    {
       "url": "/members-area/a6ce2f99-a3f9-4f94-8832-bd4223a5384124137/profile",
       "kind": "member",
       "recaptured_on": "2026-12-18",

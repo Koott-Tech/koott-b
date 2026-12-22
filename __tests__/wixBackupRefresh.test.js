@@ -131,7 +131,7 @@ describe('the list', () => {
 
   test('the shipped example is a list this command takes, and the backup holds every page on it', () => {
     const { targets, refused } = targetsFrom(fs.readFileSync(path.join(ROOT, 'scripts/wix-backup/refresh-urls.txt'), 'utf8'));
-    expect([targets.length, refused]).toEqual([9, []]);
+    expect([targets.length, refused]).toEqual([10, []]);
     const real = (f) => JSON.parse(fs.readFileSync(path.join(ROOT, 'data', f), 'utf8'));
     const [posts, members, therapists] = [real('wix-backup-2026-12-10/posts.json'), real('wix-backup-2026-12-10/members.json'), real('live-therapists-2026-12-09.json')];
     const have = new Set([...posts.items.map((p) => p.url), ...members.items.map((m) => m.url), ...therapists.therapists.map((t) => `/service-page/${t.slug}`)]);

@@ -9,3 +9,5 @@
 /members-area/finance2476/profile
 /members-area/harikrznan77440/profile
 /service-page/madhuri-anil-pawar
+# An author the blog category pages link to, and the backup lacked (23 Dec 2026).
+/members-area/78c4b254-3498-489b-b089-a1eca2e2f628/profile
