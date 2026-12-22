@@ -13,12 +13,27 @@ ledger table `public.schema_migrations` (file name, SHA-256 of the file, time ap
 | Command | What it does |
 |---|---|
 | `node scripts/migrate.js` | Applies, in file-name order, every file not in the ledger, each in its own transaction with its ledger row. A file with a `concurrently` statement (0024) runs statement by statement outside a transaction. On a failure it names the file, records nothing for it and exits 1; with nothing new it exits 0. It refuses a database that has tables but an empty ledger (baseline it first) and refuses to run while an applied file has changed. |
-| `node scripts/migrate.js --status` | Lists applied and pending files; exits 1 when an applied file no longer matches its checksum. |
+| `node scripts/migrate.js --status` | Lists applied, replaced and pending files; exits 1 when an applied file no longer matches its checksum, or a replaced file's later file is gone. |
 | `node scripts/migrate.js --baseline <file>` | For a database that already has migrations: records every file up to and including `<file>` as applied, without running any. Only on an empty ledger, so once per database, at the last file that database already has. |
 | `--allow-production` | Needed when `DATABASE_URL` names a production Supabase project (`config/env.js` `PRODUCTION_SUPABASE_REFS`). Only the user runs that (AD-22). |
 
 The runner prints the target as `host:port/database`, never the password. The ledger table is
 created when missing, with RLS on, no policies, and no access for `anon` or `authenticated`.
+
+**A file that cannot run on every database** is named in `REPLACED` in `scripts/migrate.js`, with
+the later file that does its work there and a condition asked of the database. Where the condition
+holds, the ledger records the file as replaced (`replaced_by`) and it never runs; everywhere else
+it runs as usual. Today: 0037 needs `pg_net`, which only Supabase has; 0059 does its work elsewhere.
+
+**Plain Postgres 17 (RDS, or a stack on this Mac)** first needs what Supabase gives for free, the
+API roles and their grants: `scripts/bootstrap-database.js`, run once by the server's admin login.
+It refuses production as the runner does (`KOOTT_ENV`, `--allow-production`). Then
+`scripts/migrate.js` as the role it made, `koott_owner`, which is not a superuser. The sort order is
+fixed when the database is made; the script's header has the two questions to ask a real RDS first,
+with the commands.
+`node deploy/local-aws/stack.js start` does both on a Postgres and PostgREST of its own on this
+Mac (`remove` takes them away), and `node deploy/local-aws/prove.js` proves, from empty, that the
+result matches Supabase. koott-b reaches that PostgREST through `DATABASE_API_URL`.
 
 **Rules for migration files** (`npm run check:migrations` fails CI on the first three):
 

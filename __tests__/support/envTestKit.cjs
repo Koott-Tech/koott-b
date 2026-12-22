@@ -1,8 +1,8 @@
 /**
  * Shared by the story 13.4a settings tests (config/env.js).
  *
- *   runtimeFiles()  every .js file koott-b runs: all of it but scripts/, __tests__/,
- *                   node_modules/, coverage/, supabase/ and data/ (relative paths)
+ *   runtimeFiles()  every .js file koott-b runs: all of it but scripts/, deploy/,
+ *                   __tests__/, node_modules/, coverage/, supabase/ and data/ (relative paths)
  *   REQUIRED_OK     a full, valid, fake set of the required settings
  *   withEnv(vars, fn)  runs fn with process.env replaced by exactly `vars`, then restores it
  */
@@ -10,7 +10,7 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..', '..');
-const SKIP = ['node_modules', 'coverage', 'scripts', '__tests__', 'supabase', 'data'];
+const SKIP = ['node_modules', 'coverage', 'scripts', 'deploy', '__tests__', 'supabase', 'data'];
 
 function runtimeFiles(dir = ROOT, out = []) {
   fs.readdirSync(dir, { withFileTypes: true }).forEach((e) => {

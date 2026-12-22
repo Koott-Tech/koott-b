@@ -1,0 +1,60 @@
+# The AWS database half on this Mac (story 1.2): stock Postgres 17 for RDS, and the PostgREST that
+# Supabase runs. Start and remove it with `node deploy/local-aws/stack.js`, which writes .env (not
+# in git) with passwords made up on this Mac.
+#
+# Its own project, network and volume; every port on 127.0.0.1. Images pinned by digest.
+name: koott-local-aws
+
+services:
+  db:
+    image: postgres:17.12@sha256:1b1eb5b6a5814539681da4115da7c68dba070af277f94e0a771b05d3b2ff4b3a
+    user: "999:999" # the image's postgres user
+    # logical: as RDS with rds.logical_replication = 1, for the database copy (epic 2).
+    command: ["postgres", "-c", "wal_level=logical", "-c", "shared_buffers=128MB"]
+    environment:
+      POSTGRES_PASSWORD: ${DB_SUPERUSER_PASSWORD:?run node deploy/local-aws/stack.js start}
+    volumes:
+      - db:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:${DB_PORT:-55432}:5432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    mem_limit: 512m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  rest:
+    image: postgrest/postgrest:v16.5@sha256:1347d7552b88f17832912c06afbf7c43209af6eeeb60834b04aae12c9bd9d5cc
+    user: "1000:1000"
+    environment:
+      PGRST_DB_URI: postgresql://authenticator:${DB_AUTHENTICATOR_PASSWORD:?run node deploy/local-aws/stack.js start}@db:5432/koott
+      PGRST_DB_SCHEMAS: public
+      PGRST_DB_EXTRA_SEARCH_PATH: public,extensions
+      PGRST_DB_MAX_ROWS: "1000"
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_JWT_SECRET: ${PGRST_JWT_SECRET:?run node deploy/local-aws/stack.js start}
+      # Health only, inside the container: --ready asks it.
+      PGRST_ADMIN_SERVER_HOST: localhost
+      PGRST_ADMIN_SERVER_PORT: "3001"
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${REST_PORT:-55430}:3000"
+    healthcheck:
+      test: ["CMD", "/bin/postgrest", "--ready"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    mem_limit: 256m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+volumes:
+  db:
