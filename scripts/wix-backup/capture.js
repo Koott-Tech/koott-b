@@ -22,6 +22,9 @@
  *     [--cache <dir>]      keep / reuse the raw pages there (handy when re-running the parsers)
  *     [--no-sitemap] [--no-images]
  *
+ * This makes a backup from nothing. A folder that already holds one is refused: refresh.js adds to
+ * it and brings pages up to date without taking anything out.
+ *
  * Prints URLs and counts only.
  */
 const fs = require('fs');
@@ -86,12 +89,44 @@ function fileFor(src, uri) {
   return `${base}${w ? `-w${w}` : ''}${ext}`;
 }
 
+/** The pictures a captured page uses: [{ src, uri, … }], the record's own objects. */
+function picturesOf(kind, rec) {
+  const refs = {
+    post: () => [rec.cover, ...imagesIn(rec.blocks)],
+    member: () => [rec.avatar],
+    event: () => [rec.image, ...imagesIn(rec.blocks)],
+    category: () => [rec.cover],
+    job: () => rec.sections.flatMap((s) => imagesIn(s.blocks)),
+  }[kind]();
+  return refs.filter((r) => r && r.src);
+}
+
+/** A category page shows 3 posts; the rest are on its /page/2, /page/3, ... pages. */
+const morePagesOf = (c) => Array.from({ length: Math.max(Math.ceil((c.post_count || 0) / 3) - 1, 0) },
+  (_, i) => ({ url: `${c.url}/page/${i + 2}`, category: c.slug, n: i + 2 }));
+
+/** The posts a category page (or one of its further pages) shows. */
+const feedPostsOf = (html) => (P.blogFeed(html)?.feedResponse?.postFeedPage?.posts?.posts || []).map(P.feedPost);
+
+/** A captured category as the backup keeps it: every post, in the live order, `extra` ones after. */
+function categoryRecord({ all_categories, feed_posts, ...c }, feed, extra) {
+  const live = [...new Set(feed.map((fp) => fp.slug))];
+  return {
+    ...c,
+    posts: [...live, ...extra.filter((s) => !live.includes(s))],
+    feed_posts: feed.map((fp) => ({ slug: fp.slug, excerpt: fp.excerpt, owner_slug: fp.owner_slug })),
+  };
+}
+
+const newestFirst = (posts) => [...posts].sort((a, b) => String(b.published_at).localeCompare(String(a.published_at))).map((p) => p.slug);
+
 const sortBy = (k) => (a, b) => String(a[k]).localeCompare(String(b[k]));
 const write = (dir, name, data) => fs.writeFileSync(path.join(dir, name), `${JSON.stringify(data, null, 2)}\n`);
 
 async function main() {
   const urlsFile = path.resolve(ROOT, arg('--urls', '../koott-f/e2e/seo/live-urls.json'));
   const outDir = path.resolve(ROOT, arg('--out', `data/wix-backup-${CAPTURED_ON}`));
+  if (fs.existsSync(path.join(outDir, 'posts.json'))) throw new Error(`${path.relative(process.cwd(), outDir)} already holds a backup: use refresh.js, or another --out`);
   const cacheArg = arg('--cache', null);
   const readPage = makePageReader(cacheArg ? path.resolve(cacheArg) : null);
   fs.mkdirSync(path.join(outDir, 'images'), { recursive: true });
@@ -171,11 +206,7 @@ async function main() {
 
   // A category page server-renders 3 posts; the rest are on its published /page/<n> pages
   // (3 each). Read those too, so each category's post list is complete and in live order.
-  const pageTargets = [];
-  categoriesRaw.forEach((c) => {
-    const pages = Math.ceil((c.post_count || 0) / 3);
-    for (let n = 2; n <= pages; n += 1) pageTargets.push({ url: `${c.url}/page/${n}`, category: c.slug, n });
-  });
+  const pageTargets = categoriesRaw.flatMap(morePagesOf);
   const pageFeeds = new Map();
   if (pageTargets.length) {
     console.log(`\ncategory pages 2+: ${pageTargets.length}`);
@@ -183,8 +214,7 @@ async function main() {
       try {
         const res = await readPage(t.url);
         if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
-        const feed = P.blogFeed(res.body);
-        pageFeeds.set(t.url, (feed?.feedResponse?.postFeedPage?.posts?.posts || []).map(P.feedPost));
+        pageFeeds.set(t.url, feedPostsOf(res.body));
         console.log(`${res.cached ? 'cache' : '200  '} page     ${t.url}`);
       } catch (e) {
         failed.push({ url: t.url, kind: 'category-page', error: e.message });
@@ -196,7 +226,6 @@ async function main() {
   // Category -> posts in the order the live category shows them (page 1, 2, ...).
   const byWixId = new Map(categoriesRaw.map((c) => [c.wix_id, c.slug]));
   const feedOf = (c) => [c.feed_posts, ...pageTargets.filter((t) => t.category === c.slug).sort((a, b) => a.n - b.n).map((t) => pageFeeds.get(t.url) || [])].flat();
-  const catPosts = new Map();
   const postCats = new Map(posts.map((p) => [p.slug, p.categories.map((x) => x.slug)]));
   const link = (post, cat) => {
     if (!postCats.has(post)) return;
@@ -204,7 +233,6 @@ async function main() {
   };
   categoriesRaw.forEach((c) => {
     const feed = feedOf(c);
-    catPosts.set(c.slug, [...new Set(feed.map((fp) => fp.slug))]);
     feed.forEach((fp) => { link(fp.slug, c.slug); fp.category_ids.forEach((id) => byWixId.has(id) && link(fp.slug, byWixId.get(id))); });
   });
   // A post page lists at most 3 of its categories: keep those as shown, then the rest.
@@ -214,33 +242,22 @@ async function main() {
     p.categories = postCats.get(p.slug).map((slug) => ({ slug, label: labelOf.get(slug) || p.categories.find((x) => x.slug === slug)?.label || slug }));
   });
 
-  const postsOf = (pred) => posts.filter(pred)
-    .sort((a, b) => String(b.published_at).localeCompare(String(a.published_at))).map((p) => p.slug);
-  const categories = categoriesRaw.map(({ all_categories, feed_posts, ...c }) => {
-    const live = catPosts.get(c.slug) || [];
-    const extra = postsOf((p) => p.categories.some((x) => x.slug === c.slug) && !live.includes(p.slug));
-    return {
-      ...c,
-      posts: [...live, ...extra],
-      feed_posts: feedOf({ ...c, feed_posts }).map((fp) => ({ slug: fp.slug, excerpt: fp.excerpt, owner_slug: fp.owner_slug })),
-    };
-  }).sort(sortBy('slug'));
+  const postsOf = (pred) => newestFirst(posts.filter(pred));
+  const categories = categoriesRaw
+    .map((c) => categoryRecord(c, feedOf(c), postsOf((p) => p.categories.some((x) => x.slug === c.slug))))
+    .sort(sortBy('slug'));
   members.forEach((m) => { m.all_posts = postsOf((p) => p.author?.slug === m.slug); });
 
   // Images: one file per served URL, referenced from each item by file name.
   const images = new Map();
   const use = (ref, owner) => {
-    if (!ref || !ref.src) return;
     const e = images.get(ref.src) || { src: ref.src, uri: ref.uri, used_by: new Set() };
     e.used_by.add(owner);
     images.set(ref.src, e);
     ref.file = fileFor(ref.src, ref.uri);
   };
-  posts.forEach((p) => { use(p.cover, p.url); imagesIn(p.blocks).forEach((b) => use(b, p.url)); });
-  members.forEach((m) => use(m.avatar, m.url));
-  events.forEach((e) => { use(e.image, e.url); imagesIn(e.blocks).forEach((b) => use(b, e.url)); });
-  categories.forEach((c) => use(c.cover, c.url));
-  jobs.forEach((j) => j.sections.forEach((s) => imagesIn(s.blocks).forEach((b) => use(b, j.url))));
+  Object.entries({ post: posts, member: members, event: events, category: categories, job: jobs })
+    .forEach(([kind, recs]) => recs.forEach((r) => picturesOf(kind, r).forEach((ref) => use(ref, r.url))));
 
   const imageDir = path.join(outDir, 'images');
   const manifest = [];
@@ -316,4 +333,4 @@ async function main() {
 
 if (require.main === module) main().catch((e) => { console.error(e.message); process.exit(1); });
 
-module.exports = { kindOf, norm, fileFor };
+module.exports = { kindOf, norm, fileFor, PARSERS, picturesOf, morePagesOf, feedPostsOf, categoryRecord, newestFirst };

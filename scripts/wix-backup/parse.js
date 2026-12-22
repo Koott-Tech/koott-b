@@ -1,6 +1,6 @@
 /**
  * Reads one published koott.in page (Wix) into a plain record (story 15.2). Pure: HTML in,
- * object out, no network. Used by capture.js.
+ * object out, no network. Used by capture.js and refresh.js.
  *
  * Where the fields come from:
  *   every kind   seo: <title>, meta description, canonical, robots, h1s, og:image, JSON-LD @types

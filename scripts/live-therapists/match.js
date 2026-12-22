@@ -1,5 +1,6 @@
 /**
  * Which psychologists row each captured koott.in profile is about (load.js). Pure.
+ * A person not in REFERENCE goes by the name on their page.
  *
  * REFERENCE is the person each live /service-page/<slug> URL is about, as koott-f's
  * src/data/therapistSeo.js records it (copied 2026-12-09). The page's own h1 is not always
@@ -54,6 +55,11 @@ const REFERENCE = {
 
 /** People on koott.in with no row here: added as not listed, not bookable. */
 const ADD_IF_MISSING = ['neeraja-s-mahesh', 'renima-k-prema-1'];
+/**
+ * The same for a therapist page that is new on koott.in since (wix-backup/refresh.js marks the
+ * profile): the page answers at its address, and booking stays off until staff switch them on.
+ */
+const addIfMissing = (p) => ADD_IF_MISSING.includes(p.slug) || p.found_by === 'refresh';
 
 /** "Dr. Swathi T O" -> "swathito". */
 const keyOf = (v) => String(v || '').toLowerCase().trim().replace(/^dr\b\.?[\s-]*/, '').replace(/[^a-z0-9]/g, '');
@@ -99,4 +105,4 @@ function splitName(name) {
   return { first_name: parts.slice(0, -1).join(' '), last_name: parts[parts.length - 1] };
 }
 
-module.exports = { REFERENCE, ADD_IF_MISSING, matchProfiles, splitName, keyOf, rowName };
+module.exports = { REFERENCE, ADD_IF_MISSING, addIfMissing, matchProfiles, splitName, keyOf, rowName };

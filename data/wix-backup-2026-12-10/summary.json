@@ -127,6 +127,12 @@
       "kind": "post",
       "recaptured_on": "2026-12-18",
       "ok": true
+    },
+    {
+      "url": "/service-page/madhuri-anil-pawar",
+      "kind": "therapist",
+      "recaptured_on": "2026-12-22",
+      "ok": true
     }
   ]
 }

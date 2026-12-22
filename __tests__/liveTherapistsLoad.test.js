@@ -197,6 +197,12 @@ describe('parse: details stated in the bio', () => {
     expect(yearsFromExperience(phrase)).toBe(years);
   });
 
+  it('a degree stops where the sentence goes on to the years of experience', () => {
+    const { postgraduateOf } = require('../scripts/live-therapists/parse');
+    expect(postgraduateOf("I have a Master's degree in Psychology and two years of experience supporting children, and adults.")).toBe('Psychology');
+    expect(postgraduateOf("She holds a Master's degree in Clinical Psychology from the University of Calicut, with 3 years of experience.")).toBe('Clinical Psychology, University of Calicut');
+  });
+
   it('finds languages after "therapy in", in the order written', () => {
     expect(languagesOf('Renima provides therapy in English, Hindi and Malayalam, helping clients.')).toEqual(['English', 'Hindi', 'Malayalam']);
     expect(languagesOf('Fluent in English and Malayalam.')).toEqual(['English', 'Malayalam']);

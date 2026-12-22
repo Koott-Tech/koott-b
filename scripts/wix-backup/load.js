@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Load the koott.in content backup (capture.js -> data/wix-backup-2026-12-10/) into the local
+ * Load the koott.in content backup (data/wix-backup-2026-12-10/: capture.js, then refresh.js) into the local
  * database, or the koott-demo Supabase project (story 15.2). Run after migration 0042.
  *
  *   images    every file in images/ -> Storage bucket blog-images, under wix-backup/<file>

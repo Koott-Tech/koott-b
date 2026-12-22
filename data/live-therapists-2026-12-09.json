@@ -5,7 +5,7 @@
     "koottukaari",
     "koottukaari-1"
   ],
-  "count": 34,
+  "count": 35,
   "therapists": [
     {
       "slug": "adheeba-beevi-bk",
@@ -2372,6 +2372,167 @@
       "locations": "Online Session",
       "booking_url": "https://www.koott.in/booking-calendar/jerin-abraham-k",
       "status": 200
+    },
+    {
+      "slug": "madhuri-anil-pawar",
+      "url": "https://www.koott.in/service-page/madhuri-anil-pawar",
+      "canonical": "https://www.koott.in/service-page/madhuri-anil-pawar",
+      "name": "Madhuri Anil Pawar",
+      "designation": "Consultant Psychologist",
+      "title": "Madhuri Anil | Malayali Psychologist and Counselor at Koott",
+      "description": "Book your appointment with Madhuri, a trusted mental health service provider in Calicut, Kerala. Discover Madhuri's expert care today.",
+      "og_title": "Madhuri Anil | Malayali Psychologist and Counselor at Koott",
+      "og_description": "Book your appointment with Madhuri, a trusted mental health service provider in Calicut, Kerala. Discover Madhuri's expert care today.",
+      "og_image": "https://static.wixstatic.com/media/624142_4a5eb1cf3e89448b8d38e00684f1715a~mv2.webp/v1/fill/w_1080,h_1250,al_c/624142_4a5eb1cf3e89448b8d38e00684f1715a~mv2.webp",
+      "photo_url": "https://static.wixstatic.com/media/624142_4a5eb1cf3e89448b8d38e00684f1715a~mv2.webp",
+      "photos": [
+        {
+          "url": "https://static.wixstatic.com/media/624142_4a5eb1cf3e89448b8d38e00684f1715a~mv2.webp",
+          "width": 1080,
+          "height": 1250
+        },
+        {
+          "url": "https://static.wixstatic.com/media/nsplsh_e93e4209202342908e61255dcea5fb06~mv2.jpg",
+          "width": 5956,
+          "height": 3971
+        }
+      ],
+      "header_image_url": "https://static.wixstatic.com/media/nsplsh_e93e4209202342908e61255dcea5fb06~mv2.jpg",
+      "about": "I am a Consultant Psychologist with a Master's degree in Psychology and two years of experience supporting children, adolescents, and adults with emotional, behavioural, and psychological concerns. I help individuals understand their thoughts and emotions, recognise unhelpful patterns, and develop healthier ways to cope with life's challenges.\n\nMy approach is warm and personalised, with a focus on creating a safe, non-judgemental space where you feel heard, respected, and comfortable being yourself.",
+      "description_full": "I am a Consultant Psychologist with a Master's degree in Psychology and two years of experience supporting children, adolescents, and adults with emotional, behavioural, and psychological concerns. I help individuals understand their thoughts and emotions, recognise unhelpful patterns, and develop healthier ways to cope with life's challenges. \n\nMy approach is warm and personalised, with a focus on creating a safe, non-judgemental space where you feel heard, respected, and comfortable being yourself.\n\nTherapeutic Approaches:\n▪️ Cognitive Behavioural Therapy (CBT)\n▪️ Dialectical Behaviour Therapy (DBT)\n▪️ Behaviour Therapy\n▪️ Mindfulness-Based Therapy\n▪️ Parent Management Training (PMT)\n▪️ Emotion-Focused Therapy (EFT)\n▪️ Solution-Focused Brief Therapy (SFBT)\n▪️ Rational Emotive Behaviour Therapy (REBT)\n\nServices Offered\n▪️ Individual Counselling\n▪️ Couple Counselling\n▪️ Family Counselling\n\n👤Individual Psychotherapy:\nWe offer personalised mental health support through one-on-one sessions tailored to your needs. Approaches & Specialities include:\n\n- Stress and Anxiety \n- Depression and Loneliness\n- Low Mood and Emotional Distress \n- Personality difficulties and interpersonal patterns\n- Work Stress and Burnout\n- Academic Concerns and Learning Disabilities\n- Neurodevelopmental Concerns (ADHD and Autism)\n- Adult ADHD and Attention Difficulties\n- Anger Management and Coping Skills\n- Self-Doubt, Self-Esteem and Confidence\n\nBooking Options:\n▪️Individual – 1 Session: INR 749 \n      A focused 50-minute session for quick clarity and immediate concerns\n▪️Packages: 3 Sessions – 2099 | 6 Sessions – 3899 | 9 Sessions – 5599\n      Designed for deeper healing, consistency, and ongoing support\n\n👥 Couple Therapy & Relationship Counseling\nSupport for couples and partners seeking healthier communication, emotional connection, and deeper understanding within relationships.\n\nFocus Areas Include:\n•⁠ Relationship Concerns and Emotional Disconnection\n•⁠ Communication Difficulties and Frequent Conflicts\n•⁠ Trust Issues, Jealousy, and Insecurity\n•⁠ Healthy Boundaries and Mutual Respect\n•⁠ Emotional Needs and Separation\n\nBooking Options:\n▪️Couple Session: INR 1299 \n      1-hour and 20-minute sessions for quick insights and immediate concerns\n▪️Couple 3-Session Package: INR 3599\n      For ongoing work on trust, conflict, intimacy, and emotional connection\n\n“The first step is often the hardest. But here you are—you've already taken it. Let's begin the journey toward healing, together”",
+      "sections": [
+        {
+          "heading": "Therapeutic Approaches",
+          "items": [
+            "Cognitive Behavioural Therapy (CBT)",
+            "Dialectical Behaviour Therapy (DBT)",
+            "Behaviour Therapy",
+            "Mindfulness-Based Therapy",
+            "Parent Management Training (PMT)",
+            "Emotion-Focused Therapy (EFT)",
+            "Solution-Focused Brief Therapy (SFBT)",
+            "Rational Emotive Behaviour Therapy (REBT)"
+          ],
+          "text": []
+        },
+        {
+          "heading": "Services Offered",
+          "items": [
+            "Individual Counselling",
+            "Couple Counselling",
+            "Family Counselling"
+          ],
+          "text": []
+        },
+        {
+          "heading": "Individual Psychotherapy",
+          "items": [
+            "Stress and Anxiety",
+            "Depression and Loneliness",
+            "Low Mood and Emotional Distress",
+            "Personality difficulties and interpersonal patterns",
+            "Work Stress and Burnout",
+            "Academic Concerns and Learning Disabilities",
+            "Neurodevelopmental Concerns (ADHD and Autism)",
+            "Adult ADHD and Attention Difficulties",
+            "Anger Management and Coping Skills",
+            "Self-Doubt, Self-Esteem and Confidence"
+          ],
+          "text": [
+            "We offer personalised mental health support through one-on-one sessions tailored to your needs. Approaches & Specialities include:"
+          ]
+        },
+        {
+          "heading": "Booking Options",
+          "items": [
+            "Individual – 1 Session: INR 749",
+            "Packages: 3 Sessions – 2099 | 6 Sessions – 3899 | 9 Sessions – 5599"
+          ],
+          "text": [
+            "A focused 50-minute session for quick clarity and immediate concerns",
+            "Designed for deeper healing, consistency, and ongoing support",
+            "👥 Couple Therapy & Relationship Counseling",
+            "Support for couples and partners seeking healthier communication, emotional connection, and deeper understanding within relationships."
+          ]
+        },
+        {
+          "heading": "Focus Areas Include",
+          "items": [
+            "Relationship Concerns and Emotional Disconnection",
+            "Communication Difficulties and Frequent Conflicts",
+            "Trust Issues, Jealousy, and Insecurity",
+            "Healthy Boundaries and Mutual Respect",
+            "Emotional Needs and Separation"
+          ],
+          "text": []
+        },
+        {
+          "heading": "Booking Options",
+          "items": [
+            "Couple Session: INR 1299",
+            "Couple 3-Session Package: INR 3599"
+          ],
+          "text": [
+            "1-hour and 20-minute sessions for quick insights and immediate concerns",
+            "For ongoing work on trust, conflict, intimacy, and emotional connection",
+            "“The first step is often the hardest. But here you are—you've already taken it. Let's begin the journey toward healing, together”"
+          ]
+        }
+      ],
+      "approaches": [
+        "Cognitive Behavioural Therapy (CBT)",
+        "Dialectical Behaviour Therapy (DBT)",
+        "Behaviour Therapy",
+        "Mindfulness-Based Therapy",
+        "Parent Management Training (PMT)",
+        "Emotion-Focused Therapy (EFT)",
+        "Solution-Focused Brief Therapy (SFBT)",
+        "Rational Emotive Behaviour Therapy (REBT)"
+      ],
+      "specialisations": [
+        "Stress and Anxiety",
+        "Depression and Loneliness",
+        "Low Mood and Emotional Distress",
+        "Personality difficulties and interpersonal patterns",
+        "Work Stress and Burnout",
+        "Academic Concerns and Learning Disabilities",
+        "Neurodevelopmental Concerns (ADHD and Autism)",
+        "Adult ADHD and Attention Difficulties",
+        "Anger Management and Coping Skills",
+        "Self-Doubt, Self-Esteem and Confidence",
+        "Relationship Concerns and Emotional Disconnection",
+        "Communication Difficulties and Frequent Conflicts",
+        "Trust Issues, Jealousy, and Insecurity",
+        "Healthy Boundaries and Mutual Respect",
+        "Emotional Needs and Separation"
+      ],
+      "services": [
+        "Individual Counselling",
+        "Couple Counselling",
+        "Family Counselling"
+      ],
+      "qualifications": [],
+      "booking_options": [
+        "Individual – 1 Session: INR 749",
+        "Packages: 3 Sessions – 2099 | 6 Sessions – 3899 | 9 Sessions – 5599",
+        "Couple Session: INR 1299",
+        "Couple 3-Session Package: INR 3599"
+      ],
+      "languages": [],
+      "experience": "two years of experience",
+      "experience_years": 2,
+      "approaches_prose": [],
+      "postgraduate": "Psychology",
+      "price_text": "From ₹749",
+      "price_low": 749,
+      "price_high": 5599,
+      "currency": "INR",
+      "duration_text": "50 min - 1 hr 20 min",
+      "locations": "Online Session",
+      "booking_url": "https://www.koott.in/booking-calendar/madhuri-anil-pawar",
+      "status": 200,
+      "found_by": "refresh",
+      "recaptured_on": "2026-12-22"
     },
     {
       "slug": "midhun-ramesh",

@@ -3,7 +3,7 @@
 --
 -- Migration 0041 (slug, seo_title, seo_description) for PRODUCTION, run by hand at cut-over.
 -- Read README.md in this folder first. Apply supabase/migrations/0041_psychologist_slug_seo.sql
--- before this file. 34 live koott.in profiles.
+-- before this file. 35 live koott.in profiles.
 --
 -- SECTION A is read-only: run A0 and A1 on their own, read the result, then run SECTION B.
 -- SECTION B writes, in one transaction, and is safe to run twice (the second run changes nothing).
@@ -16,7 +16,7 @@ set standard_conforming_strings = on;
 
 -- A0. Columns the script needs. Expect ZERO rows; any row is a column production lacks.
 select need.column_name as missing_column
-from unnest(array['slug', 'seo_title', 'seo_description', 'first_name', 'last_name', 'email', 'designation', 'description', 'area_of_expertise', 'approaches', 'languages', 'session_modes', 'individual_session_price', 'profile_picture_url', 'cover_image_url', 'is_active', 'pg_college']) as need(column_name)
+from unnest(array['slug', 'seo_title', 'seo_description', 'first_name', 'last_name', 'email', 'designation', 'description', 'area_of_expertise', 'approaches', 'languages', 'session_modes', 'individual_session_price', 'profile_picture_url', 'cover_image_url', 'is_active', 'experience_years', 'pg_college']) as need(column_name)
 where not exists (
   select 1 from information_schema.columns c
   where c.table_schema = 'public' and c.table_name = 'psychologists' and c.column_name = need.column_name
@@ -27,7 +27,7 @@ where not exists (
 --           none       no row: B does nothing for this slug
 --           ambiguous  2+ rows fit (see candidate_rows): B does nothing; fix by hand
 --           conflict   the row also fits another slug: B writes neither; fix by hand
---           add (...)  Neeraja / Renima, no row: B inserts them, is_active = false
+--           add (...)  new on koott.in, no row: B inserts them, is_active = false
 with live_profiles(ord, slug, person, want_key, seo_title, seo_description, add_if_missing) as (
   values
     (1, 'adheeba-beevi-bk', 'Adheeba Beevi BK', 'adheebabeevibk', 'Adheeba Beevi | Malayali Psychologist and Counselor at Koott', 'Adheeba Beevi, top Malayali therapist, offers counseling for stress, anxiety, relationships, and more. Specialize in adolescent mental health. Book a session now!', false),
@@ -46,24 +46,25 @@ with live_profiles(ord, slug, person, want_key, seo_title, seo_description, add_
     (14, 'irene-mariam', 'Irene Cherian', 'irenecherian', 'Irene Mariam | Malayali Psychologist and Counselor at Koott', 'Book your appointment with Irene Mariam, a trusted mental health service provider in Calicut, Kerala. Discover Irene''s expert care today.', false),
     (15, 'jalita-james', 'Jalita James', 'jalitajames', 'Jalita James | Malayali Psychologist and Counselor at Koott', 'Jalita James, a top Malayali therapist, offers counseling for stress, anxiety, relationships & more. Create a happier, healthier you! Book a Session Now!', false),
     (16, 'jerin-abraham-k', 'Jerin Abraham K', 'jerinabrahamk', 'Jerin Abraham | Malayali Psychologist and Counselor at Koott', 'Book your appointment with Jerin Abraham, a trusted mental health service provider in Calicut, Kerala. Discover Jerin''s expert care today.', false),
-    (17, 'midhun-ramesh', 'Midhun Ramesh', 'midhunramesh', 'Midhun Ramesh | Malayali Psychologist and Counselor at Koott', 'Midhun Ramesh, top Malayali therapist, offers counseling for stress, anxiety, relationships, and more. Specialize in adolescent mental health. Book a session now!', false),
-    (18, 'neeraja-s-mahesh', 'Neeraja S Mahesh', 'neerajasmahesh', 'Neeraja S | Malayali Psychologist and Counselor at Koott', 'Book your appointment with Neeraja, a trusted mental health service provider in Calicut, Kerala. Discover Neeraja''s expert care today.', true),
-    (19, 'nikita-elizabeth-roy', 'Nikita Elizabeth Roy', 'nikitaelizabethroy', 'Nikita Elizabeth Roy | Malayali Psychologist and Counsellor at Koott', 'Consult Nikita Elizabeth Roy, a qualified psychologist providing evidence-based therapy for anxiety, depression, stress, relationship concerns, and overall mental wellness through confidential online sessions.', false),
-    (20, 'nisha-p-joy', 'Nisha P Joy', 'nishapjoy', 'Nisha Joy | Malayali Psychologist and Counselor at Koott', 'Nisha Joy, top Malayali therapist, offers counseling for stress, anxiety, relationships, and more. Specialize in adolescent mental health. Book a session now!', false),
-    (21, 'pameela-ajithkumar', 'Pameela Ajithkumar', 'pameelaajithkumar', 'Pameela Ajithkumar | Malayali Consultant Psychologist - Koott Psychologist', 'Book your session with Pameela Ajithkumar | Malayali Consultant Psychologist in Calicut. Expert mental health services by Pameela Ajithkumar.', false),
-    (22, 'prijitha', 'Prijitha', 'prijitha', 'Prajitha | Malayali Clinical Psychologist at Koott', 'Prajitha, a registered clinical psychologist can help. Untangle your thoughts and improve your mental well-being. Book your consultation today!', false),
-    (23, 'r-arun', 'R ARUN', 'rarun', 'Book R Arun | Online Clinical Psychologist Kerala', 'Looking for a Clinical Psychologist? Book online sessions with Arun for anxiety, relationships, trauma, child therapy, and emotional wellbeing support.', false),
-    (24, 'ranina-najeeb', 'Ranina Najeeb', 'raninanajeeb', 'Ranina Najeeb | Malayali Psychologist and Counselor at Koott', 'Ranina Najeeb, a top Malayali therapist, offers counseling for stress, anxiety, relationships & more. Create a happier, healthier you! Book a Session Now!', false),
-    (25, 'renima-k-prema-1', 'Renima K Prema', 'renimakprema', 'Renima | Malayali Queer Affirmative Therapist - Koott Psychologist', 'Reniama is Compassionate, evidence-based therapy for adolescents and adults. Specialises in anxiety, mood concerns, self-esteem, and LGBTQIA+ support. Uses CBT, behavioural methods, and queer-affirmative approaches with cultural sensitivity.', true),
-    (26, 'shuhaima-katti', 'Shuhaima Hanna Katti', 'shuhaimahannakatti', 'Shuhaima Hanna Katti | Psychologist and Counselor at Koott', 'Feeling stressed or unconfident? Shuhaima Hanna Katti, Malayali Consultant Psychologist, can help with stress, anxiety, and self-doubt. Start at ₹1299/session.', false),
-    (27, 'sonu-joseph', 'Sonu Joseph', 'sonujoseph', 'Sonumol Joseph | Malayali Psychologist and Counselor at Koott', 'Book your appointment with Sonumol Joseph, a trusted mental health service provider in Calicut, Kerala. Discover expert care today.', false),
-    (28, 'soumyata-pc', 'Soumyata PC', 'soumyatapc', 'Soumyata PC | Malayali Consultant Psychologist - Koott Psychologist', 'Book your session with Soumyata | Malayali Consultant Psychologist in Calicut. Expert mental health services by Soumyata.', false),
-    (29, 'sreelakshmi-n', 'Sreelakshmi N', 'sreelakshmin', 'Sreelakshmi | Malayali Psychologist and Counsellor at Koott', 'Consult Sreelakshmi, a qualified psychologist providing evidence-based therapy for anxiety, depression, stress, relationship concerns, and overall mental wellness through confidential online sessions.', false),
-    (30, 'sreerag-babu', 'Sreerag Babu', 'sreeragbabu', 'Sreerag | Affordable Male Malayali Psychologist at Koott', 'Book your session with Sreerag, a trusted psychologist in Calicut offering compassionate mental health care.', false),
-    (31, 'swathi-t-o', 'Swathi T O', 'swathito', 'Sathi T O | Malayali Consultant Psychologist - Koott Psychologist', 'Book your session with Sathi | Malayali Consultant Psychologist in Calicut. Expert mental health services by Sathi.', false),
-    (32, 'thejaswini-m-r', 'Thejaswini M R', 'thejaswinimr', 'Thejaswini M R | Malayali Psychologist and Counsellor at Koott', 'Consult Thejaswini, a qualified psychologist providing evidence-based therapy for anxiety, depression, stress, relationship concerns, and overall mental wellness through confidential online sessions.', false),
-    (33, 'thresiamma-g', 'Thresiamma G', 'thresiammag', 'Thresiamma G | Malayali Clinical Psychologist - Koott Psychologist', 'Thresiamma G is an RCI-licensed Clinical Psychologist offering CBT, DBT, trauma-informed, and queer-affirmative therapy for individuals, couples, and families.', false),
-    (34, 'zuhana-r-iqbal', 'Zuhana R Iqbal', 'zuhanariqbal', 'Zuhana Iqbal | Malayali Psychologist and Counsellor at Koott', 'Consult Zuhana, a qualified psychologist providing evidence-based therapy for anxiety, depression, stress, relationship concerns, and overall mental wellness through confidential online sessions.', false)
+    (17, 'madhuri-anil-pawar', 'Madhuri Anil Pawar', 'madhurianilpawar', 'Madhuri Anil | Malayali Psychologist and Counselor at Koott', 'Book your appointment with Madhuri, a trusted mental health service provider in Calicut, Kerala. Discover Madhuri''s expert care today.', true),
+    (18, 'midhun-ramesh', 'Midhun Ramesh', 'midhunramesh', 'Midhun Ramesh | Malayali Psychologist and Counselor at Koott', 'Midhun Ramesh, top Malayali therapist, offers counseling for stress, anxiety, relationships, and more. Specialize in adolescent mental health. Book a session now!', false),
+    (19, 'neeraja-s-mahesh', 'Neeraja S Mahesh', 'neerajasmahesh', 'Neeraja S | Malayali Psychologist and Counselor at Koott', 'Book your appointment with Neeraja, a trusted mental health service provider in Calicut, Kerala. Discover Neeraja''s expert care today.', true),
+    (20, 'nikita-elizabeth-roy', 'Nikita Elizabeth Roy', 'nikitaelizabethroy', 'Nikita Elizabeth Roy | Malayali Psychologist and Counsellor at Koott', 'Consult Nikita Elizabeth Roy, a qualified psychologist providing evidence-based therapy for anxiety, depression, stress, relationship concerns, and overall mental wellness through confidential online sessions.', false),
+    (21, 'nisha-p-joy', 'Nisha P Joy', 'nishapjoy', 'Nisha Joy | Malayali Psychologist and Counselor at Koott', 'Nisha Joy, top Malayali therapist, offers counseling for stress, anxiety, relationships, and more. Specialize in adolescent mental health. Book a session now!', false),
+    (22, 'pameela-ajithkumar', 'Pameela Ajithkumar', 'pameelaajithkumar', 'Pameela Ajithkumar | Malayali Consultant Psychologist - Koott Psychologist', 'Book your session with Pameela Ajithkumar | Malayali Consultant Psychologist in Calicut. Expert mental health services by Pameela Ajithkumar.', false),
+    (23, 'prijitha', 'Prijitha', 'prijitha', 'Prajitha | Malayali Clinical Psychologist at Koott', 'Prajitha, a registered clinical psychologist can help. Untangle your thoughts and improve your mental well-being. Book your consultation today!', false),
+    (24, 'r-arun', 'R ARUN', 'rarun', 'Book R Arun | Online Clinical Psychologist Kerala', 'Looking for a Clinical Psychologist? Book online sessions with Arun for anxiety, relationships, trauma, child therapy, and emotional wellbeing support.', false),
+    (25, 'ranina-najeeb', 'Ranina Najeeb', 'raninanajeeb', 'Ranina Najeeb | Malayali Psychologist and Counselor at Koott', 'Ranina Najeeb, a top Malayali therapist, offers counseling for stress, anxiety, relationships & more. Create a happier, healthier you! Book a Session Now!', false),
+    (26, 'renima-k-prema-1', 'Renima K Prema', 'renimakprema', 'Renima | Malayali Queer Affirmative Therapist - Koott Psychologist', 'Reniama is Compassionate, evidence-based therapy for adolescents and adults. Specialises in anxiety, mood concerns, self-esteem, and LGBTQIA+ support. Uses CBT, behavioural methods, and queer-affirmative approaches with cultural sensitivity.', true),
+    (27, 'shuhaima-katti', 'Shuhaima Hanna Katti', 'shuhaimahannakatti', 'Shuhaima Hanna Katti | Psychologist and Counselor at Koott', 'Feeling stressed or unconfident? Shuhaima Hanna Katti, Malayali Consultant Psychologist, can help with stress, anxiety, and self-doubt. Start at ₹1299/session.', false),
+    (28, 'sonu-joseph', 'Sonu Joseph', 'sonujoseph', 'Sonumol Joseph | Malayali Psychologist and Counselor at Koott', 'Book your appointment with Sonumol Joseph, a trusted mental health service provider in Calicut, Kerala. Discover expert care today.', false),
+    (29, 'soumyata-pc', 'Soumyata PC', 'soumyatapc', 'Soumyata PC | Malayali Consultant Psychologist - Koott Psychologist', 'Book your session with Soumyata | Malayali Consultant Psychologist in Calicut. Expert mental health services by Soumyata.', false),
+    (30, 'sreelakshmi-n', 'Sreelakshmi N', 'sreelakshmin', 'Sreelakshmi | Malayali Psychologist and Counsellor at Koott', 'Consult Sreelakshmi, a qualified psychologist providing evidence-based therapy for anxiety, depression, stress, relationship concerns, and overall mental wellness through confidential online sessions.', false),
+    (31, 'sreerag-babu', 'Sreerag Babu', 'sreeragbabu', 'Sreerag | Affordable Male Malayali Psychologist at Koott', 'Book your session with Sreerag, a trusted psychologist in Calicut offering compassionate mental health care.', false),
+    (32, 'swathi-t-o', 'Swathi T O', 'swathito', 'Sathi T O | Malayali Consultant Psychologist - Koott Psychologist', 'Book your session with Sathi | Malayali Consultant Psychologist in Calicut. Expert mental health services by Sathi.', false),
+    (33, 'thejaswini-m-r', 'Thejaswini M R', 'thejaswinimr', 'Thejaswini M R | Malayali Psychologist and Counsellor at Koott', 'Consult Thejaswini, a qualified psychologist providing evidence-based therapy for anxiety, depression, stress, relationship concerns, and overall mental wellness through confidential online sessions.', false),
+    (34, 'thresiamma-g', 'Thresiamma G', 'thresiammag', 'Thresiamma G | Malayali Clinical Psychologist - Koott Psychologist', 'Thresiamma G is an RCI-licensed Clinical Psychologist offering CBT, DBT, trauma-informed, and queer-affirmative therapy for individuals, couples, and families.', false),
+    (35, 'zuhana-r-iqbal', 'Zuhana R Iqbal', 'zuhanariqbal', 'Zuhana Iqbal | Malayali Psychologist and Counsellor at Koott', 'Consult Zuhana, a qualified psychologist providing evidence-based therapy for anxiety, depression, stress, relationship concerns, and overall mental wellness through confidential online sessions.', false)
 ),
   pool as (
     select p.id, p.slug,
@@ -165,24 +166,25 @@ insert into live_profiles (ord, slug, person, want_key, seo_title, seo_descripti
     (14, 'irene-mariam', 'Irene Cherian', 'irenecherian', 'Irene Mariam | Malayali Psychologist and Counselor at Koott', 'Book your appointment with Irene Mariam, a trusted mental health service provider in Calicut, Kerala. Discover Irene''s expert care today.', false),
     (15, 'jalita-james', 'Jalita James', 'jalitajames', 'Jalita James | Malayali Psychologist and Counselor at Koott', 'Jalita James, a top Malayali therapist, offers counseling for stress, anxiety, relationships & more. Create a happier, healthier you! Book a Session Now!', false),
     (16, 'jerin-abraham-k', 'Jerin Abraham K', 'jerinabrahamk', 'Jerin Abraham | Malayali Psychologist and Counselor at Koott', 'Book your appointment with Jerin Abraham, a trusted mental health service provider in Calicut, Kerala. Discover Jerin''s expert care today.', false),
-    (17, 'midhun-ramesh', 'Midhun Ramesh', 'midhunramesh', 'Midhun Ramesh | Malayali Psychologist and Counselor at Koott', 'Midhun Ramesh, top Malayali therapist, offers counseling for stress, anxiety, relationships, and more. Specialize in adolescent mental health. Book a session now!', false),
-    (18, 'neeraja-s-mahesh', 'Neeraja S Mahesh', 'neerajasmahesh', 'Neeraja S | Malayali Psychologist and Counselor at Koott', 'Book your appointment with Neeraja, a trusted mental health service provider in Calicut, Kerala. Discover Neeraja''s expert care today.', true),
-    (19, 'nikita-elizabeth-roy', 'Nikita Elizabeth Roy', 'nikitaelizabethroy', 'Nikita Elizabeth Roy | Malayali Psychologist and Counsellor at Koott', 'Consult Nikita Elizabeth Roy, a qualified psychologist providing evidence-based therapy for anxiety, depression, stress, relationship concerns, and overall mental wellness through confidential online sessions.', false),
-    (20, 'nisha-p-joy', 'Nisha P Joy', 'nishapjoy', 'Nisha Joy | Malayali Psychologist and Counselor at Koott', 'Nisha Joy, top Malayali therapist, offers counseling for stress, anxiety, relationships, and more. Specialize in adolescent mental health. Book a session now!', false),
-    (21, 'pameela-ajithkumar', 'Pameela Ajithkumar', 'pameelaajithkumar', 'Pameela Ajithkumar | Malayali Consultant Psychologist - Koott Psychologist', 'Book your session with Pameela Ajithkumar | Malayali Consultant Psychologist in Calicut. Expert mental health services by Pameela Ajithkumar.', false),
-    (22, 'prijitha', 'Prijitha', 'prijitha', 'Prajitha | Malayali Clinical Psychologist at Koott', 'Prajitha, a registered clinical psychologist can help. Untangle your thoughts and improve your mental well-being. Book your consultation today!', false),
-    (23, 'r-arun', 'R ARUN', 'rarun', 'Book R Arun | Online Clinical Psychologist Kerala', 'Looking for a Clinical Psychologist? Book online sessions with Arun for anxiety, relationships, trauma, child therapy, and emotional wellbeing support.', false),
-    (24, 'ranina-najeeb', 'Ranina Najeeb', 'raninanajeeb', 'Ranina Najeeb | Malayali Psychologist and Counselor at Koott', 'Ranina Najeeb, a top Malayali therapist, offers counseling for stress, anxiety, relationships & more. Create a happier, healthier you! Book a Session Now!', false),
-    (25, 'renima-k-prema-1', 'Renima K Prema', 'renimakprema', 'Renima | Malayali Queer Affirmative Therapist - Koott Psychologist', 'Reniama is Compassionate, evidence-based therapy for adolescents and adults. Specialises in anxiety, mood concerns, self-esteem, and LGBTQIA+ support. Uses CBT, behavioural methods, and queer-affirmative approaches with cultural sensitivity.', true),
-    (26, 'shuhaima-katti', 'Shuhaima Hanna Katti', 'shuhaimahannakatti', 'Shuhaima Hanna Katti | Psychologist and Counselor at Koott', 'Feeling stressed or unconfident? Shuhaima Hanna Katti, Malayali Consultant Psychologist, can help with stress, anxiety, and self-doubt. Start at ₹1299/session.', false),
-    (27, 'sonu-joseph', 'Sonu Joseph', 'sonujoseph', 'Sonumol Joseph | Malayali Psychologist and Counselor at Koott', 'Book your appointment with Sonumol Joseph, a trusted mental health service provider in Calicut, Kerala. Discover expert care today.', false),
-    (28, 'soumyata-pc', 'Soumyata PC', 'soumyatapc', 'Soumyata PC | Malayali Consultant Psychologist - Koott Psychologist', 'Book your session with Soumyata | Malayali Consultant Psychologist in Calicut. Expert mental health services by Soumyata.', false),
-    (29, 'sreelakshmi-n', 'Sreelakshmi N', 'sreelakshmin', 'Sreelakshmi | Malayali Psychologist and Counsellor at Koott', 'Consult Sreelakshmi, a qualified psychologist providing evidence-based therapy for anxiety, depression, stress, relationship concerns, and overall mental wellness through confidential online sessions.', false),
-    (30, 'sreerag-babu', 'Sreerag Babu', 'sreeragbabu', 'Sreerag | Affordable Male Malayali Psychologist at Koott', 'Book your session with Sreerag, a trusted psychologist in Calicut offering compassionate mental health care.', false),
-    (31, 'swathi-t-o', 'Swathi T O', 'swathito', 'Sathi T O | Malayali Consultant Psychologist - Koott Psychologist', 'Book your session with Sathi | Malayali Consultant Psychologist in Calicut. Expert mental health services by Sathi.', false),
-    (32, 'thejaswini-m-r', 'Thejaswini M R', 'thejaswinimr', 'Thejaswini M R | Malayali Psychologist and Counsellor at Koott', 'Consult Thejaswini, a qualified psychologist providing evidence-based therapy for anxiety, depression, stress, relationship concerns, and overall mental wellness through confidential online sessions.', false),
-    (33, 'thresiamma-g', 'Thresiamma G', 'thresiammag', 'Thresiamma G | Malayali Clinical Psychologist - Koott Psychologist', 'Thresiamma G is an RCI-licensed Clinical Psychologist offering CBT, DBT, trauma-informed, and queer-affirmative therapy for individuals, couples, and families.', false),
-    (34, 'zuhana-r-iqbal', 'Zuhana R Iqbal', 'zuhanariqbal', 'Zuhana Iqbal | Malayali Psychologist and Counsellor at Koott', 'Consult Zuhana, a qualified psychologist providing evidence-based therapy for anxiety, depression, stress, relationship concerns, and overall mental wellness through confidential online sessions.', false);
+    (17, 'madhuri-anil-pawar', 'Madhuri Anil Pawar', 'madhurianilpawar', 'Madhuri Anil | Malayali Psychologist and Counselor at Koott', 'Book your appointment with Madhuri, a trusted mental health service provider in Calicut, Kerala. Discover Madhuri''s expert care today.', true),
+    (18, 'midhun-ramesh', 'Midhun Ramesh', 'midhunramesh', 'Midhun Ramesh | Malayali Psychologist and Counselor at Koott', 'Midhun Ramesh, top Malayali therapist, offers counseling for stress, anxiety, relationships, and more. Specialize in adolescent mental health. Book a session now!', false),
+    (19, 'neeraja-s-mahesh', 'Neeraja S Mahesh', 'neerajasmahesh', 'Neeraja S | Malayali Psychologist and Counselor at Koott', 'Book your appointment with Neeraja, a trusted mental health service provider in Calicut, Kerala. Discover Neeraja''s expert care today.', true),
+    (20, 'nikita-elizabeth-roy', 'Nikita Elizabeth Roy', 'nikitaelizabethroy', 'Nikita Elizabeth Roy | Malayali Psychologist and Counsellor at Koott', 'Consult Nikita Elizabeth Roy, a qualified psychologist providing evidence-based therapy for anxiety, depression, stress, relationship concerns, and overall mental wellness through confidential online sessions.', false),
+    (21, 'nisha-p-joy', 'Nisha P Joy', 'nishapjoy', 'Nisha Joy | Malayali Psychologist and Counselor at Koott', 'Nisha Joy, top Malayali therapist, offers counseling for stress, anxiety, relationships, and more. Specialize in adolescent mental health. Book a session now!', false),
+    (22, 'pameela-ajithkumar', 'Pameela Ajithkumar', 'pameelaajithkumar', 'Pameela Ajithkumar | Malayali Consultant Psychologist - Koott Psychologist', 'Book your session with Pameela Ajithkumar | Malayali Consultant Psychologist in Calicut. Expert mental health services by Pameela Ajithkumar.', false),
+    (23, 'prijitha', 'Prijitha', 'prijitha', 'Prajitha | Malayali Clinical Psychologist at Koott', 'Prajitha, a registered clinical psychologist can help. Untangle your thoughts and improve your mental well-being. Book your consultation today!', false),
+    (24, 'r-arun', 'R ARUN', 'rarun', 'Book R Arun | Online Clinical Psychologist Kerala', 'Looking for a Clinical Psychologist? Book online sessions with Arun for anxiety, relationships, trauma, child therapy, and emotional wellbeing support.', false),
+    (25, 'ranina-najeeb', 'Ranina Najeeb', 'raninanajeeb', 'Ranina Najeeb | Malayali Psychologist and Counselor at Koott', 'Ranina Najeeb, a top Malayali therapist, offers counseling for stress, anxiety, relationships & more. Create a happier, healthier you! Book a Session Now!', false),
+    (26, 'renima-k-prema-1', 'Renima K Prema', 'renimakprema', 'Renima | Malayali Queer Affirmative Therapist - Koott Psychologist', 'Reniama is Compassionate, evidence-based therapy for adolescents and adults. Specialises in anxiety, mood concerns, self-esteem, and LGBTQIA+ support. Uses CBT, behavioural methods, and queer-affirmative approaches with cultural sensitivity.', true),
+    (27, 'shuhaima-katti', 'Shuhaima Hanna Katti', 'shuhaimahannakatti', 'Shuhaima Hanna Katti | Psychologist and Counselor at Koott', 'Feeling stressed or unconfident? Shuhaima Hanna Katti, Malayali Consultant Psychologist, can help with stress, anxiety, and self-doubt. Start at ₹1299/session.', false),
+    (28, 'sonu-joseph', 'Sonu Joseph', 'sonujoseph', 'Sonumol Joseph | Malayali Psychologist and Counselor at Koott', 'Book your appointment with Sonumol Joseph, a trusted mental health service provider in Calicut, Kerala. Discover expert care today.', false),
+    (29, 'soumyata-pc', 'Soumyata PC', 'soumyatapc', 'Soumyata PC | Malayali Consultant Psychologist - Koott Psychologist', 'Book your session with Soumyata | Malayali Consultant Psychologist in Calicut. Expert mental health services by Soumyata.', false),
+    (30, 'sreelakshmi-n', 'Sreelakshmi N', 'sreelakshmin', 'Sreelakshmi | Malayali Psychologist and Counsellor at Koott', 'Consult Sreelakshmi, a qualified psychologist providing evidence-based therapy for anxiety, depression, stress, relationship concerns, and overall mental wellness through confidential online sessions.', false),
+    (31, 'sreerag-babu', 'Sreerag Babu', 'sreeragbabu', 'Sreerag | Affordable Male Malayali Psychologist at Koott', 'Book your session with Sreerag, a trusted psychologist in Calicut offering compassionate mental health care.', false),
+    (32, 'swathi-t-o', 'Swathi T O', 'swathito', 'Sathi T O | Malayali Consultant Psychologist - Koott Psychologist', 'Book your session with Sathi | Malayali Consultant Psychologist in Calicut. Expert mental health services by Sathi.', false),
+    (33, 'thejaswini-m-r', 'Thejaswini M R', 'thejaswinimr', 'Thejaswini M R | Malayali Psychologist and Counsellor at Koott', 'Consult Thejaswini, a qualified psychologist providing evidence-based therapy for anxiety, depression, stress, relationship concerns, and overall mental wellness through confidential online sessions.', false),
+    (34, 'thresiamma-g', 'Thresiamma G', 'thresiammag', 'Thresiamma G | Malayali Clinical Psychologist - Koott Psychologist', 'Thresiamma G is an RCI-licensed Clinical Psychologist offering CBT, DBT, trauma-informed, and queer-affirmative therapy for individuals, couples, and families.', false),
+    (35, 'zuhana-r-iqbal', 'Zuhana R Iqbal', 'zuhanariqbal', 'Zuhana Iqbal | Malayali Psychologist and Counsellor at Koott', 'Consult Zuhana, a qualified psychologist providing evidence-based therapy for anxiety, depression, stress, relationship concerns, and overall mental wellness through confidential online sessions.', false);
 
 create temp table match_0041 on commit drop as
 with pool as (
@@ -257,6 +259,37 @@ where m.status = 'match'
 
 -- B2. On koott.in but not in our table: added as not listed, not bookable (is_active = false),
 -- no login (user_id null), placeholder email on koott.invalid, no packages.
+insert into public.psychologists ("first_name", "last_name", "email", "designation", "description", "area_of_expertise", "approaches", "languages", "session_modes", "individual_session_price", "profile_picture_url", "cover_image_url", "is_active", "slug", "seo_title", "seo_description", "experience_years", "pg_college")
+select 'Madhuri Anil'::text,
+       'Pawar'::text,
+       'madhuri-anil-pawar@therapists.koott.invalid'::text,
+       'Consultant Psychologist'::text,
+       'I am a Consultant Psychologist with a Master''s degree in Psychology and two years of experience supporting children, adolescents, and adults with emotional, behavioural, and psychological concerns. I help individuals understand their thoughts and emotions, recognise unhelpful patterns, and develop healthier ways to cope with life''s challenges.
+
+My approach is warm and personalised, with a focus on creating a safe, non-judgemental space where you feel heard, respected, and comfortable being yourself.'::text,
+       array['Stress and Anxiety', 'Depression and Loneliness', 'Low Mood and Emotional Distress', 'Personality difficulties and interpersonal patterns', 'Work Stress and Burnout', 'Academic Concerns and Learning Disabilities', 'Neurodevelopmental Concerns (ADHD and Autism)', 'Adult ADHD and Attention Difficulties', 'Anger Management and Coping Skills', 'Self-Doubt, Self-Esteem and Confidence', 'Relationship Concerns and Emotional Disconnection', 'Communication Difficulties and Frequent Conflicts', 'Trust Issues, Jealousy, and Insecurity', 'Healthy Boundaries and Mutual Respect', 'Emotional Needs and Separation']::text[],
+       'Cognitive Behavioural Therapy (CBT)
+Dialectical Behaviour Therapy (DBT)
+Behaviour Therapy
+Mindfulness-Based Therapy
+Parent Management Training (PMT)
+Emotion-Focused Therapy (EFT)
+Solution-Focused Brief Therapy (SFBT)
+Rational Emotive Behaviour Therapy (REBT)'::text,
+       '{}'::text[],
+       array['online']::text[],
+       749::numeric,
+       'https://static.wixstatic.com/media/624142_4a5eb1cf3e89448b8d38e00684f1715a~mv2.webp'::text,
+       'https://static.wixstatic.com/media/624142_4a5eb1cf3e89448b8d38e00684f1715a~mv2.webp'::text,
+       false,
+       'madhuri-anil-pawar'::text,
+       'Madhuri Anil | Malayali Psychologist and Counselor at Koott'::text,
+       'Book your appointment with Madhuri, a trusted mental health service provider in Calicut, Kerala. Discover Madhuri''s expert care today.'::text,
+       2::integer,
+       'Psychology'::text
+where exists (select 1 from match_0041 m where m.slug = 'madhuri-anil-pawar' and m.status like 'add%')
+on conflict do nothing;
+
 insert into public.psychologists ("first_name", "last_name", "email", "designation", "description", "area_of_expertise", "approaches", "languages", "session_modes", "individual_session_price", "profile_picture_url", "cover_image_url", "is_active", "slug", "seo_title", "seo_description", "pg_college")
 select 'Neeraja S'::text,
        'Mahesh'::text,

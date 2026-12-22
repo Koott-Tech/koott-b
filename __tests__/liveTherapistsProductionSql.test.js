@@ -27,11 +27,11 @@ describe('0041-slug-load.sql', () => {
     expect(b.trim().endsWith('commit;')).toBe(true);
   });
 
-  it('lists all 34 live slugs and inserts only the two missing people, switched off', () => {
+  it('lists every live slug and inserts only the people we lack, switched off: Neeraja, Renima and Madhuri', () => {
     const live = committed.match(/^ {4}\(\d+, '[a-z0-9-]+'/gm);
     expect(live).toHaveLength(2 * bundle.therapists.length);
     const inserts = committed.match(/insert into public\.psychologists[\s\S]*?on conflict do nothing;/g);
-    expect(inserts).toHaveLength(2);
+    expect(inserts).toHaveLength(3);
     inserts.forEach((s) => {
       expect(s).toMatch(/\bfalse,\n/);
       expect(s).not.toMatch(/"user_id"/);

@@ -1,18 +1,20 @@
 #!/usr/bin/env node
 /**
- * Put the captured koott.in profiles (capture.js -> data/live-therapists-2026-12-09.json)
+ * Put the captured koott.in profiles (data/live-therapists-2026-12-09.json, kept up to date by
+ * scripts/wix-backup/refresh.js)
  * into the local database, or the koott-demo Supabase project. Run after migration 0041.
  *
  *  - Every profile that matches an existing psychologists row (match.js; each match is
  *    printed) gets slug, seo_title and seo_description from the live page.
- *  - Neeraja S Mahesh and Renima K Prema, on koott.in but not in our table, are added as
+ *  - Neeraja S Mahesh, Renima K Prema and any therapist whose page is new on koott.in since
+ *    (match.js addIfMissing), when they are not in our table, are added as
  *    not listed and not bookable: is_active = false (kept out of the public list, the Home
  *    cards and the listing order) and no packages. Their profile opens by slug only
  *    (GET /api/public/psychologists/by-slug/:slug). No login: user_id stays null and the
  *    email is a placeholder on koott.invalid (a reserved TLD, never mailed). The photo is
  *    the live Wix image URL, stored in cover_image_url / profile_picture_url as for others.
  *  - Profile details the live page states (fillsFor): only into an EMPTY value (null, '',
- *    0 or []), never over real data. On the two rows this loader added (Neeraja, Renima:
+ *    0 or []), never over real data. On the rows this loader added (by
  *    their slug, <slug>@therapists.koott.invalid, no login): experience_years, languages,
  *    approaches, pg_college. On every other matched
  *    row: experience_years and languages only.
@@ -35,7 +37,7 @@
  * Prints slugs, the matched row's name and id, and counts; no emails or phone numbers.
  */
 const path = require('path');
-const { matchProfiles, ADD_IF_MISSING, splitName, rowName } = require('./match');
+const { matchProfiles, addIfMissing, splitName, rowName } = require('./match');
 const { yearsFromExperience } = require('./parse');
 
 const DEFAULT_FILE = path.join(__dirname, '..', '..', 'data', 'live-therapists-2026-12-09.json');
@@ -146,17 +148,17 @@ function newRowFor(p) {
 
 const isEmpty = (v) => v == null || v === '' || v === 0 || (Array.isArray(v) && !v.length);
 /**
- * A row this loader added: one of ADD_IF_MISSING, carrying exactly the email newRowFor gave
+ * A row this loader added: one of addIfMissing's people, carrying exactly the email newRowFor gave
  * it (<slug>@therapists.koott.invalid) and no login. The placeholder domain alone is not
  * enough: the local seed gives every therapist such an email.
  */
-const isOwnRow = (r) => Boolean(r) && ADD_IF_MISSING.includes(r.slug)
+const isOwnRow = (r, p) => Boolean(r) && addIfMissing({ slug: r.slug, found_by: p?.found_by })
   && String(r.email || '').toLowerCase() === `${r.slug}${PLACEHOLDER_DOMAIN}` && !r.user_id;
 
 /** Details to fill on an existing row: only into empty values, and the wider set only on our own rows. */
 function fillsFor(row, p) {
   const live = detailsOf(p);
-  const keys = isOwnRow(row) ? OWN_FILL : REAL_FILL;
+  const keys = isOwnRow(row, p) ? OWN_FILL : REAL_FILL;
   return Object.fromEntries(keys.filter((k) => k in live && isEmpty(row[k])).map((k) => [k, live[k]]));
 }
 
@@ -257,12 +259,12 @@ async function main() {
       const p = profiles.find((x) => x.slug === m.slug);
       if (m.row) {
         const diff = { ...changed(m.row, seoOf(p)), ...fillsFor(m.row, p) };
-        const label = `${m.slug.padEnd(26)} -> ${rowName(m.row)} [${m.row.id}] (${m.how}${isOwnRow(m.row) ? ', added by loader' : ''})`;
+        const label = `${m.slug.padEnd(26)} -> ${rowName(m.row)} [${m.row.id}] (${m.how}${isOwnRow(m.row, p) ? ', added by loader' : ''})`;
         if (!Object.keys(diff).length) { unchanged += 1; console.log(`  same     ${label}`); continue; }
         console.log(`  ${dry ? 'would set' : 'set'}  ${label}: ${Object.keys(diff).join(', ')}`);
         if (!dry) await db.update(m.row.id, diff);
         updated += 1;
-      } else if (ADD_IF_MISSING.includes(m.slug)) {
+      } else if (addIfMissing(p)) {
         const row = newRowFor(p);
         console.log(`  ${dry ? 'would add' : 'add'}  ${m.slug.padEnd(26)} (not listed, not bookable): ${Object.keys(detailsOf(p)).join(', ') || 'no extra details'}`);
         if (!dry) console.log(`           -> ${await db.insert(row)}`);

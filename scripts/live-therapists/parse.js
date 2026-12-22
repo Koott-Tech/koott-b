@@ -1,6 +1,6 @@
 /**
  * Reads one koott.in /service-page/<slug> page (a Wix Bookings service page) into a plain
- * record. Pure: HTML in, object out, no network. Used by capture.js.
+ * record. Pure: HTML in, object out, no network. Used by scripts/wix-backup/refresh.js.
  *
  * Where each field comes from on the live page:
  *   name          the h1 (data-hook="title-and-tagline-title"), whitespace collapsed
@@ -161,8 +161,9 @@ function approachesFromProse(text) {
 function postgraduateOf(text) {
   const m = String(text || '').match(/\b(?:post-?graduate degree|post-?graduation|master[’']?s degree|masters)\s+in\s+([^.\n]+)\./i);
   if (!m) return null;
-  // Stop where the sentence moves on: ", and is pursuing", ", with over 2 years", " and a Diploma".
-  const [subjectAndFrom] = m[1].split(/,?\s+(?:and|with)\s+(?:is|am|has|have|over|a|an|extensive|currently|\d)|,\s+(?:and|with)\b/);
+  // Stop where the sentence moves on: ", and is pursuing", ", with over 2 years", " and a Diploma",
+  // " and two years of experience".
+  const [subjectAndFrom] = m[1].split(/,?\s+(?:and|with)\s+(?:is|am|has|have|over|a|an|extensive|currently|\d|[a-z]+\s+years?\b)|,\s+(?:and|with)\b/);
   const [subject, from] = subjectAndFrom.split(/\s+from\s+(?:the\s+)?/i);
   const out = [subject, from].map((x) => squash(x)).filter(Boolean).join(', ');
   return out.length <= 160 ? out : null;

@@ -1,7 +1,7 @@
 {
   "captured_on": "2026-12-10",
-  "count": 526,
-  "bytes": 79373467,
+  "count": 528,
+  "bytes": 79521112,
   "items": [
     {
       "file": "11062b_18631521a1244211a1e7d329be6f365d-mv2-w980.jpg",
@@ -1241,6 +1241,16 @@
       "sha256": "4a881ea8d1c8fef45742f1b466c4127f705ad7932f83aca3661872185cec948a",
       "used_by": [
         "/post/what-is-a-panic-attack-symptoms-causes-and-what-it-really-feels-like"
+      ]
+    },
+    {
+      "file": "624142_4a5eb1cf3e89448b8d38e00684f1715a-mv2-w1080.webp",
+      "source_url": "https://static.wixstatic.com/media/624142_4a5eb1cf3e89448b8d38e00684f1715a~mv2.webp/v1/fill/w_1080,h_1250,al_c,q_85/624142_4a5eb1cf3e89448b8d38e00684f1715a~mv2.webp",
+      "wix_media_id": "624142_4a5eb1cf3e89448b8d38e00684f1715a~mv2.webp",
+      "bytes": 83082,
+      "sha256": "f09d9e5c5c3043cb8b5c6dce4f6671778e28b696ed674c135ef9a657d91c3c96",
+      "used_by": [
+        "/service-page/madhuri-anil-pawar"
       ]
     },
     {
@@ -5369,6 +5379,16 @@
       "sha256": "2f4e0c5f00c3c723c63db99978fd57591b058e0b88ebc5d6e1720a4178363ad3",
       "used_by": [
         "/post/addiction-and-the-brain-psychologist-talks"
+      ]
+    },
+    {
+      "file": "nsplsh_e93e4209202342908e61255dcea5fb06-mv2-w1080.jpg",
+      "source_url": "https://static.wixstatic.com/media/nsplsh_e93e4209202342908e61255dcea5fb06~mv2.jpg/v1/fill/w_1080,h_720,al_c,q_85/nsplsh_e93e4209202342908e61255dcea5fb06~mv2.jpg",
+      "wix_media_id": "nsplsh_e93e4209202342908e61255dcea5fb06~mv2.jpg",
+      "bytes": 64563,
+      "sha256": "ef1e545a93b153cdf59cc9836aea6fdd571b32170de549c1d0f98d5e4fcf7197",
+      "used_by": [
+        "/service-page/madhuri-anil-pawar"
       ]
     }
   ]

@@ -1,0 +1,11 @@
+# Pages for scripts/wix-backup/refresh.js: one koott.in address a line (the format is described there).
+# These nine were on the live site and not in koott-f's saved list on 22 Dec 2026 (story 8.2).
+/post/adhd-signs-5-everyday-behaviours-we-often-miss
+/post/adhd-symptoms-in-adults-5-everyday-signs-we-often-miss
+/post/career-change-at-30-35-or-40-how-to-make-a-thoughtful-decision
+/post/career-clarity-quiz-for-students-india
+/post/ocd-self-test
+/members-area/a6ce2f99-a3f9-4f94-8832-bd4223a5384124137/profile
+/members-area/finance2476/profile
+/members-area/harikrznan77440/profile
+/service-page/madhuri-anil-pawar
