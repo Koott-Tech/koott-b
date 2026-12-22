@@ -3711,21 +3711,39 @@ const deleteUser = async (req, res) => {
     }
 
     // If client, delete all related data first
+    let clientId = null;
     if (user.role === 'client') {
-      // Find client record (for new system, client.id != user.id)
-      const { data: clientRecord } = await supabaseAdmin
+      // Find client record (for new system, client.id != user.id). A failed read, or two records
+      // for this user, is an error here and not "no record": nothing has been deleted yet.
+      const { data: clientRecord, error: clientError } = await supabaseAdmin
         .from('clients')
         .select('id')
         .eq('user_id', userId)
         .maybeSingle();
-
-      // Detect when clientRecord is missing and handle explicitly
-      if (!clientRecord) {
-        logger.warn({ event: 'user.delete.no-client-record', userId }, 'Deleting a client user with no client record: related rows are matched by the user id');
+      if (clientError) {
+        throw new Error(`Failed to read the client record, nothing was deleted: ${clientError.message}`);
       }
 
-      const clientId = clientRecord?.id || userId; // Fallback to userId for old system
+      clientId = clientRecord?.id;
 
+      // Old system: the client record had the user's own id, and may have no user_id.
+      if (!clientRecord) {
+        const { data: sameId, error: sameIdError } = await supabaseAdmin
+          .from('clients')
+          .select('id, user_id')
+          .eq('id', userId)
+          .maybeSingle();
+        if (sameIdError) {
+          throw new Error(`Failed to read the client record, nothing was deleted: ${sameIdError.message}`);
+        }
+        // Another user's record that happens to have this id: that client's rows are not ours to delete.
+        const othersRecord = Boolean(sameId?.user_id && sameId.user_id !== userId);
+        logger.warn({ event: 'user.delete.no-client-record', userId, othersRecord }, 'Deleting a client user with no client record');
+        clientId = othersRecord ? null : userId;
+      }
+    }
+
+    if (clientId) {
       console.log(`🗑️  Deleting all related data for client_id: ${clientId}`);
 
       // 1. Delete messages (via conversations)
@@ -3916,11 +3934,16 @@ const deleteUser = async (req, res) => {
 
     // Staff records that point at this login (migration 0021): teams, profile, notifications.
     // Tasks they gave or got stay, as history.
-    await Promise.all([
+    const staffDeletes = await Promise.all([
       supabaseAdmin.from('team_members').delete().eq('person_type', 'user').eq('person_id', userId),
       supabaseAdmin.from('staff_profiles').delete().eq('person_type', 'user').eq('person_id', userId),
       supabaseAdmin.from('task_notifications').delete().eq('recipient_type', 'user').eq('recipient_id', userId),
-    ]).catch(() => {}); require('../utils/people').forgetTeams();
+    ]);
+    require('../utils/people').forgetTeams();
+    const staffError = staffDeletes.find((r) => r.error)?.error;
+    if (staffError) {
+      throw new Error(`Failed to delete staff records: ${staffError.message}`);
+    }
 
     // Delete user account
     const { error: deleteUserError } = await supabaseAdmin
