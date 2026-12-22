@@ -358,6 +358,39 @@ async function replacedChecks(superUrl) {
   await admin.end();
 }
 
+/** 0059 again and again while four people edit: no run fails, and every edit leaves its row. */
+async function editsMeanwhile(db) {
+  await db.client.query("insert into internal_webhooks (name, url, secret) values ('listing_changed', 'http://127.0.0.1:9/', 'x') on conflict (name) do nothing");
+  await db.client.query("insert into psychologists (email, password_hash, first_name, last_name) select 'edit' || g || '@example.invalid', 'x', 'Edit', 'Row' from generate_series(1, 4) g");
+  await db.client.query('delete from listing_changes');
+  const seen = { edits: 0, failed: [], lost: 0, slowest: 0 };
+  let going = true;
+  const editors = [1, 2, 3, 4].map(async (n) => {
+    const c = await pg(db.url);
+    c.on('notice', (m) => { if (/notify_listing_changed/.test(m.message)) seen.lost += 1; });
+    while (going) {
+      const from = Date.now();
+      await c.query('update psychologists set first_name = $1 where email = $2', [`Edit ${seen.edits}`, `edit${n}@example.invalid`]).catch((err) => seen.failed.push(err.message));
+      seen.edits += 1;
+      seen.slowest = Math.max(seen.slowest, Date.now() - from);
+    }
+    await c.end();
+  });
+  const runs = [];
+  for (let i = 0; i < 10; i += 1) {
+    await db.client.query("delete from schema_migrations where file_name like '0059%'");
+    runs.push(await runMigrate(db.url));
+  }
+  going = false;
+  await Promise.all(editors);
+  const rows = Number((await db.client.query('select count(*) as n from listing_changes')).rows[0].n);
+  const bad = runs.filter((r) => r.code !== 0 || !/applied 0059/.test(r.text));
+  check(!bad.length && !seen.failed.length && !seen.lost && rows === seen.edits && seen.edits > 40,
+    `plain: 0059 applied 10 times during ${seen.edits} edits: none failed, each left its row (slowest edit ${seen.slowest} ms, ${runs.filter((r) => /waiting 0059/.test(r.text)).length} tried again)`,
+    `${bad.length} failed runs, ${seen.failed.length} failed edits, ${seen.lost} warnings, ${rows} rows\n       ${(bad[0] || { text: '' }).text}`);
+  await db.client.query("delete from psychologists where email like 'edit%'; delete from listing_changes");
+}
+
 // ── The runner beside other work: another runner, a half-built index, a busy table ────────────
 async function runnerChecks(superUrl) {
   const admin = await pg(superUrl('postgres'));
@@ -386,6 +419,47 @@ async function runnerChecks(superUrl) {
   await c.query('delete from numbers where n > 2');
   await c.query(repair ? repair[1] : 'drop index numbers_half_idx');
   check(repair && (await go(['--status'])).lines.every((l) => !/half-built/.test(l)), 'the command it names repairs it');
+
+  // An index build waits for this transaction, so it is not valid yet, and nothing is wrong with it.
+  const [old, builder] = await Promise.all([pg(url), pg(url)]);
+  await old.query('begin; lock table numbers in row exclusive mode');
+  const built = builder.query('create index concurrently numbers_slow_idx on numbers (id, n)');
+  await until('the index to be started', async () => (await c.query("select to_regclass('numbers_slow_idx') as i")).rows[0].i);
+  const during = [await go(['--status']), await go()];
+  await old.query('commit');
+  await built;
+  check(during.every((x) => x.code === 1 && /numbers_slow_idx .*another session is building.*Wait/.test(x.text) && !/Repair it|applied 0003/.test(x.text)), 'an index another session is still building: a run and --status say wait, not repair', during[1].text);
+  await Promise.all([old.end(), builder.end()]);
+
+  // Someone has read the ledger and left the transaction open.
+  const holder = await pg(url);
+  await holder.query('begin; select * from schema_migrations');
+  const asked = Date.now();
+  await go(['--status']);
+  await runMigrate(url, [], { dir, replaced: [], limits: { ...migrate.LIMITS, tries: 1 } }); // 0003, for later
+  const took = Date.now() - asked;
+  await holder.end();
+  check(took < 2500, `an open transaction that has read the ledger holds up neither --status nor a run (${took} ms for both)`);
+  await c.query("alter table numbers drop column more; delete from schema_migrations where file_name = '0003_more.sql'");
+
+  // The runner's connection is cut while a file runs, and while it commits.
+  const cut = async (when) => {
+    const run = go();
+    await until('the file to run', async () => (await c.query("select 1 from pg_stat_activity where application_name = 'koott-migrate' and datname = 'runners' and state = 'active' and query ~* $1", [when])).rowCount);
+    await sleep(300);
+    await c.query("select pg_terminate_backend(pid) from pg_stat_activity where application_name = 'koott-migrate' and datname = 'runners'");
+    return run;
+  };
+  write('0003_more.sql', 'select pg_sleep(20);\n');
+  const midway = await cut('pg_sleep');
+  check(midway.code === 1 && /FAILED 0003_more\.sql: the connection dropped/.test(midway.text) && /Nothing was recorded for 0003_more\.sql\. Run again/.test(midway.text), 'the connection drops while a file runs: it says that nothing was recorded', midway.text);
+  write('0003_more.sql', `create function slow_commit() returns trigger language plpgsql as $$ begin perform pg_sleep(20); return null; end $$;
+create table slow_rows (id int);
+create constraint trigger slow after insert on slow_rows deferrable initially deferred for each row execute function slow_commit();
+insert into slow_rows values (1);\n`);
+  const late = await cut('^commit');
+  check(late.code === 1 && /It is not known whether 0003_more\.sql was applied/.test(late.text) && !/Nothing was recorded/.test(late.text), 'the connection drops during the commit: it claims neither', late.text);
+  write('0003_more.sql', 'alter table numbers add column more text;\n');
 
   // Someone reads the table in a long transaction; 0003 needs it alone.
   const reader = await pg(url);
@@ -546,6 +620,7 @@ async function main() {
     await refreshChecks(plain, plain.client, root);
     await root.end();
     await refreshChecks(supabase, supabase.client, supabase.client);
+    await editsMeanwhile(plain);
     await copyChecks(superUrl);
     await replacedChecks(superUrl);
     await runnerChecks(superUrl);

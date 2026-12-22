@@ -11,7 +11,7 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
-const { run, LEDGER_SQL, splitStatements } = require('../scripts/migrate');
+const { run, LEDGER_SQL, BROKEN_SQL, splitStatements } = require('../scripts/migrate');
 const { createFakeDb, tempMigrations } = require('./support/fakeMigrationDb.cjs');
 
 const URL_LOCAL = 'postgresql://postgres:postgres@127.0.0.1:54322/postgres';
@@ -209,7 +209,7 @@ describe('beside other work (story 1.2)', () => {
   });
 
   test('a file in a transaction waits 3 s at most for a table, and tries again', async () => {
-    const r = await beside({ held: 2 }, { '0001_a.sql': 'alter table a HELD_HERE;' });
+    const r = await beside({ held: 2, emptyLedger: true }, { '0001_a.sql': 'alter table a HELD_HERE;' });
     expect(r).toMatchObject({ code: 0, slept: [4000, 4000], ledger: ['0001_a.sql'] });
     expect(r.db.lockTimeouts).toEqual(Array(3).fill({ sql: "set local lock_timeout = '3000ms'", inTx: true }));
     expect(r.text).toMatch(/waiting 0001_a\.sql: .*try 2 of 3 in 4 s/);
@@ -231,7 +231,8 @@ describe('beside other work (story 1.2)', () => {
   const INDEX = { '0001_i.sql': 'create index concurrently if not exists a_idx on a (b);' };
   test('a `concurrently` file has no such limit', async () => {
     const r = await beside({}, INDEX);
-    expect([r.code, r.db.lockTimeouts]).toEqual([0, undefined]);
+    expect([r.code, r.db.executed.map((e) => e.inTx)]).toEqual([0, [false]]);
+    expect(r.db.lockTimeouts.every((l) => l.inTx)).toBe(true); // the ledger's own, never the session's
   });
 
   test('a half-built index stops a run before anything and --status, and names its repair', async () => {
@@ -256,5 +257,69 @@ describe('beside other work (story 1.2)', () => {
     expect(told(await beside({}, files))).toEqual([{ inTx: false }]);
     expect(told(await beside({}, { ...files, '0002_b.sql': 'FAIL_HERE;' }))).toEqual([{ inTx: false }]);
     expect(told(await beside({}, {}))).toBeUndefined();
+  });
+
+  test('a deadlock is tried again like a held table', async () => {
+    const r = await beside({ held: 1, heldCode: '40P01' }, { '0001_a.sql': 'alter table a HELD_HERE;' });
+    expect(r).toMatchObject({ code: 0, slept: [4000], ledger: ['0001_a.sql'] });
+    expect(r.text).toMatch(/waiting 0001_a\.sql: it and other work waited for each other; try 2 of 3 in 4 s/);
+  });
+
+  test('an index another session is still building: says wait, never a repair', async () => {
+    for (const argv of [[], ['--status']]) {
+      const r = await beside({ invalid: ['a_idx'], building: true }, INDEX, argv); // eslint-disable-line no-await-in-loop
+      expect(r).toMatchObject({ code: 1, ledger: [] });
+      expect(r.text).toMatch(/Index a_idx on public\.a is not ready: another session is building an index there\. Wait/);
+      expect(r.text).not.toMatch(/reindex|drop index|half-built/);
+    }
+    expect(BROKEN_SQL).toContain('p.relid = i.indrelid or p.relid is null');
+  });
+
+  describe('the ledger table', () => {
+    const A = { '0001_a.sql': 'select 1;' };
+    const row = [{ file_name: '0001_a.sql', checksum: sha('select 1;') }];
+
+    test('is left alone when it is whole', async () => {
+      const r = await beside({ ledger: row }, A);
+      expect([r.code, r.db.ledgerMade]).toEqual([0, []]);
+    });
+    test.each([['missing', {}], ['an older one', { oldLedger: true, ledger: row }]])('%s: made in a transaction, with the 3 s limit', async (_, opts) => {
+      const r = await beside(opts, A);
+      expect([r.code, r.db.ledgerMade]).toEqual([0, [{ inTx: true }]]);
+      expect(r.db.lockTimeouts[0]).toEqual({ sql: "set local lock_timeout = '3000ms'", inTx: true });
+    });
+    test.each([['missing', {}, /0 recorded, 1 pending/], ['an older one', { oldLedger: true, ledger: row }, /1 recorded, 0 pending/]])('%s: --status reads what is there and changes nothing', async (_, opts, said) => {
+      const r = await beside(opts, A, ['--status']);
+      expect([r.code, r.db.ledgerMade, r.db.executed]).toEqual([0, [], []]);
+      expect(r.text).toMatch(said);
+    });
+  });
+
+  describe('the connection drops', () => {
+    const WHOLE = { emptyLedger: true }; // so the first commit is the file's own
+    const TWO = { '0001_a.sql': 'select 1;', '0002_b.sql': 'select 2;' };
+
+    test('while a file runs: nothing was recorded for it, and it says so', async () => {
+      const r = await beside({ dropAt: /^select 2/ }, TWO);
+      expect(r).toMatchObject({ code: 1, ledger: ['0001_a.sql'] });
+      expect(r.text).toMatch(/FAILED 0002_b\.sql: the connection dropped \(Connection terminated unexpectedly\)\nNothing was recorded for 0002_b\.sql\. Run again\./);
+    });
+    test('during the commit: claims neither, and names what tells', async () => {
+      const r = await beside({ ...WHOLE, dropAt: /^commit$/ }, TWO);
+      expect(r.code).toBe(1);
+      expect(r.text).toMatch(/It is not known whether 0001_a\.sql was applied: the connection dropped during its commit\..*--status shows which/);
+      expect(r.text).not.toMatch(/Nothing was recorded/);
+    });
+    test('in a `concurrently` file: says that some of it may have been done', async () => {
+      const r = await beside({ dropAt: /concurrently/ }, INDEX);
+      expect(r).toMatchObject({ code: 1, ledger: [] });
+      expect(r.text).toMatch(/Nothing was recorded for 0001_i\.sql\. It runs without a transaction, so some of its statements may have been done/);
+    });
+    test('during a baseline\'s commit: does not claim that nothing was recorded', async () => {
+      const r = await beside({ ...WHOLE, dropAt: /^commit$/ }, TWO, ['--baseline', '0002_b.sql']);
+      expect(r.code).toBe(1);
+      expect(r.text).toMatch(/not known whether it was recorded/);
+      expect(r.text).not.toMatch(/nothing recorded/i);
+    });
   });
 });

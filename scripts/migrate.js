@@ -42,11 +42,14 @@
  *     running query, so the two would block each other.
  *   - A file in a transaction waits at most 3 seconds for a table that other work holds, because
  *     every later read of that table queues behind it. It then rolls back, pauses and tries again
- *     (LIMITS); after the last try it names the file and records nothing. A `concurrently` file
- *     (0024) blocks no one and has no such limit.
+ *     (LIMITS); after the last try it names the file and records nothing. The same when Postgres
+ *     stops it because it and other work waited for each other. A `concurrently` file (0024) blocks
+ *     no one and has no such limit.
+ *   - The connection drops: it says what is known. Before the commit nothing was recorded; during it
+ *     no one can say from here, and `--status` tells.
  *   - An index that a stopped `create index concurrently` left half-built is never used, and
  *     `if not exists` skips it. A run and `--status` exit 1 while there is one, naming it and the
- *     command that repairs it.
+ *     command that repairs it, or saying to wait while another session is still building it.
  *
  *   - A file in REPLACED cannot run everywhere. When its condition holds in this database it is
  *     not run: the ledger records it as replaced by the later file named there, with its
@@ -62,7 +65,9 @@
  *   - A run that applied anything ends by telling PostgREST to read the tables again. Supabase does
  *     that by itself; elsewhere a new table would answer 404 until PostgREST restarts.
  *
- * The ledger (created when missing, RLS on with no policies, service role only):
+ * `--status` only reads. A run changes the ledger table only when it is missing or an older one.
+ *
+ * The ledger (RLS on with no policies, service role only):
  *   file_name text primary key, checksum text, applied_at timestamptz, baseline boolean,
  *   replaced_by text (the later file, when this one was replaced and never ran)
  */
@@ -211,8 +216,17 @@ const USAGE = [
   '  --allow-production needed for production (KOOTT_ENV=production, or a production Supabase project)',
 ].join('\n');
 
+/** Is the ledger there, and as LEDGER_SQL makes it? Asks the catalogue only, so no lock can hold it up. */
+const LEDGER_STATE_SQL = `
+select c.oid is not null as there, coalesce(c.relrowsecurity, false) and exists (
+  select 1 from pg_attribute a where a.attrelid = c.oid and a.attname = 'replaced_by' and not a.attisdropped) as whole
+from (select to_regclass('public.schema_migrations') as oid) t left join pg_class c on c.oid = t.oid`;
+const ledgerState = async (client) => (await client.query(LEDGER_STATE_SQL)).rows[0];
+
 async function ledgerRows(client) {
-  const { rows } = await client.query('select file_name, checksum, applied_at, baseline, replaced_by from public.schema_migrations order by file_name');
+  const ledger = await ledgerState(client);
+  if (!ledger.there) return []; // --status on a database that never saw a run
+  const { rows } = await client.query(`select file_name, checksum, applied_at, baseline, ${ledger.whole ? 'replaced_by' : 'null::text as replaced_by'} from public.schema_migrations order by file_name`);
   return rows;
 }
 
@@ -250,25 +264,33 @@ async function replacementFor(client, file, files, replaced) {
   return entry;
 }
 
+/** What is worth another try, by Postgres's code: a lock timeout and a deadlock. */
+const RETRY = Object.freeze({ '55P03': 'other work holds a table it needs', '40P01': 'it and other work waited for each other' });
+
 /**
  * Runs `work` in a transaction that waits only a short time for a table other work holds, and
  * tries again after a pause: while it waits, every new read of that table waits behind it.
  */
 async function inTransaction(client, work, what, { out, sleep, limits }) {
   for (let attempt = 1; ; attempt += 1) {
-    await client.query('begin');
+    let committing = false;
     try {
+      await client.query('begin');
       await client.query(`set local lock_timeout = '${limits.tableMs}ms'`);
       await work();
+      committing = true;
       await client.query('commit');
       return;
     } catch (err) {
-      await client.query('rollback').catch(() => {});
-      if (err.code !== '55P03') throw err;
+      // A server that still answers has undone it. One that does not has too, unless it was
+      // committing: then the answer was lost, not necessarily the work.
+      const answers = await client.query('rollback').then(() => true, () => false);
+      if (!answers) throw Object.assign(new Error(`the connection dropped (${err.message})`), { dropped: true, unknown: committing });
+      if (!RETRY[err.code]) throw err;
       if (attempt >= limits.tries) {
         throw new Error(`other work held a table it needs, ${limits.tries} tries of ${limits.tableMs / 1000} s (${err.message}). Run it again at a quieter moment`);
       }
-      out(`waiting ${what}: other work holds a table it needs; try ${attempt + 1} of ${limits.tries} in ${limits.pauseMs / 1000} s`);
+      out(`waiting ${what}: ${RETRY[err.code]}; try ${attempt + 1} of ${limits.tries} in ${limits.pauseMs / 1000} s`);
       await sleep(limits.pauseMs);
     }
   }
@@ -277,10 +299,14 @@ async function inTransaction(client, work, what, { out, sleep, limits }) {
 async function applyOne(client, file, how) {
   const record = ['insert into public.schema_migrations (file_name, checksum) values ($1, $2)', [file.name, file.checksum]];
   if (needsNoTransaction(file.sql)) {
-    for (const statement of splitStatements(file.sql)) await client.query(statement);
-    const broken = await brokenIndexes(client);
-    if (broken.length) throw new Error(broken.join(' '));
-    await client.query(...record);
+    try {
+      for (const statement of splitStatements(file.sql)) await client.query(statement);
+      const broken = await brokenIndexes(client);
+      if (broken.length) throw new Error(broken.map((b) => b.text).join(' '));
+    } catch (err) {
+      throw Object.assign(err, { partly: true });
+    }
+    await inTransaction(client, () => client.query(...record), file.name, how);
     return;
   }
   await inTransaction(client, async () => {
@@ -290,18 +316,23 @@ async function applyOne(client, file, how) {
 }
 
 const BROKEN_SQL = `
-select quote_ident(c.relname) as index, i.indrelid::regclass::text as table
+select quote_ident(c.relname) as index, i.indrelid::regclass::text as table, exists (
+  -- relid is hidden (null) from a role that may not see the other session's work: then it may be this.
+  select 1 from pg_stat_progress_create_index p
+  where p.datid = (select oid from pg_database where datname = current_database())
+    and (p.relid = i.indrelid or p.relid is null)) as building
 from pg_index i join pg_class c on c.oid = i.indexrelid
 where not i.indisvalid and c.relnamespace = 'public'::regnamespace
 order by 1`;
 
-/** One line for each half-built index, with its repair, or []. */
+/** { text, building } for each index that is not valid, with what to do about it, or []. */
 async function brokenIndexes(client) {
   const { rows } = await client.query(BROKEN_SQL);
   return rows.map((r) => {
+    if (r.building) return { building: true, text: `Index ${r.index} on ${r.table} is not ready: another session is building an index there. Wait until it is done, then run this again.` };
     // What a stopped `reindex concurrently` leaves beside the real index: nothing to rebuild.
     const spare = /_cc(new|old)\d*"?$/.test(r.index);
-    return `Index ${r.index} on ${r.table} is half-built and never used (or another session is still building it). Repair it: ${spare ? 'drop' : 'reindex'} index concurrently public.${r.index};`;
+    return { building: false, text: `Index ${r.index} on ${r.table} is half-built and never used. Repair it: ${spare ? 'drop' : 'reindex'} index concurrently public.${r.index};` };
   });
 }
 
@@ -348,6 +379,15 @@ async function takeLock(client, { out, sleep, limits }) {
 const tellPostgrest = (client, out) => client.query("notify pgrst, 'reload schema'")
   .catch((err) => out(`Note: PostgREST could not be told about the change (${err.message}); restart it.`));
 
+/** What is known about a file after it failed; never more than that. */
+function outcome(err, name) {
+  if (err.unknown) {
+    return `It is not known whether ${name} was applied: the connection dropped during its commit. Its work and its ledger row are kept or lost together, so node scripts/migrate.js --status shows which.`;
+  }
+  const partly = err.partly ? ' It runs without a transaction, so some of its statements may have been done; it is written to run again.' : '';
+  return `Nothing was recorded for ${name}.${partly} ${err.dropped ? 'Run' : 'Fix it, then run'} again.`;
+}
+
 async function cmdApply(client, files, replaced, how) {
   const { out } = how;
   const rows = await ledgerRows(client);
@@ -369,8 +409,8 @@ async function cmdApply(client, files, replaced, how) {
   }
   const broken = await brokenIndexes(client);
   if (broken.length) {
-    broken.forEach((line) => out(line));
-    out('Refusing to apply: repair the index(es) above, then run again.');
+    broken.forEach((b) => out(b.text));
+    out(broken.every((b) => b.building) ? 'Refusing to apply until the index(es) above are built. Nothing needs a repair.' : 'Refusing to apply: see to the index(es) above, then run again.');
     return 1;
   }
   const done = new Set(rows.map((r) => r.file_name));
@@ -381,24 +421,26 @@ async function cmdApply(client, files, replaced, how) {
     return 0;
   }
   let skipped = 0;
+  const recorded = done.size;
   for (const file of pending) {
     let entry;
     try {
       entry = await replacementFor(client, file, files, replaced);
       if (entry) {
-        await client.query(
+        await inTransaction(client, () => client.query(
           'insert into public.schema_migrations (file_name, checksum, replaced_by) values ($1, $2, $3)',
           [file.name, file.checksum, entry.by],
-        );
+        ), file.name, how);
       } else {
         await applyOne(client, file, how);
       }
     } catch (err) {
       out(`FAILED ${file.name}: ${err.message}`);
-      out(`Nothing was recorded for ${file.name}. Fix it, then run again.`);
-      await tellPostgrest(client, out); // files before it may have been applied
+      out(outcome(err, file.name));
+      if (done.size > recorded) await tellPostgrest(client, out); // files before it were applied
       return 1;
     }
+    done.add(file.name);
     if (entry) {
       skipped += 1;
       out(`replaced ${file.name} by ${entry.by}: ${entry.when}`);
@@ -412,7 +454,8 @@ async function cmdApply(client, files, replaced, how) {
   return 0;
 }
 
-async function cmdBaseline(client, files, wanted, out) {
+async function cmdBaseline(client, files, wanted, how) {
+  const { out } = how;
   const name = /\.sql$/.test(wanted) ? wanted : `${wanted}.sql`;
   const at = files.findIndex((f) => f.name === name);
   if (at < 0) {
@@ -425,18 +468,17 @@ async function cmdBaseline(client, files, wanted, out) {
     return 1;
   }
   const upTo = files.slice(0, at + 1);
-  await client.query('begin');
   try {
-    for (const f of upTo) {
-      await client.query(
-        'insert into public.schema_migrations (file_name, checksum, baseline) values ($1, $2, true)',
-        [f.name, f.checksum],
-      );
-    }
-    await client.query('commit');
+    await inTransaction(client, async () => {
+      for (const f of upTo) {
+        await client.query(
+          'insert into public.schema_migrations (file_name, checksum, baseline) values ($1, $2, true)',
+          [f.name, f.checksum],
+        );
+      }
+    }, 'the baseline', how);
   } catch (err) {
-    await client.query('rollback').catch(() => {});
-    out(`Baseline failed, nothing recorded: ${err.message}`);
+    out(err.unknown ? `Baseline: ${err.message} during the commit; it is not known whether it was recorded. --status shows it.` : `Baseline failed, nothing recorded: ${err.message}`);
     return 1;
   }
   out(`Baselined ${upTo.length} file(s), up to ${name}, as applied (none was run).`);
@@ -475,7 +517,7 @@ async function cmdStatus(client, files, out) {
   }
   const broken = await brokenIndexes(client);
   if (broken.length) {
-    broken.forEach((line) => out(line));
+    broken.forEach((b) => out(b.text));
     return 1;
   }
   const closed = await closedTables(client);
@@ -535,6 +577,9 @@ async function run({
     out(`Could not connect: ${err.message}`);
     return 1;
   }
+  // Without a listener a dropped connection ends the process with a stack trace. With one, the query
+  // that meets it fails, and the run says what is known.
+  client.on('error', () => {});
   const how = { out, sleep, limits };
   let locked = false;
   try {
@@ -544,9 +589,9 @@ async function run({
       out("If none should be running, find it: select pid, application_name, state from pg_stat_activity where application_name = 'koott-migrate';");
       return 1;
     }
-    await client.query(LEDGER_SQL);
     if (args.mode === 'status') return await cmdStatus(client, files, out);
-    if (args.mode === 'baseline') return await cmdBaseline(client, files, args.baseline, out);
+    if (!(await ledgerState(client)).whole) await inTransaction(client, () => client.query(LEDGER_SQL), 'the ledger, public.schema_migrations', how);
+    if (args.mode === 'baseline') return await cmdBaseline(client, files, args.baseline, how);
     return await cmdApply(client, files, replaced, how);
   } catch (err) {
     out(`Failed: ${err.message}`);
@@ -567,6 +612,7 @@ module.exports = {
   parseArgs,
   FILE_PATTERN,
   LEDGER_SQL,
+  LEDGER_STATE_SQL,
   REPLACED,
   LIMITS,
   CLOSED_SQL,

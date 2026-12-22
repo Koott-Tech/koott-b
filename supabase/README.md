@@ -12,13 +12,13 @@ ledger table `public.schema_migrations` (file name, SHA-256 of the file, time ap
 
 | Command | What it does |
 |---|---|
-| `node scripts/migrate.js` | Applies, in file-name order, every file not in the ledger, each in its own transaction with its ledger row. A file with a `concurrently` statement (0024) runs statement by statement outside a transaction. On a failure it names the file, records nothing for it and exits 1; with nothing new it exits 0. It refuses a database that has tables but an empty ledger (baseline it first) and refuses to run while an applied file has changed, or an index is half-built. Two runs at once are safe: the second waits for the first. A file waits at most 3 seconds for a table that other work holds, then tries again. |
+| `node scripts/migrate.js` | Applies, in file-name order, every file not in the ledger, each in its own transaction with its ledger row. A file with a `concurrently` statement (0024) runs statement by statement outside a transaction. On a failure it names the file, records nothing for it and exits 1; with nothing new it exits 0. It refuses a database that has tables but an empty ledger (baseline it first) and refuses to run while an applied file has changed, or an index is half-built or still being built. Two runs at once are safe: the second waits for the first. A file waits at most 3 seconds for a table that other work holds, then tries again. If the connection drops it says what is known; `--status` settles the rest. |
 | `node scripts/migrate.js --status` | Lists applied, replaced and pending files; exits 1 when an applied file no longer matches its checksum, a replaced file's later file is gone, an index is half-built (it names the repair), or `service_role` cannot see a table. |
 | `node scripts/migrate.js --baseline <file>` | For a database that already has migrations: records every file up to and including `<file>` as applied, without running any. Only on an empty ledger, so once per database, at the last file that database already has. |
 | `--allow-production` | Needed when `DATABASE_URL` names a production Supabase project (`config/env.js` `PRODUCTION_SUPABASE_REFS`). Only the user runs that (AD-22). |
 
 The runner prints the target as `host:port/database`, never the password. The ledger table is
-created when missing, with RLS on, no policies, and no access for `anon` or `authenticated`.
+created by the first run or baseline (`--status` only reads), with RLS on, no policies, and no access for `anon` or `authenticated`.
 
 **A file that cannot run on every database** is named in `REPLACED` in `scripts/migrate.js`, with
 the later file that does its work there and a condition asked of the database. Where the condition

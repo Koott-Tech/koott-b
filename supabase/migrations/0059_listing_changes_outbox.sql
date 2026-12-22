@@ -20,7 +20,14 @@
 -- worker. Leave `listing_changes` and `internal_webhooks` out of any copy between databases: both
 -- belong to the database they are in.
 --
--- Stock Postgres and the three roles only (AD-16). Safe to re-run.
+-- Stock Postgres and the three roles only (AD-16). Safe to re-run. Run it whole, in one transaction,
+-- as the runner does.
+
+-- First of all, because an edit takes `psychologists` first and then, in its trigger, the two tables
+-- below. In the other order the two wait for each other, and one of them is stopped: this file, or
+-- the edit's refresh. Edits now wait until this commits; reads do not. Outside a transaction this
+-- line is an error, on purpose.
+lock table public.psychologists in share row exclusive mode;
 
 create table if not exists public.internal_webhooks (
   name text primary key,

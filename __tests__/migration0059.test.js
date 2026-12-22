@@ -36,6 +36,19 @@ it('fires once per statement for an insert, an update and a delete, and takes no
   expect(sql).not.toMatch(/for each row|drop trigger|alter table public\.psychologists/i);
 });
 
+it('takes the therapists\' table before any other, as an edit does, so the two never wait for each other', () => {
+  expect(sql.trim()).toMatch(/^lock table public\.psychologists in share row exclusive mode;/);
+});
+
+it('sees an update that shows, an insert and a delete', () => {
+  // Pinned word for word: only a real database can run it (deploy/local-aws/prove.js).
+  expect(sql).toContain("begin if tg_op = 'UPDATE' then "
+    + 'changed := exists (select to_jsonb(n) - quiet from new_rows n except all select to_jsonb(o) - quiet from old_rows o); '
+    + "elsif tg_op = 'INSERT' then changed := exists (select 1 from new_rows); "
+    + 'else changed := exists (select 1 from old_rows); end if; '
+    + 'if not changed then return null; end if;');
+});
+
 it('adds a row per change and never updates a shared one', () => {
   expect(sql).toContain('insert into public.listing_changes (table_name, op) values (tg_table_name, tg_op);');
   expect(sql).not.toMatch(/update public\.listing_changes|on conflict/i);
