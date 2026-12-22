@@ -22,7 +22,7 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
-    mem_limit: 512m
+    mem_limit: 768m # see `rest` below: PostgREST's connections can take most of it
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
@@ -36,6 +36,17 @@ services:
       PGRST_DB_EXTRA_SEARCH_PATH: public,extensions
       PGRST_DB_MAX_ROWS: "1000"
       PGRST_DB_ANON_ROLE: anon
+      # Memory, for this stack and for the size of the real database (story 9.1). With prepared
+      # statements on (PostgREST's default) each connection keeps every statement it has prepared, in
+      # Postgres's memory, until it closes. Measured with every query koott-b has (compare/compare.js):
+      # 268 MB for 10 connections after one run, 449 after two, 600 after three, and the fourth went
+      # past 768 MB, where Postgres is killed. Off: 95, 123 and 137 MB, with the same answers, for up to
+      # about 1 ms more a query. The pool size counts for EACH PostgREST container. Connections are
+      # replaced after 10 minutes (the default is 30), between requests; idle ones close after 30 s.
+      PGRST_DB_POOL: "10"
+      PGRST_DB_POOL_MAX_LIFETIME: "600"
+      PGRST_DB_POOL_MAX_IDLETIME: "30"
+      PGRST_DB_PREPARED_STATEMENTS: "false"
       PGRST_JWT_SECRET: ${PGRST_JWT_SECRET:?run node deploy/local-aws/stack.js start}
       # Health only, inside the container: --ready asks it.
       PGRST_ADMIN_SERVER_HOST: localhost

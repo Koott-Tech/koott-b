@@ -78,11 +78,12 @@ const compose = (stack, args, opts) => sh('docker', ['compose', '--project-name'
 
 /**
  * A stand-in for the RDS master user, made by the container's own superuser: may create roles and
- * databases, is not a superuser. BYPASSRLS is an assumption about RDS (bootstrap-database.js).
+ * databases, is not a superuser and does not hold BYPASSRLS, as AWS describes it
+ * (bootstrap-database.js).
  */
 function adminSql(password) {
   return `select 'create role koott_admin' where not exists (select 1 from pg_roles where rolname = 'koott_admin') \\gexec
-alter role koott_admin login createdb createrole bypassrls password '${scramVerifier(password)}';\n`;
+alter role koott_admin login createdb createrole password '${scramVerifier(password)}';\n`;
 }
 
 function start(stack = STACK, opts = {}) {

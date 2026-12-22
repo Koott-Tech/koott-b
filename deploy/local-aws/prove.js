@@ -5,9 +5,14 @@
  *
  *   node deploy/local-aws/prove.js
  *
+ * REQUIRED before a new migration is applied to any database that is kept (supabase/README.md), and
+ * after a change to scripts/migrate.js, scripts/bootstrap-database.js or the listing refresh: the
+ * Jest tests use a stand-in for the database and cannot see what only a real one shows.
+ *
  * It starts two servers of its own and removes them at the end, pass or fail: a second copy of
- * this stack (project koott-local-aws-check) and a Supabase one (supabaseCopy.js). The stack that `stack.js start` runs, the local Supabase and every other container
- * are left as they are; the end shows Docker's lists before and after.
+ * this stack (project koott-local-aws-check) and a Supabase one (supabaseCopy.js). The stack that
+ * `stack.js start` runs, the local Supabase and every other container are left as they are; the end
+ * shows Docker's lists before and after.
  *
  * Exit 0 when all pass.
  */
@@ -34,6 +39,8 @@ const RECEIVER_PORT = 55449;
 /** What differs between the two databases on purpose, or cannot be the same; all else must match. */
 const EXPECTED = [
   { part: 'extensions', why: "Supabase's own; koott-b uses none of them" },
+  { part: 'roles', line: /^service_role /, why: 'no BYPASSRLS on plain, as on RDS: a policy on every table instead (scripts/migrate.js)' },
+  { part: 'policies', only: 'a', line: /^\w+ service_role_all ALL \{service_role\} true true$/, why: 'the same: one policy per table for service_role' },
   { part: 'roles', line: /^authenticator /, why: 'Supabase loads safeupdate for this role: an update or delete with no filter is refused there by the database, here by koott-b (utils/unfilteredWrite.js)' },
 ];
 
@@ -158,7 +165,7 @@ const node = (db, args, more = {}) => new Promise((resolve) => {
 });
 const runJob = (db) => node(db, ['worker.js', '--run', 'listing-refresh']);
 
-async function refreshChecks(db, owner) {
+async function refreshChecks(db, owner, admin) {
   const plain = db.name === 'plain';
   const say = (t) => `${db.name}: ${t}`;
   const waiting = async () => (await owner.query('select count(*)::int as n from public.listing_changes')).rows[0].n;
@@ -214,6 +221,22 @@ async function refreshChecks(db, owner) {
   if (!plain) await sleep(1500);
   check((await waiting()) === 0 && receiver.calls.length === before, say('a password or timestamp change alone refreshes nothing'));
 
+  // One statement that changes several therapists is one refresh.
+  await owner.query("update psychologists set first_name = 'Both' where email in ('b@example.invalid', 'c@example.invalid')");
+  const together = plain ? await waiting() : 1;
+  if (plain) await runJob(db); else await sleep(1500);
+  check(together === 1 && receiver.calls.length === before + 1, say('one statement that changes two therapists refreshes the list once'), `${together} waiting, ${receiver.calls.length - before} calls`);
+
+  // A writer who may change therapists and nothing else: the trigger works with its owner's rights.
+  before = receiver.calls.length;
+  await admin.query(`create role koott_check_editor nologin; grant koott_check_editor to current_user with set true;
+    grant select, update on public.psychologists to koott_check_editor;
+    create policy koott_check_editor on public.psychologists for all to koott_check_editor using (true) with check (true)`);
+  await admin.query("begin; set local role koott_check_editor; update public.psychologists set first_name = 'Editor' where email = 'b@example.invalid'; commit");
+  if (plain) await runJob(db); else await sleep(1500);
+  await admin.query('drop policy koott_check_editor on public.psychologists; revoke all on public.psychologists from koott_check_editor; drop role koott_check_editor');
+  check(receiver.calls.length === before + 1, say('a writer with no right to the outbox or the address still refreshes the list'), `${receiver.calls.length - before} calls`);
+
   // A dead receiver: nothing there, then one that never answers.
   for (const [what, url] of [['closed', 'http://127.0.0.1:9/x'], ['silent', receiverUrl.replace('listing-changed', 'hang')]]) {
     await hookTo(url);
@@ -258,6 +281,10 @@ async function refreshChecks(db, owner) {
   from = Date.now();
   const locked = await b.query("update psychologists set first_name = 'C' where email = 'c@example.invalid'");
   check(locked.rowCount === 1 && Date.now() - from < 1000, say(`with the outbox locked the write still succeeds, ${Date.now() - from} ms`));
+  await b.query("insert into psychologists (email, password_hash, first_name, last_name) select 'many' || g || '@example.invalid', 'x', 'Many', 'Row' from generate_series(1, 20) g");
+  from = Date.now();
+  const many = await b.query("update psychologists set first_name = 'Many two' where email like 'many%'");
+  check(many.rowCount === 20 && Date.now() - from < 1500, say(`and one that changes 20 therapists waits once, not 20 times, ${Date.now() - from} ms`));
   await a.query('rollback');
   await Promise.all([a.end(), b.end()]);
   await owner.query("delete from psychologists where email like '%@example.invalid'");
@@ -331,21 +358,110 @@ async function replacedChecks(superUrl) {
   await admin.end();
 }
 
-// ── An admin that may not grant BYPASSRLS ────────────────────────────────────────────────────
-async function withoutBypass(db, settings, superUrl) {
-  const root = await pg(superUrl('postgres'));
-  await root.query('alter role service_role nobypassrls');
-  await root.query('alter role koott_admin nobypassrls');
-  await root.end();
-  const lines = [];
-  const code = await bootstrap.run({ env: { ADMIN_DATABASE_URL: settings.ADMIN_DATABASE_URL }, out: (l) => lines.push(l) });
-  check(code === 0 && /may not grant BYPASSRLS/.test(lines.join()), 'no BYPASSRLS: the bootstrap says so and goes on', lines.join(' '));
-  const status = await runMigrate(db.url, ['--status']);
-  check(status.code === 1 && /service_role sees no rows in/.test(status.text), 'no BYPASSRLS: --status exits 1 while tables are closed', status.lines.at(-1));
-  await runMigrate(db.url);
-  const { problems, strangers } = await everyTable(db, db.tables);
-  check((await runMigrate(db.url, ['--status'])).code === 0 && !problems.length, 'no BYPASSRLS: with a policy per table every table works as service_role', problems.join('; '));
-  check(!Object.values(strangers).some((x) => /[1-9]\d* rows|\b201\b/.test(x)), 'no BYPASSRLS: anon and authenticated still see and change nothing');
+// ── The runner beside other work: another runner, a half-built index, a busy table ────────────
+async function runnerChecks(superUrl) {
+  const admin = await pg(superUrl('postgres'));
+  await admin.query('create database runners');
+  await admin.end();
+  const url = superUrl('runners');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'koott-runners-'));
+  const write = (name, sql) => fs.writeFileSync(path.join(dir, name), sql);
+  const go = (argv = []) => runMigrate(url, argv, { dir, replaced: [] });
+  write('0001_table.sql', 'create table numbers (id int, n int);\ninsert into numbers select g, g from generate_series(1, 1000) g;\nselect pg_sleep(1.5);\n');
+  write('0002_index.sql', 'create index concurrently if not exists numbers_n_idx on numbers (n);\n');
+  const first = go();
+  await sleep(400);
+  const [a, b] = await Promise.all([first, go()]);
+  const c = await pg(url);
+  const { rows: [index] } = await c.query("select indisvalid as valid from pg_index where indexrelid = to_regclass('numbers_n_idx')");
+  check(a.code === 0 && /Applied 2/.test(a.text) && b.code === 0 && /Another migration run is at work/.test(b.text) && /Nothing to apply/.test(b.text) && index && index.valid,
+    'two runners at once: the second waits for the first, and `create index concurrently` finishes', `${a.text}\n       ${b.text}`);
+
+  await c.query('create unique index concurrently numbers_half_idx on numbers ((n % 2))').catch(() => {}); // fails, and leaves it
+  const status = await go(['--status']);
+  write('0003_more.sql', 'alter table numbers add column more text;\n');
+  const refused = await go();
+  const repair = /Repair it: (.*)$/m.exec(status.text);
+  check(status.code === 1 && refused.code === 1 && !/applied 0003/.test(refused.text) && repair && /numbers_half_idx/.test(repair[1]), 'a half-built index stops a run and --status, with its repair', status.text);
+  await c.query('delete from numbers where n > 2');
+  await c.query(repair ? repair[1] : 'drop index numbers_half_idx');
+  check(repair && (await go(['--status'])).lines.every((l) => !/half-built/.test(l)), 'the command it names repairs it');
+
+  // Someone reads the table in a long transaction; 0003 needs it alone.
+  const reader = await pg(url);
+  await reader.query('begin');
+  await reader.query('select count(*) from numbers');
+  const run = go();
+  await sleep(500);
+  const from = Date.now();
+  const release = sleep(6000).then(() => reader.query('commit'));
+  await c.query('select count(*) from numbers');
+  const waited = Date.now() - from;
+  const r = await run;
+  await release;
+  check(r.code === 0 && /waiting 0003_more\.sql/.test(r.text) && waited < 3500, `a migration that needs a busy table holds up its readers for 3 s at most (${(waited / 1000).toFixed(1)} s), and tries again`, r.text);
+  await Promise.all([reader.end(), c.end()]);
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+/** PostgREST on plain Postgres sees a table from a file that does not tell it. */
+async function reloadCheck(db) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'koott-reload-'));
+  fs.cpSync(migrate.MIGRATIONS_DIR, dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, '9999_new_table.sql'), 'create table public.reload_check (id int primary key);\nalter table public.reload_check enable row level security;\n');
+  const call = api(db, 'service_role');
+  const before = (await call('GET', 'reload_check')).status;
+  const r = await runMigrate(db.url, [], { dir });
+  const seen = await until('the new table', async () => (await call('GET', 'reload_check')).status === 200, 10000).catch(() => false);
+  check(before === 404 && r.code === 0 && seen, 'plain: PostgREST answers for a new table right after the run', r.text);
+  await db.client.query("drop table if exists public.reload_check; delete from public.schema_migrations where file_name = '9999_new_table.sql'; notify pgrst, 'reload schema'");
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+// ── The bootstrap: stopped half-way, and pointed at Supabase ─────────────────────────────────
+async function bootstrapChecks(settings, supabase, superUrl) {
+  const go = async (env) => { const lines = []; const code = await bootstrap.run({ env, out: (l) => lines.push(l) }); return { code, text: lines.join('\n') }; };
+  const env = { ADMIN_DATABASE_URL: settings.ADMIN_DATABASE_URL, DB_NAME: 'half' };
+  await go(env);
+  const c = await pg(superUrl('half'));
+  const grants = async () => JSON.stringify((await shapeOf(c)).defaultGrants);
+  const whole = await grants();
+  await c.query(`set role ${bootstrap.OWNER}`);
+  for (const kind of ['sequences', 'functions']) await c.query(`alter default privileges in schema public revoke all on ${kind} from ${bootstrap.API_ROLES.join(', ')}`);
+  await c.query('reset role');
+  const half = await grants();
+  const again = await go(env);
+  check(again.code === 0 && half !== whole && (await grants()) === whole, 'bootstrap: run again after it stopped between two kinds of grants, it adds the missing ones', again.text);
+  await c.end();
+
+  const before = JSON.stringify(await shapeOf(supabase.client));
+  const refused = await go({ ADMIN_DATABASE_URL: supabase.url });
+  const { rows } = await supabase.client.query('select 1 from pg_roles where rolname = $1', [bootstrap.OWNER]);
+  check(refused.code === 1 && /Supabase database/.test(refused.text) && !rows.length && before === JSON.stringify(await shapeOf(supabase.client)), 'bootstrap: refuses a Supabase database and changes nothing there', refused.text);
+}
+
+// ── The policies that stand in for BYPASSRLS ─────────────────────────────────────────────────
+async function policyChecks(plain, supabase) {
+  const named = async (db) => (await db.client.query("select count(*)::int as n from pg_policies where policyname = 'service_role_all'")).rows[0].n;
+  const withRls = (await plain.client.query("select count(*)::int as n from pg_class where relnamespace = 'public'::regnamespace and relkind in ('r', 'p') and relrowsecurity")).rows[0].n;
+  const [here, there] = [await named(plain), await named(supabase)];
+  check(here === withRls && there === 0, `service_role: a policy on each of plain's ${withRls} tables, where it has no BYPASSRLS, and none on Supabase, where it has`, `${here} | ${there}`);
+
+  // The right name is not enough: one covers reads only, one is another role's.
+  await plain.client.query(`drop policy service_role_all on public.clients; create policy service_role_all on public.clients for select to service_role using (true);
+    drop policy service_role_all on public.sessions; create policy service_role_all on public.sessions for all to anon using (true)`);
+  const status = await runMigrate(plain.url, ['--status']);
+  await runMigrate(plain.url);
+  check(status.code === 1 && /sees no rows in: clients, sessions\./.test(status.text) && (await runMigrate(plain.url, ['--status'])).code === 0 && (await named(plain)) === withRls,
+    'service_role: a policy that covers less, or another role, is found by --status and replaced by a run', status.lines.at(-1));
+}
+
+/** remove() takes away only what start() made, whatever a container is called. */
+function removeCheck() {
+  const theirs = docker(['create', '--name', `${SUPA.name}-db`, supabaseCopy.REST_IMAGE]).trim();
+  supabaseCopy.remove(SUPA);
+  check(docker(['ps', '-aq', '--no-trunc', '--filter', `id=${theirs}`]).trim() === theirs, "supabaseCopy.js remove leaves a container it did not make, even one with its copy's name");
+  docker(['rm', theirs]);
 }
 
 /** An update and a delete with no filter: refused by Supabase itself, and by koott-b on plain. */
@@ -372,6 +488,7 @@ async function unfilteredChecks(plain, supabase) {
 async function main() {
   const started = Date.now();
   clear(); // what a stopped run left
+  removeCheck();
   const lists = dockerLists();
   receiver.server.listen(RECEIVER_PORT, '127.0.0.1'); // Docker Desktop lets a container reach it
   try {
@@ -399,13 +516,18 @@ async function main() {
     const twice = [];
     const shape = JSON.stringify(await shapeOf(plain.client));
     const code = await bootstrap.run({ env: s, out: (l) => twice.push(l) });
-    check(code === 0 && shape === JSON.stringify(await shapeOf(plain.client)), 'plain: a second bootstrap changes nothing', twice.join(' '));
+    check(code === 0 && /may not grant BYPASSRLS/.test(twice.join()) && shape === JSON.stringify(await shapeOf(plain.client)), 'plain: a second bootstrap changes nothing, and says again that service_role gets policies', twice.join(' '));
 
     const diff = differences(await shapeOf(plain.client), await shapeOf(supabase.client));
-    const known = (d) => EXPECTED.find((e) => e.part === d.part && (!e.line || e.line.test(d.line)));
+    const known = (d) => EXPECTED.find((e) => e.part === d.part && (!e.only || e.only === d.only) && (!e.line || e.line.test(d.line)));
     const surprises = diff.filter((d) => !known(d));
     check(!surprises.length, 'both: same tables, columns, rules, indexes, functions, grants, policies, triggers, roles and settings', surprises.map((d) => `${d.part}, only on ${d.only === 'a' ? 'plain' : 'supabase'}: ${d.line}`).join('\n       '));
-    diff.filter(known).forEach((d) => console.log(`     known difference, ${d.part}, only on ${d.only === 'a' ? 'plain' : 'supabase'}: ${d.line} (${known(d).why})`));
+    EXPECTED.forEach((e) => {
+      const lines = diff.filter((d) => known(d) === e);
+      if (lines.length > 3) console.log(`     known difference, ${e.part}: ${lines.length} lines (${e.why})`);
+      else lines.forEach((d) => console.log(`     known difference, ${d.part}, only on ${d.only === 'a' ? 'plain' : 'supabase'}: ${d.line} (${e.why})`));
+    });
+    await policyChecks(plain, supabase);
 
     const strangers = {};
     for (const db of [plain, supabase]) {
@@ -420,11 +542,15 @@ async function main() {
     check(!unlike.length, `both: anon and authenticated get the same answer, status and error code, for ${Object.keys(strangers.plain).length} role and table pairs`, unlike.slice(0, 5).map((k) => `${k}: ${strangers.plain[k]} | ${strangers.supabase[k]}`).join('\n       '));
 
     await unfilteredChecks(plain, supabase);
-    await refreshChecks(plain, plain.client);
-    await refreshChecks(supabase, supabase.client);
+    const root = await pg(superUrl('koott'));
+    await refreshChecks(plain, plain.client, root);
+    await root.end();
+    await refreshChecks(supabase, supabase.client, supabase.client);
     await copyChecks(superUrl);
     await replacedChecks(superUrl);
-    await withoutBypass(plain, s, superUrl);
+    await runnerChecks(superUrl);
+    await reloadCheck(plain);
+    await bootstrapChecks(s, supabase, superUrl);
 
     const ports = docker(['ps', '--filter', `name=${CHECK.project}`, '--format', '{{.Ports}}']);
     const running = docker(['ps', '--filter', 'name=koott-local-aws-', '--format', '{{.Ports}}']);
