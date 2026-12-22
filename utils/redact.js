@@ -41,7 +41,7 @@ const SHORT_TEXT = 200; // characters of a text that counts as a short fact
 const MAX_SHARES = 8; // long values that share what is left at one time
 const SEAM = 64; // characters of a long part of a message read next to the parts beside it
 const LEFT_OUT = '\u0001'; // stands between them (joinsSecret)
-const PLACEHOLDER = /%[%sdifjoOc]/g; // of util.format
+const PLACEHOLDER = /%[sdifjoOc]/; // of util.format
 
 // Words that make a key sensitive wherever they appear in it (otp_code, clientPhone,
 // x-koott-relay is matched whole below).
@@ -278,32 +278,19 @@ function endsOf(s) {
   return `${s.trimStart() === s ? '' : ' '}${ends}${s.trimEnd() === s ? '' : ' '}`;
 }
 
-/** The same for a message's first text, whose placeholders take in up to `count` other parts. */
-function endsOfFormat(s, count) {
-  if (s.length <= 2 * SEAM) return s;
-  let out = '';
-  let from = 0;
-  let left = count;
-  for (const { 0: sign, index } of s.matchAll(PLACEHOLDER)) {
-    out += endsOf(s.slice(from, index)) + sign;
-    from = index + sign.length;
-    if (sign !== '%%') left -= 1;
-    if (!left || out.length > LIMITS.text) break;
-  }
-  return out + endsOf(s.slice(from));
-}
-
 const isOneWord = (s) => s.length > SEAM && [...s].every((c) => WORD_CHAR.test(c));
 
 /**
- * Whether an email address, a phone number or a token may stand across two parts of a message:
- * console.log('tel 98765', '43210'), or 'Bearer %s'. Redacted one by one the parts would show it,
- * so such a message is redacted whole and cut at its end. In doubt the answer is yes.
+ * Whether an email address, a phone number or a token may stand across two parts of a message, as
+ * in console.log('tel 98765', '43210'). Redacted one by one the parts would show it, so such a
+ * message is redacted whole and cut at its end. In doubt the answer is yes, and always when a
+ * placeholder ('Bearer %s') puts a part inside the text: what then stands beside it is not looked at.
  */
 function joinsSecret(parts, format) {
   if (parts.length < 2) return false;
-  const short = parts.map((p, i) => {
-    if (typeof p === 'string') return i ? endsOf(p) : endsOfFormat(p, parts.length - 1);
+  if (typeof parts[0] === 'string' && PLACEHOLDER.test(parts[0])) return true;
+  const short = parts.map((p) => {
+    if (typeof p === 'string') return endsOf(p);
     return p !== null && typeof p === 'object' && !(p instanceof Date) ? {} : p;
   });
   const joined = format(short);

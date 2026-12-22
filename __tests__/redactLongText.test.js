@@ -57,7 +57,7 @@ const PATTERNS = {
   [String.raw`[A-Za-z0-9._%+\-@~/=]`]: (n) => fill('!', n), // given one character at a time
   [String.raw`[\d\s+-]`]: (n) => fill('!', n), // given one character at a time
   [String.raw`^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$`]: (n) => `a@${fill('.', n - 3)}@`,
-  [String.raw`%[%sdifjoOc]`]: (n) => fill('%s', n),
+  [String.raw`%[sdifjoOc]`]: (n) => fill('%', n),
   [IP]: (n) => fill('1', n),
 };
 
@@ -267,9 +267,8 @@ describe('the short facts beside a long value stay in the line', () => {
     expect(JSON.stringify(record.details)).toContain('[cut');
   });
 
-  it('also with a time, a placeholder and a long web address beside them', () => {
+  it('also with a time and a long web address beside them', () => {
     expect(logLine(`GET /x?q=${fill('a', 25000)}`, 502, new Date(0), 1766443210).msg).toMatch(/ 502 1970-01-01T00:00:00.000Z \[redacted\]$/);
-    expect(logLine(`${long} status %s, code %s`, 502, 'X1').msg).toMatch(/ 502 X1$/);
     expect(logLine(`${long} 98765`, 'status', 43210).msg).toMatch(/\] status 43210$/);
   });
 });
@@ -288,6 +287,10 @@ describe('a secret that stands across two parts of a message', () => {
     ['a number after a sign that takes no part', [`100%% ${long} tel +91 %s ${long}`, '98765 4321'], ['98765', '4321']],
     ['an address at two placeholders', [`${long} %s@%s`, 'meera.secret', 'example.com'], ['meera', 'example']],
     ['a long address at two placeholders', [`%s@%s ${long}`, fill('meera.', 200), 'example.com'], ['meera', 'example']],
+    ['a token whose start is as long as what is looked at', [`${long} Bearer ${fill('a1B2', 60)}%s`, 'tailtok_9'], ['a1B2', 'tailtok']],
+    ['the same with blanks before a short start', [`${long} Bearer${fill(' ', 60)}ab%s`, 'tailtok_9'], ['tailtok']],
+    ['a token after thousands of signs that take no part', [`${fill('%% ', 21000)} Bearer %s ${long}`, 'tok_9f8e7d'], ['tok_9']],
+    ['a list read as a number', [`${long} tel 98765%d`, [43210]], ['98765', '43210']],
     ['a long token in two parts', [`${long} eyJ${fill('a1B2', 300)}%s`, '.c3D4e5.f6G7'], ['a1B2', 'c3D4']],
     ['a long token whose second part is long', [`${long} %s%s`, 'eyJhbGci', `${fill('a1B2', 300)}.c3D4e5.f6G7`], ['eyJhb', 'a1B2', 'c3D4']],
   ];
@@ -315,9 +318,15 @@ describe('a secret that stands across two parts of a message', () => {
     expect(joinsSecret(Array(100).fill('ab '), (parts) => parts.join(' '))).toBe(false);
   });
 
-  it('takes no longer for a visitor\'s text full of placeholders', () => {
-    expect(bestMs(() => joinsSecret([fill('%s', 1e6), 'a', long], (parts) => parts.join(' ')))).toBeLessThan(LIMIT_MS);
-    expect(bestMs(() => joinsSecret([fill('%%', 1e6), 'a', long], (parts) => parts.join(' ')))).toBeLessThan(LIMIT_MS);
+  it('a value that JSON cannot write does not make the log call throw', () => {
+    expect(() => logLine(`a%s@b.co %s %j ${long}`, 'x', 1, {})).not.toThrow();
+    expect(() => logLine(`a%s@b.co %j ${long}`, 1n, {})).not.toThrow();
+  });
+
+  it('takes no longer for a visitor\'s text full of blanks or signs', () => {
+    [' ', '%', '%%', '\u0001', 'a', '1 '].forEach((unit) => {
+      expect(bestMs(() => joinsSecret([fill(unit, 1e6), 'a', fill(unit, 1e6)], (parts) => parts.join(' ')))).toBeLessThan(LIMIT_MS);
+    });
   });
 });
 
