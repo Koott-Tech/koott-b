@@ -11,6 +11,7 @@
     "dev": "nodemon server.js",
     "env:example": "node scripts/env-example.js",
     "check:migrations": "node scripts/check-migrations.js",
+    "check:production-commits": "node scripts/check-production-commits.js",
     "migrate": "node scripts/migrate.js",
     "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js --coverage --passWithNoTests",
     "test:money": "node --experimental-vm-modules node_modules/jest/bin/jest.js --coverage --passWithNoTests --coverageDirectory=coverage/money --coverageReporters=text --coverageReporters=text-summary --collectCoverageFrom=controllers/paymentController.js --collectCoverageFrom=controllers/paymentStatusController.js --collectCoverageFrom=controllers/razorpayWebhookController.js --collectCoverageFrom=controllers/refundsController.js --collectCoverageFrom=services/sessionCreationService.js --collectCoverageFrom=services/slotLockService.js --collectCoverageFrom=utils/refunds.js",
