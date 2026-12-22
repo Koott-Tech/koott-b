@@ -9,7 +9,8 @@
  *                                               order, then stop
  *   node scripts/migrate.js --status            list applied, replaced and pending files; exit 1
  *                                               when an applied file's checksum no longer matches
- *                                               it, or a replaced file's later file is gone
+ *                                               it, a replaced file's later file is gone, an index
+ *                                               is half-built or service_role cannot see a table
  *   node scripts/migrate.js --baseline <file>   record every file up to and including <file> as
  *                                               applied, without running any; only on an empty
  *                                               ledger (a database that already has them)
@@ -36,7 +37,16 @@
  *       not Supabase, because nothing says what it is. Also a DATABASE_URL without a host or a
  *       user: pg would take them from PGHOST and PGUSER. It cannot see that 127.0.0.1 is a tunnel
  *       to production.
- *   - Two runners at once: the second waits on an advisory lock, then sees the first's rows.
+ *   - Two runners at once: the second asks for the lock again and again (LIMITS.lockMs), then sees
+ *     the first's rows. It never waits inside one query: `create index concurrently` waits for every
+ *     running query, so the two would block each other.
+ *   - A file in a transaction waits at most 3 seconds for a table that other work holds, because
+ *     every later read of that table queues behind it. It then rolls back, pauses and tries again
+ *     (LIMITS); after the last try it names the file and records nothing. A `concurrently` file
+ *     (0024) blocks no one and has no such limit.
+ *   - An index that a stopped `create index concurrently` left half-built is never used, and
+ *     `if not exists` skips it. A run and `--status` exit 1 while there is one, naming it and the
+ *     command that repairs it.
  *
  *   - A file in REPLACED cannot run everywhere. When its condition holds in this database it is
  *     not run: the ledger records it as replaced by the later file named there, with its
@@ -44,9 +54,13 @@
  *     other. Without the later file in the folder nothing is recorded and the run stops.
  *
  *   - Where service_role may not hold BYPASSRLS (a server whose admin could not grant it, see
- *     bootstrap-database.js), a run ends by giving it one policy, service_role_all, on every table
- *     that has none, and `--status` exits 1 while a table is without: a read there would answer no
- *     rows and no error. On Supabase service_role holds BYPASSRLS and nothing is added.
+ *     bootstrap-database.js; expected on RDS), a run ends by giving it one policy,
+ *     service_role_all, on every table that has none for it that covers every command and row, and
+ *     `--status` exits 1 while a table is without: a read there would answer no rows and no error.
+ *     On Supabase service_role holds BYPASSRLS and nothing is added.
+ *
+ *   - A run that applied anything ends by telling PostgREST to read the tables again. Supabase does
+ *     that by itself; elsewhere a new table would answer 404 until PostgREST restarts.
  *
  * The ledger (created when missing, RLS on with no policies, service role only):
  *   file_name text primary key, checksum text, applied_at timestamptz, baseline boolean,
@@ -63,6 +77,9 @@ const MIGRATIONS_DIR = path.join(__dirname, '..', 'supabase', 'migrations');
 const FILE_PATTERN = /^\d{4}_[a-z0-9]+(?:_[a-z0-9]+)*\.sql$/;
 /** Advisory lock key for the runner itself ('kmig'), apart from the worker's job locks. */
 const RUNNER_LOCK = [0x6b6d6967, 1];
+/** How long to wait for another runner, and for a table other work holds (Postgres 55P03). */
+const LIMITS = Object.freeze({ lockMs: 5 * 60 * 1000, lockPollMs: 1000, tableMs: 3000, tries: 5, pauseMs: 4000 });
+const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 /**
  * Files that cannot run on every database, each with the later file that does its work there.
@@ -233,43 +250,106 @@ async function replacementFor(client, file, files, replaced) {
   return entry;
 }
 
-async function applyOne(client, file) {
-  const record = ['insert into public.schema_migrations (file_name, checksum) values ($1, $2)', [file.name, file.checksum]];
-  if (needsNoTransaction(file.sql)) {
-    for (const statement of splitStatements(file.sql)) await client.query(statement);
-    await client.query(...record);
-    return;
-  }
-  await client.query('begin');
-  try {
-    await client.query(file.sql);
-    await client.query(...record);
-    await client.query('commit');
-  } catch (err) {
-    await client.query('rollback').catch(() => {});
-    throw err;
+/**
+ * Runs `work` in a transaction that waits only a short time for a table other work holds, and
+ * tries again after a pause: while it waits, every new read of that table waits behind it.
+ */
+async function inTransaction(client, work, what, { out, sleep, limits }) {
+  for (let attempt = 1; ; attempt += 1) {
+    await client.query('begin');
+    try {
+      await client.query(`set local lock_timeout = '${limits.tableMs}ms'`);
+      await work();
+      await client.query('commit');
+      return;
+    } catch (err) {
+      await client.query('rollback').catch(() => {});
+      if (err.code !== '55P03') throw err;
+      if (attempt >= limits.tries) {
+        throw new Error(`other work held a table it needs, ${limits.tries} tries of ${limits.tableMs / 1000} s (${err.message}). Run it again at a quieter moment`);
+      }
+      out(`waiting ${what}: other work holds a table it needs; try ${attempt + 1} of ${limits.tries} in ${limits.pauseMs / 1000} s`);
+      await sleep(limits.pauseMs);
+    }
   }
 }
 
-/** Tables service_role cannot see into: no BYPASSRLS and no policy. Always none on Supabase. */
+async function applyOne(client, file, how) {
+  const record = ['insert into public.schema_migrations (file_name, checksum) values ($1, $2)', [file.name, file.checksum]];
+  if (needsNoTransaction(file.sql)) {
+    for (const statement of splitStatements(file.sql)) await client.query(statement);
+    const broken = await brokenIndexes(client);
+    if (broken.length) throw new Error(broken.join(' '));
+    await client.query(...record);
+    return;
+  }
+  await inTransaction(client, async () => {
+    await client.query(file.sql);
+    await client.query(...record);
+  }, file.name, how);
+}
+
+const BROKEN_SQL = `
+select quote_ident(c.relname) as index, i.indrelid::regclass::text as table
+from pg_index i join pg_class c on c.oid = i.indexrelid
+where not i.indisvalid and c.relnamespace = 'public'::regnamespace
+order by 1`;
+
+/** One line for each half-built index, with its repair, or []. */
+async function brokenIndexes(client) {
+  const { rows } = await client.query(BROKEN_SQL);
+  return rows.map((r) => {
+    // What a stopped `reindex concurrently` leaves beside the real index: nothing to rebuild.
+    const spare = /_cc(new|old)\d*"?$/.test(r.index);
+    return `Index ${r.index} on ${r.table} is half-built and never used (or another session is still building it). Repair it: ${spare ? 'drop' : 'reindex'} index concurrently public.${r.index};`;
+  });
+}
+
+/**
+ * Tables service_role cannot see into: no BYPASSRLS, and no policy for it that lets every command
+ * reach every row, whatever its name. Always none on Supabase.
+ */
 const CLOSED_SQL = `
-select c.relname as name from pg_class c
+select c.relname as name from pg_class c join pg_roles r on r.rolname = 'service_role'
 where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') and c.relrowsecurity
-  and exists (select 1 from pg_roles where rolname = 'service_role' and not rolbypassrls and not rolsuper)
-  and not exists (select 1 from pg_policy p where p.polrelid = c.oid and p.polname = 'service_role_all')
+  and not r.rolbypassrls and not r.rolsuper
+  and not exists (select 1 from pg_policy p where p.polrelid = c.oid and p.polpermissive
+    and r.oid = any(p.polroles) and p.polcmd = '*'
+    and pg_get_expr(p.polqual, p.polrelid) = 'true' and coalesce(pg_get_expr(p.polwithcheck, p.polrelid), 'true') = 'true')
 order by 1`;
 
 const closedTables = async (client) => (await client.query(CLOSED_SQL)).rows.map((r) => r.name);
 
-async function openToServiceRole(client, out) {
+async function openToServiceRole(client, how) {
   const names = await closedTables(client);
   for (const name of names) {
-    await client.query(`create policy service_role_all on public."${name.replace(/"/g, '""')}" for all to service_role using (true) with check (true)`);
+    const table = `public."${name.replace(/"/g, '""')}"`;
+    await inTransaction(client, async () => {
+      // One of this name that covers less is replaced.
+      await client.query(`drop policy if exists service_role_all on ${table}`);
+      await client.query(`create policy service_role_all on ${table} for all to service_role using (true) with check (true)`);
+    }, `a policy on ${table}`, how);
   }
-  if (names.length) out(`Gave service_role a policy on ${names.length} table(s): it does not hold BYPASSRLS here.`);
+  if (names.length) how.out(`Gave service_role a policy on ${names.length} table(s): it does not hold BYPASSRLS here.`);
 }
 
-async function cmdApply(client, files, out, replaced) {
+/** The runner's lock, asked for in short queries. False when another run held it all the time. */
+async function takeLock(client, { out, sleep, limits }) {
+  for (let waited = 0; ; waited += limits.lockPollMs) {
+    const { rows } = await client.query('select pg_try_advisory_lock($1::int, $2::int) as locked', RUNNER_LOCK);
+    if (rows[0] && rows[0].locked === true) return true;
+    if (waited >= limits.lockMs) return false;
+    if (!waited) out(`Another migration run is at work on this database; waiting up to ${limits.lockMs / 60000} minutes.`);
+    await sleep(limits.lockPollMs);
+  }
+}
+
+/** Asks PostgREST to read the tables again, and says so only when it could not be asked. */
+const tellPostgrest = (client, out) => client.query("notify pgrst, 'reload schema'")
+  .catch((err) => out(`Note: PostgREST could not be told about the change (${err.message}); restart it.`));
+
+async function cmdApply(client, files, replaced, how) {
+  const { out } = how;
   const rows = await ledgerRows(client);
   const { changed, missing } = drift(files, rows);
   if (changed.length) {
@@ -287,10 +367,16 @@ async function cmdApply(client, files, out, replaced) {
     out('  node scripts/migrate.js --baseline <the last file it already has>');
     return 1;
   }
+  const broken = await brokenIndexes(client);
+  if (broken.length) {
+    broken.forEach((line) => out(line));
+    out('Refusing to apply: repair the index(es) above, then run again.');
+    return 1;
+  }
   const done = new Set(rows.map((r) => r.file_name));
   const pending = files.filter((f) => !done.has(f.name));
   if (!pending.length) {
-    await openToServiceRole(client, out);
+    await openToServiceRole(client, how);
     out('Nothing to apply: every migration is recorded.');
     return 0;
   }
@@ -305,11 +391,12 @@ async function cmdApply(client, files, out, replaced) {
           [file.name, file.checksum, entry.by],
         );
       } else {
-        await applyOne(client, file);
+        await applyOne(client, file, how);
       }
     } catch (err) {
       out(`FAILED ${file.name}: ${err.message}`);
       out(`Nothing was recorded for ${file.name}. Fix it, then run again.`);
+      await tellPostgrest(client, out); // files before it may have been applied
       return 1;
     }
     if (entry) {
@@ -319,7 +406,8 @@ async function cmdApply(client, files, out, replaced) {
       out(`applied ${file.name}`);
     }
   }
-  await openToServiceRole(client, out);
+  await openToServiceRole(client, how);
+  await tellPostgrest(client, out);
   out(`Applied ${pending.length - skipped} migration(s)${skipped ? `, recorded ${skipped} as replaced` : ''}.`);
   return 0;
 }
@@ -385,6 +473,11 @@ async function cmdStatus(client, files, out) {
     out(`The later file is no longer in the folder for ${orphaned.join(', ')}.`);
     return 1;
   }
+  const broken = await brokenIndexes(client);
+  if (broken.length) {
+    broken.forEach((line) => out(line));
+    return 1;
+  }
   const closed = await closedTables(client);
   if (closed.length) {
     out(`service_role sees no rows in: ${closed.join(', ')}. Run node scripts/migrate.js.`);
@@ -406,6 +499,8 @@ async function run({
   replaced = REPLACED,
   source = process.env,
   out = (line) => console.log(line),
+  sleep = pause,
+  limits = LIMITS,
 } = {}) {
   const args = parseArgs(argv);
   if (args.mode === 'help') {
@@ -440,17 +535,24 @@ async function run({
     out(`Could not connect: ${err.message}`);
     return 1;
   }
+  const how = { out, sleep, limits };
+  let locked = false;
   try {
-    await client.query('select pg_advisory_lock($1::int, $2::int)', RUNNER_LOCK);
+    locked = await takeLock(client, how);
+    if (!locked) {
+      out(`Stopped: another migration run has held the lock for ${limits.lockMs / 60000} minutes. This one did nothing.`);
+      out("If none should be running, find it: select pid, application_name, state from pg_stat_activity where application_name = 'koott-migrate';");
+      return 1;
+    }
     await client.query(LEDGER_SQL);
     if (args.mode === 'status') return await cmdStatus(client, files, out);
     if (args.mode === 'baseline') return await cmdBaseline(client, files, args.baseline, out);
-    return await cmdApply(client, files, out, replaced);
+    return await cmdApply(client, files, replaced, how);
   } catch (err) {
     out(`Failed: ${err.message}`);
     return 1;
   } finally {
-    await client.query('select pg_advisory_unlock($1::int, $2::int)', RUNNER_LOCK).catch(() => {});
+    if (locked) await client.query('select pg_advisory_unlock($1::int, $2::int)', RUNNER_LOCK).catch(() => {});
     await client.end().catch(() => {});
   }
 }
@@ -466,6 +568,9 @@ module.exports = {
   FILE_PATTERN,
   LEDGER_SQL,
   REPLACED,
+  LIMITS,
+  CLOSED_SQL,
+  BROKEN_SQL,
   MIGRATIONS_DIR,
 };
 

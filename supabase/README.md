@@ -12,8 +12,8 @@ ledger table `public.schema_migrations` (file name, SHA-256 of the file, time ap
 
 | Command | What it does |
 |---|---|
-| `node scripts/migrate.js` | Applies, in file-name order, every file not in the ledger, each in its own transaction with its ledger row. A file with a `concurrently` statement (0024) runs statement by statement outside a transaction. On a failure it names the file, records nothing for it and exits 1; with nothing new it exits 0. It refuses a database that has tables but an empty ledger (baseline it first) and refuses to run while an applied file has changed. |
-| `node scripts/migrate.js --status` | Lists applied, replaced and pending files; exits 1 when an applied file no longer matches its checksum, or a replaced file's later file is gone. |
+| `node scripts/migrate.js` | Applies, in file-name order, every file not in the ledger, each in its own transaction with its ledger row. A file with a `concurrently` statement (0024) runs statement by statement outside a transaction. On a failure it names the file, records nothing for it and exits 1; with nothing new it exits 0. It refuses a database that has tables but an empty ledger (baseline it first) and refuses to run while an applied file has changed, or an index is half-built. Two runs at once are safe: the second waits for the first. A file waits at most 3 seconds for a table that other work holds, then tries again. |
+| `node scripts/migrate.js --status` | Lists applied, replaced and pending files; exits 1 when an applied file no longer matches its checksum, a replaced file's later file is gone, an index is half-built (it names the repair), or `service_role` cannot see a table. |
 | `node scripts/migrate.js --baseline <file>` | For a database that already has migrations: records every file up to and including `<file>` as applied, without running any. Only on an empty ledger, so once per database, at the last file that database already has. |
 | `--allow-production` | Needed when `DATABASE_URL` names a production Supabase project (`config/env.js` `PRODUCTION_SUPABASE_REFS`). Only the user runs that (AD-22). |
 
@@ -34,6 +34,12 @@ with the commands.
 `node deploy/local-aws/stack.js start` does both on a Postgres and PostgREST of its own on this
 Mac (`remove` takes them away), and `node deploy/local-aws/prove.js` proves, from empty, that the
 result matches Supabase. koott-b reaches that PostgREST through `DATABASE_API_URL`.
+`deploy/local-aws/compare/compare.js` then runs every query koott-b has on both and compares the
+answers.
+
+**Before a new migration is applied to any database that is kept**, run
+`node deploy/local-aws/prove.js` (about two minutes, needs Docker and the Supabase CLI's image) and
+see `All passed`. The Jest tests use a stand-in for the database: they read the SQL but cannot run it.
 
 **Rules for migration files** (`npm run check:migrations` fails CI on the first three):
 
@@ -48,7 +54,8 @@ result matches Supabase. koott-b reaches that PostgREST through `DATABASE_API_UR
 - An applied file never changes (the ledger keeps its checksum); a fix is a new file.
 - Plain Postgres and the roles `anon`, `authenticated`, `service_role` only; no `storage.*`,
   `auth.*` or Supabase-only extensions (AD-16).
-- After a schema change the API needs `notify pgrst, 'reload schema';` (end the file with it).
+- After a schema change PostgREST has to read the tables again: the runner tells it at the end of a
+  run. A file still ends with `notify pgrst, 'reload schema';`, for when it is run by hand.
 
 Each database is baselined once, before the runner is first used on it:
 `--baseline <the last file it has>`, then `node scripts/migrate.js` applies the rest.

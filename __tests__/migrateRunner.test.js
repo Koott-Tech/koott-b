@@ -180,3 +180,81 @@ describe('scripts/migrate.js applies from a ledger', () => {
     expect(names.some((n) => n.startsWith('_'))).toBe(false);
   });
 });
+
+describe('beside other work (story 1.2)', () => {
+  const LIMITS = { lockMs: 3000, lockPollMs: 1000, tableMs: 3000, tries: 3, pauseMs: 4000 };
+  const beside = async (opts, files, argv = []) => {
+    const fake = createFakeDb(opts);
+    const slept = [];
+    const lines = [];
+    const code = await run({
+      argv, connectionString: URL_LOCAL, dir: tempMigrations(files), Client: fake.Client, out: (l) => lines.push(l), limits: LIMITS, sleep: async (ms) => { slept.push(ms); },
+    });
+    return { code, text: lines.join('\n'), db: fake.db, slept, ledger: fake.db.ledger.map((r) => r.file_name) };
+  };
+
+  test('another runner at work: asks again and again, never waiting inside a query, then runs', async () => {
+    const r = await beside({ lockBusy: 2 }, { '0001_a.sql': 'select 1;' });
+    expect(r).toMatchObject({ code: 0, slept: [1000, 1000], ledger: ['0001_a.sql'] });
+    expect(r.text.match(/Another migration run is at work/g)).toHaveLength(1);
+    expect(r.db).toMatchObject({ lockAsks: 3, unlocks: 1 });
+  });
+
+  test.each([[[]], [['--status']]])('another runner that never ends: stops with a clear message, having done nothing (%j)', async (argv) => {
+    const r = await beside({ lockBusy: Infinity }, { '0001_a.sql': 'select 1;' }, argv);
+    expect(r).toMatchObject({ code: 1, ledger: [], slept: [1000, 1000, 1000] });
+    expect(r.text).toMatch(/Stopped: another migration run has held the lock for .* This one did nothing\./);
+    expect(r.text).toMatch(/pg_stat_activity/);
+    expect([r.db.executed, r.db.ledgerExists, r.db.unlocks]).toEqual([[], false, undefined]);
+  });
+
+  test('a file in a transaction waits 3 s at most for a table, and tries again', async () => {
+    const r = await beside({ held: 2 }, { '0001_a.sql': 'alter table a HELD_HERE;' });
+    expect(r).toMatchObject({ code: 0, slept: [4000, 4000], ledger: ['0001_a.sql'] });
+    expect(r.db.lockTimeouts).toEqual(Array(3).fill({ sql: "set local lock_timeout = '3000ms'", inTx: true }));
+    expect(r.text).toMatch(/waiting 0001_a\.sql: .*try 2 of 3 in 4 s/);
+  });
+
+  test('a table that stays held: names the file, records nothing for it, exits 1', async () => {
+    const r = await beside({ held: Infinity }, { '0001_a.sql': 'alter table a HELD_HERE;', '0002_b.sql': 'select 2;' });
+    expect(r).toMatchObject({ code: 1, ledger: [], slept: [4000, 4000] });
+    expect(r.text).toMatch(/FAILED 0001_a\.sql: other work held a table it needs, 3 tries of 3 s/);
+    expect(r.db.executed.map((e) => e.sql)).not.toContain('select 2;');
+  });
+
+  test('another error is not tried again', async () => {
+    const r = await beside({}, { '0001_a.sql': 'FAIL_HERE;' });
+    expect(r).toMatchObject({ code: 1, slept: [] });
+    expect(r.db.executed).toHaveLength(1);
+  });
+
+  const INDEX = { '0001_i.sql': 'create index concurrently if not exists a_idx on a (b);' };
+  test('a `concurrently` file has no such limit', async () => {
+    const r = await beside({}, INDEX);
+    expect([r.code, r.db.lockTimeouts]).toEqual([0, undefined]);
+  });
+
+  test('a half-built index stops a run before anything and --status, and names its repair', async () => {
+    for (const argv of [[], ['--status']]) {
+      const r = await beside({ invalid: ['a_idx', 'b_idx_ccnew1'] }, INDEX, argv); // eslint-disable-line no-await-in-loop
+      expect(r).toMatchObject({ code: 1, ledger: [] });
+      expect(r.db.executed).toEqual([]);
+      expect(r.text).toMatch(/Index a_idx on public\.a is half-built.*Repair it: reindex index concurrently public\.a_idx;/);
+      expect(r.text).toMatch(/Repair it: drop index concurrently public\.b_idx_ccnew1;/); // left by a stopped reindex
+    }
+  });
+
+  test('a file that leaves a half-built index is not recorded', async () => {
+    const r = await beside({ breaks: { a_idx: 'a_idx' } }, INDEX);
+    expect(r).toMatchObject({ code: 1, ledger: [] });
+    expect(r.text).toMatch(/FAILED 0001_i\.sql: Index a_idx/);
+  });
+
+  test('tells PostgREST after it applied something, a failed run too, and not when there was nothing to do', async () => {
+    const told = (r) => r.db.told;
+    const files = { '0001_a.sql': 'select 1;' };
+    expect(told(await beside({}, files))).toEqual([{ inTx: false }]);
+    expect(told(await beside({}, { ...files, '0002_b.sql': 'FAIL_HERE;' }))).toEqual([{ inTx: false }]);
+    expect(told(await beside({}, {}))).toBeUndefined();
+  });
+});

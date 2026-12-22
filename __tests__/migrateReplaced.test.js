@@ -6,7 +6,7 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { run, readMigrations, REPLACED, LEDGER_SQL } = require('../scripts/migrate');
+const { run, readMigrations, REPLACED, LEDGER_SQL, CLOSED_SQL } = require('../scripts/migrate');
 const { createFakeDb, tempMigrations } = require('./support/fakeMigrationDb.cjs');
 
 const CONDITION = 'select old_cannot_run as holds';
@@ -112,6 +112,11 @@ describe('service_role without BYPASSRLS', () => {
     expect((await go(fake, dir, ['--status'])).code).toBe(0);
     await go(fake, dir);
     expect(fake.db.policies).toHaveLength(2);
+  });
+
+  it('asks for a policy of service_role itself, on every command and row, and only without BYPASSRLS', () => {
+    ['not r.rolbypassrls', 'r.oid = any(p.polroles)', "p.polcmd = '*'", 'p.polpermissive', "pg_get_expr(p.polqual, p.polrelid) = 'true'"].forEach((part) => expect(CLOSED_SQL).toContain(part));
+    expect(CLOSED_SQL).not.toContain('polname');
   });
 
   it('with it (Supabase), nothing is added', async () => {

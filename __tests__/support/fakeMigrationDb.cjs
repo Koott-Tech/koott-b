@@ -2,13 +2,16 @@
  * A fake `pg` Client for scripts/migrate.js (story 13.4c): one in-memory database with a
  * ledger table, transactions (begin / commit / rollback) and a log of every statement run,
  * marked with whether it ran inside a transaction. SQL containing FAIL_HERE throws, as a
- * broken migration would. `answers` maps a replaced-by condition's SQL to its rows.
+ * broken migration would. `answers` maps a replaced-by condition's SQL to its rows. `lockBusy`:
+ * how many asks for the runner's lock find it taken. `held`: how many times a file with HELD_HERE
+ * meets a table other work holds. `invalid`: half-built indexes; a statement named in `breaks`
+ * adds one.
  */
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-function createFakeDb({ tables = 0, ledger = [], answers = {}, closed = [] } = {}) {
+function createFakeDb({ tables = 0, ledger = [], answers = {}, closed = [], lockBusy = 0, held = 0, invalid = [], breaks = {} } = {}) {
   const db = {
     ledgerExists: ledger.length > 0,
     ledger: ledger.map((r) => ({ applied_at: new Date('2026-12-01T00:00:00Z'), baseline: false, ...r })),
@@ -31,7 +34,18 @@ function createFakeDb({ tables = 0, ledger = [], answers = {}, closed = [] } = {
 
     async query(sql, params = []) {
       const text = String(sql).trim();
-      if (/pg_advisory_(un)?lock/.test(text)) return { rows: [{}] };
+      if (/pg_try_advisory_lock/.test(text)) {
+        db.lockAsks = (db.lockAsks || 0) + 1;
+        const locked = lockBusy <= 0;
+        lockBusy -= 1;
+        return { rows: [{ locked }] };
+      }
+      if (/pg_advisory_unlock/.test(text)) { db.unlocks = (db.unlocks || 0) + 1; return { rows: [{}] }; }
+      if (/pg_advisory/.test(text)) throw new Error('the runner waited for its lock inside a query');
+      if (/not i\.indisvalid/.test(text)) return { rows: invalid.map((name) => ({ index: name, table: 'public.a' })) };
+      // The runner's own word to PostgREST, apart from the files' statements.
+      if (text === "notify pgrst, 'reload schema'") { db.told = [...(db.told || []), { inTx: this.tx !== null }]; return { rows: [] }; }
+      if (/^set local lock_timeout/.test(text)) { db.lockTimeouts = [...(db.lockTimeouts || []), { sql: text, inTx: this.tx !== null }]; return { rows: [] }; }
       if (/create table if not exists public\.schema_migrations/.test(text)) {
         db.ledgerExists = true;
         return { rows: [] };
@@ -40,7 +54,8 @@ function createFakeDb({ tables = 0, ledger = [], answers = {}, closed = [] } = {
         return { rows: [...db.ledger].sort((a, b) => (a.file_name < b.file_name ? -1 : 1)).map((r) => ({ ...r })) };
       }
       // Tables service_role cannot see into (no BYPASSRLS, no policy): `closed`.
-      if (/polname = 'service_role_all'/.test(text)) return { rows: closed.map((name) => ({ name })) };
+      if (/from pg_policy/.test(text)) return { rows: closed.map((name) => ({ name })) };
+      if (/^drop policy if exists service_role_all/.test(text)) return { rows: [] };
       if (/^create policy service_role_all/.test(text)) {
         db.policies = [...(db.policies || []), text];
         closed = closed.filter((name) => !text.includes(`public."${name}"`));
@@ -66,6 +81,11 @@ function createFakeDb({ tables = 0, ledger = [], answers = {}, closed = [] } = {
         return { rows: [] };
       }
       db.executed.push({ sql: text, inTx: this.tx !== null });
+      if (/HELD_HERE/.test(text) && held > 0) {
+        held -= 1;
+        throw Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' });
+      }
+      Object.keys(breaks).filter((part) => text.includes(part)).forEach((part) => { invalid = [...invalid, breaks[part]]; });
       if (/FAIL_HERE/.test(text)) throw new Error('syntax error at or near "FAIL_HERE"');
       return { rows: [] };
     }
