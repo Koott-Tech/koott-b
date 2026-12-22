@@ -20,6 +20,7 @@
 
 require('dotenv').config();
 const path = require('path');
+require('./footer/footerData').stopOnProduction(); // never production; before any client
 const { supabaseAdmin } = require('../config/supabase');
 
 const DOMAIN = '@therapists.koott.invalid';

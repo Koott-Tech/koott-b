@@ -24,6 +24,7 @@
  */
 
 require('dotenv').config();
+require('./footer/footerData').stopOnProduction(); // never production; before any client
 const { supabaseAdmin } = require('../config/supabase');
 const { hashPassword, comparePassword } = require('../utils/helpers');
 const { validatePassword } = require('../utils/passwordPolicy');

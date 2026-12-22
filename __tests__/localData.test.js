@@ -37,9 +37,11 @@ describe('requirement 6: a laptop runs on local data only', () => {
   it.each(['test', 'staging', 'development'])('NODE_ENV=%s with a production project ref is refused', (nodeEnv) => {
     const env = loadEnv();
     const [ref] = env.KNOWN_PRODUCTION_SUPABASE_REFS;
-    const problems = env.check({ ...REQUIRED_OK, NODE_ENV: nodeEnv, SUPABASE_URL: `https://${ref}.supabase.co` });
+    // staging is no longer a NODE_ENV word (story 1.4), so it is named as well.
+    const check = (vars) => env.check(vars).filter((p) => !(nodeEnv === 'staging' && p.name === 'NODE_ENV'));
+    const problems = check({ ...REQUIRED_OK, NODE_ENV: nodeEnv, SUPABASE_URL: `https://${ref}.supabase.co` });
     expect(problems).toEqual([{ name: 'SUPABASE_URL', problem: expect.stringMatching(/production Supabase project/) }]);
-    const pooled = env.check({ ...REQUIRED_OK, NODE_ENV: nodeEnv, DATABASE_URL: `postgresql://postgres.${ref}:pw@aws-0-ap-south-1.pooler.supabase.com:6543/postgres` });
+    const pooled = check({ ...REQUIRED_OK, NODE_ENV: nodeEnv, DATABASE_URL: `postgresql://postgres.${ref}:pw@aws-0-ap-south-1.pooler.supabase.com:6543/postgres` });
     expect(pooled.map((p) => p.name)).toEqual(['DATABASE_URL']);
   });
 

@@ -24,6 +24,7 @@ async function main() {
     process.exit(1);
   }
   process.stdout.write(`Target: ${target}\n`);
+  require('../config/supabase'); // a missing setting stops here, by name
   if (!process.argv.includes('--check')) {
     const made = await storage.ensureBucket(VOICE_BUCKET, { public: true, allowedMimeTypes: Object.keys(AUDIO_TYPES), fileSizeLimit: MAX_AUDIO_BYTES });
     if (made.error) {

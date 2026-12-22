@@ -15,6 +15,7 @@ require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
+require('./footer/footerData').stopOnProduction(); // never production; before any client
 const { supabaseAdmin } = require('../config/supabase');
 
 const randomPassword = () => crypto.randomBytes(12).toString('base64url');

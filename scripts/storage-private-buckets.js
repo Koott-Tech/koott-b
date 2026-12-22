@@ -35,6 +35,7 @@ async function main() {
   }
   const check = process.argv.includes('--check');
   process.stdout.write(`Target: ${target}\n`);
+  require('../config/supabase'); // a missing setting stops here, by name
   for (const bucket of BUCKETS) {
     // eslint-disable-next-line no-await-in-loop
     const res = check ? await storage.getBucket(bucket) : await storage.setBucketPrivate(bucket);

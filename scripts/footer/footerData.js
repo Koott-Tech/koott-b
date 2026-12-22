@@ -32,8 +32,9 @@ const countLinks = (f) => [...(f.columns || []), ...(f.lowerColumns || [])].redu
 
 /**
  * Refusal reason if this run points at production, else null: a production ref in the arguments
- * or any address setting (wix-backup/load.js's check, then config/env.js's wider one), or
- * KOOTT_ENV=production, whatever the address (story 1.4).
+ * or any address setting (wix-backup/load.js's check, then config/env.js's wider one),
+ * KOOTT_ENV=production whatever the address, or settings that do not say what the target is, as
+ * scripts/migrate.js refuses them (story 1.4).
  */
 function productionRefusal(argv = process.argv, env = process.env) {
   const ref = productionRefIn(argv, env);
@@ -43,7 +44,23 @@ function productionRefusal(argv = process.argv, env = process.env) {
   if (!environment && String(env.KOOTT_ENV || '').trim()) return 'KOOTT_ENV is not local, demo, staging or production.';
   const refs = settings.productionSupabaseRefs(env);
   const named = [...settings.atProduction(env), ...(argv.some((a) => settings.productionRefIn(a, refs)) ? ['an argument'] : [])];
-  return named.length ? `${named.join(', ')} names a production Supabase project. Production is never a target.` : null;
+  if (named.length) return `${named.join(', ')} names a production Supabase project. Production is never a target.`;
+  if (settings.needsKoottEnv(env)) return 'KOOTT_ENV is not set, and NODE_ENV is not development or test.';
+  const set = settings.DATA_SETTINGS.filter((name) => String(env[name] || '').trim());
+  if (environment === 'local') {
+    const away = set.filter((name) => !settings.isLocalStack(env[name], env));
+    return away.length ? `KOOTT_ENV is local, but ${away.join(', ')} is not on this machine or a container named in LOCAL_SERVICE_HOSTS.` : null;
+  }
+  const unknown = environment ? [] : set.filter((name) => !settings.isThisMachine(env[name]) && !settings.isSupabase(env[name]));
+  return unknown.length ? `${unknown.join(', ')} is remote and nothing says what it is. Set KOOTT_ENV.` : null;
 }
 
-module.exports = { DEFAULT_JSON, validateFooter, loadFooter, countLinks, productionRefusal };
+/** For the top of a seed script, after dotenv and before any client: stops it on production. */
+function stopOnProduction(argv = process.argv, env = process.env) {
+  const refusal = productionRefusal(argv, env);
+  if (!refusal) return;
+  process.stderr.write(`Refusing to run: ${refusal} Nothing done.\n`);
+  process.exit(1);
+}
+
+module.exports = { DEFAULT_JSON, validateFooter, loadFooter, countLinks, productionRefusal, stopOnProduction };

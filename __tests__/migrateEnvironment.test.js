@@ -94,6 +94,30 @@ describe('refused before connecting, whatever the mode', () => {
   });
 });
 
+describe('the host and user pg would fill in from its own PG* settings', () => {
+  const before = { ...process.env };
+  beforeEach(() => Object.assign(process.env, { PGHOST: `db.${REF}.supabase.co`, PGUSER: `postgres.${REF}` }));
+  afterEach(() => ['PGHOST', 'PGUSER'].forEach((k) => (before[k] === undefined ? delete process.env[k] : Object.assign(process.env, { [k]: before[k] }))));
+
+  test.each([
+    ['no host', 'postgresql:///postgres'],
+    ['a user but no host', `postgresql://app:${SECRET}@/postgres`],
+    ['the pooler with no user', 'postgresql://aws-0-ap-south-1.pooler.supabase.com:5432/postgres'],
+    ['this machine with no user', 'postgresql://127.0.0.1/postgres'],
+  ])('%s is refused, even with the flag', async (_, url) => {
+    const expected = /^Target: \(unreadable DATABASE_URL\)\nRefusing: DATABASE_URL: (must name a host and a user|not a postgres:\/\/ URL)/;
+    await refused(url, LAPTOP_ENV, [], expected);
+    await refused(url, { NODE_ENV: 'production', KOOTT_ENV: 'demo' }, FLAG, expected);
+    await refused(url, { NODE_ENV: 'production', KOOTT_ENV: 'local' }, FLAG, expected);
+  });
+  test('a full URL runs as before', () => allowed(LAPTOP, LAPTOP_ENV));
+  test('a project named in PGOPTIONS needs the flag, like one in the URL', async () => {
+    const vars = { ...LAPTOP_ENV, PGOPTIONS: `reference=${REF}` };
+    await refused(DEMO_POOLER, vars, [], /DATABASE_URL names a production/);
+    await refused(DEMO_POOLER, { ...vars, KOOTT_ENV: 'demo' }, FLAG, /KOOTT_ENV does not say production/);
+  });
+});
+
 describe('still runs', () => {
   test("the laptop's .env on 127.0.0.1", () => allowed(LAPTOP, LAPTOP_ENV));
   test('the Mac on the demo pooler, development and no KOOTT_ENV', () => allowed(DEMO_POOLER, LAPTOP_ENV));
@@ -115,6 +139,19 @@ test('the target line shows the host pg really connects to', () => {
 });
 
 test.each([
+  ['postgresql://app:4417/hidden-word-9@db.example.invalid:5432/koott'],
+  ['postgresql://app:4417?hidden-word-9@db.example.invalid/koott'],
+  ['postgresql://app:4417#hidden-word-9@db.example.invalid/koott'],
+  ['postgresql://app:441 7/hidden-word-9@db.example.invalid/koott'],
+  [' postgresql://app:4417-hidden-word-9@127.0.0.1:5432/koott'],
+])('no part of a badly written password is printed', async (url) => {
+  expect(describeTarget(url)).toBe('(unreadable DATABASE_URL)');
+  const { code, text } = await go(url, LAPTOP_ENV, FLAG, NeverConnect);
+  expect([code, /4417|441|hidden-word/.test(text)]).toEqual([1, false]);
+});
+
+test.each([
+  ['a database with no host, PGHOST set', { KOOTT_ENV: 'demo', DATABASE_URL: 'postgresql:///postgres', PGHOST: `db.${REF}.supabase.co`, PGUSER: 'postgres' }, FLAG, /Refusing: DATABASE_URL: must name a host/],
   ['no approval', { KOOTT_ENV: 'production' }, [], /Refusing: KOOTT_ENV is production/],
   ['a bypass on', { KOOTT_ENV: 'production', PHONE_OTP_ANY_NUMBER: 'on' }, FLAG, /Refusing: PHONE_OTP_ANY_NUMBER/],
   ['no name', {}, FLAG, /Refusing: KOOTT_ENV is not set/],

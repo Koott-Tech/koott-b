@@ -26,6 +26,7 @@
 require('dotenv').config();
 const fs = require('fs');
 const path = require('path');
+require('./footer/footerData').stopOnProduction(); // never production; before any client
 const { supabaseAdmin } = require('../config/supabase');
 
 const DATA_DIR = process.env.WIX_IMPORT_DIR || path.join(__dirname, 'wix-import-data');

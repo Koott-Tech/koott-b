@@ -16,6 +16,7 @@
  */
 
 require('dotenv').config();
+require('./footer/footerData').stopOnProduction(); // never production; before any client
 const { supabaseAdmin } = require('../config/supabase');
 
 const domainArg = process.argv.indexOf('--domain');

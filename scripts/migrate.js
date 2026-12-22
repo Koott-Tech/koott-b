@@ -32,7 +32,9 @@
  *       local, demo or staging, even with the flag; KOOTT_ENV=production with a phone code bypass
  *       on; NODE_ENV=production without KOOTT_ENV; KOOTT_ENV=local with a database that is not on
  *       this machine or in LOCAL_SERVICE_HOSTS; and, without KOOTT_ENV, a remote database that is
- *       not Supabase, because nothing says what it is.
+ *       not Supabase, because nothing says what it is. Also a DATABASE_URL without a host or a
+ *       user: pg would take them from PGHOST and PGUSER. It cannot see that 127.0.0.1 is a tunnel
+ *       to production.
  *   - Two runners at once: the second waits on an advisory lock, then sees the first's rows.
  *
  * The ledger (created when missing, RLS on with no policies, service role only):
@@ -41,6 +43,7 @@
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
+const ConnectionParameters = require('pg/lib/connection-parameters');
 const env = require('../config/env');
 
 const MIGRATIONS_DIR = path.join(__dirname, '..', 'supabase', 'migrations');
@@ -83,14 +86,13 @@ function splitStatements(sql) {
 
 const needsNoTransaction = (sql) => /\bconcurrently\b/i.test(sql);
 
-/** host:port/database of a Postgres URL, without user or password. */
+/** host:port/database that pg will connect to, without user or password. */
 function describeTarget(connectionString) {
+  // A URL with a mistake in it can hold part of the password where the host or database goes.
+  if (env.postgresProblem(connectionString)) return '(unreadable DATABASE_URL)';
   try {
-    const u = new URL(connectionString);
-    const db = decodeURIComponent(u.pathname.replace(/^\//, '')) || 'postgres';
-    // pg connects to ?host= / ?port= when the URL has them.
-    const last = (name) => u.searchParams.getAll(name).pop();
-    return `${last('host') || u.hostname}:${last('port') || u.port || 5432}/${db}`;
+    const { host, port, database, user } = new ConnectionParameters({ connectionString });
+    return `${host}:${port}/${database === user && new URL(connectionString).pathname.length < 2 ? '(the default database)' : database}`;
   } catch (_) {
     return '(unreadable DATABASE_URL)';
   }
@@ -99,22 +101,23 @@ function describeTarget(connectionString) {
 /** The production project ref DATABASE_URL names, if any (host or pooler user). */
 const productionRefIn = (connectionString, refs) => env.productionRefIn(connectionString, refs);
 
-const isSupabaseHost = (host) => /\.supabase\.(co|com)$/.test(host);
-
 /**
  * Why this run may not touch the database, or [] (story 1.4). `source` is the settings
  * (process.env). Names settings, never a value.
  */
 function refusals({ connectionString, productionRefs = [], allowProduction = false, source = process.env }) {
+  const unreadable = env.postgresProblem(connectionString);
+  if (unreadable) return [`DATABASE_URL: ${unreadable}.`];
   const environment = env.koottEnv(source);
   if (!environment && String(source.KOOTT_ENV || '').trim()) return ['KOOTT_ENV is not local, demo, staging or production. Fix it.'];
   if (env.needsKoottEnv(source)) {
     return ['KOOTT_ENV is not set, and NODE_ENV is not development or test. Set KOOTT_ENV to local, demo, staging or production.'];
   }
   // The built-in refs always count, whatever the caller passes.
-  const ref = productionRefIn(connectionString, [...productionRefs, ...env.productionSupabaseRefs(source)]);
+  const named = env.atProduction({ ...source, DATABASE_URL: connectionString });
+  const ref = named.includes('DATABASE_URL') || Boolean(productionRefIn(connectionString, productionRefs));
   if (environment && environment !== 'production') {
-    const names = [...new Set([...(ref ? ['DATABASE_URL'] : []), ...env.atProduction({ ...source, DATABASE_URL: connectionString })])];
+    const names = [...new Set([...(ref ? ['DATABASE_URL'] : []), ...named])];
     if (names.length) return [`${names.join(', ')} names a production Supabase project, but KOOTT_ENV does not say production. Fix one of them; --allow-production does not change this.`];
   }
   const out = [];
@@ -130,7 +133,7 @@ function refusals({ connectionString, productionRefs = [], allowProduction = fal
   if (environment === 'local' && !env.isLocalStack(connectionString, source)) {
     out.push('KOOTT_ENV is local, but DATABASE_URL is not on this machine or a container named in LOCAL_SERVICE_HOSTS.');
   }
-  if (!environment && !ref && !env.isThisMachine(connectionString) && !env.hostsOf(connectionString).every(isSupabaseHost)) {
+  if (!environment && !ref && !env.isThisMachine(connectionString) && !env.isSupabase(connectionString)) {
     out.push('DATABASE_URL is a remote database and nothing says which one. Set KOOTT_ENV to demo, staging or production.');
   }
   return out;
@@ -310,6 +313,10 @@ async function run({
   if (args.problems.length) {
     args.problems.forEach((p) => out(p));
     out(USAGE);
+    return 1;
+  }
+  if (!connectionString && String(source.DATABASE_URL || '').trim()) {
+    out(`Refusing: DATABASE_URL: ${env.postgresProblem(source.DATABASE_URL) || 'not used'}.`);
     return 1;
   }
   if (!connectionString) {

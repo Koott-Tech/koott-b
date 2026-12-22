@@ -18,6 +18,7 @@
  */
 
 require('dotenv').config();
+require('./footer/footerData').stopOnProduction(); // never production; before any client
 const { supabaseAdmin } = require('../config/supabase');
 
 const DEMO_MARK = 'DEMO PROFILE —';

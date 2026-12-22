@@ -12,9 +12,9 @@
  * The secret is LISTING_WEBHOOK_SECRET from .env (the same value koott-b checks).
  */
 require('dotenv').config();
-const { supabaseAdmin: sb } = require('../config/supabase');
 
 (async () => {
+  const { supabaseAdmin: sb } = require('../config/supabase');
   if (process.argv.includes('--off')) {
     const { error } = await sb.from('internal_webhooks').delete().eq('name', 'listing_changed');
     if (error) throw error;

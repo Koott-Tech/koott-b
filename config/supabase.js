@@ -10,8 +10,12 @@
  *   supabaseAdmin.from() / .rpc()  go to the database API
  *   supabaseAdmin's storage        goes to file storage (through utils/storage)
  *   supabase.auth                  goes to the sign-in service
- * Each client then holds only its own key and calls only its own API: anything else asked of it
- * (a table read on the sign-in client, say) is refused here, before a request is made.
+ * Each client then holds only its own key and calls only its own API over HTTP: anything else
+ * asked of it (a table read on the sign-in client, say) is refused here, before a request is made.
+ * Realtime is not covered, and nothing in koott-b uses it: its socket does not go through this
+ * fetch, and would open on the client's own address with the client's own key.
+ *
+ * No call follows a redirect: fetch would carry the `apikey` header to the new host.
  */
 const env = require('../config/env');
 const { createClient } = require('@supabase/supabase-js');
@@ -25,20 +29,26 @@ if (addressProblems.length) throw new Error(env.describe(addressProblems));
 // Prefers the shared NEXT_PUBLIC_* env vars so frontend and backend use the same Supabase
 // project; falls back to the backend-only SUPABASE_* vars.
 const { database, files, auth } = env.serviceAddresses();
-if (!database.url || !files.url || !auth.url || !auth.key) {
-  throw new Error('Missing Supabase environment variables');
+const missing = [
+  [database.url && files.url && auth.url, 'SUPABASE_URL'],
+  [auth.key, 'SUPABASE_ANON_KEY'],
+  [database.key && files.key, 'SUPABASE_SERVICE_ROLE_KEY'],
+].filter(([value]) => !value).map(([, name]) => name);
+if (missing.length) {
+  throw new Error(`Missing Supabase environment variables: ${missing.join(', ')}`);
 }
 
 // Every Supabase call gives up after SUPABASE_TIMEOUT_MS (default 20 s; file storage 2 min):
 // without it a slow database kept each request — and the browser — waiting indefinitely.
 const TIMEOUT_MS = env.SUPABASE_TIMEOUT_MS;
-const send = (input, init, { url, files }) => {
-  const ms = files ? Math.max(TIMEOUT_MS, 120000) : TIMEOUT_MS;
+const send = (input, init, { url, files: slow }) => {
+  const ms = slow ? Math.max(TIMEOUT_MS, 120000) : TIMEOUT_MS;
   const signal = init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms);
-  if (!dbTiming.ENABLED) return fetch(input, { ...init, signal });
+  const options = { ...init, signal, redirect: 'error' };
+  if (!dbTiming.ENABLED) return fetch(input, options);
   const started = performance.now();
   const what = `${(init.method || 'GET').toUpperCase()} ${url.replace(/^https?:\/\/[^/]+\/(rest|storage|auth)\/v1\//, '$1:').slice(0, 160)}`;
-  return fetch(input, { ...init, signal }).finally(() => dbTiming.record(started, performance.now(), what));
+  return fetch(input, options).finally(() => dbTiming.record(started, performance.now(), what));
 };
 const timedFetch = (input, init = {}) => {
   const url = typeof input === 'string' ? input : (input instanceof URL ? input.href : input?.url || '');

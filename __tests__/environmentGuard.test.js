@@ -42,27 +42,30 @@ describe('every pairing of KOOTT_ENV, NODE_ENV, address and bypass', () => {
    * PRODUCTION_SUPABASE_REFS is unset.
    */
   const TABLE = `
-    unset      development  -/-    A/A    A/A    A/AB   A/AB   A/AB   A/A    A/A
-    unset      test         -/-    -/-    -/-    A/AB   A/AB   A/AB   -/-    -/-
-    unset      production   K/KB   K/KB   K/KB   K/KB   K/KB   K/KB   K/KB   K/KB
-    local      development  -/-    -/-    A/A    K/KB   K/KB   K/KB   A/A    A/A
-    local      test         -/-    -/-    A/A    K/KB   K/KB   K/KB   A/A    A/A
-    local      production   -/-    -/-    A/A    K/KB   K/KB   K/KB   A/A    A/A
-    demo       development  -/-    A/A    A/A    K/KB   K/KB   K/KB   A/A    A/A
-    demo       test         -/-    -/-    -/-    K/KB   K/KB   K/KB   -/-    -/-
-    demo       production   -/B    -/B    -/B    K/KB   K/KB   K/KB   -/B    -/B
-    staging    development  -/-    A/A    A/A    K/KB   K/KB   K/KB   A/A    A/A
-    staging    test         -/-    -/-    -/-    K/KB   K/KB   K/KB   -/-    -/-
-    staging    production   -/B    -/B    -/B    K/KB   K/KB   K/KB   -/B    -/B
+    unset      development  -/-    A/AB   A/AB   A/AB   A/AB   A/AB   A/AB   A/AB
+    unset      test         -/-    -/B    -/B    A/AB   A/AB   A/AB   -/B    -/B
+    unset      production   K/K    K/KB   K/KB   K/KB   K/KB   K/KB   K/KB   K/KB
+    local      development  -/-    -/-    A/AB   K/KB   K/KB   K/KB   A/AB   A/AB
+    local      test         -/-    -/-    A/AB   K/KB   K/KB   K/KB   A/AB   A/AB
+    local      production   -/-    -/-    A/AB   K/KB   K/KB   K/KB   A/AB   A/AB
+    demo       development  -/-    A/AB   A/AB   K/KB   K/KB   K/KB   A/AB   A/AB
+    demo       test         -/-    -/B    -/B    K/KB   K/KB   K/KB   -/B    -/B
+    demo       production   -/-    -/B    -/B    K/KB   K/KB   K/KB   -/B    -/B
+    staging    development  -/-    A/AB   A/AB   K/KB   K/KB   K/KB   A/AB   A/AB
+    staging    test         -/-    -/B    -/B    K/KB   K/KB   K/KB   -/B    -/B
+    staging    production   -/-    -/B    -/B    K/KB   K/KB   K/KB   -/B    -/B
     production development  N/NB   N/NB   N/NB   N/NB   N/NB   N/NB   N/NB   N/NB
     production test         N/NB   N/NB   N/NB   N/NB   N/NB   N/NB   N/NB   N/NB
     production production   -/B    -/B    -/B    -/B    -/B    -/B    -/B    -/B
-    prodution  development  K/K    KA/KA  KA/KA  KA/KAB KA/KAB KA/KAB KA/KA  KA/KA
-    prodution  test         K/K    K/K    K/K    KA/KAB KA/KAB KA/KAB K/K    K/K
-    prodution  production   K/KB   K/KB   K/KB   K/KB   K/KB   K/KB   K/KB   K/KB
+    prodution  development  K/K    KA/KAB KA/KAB KA/KAB KA/KAB KA/KAB KA/KAB KA/KAB
+    prodution  test         K/K    K/KB   K/KB   KA/KAB KA/KAB KA/KAB K/KB   K/KB
+    prodution  production   K/K    K/KB   K/KB   K/KB   K/KB   K/KB   K/KB   K/KB
   `;
-  /** The same with PRODUCTION_SUPABASE_REFS set: only these rows change (the demo's present settings). */
+  /** The same with PRODUCTION_SUPABASE_REFS set: the rows that matter (demo production is the demo today). */
   const TABLE_REFS_SET = `
+    unset      development  -/-    A/A    A/A    A/AB   A/AB   A/AB   A/A    A/A
+    unset      test         -/-    -/-    -/-    A/AB   A/AB   A/AB   -/-    -/-
+    demo       test         -/-    -/-    -/-    K/KB   K/KB   K/KB   -/-    -/-
     unset      production   K/K    K/K    K/K    K/KB   K/KB   K/KB   K/K    K/K
     local      production   -/-    -/-    A/A    K/KB   K/KB   K/KB   A/A    A/A
     demo       production   -/-    -/-    -/-    K/KB   K/KB   K/KB   -/-    -/-
@@ -79,7 +82,7 @@ describe('every pairing of KOOTT_ENV, NODE_ENV, address and bypass', () => {
 
   it('covers 6 names x 3 NODE_ENV x 8 addresses x 2, plus the demo list', () => {
     expect(rows(TABLE, {})).toHaveLength(288);
-    expect(new Set(ALL.map((r) => JSON.stringify(r))).size).toBe(288 + 96);
+    expect(new Set(ALL.map((r) => JSON.stringify(r))).size).toBe(288 + 144);
   });
 
   it.each(ALL)('KOOTT_ENV %s, NODE_ENV %s, %s, bypass %s: %s', (koott, node, _where, bypass, want, [, setting, address], extra) => {
@@ -138,7 +141,24 @@ describe('requirement 3: production is named', () => {
   });
 
   it.each(['prod', 'Production', 'staging', 'live'])('NODE_ENV=%s without KOOTT_ENV is refused too', (word) => {
-    expect(names(env.check({ ...PLAIN, KOOTT_ENV: '', NODE_ENV: word }))).toEqual(['KOOTT_ENV']);
+    expect(names(env.check({ ...PLAIN, KOOTT_ENV: '', NODE_ENV: word }))).toEqual(['KOOTT_ENV', 'NODE_ENV']);
+  });
+
+  it.each(['prod', 'live', 'staging', 'Production', 'production ', ' test', 'TEST', 'constructor'])('NODE_ENV=%j is refused with any KOOTT_ENV, and opens no way past the bypass rule', (word) => {
+    ['local', 'demo', 'staging', 'production'].forEach((KOOTT_ENV) => {
+      expect(names(env.check({ ...REQUIRED_OK, SUPABASE_URL: 'http://127.0.0.1:54321', KOOTT_ENV, NODE_ENV: word }))).toEqual(['NODE_ENV']);
+    });
+    [undefined, 'demo', 'staging', 'production'].forEach((KOOTT_ENV) => {
+      expect(names(env.check({ ...PLAIN, KOOTT_ENV, NODE_ENV: word, PHONE_OTP_ANY_NUMBER: 'on' }))).toEqual(expect.arrayContaining(['NODE_ENV', 'PHONE_OTP_ANY_NUMBER']));
+    });
+  });
+
+  it.each(['constructor', 'toString', 'valueOf', '__proto__', 'hasOwnProperty'])('a flag set to %s is not a flag word: refused, and never on', (word) => {
+    env.PHONE_BYPASS_SETTINGS.filter((name) => name !== 'PHONE_OTP_TEST_NUMBERS').forEach((name) => {
+      expect(env.check({ ...PLAIN, [name]: word })).toEqual([{ name, problem: expect.stringMatching(/not on or off/) }]);
+      expect(env.read(name, { [name]: word })).not.toBeInstanceOf(Function);
+    });
+    expect(names(env.check({ ...PLAIN, KOOTT_ENV: word }))).toEqual(['KOOTT_ENV']);
   });
 
   it('KOOTT_ENV reads in any case', () => {
@@ -169,6 +189,10 @@ describe('requirement 4: a known production project is production', () => {
     ['full-width letters', 'SUPABASE_URL', `https://${wide(REF)}.supabase.co`],
     ['a soft hyphen inside', 'SUPABASE_URL', `https://${REF.slice(0, 5)}\u00ad${REF.slice(5)}.supabase.co`],
     ['an encoded pooler user', 'DATABASE_URL', pg('aws-0-ap-south-1.pooler.supabase.com', encoded(`postgres.${REF}`))],
+    ['a tab inside a percent code', 'SUPABASE_URL', `https://%\t${REF.charCodeAt(0).toString(16)}${REF.slice(1)}.supabase.co`],
+    ['a line break inside a percent code', 'SUPABASE_URL', `https://${REF[0]}%${REF.charCodeAt(1).toString(16)[0]}\n${REF.charCodeAt(1).toString(16)[1]}${REF.slice(2)}.supabase.co`],
+    ['a letter that Node looks up as ss', 'SUPABASE_URL', `https://${REF.replace('ss', '\u{1df95}')}.supabase.co`],
+    ['the same in a database host', 'DATABASE_URL', pg(`db.${REF.replace('ss', '\u{1df95}')}.supabase.co`)],
     ['a mixed-case pooler user', 'DATABASE_URL', pg('aws-0-ap-south-1.pooler.supabase.com', `postgres.${REF.slice(0, 9).toUpperCase()}${REF.slice(9)}`)],
     ['?host= on a local address', 'DATABASE_URL', `${pg('127.0.0.1')}?host=db.${REF}.supabase.co`],
     ['?user= on the pooler', 'DATABASE_URL', `${pg('aws-0-ap-south-1.pooler.supabase.com')}?user=postgres.${encoded(REF)}`],
@@ -182,6 +206,43 @@ describe('requirement 4: a known production project is production', () => {
       expect(env.productionSupabaseRefs({ PRODUCTION_SUPABASE_REFS })).toEqual(expect.arrayContaining([REF, OLD_REF]));
     });
     expect(names(env.check({ ...others, KOOTT_ENV: 'demo', PRODUCTION_SUPABASE_REFS: 'MadeUpListedRef01', SUPABASE_URL: 'https://madeuplistedref01.supabase.co' }))).toEqual(['KOOTT_ENV']);
+  });
+});
+
+describe('DATABASE_URL names its own host and user (pg would fill them from PGHOST and PGUSER)', () => {
+  const POOLER = 'aws-0-ap-south-1.pooler.supabase.com';
+  const PG = { PGHOST: `db.${REF}.supabase.co`, PGUSER: `postgres.${REF}` };
+
+  it.each([
+    ['no host', 'postgresql:///postgres'],
+    ['no host, a user', `postgresql://app:${SECRET}@/postgres`],
+    ['no user', `postgresql://${POOLER}:5432/postgres`],
+    ['an empty user', `postgresql://:${SECRET}@${POOLER}/postgres`],
+    ['an empty ?user=', `postgresql://${POOLER}/postgres?user=`],
+    ['no user on this machine', 'postgresql://127.0.0.1/postgres'],
+  ])('%s is refused in every environment', (_, DATABASE_URL) => {
+    [{ NODE_ENV: 'development' }, { NODE_ENV: 'test' }, { NODE_ENV: 'production', KOOTT_ENV: 'demo' }, { NODE_ENV: 'production', KOOTT_ENV: 'local' }].forEach((vars) => {
+      const problems = env.check({ ...REQUIRED_OK, SUPABASE_URL: 'http://127.0.0.1:54321', ...PG, ...vars, DATABASE_URL });
+      expect(names(problems)).toEqual(['DATABASE_URL']);
+      expect(env.describe(problems)).not.toMatch(new RegExp(`${SECRET}|${REF}|pooler`));
+    });
+  });
+
+  it('with both in the URL, PGHOST and PGUSER change nothing', () => {
+    expect(env.check({ ...REQUIRED_OK, NODE_ENV: 'development', SUPABASE_URL: 'http://127.0.0.1:54321', ...PG, DATABASE_URL: pg('127.0.0.1') })).toEqual([]);
+    expect(env.check({ ...REQUIRED_OK, NODE_ENV: 'development', DATABASE_URL: 'postgresql:///koott?host=127.0.0.1&user=app' })).toEqual([]);
+  });
+
+  it('spaces around it are dropped, so pg connects where the guard looked', () => {
+    expect(env.read('DATABASE_URL', { DATABASE_URL: ` ${pg('127.0.0.1')}\n` })).toBe(pg('127.0.0.1'));
+  });
+
+  it('a project named in PGOPTIONS, which the pooler reads, counts as the address', () => {
+    expect(names(env.check({ ...REQUIRED_OK, NODE_ENV: 'production', KOOTT_ENV: 'demo', DATABASE_URL: pg(POOLER), PGOPTIONS: `reference=${REF}` }))).toEqual(['KOOTT_ENV']);
+  });
+
+  it.each(['4417/rest', '4417?rest', '4417#rest'])('an unencoded password %s is refused, not read as a host', (password) => {
+    expect(names(env.check({ ...REQUIRED_OK, NODE_ENV: 'test', DATABASE_URL: `postgresql://app:${password}@127.0.0.1:5432/koott` }))).toEqual(['DATABASE_URL']);
   });
 });
 
@@ -214,7 +275,9 @@ describe('requirement 5: containers on this machine', () => {
     ['NEXT_PUBLIC_SUPABASE_URL', 'https://madeupdemoref00000002.supabase.co'],
   ])('%s = %s is refused, naming it', (setting, value) => {
     ['development', 'test', 'production'].forEach((NODE_ENV) => {
-      expect(names(env.check({ ...stack, NODE_ENV, [setting]: value }))).toEqual([setting]);
+      // The bypass is named too: an address that is not on this machine is not proven to be local.
+      expect(names(env.check({ ...stack, NODE_ENV, [setting]: value }))).toEqual([setting, 'PHONE_OTP_ANY_NUMBER'].sort());
+      expect(names(env.check({ ...stack, NODE_ENV, [setting]: value, PHONE_OTP_ANY_NUMBER: 'off' }))).toEqual([setting]);
     });
   });
 
@@ -225,7 +288,7 @@ describe('requirement 5: containers on this machine', () => {
   });
 
   it('the list is not used in any other environment', () => {
-    const { KOOTT_ENV, ...laptop } = { ...stack, NODE_ENV: 'development' };
+    const { KOOTT_ENV, PHONE_OTP_ANY_NUMBER, ...laptop } = { ...stack, NODE_ENV: 'development' };
     expect(names(env.check(laptop))).toEqual(['DATABASE_API_URL', 'DATABASE_URL', 'STORAGE_URL']);
     expect(names(env.check({ ...laptop, KOOTT_ENV: 'demo' }))).toEqual(['DATABASE_API_URL', 'DATABASE_URL', 'STORAGE_URL']);
   });
@@ -241,6 +304,9 @@ describe('the seed scripts refuse production', () => {
   it('by name, on any address', () => {
     expect(productionRefusal([], { KOOTT_ENV: 'production', DATABASE_API_URL: 'http://postgrest:3000' })).toMatch(/KOOTT_ENV is production/);
     expect(productionRefusal([], { KOOTT_ENV: 'prodution' })).toMatch(/KOOTT_ENV is not/);
+    ['production', 'prod', 'live '].forEach((NODE_ENV) => expect(productionRefusal([], { NODE_ENV, SUPABASE_URL: 'http://127.0.0.1:54321' })).toMatch(/KOOTT_ENV is not set/));
+    expect(productionRefusal([], { KOOTT_ENV: 'local', STORAGE_URL: 'https://files.example.invalid' })).toMatch(/KOOTT_ENV is local, but STORAGE_URL/);
+    expect(productionRefusal([], { NODE_ENV: 'development', DATABASE_API_URL: 'https://api.example.invalid' })).toMatch(/DATABASE_API_URL is remote/);
     ['local', 'demo', 'staging', ''].forEach((KOOTT_ENV) => expect(productionRefusal([], { KOOTT_ENV, SUPABASE_URL: 'http://127.0.0.1:54321' })).toBeNull());
   });
 
@@ -273,6 +339,9 @@ describe('node server.js and node worker.js, started for real', () => {
 
   const BAD = [
     ['a bypass on a production of plain Postgres', { KOOTT_ENV: 'production', PHONE_OTP_ANY_NUMBER: 'on' }, /PHONE_OTP_ANY_NUMBER \(a phone code bypass must not run in production/],
+    ['a bypass set to a word every object has', { KOOTT_ENV: 'production', PHONE_OTP_ANY_NUMBER: 'constructor' }, /PHONE_OTP_ANY_NUMBER \(not on or off/],
+    ['a stray space in NODE_ENV', { KOOTT_ENV: 'demo', NODE_ENV: 'production ' }, /NODE_ENV \(/],
+    ['no database host, and PGHOST set', { KOOTT_ENV: 'demo', DATABASE_URL: 'postgresql:///postgres', PGHOST: `db.${REF}.supabase.co`, PGUSER: 'postgres' }, /DATABASE_URL \(must name a host and a user/],
     ['NODE_ENV=production and no KOOTT_ENV', {}, /KOOTT_ENV \(required/],
     ['a known production project called demo', { KOOTT_ENV: 'demo', SUPABASE_URL: `https://${REF}.supabase.co` }, /KOOTT_ENV \(SUPABASE_URL points at a production/],
     ['an unlisted host called local', { KOOTT_ENV: 'local', LOCAL_SERVICE_HOSTS: 'postgres' }, /DATABASE_URL \(must point at this machine/],
