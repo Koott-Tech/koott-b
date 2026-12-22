@@ -25,18 +25,33 @@ async function clientIdOf(req) {
 
 /* ── add to calendar ──────────────────────────────────────────────────────── */
 
+/**
+ * The client's own session as a calendar needs it, with its package's type (sessions.package_id has
+ * no foreign key, so it is a read of its own), or null. A failed read throws: without the type the
+ * event would get a wrong length.
+ */
+async function calendarSession(sessionId, clientId) {
+  const { data: session, error } = await supabaseAdmin
+    .from('sessions')
+    .select('id, scheduled_date, scheduled_time, session_type, package_id, google_meet_link, google_meet_join_url, psychologist:psychologists!sessions_psychologist_id_fkey(first_name, last_name)')
+    .eq('id', sessionId)
+    .eq('client_id', clientId)          // their own session, or nothing
+    .maybeSingle();
+  if (error) throw error;
+  if (!session?.package_id) return session;
+
+  const { data: pkg, error: packageError } = await supabaseAdmin
+    .from('packages').select('package_type').eq('id', session.package_id).maybeSingle();
+  if (packageError) throw packageError;
+  return { ...session, package: pkg };
+}
+
 const sessionCalendar = async (req, res) => {
   try {
     const clientId = await clientIdOf(req);
     if (!clientId) return res.status(404).json(errorResponse('Client profile not found'));
 
-    const { data: session, error } = await supabaseAdmin
-      .from('sessions')
-      .select('id, client_id, scheduled_date, scheduled_time, session_type, google_meet_link, google_meet_join_url, psychologist:psychologists!sessions_psychologist_id_fkey(first_name, last_name)')
-      .eq('id', req.params.sessionId)
-      .eq('client_id', clientId)          // their own session, or nothing
-      .maybeSingle();
-    if (error) throw error;
+    const session = await calendarSession(req.params.sessionId, clientId);
     if (!session) return res.status(404).json(errorResponse('Session not found'));
 
     const ics = sessionIcs(session, session.psychologist);
@@ -58,12 +73,7 @@ const sessionCalendarLink = async (req, res) => {
     const clientId = await clientIdOf(req);
     if (!clientId) return res.status(404).json(errorResponse('Client profile not found'));
 
-    const { data: session } = await supabaseAdmin
-      .from('sessions')
-      .select('id, scheduled_date, scheduled_time, session_type, google_meet_link, google_meet_join_url, psychologist:psychologists!sessions_psychologist_id_fkey(first_name, last_name)')
-      .eq('id', req.params.sessionId)
-      .eq('client_id', clientId)
-      .maybeSingle();
+    const session = await calendarSession(req.params.sessionId, clientId);
     if (!session) return res.status(404).json(errorResponse('Session not found'));
 
     return res.json(successResponse({

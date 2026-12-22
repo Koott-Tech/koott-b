@@ -10,8 +10,14 @@
  * client is, which is the whole point for someone booking from the Gulf.
  */
 
-/** A couple's session runs 80 minutes, everything else 50. */
-const minutesOf = (type) => (/couple|marital|relationship/i.test(String(type || '')) ? 80 : 50);
+const { getMeetEventDurationMinutes } = require('./sessionMeetDuration');
+
+/**
+ * How long a session runs, by the type of its package (`session.package.package_type`). With no
+ * package type, its session_type says whether it is a couple's.
+ */
+const minutesOf = (session) => getMeetEventDurationMinutes(session.package?.package_type
+  || (/couple|marital|relationship/i.test(String(session.session_type || '')) ? 'couple' : null));
 
 /** Session row → the moment it starts, as a real Date (its stored time is IST). */
 function startOf(session) {
@@ -46,13 +52,13 @@ function fold(line) {
 }
 
 /**
- * The .ics text for one session. `therapist` is optional and only makes the title and
- * the description read better.
+ * The .ics text for one session, with its `package` when it has one. `therapist` is optional and
+ * only makes the title and the description read better.
  */
 function sessionIcs(session, therapist = null) {
   const start = startOf(session);
   if (!start) return null;
-  const end = new Date(start.getTime() + minutesOf(session.session_type) * 60000);
+  const end = new Date(start.getTime() + minutesOf(session) * 60000);
   const name = [therapist?.first_name, therapist?.last_name].filter(Boolean).join(' ').trim();
   const meet = session.google_meet_link || session.google_meet_join_url || '';
 
@@ -100,7 +106,7 @@ function sessionIcs(session, therapist = null) {
 function googleCalendarLink(session, therapist = null) {
   const start = startOf(session);
   if (!start) return null;
-  const end = new Date(start.getTime() + minutesOf(session.session_type) * 60000);
+  const end = new Date(start.getTime() + minutesOf(session) * 60000);
   const name = [therapist?.first_name, therapist?.last_name].filter(Boolean).join(' ').trim();
   const meet = session.google_meet_link || session.google_meet_join_url || '';
   const q = new URLSearchParams({
@@ -113,4 +119,4 @@ function googleCalendarLink(session, therapist = null) {
   return `https://calendar.google.com/calendar/render?${q.toString()}`;
 }
 
-module.exports = { sessionIcs, googleCalendarLink, startOf, minutesOf };
+module.exports = { sessionIcs, googleCalendarLink };
