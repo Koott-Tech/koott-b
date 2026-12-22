@@ -158,6 +158,7 @@ temp_key.txt
 # Supabase SQL editor (see supabase/README.md).
 *.sql
 !supabase/migrations/*.sql
+!deploy/local-aws/compare/schema.sql
 
 # Scraped Wix content used once by scripts/importWixContent.js (~2.3 MB) — local only
 scripts/wix-import-data/*.json
