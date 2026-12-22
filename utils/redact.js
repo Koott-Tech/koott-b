@@ -39,7 +39,9 @@ const LESS_ROOM = { items: 1000, fair: true };
 const ROOMS = [{ text: 9000, items: 500 }, { text: 4000, items: 200 }, { text: 1000, items: 50 }];
 const SHORT_TEXT = 200; // characters of a text that counts as a short fact
 const MAX_SHARES = 8; // long values that share what is left at one time
-const SEAM = 64; // characters read on each side of the seam between two parts of a message
+const SEAM = 64; // characters of a long part of a message read next to the parts beside it
+const LEFT_OUT = '\u0001'; // stands between them (joinsSecret)
+const PLACEHOLDER = /%[%sdifjoOc]/g; // of util.format
 
 // Words that make a key sensitive wherever they appear in it (otp_code, clientPhone,
 // x-koott-relay is matched whole below).
@@ -262,25 +264,59 @@ function fitText(render, max = LIMITS.text) {
   return text;
 }
 
-/**
- * The parts of a message (console.log's arguments), redacted within a fair budget. A cut may
- * take the "Bearer" or the first digits off the end of one part, so a next part that only
- * together with them reads as a token or a phone number is not shown.
- */
+/** The parts of a message (console.log's arguments), redacted within a fair budget. */
 function redactParts(parts, budget) {
   const copies = redactWithin(parts, budget);
-  if (copies.length !== parts.length) return [CUT_ITEMS];
-  let before = '';
-  return parts.map((part, i) => {
-    if (part !== null && typeof part === 'object') { before = ''; return copies[i]; }
-    const start = String(part).trimStart().slice(0, SEAM);
-    const joined = replaceAll(`${before} ${start}`) !== `${replaceAll(before)} ${replaceAll(start)}`;
-    before = `${before} ${String(part).trimEnd().slice(-SEAM)}`.slice(-SEAM);
-    return joined ? REDACTED : copies[i];
+  return copies.length === parts.length ? copies : [CUT_ITEMS];
+}
+
+/** The two ends of a text, all that can read as one with what stands beside it. */
+function endsOf(s) {
+  if (s.length <= 2 * SEAM) return s;
+  const bare = s.trim();
+  const ends = bare.length <= 2 * SEAM ? bare : bare.slice(0, SEAM) + LEFT_OUT + bare.slice(-SEAM);
+  return `${s.trimStart() === s ? '' : ' '}${ends}${s.trimEnd() === s ? '' : ' '}`;
+}
+
+/** The same for a message's first text, whose placeholders take in up to `count` other parts. */
+function endsOfFormat(s, count) {
+  if (s.length <= 2 * SEAM) return s;
+  let out = '';
+  let from = 0;
+  let left = count;
+  for (const { 0: sign, index } of s.matchAll(PLACEHOLDER)) {
+    out += endsOf(s.slice(from, index)) + sign;
+    from = index + sign.length;
+    if (sign !== '%%') left -= 1;
+    if (!left || out.length > LIMITS.text) break;
+  }
+  return out + endsOf(s.slice(from));
+}
+
+const isOneWord = (s) => s.length > SEAM && [...s].every((c) => WORD_CHAR.test(c));
+
+/**
+ * Whether an email address, a phone number or a token may stand across two parts of a message:
+ * console.log('tel 98765', '43210'), or 'Bearer %s'. Redacted one by one the parts would show it,
+ * so such a message is redacted whole and cut at its end. In doubt the answer is yes.
+ */
+function joinsSecret(parts, format) {
+  if (parts.length < 2) return false;
+  const short = parts.map((p, i) => {
+    if (typeof p === 'string') return i ? endsOf(p) : endsOfFormat(p, parts.length - 1);
+    return p !== null && typeof p === 'object' && !(p instanceof Date) ? {} : p;
   });
+  const joined = format(short);
+  if (joined.length > LIMITS.text) return true;
+  // A long word that goes on in the next part: too long to see here what it is.
+  for (let at = joined.indexOf(LEFT_OUT); at >= 0; at = joined.indexOf(LEFT_OUT, at + 1)) {
+    if (isOneWord(joined.slice(at + 1, at + 2 + SEAM)) || isOneWord(joined.slice(Math.max(0, at - 1 - SEAM), at))) return true;
+  }
+  const apart = short.map((p) => (typeof p === 'string' || typeof p === 'number' ? replaceAll(String(p)) : p));
+  return replaceAll(joined) !== format(apart);
 }
 
 module.exports = {
   REDACTED, LIMITS, SENSITIVE_WORDS, redactText, redactValue, isSensitiveKey, errorToObject,
-  newBudget, takeText, copyWithin, fitText, redactParts, // utils/auditLogger.js and logger.js keep to the same limits
+  newBudget, takeText, copyWithin, fitText, redactParts, joinsSecret, // utils/auditLogger.js and logger.js keep to the same limits
 };

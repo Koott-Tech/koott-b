@@ -19,7 +19,7 @@ const { read } = require('./support/envTestKit.cjs');
 const { regexLiterals, hiddenPatterns } = require('./support/regexScan.cjs');
 const fake = require('./support/fakeSupabase.cjs');
 const lines = require('./fixtures/redactLines.json');
-const { LIMITS, SENSITIVE_WORDS, isSensitiveKey, redactText, redactValue } = require('../utils/redact');
+const { LIMITS, SENSITIVE_WORDS, isSensitiveKey, redactText, redactValue, joinsSecret } = require('../utils/redact');
 const logger = require('../utils/logger');
 const auditLogger = require('../utils/auditLogger');
 
@@ -57,6 +57,7 @@ const PATTERNS = {
   [String.raw`[A-Za-z0-9._%+\-@~/=]`]: (n) => fill('!', n), // given one character at a time
   [String.raw`[\d\s+-]`]: (n) => fill('!', n), // given one character at a time
   [String.raw`^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$`]: (n) => `a@${fill('.', n - 3)}@`,
+  [String.raw`%[%sdifjoOc]`]: (n) => fill('%s', n),
   [IP]: (n) => fill('1', n),
 };
 
@@ -266,10 +267,57 @@ describe('the short facts beside a long value stay in the line', () => {
     expect(JSON.stringify(record.details)).toContain('[cut');
   });
 
-  it('a token or number whose first part was cut off the text before it is not shown', () => {
-    expect(logLine(`${long}Bearer`, 'tok_9f8e7d', 'end').msg).toMatch(/\[redacted\] end$/);
-    expect(logLine(`${long} 98765`, 43210, 'end').msg).toMatch(/\[redacted\] end$/);
+  it('also with a time, a placeholder and a long web address beside them', () => {
+    expect(logLine(`GET /x?q=${fill('a', 25000)}`, 502, new Date(0), 1766443210).msg).toMatch(/ 502 1970-01-01T00:00:00.000Z \[redacted\]$/);
+    expect(logLine(`${long} status %s, code %s`, 502, 'X1').msg).toMatch(/ 502 X1$/);
     expect(logLine(`${long} 98765`, 'status', 43210).msg).toMatch(/\] status 43210$/);
+  });
+});
+
+describe('a secret that stands across two parts of a message', () => {
+  const long = fill('word ', 25000);
+  const calls = [
+    ['a number in two parts', [long, '98765432', '10'], ['98765432']],
+    ['a number in three parts', [long, '+91', '987654321', '0'], ['987654321']],
+    ['a number, its first part at the end of the long text', [`${long} 98765`, 43210, 'end'], ['98765', '43210']],
+    ['a number after a sign in a web address', [`${long}?tel=98765`, 43210], ['43210']],
+    ['a token after Bearer', [`${long}Bearer`, 'tok_9f8e7d', 'end'], ['tok_9']],
+    ['a token at a placeholder', [`${long} Bearer %s`, 'tok_9f8e7d'], ['tok_9']],
+    ['a token many blanks after Bearer', [`${long} Bearer${fill(' ', 300)}%s`, 'tok_9f8e7d'], ['tok_9']],
+    ['a number at a placeholder', [`${long} tel +91 %s`, '98765 4321'], ['98765', '4321']],
+    ['a number after a sign that takes no part', [`100%% ${long} tel +91 %s ${long}`, '98765 4321'], ['98765', '4321']],
+    ['an address at two placeholders', [`${long} %s@%s`, 'meera.secret', 'example.com'], ['meera', 'example']],
+    ['a long address at two placeholders', [`%s@%s ${long}`, fill('meera.', 200), 'example.com'], ['meera', 'example']],
+    ['a long token in two parts', [`${long} eyJ${fill('a1B2', 300)}%s`, '.c3D4e5.f6G7'], ['a1B2', 'c3D4']],
+    ['a long token whose second part is long', [`${long} %s%s`, 'eyJhbGci', `${fill('a1B2', 300)}.c3D4e5.f6G7`], ['eyJhb', 'a1B2', 'c3D4']],
+  ];
+  it.each(calls)('%s', (_, args, hidden) => {
+    const { msg } = logLine(...args);
+    hidden.forEach((piece) => expect(msg).not.toContain(piece));
+    expect(msg.replace(/\[cut: \d+ characters, too long to check\]/, '').length).toBeLessThanOrEqual(LIMITS.text);
+    expect(msg).toContain('[cut: ');
+  });
+
+  it('is found at each place it can be divided, and in any order of the parts', () => {
+    ['zebulon.quill@host9.example.org', '9876543210', 'eyJhbGciOiJ9.eyJ1c2VySWQi.c2lnbmF0dXJl'].forEach((secret) => {
+      for (let at = 1; at < secret.length; at += 1) {
+        const [a, b] = [secret.slice(0, at), secret.slice(at)];
+        [[`${long} %s%s`, a, b], [`%s%s ${long}`, a, b], ['%s%s', `${long} ${a}`, `${b} ${long}`]].forEach((args) => {
+          const { msg } = logLine(...args);
+          [a, b].filter((half) => half.length > 3).forEach((half) => expect(msg).not.toContain(half));
+        });
+      }
+    });
+  });
+
+  it('is taken for granted when there are too many parts to look at', () => {
+    expect(joinsSecret(Array(10000).fill('ab '), (parts) => parts.join(' '))).toBe(true);
+    expect(joinsSecret(Array(100).fill('ab '), (parts) => parts.join(' '))).toBe(false);
+  });
+
+  it('takes no longer for a visitor\'s text full of placeholders', () => {
+    expect(bestMs(() => joinsSecret([fill('%s', 1e6), 'a', long], (parts) => parts.join(' ')))).toBeLessThan(LIMIT_MS);
+    expect(bestMs(() => joinsSecret([fill('%%', 1e6), 'a', long], (parts) => parts.join(' ')))).toBeLessThan(LIMIT_MS);
   });
 });
 

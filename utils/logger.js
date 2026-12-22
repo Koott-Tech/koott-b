@@ -27,7 +27,7 @@ const env = require('../config/env');
 const util = require('util');
 const { AsyncLocalStorage } = require('async_hooks');
 const pino = require('pino');
-const { LIMITS, redactValue, redactText, errorToObject, fitText, redactParts } = require('./redact');
+const { LIMITS, redactValue, redactText, errorToObject, fitText, redactParts, joinsSecret } = require('./redact');
 
 const LEVELS = ['trace', 'debug', 'info', 'warn', 'error', 'fatal', 'silent'];
 const levelFromEnv = () => {
@@ -119,8 +119,9 @@ function logConsoleArgs(level, args) {
   const rest = args.filter((_, i) => i !== errIndex);
   const format = (parts) => util.formatWithOptions({ depth: 6, breakLength: Infinity, compact: true }, ...parts);
   let msg = rest.length ? format(rest.map((a) => (a && typeof a === 'object' ? redactValue(a) : a))) : '';
-  // Over the limit, redactText would cut off the end: the long values get less room instead.
-  if (msg.length > LIMITS.text) msg = fitText((budget) => format(redactParts(rest, budget)));
+  // Over the limit, redactText would cut off the end: the long values get less room instead,
+  // unless something to hide may stand across two parts.
+  if (msg.length > LIMITS.text && !joinsSecret(rest, format)) msg = fitText((budget) => format(redactParts(rest, budget)));
   if (!msg && err) msg = err.message;
   if (err) logger[level]({ err }, '%s', msg);
   else logger[level]('%s', msg);
