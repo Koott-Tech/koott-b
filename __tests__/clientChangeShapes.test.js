@@ -9,7 +9,7 @@
  *   3. A reschedule onto a taken time answers 409 with code SLOT_TAKEN (status and message as
  *      before); checkSlotBookable's other refusal (a malformed date or time) stays code-less.
  *
- * And both session reads ask for the therapist's designation, which the pages show.
+ * And both session reads ask for the therapist's designation and photo, which the pages show.
  *
  * No network: Supabase is in memory, side effects are stubbed.
  */
@@ -129,6 +129,14 @@ describe('1. GET /api/clients/sessions/:id answers the open requests, as the lis
     expect((await asClient(request(app).get('/api/clients/sessions'))).status).toBe(200);
     for (const table of ['sessions', 'assessment_sessions']) {
       expect(therapistColumns(table)).toEqual([expect.arrayContaining(['designation'])]);
+    }
+  });
+
+  it('asks for the therapist\'s photo, as the list read does', async () => {
+    for (const url of [`/api/clients/sessions/${SESSION}`, '/api/clients/sessions']) {
+      seed();
+      expect((await asClient(request(app).get(url))).status).toBe(200);
+      expect([url, therapistColumns('sessions')]).toEqual([url, [expect.arrayContaining(['profile_picture_url'])]]);
     }
   });
 
