@@ -12,6 +12,7 @@
  *     or database connection is asked for (offReason, below);
  *   - the same job is still running in this process;
  *   - another process holds its lock (jobs/lock.js).
+ * A handler that returns { idle: true } found nothing to do: no line is logged.
  * A handler that throws, or returns { success: false }, is a failed run: logged and reported
  * through utils/observability; the lock is released either way. Log lines name the job only,
  * never what it worked on.
@@ -63,6 +64,8 @@ function createRunner({ lock = null, log = logger } = {}) {
         log.warn({ job: job.name, event: 'job.failed', ms: Date.now() - started }, `Job ${job.name} reported a failure`);
         return { status: 'failed', result };
       }
+      // Nothing to do is not worth a line: listing-refresh looks every 20 seconds.
+      if (result && result.idle) return { status: 'ok', result };
       log.info({ job: job.name, event: 'job.done', ms: Date.now() - started }, `Job ${job.name} done`);
       return { status: 'ok', result };
     } catch (err) {

@@ -8,7 +8,7 @@
  *                               rule, and exits: 0 when it ran or was skipped, 1 when it
  *                               failed or the name is unknown (the known names are listed)
  *
- * Live jobs (every job today: they write data or message people) run only with LIVE_JOBS=on;
+ * Live jobs (all but listing-refresh: they write data or message people) run only with LIVE_JOBS=on;
  * off by default, as on a laptop and in CI (jobs/runner.js).
  *
  * Each run holds a Postgres advisory lock on the job's key over the worker's own connection

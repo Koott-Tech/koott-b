@@ -7,16 +7,17 @@ const { runtimeFiles, read } = require('./support/envTestKit.cjs');
 
 const { JOBS, TIMEZONE, LOCK_SPACE, lockKeyOf, byName } = require('../jobs/registry');
 
-// The 15 jobs found on 2026-12-11 (ticket Notes), by their registry names.
+// The 15 jobs found on 2026-12-11 (ticket Notes), by their registry names, and listing-refresh
+// (story 1.2: the therapist list on a database without pg_net).
 const EXPECTED = [
   'calendar-sync', 'session-reminders', 'daily-availability', 'calendar-conflict-alert',
   'overbooking-crawler', 'monthly-finance-snapshot', 'booking-recovery', 'security-logs-cleanup',
   'audit-logs-cleanup', 'missing-links-crawler', 'auto-tasks', 'booking-sweeper',
-  'analytics-outbox', 'analytics-purge', 'slot-lock-cleanup',
+  'analytics-outbox', 'analytics-purge', 'slot-lock-cleanup', 'listing-refresh',
 ];
 
 describe('the registry', () => {
-  it('lists every job found on 2026-12-11, each once', () => {
+  it('lists every job, each once', () => {
     const names = JOBS.map((j) => j.name);
     expect(new Set(names).size).toBe(names.length);
     expect([...names].sort()).toEqual([...EXPECTED].sort());
@@ -47,8 +48,8 @@ describe('the registry', () => {
     expect(lockKeyOf('booking-recovery')).toEqual(lockKeyOf('booking-recovery'));
   });
 
-  it('marks every job here live: each writes data or messages people', () => {
-    expect(JOBS.filter((j) => !j.live).map((j) => j.name)).toEqual([]);
+  it('marks every job live that writes data or messages people; listing-refresh does neither', () => {
+    expect(JOBS.filter((j) => !j.live).map((j) => j.name)).toEqual(['listing-refresh']);
   });
 
   it('keeps the older off switches on their jobs', () => {

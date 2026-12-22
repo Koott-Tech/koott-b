@@ -4,11 +4,11 @@
  *
  * Each entry:
  *   name      kebab-case, unique; `node worker.js --run <name>` runs it once
- *   schedule  a cron expression read in Asia/Kolkata (IST), whatever the server's TZ
+ *   schedule  a cron expression (six fields: the first is seconds) read in Asia/Kolkata (IST), whatever the server's TZ
  *   handler   the work, as the job's own module does it (required lazily, so loading the
  *             registry loads no service)
  *   lockKey   [space, key] for pg_try_advisory_lock(int, int), derived from the name
- *   live      true when the job writes data or messages people; live jobs run only with
+ *   live      true when the job writes business data or messages people; live jobs run only with
  *             LIVE_JOBS=on (config/env.js), off by default on a laptop and in CI
  *   switch    an older per-job off switch (BOOKING_SWEEPER, AUTO_TASKS,
  *             ANALYTICS_OUTBOX_ENABLED): set to off, the job stays off even with LIVE_JOBS=on
@@ -104,6 +104,12 @@ const JOBS = Object.freeze([
       await cleanupAbandonedPendingPayments();
     },
     { doc: 'Releases expired slot holds and closes abandoned pending payments (every 10 minutes)' }),
+
+  // Not live: it messages no one and changes no business data, it only tells this database's own
+  // koott-b to read the therapist list again. Off, a stack without pg_net shows an old list.
+  job('listing-refresh', '*/20 * * * * *',
+    () => require('./listingRefreshJob').runListingRefresh(),
+    { live: false, doc: 'Refreshes the therapist list after a change, on a database without pg_net (every 20 seconds)' }),
 ]);
 
 const byName = (name) => JOBS.find((j) => j.name === name) || null;

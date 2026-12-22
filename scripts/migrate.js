@@ -7,8 +7,9 @@
  *
  *   node scripts/migrate.js                     apply every file not in the ledger, in file-name
  *                                               order, then stop
- *   node scripts/migrate.js --status            list applied and pending files; exit 1 when an
- *                                               applied file's checksum no longer matches it
+ *   node scripts/migrate.js --status            list applied, replaced and pending files; exit 1
+ *                                               when an applied file's checksum no longer matches
+ *                                               it, or a replaced file's later file is gone
  *   node scripts/migrate.js --baseline <file>   record every file up to and including <file> as
  *                                               applied, without running any; only on an empty
  *                                               ledger (a database that already has them)
@@ -37,8 +38,19 @@
  *       to production.
  *   - Two runners at once: the second waits on an advisory lock, then sees the first's rows.
  *
+ *   - A file in REPLACED cannot run everywhere. When its condition holds in this database it is
+ *     not run: the ledger records it as replaced by the later file named there, with its
+ *     checksum, and that file does its work. When the condition does not hold it runs as any
+ *     other. Without the later file in the folder nothing is recorded and the run stops.
+ *
+ *   - Where service_role may not hold BYPASSRLS (a server whose admin could not grant it, see
+ *     bootstrap-database.js), a run ends by giving it one policy, service_role_all, on every table
+ *     that has none, and `--status` exits 1 while a table is without: a read there would answer no
+ *     rows and no error. On Supabase service_role holds BYPASSRLS and nothing is added.
+ *
  * The ledger (created when missing, RLS on with no policies, service role only):
- *   file_name text primary key, checksum text, applied_at timestamptz, baseline boolean
+ *   file_name text primary key, checksum text, applied_at timestamptz, baseline boolean,
+ *   replaced_by text (the later file, when this one was replaced and never ran)
  */
 const path = require('path');
 const fs = require('fs');
@@ -52,6 +64,23 @@ const FILE_PATTERN = /^\d{4}_[a-z0-9]+(?:_[a-z0-9]+)*\.sql$/;
 /** Advisory lock key for the runner itself ('kmig'), apart from the worker's job locks. */
 const RUNNER_LOCK = [0x6b6d6967, 1];
 
+/**
+ * Files that cannot run on every database, each with the later file that does its work there.
+ * Short, and reviewed in code: `when` says the condition in words, `condition` is a query that
+ * answers one boolean, `holds`, from the database being migrated.
+ *
+ * 0017 (production's own assessment_submissions has other columns) joins the list with story
+ * 2.4, which writes the file that replaces it.
+ */
+const REPLACED = Object.freeze([
+  Object.freeze({
+    file: '0037_listing_changed_webhook.sql',
+    by: '0059_listing_changes_outbox.sql',
+    when: 'pg_net is not available',
+    condition: "select not exists (select 1 from pg_available_extensions where name = 'pg_net') as holds",
+  }),
+]);
+
 const LEDGER_SQL = `
 create table if not exists public.schema_migrations (
   file_name  text primary key,
@@ -59,6 +88,7 @@ create table if not exists public.schema_migrations (
   applied_at timestamptz not null default now(),
   baseline   boolean not null default false
 );
+alter table public.schema_migrations add column if not exists replaced_by text;
 comment on table public.schema_migrations is
   'Migration files applied to this database (scripts/migrate.js, story 13.4c). Service role only.';
 alter table public.schema_migrations enable row level security;
@@ -165,7 +195,7 @@ const USAGE = [
 ].join('\n');
 
 async function ledgerRows(client) {
-  const { rows } = await client.query('select file_name, checksum, applied_at, baseline from public.schema_migrations order by file_name');
+  const { rows } = await client.query('select file_name, checksum, applied_at, baseline, replaced_by from public.schema_migrations order by file_name');
   return rows;
 }
 
@@ -182,6 +212,25 @@ async function otherTableCount(client) {
     "select count(*)::int as n from information_schema.tables where table_schema = 'public' and table_name <> 'schema_migrations'",
   );
   return rows[0] ? Number(rows[0].n) : 0;
+}
+
+/** Replaced files whose later file is no longer in the folder: their work would be missing. */
+function orphans(files, rows) {
+  const names = new Set(files.map((f) => f.name));
+  return rows.filter((r) => r.replaced_by && !names.has(r.replaced_by)).map((r) => `${r.file_name} (replaced by ${r.replaced_by})`);
+}
+
+/** The REPLACED entry that applies to this file in this database, or null: run the file. */
+async function replacementFor(client, file, files, replaced) {
+  const entry = replaced.find((e) => e.file === file.name);
+  if (!entry) return null;
+  const { rows } = await client.query(entry.condition);
+  if (!rows[0] || typeof rows[0].holds !== 'boolean') throw new Error('its replaced-by condition did not answer true or false');
+  if (!rows[0].holds) return null;
+  if (!(entry.by > file.name) || !files.some((f) => f.name === entry.by)) {
+    throw new Error(`it cannot run here (${entry.when}) and the later file that replaces it, ${entry.by}, is not in the folder`);
+  }
+  return entry;
 }
 
 async function applyOne(client, file) {
@@ -202,11 +251,34 @@ async function applyOne(client, file) {
   }
 }
 
-async function cmdApply(client, files, out) {
+/** Tables service_role cannot see into: no BYPASSRLS and no policy. Always none on Supabase. */
+const CLOSED_SQL = `
+select c.relname as name from pg_class c
+where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') and c.relrowsecurity
+  and exists (select 1 from pg_roles where rolname = 'service_role' and not rolbypassrls and not rolsuper)
+  and not exists (select 1 from pg_policy p where p.polrelid = c.oid and p.polname = 'service_role_all')
+order by 1`;
+
+const closedTables = async (client) => (await client.query(CLOSED_SQL)).rows.map((r) => r.name);
+
+async function openToServiceRole(client, out) {
+  const names = await closedTables(client);
+  for (const name of names) {
+    await client.query(`create policy service_role_all on public."${name.replace(/"/g, '""')}" for all to service_role using (true) with check (true)`);
+  }
+  if (names.length) out(`Gave service_role a policy on ${names.length} table(s): it does not hold BYPASSRLS here.`);
+}
+
+async function cmdApply(client, files, out, replaced) {
   const rows = await ledgerRows(client);
   const { changed, missing } = drift(files, rows);
   if (changed.length) {
     out(`Refusing to apply: applied file(s) changed since they ran: ${changed.join(', ')}. Restore them; new SQL goes in a new file.`);
+    return 1;
+  }
+  const orphaned = orphans(files, rows);
+  if (orphaned.length) {
+    out(`Refusing to apply: the later file is no longer in the folder for ${orphaned.join(', ')}. Restore it.`);
     return 1;
   }
   if (missing.length) out(`Note: recorded but no longer in the folder: ${missing.join(', ')}`);
@@ -218,20 +290,37 @@ async function cmdApply(client, files, out) {
   const done = new Set(rows.map((r) => r.file_name));
   const pending = files.filter((f) => !done.has(f.name));
   if (!pending.length) {
+    await openToServiceRole(client, out);
     out('Nothing to apply: every migration is recorded.');
     return 0;
   }
+  let skipped = 0;
   for (const file of pending) {
+    let entry;
     try {
-      await applyOne(client, file);
+      entry = await replacementFor(client, file, files, replaced);
+      if (entry) {
+        await client.query(
+          'insert into public.schema_migrations (file_name, checksum, replaced_by) values ($1, $2, $3)',
+          [file.name, file.checksum, entry.by],
+        );
+      } else {
+        await applyOne(client, file);
+      }
     } catch (err) {
       out(`FAILED ${file.name}: ${err.message}`);
       out(`Nothing was recorded for ${file.name}. Fix it, then run again.`);
       return 1;
     }
-    out(`applied ${file.name}`);
+    if (entry) {
+      skipped += 1;
+      out(`replaced ${file.name} by ${entry.by}: ${entry.when}`);
+    } else {
+      out(`applied ${file.name}`);
+    }
   }
-  out(`Applied ${pending.length} migration(s).`);
+  await openToServiceRole(client, out);
+  out(`Applied ${pending.length - skipped} migration(s)${skipped ? `, recorded ${skipped} as replaced` : ''}.`);
   return 0;
 }
 
@@ -279,14 +368,26 @@ async function cmdStatus(client, files, out) {
       out(`pending  ${f.name}`);
     } else {
       const when = row.applied_at instanceof Date ? row.applied_at.toISOString() : String(row.applied_at);
-      const how = row.baseline ? 'baseline' : 'applied';
-      out(`${changedSet.has(f.name) ? 'CHANGED ' : 'applied '} ${f.name}  (${how} ${when})`);
+      const how = row.replaced_by ? `replaced by ${row.replaced_by}` : row.baseline ? 'baseline' : 'applied';
+      const state = changedSet.has(f.name) ? 'CHANGED ' : row.replaced_by ? 'replaced' : 'applied ';
+      out(`${state} ${f.name}  (${how} ${when})`);
     }
   });
   missing.forEach((n) => out(`MISSING  ${n}  (recorded, no file)`));
-  out(`${rows.length} recorded, ${pending} pending${changed.length ? `, ${changed.length} changed since applied` : ''}.`);
+  const replacedCount = rows.filter((r) => r.replaced_by).length;
+  out(`${rows.length} recorded, ${pending} pending${replacedCount ? `, ${replacedCount} replaced` : ''}${changed.length ? `, ${changed.length} changed since applied` : ''}.`);
   if (changed.length) {
     out(`Changed applied file(s): ${changed.join(', ')}. Applied files must not change.`);
+    return 1;
+  }
+  const orphaned = orphans(files, rows);
+  if (orphaned.length) {
+    out(`The later file is no longer in the folder for ${orphaned.join(', ')}.`);
+    return 1;
+  }
+  const closed = await closedTables(client);
+  if (closed.length) {
+    out(`service_role sees no rows in: ${closed.join(', ')}. Run node scripts/migrate.js.`);
     return 1;
   }
   return 0;
@@ -302,6 +403,7 @@ async function run({
   dir = MIGRATIONS_DIR,
   Client = require('pg').Client,
   productionRefs = [],
+  replaced = REPLACED,
   source = process.env,
   out = (line) => console.log(line),
 } = {}) {
@@ -343,7 +445,7 @@ async function run({
     await client.query(LEDGER_SQL);
     if (args.mode === 'status') return await cmdStatus(client, files, out);
     if (args.mode === 'baseline') return await cmdBaseline(client, files, args.baseline, out);
-    return await cmdApply(client, files, out);
+    return await cmdApply(client, files, out, replaced);
   } catch (err) {
     out(`Failed: ${err.message}`);
     return 1;
@@ -363,6 +465,7 @@ module.exports = {
   parseArgs,
   FILE_PATTERN,
   LEDGER_SQL,
+  REPLACED,
   MIGRATIONS_DIR,
 };
 

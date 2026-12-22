@@ -10,6 +10,7 @@ jest.mock('../services/overbookingCrawlerService', () => ({ run: jest.fn() }));
 jest.mock('../services/monthlyFinanceSnapshotService', () => ({ runDaily: jest.fn() }));
 jest.mock('../jobs/recoveryJob', () => ({ runRecoveryJob: jest.fn() }));
 jest.mock('../jobs/auditLogsCleanupJob', () => ({ runAuditLogsCleanup: jest.fn() }));
+jest.mock('../jobs/listingRefreshJob', () => ({ runListingRefresh: jest.fn() }));
 jest.mock('../jobs/dailyCrawlerJob', () => ({ runDailyCrawler: jest.fn() }));
 jest.mock('../services/autoTasksService', () => ({ runAutoTasks: jest.fn() }));
 jest.mock('../services/sessionCreationService', () => ({ sweepUnfinishedBookings: jest.fn() }));
@@ -36,6 +37,7 @@ const WIRING = {
   'booking-sweeper': ['../services/sessionCreationService', 'sweepUnfinishedBookings'],
   'analytics-outbox': ['../analytics/analyticsWorker', 'processBatch'],
   'analytics-purge': ['../analytics/analyticsWorker', 'purge'],
+  'listing-refresh': ['../jobs/listingRefreshJob', 'runListingRefresh'],
 };
 
 beforeEach(() => jest.clearAllMocks());

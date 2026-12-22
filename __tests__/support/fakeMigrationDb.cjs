@@ -2,13 +2,13 @@
  * A fake `pg` Client for scripts/migrate.js (story 13.4c): one in-memory database with a
  * ledger table, transactions (begin / commit / rollback) and a log of every statement run,
  * marked with whether it ran inside a transaction. SQL containing FAIL_HERE throws, as a
- * broken migration would.
+ * broken migration would. `answers` maps a replaced-by condition's SQL to its rows.
  */
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-function createFakeDb({ tables = 0, ledger = [] } = {}) {
+function createFakeDb({ tables = 0, ledger = [], answers = {}, closed = [] } = {}) {
   const db = {
     ledgerExists: ledger.length > 0,
     ledger: ledger.map((r) => ({ applied_at: new Date('2026-12-01T00:00:00Z'), baseline: false, ...r })),
@@ -39,6 +39,14 @@ function createFakeDb({ tables = 0, ledger = [] } = {}) {
       if (/^select file_name, checksum/.test(text)) {
         return { rows: [...db.ledger].sort((a, b) => (a.file_name < b.file_name ? -1 : 1)).map((r) => ({ ...r })) };
       }
+      // Tables service_role cannot see into (no BYPASSRLS, no policy): `closed`.
+      if (/polname = 'service_role_all'/.test(text)) return { rows: closed.map((name) => ({ name })) };
+      if (/^create policy service_role_all/.test(text)) {
+        db.policies = [...(db.policies || []), text];
+        closed = closed.filter((name) => !text.includes(`public."${name}"`));
+        return { rows: [] };
+      }
+      if (text in answers) return { rows: answers[text] };
       if (/information_schema\.tables/.test(text)) return { rows: [{ n: db.tables }] };
       if (text === 'begin') { this.tx = []; return { rows: [] }; }
       if (text === 'commit') { db.ledger.push(...this.tx); this.tx = null; return { rows: [] }; }
@@ -49,6 +57,7 @@ function createFakeDb({ tables = 0, ledger = [] } = {}) {
           checksum: params[1],
           applied_at: new Date('2026-12-11T00:00:00Z'),
           baseline: /baseline/.test(text),
+          replaced_by: /replaced_by/.test(text) ? params[2] : null,
         };
         if ([...db.ledger, ...(this.tx || [])].some((r) => r.file_name === row.file_name)) {
           throw new Error('duplicate key value violates unique constraint "schema_migrations_pkey"');

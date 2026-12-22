@@ -38,8 +38,11 @@ describe('requirement 5: live jobs are off unless switched on', () => {
     expect(require('../config/env').LIVE_JOBS).toBe(false);
   });
 
-  it('unset: every job is skipped with one log line; no handler, no lock, nothing written or sent', async () => {
-    for (const j of JOBS) {
+  // All but listing-refresh (story 1.2): it messages no one and changes no business data.
+  const LIVE = JOBS.filter((j) => j.name !== 'listing-refresh');
+
+  it('unset: every live job is skipped with one log line; no handler, no lock, nothing written or sent', async () => {
+    for (const j of LIVE) {
       const handler = jest.fn();
       const lock = fakeLock();
       const log = quiet();
@@ -54,7 +57,8 @@ describe('requirement 5: live jobs are off unless switched on', () => {
 
   it('off: the same', async () => {
     process.env.LIVE_JOBS = 'off';
-    expect(JOBS.map(offReason)).toEqual(JOBS.map(() => 'live-jobs-off'));
+    expect(LIVE.map(offReason)).toEqual(LIVE.map(() => 'live-jobs-off'));
+    expect(offReason(byName('listing-refresh'))).toBeNull();
   });
 
   it('on: every job runs (its older switches unset)', async () => {

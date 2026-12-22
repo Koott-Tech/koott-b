@@ -2,7 +2,7 @@
  * Hooks called by the database, not by people.
  *
  * POST /api/internal/listing-changed — sent by the trigger on `psychologists`
- * (pg_net; migration 0037) with `x-webhook-secret: LISTING_WEBHOOK_SECRET`. Any edit
+ * (pg_net on Supabase, the worker job listing-refresh elsewhere; migrations 0037, 0059) with `x-webhook-secret: LISTING_WEBHOOK_SECRET`. Any edit
  * reaches it: admin screens, scripts, or a change made in the Supabase dashboard.
  * Answers at once; the refresh itself runs after a short quiet period.
  */

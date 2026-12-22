@@ -1,5 +1,5 @@
 /**
- * Point the database's listing trigger (migration 0037) at this environment's koott-b.
+ * Point the database's listing trigger (migrations 0037 and 0059) at this environment's koott-b.
  *
  *   LISTING_WEBHOOK_URL=http://host.docker.internal:5001/api/internal/listing-changed \
  *     node scripts/setListingWebhook.js          # local Supabase (Docker) → this Mac
@@ -8,6 +8,9 @@
  * Hosted Supabase: the URL must use a hostname, not a bare IP — pg_net's calls to an IP
  * time out without connecting. The demo uses http://16-4-192-245.sslip.io/api/internal/listing-changed
  * (sslip.io resolves to the IP in the name); nginx sends /api/internal/ on :80 to koott-b.
+ *
+ * Without pg_net (plain Postgres, RDS) koott-b's worker makes the call, so the URL is the API as
+ * the worker reaches it (jobs/listingRefreshJob.js).
  *
  * The secret is LISTING_WEBHOOK_SECRET from .env (the same value koott-b checks).
  */
