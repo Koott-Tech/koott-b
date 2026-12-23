@@ -124,11 +124,20 @@ test('an old client row counts as a sign-in only with a password and without a l
 });
 
 describe('a stranger with a client login under a therapist\'s email', () => {
-  test.each(['sign-up', 'booking', 'manual booking', 'lead'])('by %s: made as before, and it opens nothing of the therapist\'s', async (way) => {
+  test.each(['sign-up', 'booking', 'lead'])('by %s: made as before, and it opens nothing of the therapist\'s', async (way) => {
     ownerWith('therapist', 'owner_t@e2e.test');
     expect((await WAYS[way]('owner_t@e2e.test')).status).toBeLessThan(300);
     expect(fake.rows('users').filter((u) => u.email === 'owner_t@e2e.test')).toHaveLength(1);
     expect((await login('owner_t@e2e.test', THEIRS)).status).toBe(401);
+    expect((await login('owner_t@e2e.test', OWN)).body.data.user.id).toBe(uuid(1));
+  });
+
+  // Story 5.3: staff who add a client are told that the email is in use; nothing is made.
+  test('by manual booking: refused, and nothing is made', async () => {
+    ownerWith('therapist', 'owner_t@e2e.test');
+    const res = await WAYS['manual booking']('owner_t@e2e.test');
+    expect([res.status, res.body.code, res.body.existing_clients]).toEqual([409, 'CLIENT_EXISTS', []]);
+    expect(fake.rows('users').filter((u) => u.email === 'owner_t@e2e.test')).toEqual([]);
     expect((await login('owner_t@e2e.test', OWN)).body.data.user.id).toBe(uuid(1));
   });
 

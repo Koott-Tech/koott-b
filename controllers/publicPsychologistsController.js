@@ -23,6 +23,7 @@
  * All answers are built from whitelists (utils/publicPsychologistFormat.js): never email,
  * phone, user_id, password, Google or calendar fields. The free-assessment account is never returned.
  */
+const crypto = require('crypto');
 const { supabaseAdmin } = require('../config/supabase');
 const { formatPublicPsychologist, formatPublicPsychologistCard, therapistDataFields } = require('../utils/publicPsychologistFormat');
 const { profileLists, parseConcernLines } = require('../utils/profileLists');
@@ -135,10 +136,11 @@ async function list(req, res) {
       })
       .filter(Boolean);
 
-    // 5 minutes browser cache, 1 hour CDN (egress reduction)
+    // 5 minutes browser cache, 1 hour CDN (egress reduction). The tag is of the therapists alone, so
+    // it stays the same until one of them changes; asked again with it, Express answers 304 (story 5.3).
     res.set({
       'Cache-Control': 'public, max-age=300, s-maxage=3600',
-      ETag: `"psychologists-${Date.now()}"`,
+      ETag: `"psychologists-${crypto.createHash('sha1').update(JSON.stringify(formattedPsychologists)).digest('hex')}"`,
     });
     res.json({
       success: true,

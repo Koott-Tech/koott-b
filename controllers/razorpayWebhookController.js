@@ -1003,6 +1003,8 @@ const handleLegacyPaymentDirect = async (paymentRecord, paymentId, amount, paidA
     if (paymentRecord.package_id && paymentRecord.package_id !== 'null' && paymentRecord.package_id !== 'undefined' && paymentRecord.package_id !== 'individual') {
       sessionData.package_id = paymentRecord.package_id;
     }
+    // Never empty: the lists leave out a session without a type.
+    sessionData.session_type = paymentRecord.session_type || (sessionData.package_id ? 'Package Session' : 'Individual Session');
 
     const { data: session, error: sessionError } = await insertSessionRow(sessionData, {
       paidBy: paymentRecord,

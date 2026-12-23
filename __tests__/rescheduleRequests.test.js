@@ -3,6 +3,8 @@
  * PUT /admin/reschedule-requests/:id { action, reason } and
  * PUT /admin/reschedule-requests/assessment/:id/approve, plus the Operations route gate.
  */
+// The dates here are fixed, so the clock is too: only Date, timers run as they are.
+jest.useFakeTimers({ now: new Date('2026-12-05T06:00:00Z'), doNotFake: ['nextTick', 'setImmediate', 'clearImmediate', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'queueMicrotask', 'performance', 'hrtime'] });
 let queries = [];
 let respond = {};
 const chain = (table) => {

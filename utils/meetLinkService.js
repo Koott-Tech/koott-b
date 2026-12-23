@@ -1014,7 +1014,7 @@ class MeetLinkService {
     }
   }
 
-  async deleteCalendarEvent(eventId, userAuth = null) {
+  async deleteCalendarEvent(eventId, userAuth = null, { quiet = false } = {}) {
     if (!eventId) return { success: false, error: 'No eventId provided' };
     try {
       let calendar;
@@ -1076,11 +1076,12 @@ class MeetLinkService {
         return { success: false, error: 'No auth available to delete event' };
       }
       
-      // Ensure cancellation propagates to all invited attendees' calendars
+      // Ensure cancellation propagates to all invited attendees' calendars. `quiet`: the event goes
+      // from them too, and nobody gets a message about it (a record that is put right, story 5.3).
       await calendar.events.delete({
         calendarId: 'primary',
         eventId,
-        sendUpdates: 'all'
+        sendUpdates: quiet ? 'none' : 'all'
       });
       log('✅ Calendar event deleted:', eventId);
       return { success: true };

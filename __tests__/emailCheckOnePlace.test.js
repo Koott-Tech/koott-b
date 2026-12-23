@@ -83,6 +83,7 @@ const NOT_A_CHECK = {
   'utils/redact.js /[@%\\s]|\\d(?:-?\\d){9}|eyJ/': 'says whether a field\'s name is worth reading for an address',
   'config/env.js /@/': 'finds an @ out of its place in a database address',
   'utils/mailServer.js /^(.).*@/m': 'hides an address in the line EMAILS_OFF writes',
+  'utils/emailDomainCorrection.js /@([A-Za-z0-9.-]+)(?=[\\s,;>]|$)/g': 'finds the endings of the addresses an email goes to, to put mistyped ones right',
   'utils/leads.js /^[^@\\s,()]+@[^@\\s,()]+$/': 'keeps an address out of a database filter when a sign in it would change the filter',
   'services/assessmentReportService.js /^[\\w.+%-]+@[a-z0-9-]+(?:\\.[a-z0-9-]+)+$/': 'reads the staff addresses of a setting, stricter than the shared check',
   'scripts/check-production-commits.js /[^\\s@<>()]+@[^\\s@<>()]+/g': 'hides addresses in what the script prints',

@@ -4,7 +4,19 @@ const EmailService = require('../utils/emailService');
 // Names, addresses and phones in the alert go through the one HTML escaper (story 12.2, requirement 5).
 const { escapeHtml } = require('../utils/escapeHtml');
 const { forStaff } = require('../utils/whatsapp/record');
+const { istWallTime } = require('../utils/istDate');
+const { hhmm } = require('../utils/sessionSlots');
 const { regenerateSessionMeet } = require('../services/sessionMeetRepairService');
+
+/**
+ * From this moment a sent email and WhatsApp are marked on the session. One notified before it has
+ * no marks and needs none (story 5.3, criterion 5; production 827b2de).
+ */
+const MARKED_SINCE = Date.parse('2026-07-09T00:00:00Z');
+/** The kinds of problem a session is counted under; the table and every count read the same list. */
+const CALENDAR = 'calendar';
+const EMAIL = 'email';
+const WHATSAPP = 'whatsapp';
 
 /**
  * The `missing-links-crawler` job (jobs/registry.js; 00:00 IST in `node worker.js`, story
@@ -20,13 +32,13 @@ const runDailyCrawler = async () => {
     const formatter = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' });
     const today = formatter.format(new Date());
 
-    const { data: sessions, error } = await supabaseAdmin
+    const { data: active, error } = await supabaseAdmin
       .from('sessions')
       // email_sent_at / whatsapp_sent_at (+ their *_error columns) are written by the
       // booking notification pipeline but nothing ever read them, so a client who never
       // received their Meet link by email or WhatsApp was never flagged. Now checked
       // alongside the calendar event.
-      .select('id, client_id, psychologist_id, scheduled_time, status, google_calendar_event_id, google_meet_link, email_sent_at, whatsapp_sent_at, email_error, whatsapp_error')
+      .select('id, client_id, psychologist_id, scheduled_time, status, source, google_calendar_event_id, google_meet_link, notified_at, email_sent_at, whatsapp_sent_at, email_error, whatsapp_error')
       .eq('scheduled_date', today)
       // Only ACTIVE bookings actually need a Meet link. Excludes cancelled, refunded,
       // on_hold, no_show, completed, deleted — those legitimately have none, so flagging
@@ -39,6 +51,11 @@ const runDailyCrawler = async () => {
       return;
     }
 
+    // An added record has no event and no messages on purpose (story 5.3, criterion 9), and neither has
+    // a session staff booked or moved to a time that had passed: it is marked after its own start.
+    const recordedAfterwards = (s) => Boolean(s.notified_at && s.scheduled_time)
+      && Date.parse(s.notified_at) >= istWallTime(today, hhmm(s.scheduled_time)).getTime();
+    const sessions = active.filter((s) => s.source !== 'admin_manual' && !recordedAfterwards(s));
     const initiallyMissing = sessions.filter(
       (s) => !s.google_meet_link || !s.google_calendar_event_id
     );
@@ -97,29 +114,36 @@ const runDailyCrawler = async () => {
     for (const sess of sessions) {
       const problems = [];
       const reasons = [];
+      const kinds = [];
+      const notifiedAt = sess.notified_at ? Date.parse(sess.notified_at) : NaN;
+      const beforeMarks = notifiedAt < MARKED_SINCE;
       if (!sess.google_meet_link || !sess.google_calendar_event_id) {
         const bits = [];
         if (!sess.google_meet_link) bits.push('Meet Link');
         if (!sess.google_calendar_event_id) bits.push('Event ID');
+        kinds.push(CALENDAR);
         problems.push(bits.join(' + '));
         reasons.push(`calendar: ${calendarStillBroken.get(sess.id) || 'missing'}`);
       }
-      if (!sess.email_sent_at) {
+      if (!sess.email_sent_at && !beforeMarks) {
+        kinds.push(EMAIL);
         problems.push('Email');
-        reasons.push(`email: ${sess.email_error || 'never sent'}`);
+        reasons.push(`email: ${sess.email_error || (sess.notified_at ? 'no email marker' : 'never sent')}`);
       }
       // One left without an answer or without a record counts too, though the session is marked as told (utils/whatsapp).
-      if (!sess.whatsapp_sent_at || forStaff(sess.whatsapp_error)) {
+      if ((!sess.whatsapp_sent_at && !beforeMarks) || forStaff(sess.whatsapp_error)) {
+        kinds.push(WHATSAPP);
         problems.push('WhatsApp');
-        reasons.push(`whatsapp: ${sess.whatsapp_error || 'never sent'}`);
+        reasons.push(`whatsapp: ${sess.whatsapp_error || (sess.notified_at ? 'no whatsapp marker' : 'never sent')}`);
       }
-      if (problems.length) missingSessions.push({ ...sess, problems, reasons });
+      if (problems.length) missingSessions.push({ ...sess, problems, reasons, kinds });
     }
+    const countOf = (kind) => missingSessions.filter((s) => s.kinds.includes(kind)).length;
 
     console.log(`Problems found: ${missingSessions.length} session(s) — ` +
-      `calendar ${missingSessions.filter((s) => !s.google_meet_link || !s.google_calendar_event_id).length}, ` +
-      `email ${missingSessions.filter((s) => !s.email_sent_at).length}, ` +
-      `whatsapp ${missingSessions.filter((s) => s.problems.includes('WhatsApp')).length}`);
+      `calendar ${countOf(CALENDAR)}, ` +
+      `email ${countOf(EMAIL)}, ` +
+      `whatsapp ${countOf(WHATSAPP)}`);
 
     if (missingSessions.length > 0) {
       let htmlBody = `
@@ -130,9 +154,9 @@ const runDailyCrawler = async () => {
           <p>Calendar events are auto-repaired where possible. Email and WhatsApp are <strong>reported only, not re-sent</strong> — resending is a manual decision.</p>
           <p>The following <strong>${missingSessions.length}</strong> session(s) need attention:</p>
           <ul style="font-size: 14px; color: #555;">
-            <li>Calendar / Meet missing: <strong>${missingSessions.filter((s) => !s.google_meet_link || !s.google_calendar_event_id).length}</strong></li>
-            <li>Email not sent: <strong>${missingSessions.filter((s) => !s.email_sent_at).length}</strong></li>
-            <li>WhatsApp not sent, or not known: <strong>${missingSessions.filter((s) => s.problems.includes('WhatsApp')).length}</strong></li>
+            <li>Calendar / Meet missing: <strong>${countOf(CALENDAR)}</strong></li>
+            <li>Email not sent: <strong>${countOf(EMAIL)}</strong></li>
+            <li>WhatsApp not sent, or not known: <strong>${countOf(WHATSAPP)}</strong></li>
           </ul>
           <table style="width: 100%; border-collapse: collapse; margin-top: 20px;">
             <thead>
@@ -201,9 +225,9 @@ const runDailyCrawler = async () => {
       }
 
       const counts = [
-        `${missingSessions.filter((s) => !s.google_meet_link || !s.google_calendar_event_id).length} calendar`,
-        `${missingSessions.filter((s) => !s.email_sent_at).length} email`,
-        `${missingSessions.filter((s) => s.problems.includes('WhatsApp')).length} whatsapp`,
+        `${countOf(CALENDAR)} calendar`,
+        `${countOf(EMAIL)} email`,
+        `${countOf(WHATSAPP)} whatsapp`,
       ].join(', ');
 
       await EmailService.sendEmail({

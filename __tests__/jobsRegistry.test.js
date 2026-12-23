@@ -10,6 +10,7 @@ const { JOBS, TIMEZONE, LOCK_SPACE, lockKeyOf, byName } = require('../jobs/regis
 // The 15 jobs found on 2026-12-11 (ticket Notes), by their registry names, and listing-refresh
 // (story 1.2: the therapist list on a database without pg_net).
 const EXPECTED = [
+  'daily-booking-report', 'daily-report-check', // story 5.3
   'calendar-sync', 'session-reminders', 'daily-availability', 'calendar-conflict-alert',
   'overbooking-crawler', 'monthly-finance-snapshot', 'booking-recovery', 'security-logs-cleanup',
   'audit-logs-cleanup', 'missing-links-crawler', 'auto-tasks', 'booking-sweeper', 'refund-check',

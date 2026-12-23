@@ -506,6 +506,11 @@ const rescheduleAssessmentSession = async (req, res) => {
       return res.status(400).json(errorResponse(`Cannot reschedule session with status: ${assessmentSession.status}`));
     }
 
+    // Only staff put a past time right (story 5.3, criterion 10).
+    if (userRole === 'client' && require('../utils/pastStart').startsInPast({ scheduled_date: new_date, scheduled_time: new_time })) {
+      return res.status(400).json(errorResponse('New session date and time must be in the future'));
+    }
+
     // Check reschedule count (max 3)
     const rescheduleCount = assessmentSession.reschedule_count || 0;
     if (rescheduleCount >= 3) {

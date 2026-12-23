@@ -83,7 +83,7 @@ async function recreateMeet(session) {
 
   const [{ data: psych }, { data: client }, pkg] = await Promise.all([
     supabaseAdmin.from('psychologists').select('id, first_name, last_name, email, google_calendar_credentials').eq('id', session.psychologist_id).maybeSingle(),
-    supabaseAdmin.from('clients').select('id, first_name, last_name, child_name, phone_number, user:users(email)').eq('id', session.client_id).maybeSingle(),
+    supabaseAdmin.from('clients').select('id, first_name, last_name, child_name, phone_number, emergency_contact, user:users(email)').eq('id', session.client_id).maybeSingle(),
     session.package_id ? supabaseAdmin.from('packages').select('package_type').eq('id', session.package_id).maybeSingle() : Promise.resolve({ data: null }),
   ]);
   if (!psych || !client) return false;
@@ -95,7 +95,7 @@ async function recreateMeet(session) {
   const userAuth = c ? { access_token: c.access_token, refresh_token: c.refresh_token, expiry_date: c.expiry_date } : null;
   const result = await meetLinkService.generateSessionMeetLink({
     summary: buildKoottSessionTitle({ clientName, psychologistName }),
-    description: buildKoottSessionDescription({ clientName, psychologistName, clientPhone: client.phone_number }),
+    description: buildKoottSessionDescription({ clientName, psychologistName, clientPhone: client.phone_number, emergencyContact: require('../utils/emergencyContact').emergencyContactFor(session, client) }),
     startDate: session.scheduled_date,
     startTime: session.scheduled_time,
     endTime: addMinutesToTime(session.scheduled_time, minutes),
@@ -256,7 +256,8 @@ async function revertStatus(req, res, session, row) {
       psychologistId: session.psychologist_id, date: session.scheduled_date, time: session.scheduled_time,
       event: 'booked', actor: 'admin', actorId: req.user?.id || null, source: 'sessionRevertController.revertStatus',
     });
-    try {
+    // Its time has passed: no event, and nobody gets an invitation (story 5.3).
+    if (!require('../utils/pastStart').startsInPast(session)) try {
       meetLinkRecreated = await recreateMeet({ ...session, status: to });
     } catch (e) {
       console.warn('[sessionRevert] Meet link not recreated:', e?.message);
@@ -304,7 +305,7 @@ async function revertSession(req, res) {
     const [row, { data: session, error: sErr }] = await Promise.all([
       latestChange(sessionId, field),
       supabaseAdmin.from('sessions')
-        .select('id, status, psychologist_id, client_id, package_id, package_group_id, session_type, scheduled_date, scheduled_time, duration_minutes, report, session_notes')
+        .select('id, status, psychologist_id, client_id, package_id, package_group_id, session_type, scheduled_date, scheduled_time, duration_minutes, emergency_contact, booked_by, report, session_notes')
         .eq('id', sessionId).maybeSingle(),
     ]);
     if (sErr) throw sErr;

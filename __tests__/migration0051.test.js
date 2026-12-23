@@ -2,14 +2,14 @@
  * Story 12.1, requirement 4 (R12; production 9df1da3): migration 0051 creates
  * manual_booking_requests, the claim table behind the manual booking's request_key. RLS on,
  * no policies, revoked from anon and authenticated; request_key unique (the primary key) and
- * checked as services/manualBookingRequests checks it; re-runnable; no existing row changed.
+ * checked as services/staffBookings checks it; re-runnable; no existing row changed.
  * The local database check (applied through the runner, a second run changing nothing) is in
  * the story's Status.
  */
 jest.mock('../config/supabase', () => require('./support/fakeSupabase.cjs').mockModule());
 const fs = require('fs');
 const path = require('path');
-const { KEY_PATTERN } = require('../services/manualBookingRequests');
+const { KEY_PATTERN } = require('../services/staffBookings');
 
 const DIR = path.join(__dirname, '..', 'supabase', 'migrations');
 const file = fs.readdirSync(DIR).find((f) => /^0051_/.test(f));

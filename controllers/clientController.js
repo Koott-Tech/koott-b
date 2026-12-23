@@ -1011,6 +1011,7 @@ const bookSession = async (req, res) => {
         last_name, 
         child_name,
         phone_number,
+        emergency_contact,
         user:users(email)
       `)
       .eq('id', clientId)
@@ -2231,7 +2232,7 @@ const rescheduleSession = async (req, res) => {
     // Get client and psychologist details for Meet link and notifications
     const { data: clientDetails } = await supabaseAdmin
       .from('clients')
-      .select('first_name, last_name, child_name, phone_number, user:users(email)')
+      .select('first_name, last_name, child_name, phone_number, emergency_contact, user:users(email)')
       .eq('id', client.id)
       .single();
 
@@ -2370,6 +2371,7 @@ const rescheduleSession = async (req, res) => {
               clientName: getClientDisplayName(clientDetails, 'Client'),
               psychologistName: getPsychologistDisplayName(psychologistDetails),
               clientPhone: clientDetails?.phone_number,
+              emergencyContact: require('../utils/emergencyContact').emergencyContactFor(session, clientDetails),
               isRescheduled: true,
             }),
         startDate: new_date,
@@ -3667,6 +3669,7 @@ const bookRemainingSession = async (req, res) => {
         last_name, 
         child_name,
         phone_number,
+        emergency_contact,
         user:users(email)
       `)
       .eq('id', clientId)
@@ -3868,6 +3871,7 @@ const bookRemainingSession = async (req, res) => {
             clientName,
             psychologistName,
             clientPhone: clientDetails?.phone_number,
+            emergencyContact: clientDetails?.emergency_contact,
           }),
           startDate: scheduled_date,
           startTime: scheduled_time,
@@ -4600,6 +4604,7 @@ const bookSessionWithCredit = async (req, res) => {
         last_name, 
         child_name,
         phone_number,
+        emergency_contact,
         user:users(email)
       `)
       .eq('id', clientId)
@@ -4655,6 +4660,7 @@ const bookSessionWithCredit = async (req, res) => {
           clientName,
           psychologistName,
           clientPhone: clientDetails?.phone_number,
+          emergencyContact: clientDetails?.emergency_contact,
         }),
         startDate: scheduled_date,
         startTime: scheduled_time,
@@ -4698,7 +4704,9 @@ const bookSessionWithCredit = async (req, res) => {
       original_scheduled_date: formattedDate
     };
     const creditPackage = purchasedPackage(payment);
-    if (creditPackage) Object.assign(sessionInsert, { package_id: creditPackage, session_type: payment.session_type || 'Package Session' });
+    // Never empty: the lists leave out a session without a type.
+    sessionInsert.session_type = payment.session_type || (creditPackage ? 'Package Session' : 'Individual Session');
+    if (creditPackage) sessionInsert.package_id = creditPackage;
 
     if (meetData) {
       sessionInsert.google_meet_link = meetData.meetLink;

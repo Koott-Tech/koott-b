@@ -188,3 +188,48 @@ describe('server.js wiring', () => {
     expect(src).toMatch(/app\.get\('\/api\/public\/psychologists\/by-slug\/:slug', cachePublic\([^)]*\), publicPsychologists\.bySlug\)/);
   });
 });
+
+// Story 5.3, criterion 6: "unchanged" is said when it is so, through the server's own cache too.
+describe('the tag of the therapist list', () => {
+  const { cachePublic, clearPublicCacheOnWrite } = require('../utils/cache');
+  const cached = express();
+  cached.use(clearPublicCacheOnWrite);
+  cached.get('/api/public/psychologists', cachePublic(60000), ctrl.list);
+  cached.put('/api/admin/psychologists/:id', (req, res) => res.json({ success: true }));
+  const save = () => request(cached).put('/api/admin/psychologists/listed').send({});
+  const list = (tag) => { const r = request(cached).get('/api/public/psychologists'); return tag ? r.set('If-None-Match', tag) : r; };
+
+  it.each([['the server reads it anew', save], ['the server has it in its cache', async () => {}]])('the same list: 304 without a body, when %s', async (_, before) => {
+    await save();
+    const first = await list();
+    await before();
+    const again = await list(first.headers.etag);
+    expect([again.status, again.text]).toEqual([304, '']);
+    expect(again.headers.etag).toBe(first.headers.etag);
+  });
+
+  it('the time of asking is not in it, and it does not move with the order of the tables', async () => {
+    await save();
+    const a = (await list()).headers.etag;
+    await save();
+    fake.table('psychologists').reverse();
+    await new Promise((r) => { setTimeout(r, 5); });
+    expect((await list()).headers.etag).toBe(a);
+  });
+
+  it.each([
+    ['a card changes', () => { fake.table('psychologists')[0].card_intro = 'New words'; }],
+    ['one is hidden', () => { fake.table('psychologists')[0].shown_on_site = false; }],
+    ['one is added', () => { fake.table('psychologists').push(row({ id: 'added' })); }],
+    ['one is switched off', () => { fake.table('psychologists')[0].is_active = false; }],
+  ])('%s: the new list at once', async (_, change) => {
+    await save();
+    const first = await list();
+    change();
+    await save();
+    const again = await list(first.headers.etag);
+    expect(again.status).toBe(200);
+    expect(again.headers.etag).not.toBe(first.headers.etag);
+    expect(again.body.data.psychologists).not.toEqual(first.body.data.psychologists);
+  });
+});

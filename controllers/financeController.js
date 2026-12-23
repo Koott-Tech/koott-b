@@ -7,7 +7,7 @@ const { successResponse, errorResponse } = require('../utils/helpers');
 const {
   computeSessionDoctorWallet, isPackageSessionLike, isCoupleSession, markCoupleSessions, isPaidCommission, isManualCommission, NOT_ASSESSMENT, MANUAL_COMMISSION_EDIT_TAG,
 } = require('../utils/sessionCommission');
-const { refuseChanged, nextStamp, whoWasPaid, refusePaidAmounts, ofTherapist, unchangedSince } = require('../utils/settledSession');
+const { refuseChanged, nextStamp, whoWasPaid, refusePaidAmounts, ofTherapist, unchangedSince, becameCouplePackage, forgetOldRate } = require('../utils/settledSession');
 
 /** Cancelled or given back: no share for anyone. */
 const VOID_STATUSES = ['cancelled', 'canceled', 'refunded', 'deleted'];
@@ -3497,6 +3497,14 @@ const updateSessionCommission = async (req, res) => {
         ? table().update(Object.fromEntries(Object.keys(typed).map((k) => [k, existing[k] ?? null])))
         : table().delete(), typed).eq('id', rowId).select('id'));
       if (undoError) throw undoError;
+      // Staff made it a couple package in between: what was just put back is the old rate, which the
+      // database forgot with that change (story 5.3). Read after the row is back: a change that comes
+      // later still finds it there.
+      if (undone?.length) {
+        const { data: after, error: afterError } = await supabaseAdmin.from('sessions').select('session_type, session_count').eq('id', sessionId).maybeSingle();
+        if (afterError) throw afterError;
+        if (after && becameCouplePackage(session, after)) await forgetOldRate(sessionId);
+      }
       if (syncError && syncError.code !== DEADLOCK) throw syncError;
       // Paid out in between, with the amount that was just typed: then it is saved after all.
       const paid = undone?.length ? null : (await rowsOf()).find((r) => r.id === rowId && isPaidCommission(r));

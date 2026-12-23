@@ -2543,6 +2543,7 @@ const handlePaymentSuccess = async (req, res) => {
           clientName,
           psychologistName,
           clientPhone: clientDetails.phone_number,
+          emergencyContact: clientDetails.emergency_contact,
         }),
         startDate: actualScheduledDate,
         startTime: actualScheduledTime,

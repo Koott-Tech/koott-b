@@ -3,6 +3,7 @@
 exports[`a client books a remaining package session bookRemainingSession 1`] = `
 [
   {
+    "booked_by": "website",
     "booking_created_at": "<now>",
     "client_id": "<client>",
     "google_calendar_event_id": null,
@@ -25,6 +26,7 @@ exports[`a client books a remaining package session bookRemainingSession 1`] = `
 exports[`paid online bookings the credit booking (bookSessionWithCredit) 1`] = `
 [
   {
+    "booked_by": "website",
     "booking_for": {
       "age": 58,
       "name": "Amma Test",
@@ -40,6 +42,7 @@ exports[`paid online bookings the credit booking (bookSessionWithCredit) 1`] = `
     "psychologist_id": "<therapist>",
     "scheduled_date": "2031-03-11",
     "scheduled_time": "11:00:00",
+    "session_type": "Individual Session",
     "status": "booked",
   },
 ]
@@ -48,6 +51,7 @@ exports[`paid online bookings the credit booking (bookSessionWithCredit) 1`] = `
 exports[`paid online bookings the success handler's own insert (handlePaymentSuccess), after the slot-lock insert fails 1`] = `
 [
   {
+    "booked_by": "website",
     "booking_created_at": "<now>",
     "booking_for": {
       "age": 58,
@@ -66,6 +70,7 @@ exports[`paid online bookings the success handler's own insert (handlePaymentSuc
     "status": "booked",
   },
   {
+    "booked_by": "website",
     "booking_for": {
       "age": 58,
       "name": "Amma Test",
@@ -88,6 +93,7 @@ exports[`paid online bookings the success handler's own insert (handlePaymentSuc
 exports[`paid online bookings the success handler's retry without session_mode / session_place (before 0033) 1`] = `
 [
   {
+    "booked_by": "website",
     "booking_created_at": "<now>",
     "client_id": "<client>",
     "original_scheduled_date": "2031-03-11",
@@ -101,6 +107,7 @@ exports[`paid online bookings the success handler's retry without session_mode /
     "status": "booked",
   },
   {
+    "booked_by": "website",
     "client_id": "<client>",
     "original_scheduled_date": "2031-03-11",
     "payment_id": "<id-1>",
@@ -113,6 +120,7 @@ exports[`paid online bookings the success handler's retry without session_mode /
     "status": "booked",
   },
   {
+    "booked_by": "website",
     "client_id": "<client>",
     "original_scheduled_date": "2031-03-11",
     "payment_id": "<id-1>",
@@ -128,6 +136,7 @@ exports[`paid online bookings the success handler's retry without session_mode /
 exports[`paid online bookings webhook through the slot lock (createSessionFromSlotLock): individual 1`] = `
 [
   {
+    "booked_by": "website",
     "booking_created_at": "<now>",
     "client_id": "<client>",
     "original_scheduled_date": "2031-03-11",
@@ -146,6 +155,7 @@ exports[`paid online bookings webhook through the slot lock (createSessionFromSl
 exports[`paid online bookings webhook through the slot lock: a package, booked for someone else 1`] = `
 [
   {
+    "booked_by": "website",
     "booking_created_at": "<now>",
     "booking_for": {
       "age": 58,
@@ -170,6 +180,7 @@ exports[`paid online bookings webhook through the slot lock: a package, booked f
 exports[`paid online bookings webhook with no slot lock (handleLegacyPaymentDirect) 1`] = `
 [
   {
+    "booked_by": "website",
     "client_id": "<client>",
     "original_scheduled_date": "2031-03-11",
     "package_id": "<package>",
@@ -178,6 +189,7 @@ exports[`paid online bookings webhook with no slot lock (handleLegacyPaymentDire
     "psychologist_id": "<therapist>",
     "scheduled_date": "2031-03-11",
     "scheduled_time": "11:00:00",
+    "session_type": "Package Session",
     "status": "booked",
   },
 ]
@@ -186,6 +198,7 @@ exports[`paid online bookings webhook with no slot lock (handleLegacyPaymentDire
 exports[`staff bookings book next package session (bookPackageNextSession) 1`] = `
 [
   {
+    "booked_by": "staff",
     "booking_created_at": "<now>",
     "client_id": "<client>",
     "google_calendar_event_id": null,
@@ -209,18 +222,16 @@ exports[`staff bookings book next package session (bookPackageNextSession) 1`] =
 exports[`staff bookings manual booking (createManualBooking): individual 1`] = `
 [
   {
+    "booked_by": "staff",
     "booking_created_at": "<now>",
     "client_id": "<client>",
     "created_at": "<now>",
-    "google_calendar_event_id": "evt_row_1",
-    "google_calendar_link": "https://calendar.google.com/event?eid=row1",
-    "google_meet_join_url": "https://meet.google.com/abc-defg-hij",
-    "google_meet_link": "https://meet.google.com/abc-defg-hij",
-    "google_meet_start_url": "https://meet.google.com/abc-defg-hij",
+    "emergency_contact": null,
+    "id": "<id-1>",
     "original_scheduled_date": "2031-03-11",
     "package_id": null,
     "package_session_number": null,
-    "payment_id": "<id-1>",
+    "payment_id": "<id-2>",
     "price": 1500,
     "psychologist_id": "<therapist>",
     "scheduled_date": "2031-03-11",
@@ -238,18 +249,17 @@ exports[`staff bookings manual booking (createManualBooking): individual 1`] = `
 exports[`staff bookings manual booking: a catalogue package 1`] = `
 [
   {
+    "booked_by": "staff",
     "booking_created_at": "<now>",
     "client_id": "<client>",
     "created_at": "<now>",
-    "google_calendar_event_id": "evt_row_1",
-    "google_calendar_link": "https://calendar.google.com/event?eid=row1",
-    "google_meet_join_url": "https://meet.google.com/abc-defg-hij",
-    "google_meet_link": "https://meet.google.com/abc-defg-hij",
-    "google_meet_start_url": "https://meet.google.com/abc-defg-hij",
+    "emergency_contact": null,
+    "id": "<id-1>",
     "original_scheduled_date": "2031-03-11",
+    "package_group_id": "<id-1>",
     "package_id": "<package>",
     "package_session_number": 1,
-    "payment_id": "<id-1>",
+    "payment_id": "<id-2>",
     "price": 4000,
     "psychologist_id": "<therapist>",
     "scheduled_date": "2031-03-11",
@@ -264,17 +274,15 @@ exports[`staff bookings manual booking: a catalogue package 1`] = `
 ]
 `;
 
-exports[`staff bookings manual package booked upfront (createOneManualPackageSession, via createManualPackageBooking) 1`] = `
+exports[`staff bookings manual package booked upfront (createManualPackageBooking) 1`] = `
 [
   {
+    "booked_by": "staff",
     "booking_created_at": "<now>",
     "client_id": "<client>",
     "created_at": "<now>",
-    "google_calendar_event_id": "evt_row_1",
-    "google_calendar_link": "https://calendar.google.com/event?eid=row1",
-    "google_meet_join_url": "https://meet.google.com/abc-defg-hij",
-    "google_meet_link": "https://meet.google.com/abc-defg-hij",
-    "google_meet_start_url": "https://meet.google.com/abc-defg-hij",
+    "emergency_contact": null,
+    "id": "<id-1>",
     "original_scheduled_date": "2031-03-11",
     "package_group_id": "<id-1>",
     "package_id": "<couple-package>",
@@ -292,14 +300,12 @@ exports[`staff bookings manual package booked upfront (createOneManualPackageSes
     "updated_at": "<now>",
   },
   {
+    "booked_by": "staff",
     "booking_created_at": "<now>",
     "client_id": "<client>",
     "created_at": "<now>",
-    "google_calendar_event_id": "evt_row_1",
-    "google_calendar_link": "https://calendar.google.com/event?eid=row1",
-    "google_meet_join_url": "https://meet.google.com/abc-defg-hij",
-    "google_meet_link": "https://meet.google.com/abc-defg-hij",
-    "google_meet_start_url": "https://meet.google.com/abc-defg-hij",
+    "emergency_contact": null,
+    "id": "<id-3>",
     "original_scheduled_date": "2031-03-18",
     "package_group_id": "<id-1>",
     "package_id": "<couple-package>",
@@ -317,14 +323,12 @@ exports[`staff bookings manual package booked upfront (createOneManualPackageSes
     "updated_at": "<now>",
   },
   {
+    "booked_by": "staff",
     "booking_created_at": "<now>",
     "client_id": "<client>",
     "created_at": "<now>",
-    "google_calendar_event_id": "evt_row_1",
-    "google_calendar_link": "https://calendar.google.com/event?eid=row1",
-    "google_meet_join_url": "https://meet.google.com/abc-defg-hij",
-    "google_meet_link": "https://meet.google.com/abc-defg-hij",
-    "google_meet_start_url": "https://meet.google.com/abc-defg-hij",
+    "emergency_contact": null,
+    "id": "<id-4>",
     "original_scheduled_date": "2031-03-25",
     "package_group_id": "<id-1>",
     "package_id": "<couple-package>",
@@ -347,20 +351,23 @@ exports[`staff bookings manual package booked upfront (createOneManualPackageSes
 exports[`staff bookings record-only booking (createRecordOnlyBooking) 1`] = `
 [
   {
+    "booked_by": "record",
     "booking_created_at": "<now>",
     "client_id": "<client>",
     "created_at": "<now>",
     "google_meet_join_url": "https://meet.google.com/rec-ord-only",
     "google_meet_link": "https://meet.google.com/rec-ord-only",
     "google_meet_start_url": "https://meet.google.com/rec-ord-only",
+    "id": "<id-1>",
     "original_scheduled_date": "2026-11-02",
     "package_id": null,
-    "payment_id": "<id-1>",
+    "payment_id": "<id-2>",
     "price": 1500,
     "psychologist_id": "<therapist>",
     "scheduled_date": "2026-11-02",
     "scheduled_time": "11:00",
     "session_notes": "paid by upi",
+    "session_type": "individual",
     "source": "admin_manual",
     "status": "completed",
     "therapist_commission": 600,
@@ -372,10 +379,12 @@ exports[`staff bookings record-only booking (createRecordOnlyBooking) 1`] = `
 exports[`staff bookings record-only package (createRecordOnlyPackage) 1`] = `
 [
   {
+    "booked_by": "record",
     "booking_created_at": "<now>",
     "client_id": "<client>",
     "completion_date": "2026-10-02",
     "created_at": "<now>",
+    "id": "<id-1>",
     "original_scheduled_date": "2026-10-02",
     "package_group_id": "<id-1>",
     "package_id": "<package>",
@@ -393,9 +402,11 @@ exports[`staff bookings record-only package (createRecordOnlyPackage) 1`] = `
     "updated_at": "<now>",
   },
   {
+    "booked_by": "record",
     "booking_created_at": "<now>",
     "client_id": "<client>",
     "created_at": "<now>",
+    "id": "<id-3>",
     "original_scheduled_date": "2026-10-09",
     "package_group_id": "<id-1>",
     "package_id": "<package>",

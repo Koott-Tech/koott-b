@@ -3,7 +3,8 @@
  * (`node server.js`) starts none.
  *
  *   node worker.js              schedules every job in jobs/registry.js, in Asia/Kolkata
- *                               whatever the server's TZ; runs none at start
+ *                               whatever the server's TZ; at start it runs only
+ *                               the jobs marked atStart (the daily booking report)
  *   node worker.js --run <name> runs that one job once, under its lock and the live-jobs
  *                               rule, waits for work it left running (at most 10 minutes),
  *                               and exits: 0 when it ran or was skipped, 1 when it failed,
@@ -96,6 +97,8 @@ function startWorker({ jobs = JOBS, cron = require('node-cron'), lock = defaultL
   log.info({ event: 'worker.start', jobs: jobs.map((j) => j.name), timezone: TIMEZONE }, `Worker started: ${jobs.length} jobs scheduled in ${TIMEZONE}`);
 
   if (health) health(tasks);
+  // A run missed while no worker was up (jobs/registry.js, atStart). run() never throws.
+  jobs.filter((j) => j.atStart).forEach((j) => { runner.run(j); });
 
   let stopping = null;
   const shutdown = (signal) => {

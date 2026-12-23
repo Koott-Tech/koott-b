@@ -19,7 +19,7 @@ const {
 const { answeredBusy, takePlace } = require('../utils/passwordHash');
 const { newPasswordErrors, newPasswordErrorsFor, findSignInAccount, makeLogin } = require('../services/accountPasswords');
 const { setByStaff, setEmailByStaff, higherRole, HIGHER_ROLE } = require('./staffPasswordController');
-const { deriveSessionCount, assignSessionToPurchase, findOpenPurchase, packageLabel, comparePurchases, COUNTS_TOWARD_PACKAGE, sessionsOf, purchaseToBookNext, assertClientPackageHasAvailableSlot } = require('../services/packageService');
+const { deriveSessionCount, findOpenPurchase, countSessionsInPurchase, packageLabel, comparePurchases, COUNTS_TOWARD_PACKAGE, sessionsOf, purchaseToBookNext, assertClientPackageHasAvailableSlot } = require('../services/packageService');
 const { withPlaces, freeNumber, PLACE_COLUMNS } = require('../utils/packageRefunds');
 const availabilityService = require('../utils/availabilityCalendarService');
 const { bookedMinutes, nextSessionType, nextSessionMinutes } = require('../utils/sessionMeetDuration');
@@ -34,7 +34,7 @@ const {
 } = require('../utils/sessionTitleFormatter');
 const emailService = require('../utils/emailService');
 const { generateCertificate } = require('../utils/certificateService');
-const { markManualChannel } = require('../utils/paymentChannel');
+const { markManualChannel, manualChannelFields } = require('../utils/paymentChannel');
 const { logChanges, change } = require('../utils/accessLog');
 // The one place a session row is written (story 12.1, requirement 3; CH-06).
 const { insertSessionRow } = require('../services/sessionCreationService');
@@ -123,20 +123,6 @@ function getAvailabilityDatesForDay(day, windowDays = DEFAULT_AVAILABILITY_DAYS)
 }
 
 /**
- * "Couple Session (3-session package) · Follow-up". Called from createManualBooking's
- * background notification task but never defined — the ReferenceError there was an
- * unhandled rejection, which can bring the Node process down after the booking is saved.
- */
-function getManualSessionLabel(sessionType, sessionStage, packageData, sessionCount) {
-  const base = sessionType === 'couple' ? 'Couple Session'
-    : sessionType === 'package' ? 'Package Session'
-      : 'Individual Session';
-  const size = sessionCount > 1 ? ` (${sessionCount}-session package)` : '';
-  const stage = sessionStage === 'follow_up' ? ' · Follow-up' : '';
-  return `${base}${size}${stage}`;
-}
-
-/**
  * Default length of an admin-booked session: individual 50 min, couple 80 min
  * (the package type wins over the chosen session type). It was called by both manual
  * booking paths but never defined, so a booking without an explicit duration threw.
@@ -190,104 +176,17 @@ const escapeLike = (str) => {
 
 // ============================================================================
 // Multi-session package booking — schedule ALL sessions of a package upfront.
-// Creates ONE payment + N sessions (each with its own Google Calendar event,
-// Meet link, and email/WhatsApp), linked by a shared
-// package_group_id. Isolated from createManualBooking (single-session path).
+// Creates ONE payment + N sessions in one step (services/staffBookings.js), linked by a shared
+// package_group_id; each session then gets its own Google Calendar event, Meet link, and
+// email/WhatsApp (services/staffBookingWork.js).
 // ============================================================================
-async function createOneManualPackageSession({
-  client, psychologist, paymentId, packageGroupId,
-  sessionType, sessionCount, sessionNumber,
-  scheduledDate, scheduledTime, durationMinutes, typedMinutes = null,
-  price, therapistCommission, notes,
-  packageId
-}) {
-  const meetLinkService = require('../utils/meetLinkService');
-  const { addMinutesToTime } = require('../utils/helpers');
-  const clientName = getClientDisplayName(client, 'Client');
-  const psychologistName = getPsychologistDisplayName(psychologist);
-  const clientEmailResolved = Array.isArray(client?.user) ? client.user?.[0]?.email : client?.user?.email;
+const staffBookings = require('../services/staffBookings');
+const { readEmergencyContact, emergencyContactFor, withoutEmergencyContact } = require('../utils/emergencyContact');
+const { startsInPast, quiet: quietPast } = require('../utils/pastStart');
+/** The columns of a session that starts in the past: nobody is reminded of it. */
+const pastFields = (row) => (startsInPast(row) ? { reminder_sent: true, notified_at: new Date().toISOString() } : {});
 
-  // 1. Calendar event + Meet link (on the therapist's calendar)
-  const meetData = { meetLink: null, eventId: null, calendarLink: null };
-  try {
-    let userAuth = null;
-    const creds = psychologist.google_calendar_credentials;
-    if (creds?.access_token) userAuth = { access_token: creds.access_token, refresh_token: creds.refresh_token, expiry_date: creds.expiry_date };
-    const meetResult = await meetLinkService.generateSessionMeetLink({
-      summary: buildKoottSessionTitle({ clientName, psychologistName }),
-      description: buildKoottSessionDescription({ clientName, psychologistName, clientPhone: client.phone_number }),
-      startDate: scheduledDate,
-      startTime: scheduledTime.slice(0, 5),
-      endTime: addMinutesToTime(scheduledTime.slice(0, 5), durationMinutes),
-      clientEmail: clientEmailResolved || null,
-      psychologistEmail: psychologist?.email || null,
-    }, userAuth);
-    if (meetResult?.eventId) meetData.eventId = meetResult.eventId;
-    if (meetResult?.eventLink || meetResult?.calendarLink) meetData.calendarLink = meetResult.eventLink || meetResult.calendarLink;
-    if (meetResult?.meetLink && !meetResult.meetLink.includes('meet.google.com/new')) meetData.meetLink = meetResult.meetLink;
-  } catch (e) { console.error('[manualPackage] meet failed (non-fatal):', e.message); }
-
-  // 2. Insert the session
-  const sessionRow = {
-    client_id: client.id,
-    psychologist_id: psychologist.id,
-    package_id: packageId || null,
-    session_type: sessionType,
-    session_count: sessionCount,
-    package_group_id: packageGroupId,
-    package_session_number: sessionNumber,
-    scheduled_date: scheduledDate,
-    scheduled_time: scheduledTime,
-    status: 'booked',
-    payment_id: paymentId,
-    price: price,
-    ...(typedMinutes ? { duration_minutes: typedMinutes } : {}),
-    therapist_commission: therapistCommission || 0,
-    session_notes: notes || null,
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-    booking_created_at: new Date().toISOString(),
-    original_scheduled_date: scheduledDate,
-  };
-  if (meetData.eventId) sessionRow.google_calendar_event_id = meetData.eventId;
-  if (meetData.meetLink) { sessionRow.google_meet_link = meetData.meetLink; sessionRow.google_meet_join_url = meetData.meetLink; sessionRow.google_meet_start_url = meetData.meetLink; }
-  if (meetData.calendarLink) sessionRow.google_calendar_link = meetData.calendarLink;
-
-  const { data: session, error: sessionError } = await insertSessionRow(sessionRow, { source: 'createOneManualPackageSession' });
-  if (sessionError) throw new Error(`Session ${sessionNumber} creation failed: ${sessionError.message}`);
-
-  // 5. Notifications (email + WhatsApp + immediate-reminder check) — fire-and-forget
-  (async () => {
-    const packageInfo = { totalSessions: sessionCount, completedSessions: sessionNumber - 1, remainingSessions: sessionCount - sessionNumber, packageType: sessionType === 'couple' ? `couple_package_${sessionCount}` : `package_${sessionCount}` };
-    try {
-      const emailService = require('../utils/emailService');
-      const emailResult = await emailService.sendSessionConfirmation({
-        clientName, psychologistName, sessionDate: scheduledDate, sessionTime: scheduledTime,
-        sessionDuration: `${durationMinutes} minutes`, clientEmail: clientEmailResolved,
-        psychologistEmail: psychologist.email, googleMeetLink: meetData.meetLink, meetLink: meetData.meetLink,
-        googleCalendarEventId: meetData.eventId, sessionId: session.id, amount: price, price,
-        status: 'booked', psychologistId: psychologist.id, clientId: client.id, packageInfo,
-      });
-      if (emailResult?.clientEmailSent === true) {
-        await writeSessionDeliveryMarkers(session.id, { email_sent_at: new Date().toISOString() });
-      }
-    } catch (e) { console.error('[manualPackage] email failed:', e.message); }
-    try {
-      const whatsapp = require('../utils/whatsapp');
-      const meetOrNull = meetData.meetLink || null;
-      if (client.phone_number) {
-        const res = await whatsapp.sendBookingConfirmation(client.phone_number, { event: { session: session.id, therapist: psychologist.id }, clientName, psychologistName, date: scheduledDate, time: scheduledTime, meetLink: meetOrNull });
-        if (res?.success) await writeSessionDeliveryMarkers(session.id, { whatsapp_sent_at: new Date().toISOString() });
-      }
-      if (psychologist.phone) await whatsapp.sendSessionNotificationPsychologist(psychologist.phone, { event: { session: session.id, therapist: psychologist.id }, therapistName: psychologistName, clientName, date: scheduledDate, time: scheduledTime, meetLink: meetOrNull });
-    } catch (e) { console.error('[manualPackage] whatsapp failed:', e.message); }
-    try { require('../services/sessionReminderService').checkAndSendReminderForSessionId(session.id).catch(() => {}); } catch {}
-  })();
-
-  return session;
-}
-
-const createManualPackageBooking = async (req, res) => {
+const createManualPackageBooking = staffBookings.once('manual-package', staffBookings.storedAnswer, async (req, res) => {
   try {
     const { client_id, psychologist_id, session_type, schedules, amount, payment_received_date, payment_method, receipt_url, therapist_commission, notes } = req.body;
 
@@ -301,12 +200,14 @@ const createManualPackageBooking = async (req, res) => {
 
     const seen = new Set();
     for (const s of schedules) {
-      if (!s?.date || !s?.time) return res.status(400).json(errorResponse('Every session needs a date and a time'));
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(s?.date || '')) || !s?.time) return res.status(400).json(errorResponse('Every session needs a date and a time'));
       const k = `${s.date}T${String(s.time).slice(0, 5)}`;
       if (seen.has(k)) return res.status(400).json(errorResponse('Two sessions are scheduled at the same date & time — pick distinct slots'));
       seen.add(k);
     }
     if (isNaN(parseFloat(amount)) || parseFloat(amount) <= 0) return res.status(400).json(errorResponse('Please enter a valid amount'));
+    const emergency = readEmergencyContact(req.body);
+    if (emergency.error) return fail(res, 400, emergency.error, { errors: { emergency_contact: emergency.error } });
 
     // Resolve client — the frontend may pass either the clients.id or the user_id,
     // so fall back to a user_id lookup (mirrors createManualBooking).
@@ -381,93 +282,93 @@ const createManualPackageBooking = async (req, res) => {
       console.warn('[createManualPackageBooking] package catalog resolve failed (non-fatal):', e.message);
     }
 
-    // ONE payment for the whole package. Some optional columns (e.g. session_type) may
-    // not exist in every deployment's payments schema — strip & retry on PGRST204.
-    const transactionId = `MANUAL-PKG-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-    let paymentInsert = {
-      transaction_id: transactionId, session_id: null, psychologist_id, client_id: client.id,
-      package_id: resolvedPackageId || null,
-      amount, session_type: selection.sessionType, status: 'success',
-      payment_method: (payment_method || 'cash').toLowerCase(),
-      receipt_url: (typeof receipt_url === 'string' && receipt_url.trim()) || null,
-      razorpay_params: { notes: { manual: true, admin_created: true, package_upfront: true, created_by: req.user.id, payment_received_date } },
-      completed_at: payment_received_date, created_at: new Date().toISOString(),
-    };
-    let payment = null;
-    let payErr = null;
-    for (let attempt = 0; attempt < 12; attempt++) {
-      ({ data: payment, error: payErr } = await supabaseAdmin.from('payments').insert(paymentInsert).select().single());
-      if (!payErr || String(payErr.code || '') !== 'PGRST204') break;
-      const missing = String(payErr.message || '').match(/Could not find the '([^']+)' column/)?.[1];
-      if (!missing || !Object.prototype.hasOwnProperty.call(paymentInsert, missing)) break;
-      console.warn(`[createManualPackageBooking] payments missing optional column '${missing}'; retrying without it`);
-      delete paymentInsert[missing];
-    }
-    if (payErr) { console.error('[createManualPackageBooking] payment failed:', payErr); return res.status(500).json(errorResponse('Failed to create payment record')); }
-    // Razorpay payment link → Razorpay (fee kept by them); UPI / bank / cash → direct to us.
-    await markManualChannel(payment.id, payment_method, req.body.gateway_fee);
-
     const { randomUUID } = require('crypto');
     const packageGroupId = randomUUID();
-    // Optional admin-chosen duration override; else derive from the package type.
+    const paymentId = randomUUID();
+    const nowIso = new Date().toISOString();
+    // Optional admin-chosen length; else by the package type.
     const reqDur = parseInt(req.body.duration_minutes, 10);
-    const durationMinutes = (Number.isFinite(reqDur) && reqDur > 0) ? reqDur : getManualSessionDurationMinutes(selection.sessionType, null);
     const normTime = (t) => { const x = String(t).split('.')[0].trim(); return x.length === 5 ? `${x}:00` : x; };
 
-    const created = [];
-    try {
-      for (let i = 0; i < schedules.length; i++) {
-        const sess = await createOneManualPackageSession({
-          client, psychologist, paymentId: payment.id, packageGroupId,
-          sessionType: selection.sessionType, sessionCount, sessionNumber: i + 1,
-          scheduledDate: schedules[i].date, scheduledTime: normTime(schedules[i].time),
-          durationMinutes,
-          typedMinutes: reqDur > 0 ? reqDur : null,
-          // Full package amount lives on session #1; others 0. Finance dedupes by payment_id
-          // so revenue is still counted exactly once for the whole package.
-          price: i === 0 ? amount : 0,
-          therapistCommission: therapist_commission ? parseFloat(therapist_commission) : 0,
-          notes,
-          packageId: resolvedPackageId,
-        });
-        created.push({ id: sess.id, session_number: i + 1, scheduled_date: sess.scheduled_date, scheduled_time: sess.scheduled_time });
-      }
-    } catch (loopErr) {
-      console.error('[createManualPackageBooking] session loop error:', loopErr.message);
-      // Partial success is possible; report what was created so admin can finish the rest.
-      return res.status(207).json(errorResponse(`Created ${created.length}/${sessionCount} sessions before an error`));
-    }
+    const rows = schedules.map((when, i) => {
+      const row = {
+        id: i === 0 ? packageGroupId : randomUUID(), // a purchase has its first session's id
+        client_id: client.id,
+        psychologist_id: psychologist.id,
+        package_id: resolvedPackageId || null,
+        session_type: selection.sessionType,
+        session_count: sessionCount,
+        package_group_id: packageGroupId,
+        package_session_number: i + 1,
+        scheduled_date: when.date,
+        scheduled_time: normTime(when.time),
+        status: 'booked',
+        payment_id: paymentId,
+        // Full package amount lives on session #1; others 0. Finance dedupes by payment_id
+        // so revenue is still counted exactly once for the whole package.
+        price: i === 0 ? amount : 0,
+        ...(reqDur > 0 ? { duration_minutes: reqDur } : {}),
+        therapist_commission: therapist_commission ? parseFloat(therapist_commission) : 0,
+        session_notes: notes || null,
+        emergency_contact: emergency.value,
+        booked_by: 'staff',
+        created_at: nowIso,
+        updated_at: nowIso,
+        booking_created_at: nowIso,
+        original_scheduled_date: when.date,
+      };
+      return { ...row, ...pastFields(row) };
+    });
+    const created = rows.map((r) => ({ id: r.id, session_number: r.package_session_number, scheduled_date: r.scheduled_date, scheduled_time: r.scheduled_time }));
+    const body = successResponse({ sessions: created, package_group_id: packageGroupId, count: created.length }, `Booked ${created.length} package sessions with calendar + notifications`);
 
-    await supabaseAdmin.from('payments').update({ session_id: created[0]?.id }).eq('id', payment.id);
-
-    // The purchase record, with the group id as its id: the group then points at a real
-    // purchase (A/B labels follow purchase order; "Book Next" and the client's package list
-    // see it). Not fatal if it fails — the sessions are booked.
-    {
-      const remaining = Math.max(sessionCount - created.length, 0);
-      const { error: cpErr } = await supabaseAdmin.from('client_packages').insert([{
+    const out = await staffBookings.book(req, {
+      kind: 'manual-package',
+      packageType: null, // every date at the length of the check above: by the type, or as typed
+      sessions: rows,
+      answer: { sessions: created.map(({ id }) => ({ id })), status: 200, body },
+      // ONE payment for the whole package. Razorpay payment link → Razorpay (fee kept by them);
+      // UPI / bank / cash → direct to us.
+      payment: {
+        id: paymentId,
+        transaction_id: `MANUAL-PKG-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`, session_id: null, psychologist_id, client_id: client.id,
+        package_id: resolvedPackageId || null,
+        amount, session_type: selection.sessionType, status: 'success',
+        payment_method: (payment_method || 'cash').toLowerCase(),
+        receipt_url: (typeof receipt_url === 'string' && receipt_url.trim()) || null,
+        razorpay_params: { notes: { manual: true, admin_created: true, package_upfront: true, created_by: req.user.id, payment_received_date } },
+        completed_at: payment_received_date, created_at: nowIso,
+        ...manualChannelFields(payment_method, req.body.gateway_fee),
+      },
+      // The purchase record, with the group id as its id: the group then points at a real
+      // purchase (A/B labels follow purchase order; "Book Next" and the client's package list
+      // see it).
+      purchase: {
         id: packageGroupId,
         client_id: client.id,
         psychologist_id,
         package_id: resolvedPackageId || null,
         package_type: session_type || selection.sessionType || null,
         total_sessions: sessionCount,
-        remaining_sessions: remaining,
+        remaining_sessions: Math.max(sessionCount - created.length, 0),
         total_amount: parseFloat(amount) || null,
         amount_paid: parseFloat(amount) || null,
         status: 'active',
-        purchased_at: payment_received_date || new Date().toISOString(),
-        first_session_id: created[0]?.id || null,
-      }]);
-      if (cpErr) console.warn('[createManualPackageBooking] purchase record not created:', cpErr.message);
+        purchased_at: payment_received_date || nowIso,
+      },
+    });
+    if (!out.ok) {
+      if (staffBookings.refused(res, out)) return undefined;
+      return fail(res, 409, out.conflicts.length ? `${out.row.scheduled_date}: ${slotConflictMessage(out.conflicts)}` : 'This time slot was just booked by another user. Please select another time.', 'SLOT_TAKEN');
     }
+    await staffBookings.follow(out);
     console.log(`✅ [createManualPackageBooking] booked ${created.length} sessions (group ${packageGroupId})`);
-    return res.json(successResponse({ sessions: created, package_group_id: packageGroupId, count: created.length }, `Booked ${created.length} package sessions with calendar + notifications`));
+    return res.json(body);
   } catch (e) {
     console.error('[createManualPackageBooking]', e);
     return res.status(500).json(errorResponse(publicMessage(e, 'Failed to create package booking')));
   }
-};
+});
 
 /**
  * POST /admin/bookings/record-only-package
@@ -486,7 +387,7 @@ const createManualPackageBooking = async (req, res) => {
  *   records: [{ scheduled_date, scheduled_time, status }]   // one per session being recorded
  * }
  */
-const createRecordOnlyPackage = async (req, res) => {
+const createRecordOnlyPackage = staffBookings.once('record-only-package', staffBookings.storedAnswer, async (req, res) => {
   try {
     const {
       client_id, psychologist_id, session_type,
@@ -546,60 +447,39 @@ const createRecordOnlyPackage = async (req, res) => {
     // Find or create the packages row for this therapist at this size (no discount_percentage column).
     const isCouple = String(session_type || '').toLowerCase().includes('couple');
     const packageType = isCouple ? `couple_package_${totalSessions}` : `package_${totalSessions}`;
-    let packageId = null;
-    const { data: existingPkg } = await supabaseAdmin
+    const { randomUUID } = require('crypto');
+    const { data: existingPkg, error: pkgError } = await supabaseAdmin
       .from('packages')
       .select('id')
       .eq('psychologist_id', psychologist_id)
       .eq('package_type', packageType)
       .eq('session_count', totalSessions)
+      .limit(1)
       .maybeSingle();
-    if (existingPkg?.id) {
-      packageId = existingPkg.id;
-    } else {
-      const { data: newPkg, error: pkgErr } = await supabaseAdmin.from('packages').insert([{
-        psychologist_id, package_type: packageType,
-        name: `${totalSessions} Session ${isCouple ? 'Couple ' : ''}Package`,
-        description: `${totalSessions} therapy sessions`,
-        session_count: totalSessions,
-        price: Number(total_amount) || 0,
-      }]).select('id').single();
-      if (pkgErr) return res.status(500).json(errorResponse('Failed to create package'));
-      packageId = newPkg.id;
-    }
+    if (pkgError) return res.status(500).json(errorResponse('Failed to read the package'));
+    const newPackage = existingPkg?.id ? null : {
+      id: randomUUID(),
+      psychologist_id, package_type: packageType,
+      name: `${totalSessions} Session ${isCouple ? 'Couple ' : ''}Package`,
+      description: `${totalSessions} therapy sessions`,
+      session_count: totalSessions,
+      price: Number(total_amount) || 0,
+    };
+    const packageId = existingPkg?.id || newPackage.id;
 
-    const crypto = require('crypto');
-    const groupId = crypto.randomUUID();
+    const groupId = randomUUID();
+    const paymentId = randomUUID();
     const nowIso = new Date().toISOString();
-    const normalizedMethod = (payment_method || 'cash').toLowerCase();
     const normalizedReceipt = (typeof receipt_url === 'string' && receipt_url.trim())
       || (typeof payment_screenshot_url === 'string' && payment_screenshot_url.trim()) || null;
-    const paidDate = payment_received_date || nowIso.slice(0, 10);
     const totalAmt = Number(total_amount) || 0;
 
-    // One payment record for the whole package (attached to session #1 below).
-    // NOTE: payments has no transaction_id / session_type columns — the record id goes in
-    // provider_payment_id and razorpay_params.notes instead.
-    const { data: payment } = await supabaseAdmin.from('payments').insert({
-      session_id: null, psychologist_id, client_id: client.id, package_id: packageId,
-      amount: totalAmt, currency: 'INR', status: 'success',
-      provider: 'manual',
-      provider_payment_id: `RECORDPKG-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
-      payment_method: normalizedMethod, receipt_url: normalizedReceipt,
-      completed_at: paidDate, created_at: nowIso,
-      razorpay_params: { notes: { record_only: true, package_record: true, admin_created: true, created_by: req.user?.id } },
-    }).select('id').single();
-    // Razorpay payment link → Razorpay (fee kept by them); UPI / bank / cash → direct to us.
-    if (payment?.id) await markManualChannel(payment.id, payment_method, req.body.gateway_fee);
-
     const allowed = ['booked', 'completed', 'cancelled', 'no_show', 'rescheduled'];
-    const created = [];
-    for (let i = 0; i < records.length; i++) {
-      const r = records[i];
+    const rows = records.map((r, i) => {
       const num = i + 1;
-      const time = String(r.scheduled_time).trim().split(':').slice(0, 2).join(':') + ':00';
       const status = allowed.includes(String(r.status || '').toLowerCase()) ? String(r.status).toLowerCase() : 'completed';
-      const row = {
+      return {
+        id: num === 1 ? groupId : randomUUID(), // a purchase has its first session's id
         client_id: client.id,
         psychologist_id,
         package_id: packageId,
@@ -609,54 +489,72 @@ const createRecordOnlyPackage = async (req, res) => {
         session_type: isCouple ? 'couple' : 'package',
         status,
         scheduled_date: r.scheduled_date,
-        scheduled_time: time,
+        scheduled_time: `${String(r.scheduled_time).trim().split(':').slice(0, 2).join(':')}:00`,
         original_scheduled_date: r.scheduled_date,
         // Whole package price sits on session #1; the rest are ₹0 (normal package accounting).
         price: num === 1 ? totalAmt : 0,
-        payment_id: num === 1 ? payment?.id || null : null,
+        payment_id: num === 1 ? paymentId : null,
         source: 'admin_manual',
+        booked_by: 'record',
         session_notes: notes || null,
         booking_created_at: nowIso,
         created_at: nowIso,
         updated_at: nowIso,
+        // Completed records need completion_date so finance counts them.
+        ...(status === 'completed' ? { completion_date: r.scheduled_date } : {}),
       };
-      // Completed records need completion_date so finance counts them.
-      if (status === 'completed') row.completion_date = r.scheduled_date;
-      const { data: sess, error: sErr } = await insertSessionRow(row, { select: 'id, package_session_number, scheduled_date, status', source: 'createRecordOnlyPackage', record: true });
-      if (sErr) {
-        console.error('[createRecordOnlyPackage] session insert failed:', sErr.message);
-        return res.status(500).json(errorResponse(`Failed to create record ${num}`));
-      }
-      created.push(sess);
-      if (num === 1 && payment?.id) {
-        await supabaseAdmin.from('payments').update({ session_id: sess.id }).eq('id', payment.id);
-      }
-    }
-
-    // client_packages: remaining = total − recorded, so "Book Next Session" continues from here.
+    });
+    const created = rows.map(({ id, package_session_number, scheduled_date, status }) => ({ id, package_session_number, scheduled_date, status }));
+    // remaining = total − recorded, so "Book Next Session" continues from here.
     const remaining = Math.max(totalSessions - records.length, 0);
-    // The purchase record uses the group id as its id, so the recorded sessions and any
-    // later "Book Next" sessions share one group (and one A/B label).
-    await supabaseAdmin.from('client_packages').insert([{
-      id: groupId,
-      client_id: client.id, package_id: packageId,
-      psychologist_id: psychologist.id,
-      total_sessions: totalSessions,
-      remaining_sessions: remaining,
-      status: remaining > 0 ? 'active' : 'completed',
-      first_session_id: created[0]?.id || null,
-    }]).select('id').maybeSingle().then(({ error }) => { if (error) console.warn('[createRecordOnlyPackage] purchase record not created:', error.message); }).catch(() => {});
-
-    return res.json(successResponse({
+    const body = successResponse({
       package_id: packageId, package_group_id: groupId,
       recorded: created.length, total: totalSessions, remaining,
       sessions: created,
-    }, `Recorded ${created.length} of ${totalSessions} package sessions. ${remaining} remaining to book.`));
+    }, `Recorded ${created.length} of ${totalSessions} package sessions. ${remaining} remaining to book.`);
+
+    const out = await staffBookings.book(req, {
+      kind: 'record-only-package',
+      record: true,
+      packageType,
+      package: newPackage,
+      sessions: rows,
+      answer: { sessions: created.map(({ id }) => ({ id })), status: 200, body },
+      // One payment record for the whole package (attached to session #1). The record id goes in
+      // provider_payment_id. Razorpay payment link → Razorpay (fee kept by them); UPI / bank /
+      // cash → direct to us.
+      payment: {
+        id: paymentId,
+        session_id: null, psychologist_id, client_id: client.id, package_id: packageId,
+        amount: totalAmt, currency: 'INR', status: 'success',
+        provider: 'manual',
+        provider_payment_id: `RECORDPKG-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
+        payment_method: (payment_method || 'cash').toLowerCase(), receipt_url: normalizedReceipt,
+        completed_at: payment_received_date || nowIso.slice(0, 10), created_at: nowIso,
+        razorpay_params: { notes: { record_only: true, package_record: true, admin_created: true, created_by: req.user?.id } },
+        ...manualChannelFields(payment_method, req.body.gateway_fee),
+      },
+      // The purchase record uses the group id as its id, so the recorded sessions and any
+      // later "Book Next" sessions share one group (and one A/B label).
+      purchase: {
+        id: groupId,
+        client_id: client.id, package_id: packageId,
+        psychologist_id: psychologist.id,
+        total_sessions: totalSessions,
+        remaining_sessions: remaining,
+        status: remaining > 0 ? 'active' : 'completed',
+      },
+    });
+    if (!out.ok) {
+      if (staffBookings.refused(res, out)) return undefined;
+      return fail(res, 409, out.conflicts.length ? `${out.row.scheduled_date}: ${slotConflictMessage(out.conflicts)}` : 'This time slot was just booked. Please select another time.', 'SLOT_TAKEN');
+    }
+    return res.json(body);
   } catch (e) {
     console.error('[createRecordOnlyPackage]', e);
     return res.status(500).json(errorResponse(publicMessage(e, 'Failed to record package sessions')));
   }
-};
+});
 
 // Create manual booking (admin only - for edge cases)
 // Rebuilt from scratch to match normal booking flow with proper error handling
@@ -687,18 +585,39 @@ async function readManualBookingAnswer(sessionId) {
   return data || null;
 }
 
-const createManualBooking = async (req, res) => {
-  // Track created resources for rollback on error
-  let paymentRecord = null;
-  let session = null;
-  let meetData = null;
-  let meetUserAuth = null;
-  // The form's request_key, once this request holds it (story 12.1, requirement 4): released
-  // in `finally` unless the booking was made, so the same form can try again.
-  const requestKeys = require('../services/manualBookingRequests');
-  let heldRequestKey = null;
-  let booked = false;
+/** The first booking of a /manual or /record-only form, read again. */
+const singleAnswer = (message) => async (row) => {
+  const first = await readManualBookingAnswer(row.session_id);
+  return first ? { status: 201, body: successResponse(first, message) } : null;
+};
 
+/** The client's open purchase of this package as services/staffBookings.js joins it, or null. */
+async function openPurchaseOf(clientId, packageId) {
+  const { error, purchase } = await findOpenPurchase(clientId, packageId);
+  if (error) throw error;
+  if (!purchase) return null;
+  const total = deriveSessionCount(purchase);
+  const { error: countError, used, sessions } = await countSessionsInPurchase(purchase.id);
+  if (countError) throw countError;
+  return { purchase, total, used, number: freeNumber(sessions, total) };
+}
+
+/** A new purchase of a catalog package, with the session booked now as its first. */
+const newPurchaseOf = ({ id, client, psychologistId, packageData, purchasedAt }) => ({
+  id,
+  client_id: client.id,
+  psychologist_id: psychologistId,
+  package_id: packageData.id,
+  package_type: packageData.package_type,
+  total_sessions: packageData.session_count,
+  remaining_sessions: packageData.session_count - 1,
+  total_amount: packageData.price,
+  amount_paid: packageData.price,
+  status: 'active',
+  purchased_at: purchasedAt,
+});
+
+const createManualBooking = staffBookings.once('manual', singleAnswer('Manual booking created successfully'), async (req, res) => {
   try {
     // ============================================
     // STEP 1: VALIDATE INPUT
@@ -708,7 +627,6 @@ const createManualBooking = async (req, res) => {
       psychologist_id, 
       package_id: inputPackageId, 
       session_type,
-      session_stage,
       scheduled_date, 
       scheduled_time, 
       amount,
@@ -717,9 +635,6 @@ const createManualBooking = async (req, res) => {
       payment_method,
       receipt_url,
       payment_screenshot_url,
-      // One key per opened form (koott-f ManualBookingForm, a new one after a success). The same
-      // key again gets the first submit's booking back instead of a second one (story 12.1).
-      request_key,
       notes 
     } = req.body;
 
@@ -780,32 +695,8 @@ const createManualBooking = async (req, res) => {
       );
     }
 
-    // ============================================
-    // STEP 1.5: THE FORM'S REQUEST KEY (story 12.1, requirement 4; production 9df1da3)
-    // ============================================
-    // Claimed before anything is looked up, paid for or put on a calendar. A repeat of the same
-    // form (in sequence or at the same moment) creates nothing and answers the first booking.
-    // No key: as before.
-    if (request_key !== undefined && request_key !== null && request_key !== '') {
-      if (!requestKeys.validKey(request_key)) {
-        return fail(res, 400, "This form couldn't be sent. Close it, open it again and retry.", 'REQUEST_KEY_INVALID');
-      }
-      const claim = await requestKeys.claim(request_key, req.user?.id);
-      if (claim.replay) {
-        const first = await readManualBookingAnswer(claim.replay);
-        if (first) {
-          return res.status(201).json({ ...successResponse(first, 'Manual booking created successfully'), duplicate_submission: true });
-        }
-        return fail(res, 409, 'This form was already used for a booking. Open a new form to book again.', 'REQUEST_ALREADY_USED');
-      }
-      if (claim.used) {
-        return fail(res, 409, 'This form was already used for a booking. Open a new form to book again.', 'REQUEST_ALREADY_USED');
-      }
-      if (claim.inProgress) {
-        return fail(res, 409, 'This booking is still being created. Check the bookings list before trying again.', 'REQUEST_IN_PROGRESS');
-      }
-      if (claim.claimed) heldRequestKey = request_key;
-    }
+    const emergency = readEmergencyContact(req.body);
+    if (emergency.error) return fail(res, 400, emergency.error, { errors: { emergency_contact: emergency.error } });
 
     // ============================================
     // STEP 2: LOOKUP CLIENT (with fallback to user_id)
@@ -897,7 +788,6 @@ const createManualBooking = async (req, res) => {
 
     const manualSelection = normalizeManualSessionSelection(session_type, packageData);
     const manualSessionType = manualSelection.sessionType;
-    const manualSessionStage = session_stage === 'follow_up' ? 'follow_up' : 'first';
     const manualSessionCount = manualSelection.sessionCount;
     const manualPackageSessionNumber = manualSessionCount > 1 ? 1 : null;
     // Optional admin-chosen duration override (e.g. 15 min for psychiatrist). Falls back
@@ -987,528 +877,114 @@ const createManualBooking = async (req, res) => {
     }
 
     // ============================================
-    // STEP 6: CREATE PAYMENT RECORD
+    // STEP 6: THE PAYMENT, THE SESSION AND ITS PACKAGE, WRITTEN IN ONE STEP
     // ============================================
-    const transactionId = `MANUAL-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+    const { randomUUID } = require('crypto');
+    const [sessionId, paymentId] = [randomUUID(), randomUUID()];
+    const purchaseId = sessionId; // a purchase has its first session's id (services/packageService.js)
+    const nowIso = new Date().toISOString();
     const normalizedPaymentMethod = (payment_method || 'cash').toLowerCase();
     const normalizedReceiptUrl =
       (typeof receipt_url === 'string' && receipt_url.trim()) ||
       (typeof payment_screenshot_url === 'string' && payment_screenshot_url.trim()) ||
       null;
+    // A package of more than one session is a group; the first session of a new purchase is number 1.
+    const packageSize = package_id && packageData ? deriveSessionCount(packageData, 0) : 0;
 
-    const basePaymentInsert = {
-      transaction_id: transactionId,
-      session_id: null, // Will be set after session creation
-      psychologist_id: psychologist_id,
-      client_id: client.id,
-      package_id: package_id || null,
-      amount: amount,
-      session_type: manualSessionType,
-      status: 'success',
-      payment_method: normalizedPaymentMethod,
-      receipt_url: normalizedReceiptUrl,
-      razorpay_params: {
-        notes: {
-          manual: true,
-          payment_method: normalizedPaymentMethod,
-          admin_created: true,
-          created_by: req.user.id,
-          created_at: new Date().toISOString(),
-          payment_received_date: payment_received_date,
-          payment_screenshot_uploaded: Boolean(normalizedReceiptUrl)
-        }
-      },
-      completed_at: payment_received_date,
-      created_at: new Date().toISOString()
-    };
-
-    let payment = null;
-    let paymentError = null;
-    let paymentInsertData = { ...basePaymentInsert };
-
-    for (let attempt = 0; attempt < 12; attempt++) {
-      ({ data: payment, error: paymentError } = await supabaseAdmin
-        .from('payments')
-        .insert(paymentInsertData)
-        .select()
-        .single());
-
-      const isMissingSchemaColumn =
-        paymentError &&
-        String(paymentError.code || '') === 'PGRST204';
-
-      if (!isMissingSchemaColumn) break;
-
-      const msg = String(paymentError.message || '');
-      const missingMatch = msg.match(/Could not find the '([^']+)' column/);
-      const missingColumn = missingMatch?.[1] || null;
-
-      if (!missingColumn || !Object.prototype.hasOwnProperty.call(paymentInsertData, missingColumn)) {
-        break;
-      }
-
-      console.warn(`[admin.createManualBooking] payments schema missing optional column '${missingColumn}'; retrying without it`);
-      delete paymentInsertData[missingColumn];
-    }
-
-    if (paymentError) {
-      console.error('❌ [MANUAL BOOKING] Payment creation failed:', paymentError);
-      return res.status(500).json(
-        errorResponse('Failed to create payment record')
-      );
-    }
-
-    paymentRecord = payment;
-    // Razorpay payment link → Razorpay (fee kept by them); UPI / bank / cash → direct to us.
-    await markManualChannel(payment.id, normalizedPaymentMethod, req.body.gateway_fee);
-    console.log('✅ [MANUAL BOOKING] Payment record created:', payment.id);
-
-    // ============================================
-    // STEP 7: CREATE GOOGLE MEET LINK
-    // ============================================
-    const meetLinkService = require('../utils/meetLinkService');
-    const { addMinutesToTime } = require('../utils/helpers');
-
-    try {
-      console.log('🔄 [MANUAL BOOKING] Creating Google Meet link...');
-
-      const manualMeetMinutes = resolveMeetMinutes();
-      const clientName = getClientDisplayName(client, 'Client');
-      const psychologistName = getPsychologistDisplayName(psychologist);
-
-      // Resolve client email from the joined `user` relation (clients.user_id → users.email)
-      const clientEmailResolved = Array.isArray(client?.user)
-        ? client.user?.[0]?.email
-        : client?.user?.email;
-
-      const sessionData = {
-        summary: buildKoottSessionTitle({ clientName, psychologistName }),
-        description: buildKoottSessionDescription({
-          clientName,
-          psychologistName,
-          clientPhone: client.phone_number,
-        }),
-        startDate: scheduled_date,
-        startTime: scheduledTimeNormalized,
-        endTime: addMinutesToTime(scheduledTimeNormalized, manualMeetMinutes),
-        // Attendees — these are what was missing, causing "Not provided" / no client guest
-        clientEmail: clientEmailResolved || null,
-        psychologistEmail: psychologist?.email || null,
-      };
-      
-      // Try to use psychologist's OAuth credentials
-      let userAuth = null;
-      if (psychologist.google_calendar_credentials) {
-        try {
-          const credentials = typeof psychologist.google_calendar_credentials === 'string' 
-            ? JSON.parse(psychologist.google_calendar_credentials) 
-            : psychologist.google_calendar_credentials;
-          
-          const now = Date.now();
-          const expiryDate = credentials.expiry_date;
-          const bufferTime = 5 * 60 * 1000; // 5 minutes buffer
-          
-          if (credentials.access_token) {
-            if (!expiryDate || expiryDate > (now + bufferTime)) {
-              userAuth = {
-                access_token: credentials.access_token,
-                refresh_token: credentials.refresh_token,
-                expiry_date: credentials.expiry_date
-              };
-              console.log('✅ [MANUAL BOOKING] Using valid OAuth credentials');
-            } else if (credentials.refresh_token) {
-              userAuth = {
-                access_token: credentials.access_token,
-                refresh_token: credentials.refresh_token,
-                expiry_date: credentials.expiry_date
-              };
-              console.log('⚠️ [MANUAL BOOKING] OAuth token expired, will attempt refresh');
-            }
-          }
-        } catch (credError) {
-          console.warn('⚠️ [MANUAL BOOKING] Error parsing OAuth credentials:', credError.message);
-        }
-      }
-
-      meetUserAuth = userAuth;
-      const meetResult = await meetLinkService.generateSessionMeetLink(sessionData, userAuth);
-      
-      if (meetResult.success && meetResult.meetLink && !meetResult.meetLink.includes('meet.google.com/new')) {
-        meetData = {
-          meetLink: meetResult.meetLink,
-          eventId: meetResult.eventId,
-          calendarLink: meetResult.eventLink || meetResult.calendarLink || null,
-          method: meetResult.method
-        };
-        console.log('✅ [MANUAL BOOKING] Real Meet link created:', meetResult.method);
-      } else {
-        meetData = {
-          meetLink: meetResult.meetLink || null,
-          eventId: meetResult.eventId || null,
-          calendarLink: meetResult.eventLink || meetResult.calendarLink || null,
-          method: meetResult.method || 'fallback',
-          requiresOAuth: meetResult.requiresOAuth || false
-        };
-        console.log('⚠️ [MANUAL BOOKING] Using fallback Meet link or OAuth required');
-      }
-    } catch (meetError) {
-      console.error('❌ [MANUAL BOOKING] Meet link creation failed:', meetError);
-      meetData = {
-        meetLink: null,
-        eventId: null,
-        calendarLink: null,
-        method: 'error'
-      };
-    }
-
-    // ============================================
-    // STEP 8: CREATE SESSION (the duplicate guard ran before the payment, above)
-    // ============================================
-    const sessionData = {
+    const sessionRow = {
+      id: sessionId,
       client_id: client.id,
       psychologist_id: psychologist_id,
       package_id: package_id || null,
       session_type: manualSessionType,
       session_count: manualSessionCount,
       package_session_number: manualPackageSessionNumber,
+      ...(packageSize > 1 ? { package_group_id: purchaseId, package_session_number: 1, session_count: packageSize } : {}),
       scheduled_date: scheduled_date,
       scheduled_time: scheduledTimeNormalized,
       status: 'booked',
-      payment_id: payment.id,
+      payment_id: paymentId,
       price: amount,
       ...(overrideDurationMin ? { duration_minutes: overrideDurationMin } : {}),
       therapist_commission: therapist_commission ? parseFloat(therapist_commission) : 0,
       session_notes: notes || null,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-      booking_created_at: new Date().toISOString(),
+      emergency_contact: emergency.value,
+      booked_by: 'staff',
+      created_at: nowIso,
+      updated_at: nowIso,
+      booking_created_at: nowIso,
       original_scheduled_date: scheduled_date
     };
 
-    // Add Meet data if available
-          if (meetData && meetData.eventId) {
-            sessionData.google_calendar_event_id = meetData.eventId;
-            if (meetData.meetLink && !meetData.meetLink.includes('meet.google.com/new')) {
-              sessionData.google_meet_link = meetData.meetLink;
-              sessionData.google_meet_join_url = meetData.meetLink;
-              sessionData.google_meet_start_url = meetData.meetLink;
-            }
-            if (meetData.calendarLink) {
-              sessionData.google_calendar_link = meetData.calendarLink;
-            }
-          }
-
-    const { data: createdSession, error: sessionError } = await insertSessionRow(sessionData, { source: 'createManualBooking' });
-
-    if (sessionError) {
-      console.error('❌ [MANUAL BOOKING] Session creation failed:', sessionError);
-      
-      // Check for unique constraint violation (double booking)
-        const isUniqueViolation = 
-          sessionError.code === '23505' || 
-          sessionError.message?.toLowerCase().includes('unique') || 
-          sessionError.message?.toLowerCase().includes('duplicate') ||
-          sessionError.hint?.toLowerCase().includes('unique');
-        
-        if (isUniqueViolation) {
-        console.log('⚠️ [MANUAL BOOKING] Double booking detected');
-        // Rollback payment
-        if (paymentRecord) {
-          await supabaseAdmin.from('payments').delete().eq('id', paymentRecord.id);
-        }
-          return res.status(409).json(
-            Object.assign(errorResponse('This time slot was just booked by another user. Please select another time.'), { code: 'SLOT_TAKEN' })
-          );
-        }
-        
-      // Rollback payment on other errors
-      if (paymentRecord) {
-      await supabaseAdmin.from('payments').delete().eq('id', paymentRecord.id);
-      }
-      return res.status(500).json(
-        errorResponse('Failed to create session')
-      );
-    }
-
-    session = createdSession;
-    console.log('✅ [MANUAL BOOKING] Session created:', session.id);
-
-    // ============================================
-    // STEP 10: UPDATE PAYMENT WITH SESSION ID
-    // ============================================
-    await supabaseAdmin
-      .from('payments')
-      .update({ session_id: session.id })
-      .eq('id', payment.id);
-
-    // ============================================
-    // STEP 11: HANDLE CLIENT PACKAGE (if package booking)
-    // ============================================
-    if (package_id && packageData) {
-      try {
-        // The oldest active purchase of this plan that still has a free slot. (It was a
-        // .maybeSingle() on status=active, which errors when the client has two active
-        // purchases of the plan — and then a third purchase got created.)
-        const { purchase: existingClientPackage } = await findOpenPurchase(client.id, package_id);
-
-        const hasRemaining = Boolean(existingClientPackage); // findOpenPurchase only returns one with a free slot
-
-        if (existingClientPackage && hasRemaining) {
-          // Join the purchase, then recount from its sessions (the source of truth). If a
-          // booking made at the same moment took the last slot, roll this one back.
-          const grouped = await assignSessionToPurchase(session.id, existingClientPackage);
-          const total = deriveSessionCount(existingClientPackage);
-          if (!grouped.ok || grouped.used > total) {
-            if (session) await supabaseAdmin.from('sessions').delete().eq('id', session.id);
-            if (paymentRecord) await supabaseAdmin.from('payments').delete().eq('id', paymentRecord.id);
-            return res.status(400).json(
-              errorResponse('Package has no remaining sessions (race condition detected). Session and payment have been rolled back.')
-            );
-          }
-          await supabaseAdmin
-            .from('client_packages')
-            .update({ remaining_sessions: Math.max(total - grouped.used, 0), updated_at: new Date().toISOString() })
-            .eq('id', existingClientPackage.id);
-          console.log('✅ [MANUAL BOOKING] Added to existing client package', existingClientPackage.id, `(session ${grouped.used} of ${total})`);
-        } else {
-          // No active package, or existing package exhausted: create new client_packages (new purchase)
-          if (existingClientPackage && !hasRemaining) {
-            console.log('ℹ️ [MANUAL BOOKING] Existing package exhausted; creating new client_packages (new purchase)');
-          }
-          const clientPackageData = {
-            client_id: client.id,
-            psychologist_id: psychologist_id,
-            package_id: package_id,
-            package_type: packageData.package_type,
-            total_sessions: packageData.session_count,
-            remaining_sessions: packageData.session_count - 1,
-            total_amount: packageData.price,
-            amount_paid: packageData.price,
-            status: 'active',
-            purchased_at: payment_received_date,
-            first_session_id: session.id
-          };
-
-          const { data: newPurchase, error: newPurchaseErr } = await supabaseAdmin
-            .from('client_packages')
-            .insert([clientPackageData])
-            .select('*')
-            .single();
-          if (newPurchaseErr) throw newPurchaseErr;
-          await assignSessionToPurchase(session.id, newPurchase);
-          console.log('✅ [MANUAL BOOKING] Created new client package');
-        }
-      } catch (packageError) {
-        console.error('❌ [MANUAL BOOKING] Error handling client package:', packageError);
-        // Rollback session and payment creation to maintain consistency
-        try {
-          if (session) {
-            await supabaseAdmin.from('sessions').delete().eq('id', session.id);
-            console.log('✅ [MANUAL BOOKING] Rolled back session creation due to package error');
-          }
-          if (paymentRecord) {
-            await supabaseAdmin.from('payments').delete().eq('id', paymentRecord.id);
-            console.log('✅ [MANUAL BOOKING] Rolled back payment creation due to package error');
-          }
-        } catch (rollbackError) {
-          console.error('❌ [MANUAL BOOKING] Error during rollback:', rollbackError);
-        }
-        return res.status(500).json(
-          errorResponse('Failed to handle client package. Session and payment have been rolled back.')
-        );
-      }
-    }
-
-    // ============================================
-    // STEP 12: SEND NOTIFICATIONS (non-blocking)
-    // ============================================
-    // Send notifications asynchronously - don't block response
-    (async () => {
-      const sessionTypeLabel = getManualSessionLabel(
-        manualSessionType,
-        manualSessionStage,
-        packageData,
-        manualSessionCount
-      );
-      // First session just booked: completedSessions = 0 so template shows "1 of N sessions booked"
-      const packageInfoForNotification = manualSessionCount > 1
-        ? {
-            totalSessions: manualSessionCount,
-            completedSessions: Math.max((manualPackageSessionNumber || 1) - 1, 0),
-            remainingSessions: Math.max(manualSessionCount - (manualPackageSessionNumber || 1), 0),
-            packageType: packageData?.package_type || (manualSessionType === 'couple' ? `couple_package_${manualSessionCount}` : `package_${manualSessionCount}`)
-          }
-        : null;
-      const manualNotifyMeetMinutes = resolveMeetMinutes();
-
-      try {
-        // Email notifications
-        const emailService = require('../utils/emailService');
-      const emailClientName = `${client.first_name || ''} ${client.last_name || ''}`.trim() || 'Client';
-      const psychologistName = `${psychologist.first_name} ${psychologist.last_name}`.trim();
-
-      const emailResult = await emailService.sendSessionConfirmation({
-        clientName: emailClientName,
-        psychologistName: psychologistName,
-        sessionDate: scheduled_date,
-        sessionTime: scheduledTimeNormalized,
-        sessionDuration: `${manualNotifyMeetMinutes} minutes`,
-        clientEmail: client.user?.email,
-        psychologistEmail: psychologist.email,
-        googleMeetLink: meetData?.meetLink,
-        meetLink: meetData?.meetLink,
-        googleCalendarEventId: meetData?.eventId,
-        sessionId: session.id,
-        transactionId: transactionId,
+    const out = await staffBookings.book(req, {
+      kind: 'manual',
+      packageType: packageData?.package_type,
+      sessions: [{ ...sessionRow, ...pastFields(sessionRow) }],
+      // Razorpay payment link → Razorpay (fee kept by them); UPI / bank / cash → direct to us.
+      payment: {
+        id: paymentId,
+        transaction_id: `MANUAL-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
+        session_id: null,
+        psychologist_id: psychologist_id,
+        client_id: client.id,
+        package_id: package_id || null,
         amount: amount,
-        price: amount,
-          status: 'booked',
-        psychologistId: psychologist_id,
-        clientId: client.id,
-        packageInfo: packageInfoForNotification
-      });
-      if (emailResult?.clientEmailSent === true) {
-        await writeSessionDeliveryMarkers(session.id, { email_sent_at: new Date().toISOString() });
-      }
-        console.log('✅ [MANUAL BOOKING] Email notifications sent');
-    } catch (emailError) {
-        console.error('❌ [MANUAL BOOKING] Email notification failed:', emailError);
+        session_type: manualSessionType,
+        status: 'success',
+        payment_method: normalizedPaymentMethod,
+        receipt_url: normalizedReceiptUrl,
+        razorpay_params: {
+          notes: {
+            manual: true,
+            payment_method: normalizedPaymentMethod,
+            admin_created: true,
+            created_by: req.user.id,
+            created_at: nowIso,
+            payment_received_date: payment_received_date,
+            payment_screenshot_uploaded: Boolean(normalizedReceiptUrl)
+          }
+        },
+        completed_at: payment_received_date,
+        created_at: nowIso,
+        ...manualChannelFields(normalizedPaymentMethod, req.body.gateway_fee),
+      },
+      // The client's oldest active purchase of this package with a free place, else a new one.
+      ...(package_id && packageData ? {
+        openPurchase: () => openPurchaseOf(client.id, package_id),
+        purchase: newPurchaseOf({ id: purchaseId, client, psychologistId: psychologist_id, packageData, purchasedAt: payment_received_date }),
+      } : {}),
+    });
+    if (!out.ok) {
+      if (staffBookings.refused(res, out)) return undefined;
+      return fail(res, 409, 'This time slot was just booked by another user. Please select another time.', 'SLOT_TAKEN');
     }
 
-    try {
-      // WhatsApp notifications via Interakt templates
-      const whatsapp = require('../utils/whatsapp');
-
-      // Use the shared display-name resolver — handles "Not provided", "Pending" etc.
-      const clientName = getClientDisplayName(client, 'Client');
-      const psychologistName = `${psychologist.first_name} ${psychologist.last_name}`.trim();
-      const meetLinkOrPending = meetData?.meetLink && !meetData.meetLink.includes('meet.google.com/new')
-        ? meetData.meetLink
-        : null;
-
-      // Client → booking_confirmation_v1
-      if (client.phone_number) {
-        const res = await whatsapp.sendBookingConfirmation(client.phone_number, { event: { session: session.id, therapist: psychologist_id },
-          clientName,
-          psychologistName,
-          date: scheduled_date,
-          time: scheduledTimeNormalized,
-          meetLink: meetLinkOrPending,
-        });
-        if (res?.success) {
-          await writeSessionDeliveryMarkers(session.id, { whatsapp_sent_at: new Date().toISOString() });
-          console.log('✅ [MANUAL BOOKING] booking_confirmation_v1 sent to client');
-        } else {
-          console.warn('⚠️ [MANUAL BOOKING] booking_confirmation_v1 to client failed:', res?.error || res?.reason);
-        }
-      } else {
-        console.log('ℹ️ [MANUAL BOOKING] No client phone — skipping client WhatsApp');
-      }
-
-      // Psychologist → therapistconfirmation
-      if (psychologist.phone) {
-        const res = await whatsapp.sendSessionNotificationPsychologist(psychologist.phone, { event: { session: session.id, therapist: psychologist_id },
-          therapistName: psychologistName,
-          clientName,
-          date: scheduled_date,
-          time: scheduledTimeNormalized,
-          meetLink: meetLinkOrPending,
-        });
-        if (res?.success) {
-          console.log('✅ [MANUAL BOOKING] session_notification_psychologist sent to therapist');
-        } else {
-          console.warn('⚠️ [MANUAL BOOKING] session_notification_psychologist to therapist failed:', res?.error || res?.reason);
-        }
-      } else {
-        console.log('ℹ️ [MANUAL BOOKING] No therapist phone — skipping therapist WhatsApp');
-      }
-    } catch (whatsappError) {
-      console.error('❌ [MANUAL BOOKING] WhatsApp notification failed:', whatsappError);
-    }
-
-      // Check for immediate reminder
-      try {
-        const sessionReminderService = require('../services/sessionReminderService');
-        sessionReminderService.checkAndSendReminderForSessionId(session.id).catch(err => {
-          console.error('❌ [MANUAL BOOKING] Reminder check failed:', err);
-        });
-      } catch (reminderError) {
-        console.error('❌ [MANUAL BOOKING] Reminder check error:', reminderError);
-      }
-    })();
-
     // ============================================
-    // STEP 13: FETCH COMPLETE SESSION FOR RESPONSE
+    // STEP 7: CALENDAR EVENT (awaited), THEN EMAIL AND WHATSAPP (not awaited)
     // ============================================
-    const completeSession = await readManualBookingAnswer(session.id);
-
-    // The form's key now answers this booking to any repeat (story 12.1).
-    booked = true;
-    if (heldRequestKey) await requestKeys.complete(heldRequestKey, session.id);
-
+    await staffBookings.follow(out);
+    const completeSession = await readManualBookingAnswer(sessionId);
     console.log('✅ [MANUAL BOOKING] Manual booking created successfully');
-
-    // Return success response
     return res.status(201).json(
-      successResponse(completeSession || session, 'Manual booking created successfully')
+      successResponse(completeSession || out.rows[0], 'Manual booking created successfully')
     );
-
   } catch (error) {
     console.error('❌ [MANUAL BOOKING] Unexpected error:', error);
-
-    // Rollback any created resources
-    if (session) {
-      try {
-        await supabaseAdmin.from('sessions').delete().eq('id', session.id);
-        console.log('🔄 [MANUAL BOOKING] Rolled back session');
-      } catch (rollbackError) {
-        console.error('❌ [MANUAL BOOKING] Failed to rollback session:', rollbackError);
-      }
-    }
-
-    if (paymentRecord) {
-      try {
-        await supabaseAdmin.from('payments').delete().eq('id', paymentRecord.id);
-        console.log('🔄 [MANUAL BOOKING] Rolled back payment');
-      } catch (rollbackError) {
-        console.error('❌ [MANUAL BOOKING] Failed to rollback payment:', rollbackError);
-      }
-    }
-
-    if (meetData?.eventId) {
-      try {
-        const meetLinkService = require('../utils/meetLinkService');
-        const delResult = await meetLinkService.deleteCalendarEvent(meetData.eventId, meetUserAuth);
-        if (!delResult.success) {
-          console.error('❌ [MANUAL BOOKING] Failed to delete calendar event on rollback:', delResult.error);
-        } else {
-          console.log('🔄 [MANUAL BOOKING] Rolled back calendar event');
-        }
-      } catch (calendarRollbackError) {
-        console.error('❌ [MANUAL BOOKING] Error deleting calendar event on rollback:', calendarRollbackError);
-      }
-    }
-
     return res.status(500).json(
       errorResponse('Internal server error while creating manual booking')
     );
-  } finally {
-    // Not booked: the form may try again with the same key.
-    if (heldRequestKey && !booked) await requestKeys.release(heldRequestKey).catch(() => {});
   }
-};
+});
 
 // Create record-only booking (admin only): add session record only, no Meet creation, no notifications.
 // Use when the meeting was created elsewhere (e.g. another email). Optional meet_link can be pasted.
-const createRecordOnlyBooking = async (req, res) => {
-  let paymentRecord = null;
-  let session = null;
-
+const createRecordOnlyBooking = staffBookings.once('record-only', singleAnswer('Session record added successfully'), async (req, res) => {
   try {
     const {
       client_id,
       psychologist_id,
       package_id,
+      session_type,
       scheduled_date,
       scheduled_time,
       amount,
@@ -1618,20 +1094,59 @@ const createRecordOnlyBooking = async (req, res) => {
       packageData = pkg;
     }
 
-    // Create payment record
-    const transactionId = `RECORD-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+    // The payment, the record and its package, written in one step (services/staffBookings.js).
+    const { randomUUID } = require('crypto');
+    const [sessionId, paymentId] = [randomUUID(), randomUUID()];
+    const purchaseId = sessionId; // a purchase has its first session's id (services/packageService.js)
+    const nowIso = new Date().toISOString();
     const normalizedPaymentMethod = (payment_method || 'cash').toLowerCase();
     const normalizedReceiptUrl =
       (typeof receipt_url === 'string' && receipt_url.trim()) ||
       (typeof payment_screenshot_url === 'string' && payment_screenshot_url.trim()) ||
       null;
 
-    // NOTE: payments has no transaction_id / session_type columns (schema migrated to the
-    // provider* shape). The record id goes in provider_payment_id and the session_type +
-    // record-only metadata live in razorpay_params.notes — mirrors createRecordOnlyPackage.
-    const { data: payment, error: paymentError } = await supabaseAdmin
-      .from('payments')
-      .insert({
+    // No Meet creation; the meet_link from the body if provided.
+    const allowedStatuses = ['booked', 'completed', 'cancelled', 'no_show', 'rescheduled', 'refund_request'];
+    const sessionStatus = (bodyStatus && allowedStatuses.includes(String(bodyStatus).toLowerCase()))
+      ? String(bodyStatus).toLowerCase()
+      : 'booked';
+    // Never empty: the lists leave out a session without a type. A plan says it, else the form.
+    const sessionType = packageData ? normalizeManualSessionSelection(null, packageData).sessionType
+      : (/couple/i.test(String(session_type || '')) ? 'couple' : 'individual');
+    const packageSize = packageData ? deriveSessionCount(packageData, 0) : 0;
+    const meetLinkTrimmed = typeof meet_link === 'string' ? meet_link.trim() : '';
+
+    const out = await staffBookings.book(req, {
+      kind: 'record-only',
+      record: true,
+      packageType: packageData?.package_type,
+      sessions: [{
+        id: sessionId,
+        client_id: client.id,
+        psychologist_id: psychologist_id,
+        package_id: package_id || null,
+        session_type: sessionType,
+        ...(packageSize > 1 ? { package_group_id: purchaseId, package_session_number: 1, session_count: packageSize } : {}),
+        scheduled_date: scheduled_date,
+        scheduled_time: scheduledTimeNormalized,
+        status: sessionStatus,
+        payment_id: paymentId,
+        price: amount,
+        source: 'admin_manual',
+        booked_by: 'record',
+        therapist_commission: therapist_commission ? parseFloat(therapist_commission) : 0,
+        session_notes: notes || null,
+        created_at: nowIso,
+        updated_at: nowIso,
+        booking_created_at: nowIso,
+        original_scheduled_date: scheduled_date,
+        ...(meetLinkTrimmed ? { google_meet_link: meetLinkTrimmed, google_meet_join_url: meetLinkTrimmed, google_meet_start_url: meetLinkTrimmed } : {}),
+      }],
+      // The record id goes in provider_payment_id; the session_type and record-only metadata live
+      // in razorpay_params.notes — mirrors createRecordOnlyPackage. Razorpay payment link →
+      // Razorpay (fee kept by them); UPI / bank / cash → direct to us.
+      payment: {
+        id: paymentId,
         session_id: null,
         psychologist_id: psychologist_id,
         client_id: client.id,
@@ -1640,7 +1155,7 @@ const createRecordOnlyBooking = async (req, res) => {
         currency: 'INR',
         status: 'success',
         provider: 'manual',
-        provider_payment_id: transactionId,
+        provider_payment_id: `RECORD-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
         payment_method: normalizedPaymentMethod,
         receipt_url: normalizedReceiptUrl,
         razorpay_params: {
@@ -1650,150 +1165,36 @@ const createRecordOnlyBooking = async (req, res) => {
             payment_method: normalizedPaymentMethod,
             admin_created: true,
             created_by: req.user?.id,
-            created_at: new Date().toISOString(),
+            created_at: nowIso,
             payment_received_date: paymentReceivedDate,
             payment_screenshot_uploaded: Boolean(normalizedReceiptUrl)
           }
         },
         completed_at: paymentReceivedDate,
-        created_at: new Date().toISOString()
-      })
-      .select()
-      .single();
-
-    if (paymentError) {
-      console.error('[createRecordOnlyBooking] payment insert failed:', paymentError.message, paymentError.details || '');
-      return res.status(500).json(
-        errorResponse(`Failed to create payment record`)
-      );
-    }
-    paymentRecord = payment;
-    // Razorpay payment link → Razorpay (fee kept by them); UPI / bank / cash → direct to us.
-    await markManualChannel(payment.id, normalizedPaymentMethod, req.body.gateway_fee);
-
-    // Session data: no Meet creation; use meet_link from body if provided
-    const allowedStatuses = ['booked', 'completed', 'cancelled', 'no_show', 'rescheduled', 'refund_request'];
-    const sessionStatus = (bodyStatus && allowedStatuses.includes(String(bodyStatus).toLowerCase()))
-      ? String(bodyStatus).toLowerCase()
-      : 'booked';
-
-    const sessionData = {
-      client_id: client.id,
-      psychologist_id: psychologist_id,
-      package_id: package_id || null,
-      scheduled_date: scheduled_date,
-      scheduled_time: scheduledTimeNormalized,
-      status: sessionStatus,
-      payment_id: payment.id,
-      price: amount,
-      source: 'admin_manual',
-      therapist_commission: therapist_commission ? parseFloat(therapist_commission) : 0,
-      session_notes: notes || null,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-      booking_created_at: new Date().toISOString(),
-      original_scheduled_date: scheduled_date
-    };
-
-    const meetLinkTrimmed = typeof meet_link === 'string' ? meet_link.trim() : '';
-    if (meetLinkTrimmed && meetLinkTrimmed.length > 0) {
-      sessionData.google_meet_link = meetLinkTrimmed;
-      sessionData.google_meet_join_url = meetLinkTrimmed;
-      sessionData.google_meet_start_url = meetLinkTrimmed;
+        created_at: nowIso,
+        ...manualChannelFields(normalizedPaymentMethod, req.body.gateway_fee),
+      },
+      ...(packageData ? {
+        openPurchase: () => openPurchaseOf(client.id, package_id),
+        purchase: newPurchaseOf({ id: purchaseId, client, psychologistId: psychologist_id, packageData, purchasedAt: paymentReceivedDate }),
+      } : {}),
+    });
+    if (!out.ok) {
+      if (staffBookings.refused(res, out)) return undefined;
+      return fail(res, 409, 'This time slot was just booked. Please select another time.', 'SLOT_TAKEN');
     }
 
-    const { data: createdSession, error: sessionError } = await insertSessionRow(sessionData, { source: 'createRecordOnlyBooking', record: true });
-
-    if (sessionError) {
-      if (paymentRecord) {
-        await supabaseAdmin.from('payments').delete().eq('id', paymentRecord.id);
-      }
-      const isUniqueViolation =
-        sessionError.code === '23505' ||
-        sessionError.message?.toLowerCase().includes('unique') ||
-        sessionError.message?.toLowerCase().includes('duplicate');
-      if (isUniqueViolation) {
-        return res.status(409).json(
-          Object.assign(errorResponse('This time slot was just booked. Please select another time.'), { code: 'SLOT_TAKEN' })
-        );
-      }
-      return res.status(500).json(
-        errorResponse('Failed to create session')
-      );
-    }
-    session = createdSession;
-
-    await supabaseAdmin
-      .from('payments')
-      .update({ session_id: session.id })
-      .eq('id', payment.id);
-
-    // Update client_packages if package booking (keep counts correct)
-    if (package_id && packageData) {
-      // Oldest active purchase of this plan with a free slot (see createManualBooking).
-      const { purchase: existingClientPackage } = await findOpenPurchase(client.id, package_id);
-
-      if (existingClientPackage) {
-        const grouped = await assignSessionToPurchase(session.id, existingClientPackage);
-        const total = deriveSessionCount(existingClientPackage);
-        await supabaseAdmin
-          .from('client_packages')
-          .update({ remaining_sessions: Math.max(total - (grouped.used || 0), 0), updated_at: new Date().toISOString() })
-          .eq('id', existingClientPackage.id);
-      } else {
-        const clientPackageData = {
-          client_id: client.id,
-          psychologist_id: psychologist_id,
-          package_id: package_id,
-          package_type: packageData.package_type,
-          total_sessions: packageData.session_count,
-          remaining_sessions: packageData.session_count - 1,
-          total_amount: packageData.price,
-          amount_paid: packageData.price,
-          status: 'active',
-          purchased_at: paymentReceivedDate,
-          first_session_id: session.id
-        };
-        const { data: newPurchase } = await supabaseAdmin
-          .from('client_packages')
-          .insert([clientPackageData])
-          .select('*')
-          .single();
-        if (newPurchase) await assignSessionToPurchase(session.id, newPurchase);
-      }
-    }
-
-    const { data: completeSession } = await supabaseAdmin
-      .from('sessions')
-      .select(`
-        *,
-        client:clients(id, first_name, last_name, child_name, phone_number, user:users(email)),
-        psychologist:psychologists!sessions_psychologist_id_fkey(id, first_name, last_name, email),
-        package:packages(*)
-      `)
-      .eq('id', session.id)
-      .single();
-
+    const completeSession = await readManualBookingAnswer(sessionId);
     return res.status(201).json(
-      successResponse(completeSession || session, 'Session record added successfully')
+      successResponse(completeSession || out.rows[0], 'Session record added successfully')
     );
   } catch (error) {
     console.error('❌ [RECORD ONLY] Unexpected error:', error);
-    if (session) {
-      try {
-        await supabaseAdmin.from('sessions').delete().eq('id', session.id);
-      } catch (_) {}
-    }
-    if (paymentRecord) {
-      try {
-        await supabaseAdmin.from('payments').delete().eq('id', paymentRecord.id);
-      } catch (_) {}
-    }
     return res.status(500).json(
       errorResponse('Internal server error while adding session record')
     );
   }
-};
+});
 
 // ============================================
 // STUB FUNCTIONS - Need to be restored from backup
@@ -3426,35 +2827,50 @@ const createUser = async (req, res) => {
     const child_name = body.child_name ?? body.childName ?? null;
     const child_age = body.child_age ?? body.childAge ?? null;
 
-    if (!password || typeof password !== 'string' || password.trim() === '') {
-      return res.status(400).json(errorResponse('Password is required'));
-    }
-    const passwordErrors = newPasswordErrors(password, [email]);
-    if (passwordErrors.length) {
-      return res.status(400).json(
-        errorResponse('Password does not meet requirements', passwordErrors)
-      );
-    }
-
-    // Check if user already exists
-    const { data: existingUser } = await supabaseAdmin
-      .from('users')
-      .select('id')
-      .eq('email', email)
-      .single();
-
-    if (existingUser) {
-      return res.status(400).json(
-        errorResponse('User with this email already exists')
-      );
+    if (!isValidEmail(email)) return fail(res, 400, 'Please enter a valid email address.', { errors: { email: 'Please enter a valid email address.' } });
+    // Add record sends no password: one is made and told to nobody (story 5.3). The client asks for
+    // a new one with "Forgot password" when they want to sign in.
+    if (password !== undefined && password !== null) {
+      if (typeof password !== 'string' || password.trim() === '') {
+        return res.status(400).json(errorResponse('Password is required'));
+      }
+      const passwordErrors = newPasswordErrors(password, [email]);
+      if (passwordErrors.length) {
+        return res.status(400).json(
+          errorResponse('Password does not meet requirements', passwordErrors)
+        );
+      }
     }
 
-    // Hash password
-    const hashedPassword = await hashPassword(password);
+    // Somebody who is here already is picked, not made again.
+    const { knownByEmail, knownByPhone, stillUnfinished, clientIdFor } = require('../services/newClientCheck');
+    const emailTaken = (clients) => fail(res, 409, clients.length ? 'A client with this email already exists.' : 'This email already belongs to an account that is not a client. Please use another one.', { code: 'CLIENT_EXISTS', existing_clients: clients });
+    const byEmail = await knownByEmail(email);
+    if (byEmail.known && !byEmail.unfinished) return emailTaken(byEmail.clients);
+    if (body.refuse_known_phone === true) {
+      const clients = await knownByPhone(phone_number);
+      if (clients.length) return fail(res, 409, 'A client with this phone number already exists.', { code: 'CLIENT_EXISTS', existing_clients: clients });
+    }
 
-    // Create user (use admin client to bypass RLS)
-    const { row: user, taken, error: userError } = await makeLogin('users', { email, password_hash: hashedPassword, role: 'client' }, { ownWay: true });
-    if (taken) return res.status(400).json(errorResponse('User with this email already exists'));
+    // A program stopped between the login and the client: the form sent again finishes that login,
+    // with the password it has.
+    let left = byEmail.unfinished;
+    let user = null;
+    let userError = null;
+    if (!left) {
+      const hashedPassword = await hashPassword(password || require('../utils/makePassword').makePassword());
+      const made = await makeLogin('users', { email, password_hash: hashedPassword, role: 'client' }, { ownWay: true });
+      [user, userError] = [made.row, made.error];
+      if (made.taken) { // by somebody else just now
+        const now = await knownByEmail(email);
+        if (!now.unfinished) return emailTaken(now.clients);
+        [left, userError] = [now.unfinished, null];
+      }
+    }
+    if (left) {
+      user = await stillUnfinished(left);
+      if (!user) return emailTaken((await knownByEmail(email)).clients);
+    }
 
     if (userError) {
       console.error('User creation error:', userError);
@@ -3473,6 +2889,7 @@ const createUser = async (req, res) => {
     const { data: client, error: clientError } = await supabaseAdmin
       .from('clients')
       .insert([{
+        id: clientIdFor(user),
         user_id: user.id,
         first_name: firstNameForDb,
         last_name: lastNameForDb,
@@ -3483,10 +2900,12 @@ const createUser = async (req, res) => {
       .select('*')
       .single();
 
+    // The same form made it at the same moment.
+    if (clientError?.code === '23505') return emailTaken((await knownByEmail(email)).clients);
     if (clientError) {
       console.error('Client profile creation error:', clientError);
-      // Delete user if profile creation fails
-      await supabaseAdmin.from('users').delete().eq('id', user.id);
+      // A login that was there already stays.
+      if (!left) await supabaseAdmin.from('users').delete().eq('id', user.id);
       return res.status(500).json(
         errorResponse('Failed to create client profile')
       );
@@ -3506,7 +2925,7 @@ const createUser = async (req, res) => {
           role: user.role,
           profile: client  // Contains client.id
         }
-      }, 'Client created successfully')
+      }, left ? 'Client created. This email already had a login, which keeps its password.' : 'Client created successfully')
     );
 
   } catch (error) {
@@ -4129,7 +3548,10 @@ const updateSession = async (req, res, _next, again = 0) => {
     );
     const statusAfter = String(status || currentSession.status || '').toLowerCase();
     const isSessionWithMeet = LIVE_STATUSES.includes(statusAfter);
-    const tellsPeople = !AT_REST_STATUSES.includes(statusAfter);
+    // To a start before now: a record that is put right. Nobody is told, no event is made or moved,
+    // and the old one goes (story 5.3, criterion 10).
+    const intoPast = Boolean(scheduleChanged || doctorChanged) && startsInPast({ scheduled_date: formatDate(effectiveDate), scheduled_time: formatTime(String(effectiveTime || '')) });
+    const tellsPeople = !AT_REST_STATUSES.includes(statusAfter) && !intoPast;
 
     // Already paid out: it stays with the therapist who was paid (story 5.5).
     if (doctorChanged) {
@@ -4316,7 +3738,9 @@ const updateSession = async (req, res, _next, again = 0) => {
         });
       } catch (saveError) {
         console.error('Error updating session:', saveError);
-        return res.status(500).json(errorResponse('Failed to update session'));
+        // The therapist's old amount goes in the same step (0071), so both are saved or neither.
+        const couple = saveError?.code && require('../utils/settledSession').becameCouplePackage(currentSession, { ...currentSession, ...updateData });
+        return res.status(500).json(errorResponse(couple ? 'The change to a couple package could not be saved, so nothing was changed. Please try again.' : 'Failed to update session'));
       }
       if (!saved.ok) {
         // Somebody saved in between: the row is read again and the edit is worked out again.
@@ -4335,7 +3759,7 @@ const updateSession = async (req, res, _next, again = 0) => {
     let dropNewMeeting = async () => {};
 
     // When psychologist is changed: remove old Meet from old doc's calendar and create new Meet for new doc
-    if (doctorChanged && isSessionWithMeet && effectiveDate && effectiveTime) {
+    if (doctorChanged && !intoPast && isSessionWithMeet && effectiveDate && effectiveTime) {
       const meetLinkService = require('../utils/meetLinkService');
 
       // 1) Delete old calendar event from old psychologist's calendar (best effort)
@@ -4387,6 +3811,8 @@ const updateSession = async (req, res, _next, again = 0) => {
           first_name,
           last_name,
           child_name,
+          phone_number,
+          emergency_contact,
           user:users(email)
         `)
         .eq('id', clientIdForMeet)
@@ -4405,6 +3831,7 @@ const updateSession = async (req, res, _next, again = 0) => {
             clientName,
             psychologistName,
             clientPhone: clientForMeet.phone_number,
+            emergencyContact: emergencyContactFor(currentSession, clientForMeet),
           }),
           startDate: effectiveDate,
           startTime: effectiveTime,
@@ -4447,7 +3874,7 @@ const updateSession = async (req, res, _next, again = 0) => {
     // When only date/time changed (same psychologist): UPDATE existing calendar event in place
     // → keeps the SAME Meet link, just moves the event to the new date/time slot.
     // The old slot disappears from the doctor's calendar because we're patching the same event.
-    if (!doctorChanged && scheduleChanged && isSessionWithMeet && effectiveDate && effectiveTime) {
+    if (!doctorChanged && scheduleChanged && !intoPast && isSessionWithMeet && effectiveDate && effectiveTime) {
       const meetLinkService = require('../utils/meetLinkService');
 
       // Fetch psychologist (with OAuth creds) and client for attendee emails
@@ -4466,6 +3893,8 @@ const updateSession = async (req, res, _next, again = 0) => {
           first_name,
           last_name,
           child_name,
+          phone_number,
+          emergency_contact,
           user:users(email)
         `)
         .eq('id', clientIdForMeet)
@@ -4487,6 +3916,7 @@ const updateSession = async (req, res, _next, again = 0) => {
             clientName,
             psychologistName,
             clientPhone: clientForMeet.phone_number,
+            emergencyContact: emergencyContactFor(currentSession, clientForMeet),
             isRescheduled: true,
           }),
           startDate: effectiveDate,
@@ -4565,6 +3995,7 @@ const updateSession = async (req, res, _next, again = 0) => {
     // Only the calendar fields, and only while the session is still as it was saved above: a client
     // who cancelled during the calendar work is not booked again by it.
     await freeOldTherapist();
+    if (intoPast && !AT_REST_STATUSES.includes(statusAfter)) await quietPast({ ...currentSession, ...updateData }, currentSession);
     const sessionSelect = `
       *,
       psychologist:psychologists!sessions_psychologist_id_fkey(id, first_name, last_name, email, phone),
@@ -4853,7 +4284,8 @@ const updateSession = async (req, res, _next, again = 0) => {
 
     // The session is saved and its people were told; only its payment is not.
     if (paymentFailed) return res.status(500).json(errorResponse('Failed to update the payment details of this session'));
-    return res.json(successResponse(updatedSession, 'Session updated successfully'));
+    // Finance edits sessions here too, and does not see the emergency contact (story 5.3).
+    return res.json(successResponse(req.user?.role === 'finance' ? withoutEmergencyContact(updatedSession) : updatedSession, 'Session updated successfully'));
 
   } catch (error) {
     console.error('Update session error:', error);
@@ -5322,7 +4754,10 @@ const bookPackageNextSession = async (req, res) => {
 
     const formattedDate = formatDate(scheduled_date);
     const formattedTime = formatTime(scheduled_time);
-    const nextDuration = parseInt(req.body.duration_minutes, 10);
+    // The length staff picked: a whole number from 15 to 240. Anything else: the package's length.
+    const picked = Number(req.body.duration_minutes);
+    const nextDuration = Number.isInteger(picked) && picked >= 15 && picked <= 240 ? picked : null;
+    const past = startsInPast({ scheduled_date: formattedDate, scheduled_time: formattedTime });
     let existingSlotSessions;
     try {
       // Measured at the real length: the admin's chosen duration, else the package's
@@ -5371,11 +4806,12 @@ const bookPackageNextSession = async (req, res) => {
       // A/B label stays with the right purchase.
       package_group_id: purchaseGroupId,
       google_calendar_event_id: null,
-      google_meet_link: fallbackMeetLink,
+      google_meet_link: past ? null : fallbackMeetLink,
       google_calendar_link: null,
       price: 0,
       original_scheduled_date: formattedDate,
-      ...(nextDuration > 0 ? { duration_minutes: nextDuration } : {}),
+      ...(nextDuration ? { duration_minutes: nextDuration } : {}),
+      ...pastFields({ scheduled_date: formattedDate, scheduled_time: formattedTime }),
       // booking_created_at MUST be set — the admin sessions list filters the "All" tab by this
       // column, and a NULL value would silently hide the row from the bookings page.
       booking_created_at: nowIso,
@@ -5383,6 +4819,7 @@ const bookPackageNextSession = async (req, res) => {
 
     const { data: session, error: sessionError } = await insertSessionRow(sessionData, {
       source: 'bookPackageNextSession',
+      bookedBy: 'staff',
       place: { group: purchaseGroupId, total: totalSessionsCount },
     });
 
@@ -5422,6 +4859,9 @@ const bookPackageNextSession = async (req, res) => {
         }
       })
     );
+
+    // A session of the past, noted afterwards: nobody is told and no event is made (story 5.3).
+    if (past) return undefined;
 
     setImmediate(async () => {
       try {
@@ -5499,7 +4939,7 @@ const bookPackageNextSession = async (req, res) => {
           const emailResult = await emailService.sendSessionConfirmation({
             clientName, psychologistName,
             sessionDate: scheduled_date, sessionTime: scheduled_time,
-            sessionDuration: `${nextPkgMeetMinutes} minutes`,
+            durationMinutes: nextPkgMeetMinutes, sessionDuration: `${nextPkgMeetMinutes} minutes`,
             clientEmail: clientEmail || undefined,
             psychologistEmail: psychologistDetails?.email || undefined,
             googleMeetLink: effectiveMeetLink, meetLink: effectiveMeetLink,

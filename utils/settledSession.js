@@ -14,7 +14,7 @@
  */
 const { supabaseAdmin } = require('../config/supabase');
 const { fail } = require('./envelope');
-const { isPaidCommission } = require('./sessionCommission');
+const { isPaidCommission, isCoupleSession } = require('./sessionCommission');
 
 const PAID_OUT = 'SESSION_PAID_OUT';
 const CHANGED = 'SESSION_CHANGED';
@@ -56,12 +56,25 @@ function nextStamp(last = null) {
   return `${new Date(Number(next / 1000n)).toISOString().slice(0, -1)}${String(next % 1000n).padStart(3, '0')}+00:00`;
 }
 
-/** What a session's therapist was to get by its commission rows, as long as it was not paid. Returns those rows. */
+/** What a session's therapist was to get by its commission rows, as long as it was not paid, typed by hand or not. Returns those rows. Only recalculateCommission() uses it, which nothing calls. */
 async function clearUnsettledCommission(sessionId) {
   const { data, error } = await supabaseAdmin.from('commission_history').delete()
     .eq('session_id', sessionId).or(UNPAID).select('*');
   if (error) throw error;
   return data || [];
+}
+
+/**
+ * A booking that became a couple package pays the couple package rate (story 5.3): the amount the
+ * system wrote down for it before goes, but not one that was paid out or set by hand. The database
+ * does that by itself in the step that changes the session (0071). koott-b asks for it only after it
+ * put an old amount back, because the change may have come in between.
+ */
+const kindOf = (s) => `${isCoupleSession(s)}|${parseInt(s?.session_count, 10) || 1}`;
+const becameCouplePackage = (before, after) => kindOf(before) !== kindOf(after) && isCoupleSession(after) && parseInt(after.session_count, 10) > 1;
+async function forgetOldRate(sessionId) {
+  const { error } = await supabaseAdmin.rpc('forget_old_rate', { p_session_id: sessionId });
+  if (error) throw error;
 }
 
 /** Narrows a query of rows with a therapist to those of `id`. */
@@ -121,6 +134,9 @@ async function prepareMove(session, newTherapistId) {
     if (oldError) throw oldError;
   }
 
+  // Read here and deleted by id after the move, and still never an amount typed in between: Finance's
+  // edit counts only while the session is as it was read (updated_at). Saved before the move, it
+  // stops the move; after it, it is refused, or it is for the new therapist, whom ofTherapist spares.
   const theirs = [...unpaid.filter((row) => is(row, from)), ...nobodys];
   const finish = async () => {
     if (!theirs.length) return;
@@ -133,4 +149,4 @@ async function prepareMove(session, newTherapistId) {
 
 const refuseChanged = (res) => fail(res, 409, 'This session was changed by someone else just now, so nothing was saved. Please try again.', CHANGED);
 
-module.exports = { PAID_OUT, CHANGED, paidOutElsewhere, refusePaidOut, whoWasPaid, refusePaidAmounts, ofTherapist, unchangedSince, clearUnsettledCommission, nextStamp, prepareMove, refuseChanged };
+module.exports = { PAID_OUT, CHANGED, paidOutElsewhere, refusePaidOut, whoWasPaid, refusePaidAmounts, ofTherapist, unchangedSince, clearUnsettledCommission, becameCouplePackage, forgetOldRate, nextStamp, prepareMove, refuseChanged };

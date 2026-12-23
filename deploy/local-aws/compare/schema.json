@@ -4083,6 +4083,69 @@
      "generated": null,
      "identity": null,
      "collation": null
+    },
+    {
+     "name": "sex",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "pronouns",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "age_group",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "location",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "partner_age_group",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "partner_sex",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "partner_location",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
     }
    ],
    "constraints": [
@@ -5464,6 +5527,77 @@
    "triggers": null,
    "rls": true
   },
+  "daily_report_sends": {
+   "kind": "r",
+   "columns": [
+    {
+     "name": "report_date",
+     "type": "date",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "claimed_by",
+     "type": "uuid",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "claimed_at",
+     "type": "timestamp with time zone",
+     "notNull": true,
+     "default": "now()",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "sending_at",
+     "type": "timestamp with time zone",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "sent_at",
+     "type": "timestamp with time zone",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "failed_at",
+     "type": "timestamp with time zone",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    }
+   ],
+   "constraints": [
+    {
+     "name": "daily_report_sends_pkey",
+     "type": "p",
+     "def": "PRIMARY KEY (report_date)"
+    }
+   ],
+   "unique": [
+    "CREATE UNIQUE INDEX daily_report_sends_pkey ON public.daily_report_sends USING btree (report_date)"
+   ],
+   "triggers": null,
+   "rls": true
+  },
   "doctor_commissions": {
    "kind": "r",
    "columns": [
@@ -6425,6 +6559,245 @@
    "triggers": [
     "CREATE TRIGGER trg_expenses_updated_at BEFORE UPDATE ON public.expenses FOR EACH ROW EXECUTE FUNCTION set_updated_at()"
    ],
+   "rls": true
+  },
+  "file_repairs": {
+   "kind": "r",
+   "columns": [
+    {
+     "name": "bucket",
+     "type": "text",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "key",
+     "type": "text",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "change_id",
+     "type": "uuid",
+     "notNull": true,
+     "default": "gen_random_uuid()",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "action",
+     "type": "text",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "s3",
+     "type": "text",
+     "notNull": true,
+     "default": "'waiting'::text",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "supabase",
+     "type": "text",
+     "notNull": true,
+     "default": "'waiting'::text",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "undo",
+     "type": "boolean",
+     "notNull": true,
+     "default": "false",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "existed",
+     "type": "boolean",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "replace",
+     "type": "boolean",
+     "notNull": true,
+     "default": "false",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "sha256",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "size",
+     "type": "bigint",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "content_type",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "cache_control",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "before",
+     "type": "jsonb",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "held_until",
+     "type": "timestamp with time zone",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "s3_late_until",
+     "type": "timestamp with time zone",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "supabase_late_until",
+     "type": "timestamp with time zone",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "failures",
+     "type": "integer",
+     "notNull": true,
+     "default": "0",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "needs_person",
+     "type": "boolean",
+     "notNull": true,
+     "default": "false",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "reason",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "next_try_at",
+     "type": "timestamp with time zone",
+     "notNull": true,
+     "default": "now()",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "created_at",
+     "type": "timestamp with time zone",
+     "notNull": true,
+     "default": "now()",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "notNull": true,
+     "default": "now()",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    }
+   ],
+   "constraints": [
+    {
+     "name": "file_repairs_action_check",
+     "type": "c",
+     "def": "CHECK ((action = ANY (ARRAY['save'::text, 'delete'::text, 'copy'::text])))"
+    },
+    {
+     "name": "file_repairs_pkey",
+     "type": "p",
+     "def": "PRIMARY KEY (bucket, key)"
+    },
+    {
+     "name": "file_repairs_s3_check",
+     "type": "c",
+     "def": "CHECK ((s3 = ANY (ARRAY['done'::text, 'waiting'::text])))"
+    },
+    {
+     "name": "file_repairs_supabase_check",
+     "type": "c",
+     "def": "CHECK ((supabase = ANY (ARRAY['done'::text, 'waiting'::text])))"
+    }
+   ],
+   "unique": [
+    "CREATE UNIQUE INDEX file_repairs_pkey ON public.file_repairs USING btree (bucket, key)"
+   ],
+   "triggers": null,
    "rls": true
   },
   "finance_salary_employees": {
@@ -7522,6 +7895,73 @@
    "triggers": null,
    "rls": true
   },
+  "known_password_progress": {
+   "kind": "r",
+   "columns": [
+    {
+     "name": "id",
+     "type": "boolean",
+     "notNull": true,
+     "default": "true",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "rules",
+     "type": "text",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "kind",
+     "type": "text",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "last_id",
+     "type": "uuid",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "notNull": true,
+     "default": "now()",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    }
+   ],
+   "constraints": [
+    {
+     "name": "known_password_progress_id_check",
+     "type": "c",
+     "def": "CHECK (id)"
+    },
+    {
+     "name": "known_password_progress_pkey",
+     "type": "p",
+     "def": "PRIMARY KEY (id)"
+    }
+   ],
+   "unique": [
+    "CREATE UNIQUE INDEX known_password_progress_pkey ON public.known_password_progress USING btree (id)"
+   ],
+   "triggers": null,
+   "rls": true
+  },
   "lead_attribution": {
    "kind": "r",
    "columns": [
@@ -7973,6 +8413,60 @@
     },
     {
      "name": "completed_at",
+     "type": "timestamp with time zone",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "kind",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "answer",
+     "type": "jsonb",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "work_by",
+     "type": "uuid",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "work_until",
+     "type": "timestamp with time zone",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "steps",
+     "type": "text[]",
+     "notNull": true,
+     "default": "'{}'::text[]",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "finished_at",
      "type": "timestamp with time zone",
      "notNull": false,
      "default": null,
@@ -9073,6 +9567,152 @@
    ],
    "unique": [
     "CREATE UNIQUE INDEX page_revisions_pkey ON public.page_revisions USING btree (id)"
+   ],
+   "triggers": null,
+   "rls": true
+  },
+  "password_help_sent": {
+   "kind": "r",
+   "columns": [
+    {
+     "name": "account",
+     "type": "text",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "sent_at",
+     "type": "timestamp with time zone",
+     "notNull": true,
+     "default": "now()",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    }
+   ],
+   "constraints": [
+    {
+     "name": "password_help_sent_pkey",
+     "type": "p",
+     "def": "PRIMARY KEY (account)"
+    }
+   ],
+   "unique": [
+    "CREATE UNIQUE INDEX password_help_sent_pkey ON public.password_help_sent USING btree (account)"
+   ],
+   "triggers": null,
+   "rls": true
+  },
+  "password_links": {
+   "kind": "r",
+   "columns": [
+    {
+     "name": "token_hash",
+     "type": "text",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "account_table",
+     "type": "text",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "account_id",
+     "type": "uuid",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "expires_at",
+     "type": "timestamp with time zone",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "created_at",
+     "type": "timestamp with time zone",
+     "notNull": true,
+     "default": "now()",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    }
+   ],
+   "constraints": [
+    {
+     "name": "password_links_account_table_check",
+     "type": "c",
+     "def": "CHECK ((account_table = ANY (ARRAY['users'::text, 'psychologists'::text, 'clients'::text])))"
+    },
+    {
+     "name": "password_links_pkey",
+     "type": "p",
+     "def": "PRIMARY KEY (token_hash)"
+    }
+   ],
+   "unique": [
+    "CREATE UNIQUE INDEX password_links_pkey ON public.password_links USING btree (token_hash)"
+   ],
+   "triggers": null,
+   "rls": true
+  },
+  "password_reset_sent": {
+   "kind": "r",
+   "columns": [
+    {
+     "name": "id",
+     "type": "uuid",
+     "notNull": true,
+     "default": "gen_random_uuid()",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "account",
+     "type": "text",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "sent_at",
+     "type": "timestamp with time zone",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    }
+   ],
+   "constraints": [
+    {
+     "name": "password_reset_sent_pkey",
+     "type": "p",
+     "def": "PRIMARY KEY (id)"
+    }
+   ],
+   "unique": [
+    "CREATE UNIQUE INDEX password_reset_sent_pkey ON public.password_reset_sent USING btree (id)"
    ],
    "triggers": null,
    "rls": true
@@ -12002,6 +12642,64 @@
    "triggers": null,
    "rls": true
   },
+  "session_sheet_rows": {
+   "kind": "r",
+   "columns": [
+    {
+     "name": "session_id",
+     "type": "uuid",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "spreadsheet_id",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "waiting",
+     "type": "boolean",
+     "notNull": true,
+     "default": "true",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "changed_at",
+     "type": "timestamp with time zone",
+     "notNull": true,
+     "default": "now()",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    }
+   ],
+   "constraints": [
+    {
+     "name": "session_sheet_rows_pkey",
+     "type": "p",
+     "def": "PRIMARY KEY (session_id)"
+    },
+    {
+     "name": "session_sheet_rows_session_id_fkey",
+     "type": "f",
+     "def": "FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE"
+    }
+   ],
+   "unique": [
+    "CREATE UNIQUE INDEX session_sheet_rows_pkey ON public.session_sheet_rows USING btree (session_id)"
+   ],
+   "triggers": null,
+   "rls": true
+  },
   "sessions": {
    "kind": "r",
    "columns": [
@@ -12553,9 +13251,131 @@
      "generated": null,
      "identity": null,
      "collation": null
+    },
+    {
+     "name": "client_status",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "condition",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "concern_duration",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "therapy_trigger",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "therapy_awareness",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "tried_therapy_before",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "therapy_hesitation",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "client_opening_statement",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "to_operation",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "therapist_session_sequence",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "sheet_synced_at",
+     "type": "timestamp with time zone",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "emergency_contact",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "booked_by",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
     }
    ],
    "constraints": [
+    {
+     "name": "sessions_booked_by_check",
+     "type": "c",
+     "def": "CHECK ((booked_by = ANY (ARRAY['website'::text, 'staff'::text, 'record'::text])))"
+    },
     {
      "name": "sessions_booking_for_check",
      "type": "c",
@@ -12602,8 +13422,103 @@
     "CREATE UNIQUE INDEX sessions_pkey ON public.sessions USING btree (id)"
    ],
    "triggers": [
+    "CREATE TRIGGER session_sheet_changed BEFORE UPDATE ON public.sessions FOR EACH ROW WHEN ((((old.status IS DISTINCT FROM new.status) OR (old.completion_date IS DISTINCT FROM new.completion_date) OR (old.psychologist_id IS DISTINCT FROM new.psychologist_id)) AND ((old.status = 'completed'::text) OR (new.status = 'completed'::text) OR (old.sheet_synced_at IS NOT NULL)))) EXECUTE FUNCTION session_sheet_changed()",
+    "CREATE TRIGGER sessions_became_couple_package AFTER UPDATE OF session_type, session_count ON public.sessions FOR EACH ROW WHEN (((new.session_type ~* 'couple|cpl'::text) AND (new.session_count > 1) AND ((COALESCE(old.session_type, ''::text) !~* 'couple|cpl'::text) OR (old.session_count IS DISTINCT FROM new.session_count)))) EXECUTE FUNCTION sessions_became_couple_package()",
     "CREATE TRIGGER trg_sessions_updated_at BEFORE UPDATE ON public.sessions FOR EACH ROW EXECUTE FUNCTION set_updated_at()"
    ],
+   "rls": true
+  },
+  "sheet_writer": {
+   "kind": "r",
+   "columns": [
+    {
+     "name": "id",
+     "type": "boolean",
+     "notNull": true,
+     "default": "true",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "holder",
+     "type": "uuid",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "until",
+     "type": "timestamp with time zone",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    }
+   ],
+   "constraints": [
+    {
+     "name": "sheet_writer_id_check",
+     "type": "c",
+     "def": "CHECK (id)"
+    },
+    {
+     "name": "sheet_writer_pkey",
+     "type": "p",
+     "def": "PRIMARY KEY (id)"
+    }
+   ],
+   "unique": [
+    "CREATE UNIQUE INDEX sheet_writer_pkey ON public.sheet_writer USING btree (id)"
+   ],
+   "triggers": null,
+   "rls": true
+  },
+  "sign_in_limits": {
+   "kind": "r",
+   "columns": [
+    {
+     "name": "key",
+     "type": "text",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "tries",
+     "type": "integer",
+     "notNull": true,
+     "default": "0",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "until",
+     "type": "timestamp with time zone",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    }
+   ],
+   "constraints": [
+    {
+     "name": "sign_in_limits_pkey",
+     "type": "p",
+     "def": "PRIMARY KEY (key)"
+    }
+   ],
+   "unique": [
+    "CREATE UNIQUE INDEX sign_in_limits_pkey ON public.sign_in_limits USING btree (key)"
+   ],
+   "triggers": null,
    "rls": true
   },
   "slot_events": {
@@ -14179,6 +15094,64 @@
    "triggers": null,
    "rls": true
   },
+  "therapist_sheets": {
+   "kind": "r",
+   "columns": [
+    {
+     "name": "psychologist_id",
+     "type": "uuid",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "spreadsheet_id",
+     "type": "text",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "created_at",
+     "type": "timestamp with time zone",
+     "notNull": true,
+     "default": "now()",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "notNull": true,
+     "default": "now()",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    }
+   ],
+   "constraints": [
+    {
+     "name": "therapist_sheets_pkey",
+     "type": "p",
+     "def": "PRIMARY KEY (psychologist_id)"
+    },
+    {
+     "name": "therapist_sheets_psychologist_id_fkey",
+     "type": "f",
+     "def": "FOREIGN KEY (psychologist_id) REFERENCES psychologists(id) ON DELETE CASCADE"
+    }
+   ],
+   "unique": [
+    "CREATE UNIQUE INDEX therapist_sheets_pkey ON public.therapist_sheets USING btree (psychologist_id)"
+   ],
+   "triggers": null,
+   "rls": true
+  },
   "training_courses": {
    "kind": "r",
    "columns": [
@@ -15102,6 +16075,17 @@
    "volatile": "v"
   },
   {
+   "name": "book_by_staff",
+   "args": "p_key text, p_created_by uuid, p_worker uuid, p_session_statuses text[], p_lock_statuses text[], p_now timestamp with time zone, p_seen text[], p_work jsonb",
+   "returns": "jsonb",
+   "definer": false,
+   "config": [
+    "search_path=public",
+    "lock_timeout=10s"
+   ],
+   "volatile": "v"
+  },
+  {
    "name": "cancel_package_session",
    "args": "p_session_id uuid, p_group uuid, p_total integer, p_status text, p_rule text, p_live text[], p_request jsonb",
    "returns": "jsonb",
@@ -15122,6 +16106,16 @@
    "volatile": "v"
   },
   {
+   "name": "claim_password_help",
+   "args": "p_table text, p_id uuid, p_link text, p_expires timestamp with time zone",
+   "returns": "boolean",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "v"
+  },
+  {
    "name": "claim_refund",
    "args": "p_request_id uuid, p_amount numeric, p_by_hand boolean, p_outside jsonb, p_decided_by uuid, p_note text",
    "returns": "jsonb",
@@ -15132,8 +16126,111 @@
    "volatile": "v"
   },
   {
+   "name": "claim_reset_email",
+   "args": "p_table text, p_id uuid, p_email text, p_role text, p_code text, p_code_ms bigint, p_max_tries integer, p_link text, p_link_expires timestamp with time zone, p_max_emails integer",
+   "returns": "text",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "v"
+  },
+  {
    "name": "claim_therapist_time",
    "args": "p_therapist uuid, p_from date, p_to date, p_session_statuses text[], p_lock_statuses text[], p_now timestamp with time zone, p_seen text[], p_write jsonb",
+   "returns": "jsonb",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "v"
+  },
+  {
+   "name": "close_known_password",
+   "args": "p_table text, p_id uuid, p_expected text, p_closed text, p_cutoff timestamp with time zone",
+   "returns": "boolean",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "v"
+  },
+  {
+   "name": "email_holder",
+   "args": "p_email text, p_but uuid[] DEFAULT '{}'::uuid[], p_same_therapist boolean DEFAULT true",
+   "returns": "text",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "s"
+  },
+  {
+   "name": "end_sign_ins",
+   "args": "p_ids uuid[], p_reason text, p_cutoff timestamp with time zone",
+   "returns": "void",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "v"
+  },
+  {
+   "name": "file_change_begin",
+   "args": "p_bucket text, p_key text, p_change jsonb, p_hold_seconds integer, p_force boolean DEFAULT false",
+   "returns": "jsonb",
+   "definer": false,
+   "config": [
+    "search_path=public",
+    "lock_timeout=3s"
+   ],
+   "volatile": "v"
+  },
+  {
+   "name": "file_change_finish",
+   "args": "p_bucket text, p_key text, p_change_id uuid, p_outcome text, p_result jsonb DEFAULT '{}'::jsonb",
+   "returns": "boolean",
+   "definer": false,
+   "config": [
+    "search_path=public",
+    "lock_timeout=3s"
+   ],
+   "volatile": "v"
+  },
+  {
+   "name": "file_repair_claim",
+   "args": "p_hold_seconds integer, p_bucket text DEFAULT NULL::text, p_key text DEFAULT NULL::text",
+   "returns": "SETOF file_repairs",
+   "definer": false,
+   "config": [
+    "search_path=public",
+    "lock_timeout=3s"
+   ],
+   "volatile": "v"
+  },
+  {
+   "name": "forget_old_rate",
+   "args": "p_session_id uuid",
+   "returns": "integer",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "v"
+  },
+  {
+   "name": "free_sheet_writer",
+   "args": "p_holder uuid",
+   "returns": "void",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "v"
+  },
+  {
+   "name": "make_login",
+   "args": "p_table text, p_row jsonb, p_own_way boolean DEFAULT false",
    "returns": "jsonb",
    "definer": false,
    "config": [
@@ -15281,6 +16378,16 @@
    "volatile": "v"
   },
   {
+   "name": "old_client_passwords",
+   "args": "",
+   "returns": "boolean",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "s"
+  },
+  {
    "name": "open_payment_refund",
    "args": "p_payment_id uuid, p_request jsonb",
    "returns": "jsonb",
@@ -15299,6 +16406,16 @@
     "search_path=public"
    ],
    "volatile": "s"
+  },
+  {
+   "name": "password_unchanged",
+   "args": "p_table text, p_id uuid, p_hash text",
+   "returns": "boolean",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "v"
   },
   {
    "name": "purchase_refunded",
@@ -15341,6 +16458,46 @@
    "volatile": "s"
   },
   {
+   "name": "session_sheet_changed",
+   "args": "",
+   "returns": "trigger",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "v"
+  },
+  {
+   "name": "sessions_became_couple_package",
+   "args": "",
+   "returns": "trigger",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "v"
+  },
+  {
+   "name": "set_account_email",
+   "args": "p_table text, p_id uuid, p_email text, p_roles text[], p_cutoff timestamp with time zone",
+   "returns": "jsonb",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "v"
+  },
+  {
+   "name": "set_account_password",
+   "args": "p_table text, p_id uuid, p_hash text, p_reason text, p_cutoff timestamp with time zone, p_check boolean DEFAULT false, p_expected text DEFAULT NULL::text, p_link text DEFAULT NULL::text, p_code text DEFAULT NULL::text, p_roles text[] DEFAULT NULL::text[]",
+   "returns": "jsonb",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "v"
+  },
+  {
    "name": "set_updated_at",
    "args": "",
    "returns": "trigger",
@@ -15378,12 +16535,92 @@
    "volatile": "v"
   },
   {
+   "name": "sign_in_email",
+   "args": "p_email text",
+   "returns": "text",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "i"
+  },
+  {
+   "name": "sign_in_ok",
+   "args": "p_account text, p_address text DEFAULT NULL::text",
+   "returns": "void",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "v"
+  },
+  {
+   "name": "sign_in_rows",
+   "args": "p_table text, p_id uuid, p_all boolean DEFAULT true",
+   "returns": "TABLE(kind text, row_id uuid, email text, role text, gets boolean)",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "s"
+  },
+  {
+   "name": "sign_in_take",
+   "args": "p_key text, p_max integer, p_ms bigint, p_slide boolean",
+   "returns": "timestamp with time zone",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "v"
+  },
+  {
+   "name": "sign_in_try",
+   "args": "p_account text, p_account_max integer, p_account_ms bigint, p_address text DEFAULT NULL::text, p_address_max integer DEFAULT NULL::integer, p_address_ms bigint DEFAULT NULL::bigint",
+   "returns": "jsonb",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "v"
+  },
+  {
    "name": "slot_events_tracking_since",
    "args": "",
    "returns": "timestamp with time zone",
    "definer": false,
    "config": null,
    "volatile": "s"
+  },
+  {
+   "name": "staff_booking_row",
+   "args": "p_table text, p_row jsonb",
+   "returns": "void",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "v"
+  },
+  {
+   "name": "take_sheet_writer",
+   "args": "p_holder uuid, p_ms integer",
+   "returns": "boolean",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "v"
+  },
+  {
+   "name": "use_reset_code",
+   "args": "p_email text, p_code text, p_max_tries integer",
+   "returns": "boolean",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "v"
   }
  ]
 }

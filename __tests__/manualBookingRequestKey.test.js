@@ -11,7 +11,7 @@
  *     plus duplicate_submission: true);
  *   - a first attempt that fails releases its key, so the same form can try again;
  *   - no key behaves as today; a key that is not 8–128 letters, digits, '.', '_', ':' or '-'
- *     answers 400 REQUEST_KEY_INVALID; a database without 0051 books as today (no guard);
+ *     answers 400 REQUEST_KEY_INVALID; a database without 0071 books nothing and answers 500 (story 5.3);
  *   - the exact-duplicate check (same client, therapist, date and time) now runs before the
  *     payment row and the calendar event (9df1da3), so a repeat with no key leaves nothing behind.
  *
@@ -158,10 +158,10 @@ describe('no key, or a bad one', () => {
     expect(live('payments')).toHaveLength(0);
   });
 
-  it('a database without migration 0051 books as today (no guard)', async () => {
-    fake.failNext('manual_booking_requests', 'insert', { code: '42P01', message: 'relation "public.manual_booking_requests" does not exist' });
+  it('a database without migration 0071 answers 500 and writes nothing', async () => {
+    fake.failNext('rpc:book_by_staff', 'rpc', { code: 'PGRST202', message: 'Could not find the function public.book_by_staff' });
     const res = await submit(body({ request_key: KEY }));
-    expect(res.statusCode).toBe(201);
-    expect(live('sessions')).toHaveLength(1);
+    expect(res.statusCode).toBe(500);
+    expect([live('sessions'), live('payments'), live('manual_booking_requests')]).toEqual([[], [], []]);
   });
 });

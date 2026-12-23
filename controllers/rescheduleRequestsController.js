@@ -167,6 +167,11 @@ async function approveSession(req, res, notification, session, when) {
     return res.json(successResponse(session, 'The session is already at the requested time'));
   }
 
+  // The client asked for it, so it is no correction of the past (story 5.3, criterion 10).
+  if (require('../utils/pastStart').startsInPast({ scheduled_date: date, scheduled_time: time })) {
+    return fail(res, 409, 'The time the client asked for has passed. Decline the request, or reschedule the session to another time.', 'TIME_HAS_PASSED');
+  }
+
   const adminController = require('./adminController');
   const answer = await withTherapistLock(session.psychologist_id, () => innerCall(adminController.updateSession, req, {
     params: { sessionId: session.id },

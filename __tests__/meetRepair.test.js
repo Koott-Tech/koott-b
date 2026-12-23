@@ -11,6 +11,8 @@
  * Written before the port: the meetLink, adopt and crawler tests failed on the code before
  * it. Google is mocked (googleapis and meetLinkService); in-memory Supabase. Mock data.
  */
+// Just after midnight in India, when the job runs: none of the day's sessions has started.
+jest.useFakeTimers({ now: new Date('2026-12-11T18:35:00Z'), doNotFake: ['nextTick', 'setImmediate', 'clearImmediate', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'queueMicrotask', 'performance', 'hrtime'] });
 jest.mock('../config/supabase', () => require('./support/fakeSupabase.cjs').mockModule());
 const mockList = jest.fn();
 jest.mock('googleapis', () => ({
@@ -143,5 +145,35 @@ describe('the daily crawler', () => {
     await runDailyCrawler();
     expect(mockSendEmail).toHaveBeenCalledTimes(1);
     expect(mockSendEmail.mock.calls[0][0].html).toMatch(/Meet Link/);
+  });
+
+  // Story 5.3, criterion 5: "never notified" only when it is so. Marks exist since 9 July 2026.
+  it('a session notified before there were marks is not reported; the others are, with the reason that is true', async () => {
+    const more = (n, over) => ({ ...fake.rows('sessions')[0], id: id(n), google_calendar_event_id: 'evt', google_meet_link: OLD_LINK, email_sent_at: null, whatsapp_sent_at: null, ...over });
+    seed();
+    const rows = [
+      more(11, { notified_at: '2026-06-19T10:00:00Z', scheduled_time: '10:00:00' }),
+      more(12, { notified_at: '2026-07-10T10:00:00Z', whatsapp_sent_at: '2026-07-10T10:00:00Z', scheduled_time: '11:00:00' }),
+      more(13, { notified_at: null, scheduled_time: '12:00:00' }),
+      more(14, { notified_at: '2026-07-10T10:00:00Z', email_error: 'mailbox full', whatsapp_sent_at: '2026-07-10T10:00:00Z', scheduled_time: '13:00:00' }),
+      // Staff recorded it after its start: nobody was to be told. One told before its start is not such a one.
+      more(16, { notified_at: '2027-01-01T00:00:00Z', scheduled_time: '09:00:00', google_calendar_event_id: null, google_meet_link: null }),
+      more(15, { source: 'admin_manual', notified_at: null, google_calendar_event_id: null, google_meet_link: null }),
+    ];
+    fake.table('sessions').splice(0, 1, ...rows);
+    process.env.CRAWLER_ALERT_RECIPIENTS = 'staff@e2e.test';
+    try { await runDailyCrawler(); } finally { delete process.env.CRAWLER_ALERT_RECIPIENTS; }
+    expect(mockSendEmail).toHaveBeenCalledTimes(1);
+    const [mail] = mockSendEmail.mock.calls[0];
+    const text = [mail.subject, mail.html].join(' ');
+    expect(text.match(/no email marker/g)).toHaveLength(1);
+    expect(text.match(/email: never sent/g)).toHaveLength(1);
+    expect(text.match(/whatsapp: never sent/g)).toHaveLength(1);
+    expect(text).toContain('email: mailbox full');
+    expect(text).toMatch(/Email not sent: <strong>3</);
+    expect(text).toMatch(/WhatsApp not sent, or not known: <strong>1</);
+    expect(text).toMatch(/3 email/);
+    expect(text).toMatch(/1 whatsapp/);
+    expect(mockGenerate).not.toHaveBeenCalled(); // no event for a record
   });
 });

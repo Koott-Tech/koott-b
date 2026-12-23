@@ -994,6 +994,7 @@ const getAllSessions = async (req, res) => {
     // Razorpay or Bank per booking (staff-only routes: admin, operations, finance).
     await attachPaymentChannel(paginatedSessions);
     await require('../utils/attachSessionMinutes').attachSessionMinutes(paginatedSessions);
+    await require('../utils/bookedBy').attachBookedBy(paginatedSessions);
 
     res.json(
       successResponse({
@@ -1331,6 +1332,7 @@ const getSessionById = async (req, res) => {
     session.booking_created_at = getSessionBookingCreatedAtIso(session);
     await attachPaymentChannel(session);
     await require('../utils/attachSessionMinutes').attachSessionMinutes(session);
+    await require('../utils/bookedBy').attachBookedBy(session);
     // What Book next would make the next one, which is not always as long as this one.
     session.next_session_minutes = await require('../services/packageService').nextMinutesFor(session);
 
@@ -2612,6 +2614,8 @@ const getRescheduleRequests = async (req, res) => {
  *  - Updates the session row with new psychologist_id, new meet fields, new date/time
  */
 async function transferSession(req, res) {
+  const { startsInPast } = require('../utils/pastStart');
+  const { emergencyContactFor } = require('../utils/emergencyContact');
   try {
     const { sessionId } = req.params;
     const { 
@@ -2635,8 +2639,8 @@ async function transferSession(req, res) {
         id, status, psychologist_id, client_id, session_type, package_id, therapist_commission, updated_at,
         scheduled_date, scheduled_time, original_scheduled_date, duration_minutes,
         google_calendar_event_id, google_meet_link, google_meet_join_url,
-        google_meet_start_url, google_calendar_link${hasOrigPsychCol ? ', original_psychologist_id' : ''},
-        client:clients(id, first_name, last_name, child_name, phone_number, user:users(email)),
+        google_meet_start_url, google_calendar_link, notified_at, emergency_contact, booked_by${hasOrigPsychCol ? ', original_psychologist_id' : ''},
+        client:clients(id, first_name, last_name, child_name, phone_number, emergency_contact, user:users(email)),
         psychologist:psychologists!sessions_psychologist_id_fkey(id, first_name, last_name, email, google_calendar_credentials)
       `)
       .eq('id', sessionId)
@@ -2713,7 +2717,9 @@ async function transferSession(req, res) {
     let newMeetData = { meetLink: null, eventId: null, calendarLink: null };
     let newUserAuth = null;
     // Cancelled, and still so: no new meeting and no messages, as with the staff edit (story 5.5).
-    const off = ['cancelled', 'canceled', 'refund_request', 'refunded'].includes(String(session.status || '').toLowerCase());
+    // A start before now is a record that is put right: nobody is told either (story 5.3).
+    const past = startsInPast(patch);
+    const off = past || ['cancelled', 'canceled', 'refund_request', 'refunded'].includes(String(session.status || '').toLowerCase());
     try {
       const client = Array.isArray(session.client) ? session.client[0] : session.client;
       const clientName = getClientDisplayName(client, 'Client');
@@ -2725,7 +2731,7 @@ async function transferSession(req, res) {
 
       const meetSessionData = {
         summary: buildKoottSessionTitle({ clientName, psychologistName: newPsychName }),
-        description: buildKoottSessionDescription({ clientName, psychologistName: newPsychName, clientPhone: client?.phone_number }),
+        description: buildKoottSessionDescription({ clientName, psychologistName: newPsychName, clientPhone: client?.phone_number, emergencyContact: emergencyContactFor(session, client) }),
         startDate: finalDate,
         startTime: finalTime,
         endTime: addMinutesToTime(finalTime, durationMinutes),
@@ -2765,6 +2771,7 @@ async function transferSession(req, res) {
       google_meet_join_url: newMeetData.meetLink || null,
       google_meet_start_url: newMeetData.meetLink || null,
       google_calendar_link: newMeetData.calendarLink || null,
+      ...(past ? { reminder_sent: true, notified_at: session.notified_at || new Date().toISOString() } : {}),
     };
     const status = patch.status || session.status;
     const saving = supabaseAdmin.from('sessions').update(updates).eq('id', sessionId)
@@ -2819,7 +2826,7 @@ async function transferSession(req, res) {
         }
         const eventIds = String(session.google_calendar_event_id).split(',').map(id => id.trim()).filter(Boolean);
         for (const eid of eventIds) {
-          const delResult = await meetLinkService.deleteCalendarEvent(eid, oldUserAuth);
+          const delResult = await meetLinkService.deleteCalendarEvent(eid, oldUserAuth, { quiet: past });
           if (delResult?.success) {
             calendarEventRemoved = true;
             console.log('✅ [transferSession] Deleted old calendar event:', eid);

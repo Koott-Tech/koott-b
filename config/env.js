@@ -199,6 +199,8 @@ const SETTINGS = Object.freeze([
   S('Email', 'OVERBOOKING_ALERT_EMAIL', 'string', { doc: 'Gets the daily overbooking report (comma-separated); unset: COMPANY_ADMIN_EMAIL' }),
   S('Email', 'ASSESSMENT_REPORT_EMAIL', 'list', { doc: "Staff addresses that get each assessment report (Big Five, DASS-21, Kalyana Raman), comma-separated; health data. Unset: submissions are stored, their reports wait, and koott-b says so at start" }),
   S('Email', 'CRAWLER_ALERT_RECIPIENTS', 'string', { doc: "Get the daily missing-links alert (comma-separated); unset: COMPANY_ADMIN_EMAIL" }),
+  S('Email', 'DAILY_REPORT_RECIPIENTS', 'list', { doc: 'Get the daily booking report with its Excel file at 00:00 India time, comma-separated. Unset: no report is sent, and the job says so' }),
+  S('Email', 'DAILY_REPORT_ALERT_RECIPIENTS', 'list', { doc: 'Told when the daily booking report could not be made or sent, comma-separated. Unset: only the log says so' }),
 
   // ── WhatsApp and phone codes ───────────────────────────────────────────────────
   S('WhatsApp', 'WHATSAPP_SEND_BOOKING_CONFIRMATION', 'enum', { values: WHATSAPP_SENDERS, default: 'interakt', doc: 'Who sends the booking confirmation, to the client: interakt, aws or off' }),

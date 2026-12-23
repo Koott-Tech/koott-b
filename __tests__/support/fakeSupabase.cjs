@@ -38,6 +38,7 @@ const UNIQUE = {
   manual_booking_requests: ['request_key'], // 0051_manual_booking_request_key.sql (story 12.1)
   client_packages: ['payment_id'], // 0053_plan_purchases.sql (story 8.2): one plan purchase per payment
   assessment_submissions: ['request_key'], // 0060_assessment_submissions_one_shape.sql (story 5.1)
+  daily_report_sends: ['report_date'], // 0071_daily_tools.sql (story 5.3): one row per date
   blogs: ['wix_post_id'], // 0062_blog_wix_post_id.sql (story 8.2)
   receipts: ['receipt_number'], // 0001 receipts_receipt_number_key
   whatsapp_messages: ['event'], // 0073_whatsapp_messages.sql (story 7.1)

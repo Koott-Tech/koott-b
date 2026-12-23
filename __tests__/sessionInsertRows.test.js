@@ -6,6 +6,9 @@
  * ids and times aside. The snapshot (__snapshots__/sessionInsertRows.test.js.snap) was
  * recorded on the code before the one-insert change (5f85f38), so moving each insert into
  * sessionCreationService.insertSessionRow must leave every row deep-equal to what it was.
+ * Story 5.3 changed the rows: each says who booked it (booked_by), and the four staff calls write
+ * the row first, with its own id, group and emergency contact, and add the event to it afterwards. A purchase has
+ * its first session's id. No row is without a session_type: the lists leave such a session out.
  *
  *   webhook, slot lock            sessionCreationService.createSessionFromSlotLock
  *   webhook, no slot lock         razorpayWebhookController.handleLegacyPaymentDirect
@@ -14,7 +17,7 @@
  *   remaining package session     clientController.bookRemainingSession
  *   manual booking                adminController.createManualBooking
  *   record-only booking           adminController.createRecordOnlyBooking
- *   manual package (upfront)      adminController.createOneManualPackageSession
+ *   manual package (upfront)      adminController.createManualPackageBooking
  *   record-only package           adminController.createRecordOnlyPackage
  *   book next package session     adminController.bookPackageNextSession
  *
@@ -315,7 +318,7 @@ describe('staff bookings', () => {
     expect(insertedRows()).toMatchSnapshot();
   });
 
-  it('manual package booked upfront (createOneManualPackageSession, via createManualPackageBooking)', async () => {
+  it('manual package booked upfront (createManualPackageBooking)', async () => {
     const res = await callAdmin(admin.createManualPackageBooking, {
       client_id: IDS.client, psychologist_id: IDS.therapist, session_type: 'couple_package_3', amount: 6000, therapist_commission: '900',
       payment_received_date: '2031-03-01', payment_method: 'cash', notes: 'three dates',
@@ -358,14 +361,14 @@ describe('insertSessionRow: what the one function owns', () => {
     expect(out.error).toBeNull();
     expect(out.uniqueViolation).toBe(false);
     expect(out.data).toMatchObject(row());
-    expect(inserts()).toEqual([row()]);
+    expect(inserts()).toEqual([row({ booked_by: 'website' })]);
   });
 
   it('paidBy writes the payment\'s price over the row\'s, and booking_for when set (story 3.14)', async () => {
     await insertSessionRow(row(), { paidBy: { amount: 1500 } });
-    expect(inserts()[0]).toEqual(row({ price: 1500 }));
+    expect(inserts()[0]).toEqual(row({ price: 1500, booked_by: 'website' }));
     await insertSessionRow(row({ scheduled_time: '15:00:00' }), { paidBy: { amount: 1770, tax_amount: 270, tax_mode: 'added', booking_for: FOR } });
-    expect(inserts()[1]).toEqual(row({ scheduled_time: '15:00:00', price: 1500, booking_for: FOR }));
+    expect(inserts()[1]).toEqual(row({ scheduled_time: '15:00:00', price: 1500, booking_for: FOR, booked_by: 'website' }));
   });
 
   it('does not change the caller\'s row object', async () => {
@@ -379,7 +382,14 @@ describe('insertSessionRow: what the one function owns', () => {
     fake.failNext('sessions', 'insert', { code: '42703', message: 'column "session_place" of relation "sessions" does not exist' });
     const out = await insertSessionRow(row({ session_mode: 'audio', session_place: 'in_person' }));
     expect(out.error).toBeNull();
-    expect(inserts()).toEqual([row({ session_mode: 'audio', session_place: 'in_person' }), row()]);
+    expect(inserts()).toEqual([row({ session_mode: 'audio', session_place: 'in_person', booked_by: 'website' }), row({ booked_by: 'website' })]);
+  });
+
+  it.each([['42703', 'column "booked_by" of relation "sessions" does not exist'], ['PGRST204', "Could not find the 'booked_by' column of 'sessions' in the schema cache"]])('before 0071 (%s): a paid booking is written without booked_by', async (code, message) => {
+    fake.failNext('sessions', 'insert', { code, message });
+    const out = await insertSessionRow(row(), { bookedBy: 'staff' });
+    expect(out.error).toBeNull();
+    expect(inserts()).toEqual([row({ booked_by: 'staff' }), row()]);
   });
 
   it('a 42703 for a row without those columns is returned, not retried', async () => {

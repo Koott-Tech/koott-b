@@ -32,7 +32,8 @@ const {
 
 /**
  * The one place a session row is written (story 12.1, requirement 3; CH-06; AD-15). Every
- * live booking path calls it; a test (__tests__/sessionInsertOnePlace.test.js) fails on any
+ * live booking path calls it but the staff's four forms, whose sessions the database writes together
+ * with their payment and purchase (services/staffBookings.js, 0071 book_by_staff); a test (__tests__/sessionInsertOnePlace.test.js) fails on any
  * other `.from('sessions').insert` / `.upsert` in controllers/, services/, utils/ or jobs/.
  * It writes through supabaseAdmin (no ORM, no raw SQL) and owns:
  *
@@ -48,6 +49,7 @@ const {
  *     `conflicts`. `ignoreClientId`: the paying client's own holds do not stand in their way.
  *     `place` { group, total }: also only while that purchase has a session left (code
  *     NO_PLACE) and its payment did not go back (code PACKAGE_REFUNDED). `record`: a session that already happened is noted without the guard;
+ *   - `booked_by` (story 5.3): who booked it. The client, unless `bookedBy` says 'staff';
  *   - the retry without session_mode / session_place: a database before migration 0033 answers
  *     42703 for those columns, and the row is written again without them (only when the row has
  *     one of them), so a booking never fails over the answer to one screen;
@@ -66,10 +68,11 @@ const {
  * @param {string} [options.ignoreClientId]  whose checkout holds do not count
  * @param {{group:string,total:number}} [options.place]  the purchase it takes a session of
  * @param {boolean} [options.record]      staff noting something that already happened
+ * @param {string} [options.bookedBy='website']  'staff' when they booked it (Book next)
  * @param {string} [options.source]       which path is writing (for the log line only)
  * @returns {Promise<{ data: Object|null, error: Object|null, uniqueViolation: boolean }>}
  */
-async function insertSessionRow(row, { paidBy = null, select = '*', source = 'session insert', ignoreClientId = null, place = null, record = false } = {}) {
+async function insertSessionRow(row, { paidBy = null, select = '*', source = 'session insert', ignoreClientId = null, place = null, record = false, bookedBy = 'website' } = {}) {
   const past = () => istWallTime(row.scheduled_date, row.scheduled_time) < new Date();
   const guarded = row.psychologist_id && row.scheduled_date && row.scheduled_time
     && ACTIVE_SESSION_STATUSES.includes(row.status) && !(record && past());
@@ -102,7 +105,7 @@ async function insertSessionRow(row, { paidBy = null, select = '*', source = 'se
     }
   };
 
-  const values = paidBy ? { ...row, ...paidSessionFields(paidBy) } : { ...row };
+  const values = { booked_by: bookedBy, ...row, ...(paidBy ? paidSessionFields(paidBy) : {}) };
   let { data, error } = await write(values);
 
   /* 0033 adds session_mode and session_place. Until it is run those columns are not there,
@@ -112,6 +115,13 @@ async function insertSessionRow(row, { paidBy = null, select = '*', source = 'se
     console.warn(`⚠️ sessions.session_mode/session_place missing — run migration 0033; ${source} without them`);
     delete values.session_mode;
     delete values.session_place;
+    ({ data, error } = await write(values));
+  }
+
+  // The same for booked_by, which 0071 adds.
+  if (['42703', 'PGRST204'].includes(error?.code) && /booked_by/.test(error.message || '')) {
+    console.warn(`⚠️ sessions.booked_by missing — run migration 0071; ${source} without it`);
+    delete values.booked_by;
     ({ data, error } = await write(values));
   }
 
@@ -611,7 +621,7 @@ class MeetLinkCreationQueue {
     const [{ data: clientDetails, error: clientError }, { data: psychologistDetails, error: psychologistError }] = await Promise.all([
       supabaseAdmin
         .from('clients')
-        .select('id, first_name, last_name, child_name, phone_number, user:users(email)')
+        .select('id, first_name, last_name, child_name, phone_number, emergency_contact, user:users(email)')
         .eq('id', slotLock.client_id)
         .single(),
       supabaseAdmin
@@ -706,6 +716,7 @@ class MeetLinkCreationQueue {
         clientName,
         psychologistName,
         clientPhone: clientDetails.phone_number,
+        emergencyContact: session.emergency_contact || clientDetails.emergency_contact, // a website booking: the one the client gave
       }),
       startDate: slotLock.scheduled_date,
       startTime: slotLock.scheduled_time,
@@ -1002,7 +1013,7 @@ async function sweepUnfinishedBookings({ onlyIds = null } = {}) {
   const since = Math.max(now - 2 * 864e5, Number.isFinite(SWEEP_SINCE) ? SWEEP_SINCE : now);
   let q = supabaseAdmin
     .from('sessions')
-    .select('id, client_id, psychologist_id, scheduled_date, scheduled_time, status, payment_id, created_at')
+    .select('id, client_id, psychologist_id, scheduled_date, scheduled_time, status, payment_id, created_at, session_type, duration_minutes, emergency_contact')
     .eq('source', 'website')
     .is('notified_at', null)
     .not('payment_id', 'is', null)

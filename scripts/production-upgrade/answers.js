@@ -242,14 +242,6 @@ const GROUPS = [
   {
     answer: 'kept but not used',
     here: 'production',
-    why: 'Story 5.3 uses this column under the same name.',
-    differences: [
-      'column sessions.emergency_contact: text -> none',
-    ],
-  },
-  {
-    answer: 'kept but not used',
-    here: 'production',
     why: 'Copied and kept. No koott-b code reads or writes it.',
     differences: [
       'column account_lockouts.created_at: timestamp with time zone not null default now() -> none',

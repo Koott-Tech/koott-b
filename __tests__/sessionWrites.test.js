@@ -39,7 +39,6 @@ it('sees a write past the guard', () => {
 const NAMED = {
   'controllers/adminController.js': [
     ['sessions update fields', 'when emails and WhatsApp messages went out'],
-    ...Array(4).fill(['sessions delete', 'a manual booking that failed half way takes back the row it just made']),
     ['sessions delete', 'a client is deleted with everything of theirs; refused while a refund is open'],
     ['assessment_sessions delete', 'the same'],
     ['sessions update retryData', 'the meeting’s link after a guarded move, and only while the session is still so'],
@@ -68,6 +67,11 @@ const NAMED = {
   'services/packageService.js': [['sessions update patch', 'the purchase a new session belongs to']],
   'services/sessionCreationService.js': [['sessions update fields', 'when emails and WhatsApp messages went out']],
   'utils/bookingGuard.js': [['sessions update kept', 'private notes marked as private, and nothing else, before a write that does not go through the guard']],
+  'services/staffBookingWork.js': [
+    ['sessions update fields', 'the new session’s event and Meet link, and only while it is still as booked'],
+    ['sessions update fields', 'when emails and WhatsApp messages went out'],
+  ],
+  'utils/pastStart.js': [['sessions update fields', 'no reminder and no event for a past start, and only while the session is still so']],
 };
 
 it('only the named places write past it', () => {

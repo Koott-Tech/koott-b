@@ -232,7 +232,8 @@ describe('criterion 7: a failed page is an error', () => {
     expect((await read()).statusCode).toBe(200);
     // Not counted: how long each session is. Without it the list is whole, and the length empty (5.8).
     // Nor the payment behind each booking: without it the row has no channel and fee (utils/paymentChannel.js).
-    const besides = ['id, session_type, package_id, duration_minutes', 'id, package_group_id, payment_id'];
+    // Nor where it was booked: without it the field is empty, never a guess (utils/bookedBy.js, 5.3).
+    const besides = ['id, session_type, package_id, duration_minutes', 'id, package_group_id, payment_id', 'id, booked_by, source, payment_id'];
     const counts = (r) => !besides.includes(r.select);
     const asked = db.requests.filter((r) => r.table === table && counts(r)).length;
     expect(asked).toBeGreaterThan(0);

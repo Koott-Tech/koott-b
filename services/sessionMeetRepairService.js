@@ -5,6 +5,8 @@ const { istWallTime } = require('../utils/istDate');
 const meetLinkService = require('../utils/meetLinkService');
 const { addMinutesToTime } = require('../utils/helpers');
 const { minutesOf } = require('../utils/bookingGuard');
+const { startsInPast } = require('../utils/pastStart');
+const { emergencyContactFor } = require('../utils/emergencyContact');
 const {
   buildKoottSessionDescription,
   buildKoottSessionTitle,
@@ -68,16 +70,17 @@ async function findExistingSessionEvent({ session, userAuth, clientEmail, client
 async function regenerateSessionMeet(sessionId) {
   const { data: session, error: sErr } = await supabaseAdmin
     .from('sessions')
-    .select('id, client_id, psychologist_id, scheduled_date, scheduled_time, status, session_type, package_id, google_meet_link, google_calendar_event_id')
+    .select('id, client_id, psychologist_id, scheduled_date, scheduled_time, status, session_type, package_id, duration_minutes, emergency_contact, booked_by, google_meet_link, google_calendar_event_id')
     .eq('id', sessionId)
     .maybeSingle();
   if (sErr || !session) return { success: false, error: sErr?.message || 'session not found' };
   if (session.google_calendar_event_id) return { success: true, eventId: session.google_calendar_event_id, meetLink: session.google_meet_link || null };
+  if (startsInPast(session)) return { success: false, error: 'its time has passed, so no event is made' };
   if (!session.client_id || !session.psychologist_id) return { success: false, error: 'client/psychologist not resolved' };
 
   const { data: clientDetails } = await supabaseAdmin
     .from('clients')
-    .select('id, email, first_name, last_name, child_name, phone_number, user:users(id, email)')
+    .select('id, email, first_name, last_name, child_name, phone_number, emergency_contact, user:users(id, email)')
     .eq('id', session.client_id).maybeSingle();
   const { data: psychologistDetails } = await supabaseAdmin
     .from('psychologists')
@@ -98,7 +101,7 @@ async function regenerateSessionMeet(sessionId) {
 
   const meetSessionData = {
     summary: buildKoottSessionTitle({ clientName, psychologistName }),
-    description: buildKoottSessionDescription({ clientName, psychologistName, clientPhone }),
+    description: buildKoottSessionDescription({ clientName, psychologistName, clientPhone, emergencyContact: emergencyContactFor(session, clientDetails) }),
     startDate: session.scheduled_date,
     startTime: session.scheduled_time,
     endTime,
@@ -145,4 +148,4 @@ async function regenerateSessionMeet(sessionId) {
   }
 }
 
-module.exports = { regenerateSessionMeet };
+module.exports = { regenerateSessionMeet, findExistingSessionEvent };

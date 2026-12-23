@@ -108,11 +108,12 @@ const cachePublic = (ttlMs) => (req, res, next) => {
   const hit = globalCache.get(key);
   if (hit) {
     res.set('X-Cache', 'HIT');
-    return res.status(200).json(hit);
+    if (hit.etag) res.set('ETag', hit.etag); // the answer's own tag, so a visitor who has it gets 304
+    return res.status(200).json(hit.body);
   }
   const send = res.json.bind(res);
   res.json = (body) => {
-    if (res.statusCode === 200 && body && body.success !== false) globalCache.set(key, body, ttlMs);
+    if (res.statusCode === 200 && body && body.success !== false) globalCache.set(key, { body, etag: res.get('ETag') || null }, ttlMs);
     res.set('X-Cache', 'MISS');
     return send(body);
   };

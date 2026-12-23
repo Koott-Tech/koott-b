@@ -46,6 +46,8 @@ describe('schedules in IST, whatever TZ the server has', () => {
     expect(utc.out).toEqual({
       'daily-availability': '2026-12-11T18:30:00.000Z', // 00:00 IST, 12 Dec
       'missing-links-crawler': '2026-12-11T18:30:00.000Z', // 00:00 IST
+      'daily-booking-report': '2026-12-11T18:30:00.000Z', // 00:00 IST (story 5.3)
+      'daily-report-check': '2026-12-11T10:05:00.000Z', // every 10 minutes, at 5, 15, … (story 5.3)
       'monthly-finance-snapshot': '2026-12-11T18:40:00.000Z', // 00:10 IST
       'calendar-conflict-alert': '2026-12-11T19:30:00.000Z', // 01:00 IST
       'analytics-purge': '2026-12-11T21:50:00.000Z', // 03:20 IST
@@ -100,7 +102,8 @@ describe('scheduling', () => {
       expect(t.opts).toEqual({ timezone: TIMEZONE, name: JOBS[i].name });
       expect(t.started).toBe(true);
     });
-    expect(runner.run).not.toHaveBeenCalled();
+    // At start only the daily booking report, for a night no worker was up (story 5.3).
+    expect(runner.run.mock.calls.map(([j]) => j.name)).toEqual(['daily-booking-report']);
     await created[0].fn();
     expect(runner.run).toHaveBeenCalledWith(JOBS[0]);
     expect(Object.keys(handlers).sort()).toEqual(['SIGINT', 'SIGTERM']);

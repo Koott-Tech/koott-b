@@ -7,6 +7,8 @@
  *   schedule  a cron expression (six fields: the first is seconds) read in Asia/Kolkata (IST), whatever the server's TZ
  *   handler   the work, as the job's own module does it (required lazily, so loading the
  *             registry loads no service)
+ *   atStart   true for a job that also runs once when the worker starts (a night that was missed);
+ *             it has to know itself what is done already
  *   lockKey   [space, key] for pg_try_advisory_lock(int, int), derived from the name
  *   live      true when the job writes business data or messages people; live jobs run only with
  *             LIVE_JOBS=on (config/env.js), off by default on a laptop and in CI
@@ -32,7 +34,7 @@ function lockKeyOf(name) {
   return [LOCK_SPACE, crypto.createHash('sha256').update(`koott-job:${name}`).digest().readInt32BE(0)];
 }
 
-const job = (name, schedule, handler, { live = true, switch: offSwitch = null, reportAfter = null, doc } = {}) => Object.freeze({
+const job = (name, schedule, handler, { live = true, switch: offSwitch = null, reportAfter = null, atStart = false, doc } = {}) => Object.freeze({
   name,
   schedule,
   handler,
@@ -40,6 +42,7 @@ const job = (name, schedule, handler, { live = true, switch: offSwitch = null, r
   live,
   switch: offSwitch,
   reportAfter,
+  atStart,
   doc,
 });
 
@@ -88,13 +91,30 @@ const JOBS = Object.freeze([
     () => require('./dailyCrawlerJob').runDailyCrawler(),
     { doc: "Emails staff today's sessions missing a calendar event, Meet link, email or WhatsApp (00:00 IST)" }),
 
+  job('daily-booking-report', '0 0 * * *',
+    () => require('../services/dailyBookingReport').sendDailyBookingReport(),
+    { atStart: true, doc: "Emails DAILY_REPORT_RECIPIENTS today's bookings and yesterday's sessions as an Excel file, once a day (00:00 IST, and when the worker starts after a missed night)" }),
+
+  job('daily-report-check', '5-59/10 * * * *',
+    () => require('../services/dailyBookingReport').checkDailyBookingReport(),
+    { reportAfter: 3, doc: "Sends today's booking report when it was cut off or never begun, or tells the alert address (every 10 minutes)" }),
+
   job('auto-tasks', '*/15 * * * *',
     () => require('../services/autoTasksService').runAutoTasks(),
     { switch: 'AUTO_TASKS', doc: 'Creates the automatic staff tasks (every 15 minutes)' }),
 
   job('booking-sweeper', '*/2 * * * *',
-    () => require('../services/sessionCreationService').sweepUnfinishedBookings(),
-    { switch: 'BOOKING_SWEEPER', doc: 'Finishes the Meet link, email and WhatsApp of website bookings whose after-booking work was lost (every 2 minutes)' }),
+    async () => {
+      // Each on its own: a fault in one does not keep the other from its bookings.
+      const [website, staff] = await Promise.allSettled([
+        require('../services/sessionCreationService').sweepUnfinishedBookings(),
+        require('../services/staffBookings').finishLostWork(),
+      ]);
+      const failed = [website, staff].find((r) => r.status === 'rejected');
+      if (failed) throw failed.reason;
+      return website.value;
+    },
+    { switch: 'BOOKING_SWEEPER', doc: 'Finishes the Meet link, email and WhatsApp of website and staff bookings whose after-booking work was lost (every 2 minutes)' }),
 
   job('assessment-reports', '* * * * *',
     () => require('../services/assessmentReportService').sendWaitingReports(),

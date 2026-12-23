@@ -15,6 +15,8 @@ jest.mock('../jobs/fileRepairJob', () => ({ runFileRepair: jest.fn() }));
 jest.mock('../jobs/dailyCrawlerJob', () => ({ runDailyCrawler: jest.fn() }));
 jest.mock('../services/autoTasksService', () => ({ runAutoTasks: jest.fn() }));
 jest.mock('../services/sessionCreationService', () => ({ sweepUnfinishedBookings: jest.fn() }));
+jest.mock('../services/staffBookings', () => ({ finishLostWork: jest.fn(async () => 0) }));
+jest.mock('../services/dailyBookingReport', () => ({ sendDailyBookingReport: jest.fn(), checkDailyBookingReport: jest.fn() }));
 jest.mock('../analytics/analyticsWorker', () => ({ processBatch: jest.fn(), purge: jest.fn() }));
 jest.mock('../utils/razorpayRefunds', () => ({ checkOpenRefunds: jest.fn() }));
 jest.mock('../utils/whatsapp/record', () => ({ tidyRecord: jest.fn() }));
@@ -45,6 +47,8 @@ const WIRING = {
   'analytics-purge': ['../analytics/analyticsWorker', 'purge'],
   'listing-refresh': ['../jobs/listingRefreshJob', 'runListingRefresh'],
   'refund-check': ['../utils/razorpayRefunds', 'checkOpenRefunds'],
+  'daily-booking-report': ['../services/dailyBookingReport', 'sendDailyBookingReport'],
+  'daily-report-check': ['../services/dailyBookingReport', 'checkDailyBookingReport'],
   'assessment-reports': ['../services/assessmentReportService', 'sendWaitingReports'],
   'therapist-sheets': ['../services/therapistSheets', 'writeWaitingSessions'],
   'whatsapp-record': ['../utils/whatsapp/record', 'tidyRecord'],
@@ -55,6 +59,13 @@ beforeEach(() => jest.clearAllMocks());
 it.each(Object.entries(WIRING))('%s calls %s', async (name, [mod, fn]) => {
   await byName(name).handler();
   expect(require(mod)[fn]).toHaveBeenCalledTimes(1);
+});
+
+it('booking-sweeper looks after the staff bookings too, also when the website ones fail', async () => {
+  const { finishLostWork } = require('../services/staffBookings');
+  require('../services/sessionCreationService').sweepUnfinishedBookings.mockRejectedValueOnce(new Error('no answer'));
+  await expect(byName('booking-sweeper').handler()).rejects.toThrow('no answer');
+  expect(finishLostWork).toHaveBeenCalledTimes(1);
 });
 
 it('slot-lock-cleanup releases expired slots, then closes abandoned payments', async () => {

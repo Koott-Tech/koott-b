@@ -2,6 +2,8 @@
  * Undo for session actions (controllers/sessionRevertController.js, S2.6) and the change
  * details in the access log (utils/accessLog.js, leadsController.accessLog, S2.7).
  */
+// The dates here are fixed, so the clock is too: only Date, timers run as they are.
+jest.useFakeTimers({ now: new Date('2026-12-01T06:00:00Z'), doNotFake: ['nextTick', 'setImmediate', 'clearImmediate', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'queueMicrotask', 'performance', 'hrtime'] });
 let queries = [];
 let respond = {};
 const chain = (table) => {
@@ -13,7 +15,7 @@ const chain = (table) => {
     return { data: null, error: null, ...(out || {}) };
   };
   const q = {};
-  ['select', 'eq', 'neq', 'is', 'or', 'in', 'like', 'ilike', 'gte', 'order', 'limit', 'update', 'insert', 'delete', 'single', 'maybeSingle'].forEach((m) => {
+  ['select', 'eq', 'neq', 'is', 'or', 'in', 'like', 'ilike', 'gte', 'lte', 'gt', 'order', 'limit', 'update', 'insert', 'delete', 'single', 'maybeSingle'].forEach((m) => {
     q[m] = (...args) => { rec.calls.push([m, ...args]); return q; };
   });
   q.then = (resolve, reject) => Promise.resolve(answer()).then(resolve, reject);
@@ -58,9 +60,11 @@ const lastAudit = () => auditLogger.logAction.mock.calls.at(-1)?.[0];
 
 beforeEach(() => { queries = []; respond = {}; jest.clearAllMocks(); });
 
+const one = (rec) => rec.calls.some((x) => ['single', 'maybeSingle'].includes(x[0]));
 const setup = (row, s = session()) => {
   respond.audit_logs = { data: row ? [row] : [] };
-  respond.sessions = (rec) => ({ data: rec.calls.some((x) => x[0] === 'update') ? [s] : s });
+  // A list is what the therapist has at that time: nothing.
+  respond.sessions = (rec) => ({ data: rec.calls.some((x) => x[0] === 'update') ? [s] : one(rec) ? s : [] });
 };
 
 describe('POST /admin/sessions/:id/revert', () => {
@@ -194,7 +198,7 @@ describe('POST /admin/sessions/:id/revert — undoing Mark complete', () => {
   }, rowExtra);
   const setupDone = (row, { commissions = [{ id: 'ch-1', payment_status: 'pending', payment_id: null }], flipped = [{ id: SID }], s = session({ status: 'completed' }) } = {}) => {
     setup(row, s);
-    respond.sessions = (rec) => (rec.calls.some((x) => x[0] === 'update') ? { data: flipped } : { data: s });
+    respond.sessions = (rec) => (rec.calls.some((x) => x[0] === 'update') ? { data: flipped } : { data: one(rec) ? s : [] });
     respond.commission_history = (rec) => (rec.calls.some((x) => x[0] === 'delete') ? { data: [{ id: 'ch-1' }] } : { data: commissions });
     respond.notifications = {};
     respond.free_assessments = {};

@@ -60,6 +60,7 @@ const SENSITIVE_KEYS = new Set([
   'body', 'reqbody', 'requestbody', 'rawbody', 'payload', 'setcookie', 'xkoottrelay',
   'firstname', 'lastname', 'fullname', 'clientname', 'name', 'displayname', 'guardianname',
   'patientname', 'contactname', 'username', 'address', 'dob', 'dateofbirth', 'idtoken',
+  'emergencycontact', // whom to call for a client (story 5.3)
   'bookingfor', // who a session is for when not the client: a name, relationship and age (story 3.14)
 ]);
 // Keys that look sensitive by the rules above but hold no personal data and are needed to

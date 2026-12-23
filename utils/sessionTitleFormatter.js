@@ -1,3 +1,5 @@
+const { samePhone } = require('./samePhone');
+
 function normalizeWhitespace(value) {
   return String(value || '').replace(/\s+/g, ' ').trim();
 }
@@ -70,10 +72,12 @@ function buildKoottSessionTitle({ clientName, psychologistName }) {
   return `Koott - ${safeClientName} with ${safePsychologistName}`;
 }
 
+/** `emergencyContact`: a line for the therapist, left out when it is the client's own number (story 5.3). */
 function buildKoottSessionDescription({
   clientName,
   psychologistName,
   clientPhone = null,
+  emergencyContact = null,
   isRescheduled = false,
 }) {
   const safeClientName = normalizeWhitespace(clientName) || 'Client';
@@ -82,8 +86,10 @@ function buildKoottSessionDescription({
   const phoneLine = normalizeWhitespace(clientPhone)
     ? `\nClient phone: ${normalizeWhitespace(clientPhone)}`
     : '';
+  const emergency = normalizeWhitespace(emergencyContact);
+  const emergencyLine = emergency && !samePhone(emergency, clientPhone) ? `\nEmergency Contact Number : ${emergency}` : '';
 
-  return `${sessionLabel} between ${safeClientName} and ${safePsychologistName}.${phoneLine}`;
+  return `${sessionLabel} between ${safeClientName} and ${safePsychologistName}.${phoneLine}${emergencyLine}`;
 }
 
 module.exports = {

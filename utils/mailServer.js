@@ -4,7 +4,8 @@
  *
  *   openMail(login)              a sender for that login, or null without one. It opens a connection for
  *                                each email, so once the server is right again the next email goes out.
- *   deliver(sender, mail, about) send one email. A failure is logged, and listed for the staff
+ *   deliver(sender, mail, about) send one email, to its addresses with a mistyped ending put right.
+ *                                A failure is logged, and listed for the staff
  *                                (services/emailDownTask.js), then thrown with
  *                                  notSent      it certainly never left: it may be sent again
  *                                  mayHaveLeft  no answer came after all of it was sent: never again
@@ -23,6 +24,7 @@
 const nodemailer = require('nodemailer');
 const env = require('../config/env');
 const logger = require('./logger');
+const { correctRecipients } = require('./emailDomainCorrection');
 
 const GMAIL = 'smtp.gmail.com';
 
@@ -103,7 +105,17 @@ function readFailure(err) {
 const say = (found) => (found.unverified ? 'The mail server could not be verified'
   : found.refused ? 'The mail server refused an email' : 'The mail server did not take an email');
 
-async function deliver(sender, mail, about = {}) {
+/** The email with the mistyped endings of its addresses put right (utils/emailDomainCorrection.js). */
+function withRightEndings(mail) {
+  const fields = ['to', 'cc', 'bcc'].filter((f) => mail && mail[f]).map((f) => [f, correctRecipients(mail[f])]);
+  const endings = fields.flatMap(([, r]) => r.corrected);
+  if (!endings.length) return mail;
+  logger.info({ event: 'email.ending-corrected', endings }, 'Mistyped email ending corrected for this email');
+  return { ...mail, ...Object.fromEntries(fields.map(([f, r]) => [f, r.value])) };
+}
+
+async function deliver(sender, typed, about = {}) {
+  const mail = withRightEndings(typed);
   let allSent = false;
   try {
     return await sender.sendMail(sender.koottServer ? { ...mail, onAllSent: () => { allSent = true; } } : mail);

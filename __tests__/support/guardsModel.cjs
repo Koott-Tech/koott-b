@@ -1,7 +1,7 @@
 /**
- * The functions of 0063_refund_and_booking_guards.sql over in-memory tables, for both test
+ * The functions of 0063_refund_and_booking_guards.sql, and book_by_staff of 0071_daily_tools.sql, over in-memory tables, for both test
  * databases (fakeSupabase.cjs and pagedDatabase.cjs). They follow the SQL line by line; the SQL
- * itself is proved on Postgres (deploy/local-aws/guardsProof.js). Each runs without an await
+ * itself is proved on Postgres (deploy/local-aws/guardsProof.js, dailyToolsProof.js). Each runs without an await
  * inside, so two calls never interleave, which is what its locks give.
  *
  *   guards({ table, insert, stamp })
@@ -230,7 +230,11 @@ function guards({ table, insert, stamp = nowIso, keep = () => false }) {
           && same(o.psychologist_id, next.psychologist_id) && same(o.scheduled_date, next.scheduled_date) && hm(o.scheduled_time) === hm(next.scheduled_time))) {
           throw { code: '23505', message: 'duplicate key value violates unique constraint "sessions_no_double_booking"' }; // eslint-disable-line no-throw-literal
         }
+        const kindOf = () => `${/couple|cpl/i.test(s.session_type || '')}|${s.session_count}`;
+        const kind = kindOf();
         Object.assign(s, patch, keep() ? { updated_at: stamp(s) } : {});
+        // The trigger sessions_became_couple_package of 0071.
+        if (/couple|cpl/i.test(s.session_type || '') && s.session_count > 1 && kind !== kindOf()) F.forget_old_rate({ p_session_id: s.id });
       }
       let withdrawn = 0;
       if ([...ENDED, ...FREE].includes(from) && !same(to, from) && !ENDED.includes(to)) {
@@ -265,6 +269,60 @@ function guards({ table, insert, stamp = nowIso, keep = () => false }) {
       if (!row || !same(row.status, was.status) || !same(row.psychologist_id, was.psychologist_id) || !same(row.scheduled_date, was.scheduled_date) || hm(row.scheduled_time) !== hm(was.scheduled_time)) return { ok: false, reason: 'session_changed' };
       Object.assign(row, clone(w.row));
       return { ok: true, row: clone(row) };
+    },
+
+    forget_old_rate: (a) => {
+      const rows = table('commission_history');
+      const old = rows.filter((r) => r.session_id === a.p_session_id && String(r.payment_status || '').toLowerCase() !== 'paid' && !/MANUAL_COMMISSION_EDIT|\|SEQ:/.test(r.notes || ''));
+      old.forEach((r) => rows.splice(rows.indexOf(r), 1));
+      return old.length;
+    },
+
+    // Refused or failed, everything it added goes again, as Postgres undoes it.
+    book_by_staff: (a) => {
+      const w = a.p_work;
+      const names = ['manual_booking_requests', 'packages', 'payments', 'sessions', 'client_packages'];
+      const before = names.map((n) => table(n).length);
+      const undo = () => names.forEach((n, i) => { table(n).length = before[i]; });
+      const refuse = (reason) => { undo(); return { ok: false, reason }; };
+      const group = w.join && w.join.total > 1 ? w.join.id : null;
+      const seen = [...(a.p_seen || [])];
+      const rows = [];
+      try {
+        const there = a.p_key && table('manual_booking_requests').find((r) => r.request_key === a.p_key);
+        if (there) return { ok: false, reason: 'repeat', request: clone(there) };
+        if (a.p_key) insert('manual_booking_requests', { request_key: a.p_key, created_by: a.p_created_by, session_id: null, completed_at: null, steps: [], finished_at: null });
+        if (w.package) insert('packages', clone(w.package));
+        insert('payments', clone(w.payment));
+        for (const { row, from, to, live } of w.sessions) {
+          let written;
+          if (live) {
+            const claim = F.claim_therapist_time({
+              p_therapist: row.psychologist_id, p_from: from, p_to: to, p_session_statuses: a.p_session_statuses, p_lock_statuses: a.p_lock_statuses,
+              p_now: a.p_now, p_seen: seen, p_write: { table: 'sessions', row, ...(group ? { group, total: w.join.total } : {}) },
+            });
+            if (!claim.ok) return refuse(claim.reason);
+            written = claim.row;
+          } else written = clone(insert('sessions', clone(row)));
+          if (group && F.package_places_used({ p_group: group, p_except: written.id }) !== w.join.used) return refuse('changed');
+          rows.push(written);
+          seen.push(`s|${written.id}|${written.scheduled_date}|${hm(written.scheduled_time)}|${written.package_id || ''}|${written.session_type || ''}|${written.duration_minutes ?? ''}`);
+        }
+        const first = rows[0]?.id ?? null;
+        find('payments', w.payment.id).session_id = first;
+        if (w.purchase) insert('client_packages', { ...clone(w.purchase), first_session_id: first });
+        else if (w.join) Object.assign(find('client_packages', w.join.id) || {}, { remaining_sessions: w.join.remaining, updated_at: nowIso() });
+        if (a.p_key) {
+          Object.assign(table('manual_booking_requests').find((r) => r.request_key === a.p_key), {
+            session_id: first, kind: w.kind, answer: clone(w.answer), completed_at: nowIso(),
+            work_by: w.work ? a.p_worker : null, work_until: w.work ? new Date(Date.now() + 180000).toISOString() : null, finished_at: w.work ? null : nowIso(),
+          });
+        }
+        return { ok: true, sessions: rows };
+      } catch (error) {
+        undo();
+        throw error;
+      }
     },
   };
   function takenSlot(paymentId) {
