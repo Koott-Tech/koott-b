@@ -6,7 +6,7 @@ const slowDown = require('express-slow-down');
 const securityMonitor = require('../utils/securityMonitor');
 const securityNotifications = require('../utils/securityNotifications');
 // Every limiter's IP comes from one helper: IPv4 as is, IPv6 per /64 (story 13.3).
-const { clientIp, limiterKey } = require('../utils/clientIp');
+const { clientIp, limiterKey, isSiteItself } = require('../utils/clientIp');
 
 // The email-code limits' window and body (story 10.5: today's body, unchanged).
 const EMAIL_CODE_WINDOW_MS = 15 * 60 * 1000;
@@ -166,14 +166,15 @@ const createRateLimiters = () => {
       const path = req.path || (req.url ? req.url.split('?')[0] : '');
       if (path.startsWith('/payment/')) {
         // For payment endpoints, use IP only (Razorpay may send multiple requests with same IP)
-        return clientIp(req);
+        return limiterKey(req);
       }
-      // For other endpoints, use IP + User-Agent
-      return `${clientIp(req)}-${req.headers['user-agent']?.slice(0, 50) || 'unknown'}`;
+      // For other endpoints, use IP + User-Agent. A call of the site's server counts for its visitor.
+      return `${limiterKey(req)}-${req.headers['user-agent']?.slice(0, 50) || 'unknown'}`;
     },
     // Payment endpoints are subject to rate limiting here; signature verification happens in the webhook handler and a separate webhookLimiter is used for webhook routes.
     // Use strict path matching instead of includes() to prevent bypass
     skip: (req) => {
+      if (isSiteItself(req)) return true; // for no visitor: see utils/clientIp.js
       const url = req.url || req.path || '';
       const path = req.path || url.split('?')[0];
       

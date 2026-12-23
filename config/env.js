@@ -141,7 +141,7 @@ const SETTINGS = Object.freeze([
   S('Frontend', 'FRONTEND_REVALIDATE_URL', 'url', { doc: "koott-f revalidate webhook (https://<site>/api/revalidate): called when the therapist listing changes, a page is published or restored, and on blog, careers and event-page writes (utils/revalidate.js). Unset: no call, koott-f's 300 s timer still applies" }),
   S('Frontend', 'FRONTEND_REVALIDATE_SECRET', 'string', { secret: true, doc: "Secret sent to the revalidate webhook in x-revalidate-secret; same value as koott-f's REVALIDATE_SECRET" }),
   S('Frontend', 'LISTING_WEBHOOK_SECRET', 'string', { secret: true, doc: 'Secret the database listing trigger (0037) sends to /api/internal' }),
-  S('Frontend', 'CONTACT_RELAY_SECRET', 'string', { secret: true, doc: "Secret koott-f's contact relay sends in x-koott-relay" }),
+  S('Frontend', 'CONTACT_RELAY_SECRET', 'string', { secret: true, doc: "Secret koott-f's server sends in x-koott-relay with its calls, the same value there, 32 characters or more: the rate limits then count its visitors and not the site as one. Needed in production" }),
   S('Frontend', 'USE_IMAGE_PROXY', 'flag', { default: false, doc: 'on: image URLs are rewritten to the /api/images proxy' }),
 
   // ── Payments ───────────────────────────────────────────────────────────────────

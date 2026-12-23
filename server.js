@@ -536,6 +536,8 @@ console.log(`🚀 Koott Backend running on port ${PORT}`);
   require('./services/assessmentReportService').reportSetup();
   // Sign-in without its migration, or without the rules on the demo (story 5.10).
   require('./services/accountPasswords').reportSetup();
+  // Without the site's secret its server counts as one visitor (utils/clientIp.js).
+  require('./utils/clientIp').reportSetup();
 
   // Auth env check (development): ensure backend uses same Supabase project as frontend
   if (env.NODE_ENV === 'development') {

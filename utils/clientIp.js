@@ -11,13 +11,18 @@
  *                   block (one home or phone gets one /64; rotating inside it gains nothing).
  *   clientIp(req)   ipKey(req.ip): what every limiter keys on.
  *   relayedVisitorIp(req)
- *                   the visitor behind koott-f's contact relay (POST /api/leads/inbound), or
- *                   null. Only with the right CONTACT_RELAY_SECRET in x-koott-relay. koott-f
+ *                   the visitor behind a call of koott-f's server (a form it passes on, a page it
+ *                   builds for somebody), or null. Only with the right CONTACT_RELAY_SECRET in x-koott-relay. koott-f
  *                   passes on the X-Forwarded-For it received, unchanged; koott-b's own
  *                   proxies append koott-f's address. koott-f sits behind as many proxies as
  *                   koott-b, so the visitor is the entry TRUST_PROXY_HOPS further left than
  *                   req.ip. Nothing further left is read (a visitor can write anything there).
  *   limiterKey(req) relayedVisitorIp(req) when the relay is genuine, else clientIp(req).
+ *   isSiteItself(req)
+ *                   koott-f's server calls for nobody in particular (a page built ahead or refreshed
+ *                   in the background): the right secret and no visitor. The general limit does not
+ *                   count it, or a few hundred wrong addresses would close koott-b to the whole site.
+ *   reportSetup()   says at the start of a production process that the secret is missing or short.
  *
  * No key generator reads req.ip itself: express-rate-limit 8 warns (ERR_ERL_KEY_GEN_IPV6)
  * when one does without its ipKeyGenerator, which this helper calls with a /64 subnet.
@@ -54,8 +59,9 @@ function clientIp(req) {
 function relaySecretOk(req) {
   const secret = env.CONTACT_RELAY_SECRET;
   const given = String(req.headers['x-koott-relay'] || '');
-  if (!secret || given.length !== secret.length) return false;
-  return crypto.timingSafeEqual(Buffer.from(given), Buffer.from(secret));
+  if (!secret || !given) return false;
+  const hash = (v) => crypto.createHash('sha256').update(v).digest(); // one length, whatever was sent
+  return crypto.timingSafeEqual(hash(given), hash(secret));
 }
 
 /**
@@ -84,4 +90,16 @@ function limiterKey(req) {
   return visitor ? `relay:${visitor}` : clientIp(req);
 }
 
-module.exports = { IPV6_SUBNET, trustProxyHops, ipKey, clientIp, relayedVisitorIp, limiterKey, addressChain };
+const isSiteItself = (req) => relaySecretOk(req) && !relayedVisitorIp(req);
+
+const SECRET_MIN = 32;
+function reportSetup() {
+  if (env.NODE_ENV !== 'production') return;
+  const length = String(env.CONTACT_RELAY_SECRET || '').length;
+  if (length >= SECRET_MIN) return;
+  console.error(length
+    ? `❌ CONTACT_RELAY_SECRET is shorter than ${SECRET_MIN} characters. Whoever guesses it passes koott-b's rate limits. Set a longer one here and in koott-f.`
+    : '❌ CONTACT_RELAY_SECRET is not set. koott-b counts every call of the site\'s server as one visitor, so one person with enough wrong addresses closes the whole site. Set the same value here and in koott-f.');
+}
+
+module.exports = { IPV6_SUBNET, trustProxyHops, ipKey, clientIp, relayedVisitorIp, limiterKey, isSiteItself, reportSetup, addressChain };
