@@ -658,3 +658,76 @@ describe('the length of a package’s next session (h4, h7)', () => {
     expect(range).toHaveBeenCalled();
   });
 });
+
+describe('the client who waits for a refund hears how it ended, once', () => {
+  const mails = () => mockEmail.sendEmail.mock.calls.map(([m]) => m);
+  const sentText = () => mails().map((m) => m.html).join('\n');
+  const TOLD = { told: true };
+  const notTold = (part) => ({ told: false, message: expect.stringMatching(new RegExp(`${part}.*Please tell the client yourself\\.$`)) });
+  const start = (more = {}, status = 'canceled') => { seed({ requests: [row(more)] }); session(A1).status = status; };
+  const before = process.env.REFUND_EMAILS;
+  beforeAll(() => { process.env.REFUND_EMAILS = 'on'; });
+  afterAll(() => { if (before === undefined) delete process.env.REFUND_EMAILS; else process.env.REFUND_EMAILS = before; });
+
+  it('refused: the answer, without a word about who decides; the reason only when staff wrote it for the client', async () => {
+    start({ package_rule: 'staff' });
+    const res = await post('reject', { note: 'she called twice', noteForClient: 'yes' }); // not true: today's window sends nothing here
+    expect([res.status, res.body.data.client]).toEqual([200, TOLD]);
+    expect(mails()).toEqual([expect.objectContaining({ to: expect.stringContaining('@'), subject: 'About your Koott refund' })]);
+    expect(sentText()).toContain('Your session is cancelled. We are not refunding this session.');
+    expect(sentText()).not.toMatch(/she called|approv|decid|review|our team/i);
+    jest.clearAllMocks(); start();
+    await post('reject', { note: 'Cancelled <late>', noteForClient: true });
+    expect(sentText()).toContain('<p>Cancelled &lt;late&gt;</p>');
+  });
+  it.each([
+    ['no_show', {}, /<p>We are not refunding this session\./],
+    ['canceled', { session_id: null }, /<p>We are not refunding this payment\./],
+  ])('refused, session %s %j: nothing that is not so', async (status, more, text) => {
+    start(more, status);
+    expect((await post('reject', { note: 'n' })).body.data.client).toEqual(TOLD);
+    expect(sentText()).toMatch(text);
+  });
+  it.each([['booked'], ['completed']])('closed because the session is %s: no email, and staff read why', async (status) => {
+    start({}, status);
+    const res = await post('reject', { note: 'n' });
+    expect([res.status, stateOf(), res.body.data.client]).toEqual([200, 'rejected', notTold('booked again or has taken place')]);
+    expect(mails()).toEqual([]);
+  });
+  it('a second request for a session that was refunded: no email that says the opposite', async () => {
+    seed({ requests: [row(), row({ id: id(777), status: 'refunded', amount_refunded: 1300 })] }); session(A1).status = 'refunded';
+    expect((await post('reject', { note: 'twice' })).body.data.client).toEqual(notTold('another refund'));
+    expect(mails()).toEqual([]);
+  });
+  it('paid back by hand: the amount, and not how', async () => {
+    start();
+    const res = await post('manual', { amount: 1300, note: 'NEFT to her brother' });
+    expect([res.status, res.body.data.client]).toEqual([200, TOLD]);
+    expect(mails()).toEqual([expect.objectContaining({ subject: 'Your Koott refund' })]);
+    expect(sentText()).toContain('We have refunded ₹1,300 for your cancelled session.');
+    expect(sentText()).not.toMatch(/NEFT|brother/);
+  });
+  it.each([['reject', { note: 'n' }], ['manual', { amount: 1300, note: 'n' }]])('%s pressed by two at once, and again later: one email', async (what, body) => {
+    start();
+    const codes = (await Promise.all([post(what, body), post(what, body)])).map((x) => x.status).sort();
+    expect(codes).toEqual([200, 409]);
+    expect((await post(what, body)).status).toBe(409);
+    expect(mails()).toHaveLength(1);
+  });
+  describe.each([['reject', { note: 'n' }, 'rejected'], ['manual', { amount: 1300, note: 'n' }, 'refunded']])('%s, and the client is not reached: it is done all the same, and staff read it', (what, body, end) => {
+    const reach = async (prepare, why) => {
+      start(); await prepare();
+      const res = await post(what, body);
+      expect([res.status, stateOf(), res.body.data.client]).toEqual([200, end, notTold(why)]);
+    };
+    const address = (email) => () => { fake.table('clients').forEach((c) => { c.email = email; }); fake.table('users').forEach((u) => { if (u.role === 'client') u.email = email; }); };
+    it('no email address', () => reach(address(null), 'no email address'));
+    it('a made-up address', () => reach(address('phone@clients.invalid'), 'no email address'));
+    it('the mail server says no', () => reach(() => mockEmail.sendEmail.mockRejectedValueOnce(new Error('no')), 'could not be sent'));
+    it('the mail server gives no answer', () => reach(() => mockEmail.sendEmail.mockRejectedValueOnce(Object.assign(new Error('no'), { mayHaveLeft: true })), 'not certain'));
+    it('refund emails are off', async () => {
+      process.env.REFUND_EMAILS = 'off';
+      try { await reach(() => {}, 'switched off'); expect(mails()).toEqual([]); } finally { process.env.REFUND_EMAILS = 'on'; }
+    });
+  });
+});

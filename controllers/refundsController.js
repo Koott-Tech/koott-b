@@ -14,10 +14,14 @@
  *   GET  /api/refunds?status=open   the popup list (open | done | all)
  *   POST /api/refunds/:id/refund    { amount, note }
  *   POST /api/refunds/:id/cancel-only { note }   (cancel requests only)
- *   POST /api/refunds/:id/reject    { note }     (refund: no refund · cancel request: keep the session)
+ *   POST /api/refunds/:id/reject    { note, noteForClient } (refund: no refund · cancel request: keep the session)
  *   POST /api/refunds/:id/manual    { amount, note } refunded outside Razorpay
  *   POST /api/refunds/:id/check     { notSent, note } a refund Razorpay gave no answer about
  *                                   (`unclear` in the list): looks again; see check() below
+ *
+ * cancel-only, reject and manual write to the client once, and answer { request, client }: `client` is
+ * { told: true }, or { told: false, message } for staff to tell them in another way. The reason for a
+ * refused refund is in the email only with `noteForClient: true`: before, staff typed it for themselves.
  *
  * executeRefund is also used for the automatic refund when a client cancels 24 h+ ahead.
  *
@@ -54,15 +58,47 @@ const clientRef = (id) => (id ? `K-${String(id).replace(/-/g, '').slice(0, 6).to
 const { escapeHtml: esc } = require('../utils/escapeHtml');
 const inr = (n) => `₹${Number(n || 0).toLocaleString('en-IN')}`;
 
-/** An email to the client about their refund / request (never demo addresses). */
+const notTold = (why) => ({ told: false, message: `${why} Please tell the client yourself.` });
+
+/** An email to the client about their refund / request (never demo addresses). Answers { told, message }, for staff. */
 async function tellClient(clientId, subject, body) {
   try {
-    if (!clientId || !env.REFUND_EMAILS) return;
-    const { data: c } = await supabaseAdmin.from('clients').select('first_name, email, user:users(email)').eq('id', clientId).maybeSingle();
+    if (!env.REFUND_EMAILS) return notTold('Refund emails are switched off.');
+    if (!clientId) return notTold('This request has no client.');
+    const { data: c, error } = await supabaseAdmin.from('clients').select('first_name, email, user:users(email)').eq('id', clientId).maybeSingle();
+    if (error) throw error;
     const to = c?.email || (Array.isArray(c?.user) ? c.user[0]?.email : c?.user?.email);
-    if (!to || /\.invalid$/i.test(to)) return;
-    await require('../utils/emailService').sendEmail({ to, subject, html: `<p>Hi ${esc(c?.first_name || '')},</p>${body}<p>— Team Koott</p>`, about: { kind: 'Refund email to the client', id: clientId } });
-  } catch (e) { console.warn('refunds: client email not sent:', e.message); }
+    if (!to || /\.invalid$/i.test(to)) return notTold('We have no email address of this client.');
+    const sent = await require('../utils/emailService').sendEmail({ to, subject, html: `<p>Hi ${esc(c?.first_name || '')},</p>${body}<p>— Team Koott</p>`, about: { kind: 'Refund email to the client', id: clientId } });
+    return sent?.messageId === 'emails-off' ? notTold('Emails are switched off here.') : { told: true };
+  } catch (e) {
+    console.warn('refunds: client email not sent:', e.message);
+    return notTold(e.mayHaveLeft ? 'It is not certain that the email to the client went out.' : 'The email to the client could not be sent.');
+  }
+}
+
+/** A refused refund: the client waits for this answer. Nothing is written that would not be true for them. */
+async function tellRefused(r, note) {
+  const about = r.session_id ? ['session_id', r.session_id] : ['payment_id', r.payment_id];
+  let session = null;
+  try {
+    const [{ data: s, error }, { data: others, error: othersError }] = await Promise.all([
+      r.session_id ? supabaseAdmin.from('sessions').select('status').eq('id', r.session_id).maybeSingle() : { data: null },
+      about[1] ? supabaseAdmin.from('refund_requests').select('id, status').eq(...about).in('status', ['processing', 'refunded']) : { data: [] },
+    ]);
+    if (error || othersError) throw error || othersError;
+    if ((others || []).length) return notTold('There is another refund for this, so no email was sent.');
+    session = s;
+  } catch (e) {
+    console.warn('refunds: session not read before the email to the client:', e.message);
+    return notTold('The email to the client could not be sent.');
+  }
+  const cancelled = ['cancelled', 'canceled', 'refunded'].includes(session?.status);
+  if (session && !cancelled && !['refund_request', 'no_show', 'noshow', 'on_hold'].includes(session.status)) {
+    return notTold('The session is booked again or has taken place, so no email was sent.');
+  }
+  return tellClient(r.client_id, 'About your Koott refund',
+    `<p>${cancelled ? 'Your session is cancelled. ' : ''}We are not refunding this ${session ? 'session' : 'payment'}.</p>${note ? `<p>${esc(note)}</p>` : ''}<p>Reply to this email or message us if you have any questions.</p>`);
 }
 
 async function count(req, res) {
@@ -377,9 +413,9 @@ async function cancelOnly(req, res) {
     if (error) return handle(res, error, 'update the request');
     if (!data || !data.length) return fail(res, 409, 'This request was already handled.');
     await failedRefundsDone(r);
-    await tellClient(r.client_id, 'Your Koott session is cancelled',
+    const client = await tellClient(r.client_id, 'Your Koott session is cancelled',
       `<p>Your session has been cancelled as you asked. As it was within 24 hours of the session, it is not refunded.</p><p>${esc(note)}</p>`);
-    return ok(res, { request: data[0] });
+    return ok(res, { request: data[0], client });
   } catch (e) {
     return handle(res, e, 'update the request');
   }
@@ -391,7 +427,7 @@ async function reject(req, res) {
     const r = await loadRequest(req, res);
     if (!r) return undefined;
     const note = String(req.body?.note || '').trim().slice(0, 500);
-    if (!note) return fail(res, 400, r.source === 'client_request' ? 'Say why the session stays (the client will be told).' : 'Say why there is no refund (the client may ask).');
+    if (!note) return fail(res, 400, r.source === 'client_request' ? 'Say why the session stays (the client will be told).' : 'Say why there is no refund (the client will be told).');
     const now = new Date().toISOString();
     const keep = r.source === 'client_request';
     const { data, error } = await supabaseAdmin.from('refund_requests')
@@ -400,11 +436,11 @@ async function reject(req, res) {
     if (error) return handle(res, error, 'update the request');
     if (!data || !data.length) return fail(res, 409, 'This request was already handled.');
     await failedRefundsDone(r);
-    if (keep) {
-      await tellClient(r.client_id, 'About your cancellation request',
-        `<p>We could not cancel this session, so it stays booked.</p><p>${esc(note)}</p><p>Reply to this email or message us if you have any questions.</p>`);
-    }
-    return ok(res, { request: data[0] });
+    const client = keep
+      ? await tellClient(r.client_id, 'About your cancellation request',
+        `<p>We could not cancel this session, so it stays booked.</p><p>${esc(note)}</p><p>Reply to this email or message us if you have any questions.</p>`)
+      : await tellRefused(r, req.body?.noteForClient === true ? note : '');
+    return ok(res, { request: data[0], client });
   } catch (e) {
     return handle(res, e, 'update the request');
   }
@@ -453,7 +489,10 @@ async function manual(req, res) {
       await supabaseAdmin.from('tasks').update({ status: 'done', completed_at: now, updated_at: now })
         .eq('auto_key', `refund:${r.session_id}`).not('status', 'in', '(done,cancelled)').then(() => {}, () => {});
     }
-    return ok(res, { request: claim.request });
+    // How it was refunded is a note for the team; the client reads the amount.
+    const client = await tellClient(r.client_id, 'Your Koott refund',
+      `<p>We have refunded ${inr(amount)}${r.session_id ? ' for your cancelled session' : ' of your payment'}.</p><p>Reply to this email or message us if you have any questions.</p>`);
+    return ok(res, { request: claim.request, client });
   } catch (e) {
     return handle(res, e, 'update the request');
   }
