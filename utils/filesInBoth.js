@@ -21,8 +21,8 @@
  * after them. What is given up is cancelled too, so that a silent S3 does not keep its connections.
  *
  * BEFORE YOU ADD an upload that uses the same name again, or an address that deletes from a mirrored
- * folder: after a late delete, or after two failed replacements of one name, the newer version can be
- * lost (story 3.1, Notes). Today every upload has a new name, and nothing deletes from these folders.
+ * folder: after a late delete, or after one failed replacement of the same name, the newer version can
+ * be lost (story 3.1, Notes). Today every upload has a new name, and nothing deletes from these folders.
  */
 const crypto = require('crypto');
 const { pageOf, cleanKey, toBuffer, problem } = require('./s3Files');
@@ -83,8 +83,10 @@ async function within(call, ms, cut) {
   } finally { clearTimeout(timer); }
 }
 
+/** A 5xx in either place: Supabase's client can put a name ("InternalError") into statusCode, and 500 into status. */
+const brokeDown = (error) => [error.statusCode, error.status].some((code) => Number(code) >= 500);
 /** A save or delete that did not say how it went: it may have taken hold, or still will. */
-const unknown = (res) => Boolean(res?.error && (res.late || kindOf(res.error) === 'silent' || Number(res.error.statusCode ?? res.error.status) >= 500));
+const unknown = (res) => Boolean(res?.error && (res.late || kindOf(res.error) === 'silent' || brokeDown(res.error)));
 
 /** Both stores' answers: each has `ms`, and once one has succeeded the other has `grace`. */
 async function together(calls, ms, grace) {

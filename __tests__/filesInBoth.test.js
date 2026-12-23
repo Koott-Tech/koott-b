@@ -179,11 +179,15 @@ describe('what the review of story 3.1 found', () => {
     expect(lateOf('undone.png')).toBeGreaterThan(LATE_SECONDS - 5);
   });
 
-  test.each(['s3', 'supabase'])('a 5xx from %s says nothing about the file: it may have been saved all the same', async (store) => {
+  test.each([
+    ['s3', { statusCode: '504' }],
+    ['supabase', { statusCode: '504' }],
+    ['supabase', { statusCode: 'InternalError', status: 500 }], // Supabase's client, when the body has no number
+  ])('a 5xx from %s says nothing about the file: it may have been saved all the same (%j)', async (store, codes) => {
     const on = setUp();
     const two = { s3: on.files('s3'), supabase: on.files('supabase') };
     const { put } = two[store];
-    two[store] = { ...two[store], put: async (...a) => { await put(...a); return { data: null, error: Object.assign(new Error('gateway timeout'), { statusCode: '504' }) }; } };
+    two[store] = { ...two[store], put: async (...a) => { await put(...a); return { data: null, error: Object.assign(new Error('gateway timeout'), codes) }; } };
     const files = createFilesInBoth({ ...two, rows: on.rows, mirrored: () => true, mayCreate: () => true, log: quiet, times: FAST });
     on.fault(store === 's3' ? 'supabase' : 's3', 'dead');
     expect((await save(files, 'a.png', 'x')).error).toBeTruthy();
@@ -194,6 +198,47 @@ describe('what the review of story 3.1 found', () => {
     await on.skip(200);
     expect(await files.repairDue(500)).toEqual({ repaired: 1, failed: 0 });
     expect(await on.stored(store, 'counselling-images', 'a.png')).toBeNull();
+  });
+
+  test('a version that was told "failed" does not open while the other store, with the old one, is silent', async () => {
+    const on = setUp();
+    const files = on.files('both');
+    await save(files, 'a.png', 'old');
+    on.fault('supabase', 'dead');
+    on.fault('s3', 'cut');
+    expect((await save(files, 'a.png', 'new', { upsert: true })).error).toBeTruthy();
+    on.fault('s3', null);
+    expect((await on.stored('s3', 'counselling-images', 'a.png')).text).toBe('new');
+    const { data, error } = await files.download('counselling-images', 'a.png');
+    expect(data).toBeNull();
+    expect(kindOf(error)).toBe('silent'); // a fault, not "not there"
+    on.fault('supabase', null);
+    expect(await open(files, 'a.png')).toBe('old');
+  });
+
+  test.each([['copy', 's3'], ['copy', 'supabase'], ['delete', 's3'], ['delete', 'supabase']])('a repair’s %s without a clear answer from %s: no other try until it can no longer land', async (what, store) => {
+    const on = setUp();
+    const two = { s3: on.files('s3'), supabase: on.files('supabase') };
+    const call = what === 'copy' ? 'put' : 'remove';
+    const real = two[store][call];
+    let lost = false;
+    two[store] = { ...two[store], [call]: async (...a) => { const res = await real(...a); return lost ? { data: null, error: Object.assign(new Error('gateway timeout'), { statusCode: '504' }) } : res; } };
+    const files = createFilesInBoth({ ...two, rows: on.rows, mirrored: () => true, mayCreate: () => true, log: quiet, times: FAST });
+    if (what === 'delete') await save(files, 'a.png', 'x');
+    on.fault(store, 'refuse');
+    if (what === 'copy') await save(files, 'a.png', 'x'); else await files.remove('counselling-images', ['a.png']);
+    on.fault(store, null);
+    await on.skip(200);
+    lost = true;
+    expect(await files.repairDue(500)).toEqual({ repaired: 0, failed: 1 });
+    expect((on.rows.all()[0][`${store}_late_until`] - Date.now()) / 1000).toBeGreaterThan(LATE_SECONDS - 5);
+    lost = false;
+    await on.skip(100); // the pause is over, the lost write may still land
+    expect(await files.repairDue(500)).toEqual({ repaired: 0, failed: 0 });
+    await on.skip(100);
+    expect(await files.repairDue(500)).toEqual({ repaired: 1, failed: 0 });
+    const kept = await on.stored(store, 'counselling-images', 'a.png');
+    expect(kept && kept.text).toBe(what === 'copy' ? 'x' : null);
   });
 
   test('the repair looks whether its delete worked', async () => {
