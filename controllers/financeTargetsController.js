@@ -17,6 +17,8 @@
 const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 const { successResponse, errorResponse } = require('../utils/helpers');
+const { fetchAll } = require('../utils/fetchAll');
+const { NOT_ASSESSMENT } = require('../utils/sessionCommission');
 const { getBookingTimeColumnKey } = require('../utils/sessionsBookingTimeColumn');
 const { getSessionBookingCreatedIstDateString, getSessionFinanceRevenueAmount } = require('../utils/sessionBookingCreatedAt');
 const { daysInMonth, monthsBetween, forecastMonth, forecastPeriod, round2 } = require('../utils/salesForecast');
@@ -38,7 +40,7 @@ function period(q) {
 
 const { schemaReady } = require('../utils/schemaReady');
 function targetsReady() {
-  return schemaReady('finance_targets', 'month'); // remembered: no round trip per request
+  return schemaReady('finance_targets', 'month', { strict: true }); // remembered: no round trip per request
 }
 
 async function loadTargets(months) {
@@ -53,33 +55,27 @@ async function loadTargets(months) {
 
 /** { 'YYYY-MM-DD': sales } for IST booking days in [fromYmd, toYmd]. */
 async function dailySales(fromYmd, toYmd) {
-  const col = await getBookingTimeColumnKey(supabaseAdmin);
+  const col = await getBookingTimeColumnKey(supabaseAdmin, { strict: true });
   const assessmentPsych = env.ASSESSMENT_PSYCHOLOGIST_ID || '00000000-0000-0000-0000-000000000000';
   // A day of slack each side: IST days don't line up with UTC timestamps.
   const lo = new Date(`${fromYmd}T00:00:00+05:30`); lo.setUTCDate(lo.getUTCDate() - 1);
   const hi = new Date(`${toYmd}T23:59:59+05:30`); hi.setUTCDate(hi.getUTCDate() + 1);
   const cols = `id, price, status, created_at, session_type, psychologist_id${col === 'booking_created_at' ? ', booking_created_at' : ''}`;
-  const out = {};
-  for (let start = 0; ; start += 1000) {
-    const { data, error } = await supabaseAdmin.from('sessions').select(cols)
+  const rows = await fetchAll(() => supabaseAdmin.from('sessions').select(cols)
       .not('psychologist_id', 'is', null)
       .neq('psychologist_id', assessmentPsych)
-      .neq('session_type', 'free_assessment')
+      .or(NOT_ASSESSMENT)
       .in('status', STATUSES)
       // No booking date saved → its created date counts (same rule as the dashboard).
       .or(col === 'booking_created_at'
         ? `and(booking_created_at.gte.${lo.toISOString()},booking_created_at.lte.${hi.toISOString()}),and(booking_created_at.is.null,created_at.gte.${lo.toISOString()},created_at.lte.${hi.toISOString()})`
         : `and(created_at.gte.${lo.toISOString()},created_at.lte.${hi.toISOString()})`)
-      .order('created_at', { ascending: true })
-      .order('id', { ascending: true })
-      .range(start, start + 999);
-    if (error) throw error;
-    for (const s of data || []) {
-      const day = getSessionBookingCreatedIstDateString(s);
-      if (!day || day < fromYmd || day > toYmd) continue;
-      out[day] = (out[day] || 0) + getSessionFinanceRevenueAmount(s);
-    }
-    if (!data || data.length < 1000) break;
+      .order('id'));
+  const out = {};
+  for (const s of rows) {
+    const day = getSessionBookingCreatedIstDateString(s);
+    if (s.session_type === 'free_assessment' || !day || day < fromYmd || day > toYmd) continue;
+    out[day] = (out[day] || 0) + getSessionFinanceRevenueAmount(s);
   }
   return out;
 }

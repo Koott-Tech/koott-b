@@ -2701,7 +2701,7 @@ async function transferSession(req, res) {
     const { data: session, error: fetchErr } = await supabaseAdmin
       .from('sessions')
       .select(`
-        id, status, psychologist_id, client_id, session_type, package_id,
+        id, status, psychologist_id, client_id, session_type, package_id, therapist_commission,
         scheduled_date, scheduled_time,
         google_calendar_event_id, google_meet_link, google_meet_join_url,
         google_meet_start_url, google_calendar_link${hasOrigPsychCol ? ', original_psychologist_id' : ''},
@@ -2714,6 +2714,11 @@ async function transferSession(req, res) {
     if (fetchErr || !session) {
       return res.status(404).json(errorResponse('Session not found'));
     }
+
+    // Already paid out: it stays with the therapist who was paid (story 5.5).
+    const { paidOutElsewhere, refusePaidOut, prepareMove, refuseChanged } = require('../utils/settledSession');
+    const paidOut = await paidOutElsewhere(session, new_psychologist_id);
+    if (paidOut) return refusePaidOut(res, paidOut);
 
     // ── 2. Fetch new psychologist ────────────────────────────────────────────
     const { data: newPsych, error: psychErr } = await supabaseAdmin
@@ -2757,37 +2762,9 @@ async function transferSession(req, res) {
       }
     }
 
-    // ── 4. Delete old calendar event from old therapist ──────────────────────
-    const oldPsych = Array.isArray(session.psychologist) ? session.psychologist[0] : session.psychologist;
-    let calendarEventRemoved = false;
-    if (session.google_calendar_event_id) {
-      try {
-        let oldUserAuth = null;
-        const oldCreds = oldPsych?.google_calendar_credentials;
-        if (oldCreds?.access_token) {
-          oldUserAuth = {
-            access_token: oldCreds.access_token,
-            refresh_token: oldCreds.refresh_token,
-            expiry_date: oldCreds.expiry_date,
-          };
-        }
-        const eventIds = String(session.google_calendar_event_id).split(',').map(id => id.trim()).filter(Boolean);
-        for (const eid of eventIds) {
-          const delResult = await meetLinkService.deleteCalendarEvent(eid, oldUserAuth);
-          if (delResult?.success) {
-            calendarEventRemoved = true;
-            console.log('✅ [transferSession] Deleted old calendar event:', eid);
-          } else {
-            console.warn('[transferSession] calendar delete non-fatal:', delResult?.error);
-          }
-        }
-      } catch (calErr) {
-        console.warn('[transferSession] old calendar delete failed (non-fatal):', calErr.message || calErr);
-      }
-    }
-
-    // ── 5. Create new GMeet / calendar event under new therapist ─────────────
+    // ── 4. Create new GMeet / calendar event under new therapist ─────────────
     let newMeetData = { meetLink: null, eventId: null, calendarLink: null };
+    let newUserAuth = null;
     try {
       const client = Array.isArray(session.client) ? session.client[0] : session.client;
       const clientName = getClientDisplayName(client, 'Client');
@@ -2818,7 +2795,6 @@ async function transferSession(req, res) {
       };
 
       // Build OAuth creds for new therapist
-      let newUserAuth = null;
       const newCreds = newPsych.google_calendar_credentials;
       if (newCreds?.access_token) {
         newUserAuth = {
@@ -2843,7 +2819,7 @@ async function transferSession(req, res) {
       console.error('❌ [transferSession] Meet link creation failed (non-fatal):', meetErr.message || meetErr);
     }
 
-    // ── 6. Update session row ─────────────────────────────────────────────────
+    // ── 5. Update session row ─────────────────────────────────────────────────
     const updates = {
       psychologist_id: new_psychologist_id,
       scheduled_date: formatDate(finalDate),
@@ -2855,6 +2831,9 @@ async function transferSession(req, res) {
       google_calendar_link: newMeetData.calendarLink || null,
       updated_at: new Date().toISOString(),
     };
+    // The amount set by hand was for the last therapist; the new one gets their own rate.
+    const newTherapist = String(new_psychologist_id) !== String(session.psychologist_id);
+    if (newTherapist && Number(session.therapist_commission)) updates.therapist_commission = null;
     // Only update date/time fields when explicitly requested
     if (!new_date && !new_time) {
       updates.scheduled_date = formatDate(session.scheduled_date);
@@ -2877,6 +2856,34 @@ async function transferSession(req, res) {
       updates.reminder_sent = false;
     }
 
+    // Refused from here on: the old meeting is still there, and the new one goes.
+    const dropNewMeeting = async () => {
+      if (!newMeetData.eventId) return;
+      await Promise.resolve(meetLinkService.deleteCalendarEvent(newMeetData.eventId, newUserAuth))
+        .catch((e) => console.warn('[transferSession] new calendar event not removed (non-fatal):', e.message || e));
+    };
+
+    // Mark as paid may settle it at this very moment (utils/settledSession.js).
+    let move = null;
+    if (newTherapist) {
+      try { move = await prepareMove(session, new_psychologist_id); } catch (error) { await dropNewMeeting(); throw error; }
+      if (move.paid) { await dropNewMeeting(); return refusePaidOut(res, move.paid); }
+      updates.updated_at = move.stamp;
+    }
+    const saving = supabaseAdmin.from('sessions').update(updates).eq('id', sessionId);
+    const { data: updatedSession, error: updateErr } = await (move ? move.onlyIfUnchanged(saving) : saving)
+      .select('*')
+      .maybeSingle();
+    if (move && !updatedSession) { await move.undo(); await dropNewMeeting(); }
+    if (!updateErr && !updatedSession) return refuseChanged(res);
+
+    if (updateErr) {
+      console.error('❌ [transferSession] Update failed:', updateErr.message);
+      return res.status(500).json(errorResponse(publicMessage(updateErr)));
+    }
+
+    console.log('✅ [transferSession] Session transferred to psychologist:', new_psychologist_id);
+
     // Record optional differential payment (transfer fee) if provided
     if (transfer_fee_amount) {
       const { recordNoShowRescheduleFee } = require('../utils/noShowRescheduleFee');
@@ -2890,33 +2897,38 @@ async function transferSession(req, res) {
       });
     }
 
-    const { data: updatedSession, error: updateErr } = await supabaseAdmin
-      .from('sessions')
-      .update(updates)
-      .eq('id', sessionId)
-      .select('*')
-      .single();
-
-    if (updateErr) {
-      console.error('❌ [transferSession] Update failed:', updateErr.message);
-      return res.status(500).json(errorResponse(publicMessage(updateErr)));
-    }
-
-    console.log('✅ [transferSession] Session transferred to psychologist:', new_psychologist_id);
-
     // Audit trail (S2.7). A transfer can carry a fee and a new date, so it is not undoable.
     await logChanges(req, res, 'session', sessionId, ['psychologist_id', 'status', 'scheduled_date', 'scheduled_time']
       .filter((f) => String(session[f] ?? '') !== String(updatedSession?.[f] ?? ''))
       .map((f) => change(f, session[f], updatedSession?.[f], { via: 'transfer' })));
 
-    // ── 7. Recalculate Commission (Financials) ───────────────────────────────
-    // This removes the old therapist's commission and calculates the new one
-    // if the session happens to be completed.
-    try {
-      const { recalculateCommission } = require('../services/commissionCalculationService');
-      await recalculateCommission(sessionId);
-    } catch (commErr) {
-      console.warn('⚠️ [transferSession] Failed to recalculate commission:', commErr.message);
+    // ── 7. Delete old calendar event from old therapist, now that it is saved ─
+    const oldPsych = Array.isArray(session.psychologist) ? session.psychologist[0] : session.psychologist;
+    let calendarEventRemoved = false;
+    if (session.google_calendar_event_id) {
+      try {
+        let oldUserAuth = null;
+        const oldCreds = oldPsych?.google_calendar_credentials;
+        if (oldCreds?.access_token) {
+          oldUserAuth = {
+            access_token: oldCreds.access_token,
+            refresh_token: oldCreds.refresh_token,
+            expiry_date: oldCreds.expiry_date,
+          };
+        }
+        const eventIds = String(session.google_calendar_event_id).split(',').map(id => id.trim()).filter(Boolean);
+        for (const eid of eventIds) {
+          const delResult = await meetLinkService.deleteCalendarEvent(eid, oldUserAuth);
+          if (delResult?.success) {
+            calendarEventRemoved = true;
+            console.log('✅ [transferSession] Deleted old calendar event:', eid);
+          } else {
+            console.warn('[transferSession] calendar delete non-fatal:', delResult?.error);
+          }
+        }
+      } catch (calErr) {
+        console.warn('[transferSession] old calendar delete failed (non-fatal):', calErr.message || calErr);
+      }
     }
 
     // ── 8. Send Notifications ────────────────────────────────────────────────

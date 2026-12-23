@@ -5152,6 +5152,11 @@ const switchTherapist = async (req, res) => {
         user: req.user,
       }, fakeRes)).catch((e) => resolve({ status: 500, payload: errorResponse(publicMessage(e, 'Could not switch')) }));
     });
+    if (result.payload?.code === require('../utils/settledSession').PAID_OUT) {
+      // What a therapist was paid is for the team to know.
+      return res.status(409).json({ success: false, code: 'NEEDS_TEAM', kind: 'switch',
+        message: 'Our team needs to arrange this switch. Send a request or talk to us on WhatsApp.' });
+    }
     if (result.status >= 400) return res.status(result.status).json(result.payload);
     return res.json(successResponse(result.payload?.data || {}, `Your session is now with ${newPsych.first_name}. You'll get the new joining link on WhatsApp and email.`));
   } catch (error) {

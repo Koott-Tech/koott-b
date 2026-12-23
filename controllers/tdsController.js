@@ -13,6 +13,7 @@
  */
 const { supabaseAdmin } = require('../config/supabase');
 const { successResponse, errorResponse } = require('../utils/helpers');
+const { fetchAll: allRows, fetchAllByIds } = require('../utils/fetchAll');
 
 const STAFF = ['finance', 'admin', 'superadmin'];
 const TDS_PERCENT = 10;
@@ -30,7 +31,7 @@ function guard(req, res) {
 
 const { schemaReady } = require('../utils/schemaReady');
 function depositsReady() {
-  return schemaReady('tds_deposits'); // remembered: no round trip per request
+  return schemaReady('tds_deposits', 'id', { strict: true }); // remembered: no round trip per request
 }
 
 /** Deposit due date for TDS deducted in month 'YYYY-MM'. */
@@ -49,17 +50,6 @@ function quarterOf(ym, fy) {
   return { q, due, label };
 }
 
-async function allRows(build) {
-  const out = [];
-  for (let s = 0; ; s += 1000) {
-    const { data, error } = await build().range(s, s + 999);
-    if (error) throw error;
-    out.push(...(data || []));
-    if (!data || data.length < 1000) break;
-  }
-  return out;
-}
-
 const getTds = async (req, res) => {
   if (!guard(req, res)) return;
   try {
@@ -72,16 +62,14 @@ const getTds = async (req, res) => {
     const ready = await depositsReady();
     const [payouts, deposits] = await Promise.all([
       allRows(() => supabaseAdmin.from('payouts').select('id, psychologist_id, payout_date, net_payout, tds_amount, tds_percentage, status, notes')
-        .gte('payout_date', from).lte('payout_date', to).order('payout_date', { ascending: true })),
-      ready ? allRows(() => supabaseAdmin.from('tds_deposits').select('*').gte('period_month', `${fy}-04-01`).lte('period_month', `${fy + 1}-03-01`).order('deposit_date', { ascending: false })) : [],
+        .gte('payout_date', from).lte('payout_date', to).order('payout_date', { ascending: true }).order('id')),
+      ready ? allRows(() => supabaseAdmin.from('tds_deposits').select('*').gte('period_month', `${fy}-04-01`).lte('period_month', `${fy + 1}-03-01`).order('deposit_date', { ascending: false }).order('id')) : [],
     ]);
     const paid = payouts.filter((p) => String(p.status || '').toLowerCase() === 'paid');
     const psychIds = [...new Set(paid.map((p) => p.psychologist_id).filter(Boolean))];
     const names = {};
-    for (let i = 0; i < psychIds.length; i += 100) {
-      const { data } = await supabaseAdmin.from('psychologists').select('id, first_name, last_name, email').in('id', psychIds.slice(i, i + 100));
-      (data || []).forEach((p) => { names[p.id] = { name: `${p.first_name || ''} ${p.last_name || ''}`.trim() || p.email || 'Therapist', email: p.email || null }; });
-    }
+    (await fetchAllByIds(psychIds, (ids) => supabaseAdmin.from('psychologists').select('id, first_name, last_name, email').in('id', ids).order('id')))
+      .forEach((p) => { names[p.id] = { name: `${p.first_name || ''} ${p.last_name || ''}`.trim() || p.email || 'Therapist', email: p.email || null }; });
 
     const byMonth = Object.fromEntries(months.map((m) => [m, { month: m, payouts: 0, gross: 0, tds: 0, deposited: 0, deposits: [] }]));
     const byQuarterTherapist = {};
@@ -190,7 +178,7 @@ const deleteDeposit = async (req, res) => {
 /** TDS deposited on or before a date (for the Balance Sheet). 0 before SQL 0030. */
 async function depositedUpTo(asOf) {
   if (!(await depositsReady())) return 0;
-  const rows = await allRows(() => supabaseAdmin.from('tds_deposits').select('amount').lte('deposit_date', asOf));
+  const rows = await allRows(() => supabaseAdmin.from('tds_deposits').select('id, amount').lte('deposit_date', asOf).order('id'));
   return rows.reduce((s, r) => s + (Number(r.amount) || 0), 0);
 }
 

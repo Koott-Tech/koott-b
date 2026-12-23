@@ -4018,6 +4018,25 @@ function sessionUpdateAudit(before, after, updateData, { via, wasCompleted }) {
   };
 }
 
+/**
+ * Finance screens show a package session with its own part of the package (₹1,500 of ₹4,500), and
+ * an empty price for a stored ₹0. Sent back from there as it was shown, that is no new price:
+ * saved, it would replace what the client paid (story 5.5). A price that is really typed is saved.
+ */
+async function isShownPrice(req, session, price) {
+  if (!/\/finance$/.test(req.baseUrl || '')) return false;
+  const stored = Number(session.price) || 0;
+  if (price === null) return stored === 0;
+  if (price === stored || !(parseInt(session.session_count, 10) > 1)) return false;
+  const money = await require('../services/financeMoney').loadSessionMoney([{ ...session }]);
+  return money.line(session).amount === price;
+}
+
+/** Moving a session with one of these statuses makes it 'rescheduled', when no status is sent. */
+const LIVE_STATUSES = ['booked', 'rescheduled', 'reschedule_requested', 'scheduled', 'confirmed'];
+/** Not taking place: an edit of its date or therapist tells nobody and touches no calendar. */
+const AT_REST_STATUSES = ['no_show', 'noshow', 'cancelled', 'canceled', 'refund_request', 'refunded', 'deleted'];
+
 /** True when a session's session_notes are the therapist's (completed, or notes + report). */
 const holdsTherapistNotes = (session) => Boolean(session) && (session.status === 'completed'
   || require('../utils/privateNotes').splitSessionNotes(session.session_notes).hasSeparator);
@@ -4032,6 +4051,7 @@ const updateSession = async (req, res) => {
       scheduled_time,
       original_scheduled_date,
       status,
+      status_was,
       price,
       therapist_commission,
       payment_method,
@@ -4076,6 +4096,12 @@ const updateSession = async (req, res) => {
       return res.status(404).json(errorResponse('Session not found'));
     }
 
+    const { paidOutElsewhere, refusePaidOut, prepareMove, refuseChanged } = require('../utils/settledSession');
+    // The status the form was loaded with: a form left open does not bring back a session that
+    // was cancelled meanwhile (story 5.5). Looked at again by the save itself.
+    const statusSeen = status_was !== undefined && status_was !== null;
+    if (statusSeen && String(status_was).toLowerCase() !== String(currentSession.status || '').toLowerCase()) return refuseChanged(res);
+
     const originalPsychId = currentSession.psychologist_id;
     const doctorChanged = psychologist_id && psychologist_id !== originalPsychId;
     const effectiveDate = scheduled_date || currentSession.scheduled_date;
@@ -4086,9 +4112,15 @@ const updateSession = async (req, res) => {
       // as a change on every save and needlessly moved the calendar event each time.
       (scheduled_time && formatTime(scheduled_time) !== formatTime(currentSession.scheduled_time || ''))
     );
-    const isSessionWithMeet = ['booked', 'rescheduled', 'reschedule_requested', 'scheduled', 'confirmed'].includes(
-      (status || currentSession.status)?.toLowerCase?.() || status || currentSession.status
-    );
+    const statusAfter = String(status || currentSession.status || '').toLowerCase();
+    const isSessionWithMeet = LIVE_STATUSES.includes(statusAfter);
+    const tellsPeople = !AT_REST_STATUSES.includes(statusAfter);
+
+    // Already paid out: it stays with the therapist who was paid (story 5.5).
+    if (doctorChanged) {
+      const paidOut = await paidOutElsewhere(currentSession, psychologist_id);
+      if (paidOut) return refusePaidOut(res, paidOut);
+    }
 
     // A completed session's date and time stay put (story 12.1, requirement 6; production
     // 452c27a): the work is done and its pay may already be settled in that month's payout.
@@ -4158,53 +4190,59 @@ const updateSession = async (req, res) => {
     }
 
     const updateData = {};
+    // Once a change of therapist is saved: the last therapist's meeting goes and their slot is
+    // free again. When the save is refused: the new meeting goes, or the moved one goes back.
+    let freeOldTherapist = async () => {};
+    let dropNewMeeting = async () => {};
 
     // When psychologist is changed: remove old Meet from old doc's calendar and create new Meet for new doc
     if (doctorChanged && isSessionWithMeet && effectiveDate && effectiveTime) {
       const meetLinkService = require('../utils/meetLinkService');
 
       // 1) Delete old calendar event from old psychologist's calendar (best effort)
-      const oldEventId = currentSession.google_calendar_event_id;
-      if (oldEventId && originalPsychId) {
-        try {
-          const { data: oldPsych } = await supabaseAdmin
-            .from('psychologists')
-            .select('id, google_calendar_credentials')
-            .eq('id', originalPsychId)
-            .single();
-          if (oldPsych?.google_calendar_credentials) {
-            const creds = oldPsych.google_calendar_credentials;
-            const oldAuth = {
-              access_token: creds.access_token,
-              refresh_token: creds.refresh_token,
-              expiry_date: creds.expiry_date
-            };
-            const eventIds = String(oldEventId).split(',').map((id) => id.trim()).filter(Boolean);
-            for (const eid of eventIds) {
-              const delResult = await meetLinkService.deleteCalendarEvent(eid, oldAuth);
-              if (delResult.success) {
-                console.log('✅ [Admin] Removed old calendar event from previous psychologist:', eid);
-              } else {
-                console.warn('⚠️ [Admin] Could not delete old calendar event:', eid, delResult.error);
+      freeOldTherapist = async () => {
+        const oldEventId = currentSession.google_calendar_event_id;
+        if (oldEventId && originalPsychId) {
+          try {
+            const { data: oldPsych } = await supabaseAdmin
+              .from('psychologists')
+              .select('id, google_calendar_credentials')
+              .eq('id', originalPsychId)
+              .single();
+            if (oldPsych?.google_calendar_credentials) {
+              const creds = oldPsych.google_calendar_credentials;
+              const oldAuth = {
+                access_token: creds.access_token,
+                refresh_token: creds.refresh_token,
+                expiry_date: creds.expiry_date
+              };
+              const eventIds = String(oldEventId).split(',').map((id) => id.trim()).filter(Boolean);
+              for (const eid of eventIds) {
+                const delResult = await meetLinkService.deleteCalendarEvent(eid, oldAuth);
+                if (delResult.success) {
+                  console.log('✅ [Admin] Removed old calendar event from previous psychologist:', eid);
+                } else {
+                  console.warn('⚠️ [Admin] Could not delete old calendar event:', eid, delResult.error);
+                }
               }
             }
+          } catch (err) {
+            console.warn('⚠️ [Admin] Error removing old psychologist calendar event:', err.message);
           }
-        } catch (err) {
-          console.warn('⚠️ [Admin] Error removing old psychologist calendar event:', err.message);
         }
-      }
 
-      // 1b) Restore the time slot in the old psychologist's availability so it shows again on their frontend
-      if (originalPsychId && effectiveDate && effectiveTime) {
-        try {
-          const restored = await availabilityService.restoreAvailabilitySlot(originalPsychId, effectiveDate, effectiveTime);
-          if (restored) {
-            console.log('✅ [Admin] Restored availability slot for previous psychologist:', effectiveDate, effectiveTime);
+        // 1b) Restore the time slot in the old psychologist's availability so it shows again on their frontend
+        if (originalPsychId && effectiveDate && effectiveTime) {
+          try {
+            const restored = await availabilityService.restoreAvailabilitySlot(originalPsychId, effectiveDate, effectiveTime);
+            if (restored) {
+              console.log('✅ [Admin] Restored availability slot for previous psychologist:', effectiveDate, effectiveTime);
+            }
+          } catch (err) {
+            console.warn('⚠️ [Admin] Error restoring availability slot for previous psychologist:', err.message);
           }
-        } catch (err) {
-          console.warn('⚠️ [Admin] Error restoring availability slot for previous psychologist:', err.message);
         }
-      }
+      };
 
       // 2) Fetch new psychologist and client (with user email) for new Meet
       const { data: newPsych } = await supabaseAdmin
@@ -4256,6 +4294,12 @@ const updateSession = async (req, res) => {
           };
         }
         const meetResult = await meetLinkService.generateSessionMeetLink(meetSessionData, userAuth);
+        if (meetResult.eventId) {
+          dropNewMeeting = async () => {
+            await Promise.resolve(meetLinkService.deleteCalendarEvent(meetResult.eventId, userAuth))
+              .catch((err) => console.warn('⚠️ [Admin] New calendar event not removed (non-fatal):', err.message));
+          };
+        }
         if (meetResult.success && meetResult.meetLink) {
           updateData.google_meet_link = meetResult.meetLink;
           updateData.google_meet_join_url = meetResult.meetLink;
@@ -4345,6 +4389,13 @@ const updateSession = async (req, res) => {
           const updateResult = await meetLinkService.updateCalendarEvent(primaryEventId, meetSessionData, userAuth);
           if (updateResult.success && updateResult.meetLink) {
             meetResult = { success: true, meetLink: updateResult.meetLink, eventId: updateResult.eventId };
+            const [oldDate, oldTime] = [currentSession.scheduled_date, currentSession.scheduled_time];
+            dropNewMeeting = async () => {
+              if (!oldDate || !oldTime) return;
+              await Promise.resolve(meetLinkService.updateCalendarEvent(primaryEventId, {
+                ...meetSessionData, startDate: oldDate, startTime: oldTime, endTime: addMinutesToTime(oldTime, adminRescheduleMeetMinutes),
+              }, userAuth)).catch((err) => console.warn('⚠️ [Admin] Calendar event not moved back (non-fatal):', err.message));
+            };
             console.log('✅ [Admin] Calendar event moved to new time; Meet link preserved:', updateResult.meetLink);
           } else {
             console.warn('⚠️ [Admin] updateCalendarEvent failed, falling back to create-new:', updateResult.error);
@@ -4363,6 +4414,13 @@ const updateSession = async (req, res) => {
             }
           }
           meetResult = await meetLinkService.generateSessionMeetLink(meetSessionData, userAuth);
+          if (meetResult.eventId) {
+            const { eventId } = meetResult;
+            dropNewMeeting = async () => {
+              await Promise.resolve(meetLinkService.deleteCalendarEvent(eventId, userAuth))
+                .catch((err) => console.warn('⚠️ [Admin] New calendar event not removed (non-fatal):', err.message));
+            };
+          }
           if (meetResult.success && meetResult.meetLink) {
             console.log('✅ [Admin] Created new Meet link for rescheduled session (no old event to update):', sessionId);
           }
@@ -4415,14 +4473,15 @@ const updateSession = async (req, res) => {
     }
     if (session_summary !== undefined) updateData.session_summary = session_summary || null;
     if (report !== undefined) updateData.report = report || null;
-    if (scheduleChanged) {
-      updateData.status = 'rescheduled';
-      updateData.reminder_sent = false;
-    }
+    // A no-show, a cancelled or a refunded session keeps its status when only its date is put
+    // right: it is not brought back, and stays due or not due as it was.
+    if (scheduleChanged && isSessionWithMeet) updateData.status = 'rescheduled';
+    if (scheduleChanged && tellsPeople) updateData.reminder_sent = false;
     if (original_scheduled_date !== undefined) {
       // Allow setting original_scheduled_date explicitly (for finance calculations)
-      // If empty string, use scheduled_date as fallback
-      updateData.original_scheduled_date = original_scheduled_date || scheduled_date || null;
+      // Empty: the date that is sent, else the stored one. Never nothing: the session would drop
+      // out of its month.
+      updateData.original_scheduled_date = original_scheduled_date || (scheduled_date ? formatDate(scheduled_date) : currentSession.scheduled_date);
     }
     if (status) updateData.status = status;
     if (price !== undefined) {
@@ -4433,6 +4492,7 @@ const updateSession = async (req, res) => {
         );
       }
       updateData.price = parsed;
+      if (await isShownPrice(req, currentSession, parsed)) delete updateData.price;
     }
     if (therapist_commission !== undefined) {
       const parsedComm = therapist_commission === null ? null : parseFloat(therapist_commission);
@@ -4442,6 +4502,18 @@ const updateSession = async (req, res) => {
         );
       }
       updateData.therapist_commission = parsedComm;
+    }
+    let move = null;
+    if (doctorChanged) {
+      // The amount set by hand was for the last therapist, also when the form sends it back as it
+      // was; the new one gets their own rate.
+      const before = Number(currentSession.therapist_commission) || 0;
+      if (before && (updateData.therapist_commission === undefined || Number(updateData.therapist_commission) === before)) {
+        updateData.therapist_commission = null;
+      }
+      // Mark as paid may settle it at this very moment (utils/settledSession.js).
+      try { move = await prepareMove(currentSession, psychologist_id); } catch (error) { await dropNewMeeting(); throw error; }
+      if (move.paid) { await dropNewMeeting(); return refusePaidOut(res, move.paid); }
     }
 
     // Update session. Some environments may not yet have optional Google Calendar
@@ -4456,13 +4528,21 @@ const updateSession = async (req, res) => {
     let updateError = null;
 
     let retryData = { ...updateData };
+    // A status that goes by the stored one is saved only while that is still the stored one.
+    const goesByStatus = statusSeen || (!status && updateData.status !== undefined);
+    const whileStatusHolds = (query) => {
+      if (!goesByStatus) return query;
+      return currentSession.status == null ? query.is('status', null) : query.eq('status', currentSession.status);
+    };
     for (let attempt = 0; attempt < 5; attempt++) {
-      ({ data: updatedSession, error: updateError } = await supabaseAdmin
-        .from('sessions')
-        .update(retryData)
-        .eq('id', sessionId)
+      const table = supabaseAdmin.from('sessions');
+      const values = move ? { ...retryData, updated_at: move.stamp } : retryData;
+      // An update without a value changes nothing and answers no row, as if there were none: when
+      // only payment details were sent, the session is just read.
+      const saving = whileStatusHolds((Object.keys(values).length ? table.update(values) : table.select(sessionSelect)).eq('id', sessionId));
+      ({ data: updatedSession, error: updateError } = await (move ? move.onlyIfUnchanged(saving) : saving)
         .select(sessionSelect)
-        .single());
+        .maybeSingle());
 
       const isMissingSchemaColumn =
         updateError &&
@@ -4482,10 +4562,16 @@ const updateSession = async (req, res) => {
       delete retryData[missingColumn];
     }
 
+    if (!updatedSession) {
+      if (move) await move.undo();
+      await dropNewMeeting();
+    }
     if (updateError) {
       console.error('Error updating session:', updateError);
       return res.status(500).json(errorResponse('Failed to update session'));
     }
+    if (!updatedSession) return refuseChanged(res);
+    await freeOldTherapist();
 
     // One SESSION_UPDATED entry per admin session edit (story 12.1, requirement 6; AD-20):
     // the session, who (the request's user), and the fields changed. Notes, summaries and
@@ -4508,8 +4594,9 @@ const updateSession = async (req, res) => {
       });
     }
 
-    // Update payment details if provided
-    if (payment_method || transaction_id || razorpay_order_id || razorpay_payment_id || req.body.payment_channel) {
+    // Update payment details if provided. An emptied id counts too, without a method: the stored
+    // method then stays.
+    if (payment_method || transaction_id !== undefined || razorpay_order_id !== undefined || razorpay_payment_id !== undefined || req.body.payment_channel) {
       const { data: payment } = await supabaseAdmin
         .from('payments')
         .select('id')
@@ -4536,7 +4623,7 @@ const updateSession = async (req, res) => {
     }
 
     // When psychologist was changed: send full regular notifications (email + WhatsApp to client and new psychologist)
-    if (doctorChanged && updatedSession.psychologist && updatedSession.client) {
+    if (doctorChanged && tellsPeople && updatedSession.psychologist && updatedSession.client) {
       (async () => {
         try {
           const emailService = require('../utils/emailService');
@@ -4645,7 +4732,7 @@ const updateSession = async (req, res) => {
     }
 
     // When date/time changes (admin reschedule): send reschedule emails + WhatsApp confirmation
-    if (scheduleChanged && updatedSession) {
+    if (scheduleChanged && tellsPeople) {
       (async () => {
         try {
           const emailService = require('../utils/emailService');

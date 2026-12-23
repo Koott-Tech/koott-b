@@ -18,6 +18,8 @@
  */
 const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
+const { fetchAllByIds } = require('./fetchAll');
+const { schemaReady } = require('./schemaReady');
 
 const FEE_PERCENT = env.RAZORPAY_FEE_PERCENT; // 0–19.99, default 2.36 (config/env.js)
 
@@ -122,21 +124,15 @@ const PAYMENT_FEE_COLUMNS = 'id, amount, payment_method, provider, razorpay_orde
 /**
  * Payments behind a list of sessions → Map(sessionId → { channel, fee, estimated, paymentAmount }).
  * A session finds its payment by payment_id, or (package sessions) by package_group_id.
+ * Throws when a read fails: a fee left out would raise the profit.
  */
 async function paymentsForSessions(sessions) {
   const list = sessions || [];
   const out = new Map();
   if (!list.length) return out;
-  const ready = await channelColumnsReady();
+  const ready = await schemaReady('payments', 'payment_channel, gateway_fee', { strict: true });
   const cols = ready ? `${PAYMENT_FEE_COLUMNS}, payment_channel, gateway_fee` : PAYMENT_FEE_COLUMNS;
-  const chunked = async (column, ids) => {
-    const unique = [...new Set(ids.filter(Boolean))];
-    const parts = [];
-    for (let i = 0; i < unique.length; i += 100) parts.push(unique.slice(i, i + 100));
-    // All chunks at once (one round trip, however many sessions).
-    const res = await Promise.all(parts.map((p) => supabaseAdmin.from('payments').select(cols).in(column, p)));
-    return res.flatMap((r) => r.data || []);
-  };
+  const chunked = (column, ids) => fetchAllByIds(ids, (part) => supabaseAdmin.from('payments').select(cols).in(column, part).order('id'));
   const [byId, byGroup] = await Promise.all([
     chunked('id', list.map((s) => s.payment_id)),
     chunked('package_group_id', list.filter((s) => !s.payment_id).map((s) => s.package_group_id)),
@@ -153,11 +149,9 @@ async function paymentsForSessions(sessions) {
     .map((s) => s.package_group_id))];
   if (orphanGroups.length) {
     const siblingPay = new Map();
-    for (let i = 0; i < orphanGroups.length; i += 100) {
-      const { data } = await supabaseAdmin.from('sessions').select('package_group_id, payment_id')
-        .in('package_group_id', orphanGroups.slice(i, i + 100)).not('payment_id', 'is', null);
-      (data || []).forEach((r) => { if (!siblingPay.has(r.package_group_id)) siblingPay.set(r.package_group_id, r.payment_id); });
-    }
+    (await fetchAllByIds(orphanGroups, (part) => supabaseAdmin.from('sessions').select('id, package_group_id, payment_id')
+      .in('package_group_id', part).not('payment_id', 'is', null).order('id')))
+      .forEach((r) => { if (!siblingPay.has(r.package_group_id)) siblingPay.set(r.package_group_id, r.payment_id); });
     const missing = [...new Set([...siblingPay.values()].filter((id) => !idMap.has(id)))];
     (await chunked('id', missing)).forEach((p) => idMap.set(p.id, p));
     siblingPay.forEach((pid, g) => { const p = idMap.get(pid); if (p) groupMap.set(g, p); });
@@ -182,6 +176,16 @@ function sessionFeeShare(info, sessionPrice) {
   return (info.fee * price) / info.paymentAmount;
 }
 
+/** Put paymentsForSessions' answer on the rows: channel, this session's share of the fee, estimated. */
+function applyPaymentChannel(rows, info) {
+  for (const s of rows) {
+    const i = info.get(s.id);
+    s.payment_channel = i?.channel || null;
+    s.gateway_fee = i ? Math.round(sessionFeeShare(i, s.price) * 100) / 100 : 0;
+    s.gateway_fee_estimated = !!(i && i.estimated && i.channel === 'razorpay');
+  }
+}
+
 /**
  * Staff screens (admin / operations / superadmin / finance): put how each booking was paid on
  * the session rows — payment_channel 'razorpay' | 'direct', gateway_fee (this session's share),
@@ -191,13 +195,7 @@ async function attachPaymentChannel(sessions) {
   const list = (Array.isArray(sessions) ? sessions : [sessions]).filter((s) => s && s.id && s.type !== 'assessment');
   if (!list.length) return;
   try {
-    const info = await paymentsForSessions(list);
-    for (const s of list) {
-      const i = info.get(s.id);
-      s.payment_channel = i?.channel || null;
-      s.gateway_fee = i ? Math.round(sessionFeeShare(i, s.price) * 100) / 100 : 0;
-      s.gateway_fee_estimated = !!(i && i.estimated && i.channel === 'razorpay');
-    }
+    applyPaymentChannel(list, await paymentsForSessions(list));
   } catch (e) {
     console.warn('attachPaymentChannel (non-blocking):', e?.message || e);
   }
@@ -205,6 +203,7 @@ async function attachPaymentChannel(sessions) {
 
 module.exports = {
   attachPaymentChannel,
+  applyPaymentChannel,
   FEE_PERCENT,
   RAZORPAY_EXPENSE_CATEGORY,
   isRazorpayExpense,

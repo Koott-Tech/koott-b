@@ -9,7 +9,7 @@
  *     the IST range (unchanged)
  *   - more than one page (1000 rows): each page is its own query (production's reused builder
  *     dropped whole therapists), and every session is counted once
- *   - what counts as due is unchanged: a no-show is never in the Completed view (H1, held)
+ *   - a no-show that was paid is in the Completed view (H1, answered by story 5.5, criterion 4)
  *
  * Written before the port: the no-status window and the fresh-query-per-page tests failed on
  * the code before it. In-memory Supabase (support/fakeSupabase.cjs). Mock data.
@@ -93,11 +93,11 @@ describe('the date window applies to every status', () => {
     expect(filtersOf(q, 'lte', 'scheduled_date')).toEqual(['2026-09-30']);
   });
 
-  test('status=completed: scheduled_date in the range, completed only (as today)', async () => {
+  test('status=completed: scheduled_date in the range, work done only', async () => {
     seed([...inSept(), ...outside()]);
     await call({ ...RANGE, status: 'completed' });
     const [q] = pageReads();
-    expect(filtersOf(q, 'eq', 'status')).toEqual(['completed']);
+    expect(filtersOf(q, 'in', 'status')).toEqual([['completed', 'no_show', 'noshow']]);
     expect(filtersOf(q, 'gte', 'scheduled_date')).toEqual(['2026-09-01']);
     expect(filtersOf(q, 'lte', 'scheduled_date')).toEqual(['2026-09-30']);
   });
@@ -111,12 +111,12 @@ describe('the date window applies to every status', () => {
     expect(filtersOf(q, 'gte', 'scheduled_date')).toEqual([]);
   });
 
-  test('a no-show stays out of the Completed view (H1, held)', async () => {
+  test('a no-show that was paid is in the Completed view, a booked session is not', async () => {
     const paid = (s) => ({ session_id: s.id, commission_amount: 500, session_amount: 1500, payment_status: 'paid' });
     const rows = inSept();
     seed(rows, rows.map(paid));
     const res = await call({ ...RANGE, status: 'completed' });
-    expect(counted(res)).toEqual({ [PSY[0]]: 1 });
+    expect(counted(res)).toEqual({ [PSY[0]]: 1, [PSY[1]]: 1 });
   });
 
   test('totals for a range inside one page are what they were before the port (status=completed)', async () => {
@@ -124,8 +124,9 @@ describe('the date window applies to every status', () => {
     seed(rows, rows.map((s) => ({ session_id: s.id, commission_amount: 500, session_amount: 1500, payment_status: 'paid' })));
     const res = await call({ ...RANGE, status: 'completed' });
     const [p] = res.body.data.payouts;
-    // Recorded on the code before the port: one completed, paid September session.
-    expect(res.body.data.payouts).toHaveLength(1);
+    // Recorded on the code before the port: one completed, paid September session (the no-show
+    // of the second therapist is new here: story 5.5).
+    expect(res.body.data.payouts).toHaveLength(2);
     expect({ id: p.psychologist_id, n: p.total_sessions, company: p.total_company_commission, doctor: p.total_doctor_wallet })
       .toEqual({ id: PSY[0], n: 1, company: 500, doctor: 1000 });
   });
@@ -149,7 +150,7 @@ describe('paging: more rows than one page', () => {
     expect(pages).toHaveLength(2);
     expect(pages[0].filters).not.toBe(pages[1].filters); // a new builder, not the first one re-ranged
     pages.forEach((q) => {
-      expect(filtersOf(q, 'in', 'psychologist_id')).toHaveLength(1);
+      expect(filtersOf(q, 'in', 'status')).toHaveLength(1);
       expect(filtersOf(q, 'gte', 'scheduled_date')).toEqual(['2026-09-01']);
     });
   });

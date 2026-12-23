@@ -19,22 +19,12 @@ const PAID_STATUSES = new Set(['success', 'paid', 'completed', 'captured']);
 const money = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
 const { schemaReady } = require('../utils/schemaReady');
+const { fetchAll } = require('../utils/fetchAll');
 function settlementColumnsReady() {
-  return schemaReady('expenses', 'settlement_gross, settlement_received'); // remembered
+  return schemaReady('expenses', 'settlement_gross, settlement_received', { strict: true }); // remembered
 }
 
-async function allRows(table, columns, apply) {
-  const out = [];
-  for (let from = 0; ; from += 1000) {
-    let q = supabaseAdmin.from(table).select(columns).range(from, from + 999);
-    if (apply) q = apply(q);
-    const { data, error } = await q;
-    if (error) throw error;
-    out.push(...(data || []));
-    if (!data || data.length < 1000) break;
-  }
-  return out;
-}
+const allRows = (table, columns) => fetchAll(() => supabaseAdmin.from(table).select(columns).order('id'));
 
 const createSettlement = async (req, res) => {
   try {

@@ -88,13 +88,18 @@ describe(`IST clock reads (process zone: ${ZONE})`, () => {
     });
 
     test('the monthly finance snapshot is taken for the IST previous month, through its last day', async () => {
-      fake.reset({ sessions: [], commission_history: [], payouts: [], expenses: [], monthly_finance_dashboard: [] });
+      // One session booked and held on that last day, one on the first day after it, in India.
+      const next = new Date(`${m.prevMonthEnd}T00:00:00Z`);
+      next.setUTCDate(next.getUTCDate() + 1);
+      const on = (n, day, price) => ({
+        id: id(n), psychologist_id: PSY, client_id: id(100), session_type: 'individual', status: 'completed', price, scheduled_date: day, created_at: `${day}T00:05:00+05:30`,
+      });
+      seedTherapist({
+        clients: [{ id: id(100), created_at: '2026-01-01T00:00:00Z' }], doctor_commissions: [], packages: [], commission_history: [], payments: [],
+        sessions: [on(200, m.prevMonthEnd, 1000), on(201, next.toISOString().slice(0, 10), 7)],
+      });
       await snapshot.runDaily();
-      const [row] = fake.rows('monthly_finance_dashboard');
-      expect({ year: row.year, month: row.month }).toEqual(m.prevMonth);
-      const read = fake.log.find((q) => q.table === 'sessions' && q.op === 'select');
-      const end = read.filters.find((f) => f.kind === 'lte');
-      expect(end.val).toBe(m.prevMonthEnd);
+      expect(fake.rows('monthly_finance_dashboard')).toEqual([expect.objectContaining({ ...m.prevMonth, total_sessions: 1, total_revenue: 1000 })]);
     });
   });
 });

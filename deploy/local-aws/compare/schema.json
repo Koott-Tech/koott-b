@@ -14928,6 +14928,17 @@
    "volatile": "v"
   },
   {
+   "name": "settle_therapist_payout",
+   "args": "p_psychologist_id uuid, p_sessions jsonb, p_tds_percent numeric, p_payout_date date, p_notes text, p_user_id uuid",
+   "returns": "jsonb",
+   "definer": false,
+   "config": [
+    "search_path=public",
+    "lock_timeout=5s"
+   ],
+   "volatile": "v"
+  },
+  {
    "name": "slot_events_tracking_since",
    "args": "",
    "returns": "timestamp with time zone",

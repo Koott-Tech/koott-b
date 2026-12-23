@@ -1,10 +1,14 @@
 /**
  * Prefer sessions.booking_created_at when the column exists (post-migration).
  * Before migration, Postgres returns 42703 — fall back to created_at everywhere.
+ *
+ * Any other failure says nothing about the column, so it is not remembered: one slow moment
+ * used to put every later finance total on created_at until a restart. { strict: true } throws
+ * it (finance: a total by the wrong date is a wrong total).
  */
 let cachedKey = null;
 
-async function getBookingTimeColumnKey(supabaseAdmin) {
+async function getBookingTimeColumnKey(supabaseAdmin, { strict = false } = {}) {
   if (cachedKey) return cachedKey;
   const { error } = await supabaseAdmin.from('sessions').select('booking_created_at').limit(1);
   if (error?.code === '42703' || String(error?.message || '').includes('booking_created_at does not exist')) {
@@ -15,9 +19,9 @@ async function getBookingTimeColumnKey(supabaseAdmin) {
     return cachedKey;
   }
   if (error) {
+    if (strict) throw error;
     console.warn('[sessions] could not probe booking_created_at:', error.message || error);
-    cachedKey = 'created_at';
-    return cachedKey;
+    return 'created_at';
   }
   cachedKey = 'booking_created_at';
   return cachedKey;

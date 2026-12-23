@@ -1,4 +1,5 @@
 const { supabaseAdmin } = require('../config/supabase');
+const { markCoupleSessions, isCoupleSession: isCouple } = require('../utils/sessionCommission');
 
 /**
  * Commission Calculation Service
@@ -18,7 +19,7 @@ async function calculateAndRecordCommission(sessionId, sessionData = null) {
     if (!session) {
       const { data, error } = await supabaseAdmin
         .from('sessions')
-        .select('id, status, price, payment_id, psychologist_id, session_type, session_count, package_id, client_id, created_at, scheduled_date')
+        .select('id, status, price, payment_id, psychologist_id, session_type, session_count, package_id, package_group_id, package_session_number, client_id, created_at, scheduled_date')
         .eq('id', sessionId)
         .single();
 
@@ -38,11 +39,12 @@ async function calculateAndRecordCommission(sessionId, sessionData = null) {
     // Free sessions (price = 0) don't need payment check
     const sessionAmount = parseFloat(session.price) || 0;
     if (sessionAmount > 0 && session.payment_id) {
-      const { data: payment } = await supabaseAdmin
+      const { data: payment, error: paymentError } = await supabaseAdmin
         .from('payments')
         .select('status')
         .eq('id', session.payment_id)
-        .single();
+        .maybeSingle();
+      if (paymentError) throw paymentError;
 
       if (!payment || payment.status !== 'success') {
         console.log(`⏭️  Skipping commission calculation for session ${sessionId} - payment not successful`);
@@ -55,11 +57,13 @@ async function calculateAndRecordCommission(sessionId, sessionData = null) {
     // Check if commission already calculated. Use limit(1), NOT single(): single() throws
     // when 2+ rows already exist (data → null), which made the guard fall through and INSERT
     // yet another duplicate. limit(1) returns the existing row(s) so a re-run is a no-op.
-    const { data: existingCommissionRows } = await supabaseAdmin
+    const { data: existingCommissionRows, error: existingError } = await supabaseAdmin
       .from('commission_history')
       .select('id')
       .eq('session_id', sessionId)
       .limit(1);
+    // Not known whether it is there: never add a second one.
+    if (existingError) throw existingError;
 
     if (existingCommissionRows && existingCommissionRows.length > 0) {
       console.log(`⏭️  Commission already calculated for session ${sessionId}`);
@@ -69,22 +73,29 @@ async function calculateAndRecordCommission(sessionId, sessionData = null) {
     // Determine session type
     const sessionTypeText = String(session.session_type || '').toLowerCase();
     const sessionCount = Math.max(1, parseInt(session.session_count, 10) || 1);
-    const isCoupleSession = sessionTypeText.includes('couple') ||
-      sessionTypeText.includes('cpl');
-    const sessionType = session.package_id || sessionCount > 1 || session.session_type === 'Package Session' || sessionTypeText.includes('package') ? 'package' : (isCoupleSession ? 'couple' : 'individual');
-    const clientId = session.client_id;
-    let packageType = 'package';
-    let isInitialCommissionSession = false;
-
     // Get doctor's commission (fixed amount per session type) including first/follow-up fields
-    const { data: commissionRecord } = await supabaseAdmin
+    const { data: commissionRows, error: commissionRecordError } = await supabaseAdmin
       .from('doctor_commissions')
       .select('commission_amount_individual, commission_amount_package, commission_percentage, commission_amounts, doctor_commission_first_session, doctor_commission_followup, doctor_commission_individual, doctor_commission_first_session_package, doctor_commission_followup_package, doctor_commission_packages')
       .eq('psychologist_id', psychologistId)
       .eq('is_active', true)
       .order('effective_from', { ascending: false })
-      .limit(1)
-      .single();
+      .limit(1);
+    if (commissionRecordError) throw commissionRecordError;
+    const commissionRecord = commissionRows?.[0] || null;
+
+    const isPackageSession = session.package_id || sessionCount > 1 || sessionTypeText.includes('package');
+    const typedCouple = sessionTypeText.includes('couple') || sessionTypeText.includes('cpl');
+    // An old Wix booking can be a couple's while its type does not say so (utils/sessionCommission).
+    // A single one without a couple rate keeps the individual rate, as finance shows it.
+    const sheet = commissionRecord?.doctor_commission_packages || {};
+    const hasCoupleRate = parseFloat(sheet.couple_session ?? sheet.cpl_session ?? commissionRecord?.doctor_commission_individual) > 0;
+    await markCoupleSessions(supabaseAdmin, [session]);
+    const isCoupleSession = typedCouple || (isCouple(session) && !!(isPackageSession || hasCoupleRate));
+    const sessionType = isPackageSession ? 'package' : (isCoupleSession ? 'couple' : 'individual');
+    const clientId = session.client_id;
+    let packageType = 'package';
+    let isInitialCommissionSession = false;
 
     // Get fixed commission amount based on session type
     let commissionAmount = 0;
@@ -93,11 +104,12 @@ async function calculateAndRecordCommission(sessionId, sessionData = null) {
       // Get package type if it's a package session
       if (sessionType === 'package' && session.package_id) {
         // Fetch package to get its type
-        const { data: packageData } = await supabaseAdmin
+        const { data: packageData, error: packageError } = await supabaseAdmin
           .from('packages')
           .select('package_type')
           .eq('id', session.package_id)
-          .single();
+          .maybeSingle();
+        if (packageError) throw packageError;
         
         if (packageData?.package_type && packageData.package_type !== 'package') {
           packageType = packageData.package_type;
@@ -141,11 +153,12 @@ async function calculateAndRecordCommission(sessionId, sessionData = null) {
     // For individuals: check if any prior paid session exists for this client.
     if (sessionType === 'package' && session.package_id && clientId) {
       // Find the earliest created_at across all sessions in this package
-      const { data: packageSessions } = await supabaseAdmin
+      const { data: packageSessions, error: packageSessionsError } = await supabaseAdmin
         .from('sessions')
         .select('id, created_at, scheduled_date')
         .eq('package_id', session.package_id)
         .eq('client_id', clientId);
+      if (packageSessionsError) throw packageSessionsError;
 
       const ordered = (packageSessions || []).sort((a, b) => {
         const aDate = new Date(a.created_at || a.scheduled_date || 0).getTime();
@@ -169,10 +182,11 @@ async function calculateAndRecordCommission(sessionId, sessionData = null) {
         priorQuery = priorQuery.lt('created_at', firstPackageCreatedAt);
       }
 
-      const { data: priorSessions } = await priorQuery.limit(1);
+      const { data: priorSessions, error: priorError } = await priorQuery.limit(1);
+      if (priorError) throw priorError;
       isInitialCommissionSession = !priorSessions || priorSessions.length === 0;
     } else if (clientId) {
-      const { data: priorSessions } = await supabaseAdmin
+      const { data: priorSessions, error: priorError } = await supabaseAdmin
         .from('sessions')
         .select('id')
         .eq('client_id', clientId)
@@ -180,6 +194,7 @@ async function calculateAndRecordCommission(sessionId, sessionData = null) {
         .neq('session_type', 'free_assessment')
         .gt('price', 0)
         .limit(1);
+      if (priorError) throw priorError;
 
       isInitialCommissionSession = !priorSessions || priorSessions.length === 0;
     }
@@ -247,11 +262,14 @@ async function calculateAndRecordCommission(sessionId, sessionData = null) {
         throw new Error(`Doctor commission not configured for ${isInitialCommissionSession ? 'initial' : 'follow-up'} package type: ${packageType}.`);
       }
       
-      // Split the doctor's commission evenly across all sessions in the package
-      const splitDoctorCommission = totalDoctorPackageCommission / (sessionCount > 0 ? sessionCount : 1);
+      // Split the doctor's commission evenly across all sessions in the package, in whole paise:
+      // the first sessions take the odd ones, so the parts add up to the amount.
+      const totalPaise = Math.round(totalDoctorPackageCommission * 100);
+      const position = Math.min(sessionCount, parseInt(session.package_session_number, 10) || sessionCount);
+      const splitDoctorCommission = (Math.floor(totalPaise / sessionCount) + (position <= totalPaise % sessionCount ? 1 : 0)) / 100;
       
       // Company commission is whatever remains of the sessionAmount
-      finalCommissionAmount = sessionAmount - splitDoctorCommission;
+      finalCommissionAmount = (Math.round(sessionAmount * 100) - Math.round(splitDoctorCommission * 100)) / 100;
     } else {
       // safe fallback
       finalCommissionAmount = Math.max(0, commissionAmount);
@@ -264,36 +282,8 @@ async function calculateAndRecordCommission(sessionId, sessionData = null) {
     let companyCommission = finalCommissionAmount;
     
     if (sessionType === 'package') {
-      // For packages, the doctor gets the exact split amount regardless of sessionAmount (even if it's 0)
-      const countMatch = String(packageType).match(/\d+/);
-      const sessionCount = countMatch ? parseInt(countMatch[0], 10) : 1;
-      let totalDoctorPackageCommission = 0;
-      
-      const doctorCommissionPackages = commissionRecord?.doctor_commission_packages || {};
-      
-      if (isInitialCommissionSession) {
-        const packageFirstSessionKey = `${packageType}_first_session`;
-        const fallbackPackageFirstSessionKey = `package_${sessionCount}_first_session`;
-        if (doctorCommissionPackages[packageFirstSessionKey] !== null && doctorCommissionPackages[packageFirstSessionKey] !== undefined) {
-          totalDoctorPackageCommission = parseFloat(doctorCommissionPackages[packageFirstSessionKey]) || 0;
-        } else if (doctorCommissionPackages[fallbackPackageFirstSessionKey] !== null && doctorCommissionPackages[fallbackPackageFirstSessionKey] !== undefined) {
-          totalDoctorPackageCommission = parseFloat(doctorCommissionPackages[fallbackPackageFirstSessionKey]) || 0;
-        } else if (commissionRecord?.doctor_commission_first_session_package !== null && commissionRecord?.doctor_commission_first_session_package !== undefined) {
-          totalDoctorPackageCommission = parseFloat(commissionRecord.doctor_commission_first_session_package) || 0;
-        }
-      } else {
-        const packageFollowupKey = `${packageType}_followup`;
-        const fallbackPackageFollowupKey = `package_${sessionCount}_followup`;
-        if (doctorCommissionPackages[packageFollowupKey] !== null && doctorCommissionPackages[packageFollowupKey] !== undefined) {
-          totalDoctorPackageCommission = parseFloat(doctorCommissionPackages[packageFollowupKey]) || 0;
-        } else if (doctorCommissionPackages[fallbackPackageFollowupKey] !== null && doctorCommissionPackages[fallbackPackageFollowupKey] !== undefined) {
-          totalDoctorPackageCommission = parseFloat(doctorCommissionPackages[fallbackPackageFollowupKey]) || 0;
-        } else if (commissionRecord?.doctor_commission_followup_package !== null && commissionRecord?.doctor_commission_followup_package !== undefined) {
-          totalDoctorPackageCommission = parseFloat(commissionRecord.doctor_commission_followup_package) || 0;
-        }
-      }
-      
-      doctorWalletAmount = totalDoctorPackageCommission / (sessionCount > 0 ? sessionCount : 1);
+      // For packages, the doctor gets the split amount regardless of sessionAmount (even if it's 0)
+      doctorWalletAmount = sessionAmount - finalCommissionAmount;
     } else {
       doctorWalletAmount = Math.max(0, sessionAmount - finalCommissionAmount);
     }
@@ -360,11 +350,8 @@ async function calculateAndRecordCommission(sessionId, sessionData = null) {
  */
 async function recalculateCommission(sessionId) {
   try {
-    // Delete existing commission records
-    await supabaseAdmin
-      .from('commission_history')
-      .delete()
-      .eq('session_id', sessionId);
+    // Delete existing commission records, never one that was already paid out
+    await require('../utils/settledSession').clearUnsettledCommission(sessionId);
 
     // Recalculate
     return await calculateAndRecordCommission(sessionId);

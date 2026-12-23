@@ -5,7 +5,7 @@ const { A: AUDIT } = require('../utils/auditActions');
 const { logClinicalRead } = require('../utils/clinicalReadAudit');
 const { privateNotesOf, splitSessionNotes, privatePartOfSessionNotes, composeSessionNotes } = require('../utils/privateNotes');
 const notesUnlock = require('../utils/notesUnlock');
-const { computeSessionDoctorWallet, resolveFirstSessionFlags } = require('../utils/sessionCommission');
+const { loadSessionMoney } = require('../services/financeMoney');
 const { getClientDisplayName } = require('../utils/sessionTitleFormatter');
 const { 
   successResponse, 
@@ -277,29 +277,18 @@ const getSessions = async (req, res) => {
       const offset = (page - 1) * limit;
       query = query.range(offset, offset + limit - 1).order('scheduled_date', { ascending: false });
 
-      // This psychologist's commission settings, fetched alongside the sessions
-      const dcPromise = supabaseAdmin
-        .from('doctor_commissions')
-        .select('commission_amount_individual, commission_amount_package, commission_amounts, doctor_commission_first_session, doctor_commission_followup, doctor_commission_first_session_package, doctor_commission_followup_package, doctor_commission_packages')
-        .eq('psychologist_id', psychologistId)
-        .eq('is_active', true)
-        .limit(1)
-        .then((r) => r, (e) => ({ data: null, error: e }));
-      const [{ data: sessions, error, count }] = await Promise.all([query, dcPromise]);
+      const { data: sessions, error, count } = await query;
 
       const enrichedRegular = (sessions || []).map((s) => ({
         ...s,
         booking_created_at: getSessionBookingCreatedAtIso(s),
       }));
 
-      // Commission history for these sessions, fetched while package info loads
-      const regularSessionIdsForCh = enrichedRegular.map(s => s.id).filter(Boolean);
-      const chPromise = regularSessionIdsForCh.length > 0
-        ? supabaseAdmin.from('commission_history')
-          .select('session_id, commission_amount, session_amount')
-          .in('session_id', regularSessionIdsForCh)
-          .then((r) => r, (e) => ({ data: null, error: e }))
-        : Promise.resolve({ data: [] });
+      // What each session pays, worked out as finance does, so the therapist sees what they will be
+      // paid (couple plans, first sessions, newest rates). Started here, while package info loads;
+      // on copies, because it marks the rows it is given.
+      const moneyRows = enrichedRegular.map((s) => ({ ...s }));
+      const moneyPromise = loadSessionMoney(moneyRows).then((money) => ({ money }), (error) => ({ error }));
 
       // Attach package info and session index (e.g. "2/3") for package sessions
       if (enrichedRegular.length > 0) {
@@ -363,23 +352,12 @@ const getSessions = async (req, res) => {
 
 
       // ── Commission: attach doctor_wallet to each regular session ──────────
-      // Priority: 1) commission_history  2) therapist_commission > 0  3) doctor_commissions rates
-      try {
-        // commission_history rows (batch) and doctor_commissions were started above
-        const commissionHistoryMap = {};
-        const { data: chRows } = await chPromise;
-        (chRows || []).forEach(r => { commissionHistoryMap[r.session_id] = r; });
-        const { data: dcRows } = await dcPromise;
-        const dc = dcRows?.[0] || null;
-
-        // Same first/follow-up rule as finance, so the therapist sees what finance will pay.
-        const firstFlags = await resolveFirstSessionFlags(supabaseAdmin, enrichedRegular);
-        enrichedRegular.forEach(s => {
-          s.doctor_wallet = computeSessionDoctorWallet(s, dc, commissionHistoryMap[s.id] || null, { isFirstSession: firstFlags.isFirstSession(s) });
-        });
-      } catch (commErr) {
-        console.warn('[psychologist/sessions] commission calc error (non-fatal):', commErr.message);
-      }
+      const { money, error: moneyError } = await moneyPromise;
+      if (moneyError) console.warn('[psychologist/sessions] commission calc error (non-fatal):', moneyError.message);
+      else enrichedRegular.forEach((s, i) => {
+        // Settled with the therapist it was with before: it pays this one nothing.
+        s.doctor_wallet = money.countsFor(moneyRows[i], psychologistId) ? money.therapist(moneyRows[i]) : 0;
+      });
       // ────────────────────────────────────────────────────────────────────────
 
       // Combine regular sessions and assessment sessions

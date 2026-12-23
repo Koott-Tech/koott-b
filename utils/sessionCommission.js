@@ -9,7 +9,33 @@
  *   1. commission_history row (most authoritative — already settled)
  *   2. therapist_commission field (manually overridden by admin)
  *   3. doctor_commissions rates (auto-calculated)
+ *
+ * Couple: the session type says so, or the row was marked by markCoupleSessions() below (an old
+ * Wix package typed only `package`, or a plan that is a couple plan). Finance screens load their
+ * rows through services/financeMoney.js, which marks them.
  */
+const { fetchAll, fetchAllByIds } = require('./fetchAll');
+const { schemaReady } = require('./schemaReady');
+
+/** Marks a commission_history row as hand-edited in the finance UI: its amounts are kept. */
+const MANUAL_COMMISSION_EDIT_TAG = 'MANUAL_COMMISSION_EDIT';
+const isManualCommission = (ch) => String(ch?.notes || '').includes(MANUAL_COMMISSION_EDIT_TAG);
+const isPaidCommission = (ch) => String(ch?.payment_status || '').toLowerCase() === 'paid';
+
+// The mark is a symbol, so it stays on copies of the row ({ ...row }) and never reaches a reply,
+// a stored row or a log.
+const COUPLE = Symbol('couple');
+const saysCouple = (text) => /couple|cpl/i.test(String(text || ''));
+const isCoupleSession = (s) => !!s && (s[COUPLE] === true || saysCouple(s.session_type));
+
+/**
+ * What the system's own ledger row of ₹0 and ₹0 says about a session without a price: nothing.
+ * They were written for package follow-ups before their share was worked out, and are for a
+ * session without a price, so the share comes from the rates. A row that is settled or was edited
+ * by hand counts as it stands.
+ */
+const isEmptyRow = (s, ch) => !!ch && !isPaidCommission(ch) && !isManualCommission(ch)
+  && !(parseFloat(ch.session_amount) > 0) && !parseFloat(ch.commission_amount) && !(parseFloat(s.price) > 0);
 
 /**
  * @param {object} session  - The session row (must include session_type, price,
@@ -25,10 +51,8 @@
  */
 function computeSessionDoctorWallet(session, dc, ch, opts) {
   const s = session || {};
-  const sessionTypeText = String(s.session_type || '').toLowerCase();
   const totalSessions = Math.max(1, parseInt(s.session_count, 10) || 1);
-  const isCoupleSession = sessionTypeText.includes('couple') ||
-    sessionTypeText.includes('cpl');
+  const isCouple = isCoupleSession(s);
 
   // A package is a session of a multi-session purchase. A catalog plan id alone is NOT enough:
   // website individual and couple bookings carry the therapist's 1-session "individual" /
@@ -39,11 +63,14 @@ function computeSessionDoctorWallet(session, dc, ch, opts) {
   // ── 1. commission_history (already settled — most authoritative) ─────────
   // commission_history stores per-session amounts (not totals), so no further
   // splitting by totalSessions is needed here.
-  if (ch) {
+  if (ch && !isEmptyRow(s, ch)) {
     const sessionAmt = parseFloat(ch.session_amount || s.price || 0);
-    const companyAmt = parseFloat(ch.commission_amount || 0);
-    const totalDoc = Math.max(0, sessionAmt - companyAmt);
-    return Math.round(totalDoc);
+    const recorded = parseFloat(ch.commission_amount || 0);
+    // A row the system wrote for a single session sold below the therapist's rate: they get the
+    // price, as below. Settled rows and amounts set by hand count as they stand.
+    const companyAmt = sessionAmt > 0 && !isPackage && !isPaidCommission(ch) && !isManualCommission(ch) ? Math.max(0, recorded) : recorded;
+    // To the paisa, as recorded: a rounded figure here differed from what was then paid.
+    return Math.max(0, Math.round((sessionAmt - companyAmt) * 100) / 100);
   }
 
   // ── 2. therapist_commission (manually set by admin) ──────────────────────
@@ -66,7 +93,7 @@ function computeSessionDoctorWallet(session, dc, ch, opts) {
 
     // Package configs store the doctor's WHOLE-package amount. Split that total
     // equally across completed package sessions, using the caller's first/follow-up hint.
-    const packageType = isCoupleSession ? `couple_package_${totalSessions}` : `package_${totalSessions}`;
+    const packageType = isCouple ? `couple_package_${totalSessions}` : `package_${totalSessions}`;
     const fallbackPackageType = `package_${totalSessions}`;
     const isFirst = opts?.isFirstSession;
     const firstKeys = [
@@ -124,7 +151,7 @@ function computeSessionDoctorWallet(session, dc, ch, opts) {
       if (Number.isFinite(chosen) && chosen >= 0) return Math.max(0, Math.round(chosen));
     }
 
-    if ((!totalPackageCommission || totalPackageCommission <= 0) && isCoupleSession) {
+    if ((!totalPackageCommission || totalPackageCommission <= 0) && isCouple) {
       const couplePerSession = parseFloat(pkgPackages.couple_session ?? pkgPackages.cpl_session ?? dc.doctor_commission_individual ?? 0);
       if (Number.isFinite(couplePerSession) && couplePerSession > 0) {
         totalPackageCommission = couplePerSession * totalSessions;
@@ -141,19 +168,25 @@ function computeSessionDoctorWallet(session, dc, ch, opts) {
     return Math.max(0, Math.round(totalPackageCommission / totalSessions));
   }
 
+  // A single session sold below the therapist's rate pays its price, so that Koott's share is
+  // not below zero (production's rule). A package pays the rate per session whatever its price.
+  // A price of ₹0 or none is not a low price (a cancelled session that was put back has ₹0, and
+  // nothing in the row tells it from one that was free): it pays what production pays, the rate
+  // for a couple and nothing for one person, unless an amount was typed (2 above).
+  const price = Math.max(0, parseFloat(s.price || 0) || 0);
+
   // Non-package: couple session
-  if (isCoupleSession) {
+  if (isCouple) {
     const pkgPackages = (dc.doctor_commission_packages && typeof dc.doctor_commission_packages === 'object')
       ? dc.doctor_commission_packages : {};
     const coupleRate = parseFloat(
       pkgPackages.couple_session ?? pkgPackages.cpl_session ?? dc.doctor_commission_individual ?? 0
     );
-    if (coupleRate > 0) return coupleRate;
+    if (coupleRate > 0) return price > 0 ? Math.min(coupleRate, price) : coupleRate;
   }
 
   // Non-package individual: must have positive price
-  const sessionAmt = parseFloat(s.price || 0);
-  if (sessionAmt <= 0) return 0;
+  if (price <= 0) return 0;
 
   // When the caller knows whether this is a first or follow-up session, pick
   // the matching rate directly. Otherwise fall back to the legacy chain which
@@ -168,12 +201,12 @@ function computeSessionDoctorWallet(session, dc, ch, opts) {
     // Legacy fallback (isFirstSession not provided)
     indRate = parseFloat(dc.doctor_commission_first_session || dc.doctor_commission_followup || 0);
   }
-  if (indRate > 0) return indRate;
+  if (indRate > 0) return Math.min(indRate, price);
 
   // Fallback: session price − individual company commission
   const pkgAmts = (dc.commission_amounts && typeof dc.commission_amounts === 'object') ? dc.commission_amounts : {};
   const companyInd = parseFloat(pkgAmts.individual ?? dc.commission_amount_individual ?? 0);
-  return Math.max(0, sessionAmt - companyInd);
+  return Math.max(0, price - companyInd);
 }
 
 /* ------------------------------------------------------------------------------------
@@ -197,16 +230,14 @@ const HISTORY_STATUSES = ['booked', 'pending', 'completed', 'rescheduled', 'resc
 
 /** client_ids imported from past contact lists (they never get the first-session rate). */
 async function getPreExistingClientIds(supabaseAdmin, clientIds) {
-  const ids = Array.from(new Set((clientIds || []).filter(Boolean)));
   const result = new Set();
-  const chunks = [];
-  for (let i = 0; i < ids.length; i += 500) chunks.push(ids.slice(i, i + 500));
-  const pages = await Promise.all(chunks.map((chunk) => supabaseAdmin
+  const rows = await fetchAllByIds(clientIds, (part) => supabaseAdmin
     .from('clients')
     .select('id, created_at')
-    .in('id', chunk)
-    .lt('created_at', PRE_EXISTING_CLIENT_CUTOFF)));
-  pages.forEach(({ data }) => (data || []).forEach((c) => result.add(c.id)));
+    .in('id', part)
+    .lt('created_at', PRE_EXISTING_CLIENT_CUTOFF)
+    .order('id'));
+  rows.forEach((c) => result.add(c.id));
   return result;
 }
 
@@ -228,6 +259,48 @@ function isPackageSessionLike(s) {
 }
 
 /**
+ * Not dropped by an empty session type, as .neq() alone would. Filter the rows again after.
+ */
+const NOT_ASSESSMENT = 'session_type.is.null,session_type.neq.free_assessment';
+
+/**
+ * Mark the couple sessions among these rows (isCoupleSession then says yes for them):
+ *
+ *   · an old Wix booking whose data says couple. Only the three short texts that say what was
+ *     booked are read from sessions.wix_payload, never the value itself: it holds personal data
+ *     and is large. A database without that column has no such bookings.
+ *   · every other session of the same purchase, so a follow-up booked in the new system is a
+ *     couple session too.
+ *
+ * Nothing is written: the stored session type stays as it is. Throws when the read fails.
+ * Rows need id, client_id and, for packages, package_group_id or package_id.
+ */
+const WIX_TYPE_TEXTS = ['bookingType', 'booking_type', 'session_type'];
+const WIX_COUPLE_COLUMNS = `id, client_id, session_type, session_count, package_id, package_group_id, ${WIX_TYPE_TEXTS.map((k, i) => `wix_type_${i}:wix_payload->>${k}`).join(', ')}`;
+const WIX_COUPLE_FILTER = WIX_TYPE_TEXTS.flatMap((k) => ['couple', 'cpl'].map((w) => `wix_payload->>${k}.ilike.*${w}*`)).join(',');
+
+async function markCoupleSessions(supabaseAdmin, sessions) {
+  const rows = (sessions || []).filter((s) => s && s.id);
+  if (!rows.length || !(await schemaReady('sessions', 'wix_payload->>bookingType', { strict: true }))) return sessions;
+  const base = () => supabaseAdmin.from('sessions').select(WIX_COUPLE_COLUMNS).or(WIX_COUPLE_FILTER).order('id');
+  const clientIds = [...new Set(rows.map((s) => s.client_id).filter(Boolean))];
+  const found = clientIds.length > 100
+    ? await fetchAll(base)
+    : [
+      ...await fetchAllByIds(clientIds, (part) => base().in('client_id', part)),
+      ...await fetchAllByIds(rows.filter((s) => !s.client_id).map((s) => s.id), (part) => base().in('id', part)),
+    ];
+  const marked = found.filter((r) => WIX_TYPE_TEXTS.some((_, i) => saysCouple(r[`wix_type_${i}`])));
+  const ids = new Set(marked.map((r) => r.id));
+  const purchases = new Set(marked.filter(isPackageSessionLike).map(purchaseKeyOf).filter(Boolean));
+  rows.forEach((s) => {
+    const key = isPackageSessionLike(s) ? purchaseKeyOf(s) : null;
+    if (ids.has(s.id) || (key && purchases.has(key))) s[COUPLE] = true;
+  });
+  return sessions;
+}
+
+/**
  * For the given sessions, load their clients' full history and work out first sessions.
  * Returns { firstSessionIds, firstPurchaseKeys, isFirstSession(session) } where
  * isFirstSession is the hint to pass to computeSessionDoctorWallet({ isFirstSession }).
@@ -237,36 +310,20 @@ async function resolveFirstSessionFlags(supabaseAdmin, sessions) {
   const firstSessionIds = new Set();
   const firstPurchaseKeys = new Set();
   if (clientIds.length) {
-    // The id-chunks are read at the same time (each chunk still pages in order), and the
-    // imported-client check runs alongside: it is only ever asked about these clients, so
-    // checking all of them instead of just those with history gives the same answers.
-    const readChunk = async (ids) => {
-      const rows = [];
-      let from = 0;
-      for (;;) {
-        const { data, error } = await supabaseAdmin
-          .from('sessions')
-          .select('id, client_id, created_at, scheduled_date, status, session_type, package_id, package_group_id, session_count')
-          .in('client_id', ids)
-          .in('status', HISTORY_STATUSES)
-          .neq('session_type', 'free_assessment')
-          .range(from, from + 999);
-        if (error) throw error;
-        rows.push(...(data || []));
-        if (!data || data.length < 1000) break;
-        from += 1000;
-      }
-      return rows;
-    };
-    const chunks = [];
-    for (let i = 0; i < clientIds.length; i += 100) chunks.push(clientIds.slice(i, i + 100));
-    const preExistingP = getPreExistingClientIds(supabaseAdmin, clientIds).then((ok) => ({ ok }), (err) => ({ err }));
-    const history = (await Promise.all(chunks.map(readChunk))).flat();
+    // The imported-client check runs alongside the history: it is only ever asked about these
+    // clients, so checking all of them gives the same answers. Either one failing fails this.
+    const [history, preExisting] = await Promise.all([
+      fetchAllByIds(clientIds, (part) => supabaseAdmin
+        .from('sessions')
+        .select('id, client_id, created_at, scheduled_date, status, session_type, package_id, package_group_id, session_count')
+        .in('client_id', part)
+        .in('status', HISTORY_STATUSES)
+        .or(NOT_ASSESSMENT)
+        .order('id')),
+      getPreExistingClientIds(supabaseAdmin, clientIds),
+    ]);
     const byClient = {};
     history.forEach((s) => { (byClient[s.client_id] = byClient[s.client_id] || []).push(s); });
-    const pre = await preExistingP;
-    if ('err' in pre) throw pre.err;
-    const preExisting = pre.ok;
     Object.entries(byClient).forEach(([clientId, list]) => {
       if (preExisting.has(clientId)) return;
       const first = list.sort((a, b) =>
@@ -293,6 +350,14 @@ async function resolveFirstSessionFlags(supabaseAdmin, sessions) {
 
 module.exports = {
   computeSessionDoctorWallet,
+  NOT_ASSESSMENT,
+  isCoupleSession,
+  markCoupleSessions,
+  COUPLE,
+  MANUAL_COMMISSION_EDIT_TAG,
+  isManualCommission,
+  isPaidCommission,
+  isEmptyRow,
   resolveFirstSessionFlags,
   getPreExistingClientIds,
   purchaseKeyOf,

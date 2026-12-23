@@ -15,13 +15,16 @@
  *   Razorpay − gross settled) · Payable to therapists (therapist share earned − paid out) ·
  *   TDS deducted on therapist payouts · Reserves = profit from the start of the books ·
  *   everything else (bank, cash, capital, loans, deposits, GST…) from balance_sheet_items.
- * All dates are IST 'YYYY-MM-DD'.
+ * All dates are IST 'YYYY-MM-DD'. A read that fails throws: a statement without its deposits or
+ * its payouts would still add up, and be wrong.
  */
 const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 const { getBookingTimeColumnKey } = require('./sessionsBookingTimeColumn');
 const { getSessionBookingCreatedIstDateString, getSessionFinanceRevenueAmount } = require('./sessionBookingCreatedAt');
-const { computeSessionDoctorWallet, resolveFirstSessionFlags } = require('./sessionCommission');
+const { fetchAll: allRows } = require('./fetchAll');
+const { isUnknownColumn } = require('./optionalColumns');
+const { loadSessionMoney } = require('../services/financeMoney');
 const { channelOf, isRazorpayExpense } = require('./paymentChannel');
 
 const STATUSES = ['booked', 'pending', 'completed', 'rescheduled', 'reschedule_requested', 'no_show', 'noshow', 'refunded', 'cancelled'];
@@ -95,41 +98,30 @@ function bookValue(a, ymd) {
 }
 
 // ---------------------------------------------------------------- loaders
-const { schemaReady } = require('./schemaReady');
+const { schemaReady, isMissing } = require('./schemaReady');
 function tableReady(table, cols = 'id') {
-  return schemaReady(table, cols); // remembered: no round trip per request
-}
-
-async function allRows(build) {
-  const out = [];
-  for (let start = 0; ; start += 1000) {
-    const { data, error } = await build().range(start, start + 999);
-    if (error) throw error;
-    out.push(...(data || []));
-    if (!data || data.length < 1000) break;
-  }
-  return out;
+  return schemaReady(table, cols, { strict: true }); // remembered: no round trip per request
 }
 
 async function loadAssets() {
   if (!(await tableReady('fixed_assets'))) return { ready: false, assets: [] };
-  const assets = await allRows(() => supabaseAdmin.from('fixed_assets').select('*').order('purchase_date', { ascending: true }));
+  const assets = await allRows(() => supabaseAdmin.from('fixed_assets').select('*').order('purchase_date', { ascending: true }).order('id'));
   return { ready: true, assets };
 }
 
 /** Sessions booked in [from, to] (from null = from the start) with revenue / refund / therapist share. */
 async function sessionLedger(fromYmd, toYmd) {
-  const col = await getBookingTimeColumnKey(supabaseAdmin);
+  const col = await getBookingTimeColumnKey(supabaseAdmin, { strict: true });
   const assessmentPsych = env.ASSESSMENT_PSYCHOLOGIST_ID || '00000000-0000-0000-0000-000000000000';
   const hi = new Date(`${toYmd}T23:59:59+05:30`); hi.setUTCDate(hi.getUTCDate() + 1);
   const lo = fromYmd ? new Date(`${fromYmd}T00:00:00+05:30`) : null;
   if (lo) lo.setUTCDate(lo.getUTCDate() - 1);
-  const cols = 'id, psychologist_id, client_id, session_type, package_id, price, scheduled_date, original_scheduled_date, status, payment_id, created_at, updated_at, completion_date, package_session_number, session_count, package_group_id, source'
+  const cols = 'id, psychologist_id, client_id, session_type, package_id, price, scheduled_date, original_scheduled_date, status, payment_id, created_at, updated_at, completion_date, package_session_number, session_count, package_group_id, therapist_commission, source'
     + (col === 'booking_created_at' ? ', booking_created_at' : '');
   const raw = await allRows(() => {
     let q = supabaseAdmin.from('sessions').select(cols)
       .not('psychologist_id', 'is', null).neq('psychologist_id', assessmentPsych)
-      .neq('session_type', 'free_assessment').in('status', STATUSES);
+      .in('status', STATUSES);
     if (col === 'booking_created_at') {
       // No booking date saved → its created date counts (same rule as the dashboard).
       const range = (c) => [lo && `${c}.gte.${lo.toISOString()}`, `${c}.lte.${hi.toISOString()}`].filter(Boolean).join(',');
@@ -142,36 +134,32 @@ async function sessionLedger(fromYmd, toYmd) {
   });
   const sessions = raw.filter((s) => {
     const d = getSessionBookingCreatedIstDateString(s);
-    return d && d <= toYmd && (!fromYmd || d >= fromYmd);
+    return s.session_type !== 'free_assessment' && d && d <= toYmd && (!fromYmd || d >= fromYmd);
   });
   if (!sessions.length) return { revenue: 0, refunds: 0, therapist: 0, count: 0 };
 
-  const psychIds = [...new Set(sessions.map((s) => s.psychologist_id))];
-  const completedIds = sessions.filter((s) => s.status === 'completed').map((s) => s.id);
-  const chunk = (arr, n = 100) => { const o = []; for (let i = 0; i < arr.length; i += n) o.push(arr.slice(i, i + n)); return o; };
-  const [rates, history, flags] = await Promise.all([
-    Promise.all(chunk(psychIds).map((ids) => supabaseAdmin.from('doctor_commissions')
-      .select('psychologist_id, commission_amounts, commission_amount_individual, commission_amount_package, doctor_commission_first_session, doctor_commission_followup, doctor_commission_individual, doctor_commission_first_session_package, doctor_commission_followup_package, doctor_commission_packages, effective_from')
-      .eq('is_active', true).in('psychologist_id', ids).order('effective_from', { ascending: false }))),
-    Promise.all(chunk(completedIds).map((ids) => supabaseAdmin.from('commission_history')
-      .select('session_id, commission_amount, session_amount, payment_status').in('session_id', ids))),
-    resolveFirstSessionFlags(supabaseAdmin, sessions),
-  ]);
-  const rateBy = {};
-  rates.forEach((r) => (r.data || []).forEach((c) => { if (!rateBy[c.psychologist_id]) rateBy[c.psychologist_id] = c; }));
-  const histBy = {};
-  history.forEach((r) => (r.data || []).forEach((h) => { histBy[h.session_id] = h; }));
+  const pays = (s) => s.status !== 'refunded' && s.status !== 'cancelled'; // else no one is paid for it
+  const money = await loadSessionMoney(sessions.filter(pays));
 
   let revenue = 0; let refunds = 0; let therapist = 0;
   for (const s of sessions) {
     const price = getSessionFinanceRevenueAmount(s);
     const refunded = s.status === 'refunded' || (s.status === 'cancelled' && parseFloat(s.price || 0) > 0);
     revenue += price;
-    if (refunded) { refunds += price; continue; }
-    const ch = s.status === 'completed' ? (histBy[s.id] || null) : null;
-    therapist += computeSessionDoctorWallet(s, rateBy[s.psychologist_id] || null, ch, { isFirstSession: flags.isFirstSession(s) });
+    if (refunded) refunds += price;
+    if (pays(s)) therapist += money.therapist(s);
   }
   return { revenue, refunds, therapist, count: sessions.length };
+}
+
+/** The headings finance chose per category (pl_group: SQL 0029; none before it). */
+async function expenseCategories() {
+  const read = (columns) => allRows(() => supabaseAdmin.from('expense_categories').select(columns).order('id'));
+  try { return await read('id, name, pl_group'); } catch (error) {
+    if (isMissing(error) && !isUnknownColumn(error)) return []; // no such table: headings are guessed
+    if (!isUnknownColumn(error)) throw error;
+    return read('id, name');
+  }
 }
 
 async function expenseLedger(fromYmd, toYmd, capitalizedIdsOrPromise) {
@@ -179,13 +167,13 @@ async function expenseLedger(fromYmd, toYmd, capitalizedIdsOrPromise) {
     allRows(() => {
       let q = supabaseAdmin.from('expenses').select('id, date, category, custom_category, amount, total_amount, approval_status').eq('approval_status', 'approved').lte('date', toYmd);
       if (fromYmd) q = q.gte('date', fromYmd);
-      return q;
+      return q.order('id');
     }),
-    supabaseAdmin.from('expense_categories').select('name, pl_group').then((r) => (r.error ? supabaseAdmin.from('expense_categories').select('name') : r)),
+    expenseCategories(),
     Promise.resolve(capitalizedIdsOrPromise),
   ]);
   const override = {};
-  (cats.data || []).forEach((c) => { override[String(c.name).toLowerCase()] = c.pl_group || null; });
+  cats.forEach((c) => { override[String(c.name).toLowerCase()] = c.pl_group || null; });
   const groups = {}; let total = 0; let capitalized = 0;
   for (const e of rows) {
     const amt = parseFloat(e.total_amount || e.amount || 0) || 0;
@@ -204,8 +192,8 @@ async function incomeLedger(fromYmd, toYmd) {
   const rows = await allRows(() => {
     let q = supabaseAdmin.from('income_entries').select('*').lte('date', toYmd);
     if (fromYmd) q = q.gte('date', fromYmd);
-    return q;
-  }).catch(() => []);
+    return q.order('id');
+  });
   const bySource = {}; let total = 0;
   for (const r of rows) {
     const amt = parseFloat(r.amount || 0) || 0;
@@ -277,7 +265,7 @@ const SECTIONS = ['cash_bank', 'current_asset', 'non_current_asset', 'current_li
 
 async function manualItemsAsOf(asOf) {
   if (!(await tableReady('balance_sheet_items'))) return { ready: false, bySection: {} };
-  const rows = await allRows(() => supabaseAdmin.from('balance_sheet_items').select('*').lte('as_of', asOf).order('as_of', { ascending: false }));
+  const rows = await allRows(() => supabaseAdmin.from('balance_sheet_items').select('*').lte('as_of', asOf).order('as_of', { ascending: false }).order('id'));
   const latest = new Map();
   for (const r of rows) {
     const k = `${r.section}|${String(r.name).trim().toLowerCase()}`;
@@ -291,9 +279,11 @@ async function manualItemsAsOf(asOf) {
 
 async function razorpayReceivable(asOf) {
   const [payments, settlements] = await Promise.all([
-    allRows(() => supabaseAdmin.from('payments').select('id, amount, status, payment_channel, payment_method, provider, razorpay_order_id, razorpay_payment_id, completed_at, created_at'))
-      .catch(() => allRows(() => supabaseAdmin.from('payments').select('id, amount, status, payment_method, provider, razorpay_order_id, razorpay_payment_id, completed_at, created_at'))),
-    allRows(() => supabaseAdmin.from('expenses').select('id, date, category, custom_category, settlement_gross, approval_status').lte('date', asOf)).catch(() => []),
+    schemaReady('payments', 'payment_channel', { strict: true }).then((ready) => allRows(() => supabaseAdmin.from('payments')
+      .select(`id, amount, status, ${ready ? 'payment_channel, ' : ''}payment_method, provider, razorpay_order_id, razorpay_payment_id, completed_at, created_at`).order('id'))),
+    schemaReady('expenses', 'settlement_gross', { strict: true }).then((ready) => (ready
+      ? allRows(() => supabaseAdmin.from('expenses').select('id, date, category, custom_category, settlement_gross, approval_status').lte('date', asOf).order('id'))
+      : [])),
   ]);
   const ist = (iso) => (iso ? new Date(Date.parse(iso) + 330 * 60000).toISOString().slice(0, 10) : null);
   const collected = payments
@@ -307,7 +297,7 @@ async function razorpayReceivable(asOf) {
 }
 
 async function therapistPayouts(asOf) {
-  const rows = await allRows(() => supabaseAdmin.from('payouts').select('net_payout, tds_amount, status, payout_date').lte('payout_date', asOf)).catch(() => []);
+  const rows = await allRows(() => supabaseAdmin.from('payouts').select('id, net_payout, tds_amount, status, payout_date').lte('payout_date', asOf).order('id'));
   let paid = 0; let tds = 0;
   for (const p of rows) {
     if (String(p.status || '').toLowerCase() !== 'paid') continue;
@@ -328,7 +318,7 @@ async function balanceSheet(asOf) {
     manualItemsAsOf(asOf),
     razorpayReceivable(asOf),
     therapistPayouts(asOf),
-    depositedUpTo(asOf).catch(() => 0),
+    depositedUpTo(asOf),
   ]);
   const earned = pl.expenses.therapist_fees; // therapist share of everything booked to date
   const live = assetsRes.assets.filter((a) => a.purchase_date <= asOf && !(a.disposed_date && a.disposed_date <= asOf));
