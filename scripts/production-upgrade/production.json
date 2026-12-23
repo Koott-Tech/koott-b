@@ -1,0 +1,1991 @@
+{
+ "taken_at": {
+  "structure": "2026-12-22T08:41:54.673918+00:00",
+  "defaults": "2026-12-23T05:55:10.46235+00:00"
+ },
+ "sort_order": {
+  "provider": "i",
+  "locale": "en-US",
+  "encoding": "UTF8"
+ },
+ "tables": [
+  {
+   "name": "account_lockouts",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "email text not null",
+    "ip text",
+    "failed_attempts integer not null",
+    "locked_until timestamp with time zone",
+    "last_failed_at timestamp with time zone",
+    "created_at timestamp with time zone not null",
+    "updated_at timestamp with time zone not null"
+   ]
+  },
+  {
+   "name": "assessment_sessions",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "client_id uuid",
+    "psychologist_id uuid",
+    "assessment_title text",
+    "status text",
+    "scheduled_date date",
+    "scheduled_time text",
+    "amount numeric",
+    "notes text",
+    "created_at timestamp with time zone not null",
+    "updated_at timestamp with time zone not null"
+   ]
+  },
+  {
+   "name": "assessment_submissions",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "assessment text not null",
+    "partner text",
+    "couple_code text",
+    "name text not null",
+    "email text",
+    "phone text",
+    "dob text",
+    "sex text",
+    "address text",
+    "assessment_date text",
+    "answers jsonb not null",
+    "scores jsonb",
+    "consent jsonb",
+    "created_at timestamp with time zone not null"
+   ]
+  },
+  {
+   "name": "audit_logs",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "user_id uuid",
+    "user_email text",
+    "user_role text",
+    "action text",
+    "resource text",
+    "resource_id text",
+    "endpoint text",
+    "method text",
+    "details jsonb",
+    "ip text",
+    "user_agent text",
+    "created_at timestamp with time zone not null",
+    "ip_address text",
+    "timestamp timestamp with time zone not null"
+   ]
+  },
+  {
+   "name": "availability",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "psychologist_id uuid",
+    "date date",
+    "time_slot text",
+    "is_available boolean",
+    "source text",
+    "created_at timestamp with time zone not null",
+    "updated_at timestamp with time zone not null",
+    "time_slots jsonb"
+   ]
+  },
+  {
+   "name": "client_packages",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "client_id uuid",
+    "package_id uuid",
+    "remaining_sessions integer",
+    "status text",
+    "created_at timestamp with time zone not null",
+    "updated_at timestamp with time zone not null"
+   ]
+  },
+  {
+   "name": "clients",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "user_id uuid",
+    "email text",
+    "google_id text",
+    "first_name text",
+    "last_name text",
+    "phone_number text",
+    "child_name text",
+    "child_age integer",
+    "client_message text",
+    "terms_accepted boolean",
+    "therapy_agreement_accepted boolean",
+    "created_at timestamp with time zone not null",
+    "updated_at timestamp with time zone not null",
+    "sex text",
+    "pronouns text",
+    "age integer",
+    "age_group text",
+    "location text",
+    "partner_age_group text",
+    "partner_sex text",
+    "partner_location text"
+   ]
+  },
+  {
+   "name": "commission_history",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "psychologist_id uuid",
+    "session_id uuid",
+    "payment_id uuid",
+    "amount numeric",
+    "commission_amount numeric",
+    "commission_rate numeric",
+    "status text",
+    "notes text",
+    "created_at timestamp with time zone not null",
+    "updated_at timestamp with time zone not null",
+    "session_amount numeric(12,2)",
+    "payment_status text"
+   ]
+  },
+  {
+   "name": "conversations",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "client_id uuid",
+    "psychologist_id uuid",
+    "session_id uuid",
+    "created_at timestamp with time zone not null",
+    "updated_at timestamp with time zone not null"
+   ]
+  },
+  {
+   "name": "doctor_commissions",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "psychologist_id uuid",
+    "period_start date",
+    "period_end date",
+    "gross_amount numeric",
+    "commission_amount numeric",
+    "net_amount numeric",
+    "status text",
+    "created_at timestamp with time zone not null",
+    "updated_at timestamp with time zone not null",
+    "effective_from date",
+    "effective_to date",
+    "is_active boolean not null",
+    "notes text",
+    "commission_percentage numeric(10,2) not null",
+    "commission_amount_individual numeric(12,2)",
+    "commission_amount_package numeric(12,2)",
+    "commission_amounts jsonb not null",
+    "doctor_commission_first_session numeric(12,2)",
+    "doctor_commission_followup numeric(12,2)",
+    "doctor_commission_individual numeric(12,2)",
+    "doctor_commission_first_session_package numeric(12,2)",
+    "doctor_commission_followup_package numeric(12,2)",
+    "doctor_commission_packages jsonb not null",
+    "created_by uuid"
+   ]
+  },
+  {
+   "name": "email_verifications",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "user_id uuid",
+    "email text",
+    "otp text",
+    "expires_at timestamp with time zone",
+    "verified_at timestamp with time zone",
+    "attempts integer",
+    "created_at timestamp with time zone not null",
+    "updated_at timestamp with time zone not null"
+   ]
+  },
+  {
+   "name": "event_pages",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "slug text",
+    "title text",
+    "content jsonb",
+    "is_published boolean",
+    "created_at timestamp with time zone not null",
+    "updated_at timestamp with time zone not null"
+   ]
+  },
+  {
+   "name": "event_registrations",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "event_slug text",
+    "name text",
+    "email text",
+    "phone text",
+    "status text",
+    "metadata jsonb",
+    "created_at timestamp with time zone not null",
+    "updated_at timestamp with time zone not null",
+    "attendance_status text"
+   ]
+  },
+  {
+   "name": "expense_categories",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "name text not null",
+    "description text",
+    "parent_category_id uuid",
+    "is_active boolean not null",
+    "created_at timestamp with time zone not null",
+    "updated_at timestamp with time zone not null"
+   ]
+  },
+  {
+   "name": "expenses",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "title text",
+    "description text",
+    "amount numeric(12,2) not null",
+    "category text",
+    "expense_type text not null",
+    "subscription_id uuid",
+    "expense_date date",
+    "status text not null",
+    "approved_by uuid",
+    "approved_at timestamp with time zone",
+    "created_by uuid",
+    "created_at timestamp with time zone not null",
+    "updated_at timestamp with time zone not null",
+    "approval_status text",
+    "date date",
+    "custom_category text",
+    "total_amount numeric(12,2) not null",
+    "payment_method text",
+    "vendor_supplier text",
+    "receipt_url text",
+    "reference_number text",
+    "notes text",
+    "is_recurring boolean not null",
+    "recurring_frequency text"
+   ]
+  },
+  {
+   "name": "finance_salary_employees",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "employee_id text not null",
+    "name text not null",
+    "email text",
+    "designation text",
+    "location text",
+    "is_active boolean not null",
+    "created_at timestamp with time zone not null",
+    "updated_at timestamp with time zone not null"
+   ]
+  },
+  {
+   "name": "free_assessment_date_configs",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "date date",
+    "is_enabled boolean",
+    "max_slots integer",
+    "notes text",
+    "created_at timestamp with time zone not null",
+    "updated_at timestamp with time zone not null",
+    "is_active boolean",
+    "time_slots jsonb"
+   ]
+  },
+  {
+   "name": "free_assessments",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "client_id uuid",
+    "psychologist_id uuid",
+    "scheduled_date date",
+    "scheduled_time text",
+    "status text",
+    "notes text",
+    "created_at timestamp with time zone not null",
+    "updated_at timestamp with time zone not null"
+   ]
+  },
+  {
+   "name": "income",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "title text",
+    "description text",
+    "amount numeric(12,2) not null",
+    "source text",
+    "income_date date",
+    "status text not null",
+    "created_by uuid",
+    "created_at timestamp with time zone not null",
+    "updated_at timestamp with time zone not null"
+   ]
+  },
+  {
+   "name": "income_entries",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "date date",
+    "income_source text not null",
+    "description text",
+    "amount numeric(12,2) not null",
+    "payment_method text",
+    "reference_number text",
+    "notes text",
+    "created_by uuid",
+    "created_at timestamp with time zone not null",
+    "updated_at timestamp with time zone not null"
+   ]
+  },
+  {
+   "name": "income_sources",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "name text not null",
+    "description text",
+    "is_auto_calculated boolean not null",
+    "is_active boolean not null",
+    "created_at timestamp with time zone not null",
+    "updated_at timestamp with time zone not null"
+   ]
+  },
+  {
+   "name": "job_locks",
+   "rls": true,
+   "columns": [
+    "job_name text not null",
+    "locked_until timestamp with time zone not null",
+    "locked_by text",
+    "updated_at timestamp with time zone not null"
+   ]
+  },
+  {
+   "name": "messages",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "conversation_id uuid",
+    "sender_id uuid",
+    "sender_role text",
+    "content text",
+    "is_read boolean",
+    "created_at timestamp with time zone not null",
+    "updated_at timestamp with time zone not null"
+   ]
+  },
+  {
+   "name": "monthly_finance_dashboard",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "year integer not null",
+    "month integer not null",
+    "total_sessions integer not null",
+    "pending_sessions integer not null",
+    "completed_sessions integer not null",
+    "rescheduled_sessions integer not null",
+    "reschedule_requested_sessions integer not null",
+    "no_show_sessions integer not null",
+    "upcoming_sessions integer not null",
+    "total_revenue numeric(14,2) not null",
+    "total_company_commission numeric(14,2) not null",
+    "total_doctor_wallet numeric(14,2) not null",
+    "pending_payout numeric(14,2) not null",
+    "payout_received numeric(14,2) not null",
+    "total_expenses numeric(14,2) not null",
+    "net_profit numeric(14,2) not null",
+    "active_doctors integer not null",
+    "snapshot_locked boolean not null",
+    "last_updated_at timestamp with time zone not null",
+    "created_at timestamp with time zone not null",
+    "updated_at timestamp with time zone not null"
+   ]
+  },
+  {
+   "name": "notifications",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "user_id uuid",
+    "client_id uuid",
+    "psychologist_id uuid",
+    "type text",
+    "title text",
+    "message text",
+    "is_read boolean",
+    "metadata jsonb",
+    "created_at timestamp with time zone not null",
+    "updated_at timestamp with time zone not null"
+   ]
+  },
+  {
+   "name": "packages",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "psychologist_id uuid",
+    "name text",
+    "package_type text",
+    "description text",
+    "session_count integer",
+    "price numeric",
+    "is_active boolean",
+    "created_at timestamp with time zone not null",
+    "updated_at timestamp with time zone not null"
+   ]
+  },
+  {
+   "name": "payments",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "client_id uuid",
+    "session_id uuid",
+    "amount numeric",
+    "currency text",
+    "status text",
+    "provider text",
+    "provider_payment_id text",
+    "provider_order_id text",
+    "payment_method text",
+    "paid_at timestamp with time zone",
+    "notes text",
+    "created_at timestamp with time zone not null",
+    "updated_at timestamp with time zone not null",
+    "razorpay_order_id text",
+    "completed_at timestamp with time zone",
+    "package_id uuid",
+    "psychologist_id uuid",
+    "razorpay_params jsonb",
+    "receipt_url text"
+   ]
+  },
+  {
+   "name": "payouts",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "psychologist_id uuid not null",
+    "payout_date date not null",
+    "total_commission numeric(12,2) not null",
+    "tds_amount numeric(12,2) not null",
+    "tds_percentage numeric(5,2) not null",
+    "net_payout numeric(12,2) not null",
+    "payment_method text",
+    "status text not null",
+    "processed_by uuid",
+    "processed_at timestamp with time zone",
+    "notes text",
+    "created_by uuid",
+    "created_at timestamp with time zone not null",
+    "updated_at timestamp with time zone not null"
+   ]
+  },
+  {
+   "name": "psychologist_recurring_blocks",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "psychologist_id uuid",
+    "day_of_week integer",
+    "start_time text",
+    "end_time text",
+    "reason text",
+    "is_active boolean",
+    "created_at timestamp with time zone not null",
+    "updated_at timestamp with time zone not null"
+   ]
+  },
+  {
+   "name": "psychologists",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "email text",
+    "password_hash text",
+    "first_name text",
+    "last_name text",
+    "phone text",
+    "area_of_expertise text",
+    "description text",
+    "experience_years integer",
+    "profile_picture_url text",
+    "google_calendar_credentials jsonb",
+    "child_specialist_enabled boolean",
+    "child_specialist_pricing jsonb",
+    "created_at timestamp with time zone not null",
+    "updated_at timestamp with time zone not null",
+    "designation text",
+    "cover_image_url text",
+    "private_note_password_hash text",
+    "wix_staff_id text"
+   ]
+  },
+  {
+   "name": "receipts",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "session_id uuid",
+    "client_id uuid",
+    "payment_id uuid",
+    "receipt_number text",
+    "amount numeric",
+    "currency text",
+    "issued_at timestamp with time zone",
+    "pdf_url text",
+    "created_at timestamp with time zone not null",
+    "updated_at timestamp with time zone not null"
+   ]
+  },
+  {
+   "name": "revoked_tokens",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "token_hash text",
+    "expires_at timestamp with time zone",
+    "reason text",
+    "created_at timestamp with time zone not null"
+   ]
+  },
+  {
+   "name": "revoked_users",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "user_id uuid",
+    "reason text",
+    "revoked_at timestamp with time zone not null",
+    "created_at timestamp with time zone not null",
+    "expires_at timestamp with time zone"
+   ]
+  },
+  {
+   "name": "security_logs",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "level text",
+    "event text",
+    "user_id uuid",
+    "email text",
+    "ip text",
+    "user_agent text",
+    "details jsonb",
+    "created_at timestamp with time zone not null",
+    "timestamp timestamp with time zone"
+   ]
+  },
+  {
+   "name": "sessions",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "client_id uuid",
+    "psychologist_id uuid",
+    "package_id uuid",
+    "session_type text",
+    "status text",
+    "scheduled_date date",
+    "scheduled_time text",
+    "original_scheduled_date date",
+    "original_scheduled_time text",
+    "google_meet_link text",
+    "google_meet_join_url text",
+    "google_meet_start_url text",
+    "google_calendar_link text",
+    "notes text",
+    "summary text",
+    "summary_notes text",
+    "report text",
+    "completion_date date",
+    "feedback text",
+    "rating integer",
+    "client_feedback text",
+    "price numeric",
+    "amount numeric",
+    "created_at timestamp with time zone not null",
+    "updated_at timestamp with time zone not null",
+    "source text",
+    "wix_booking_id text",
+    "wix_payload jsonb",
+    "locally_modified boolean",
+    "therapist_commission numeric",
+    "package_group_id uuid",
+    "package_session_number integer",
+    "session_count integer",
+    "payment_id uuid",
+    "session_summary text",
+    "session_notes text",
+    "wix_order_number text",
+    "booking_created_at timestamp with time zone",
+    "notified_at timestamp with time zone",
+    "google_calendar_event_id text",
+    "reminder_sent boolean not null",
+    "is_first_session boolean",
+    "payment_verified boolean",
+    "payment_verified_at timestamp with time zone",
+    "original_psychologist_id uuid",
+    "google_calendar_id text",
+    "email_sent_at timestamp with time zone",
+    "whatsapp_sent_at timestamp with time zone",
+    "email_error text",
+    "whatsapp_error text",
+    "notification_alert_sent boolean not null",
+    "condition text",
+    "client_status text",
+    "to_operation text",
+    "operation_update text",
+    "client_response text",
+    "whatsapp_retry_count integer not null",
+    "concern_duration text",
+    "therapy_trigger text",
+    "therapy_awareness text",
+    "tried_therapy_before text",
+    "therapy_hesitation text",
+    "client_opening_statement text",
+    "sheet_synced_at timestamp with time zone",
+    "therapist_session_sequence text",
+    "emergency_contact text"
+   ]
+  },
+  {
+   "name": "slot_locks",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "psychologist_id uuid",
+    "date date",
+    "time_slot text",
+    "lock_key text",
+    "order_id text",
+    "expires_at timestamp with time zone",
+    "status text",
+    "created_at timestamp with time zone not null",
+    "updated_at timestamp with time zone not null",
+    "slot_expires_at timestamp with time zone"
+   ]
+  },
+  {
+   "name": "therapist_sheets",
+   "rls": true,
+   "columns": [
+    "psychologist_id uuid not null",
+    "spreadsheet_id text not null",
+    "created_at timestamp with time zone not null",
+    "updated_at timestamp with time zone not null"
+   ]
+  },
+  {
+   "name": "user_interaction_logs",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "hashed_identifier text",
+    "user_id text",
+    "user_role text",
+    "action text not null",
+    "status text",
+    "details jsonb",
+    "error_message text",
+    "error_code text",
+    "created_at timestamp with time zone not null"
+   ]
+  },
+  {
+   "name": "user_sessions",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "user_id uuid",
+    "token_hash text",
+    "ip text",
+    "user_agent text",
+    "last_seen_at timestamp with time zone",
+    "expires_at timestamp with time zone",
+    "is_active boolean",
+    "created_at timestamp with time zone not null",
+    "updated_at timestamp with time zone not null"
+   ]
+  },
+  {
+   "name": "users",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "email text not null",
+    "password_hash text",
+    "role text not null",
+    "is_active boolean not null",
+    "profile_picture_url text",
+    "google_id text",
+    "created_at timestamp with time zone not null",
+    "updated_at timestamp with time zone not null"
+   ]
+  },
+  {
+   "name": "wix_bookings",
+   "rls": true,
+   "columns": [
+    "id uuid not null",
+    "wix_booking_id text not null",
+    "wix_session_id text",
+    "schedule_id text",
+    "service_id text",
+    "contact_id text",
+    "status text",
+    "title text",
+    "therapist_name text",
+    "tags jsonb",
+    "start_time timestamp with time zone",
+    "end_time timestamp with time zone",
+    "client_first_name text",
+    "client_last_name text",
+    "client_full_name text",
+    "client_email text",
+    "client_phone text",
+    "price text",
+    "currency text",
+    "location text",
+    "payload jsonb not null",
+    "synced_at timestamp with time zone not null",
+    "created_at timestamp with time zone not null",
+    "updated_at timestamp with time zone not null",
+    "session_type text",
+    "session_count integer",
+    "locally_modified boolean",
+    "package_group_id uuid",
+    "package_session_number integer",
+    "wix_order_id text",
+    "wix_order_number text",
+    "package_parent_booking_id text",
+    "session_index integer",
+    "wix_staff_id text",
+    "wix_order_enriched_at timestamp with time zone"
+   ]
+  }
+ ],
+ "defaults": [
+  {
+   "table": "account_lockouts",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "account_lockouts",
+   "column": "failed_attempts",
+   "default": "0"
+  },
+  {
+   "table": "account_lockouts",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "account_lockouts",
+   "column": "updated_at",
+   "default": "now()"
+  },
+  {
+   "table": "assessment_sessions",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "assessment_sessions",
+   "column": "status",
+   "default": "'booked'::text"
+  },
+  {
+   "table": "assessment_sessions",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "assessment_sessions",
+   "column": "updated_at",
+   "default": "now()"
+  },
+  {
+   "table": "assessment_submissions",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "assessment_submissions",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "audit_logs",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "audit_logs",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "audit_logs",
+   "column": "timestamp",
+   "default": "now()"
+  },
+  {
+   "table": "availability",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "availability",
+   "column": "is_available",
+   "default": "true"
+  },
+  {
+   "table": "availability",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "availability",
+   "column": "updated_at",
+   "default": "now()"
+  },
+  {
+   "table": "availability",
+   "column": "time_slots",
+   "default": "'[]'::jsonb"
+  },
+  {
+   "table": "client_packages",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "client_packages",
+   "column": "remaining_sessions",
+   "default": "0"
+  },
+  {
+   "table": "client_packages",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "client_packages",
+   "column": "updated_at",
+   "default": "now()"
+  },
+  {
+   "table": "clients",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "clients",
+   "column": "terms_accepted",
+   "default": "false"
+  },
+  {
+   "table": "clients",
+   "column": "therapy_agreement_accepted",
+   "default": "false"
+  },
+  {
+   "table": "clients",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "clients",
+   "column": "updated_at",
+   "default": "now()"
+  },
+  {
+   "table": "commission_history",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "commission_history",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "commission_history",
+   "column": "updated_at",
+   "default": "now()"
+  },
+  {
+   "table": "commission_history",
+   "column": "payment_status",
+   "default": "'pending'::text"
+  },
+  {
+   "table": "conversations",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "conversations",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "conversations",
+   "column": "updated_at",
+   "default": "now()"
+  },
+  {
+   "table": "doctor_commissions",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "doctor_commissions",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "doctor_commissions",
+   "column": "updated_at",
+   "default": "now()"
+  },
+  {
+   "table": "doctor_commissions",
+   "column": "effective_from",
+   "default": "CURRENT_DATE"
+  },
+  {
+   "table": "doctor_commissions",
+   "column": "is_active",
+   "default": "true"
+  },
+  {
+   "table": "doctor_commissions",
+   "column": "commission_percentage",
+   "default": "0"
+  },
+  {
+   "table": "doctor_commissions",
+   "column": "commission_amounts",
+   "default": "'{}'::jsonb"
+  },
+  {
+   "table": "doctor_commissions",
+   "column": "doctor_commission_packages",
+   "default": "'{}'::jsonb"
+  },
+  {
+   "table": "email_verifications",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "email_verifications",
+   "column": "attempts",
+   "default": "0"
+  },
+  {
+   "table": "email_verifications",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "email_verifications",
+   "column": "updated_at",
+   "default": "now()"
+  },
+  {
+   "table": "event_pages",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "event_pages",
+   "column": "is_published",
+   "default": "false"
+  },
+  {
+   "table": "event_pages",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "event_pages",
+   "column": "updated_at",
+   "default": "now()"
+  },
+  {
+   "table": "event_registrations",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "event_registrations",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "event_registrations",
+   "column": "updated_at",
+   "default": "now()"
+  },
+  {
+   "table": "event_registrations",
+   "column": "attendance_status",
+   "default": "'pending'::text"
+  },
+  {
+   "table": "expense_categories",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "expense_categories",
+   "column": "is_active",
+   "default": "true"
+  },
+  {
+   "table": "expense_categories",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "expense_categories",
+   "column": "updated_at",
+   "default": "now()"
+  },
+  {
+   "table": "expenses",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "expenses",
+   "column": "amount",
+   "default": "0"
+  },
+  {
+   "table": "expenses",
+   "column": "expense_type",
+   "default": "'additional'::text"
+  },
+  {
+   "table": "expenses",
+   "column": "status",
+   "default": "'pending'::text"
+  },
+  {
+   "table": "expenses",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "expenses",
+   "column": "updated_at",
+   "default": "now()"
+  },
+  {
+   "table": "expenses",
+   "column": "approval_status",
+   "default": "'pending'::text"
+  },
+  {
+   "table": "expenses",
+   "column": "total_amount",
+   "default": "0"
+  },
+  {
+   "table": "expenses",
+   "column": "is_recurring",
+   "default": "false"
+  },
+  {
+   "table": "finance_salary_employees",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "finance_salary_employees",
+   "column": "location",
+   "default": "left out"
+  },
+  {
+   "table": "finance_salary_employees",
+   "column": "is_active",
+   "default": "true"
+  },
+  {
+   "table": "finance_salary_employees",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "finance_salary_employees",
+   "column": "updated_at",
+   "default": "now()"
+  },
+  {
+   "table": "free_assessment_date_configs",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "free_assessment_date_configs",
+   "column": "is_enabled",
+   "default": "true"
+  },
+  {
+   "table": "free_assessment_date_configs",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "free_assessment_date_configs",
+   "column": "updated_at",
+   "default": "now()"
+  },
+  {
+   "table": "free_assessment_date_configs",
+   "column": "is_active",
+   "default": "true"
+  },
+  {
+   "table": "free_assessments",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "free_assessments",
+   "column": "status",
+   "default": "'booked'::text"
+  },
+  {
+   "table": "free_assessments",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "free_assessments",
+   "column": "updated_at",
+   "default": "now()"
+  },
+  {
+   "table": "income",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "income",
+   "column": "amount",
+   "default": "0"
+  },
+  {
+   "table": "income",
+   "column": "status",
+   "default": "'received'::text"
+  },
+  {
+   "table": "income",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "income",
+   "column": "updated_at",
+   "default": "now()"
+  },
+  {
+   "table": "income_entries",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "income_entries",
+   "column": "amount",
+   "default": "0"
+  },
+  {
+   "table": "income_entries",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "income_entries",
+   "column": "updated_at",
+   "default": "now()"
+  },
+  {
+   "table": "income_sources",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "income_sources",
+   "column": "is_auto_calculated",
+   "default": "false"
+  },
+  {
+   "table": "income_sources",
+   "column": "is_active",
+   "default": "true"
+  },
+  {
+   "table": "income_sources",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "income_sources",
+   "column": "updated_at",
+   "default": "now()"
+  },
+  {
+   "table": "job_locks",
+   "column": "locked_until",
+   "default": "now()"
+  },
+  {
+   "table": "job_locks",
+   "column": "updated_at",
+   "default": "now()"
+  },
+  {
+   "table": "messages",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "messages",
+   "column": "is_read",
+   "default": "false"
+  },
+  {
+   "table": "messages",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "messages",
+   "column": "updated_at",
+   "default": "now()"
+  },
+  {
+   "table": "monthly_finance_dashboard",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "monthly_finance_dashboard",
+   "column": "total_sessions",
+   "default": "0"
+  },
+  {
+   "table": "monthly_finance_dashboard",
+   "column": "pending_sessions",
+   "default": "0"
+  },
+  {
+   "table": "monthly_finance_dashboard",
+   "column": "completed_sessions",
+   "default": "0"
+  },
+  {
+   "table": "monthly_finance_dashboard",
+   "column": "rescheduled_sessions",
+   "default": "0"
+  },
+  {
+   "table": "monthly_finance_dashboard",
+   "column": "reschedule_requested_sessions",
+   "default": "0"
+  },
+  {
+   "table": "monthly_finance_dashboard",
+   "column": "no_show_sessions",
+   "default": "0"
+  },
+  {
+   "table": "monthly_finance_dashboard",
+   "column": "upcoming_sessions",
+   "default": "0"
+  },
+  {
+   "table": "monthly_finance_dashboard",
+   "column": "total_revenue",
+   "default": "0"
+  },
+  {
+   "table": "monthly_finance_dashboard",
+   "column": "total_company_commission",
+   "default": "0"
+  },
+  {
+   "table": "monthly_finance_dashboard",
+   "column": "total_doctor_wallet",
+   "default": "0"
+  },
+  {
+   "table": "monthly_finance_dashboard",
+   "column": "pending_payout",
+   "default": "0"
+  },
+  {
+   "table": "monthly_finance_dashboard",
+   "column": "payout_received",
+   "default": "0"
+  },
+  {
+   "table": "monthly_finance_dashboard",
+   "column": "total_expenses",
+   "default": "0"
+  },
+  {
+   "table": "monthly_finance_dashboard",
+   "column": "net_profit",
+   "default": "0"
+  },
+  {
+   "table": "monthly_finance_dashboard",
+   "column": "active_doctors",
+   "default": "0"
+  },
+  {
+   "table": "monthly_finance_dashboard",
+   "column": "snapshot_locked",
+   "default": "false"
+  },
+  {
+   "table": "monthly_finance_dashboard",
+   "column": "last_updated_at",
+   "default": "now()"
+  },
+  {
+   "table": "monthly_finance_dashboard",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "monthly_finance_dashboard",
+   "column": "updated_at",
+   "default": "now()"
+  },
+  {
+   "table": "notifications",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "notifications",
+   "column": "is_read",
+   "default": "false"
+  },
+  {
+   "table": "notifications",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "notifications",
+   "column": "updated_at",
+   "default": "now()"
+  },
+  {
+   "table": "packages",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "packages",
+   "column": "is_active",
+   "default": "true"
+  },
+  {
+   "table": "packages",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "packages",
+   "column": "updated_at",
+   "default": "now()"
+  },
+  {
+   "table": "payments",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "payments",
+   "column": "currency",
+   "default": "'INR'::text"
+  },
+  {
+   "table": "payments",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "payments",
+   "column": "updated_at",
+   "default": "now()"
+  },
+  {
+   "table": "payouts",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "payouts",
+   "column": "payout_date",
+   "default": "CURRENT_DATE"
+  },
+  {
+   "table": "payouts",
+   "column": "total_commission",
+   "default": "0"
+  },
+  {
+   "table": "payouts",
+   "column": "tds_amount",
+   "default": "0"
+  },
+  {
+   "table": "payouts",
+   "column": "tds_percentage",
+   "default": "0"
+  },
+  {
+   "table": "payouts",
+   "column": "net_payout",
+   "default": "0"
+  },
+  {
+   "table": "payouts",
+   "column": "status",
+   "default": "'pending'::text"
+  },
+  {
+   "table": "payouts",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "payouts",
+   "column": "updated_at",
+   "default": "now()"
+  },
+  {
+   "table": "psychologist_recurring_blocks",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "psychologist_recurring_blocks",
+   "column": "is_active",
+   "default": "true"
+  },
+  {
+   "table": "psychologist_recurring_blocks",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "psychologist_recurring_blocks",
+   "column": "updated_at",
+   "default": "now()"
+  },
+  {
+   "table": "psychologists",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "psychologists",
+   "column": "child_specialist_enabled",
+   "default": "false"
+  },
+  {
+   "table": "psychologists",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "psychologists",
+   "column": "updated_at",
+   "default": "now()"
+  },
+  {
+   "table": "receipts",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "receipts",
+   "column": "currency",
+   "default": "'INR'::text"
+  },
+  {
+   "table": "receipts",
+   "column": "issued_at",
+   "default": "now()"
+  },
+  {
+   "table": "receipts",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "receipts",
+   "column": "updated_at",
+   "default": "now()"
+  },
+  {
+   "table": "revoked_tokens",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "revoked_tokens",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "revoked_users",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "revoked_users",
+   "column": "revoked_at",
+   "default": "now()"
+  },
+  {
+   "table": "revoked_users",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "security_logs",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "security_logs",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "security_logs",
+   "column": "timestamp",
+   "default": "now()"
+  },
+  {
+   "table": "sessions",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "sessions",
+   "column": "session_type",
+   "default": "'regular'::text"
+  },
+  {
+   "table": "sessions",
+   "column": "status",
+   "default": "'booked'::text"
+  },
+  {
+   "table": "sessions",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "sessions",
+   "column": "updated_at",
+   "default": "now()"
+  },
+  {
+   "table": "sessions",
+   "column": "locally_modified",
+   "default": "false"
+  },
+  {
+   "table": "sessions",
+   "column": "therapist_commission",
+   "default": "0"
+  },
+  {
+   "table": "sessions",
+   "column": "reminder_sent",
+   "default": "false"
+  },
+  {
+   "table": "sessions",
+   "column": "is_first_session",
+   "default": "false"
+  },
+  {
+   "table": "sessions",
+   "column": "payment_verified",
+   "default": "false"
+  },
+  {
+   "table": "sessions",
+   "column": "notification_alert_sent",
+   "default": "false"
+  },
+  {
+   "table": "sessions",
+   "column": "whatsapp_retry_count",
+   "default": "0"
+  },
+  {
+   "table": "slot_locks",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "slot_locks",
+   "column": "status",
+   "default": "'locked'::text"
+  },
+  {
+   "table": "slot_locks",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "slot_locks",
+   "column": "updated_at",
+   "default": "now()"
+  },
+  {
+   "table": "therapist_sheets",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "therapist_sheets",
+   "column": "updated_at",
+   "default": "now()"
+  },
+  {
+   "table": "user_interaction_logs",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "user_interaction_logs",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "user_sessions",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "user_sessions",
+   "column": "is_active",
+   "default": "true"
+  },
+  {
+   "table": "user_sessions",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "user_sessions",
+   "column": "updated_at",
+   "default": "now()"
+  },
+  {
+   "table": "users",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "users",
+   "column": "is_active",
+   "default": "true"
+  },
+  {
+   "table": "users",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "users",
+   "column": "updated_at",
+   "default": "now()"
+  },
+  {
+   "table": "wix_bookings",
+   "column": "id",
+   "default": "gen_random_uuid()"
+  },
+  {
+   "table": "wix_bookings",
+   "column": "payload",
+   "default": "'{}'::jsonb"
+  },
+  {
+   "table": "wix_bookings",
+   "column": "synced_at",
+   "default": "now()"
+  },
+  {
+   "table": "wix_bookings",
+   "column": "created_at",
+   "default": "now()"
+  },
+  {
+   "table": "wix_bookings",
+   "column": "updated_at",
+   "default": "now()"
+  },
+  {
+   "table": "wix_bookings",
+   "column": "locally_modified",
+   "default": "false"
+  }
+ ],
+ "constraints": [
+  "account_lockouts: account_lockouts_email_ip_key UNIQUE (email, ip)",
+  "account_lockouts: account_lockouts_pkey PRIMARY KEY (id)",
+  "assessment_sessions: assessment_sessions_pkey PRIMARY KEY (id)",
+  "assessment_sessions: fk_assessment_sessions_client_id FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE SET NULL",
+  "assessment_submissions: assessment_submissions_pkey PRIMARY KEY (id)",
+  "audit_logs: audit_logs_pkey PRIMARY KEY (id)",
+  "availability: availability_pkey PRIMARY KEY (id)",
+  "client_packages: client_packages_pkey PRIMARY KEY (id)",
+  "clients: clients_pkey PRIMARY KEY (id)",
+  "clients: clients_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL",
+  "clients: unique_user_id UNIQUE (user_id)",
+  "commission_history: commission_history_pkey PRIMARY KEY (id)",
+  "conversations: conversations_pkey PRIMARY KEY (id)",
+  "doctor_commissions: doctor_commissions_pkey PRIMARY KEY (id)",
+  "email_verifications: email_verifications_pkey PRIMARY KEY (id)",
+  "event_pages: event_pages_pkey PRIMARY KEY (id)",
+  "event_pages: event_pages_slug_key UNIQUE (slug)",
+  "event_registrations: event_registrations_pkey PRIMARY KEY (id)",
+  "expense_categories: expense_categories_name_key UNIQUE (name)",
+  "expense_categories: expense_categories_parent_category_id_fkey FOREIGN KEY (parent_category_id) REFERENCES expense_categories(id) ON DELETE SET NULL",
+  "expense_categories: expense_categories_pkey PRIMARY KEY (id)",
+  "expenses: expenses_pkey PRIMARY KEY (id)",
+  "finance_salary_employees: finance_salary_employees_employee_id_key UNIQUE (employee_id)",
+  "finance_salary_employees: finance_salary_employees_pkey PRIMARY KEY (id)",
+  "free_assessment_date_configs: free_assessment_date_configs_date_key UNIQUE (date)",
+  "free_assessment_date_configs: free_assessment_date_configs_pkey PRIMARY KEY (id)",
+  "free_assessments: free_assessments_pkey PRIMARY KEY (id)",
+  "income: income_pkey PRIMARY KEY (id)",
+  "income_entries: income_entries_pkey PRIMARY KEY (id)",
+  "income_sources: income_sources_name_key UNIQUE (name)",
+  "income_sources: income_sources_pkey PRIMARY KEY (id)",
+  "job_locks: job_locks_pkey PRIMARY KEY (job_name)",
+  "messages: messages_pkey PRIMARY KEY (id)",
+  "monthly_finance_dashboard: monthly_finance_dashboard_month_check CHECK (((month >= 1) AND (month <= 12)))",
+  "monthly_finance_dashboard: monthly_finance_dashboard_pkey PRIMARY KEY (id)",
+  "monthly_finance_dashboard: uq_monthly_finance_dashboard_year_month UNIQUE (year, month)",
+  "notifications: notifications_pkey PRIMARY KEY (id)",
+  "packages: packages_pkey PRIMARY KEY (id)",
+  "payments: payments_package_id_fkey FOREIGN KEY (package_id) REFERENCES packages(id) ON DELETE SET NULL",
+  "payments: payments_pkey PRIMARY KEY (id)",
+  "payments: payments_psychologist_id_fkey FOREIGN KEY (psychologist_id) REFERENCES psychologists(id) ON DELETE SET NULL",
+  "payouts: payouts_pkey PRIMARY KEY (id)",
+  "payouts: payouts_psychologist_id_fkey FOREIGN KEY (psychologist_id) REFERENCES psychologists(id) ON DELETE CASCADE",
+  "psychologist_recurring_blocks: psychologist_recurring_blocks_pkey PRIMARY KEY (id)",
+  "psychologists: psychologists_email_key UNIQUE (email)",
+  "psychologists: psychologists_pkey PRIMARY KEY (id)",
+  "receipts: receipts_pkey PRIMARY KEY (id)",
+  "revoked_tokens: revoked_tokens_pkey PRIMARY KEY (id)",
+  "revoked_tokens: revoked_tokens_token_hash_key UNIQUE (token_hash)",
+  "revoked_users: revoked_users_pkey PRIMARY KEY (id)",
+  "revoked_users: revoked_users_user_id_key UNIQUE (user_id)",
+  "security_logs: security_logs_pkey PRIMARY KEY (id)",
+  "sessions: fk_sessions_payment_id FOREIGN KEY (payment_id) REFERENCES payments(id) ON DELETE SET NULL",
+  "sessions: sessions_client_id_fkey FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE SET NULL",
+  "sessions: sessions_original_psychologist_id_fkey FOREIGN KEY (original_psychologist_id) REFERENCES psychologists(id)",
+  "sessions: sessions_pkey PRIMARY KEY (id)",
+  "sessions: sessions_psychologist_id_fkey FOREIGN KEY (psychologist_id) REFERENCES psychologists(id) ON DELETE SET NULL",
+  "sessions: sessions_therapist_session_sequence_check CHECK (((therapist_session_sequence IS NULL) OR (therapist_session_sequence = ANY (ARRAY['first'::text, 'followup'::text]))))",
+  "sessions: sessions_wix_booking_id_fkey FOREIGN KEY (wix_booking_id) REFERENCES wix_bookings(wix_booking_id) ON DELETE SET NULL",
+  "sessions: sessions_wix_booking_id_unique UNIQUE (wix_booking_id)",
+  "slot_locks: slot_locks_lock_key_key UNIQUE (lock_key)",
+  "slot_locks: slot_locks_pkey PRIMARY KEY (id)",
+  "therapist_sheets: therapist_sheets_pkey PRIMARY KEY (psychologist_id)",
+  "therapist_sheets: therapist_sheets_psychologist_id_fkey FOREIGN KEY (psychologist_id) REFERENCES psychologists(id) ON DELETE CASCADE",
+  "user_interaction_logs: user_interaction_logs_pkey PRIMARY KEY (id)",
+  "user_sessions: user_sessions_pkey PRIMARY KEY (id)",
+  "users: users_email_key UNIQUE (email)",
+  "users: users_pkey PRIMARY KEY (id)",
+  "users: users_role_check CHECK ((role = ANY (ARRAY['superadmin'::text, 'admin'::text, 'finance'::text, 'psychologist'::text, 'client'::text, 'event_organizer'::text])))",
+  "wix_bookings: wix_bookings_pkey PRIMARY KEY (id)",
+  "wix_bookings: wix_bookings_wix_booking_id_key UNIQUE (wix_booking_id)"
+ ],
+ "indexes": [
+  "CREATE UNIQUE INDEX account_lockouts_email_ip_key ON public.account_lockouts USING btree (email, ip)",
+  "CREATE UNIQUE INDEX account_lockouts_pkey ON public.account_lockouts USING btree (id)",
+  "CREATE UNIQUE INDEX assessment_sessions_pkey ON public.assessment_sessions USING btree (id)",
+  "CREATE INDEX assessment_submissions_assessment_created_idx ON public.assessment_submissions USING btree (assessment, created_at DESC)",
+  "CREATE INDEX assessment_submissions_couple_idx ON public.assessment_submissions USING btree (couple_code) WHERE (couple_code IS NOT NULL)",
+  "CREATE UNIQUE INDEX assessment_submissions_pkey ON public.assessment_submissions USING btree (id)",
+  "CREATE UNIQUE INDEX audit_logs_pkey ON public.audit_logs USING btree (id)",
+  "CREATE UNIQUE INDEX availability_pkey ON public.availability USING btree (id)",
+  "CREATE UNIQUE INDEX client_packages_pkey ON public.client_packages USING btree (id)",
+  "CREATE UNIQUE INDEX clients_pkey ON public.clients USING btree (id)",
+  "CREATE UNIQUE INDEX commission_history_pkey ON public.commission_history USING btree (id)",
+  "CREATE UNIQUE INDEX conversations_pkey ON public.conversations USING btree (id)",
+  "CREATE UNIQUE INDEX doctor_commissions_pkey ON public.doctor_commissions USING btree (id)",
+  "CREATE UNIQUE INDEX email_verifications_pkey ON public.email_verifications USING btree (id)",
+  "CREATE UNIQUE INDEX event_pages_pkey ON public.event_pages USING btree (id)",
+  "CREATE UNIQUE INDEX event_pages_slug_key ON public.event_pages USING btree (slug)",
+  "CREATE UNIQUE INDEX event_registrations_pkey ON public.event_registrations USING btree (id)",
+  "CREATE UNIQUE INDEX expense_categories_name_key ON public.expense_categories USING btree (name)",
+  "CREATE UNIQUE INDEX expense_categories_pkey ON public.expense_categories USING btree (id)",
+  "CREATE UNIQUE INDEX expenses_pkey ON public.expenses USING btree (id)",
+  "CREATE UNIQUE INDEX finance_salary_employees_employee_id_key ON public.finance_salary_employees USING btree (employee_id)",
+  "CREATE UNIQUE INDEX finance_salary_employees_pkey ON public.finance_salary_employees USING btree (id)",
+  "CREATE UNIQUE INDEX free_assessment_date_configs_date_key ON public.free_assessment_date_configs USING btree (date)",
+  "CREATE UNIQUE INDEX free_assessment_date_configs_pkey ON public.free_assessment_date_configs USING btree (id)",
+  "CREATE UNIQUE INDEX free_assessments_pkey ON public.free_assessments USING btree (id)",
+  "CREATE INDEX idx_assessment_sessions_client_id ON public.assessment_sessions USING btree (client_id)",
+  "CREATE INDEX idx_assessment_sessions_psychologist_id ON public.assessment_sessions USING btree (psychologist_id)",
+  "CREATE INDEX idx_audit_logs_created_at ON public.audit_logs USING btree (created_at DESC)",
+  "CREATE INDEX idx_audit_logs_timestamp ON public.audit_logs USING btree (\"timestamp\")",
+  "CREATE INDEX idx_availability_psych_date ON public.availability USING btree (psychologist_id, date)",
+  "CREATE INDEX idx_clients_child_name_trgm ON public.clients USING gin (child_name gin_trgm_ops)",
+  "CREATE INDEX idx_clients_email ON public.clients USING btree (lower(email))",
+  "CREATE INDEX idx_clients_first_name_trgm ON public.clients USING gin (first_name gin_trgm_ops)",
+  "CREATE INDEX idx_clients_last_name_trgm ON public.clients USING gin (last_name gin_trgm_ops)",
+  "CREATE INDEX idx_clients_user_id ON public.clients USING btree (user_id)",
+  "CREATE INDEX idx_doctor_commissions_psych_active ON public.doctor_commissions USING btree (psychologist_id, is_active)",
+  "CREATE INDEX idx_expenses_approval ON public.expenses USING btree (approval_status)",
+  "CREATE INDEX idx_expenses_approval_status ON public.expenses USING btree (approval_status)",
+  "CREATE INDEX idx_expenses_created_at ON public.expenses USING btree (created_at)",
+  "CREATE INDEX idx_expenses_date ON public.expenses USING btree (date)",
+  "CREATE INDEX idx_expenses_expense_type ON public.expenses USING btree (expense_type)",
+  "CREATE INDEX idx_expenses_status ON public.expenses USING btree (status)",
+  "CREATE INDEX idx_expenses_subscription ON public.expenses USING btree (subscription_id)",
+  "CREATE INDEX idx_expenses_subscription_id ON public.expenses USING btree (subscription_id)",
+  "CREATE INDEX idx_expenses_type ON public.expenses USING btree (expense_type)",
+  "CREATE INDEX idx_finance_salary_employees_active ON public.finance_salary_employees USING btree (is_active, employee_id)",
+  "CREATE INDEX idx_income_entries_date ON public.income_entries USING btree (date)",
+  "CREATE INDEX idx_income_entries_source ON public.income_entries USING btree (income_source)",
+  "CREATE INDEX idx_messages_conversation_id ON public.messages USING btree (conversation_id)",
+  "CREATE INDEX idx_monthly_finance_dashboard_year_month ON public.monthly_finance_dashboard USING btree (year, month)",
+  "CREATE INDEX idx_notifications_client_id ON public.notifications USING btree (client_id)",
+  "CREATE INDEX idx_notifications_created_at ON public.notifications USING btree (created_at DESC)",
+  "CREATE INDEX idx_notifications_psychologist_id ON public.notifications USING btree (psychologist_id)",
+  "CREATE INDEX idx_notifications_user_id ON public.notifications USING btree (user_id)",
+  "CREATE INDEX idx_payments_client_id ON public.payments USING btree (client_id)",
+  "CREATE INDEX idx_payments_session_id ON public.payments USING btree (session_id)",
+  "CREATE INDEX idx_payments_status ON public.payments USING btree (status)",
+  "CREATE INDEX idx_payouts_payout_date ON public.payouts USING btree (payout_date)",
+  "CREATE INDEX idx_payouts_psychologist_id ON public.payouts USING btree (psychologist_id)",
+  "CREATE INDEX idx_payouts_status ON public.payouts USING btree (status)",
+  "CREATE INDEX idx_psychologists_email ON public.psychologists USING btree (lower(email))",
+  "CREATE INDEX idx_security_logs_created_at ON public.security_logs USING btree (created_at DESC)",
+  "CREATE INDEX idx_sessions_booking_created_at ON public.sessions USING btree (booking_created_at)",
+  "CREATE INDEX idx_sessions_client_id ON public.sessions USING btree (client_id)",
+  "CREATE INDEX idx_sessions_email_undelivered ON public.sessions USING btree (scheduled_date) WHERE ((email_sent_at IS NULL) AND (status = 'booked'::text))",
+  "CREATE INDEX idx_sessions_list_type_status_booked ON public.sessions USING btree (session_type, status, booking_created_at DESC)",
+  "CREATE INDEX idx_sessions_payment_id ON public.sessions USING btree (payment_id)",
+  "CREATE INDEX idx_sessions_psychologist_id ON public.sessions USING btree (psychologist_id)",
+  "CREATE INDEX idx_sessions_scheduled_date ON public.sessions USING btree (scheduled_date)",
+  "CREATE INDEX idx_sessions_sheet_sync ON public.sessions USING btree (completion_date) WHERE (sheet_synced_at IS NULL)",
+  "CREATE INDEX idx_sessions_source ON public.sessions USING btree (source)",
+  "CREATE INDEX idx_sessions_status ON public.sessions USING btree (status)",
+  "CREATE UNIQUE INDEX idx_sessions_wix_booking_id_unique ON public.sessions USING btree (wix_booking_id) WHERE (wix_booking_id IS NOT NULL)",
+  "CREATE INDEX idx_slot_locks_expires ON public.slot_locks USING btree (expires_at)",
+  "CREATE INDEX idx_slot_locks_psych_date_time ON public.slot_locks USING btree (psychologist_id, date, time_slot)",
+  "CREATE INDEX idx_users_email_trgm ON public.users USING gin (email gin_trgm_ops)",
+  "CREATE INDEX idx_wix_bookings_client_email ON public.wix_bookings USING btree (lower(client_email))",
+  "CREATE INDEX idx_wix_bookings_start_time ON public.wix_bookings USING btree (start_time DESC NULLS LAST)",
+  "CREATE INDEX idx_wix_bookings_synced_at ON public.wix_bookings USING btree (synced_at DESC)",
+  "CREATE UNIQUE INDEX idx_wix_bookings_wix_booking_id ON public.wix_bookings USING btree (wix_booking_id)",
+  "CREATE UNIQUE INDEX income_entries_pkey ON public.income_entries USING btree (id)",
+  "CREATE UNIQUE INDEX income_pkey ON public.income USING btree (id)",
+  "CREATE UNIQUE INDEX income_sources_name_key ON public.income_sources USING btree (name)",
+  "CREATE UNIQUE INDEX income_sources_pkey ON public.income_sources USING btree (id)",
+  "CREATE UNIQUE INDEX job_locks_pkey ON public.job_locks USING btree (job_name)",
+  "CREATE UNIQUE INDEX messages_pkey ON public.messages USING btree (id)",
+  "CREATE UNIQUE INDEX monthly_finance_dashboard_pkey ON public.monthly_finance_dashboard USING btree (id)",
+  "CREATE UNIQUE INDEX notifications_pkey ON public.notifications USING btree (id)",
+  "CREATE UNIQUE INDEX packages_pkey ON public.packages USING btree (id)",
+  "CREATE UNIQUE INDEX payments_pkey ON public.payments USING btree (id)",
+  "CREATE UNIQUE INDEX payouts_pkey ON public.payouts USING btree (id)",
+  "CREATE UNIQUE INDEX psychologist_recurring_blocks_pkey ON public.psychologist_recurring_blocks USING btree (id)",
+  "CREATE UNIQUE INDEX psychologists_email_key ON public.psychologists USING btree (email)",
+  "CREATE UNIQUE INDEX psychologists_pkey ON public.psychologists USING btree (id)",
+  "CREATE UNIQUE INDEX receipts_pkey ON public.receipts USING btree (id)",
+  "CREATE UNIQUE INDEX revoked_tokens_pkey ON public.revoked_tokens USING btree (id)",
+  "CREATE UNIQUE INDEX revoked_tokens_token_hash_key ON public.revoked_tokens USING btree (token_hash)",
+  "CREATE UNIQUE INDEX revoked_users_pkey ON public.revoked_users USING btree (id)",
+  "CREATE UNIQUE INDEX revoked_users_user_id_key ON public.revoked_users USING btree (user_id)",
+  "CREATE UNIQUE INDEX security_logs_pkey ON public.security_logs USING btree (id)",
+  "CREATE INDEX sessions_package_group_id_idx ON public.sessions USING btree (package_group_id) WHERE (package_group_id IS NOT NULL)",
+  "CREATE UNIQUE INDEX sessions_pkey ON public.sessions USING btree (id)",
+  "CREATE UNIQUE INDEX sessions_wix_booking_id_unique ON public.sessions USING btree (wix_booking_id)",
+  "CREATE UNIQUE INDEX slot_locks_lock_key_key ON public.slot_locks USING btree (lock_key)",
+  "CREATE UNIQUE INDEX slot_locks_pkey ON public.slot_locks USING btree (id)",
+  "CREATE UNIQUE INDEX therapist_sheets_pkey ON public.therapist_sheets USING btree (psychologist_id)",
+  "CREATE UNIQUE INDEX unique_user_id ON public.clients USING btree (user_id)",
+  "CREATE UNIQUE INDEX uq_expense_categories_name ON public.expense_categories USING btree (name)",
+  "CREATE UNIQUE INDEX uq_income_sources_name ON public.income_sources USING btree (name)",
+  "CREATE UNIQUE INDEX uq_monthly_finance_dashboard_year_month ON public.monthly_finance_dashboard USING btree (year, month)",
+  "CREATE INDEX user_interaction_logs_action_idx ON public.user_interaction_logs USING btree (action, created_at DESC)",
+  "CREATE INDEX user_interaction_logs_created_at_idx ON public.user_interaction_logs USING btree (created_at DESC)",
+  "CREATE UNIQUE INDEX user_interaction_logs_pkey ON public.user_interaction_logs USING btree (id)",
+  "CREATE INDEX user_interaction_logs_user_idx ON public.user_interaction_logs USING btree (user_id, created_at DESC)",
+  "CREATE UNIQUE INDEX user_sessions_pkey ON public.user_sessions USING btree (id)",
+  "CREATE UNIQUE INDEX users_email_key ON public.users USING btree (email)",
+  "CREATE INDEX users_email_lower_idx ON public.users USING btree (lower(email))",
+  "CREATE UNIQUE INDEX users_pkey ON public.users USING btree (id)",
+  "CREATE INDEX users_role_idx ON public.users USING btree (role)",
+  "CREATE UNIQUE INDEX ux_doctor_commissions_psych_effective_from ON public.doctor_commissions USING btree (psychologist_id, effective_from)",
+  "CREATE INDEX wix_bookings_client_email_idx ON public.wix_bookings USING btree (lower(client_email))",
+  "CREATE INDEX wix_bookings_package_group_id_idx ON public.wix_bookings USING btree (package_group_id) WHERE (package_group_id IS NOT NULL)",
+  "CREATE INDEX wix_bookings_package_parent_idx ON public.wix_bookings USING btree (package_parent_booking_id)",
+  "CREATE UNIQUE INDEX wix_bookings_pkey ON public.wix_bookings USING btree (id)",
+  "CREATE INDEX wix_bookings_start_time_idx ON public.wix_bookings USING btree (start_time DESC NULLS LAST)",
+  "CREATE INDEX wix_bookings_synced_at_idx ON public.wix_bookings USING btree (synced_at DESC)",
+  "CREATE UNIQUE INDEX wix_bookings_wix_booking_id_key ON public.wix_bookings USING btree (wix_booking_id)"
+ ],
+ "policies": [],
+ "triggers": [],
+ "functions": []
+}
