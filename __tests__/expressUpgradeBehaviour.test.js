@@ -216,10 +216,12 @@ describe('uploads accept a valid file and refuse an oversized or wrong-type one'
       expect(res.body.url).toMatch(/^\/api\/images\/profile-pictures\/[0-9a-f-]{36}\.png$/);
     });
 
-    it('a text file → 500 generic (fileFilter error)', async () => {
-      const res = await upload('/api/admin/upload/image', Buffer.from('hello'), 'notes.txt', 'text/plain');
-      expect(res.status).toBe(500);
-      expect(res.body).toEqual({ success: false, message: 'Something went wrong', code: 'INTERNAL_ERROR' });
+    it('a text file or a zip for a public folder → 400 naming the allowed types', async () => {
+      for (const [name, type] of [['notes.txt', 'text/plain'], ['a.zip', 'application/zip']]) {
+        const res = await upload('/api/admin/upload/image', Buffer.from('hello'), name, type);
+        expect(res.status).toBe(400);
+        expect(res.body).toMatchObject({ success: false, message: 'Only JPEG, PNG, WebP and GIF images are allowed', code: 'UNSUPPORTED_FILE_TYPE' });
+      }
     });
 
     it('over 15 MB with a Content-Length → 413 before the upload is read', async () => {

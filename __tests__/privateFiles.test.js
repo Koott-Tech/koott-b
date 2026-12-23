@@ -212,9 +212,9 @@ describe('new attachments and proofs are private from the start', () => {
 
   test('therapist upload: lands in session-attachments, created private, answers /api/files/…', async () => {
     fake.reset({ psychologists: [{ id: P.therapist, first_name: 'T', last_name: 'One', email: 't@e2e.test', is_active: true }] });
-    const res = await post('/api/psychologists/upload/file', 'therapist', {}, { buf: Buffer.from('%PDF-1.4 x'), name: 'report.pdf', type: 'application/pdf' });
+    const res = await post('/api/psychologists/upload/file', 'therapist', {}, { buf: Buffer.from('%PDF-1.4 x'), name: 'കുറിപ്പ്.pdf', type: 'application/pdf' });
     expect(res.status).toBe(200);
-    expect(res.body).toMatchObject({ success: true, bucket: 'session-attachments', filename: 'report.pdf' });
+    expect(res.body).toMatchObject({ success: true, bucket: 'session-attachments', filename: 'കുറിപ്പ്.pdf' });
     expect(res.body.url).toBe(`/api/files/session-attachments/${res.body.path}`);
     expect(fake.bucket('session-attachments').public).toBe(false);
     expect(fake.bucket('session-attachments').objects.has(res.body.path)).toBe(true);
@@ -232,6 +232,35 @@ describe('new attachments and proofs are private from the start', () => {
       expect(fake.bucket('profile-pictures')).toBeUndefined();
     },
   );
+
+  // "Mark complete" attaches files, "Transfer" a receipt: the same kinds as on the therapist's form.
+  test.each(['session-attachments', 'manual-bookings'])('staff attach a PDF, a Word file and a text to %s, under their own names, and it opens', async (bucket) => {
+    fake.reset({ users: ['admin', 'operations'].map((w) => ({ id: P[w], email: `${w}@e2e.test`, role: ROLE[w], is_active: true })) });
+    const FILES = [['plan.pdf', 'application/pdf', '.pdf'], ['a.doc', 'application/msword', '.doc'], ['notes.TXT', 'text/plain', '.txt'],
+      ['b.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', '.docx'], ['page.html', 'text/plain', '.bin'], ['photo.png', 'image/png', '.png'], ['കുറിപ്പ് 1.pdf', 'application/pdf', '.pdf']];
+    for (const [name, type, ext] of FILES) {
+      const res = await post('/api/admin/upload/image', 'operations', { bucket }, { buf: PNG, name, type });
+      expect([name, res.status, res.body.filename, res.body.path?.slice(36)]).toEqual([name, 200, name, ext]);
+      expect(res.body.path).toMatch(/^[0-9a-f-]{36}\./);
+      expect((await as('get', res.body.url, 'admin')).status).toBe(302);
+    }
+    expect(fake.bucket(bucket).allowed_mime_types).toContain('application/pdf');
+    const zip = await post('/api/admin/upload/image', 'operations', { bucket }, { buf: PNG, name: 'a.zip', type: 'application/zip' });
+    expect([zip.status, zip.body.code, zip.body.message]).toEqual([400, 'UNSUPPORTED_FILE_TYPE', 'Only images, PDFs, DOC, DOCX, and TXT files are allowed']);
+  });
+
+  test('public folders take pictures alone, also when the folder comes after the file or is not one of ours', async () => {
+    const send = (bucket) => request(srv).post('/api/admin/upload/image').set('Origin', 'http://localhost:3000').set('Authorization', `Bearer ${tokenOf('admin')}`)
+      .attach('file', PNG, { filename: 'a.pdf', contentType: 'application/pdf' }).field('bucket', bucket);
+    for (const bucket of ['blog-images', 'profile-pictures', 'task-files', 'nowhere']) {
+      const res = await send(bucket);
+      expect([bucket, res.status, res.body.code]).toEqual([bucket, 400, 'UNSUPPORTED_FILE_TYPE']);
+    }
+    expect((await send('manual-bookings')).status).toBe(200);
+    expect(fake.bucket('blog-images')).toBeUndefined();
+    const pic = await post('/api/admin/upload/image', 'admin', { bucket: 'blog-images' }, { buf: PNG, name: 'b.png', type: 'image/png' });
+    expect(pic.body.filename).toBe(pic.body.path);
+  });
 
   test('a private bucket still public on this project (as local manual-bookings was): the answer is /api/files all the same', async () => {
     fake.seedStorage({ 'manual-bookings': { public: true } });

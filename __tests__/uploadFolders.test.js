@@ -77,6 +77,13 @@ describe('scripts/check-upload-limits.js', () => {
     expect(lines).toContain('task-files: 15 MB');
   });
 
+  it('names a private folder that refuses what staff attach', async () => {
+    const all = Object.fromEntries(storage.LARGE_FILE_BUCKETS.map((b) => [b, { file_size_limit: 15 * MB }]));
+    fake.seedStorage({ ...all, 'manual-bookings': { file_size_limit: 15 * MB, allowed_mime_types: ['image/png'] }, 'session-attachments': { file_size_limit: 15 * MB, allowed_mime_types: [...storage.ATTACHMENT_MIME_TYPES] }, 'blog-images': { allowed_mime_types: ['image/png'] } });
+    const { ok, lines } = await checkLimits();
+    expect([ok, lines.filter((l) => /DOES NOT/.test(l))]).toEqual([false, ['manual-bookings: DOES NOT TAKE every kind of file that staff attach']]);
+  });
+
   it('missing folders are fine; one that cannot be read is not', async () => {
     const missing = await checkLimits();
     expect([missing.ok, missing.lines[0]]).toEqual([true, 'profile-pictures: missing, the first upload creates it with 15 MB']);

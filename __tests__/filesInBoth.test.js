@@ -268,7 +268,7 @@ describe('what the review of story 3.1 found', () => {
     const on = setUp();
     on.fault('supabase', 'dead'); // else its own refusal would hide a missing check
     const files = on.files('both');
-    expect((await files.put('manual-bookings', 'a.pdf', Buffer.from('x'), { contentType: 'application/pdf' })).error).toMatchObject({ statusCode: '415' });
+    expect((await files.put('manual-bookings', 'a.zip', Buffer.from('x'), { contentType: 'application/zip' })).error).toMatchObject({ statusCode: '415' });
     expect((await files.put('manual-bookings', 'a.png', Buffer.alloc(15 * 1024 * 1024 + 1), PNG)).error).toMatchObject({ statusCode: '413' });
     expect(on.rows.state.calls).toEqual([]);
     expect(on.s3Fake.state.calls).toEqual([]);

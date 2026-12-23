@@ -54,35 +54,22 @@ router.use(authenticateToken);
 const memoryStorage = multer.memoryStorage();
 const upload = multer({
   storage: memoryStorage,
+  defParamCharset: 'utf8', // browsers send names so: a Malayalam one stays readable
   limits: { fileSize: 15 * 1024 * 1024 }, // 15MB to accommodate high‑res formats
   fileFilter: (req, file, cb) => {
-    const allowedMimes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
-    if (!file.mimetype || !allowedMimes.includes(file.mimetype)) {
-      return cb(new Error('Only JPEG, PNG, WebP and GIF images are allowed'));
-    }
-    cb(null, true);
+    // Which folder it is for is known only when the whole form is read: the rest is checked there.
+    req.wrongFileType = !storage.ATTACHMENT_MIME_TYPES.includes(file.mimetype);
+    cb(null, !req.wrongFileType);
   }
 });
+const IMAGE_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+const wrongFileType = (res, message) => res.status(400).json({ success: false, error: message, message, code: 'UNSUPPORTED_FILE_TYPE' });
 
 // Operations uploads payment proofs and "Attachments for Operations" from the bookings forms;
 // the private buckets are the only ones it may write (story 11.2, requirement 6).
 const OPERATIONS_UPLOAD_BUCKETS = storage.FILE_ENDPOINT_BUCKETS;
 router.post('/upload/image', require('../utils/staffRoles').allowRoles('marketing', 'hr', 'operations'), upload.single('file'), async (req, res) => {
   try {
-    if (!req.file) {
-      return res.status(400).json({ success: false, error: 'No file uploaded' });
-    }
-
-    // HIGH-RISK FIX: Path traversal protection - generate UUID filename, ignore client-supplied name
-    const crypto = require('crypto');
-    const uuid = crypto.randomUUID();
-    // Supported image extensions (must match fileFilter mimetypes)
-    const allowedExtensions = ['.jpg', '.jpeg', '.png', '.webp', '.gif'];
-    const rawExt = path.extname(req.file.originalname).toLowerCase();
-    const ext = allowedExtensions.includes(rawExt) ? rawExt : '.jpg';
-    const filename = `${uuid}${ext}`;
-    const objectPath = `${filename}`; // flat path; change to folders if needed
-
     // Caller can choose which bucket to upload into via ?bucket= or form-data field `bucket`.
     // Allowlist: only these buckets can be targeted from this endpoint. session-attachments and
     // manual-bookings are private (clinical files, payment proofs / IDs): their files open only
@@ -94,11 +81,28 @@ router.post('/upload/image', require('../utils/staffRoles').allowRoles('marketin
     }
     const isPrivate = storage.isPrivateBucket(bucket);
 
+    // Payment proofs and attachments of a session: what a therapist may attach. Everywhere else pictures.
+    if (req.wrongFileType || (req.file && !isPrivate && !IMAGE_MIME_TYPES.includes(req.file.mimetype))) {
+      return wrongFileType(res, isPrivate ? 'Only images, PDFs, DOC, DOCX, and TXT files are allowed' : 'Only JPEG, PNG, WebP and GIF images are allowed');
+    }
+    if (!req.file) {
+      return res.status(400).json({ success: false, error: 'No file uploaded' });
+    }
+
+    // HIGH-RISK FIX: Path traversal protection - generate UUID filename, ignore client-supplied name
+    const crypto = require('crypto');
+    const uuid = crypto.randomUUID();
+    const isImage = IMAGE_MIME_TYPES.includes(req.file.mimetype);
+    const allowedExtensions = isImage ? ['.jpg', '.jpeg', '.png', '.webp', '.gif'] : ['.pdf', '.doc', '.docx', '.txt'];
+    const rawExt = path.extname(req.file.originalname).toLowerCase();
+    const ext = allowedExtensions.includes(rawExt) ? rawExt : (isImage ? '.jpg' : '.bin');
+    const objectPath = `${uuid}${ext}`; // flat path; change to folders if needed
+
     // Auto-heal: a missing bucket is created (a private one always private) and the upload retried once.
     const { error: uploadError, bucketCreateFailed } = await storage.put(bucket, objectPath, req.file.buffer, {
       contentType: req.file.mimetype,
       upsert: false,
-      create: { public: !isPrivate, allowedMimeTypes: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'], fileSizeLimit: storage.LARGE_FILE_BYTES },
+      create: { public: !isPrivate, allowedMimeTypes: IMAGE_MIME_TYPES /* a private one has its own list, utils/storage */, fileSizeLimit: storage.LARGE_FILE_BYTES },
     });
     if (bucketCreateFailed) {
       return res.status(500).json({ success: false, error: `Storage bucket "${bucket}" missing and could not be created` });
@@ -117,7 +121,7 @@ router.post('/upload/image', require('../utils/staffRoles').allowRoles('marketin
       url: publicUrl,
       bucket,
       path: objectPath,
-      filename
+      filename: isPrivate ? req.file.originalname : objectPath // a report names its attachments by it
     });
   } catch (error) {
     logger.error({ event: 'upload.image-failed', err: error }, 'Image upload failed');

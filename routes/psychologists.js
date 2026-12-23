@@ -17,6 +17,7 @@ const logger = require('../utils/logger');
 const memoryStorage = multer.memoryStorage();
 const upload = multer({
   storage: memoryStorage,
+  defParamCharset: 'utf8', // browsers send names so: a Malayalam one stays readable
   limits: { fileSize: 15 * 1024 * 1024 }, // 15MB
   fileFilter: (req, file, cb) => {
     const allowedMimes = [

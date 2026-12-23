@@ -75,7 +75,7 @@ const ATTACHMENT_MIME_TYPES = Object.freeze([
 ]);
 const PRIVATE_BUCKET_OPTIONS = Object.freeze({
   'session-attachments': { allowedMimeTypes: ATTACHMENT_MIME_TYPES, fileSizeLimit: LARGE_FILE_BYTES },
-  'manual-bookings': { allowedMimeTypes: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'], fileSizeLimit: LARGE_FILE_BYTES },
+  'manual-bookings': { allowedMimeTypes: ATTACHMENT_MIME_TYPES, fileSizeLimit: LARGE_FILE_BYTES },
   'task-files': { fileSizeLimit: LARGE_FILE_BYTES },
   'staff-documents': { fileSizeLimit: LARGE_FILE_BYTES },
 });

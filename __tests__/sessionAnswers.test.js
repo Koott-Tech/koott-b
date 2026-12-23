@@ -31,6 +31,7 @@ const INTAKE = {
   tried_therapy_before: 'No', therapy_hesitation: 'the cost', client_opening_statement: 'I am tired',
 };
 const REPORT = 'for therapists\n\n--- Message to Operations ---\ncall her\n\n--- Client Opening Statement ---\nI am tired\n\n--- Operation Attachments ---\n- [plan.pdf]: /files/plan.pdf';
+const TEAM = '--- Message to Operations ---\ncall her';
 const FULL = { ...INTAKE, client_status: 'New', message_to_operations: 'call her', summary: 'we talked', report: REPORT, summary_notes: 'PRIV mine' };
 const DETAILS = {
   client_sex: 'Female', client_pronouns: 'she/her', client_age: '31', client_age_group: '25-34', client_location: 'Kochi',
@@ -372,6 +373,54 @@ describe('the admin\'s form', () => {
     put(S.one, { status, ...TEXT });
     expect((await finance('put', `/api/finance/sessions/${S.one}`, { summary: 'the sum', report: 'for therapists', session_notes: 'for therapists', price: 1300, status_was: seen })).status).toBe(200);
     expect(row(S.one)).toMatchObject({ ...TEXT, price: 1300 });
+  });
+
+  // The site shows a client `summary` first, and the box "Summary shared with the client" sends session_summary.
+  test.each([['session_summary', 'put right'], ['summary', 'put right'], ['session_summary', null], ['summary', '']])('a completed session: %s edited to %j reaches the client, and the form after an undo', async (column, sent) => {
+    expect((await ROUTES[0][1](S.one, FULL)).status).toBe(200);
+    expect(row(S.one)).toMatchObject({ summary: 'we talked', session_summary: 'we talked' });
+    expect((await admin('put', `/api/admin/sessions/${S.one}`, { [column]: sent, status_was: 'completed' })).status).toBe(200);
+    expect(row(S.one)).toMatchObject({ summary: sent || null, session_summary: sent || null });
+    const shown = await as('client', USER)('get', `/api/clients/sessions/${S.one}`);
+    expect(shown.status).toBe(200);
+    expect(JSON.stringify(shown.body)).not.toMatch(/we talked/);
+    if (sent) expect(JSON.stringify(shown.body)).toMatch(/put right/);
+    expect((await admin('put', `/api/admin/sessions/${S.one}`, { status: 'booked', status_was: 'completed' })).status).toBe(200);
+    expect((await anu('get', `/api/psychologists/sessions/${S.one}/completion-prefill`)).body.data.own.summary).toBe(sent || null);
+  });
+
+  test('two different texts stay apart, both sent stay as sent, and an unchanged one that is sent along is no edit', async () => {
+    put(S.one, { summary: 'a title', session_summary: 'for Meera' });
+    await admin('put', `/api/admin/sessions/${S.one}`, { session_summary: 'put right' });
+    expect(row(S.one)).toMatchObject({ summary: 'a title', session_summary: 'put right' });
+    put(S.one, { summary: 'same', session_summary: ' same ' });
+    await admin('put', `/api/admin/sessions/${S.one}`, { summary: 'a title', session_summary: 'for Meera' });
+    expect(row(S.one)).toMatchObject({ summary: 'a title', session_summary: 'for Meera' });
+    put(S.one, { summary: 'same', session_summary: 'same' });
+    await admin('put', `/api/admin/sessions/${S.one}`, { summary: 'same', session_summary: 'put right' });
+    expect(row(S.one)).toMatchObject({ summary: 'put right', session_summary: 'put right' });
+    put(S.one, { summary: null, session_summary: null });
+    await admin('put', `/api/admin/sessions/${S.one}`, { summary: 'a title' });
+    expect(row(S.one)).toMatchObject({ summary: 'a title', session_summary: null });
+  });
+
+  test("the therapist's own edit of the summary reaches the client too", async () => {
+    put(S.one, { status: 'completed', summary: 'we talked', session_summary: 'we talked' });
+    expect((await anu('put', `/api/psychologists/sessions/${S.one}`, { session_summary: 'put right' })).status).toBe(200);
+    expect(row(S.one)).toMatchObject({ summary: 'put right', session_summary: 'put right' });
+  });
+
+  test.each([['the report column', TEAM, null], ['the notes too', TEAM, `PRIV${SEP}${TEAM}`], ['the notes alone', null, `PRIV${SEP}${TEAM}`]])('finance fills a box that is empty for it, where only the parts for the team are stored: %s', async (_where, report, notes) => {
+    put(S.one, { status: 'completed', report, session_notes: notes, to_operation: 'call her' });
+    const shown = (await finance('get', '/api/finance/sessions/all?limit=50')).body.data.sessions.find((x) => x.id === S.one);
+    expect(shown.report || '').toBe('');
+    const res = await finance('put', `/api/finance/sessions/${S.one}`, { report: 'from finance' });
+    expect(res.status).toBe(200);
+    expect(JSON.stringify(res.body)).not.toMatch(/call her|PRIV/);
+    expect(row(S.one)).toMatchObject({ report: `from finance\n\n${TEAM}`, to_operation: 'call her' });
+    if (notes && report) expect(row(S.one).session_notes).toBe(`PRIV${SEP}from finance\n\n${TEAM}`);
+    // Now it holds a text that finance sees: from here on it is not theirs to change.
+    expect((await finance('put', `/api/finance/sessions/${S.one}`, { report: 'again' })).body.code).toBe('TEXT_ALREADY_STORED');
   });
 
   test('finance fills an empty text, also beside private notes; an admin still changes a stored one', async () => {

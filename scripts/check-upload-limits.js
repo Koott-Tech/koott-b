@@ -6,7 +6,9 @@
  *
  *   node scripts/check-upload-limits.js     only reads; prints folder names and limits, nothing else
  *
- * Ends with 1 when a folder's limit is under 15 MB or a folder could not be read. A missing folder is
+ * It also names a private folder that does not take PDF and Word files: staff attach those too.
+ *
+ * Ends with 1 when a folder's limit is under 15 MB, it refuses such files, or it could not be read. A missing folder is
  * no fault: the first upload creates it with 15 MB. The limit of the whole Supabase project (its
  * dashboard, Storage settings) is not shown here and must be 15 MB or more too.
  *
@@ -28,7 +30,9 @@ async function checkLimits(getBucket = storage.getBucket) {
     if (storage.isBucketNotFoundError(error)) lines.push(`${name}: missing, the first upload creates it with ${inMB(storage.LARGE_FILE_BYTES)}`);
     else if (error || !data) { ok = false; lines.push(`${name}: COULD NOT BE READ`); }
     else if (limit && limit < storage.LARGE_FILE_BYTES) { ok = false; lines.push(`${name}: TOO LOW, ${inMB(limit)}`); }
-    else lines.push(`${name}: ${limit ? inMB(limit) : 'no limit of its own'}`);
+    else if (storage.FILE_ENDPOINT_BUCKETS.includes(name) && data.allowed_mime_types?.length && !storage.ATTACHMENT_MIME_TYPES.every((type) => data.allowed_mime_types.includes(type))) {
+      ok = false; lines.push(`${name}: DOES NOT TAKE every kind of file that staff attach`);
+    } else lines.push(`${name}: ${limit ? inMB(limit) : 'no limit of its own'}`);
   }
   return { ok, lines };
 }

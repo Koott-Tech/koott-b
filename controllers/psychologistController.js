@@ -483,7 +483,8 @@ const updateSession = async (req, res) => {
     }
 
     const { saveSession, refuseChange } = require('../utils/bookingGuard');
-    const saved = await saveSession(session, { ...allowedUpdates, updated_at: new Date().toISOString() }, {
+    const { summaryInBoth } = require('../services/sessionCompletion');
+    const saved = await saveSession(session, { ...summaryInBoth(session, allowedUpdates), updated_at: new Date().toISOString() }, {
       was: { psychologist_id: psychologistId, ...(allowedUpdates.status ? { status: session.status } : {}) },
     });
     if (!saved.ok) return refuseChange(res, saved);

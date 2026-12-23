@@ -17,6 +17,7 @@
  *                                      what Edit booking writes for these two: there an empty report
  *                                      is on purpose, but finance replaces only the part it sees
  *
+ *   summaryInBoth(session, patch)      an edit of the client's summary, for both columns that hold it
  *   replacesTexts(session, patch)      a staff edit would replace a completed session's text
  *   changesStoredText(session, patch)  it would change a text that is there, whatever the status
  *   holdsTherapistTexts(session)       it holds private notes or answers: it keeps its therapist
@@ -29,7 +30,7 @@ const { todayIst, istDayOf, isYmd } = require('../utils/istDate');
 const { changeSession } = require('../utils/bookingGuard');
 const { nextStamp } = require('../utils/settledSession');
 const { REPORT_SEPARATOR, splitSessionNotes, composeSessionNotes, asNotesPart, privateNotesOf, staffSessionNotes, staffEditedSessionNotes } = require('../utils/privateNotes');
-const { readReport, writeReport, joinReports, attachmentsOf, withVisiblePart } = require('../utils/sessionReport');
+const { readReport, writeReport, joinReports, attachmentsOf, visiblePart, withVisiblePart } = require('../utils/sessionReport');
 
 const INTAKE = ['condition', 'concern_duration', 'therapy_trigger', 'therapy_awareness', 'tried_therapy_before',
   'therapy_hesitation', 'client_opening_statement'];
@@ -101,6 +102,18 @@ function editedTexts(session, { report, session_notes: notes }, { finance = fals
   return patch;
 }
 
+/**
+ * A completion writes the client's summary to `summary` and to `session_summary`, and clients are shown
+ * `summary` first. While both hold the same text, an edit of one is an edit of both, emptying included.
+ * Two different texts (`summary` can be the calendar title) stay apart.
+ */
+function summaryInBoth(session, patch) {
+  const stored = text(session.summary);
+  if (!stored || stored !== text(session.session_summary)) return patch;
+  const edited = ['summary', 'session_summary'].filter((c) => c in patch && text(patch[c]) !== stored);
+  return edited.length === 1 ? { ...patch, summary: patch[edited[0]], session_summary: patch[edited[0]] } : patch;
+}
+
 const TEXTS = ['summary', 'session_summary', 'report', 'session_notes'];
 /**
  * True when a staff edit would replace or empty a text that a completed session holds. Without the
@@ -110,15 +123,18 @@ const replacesTexts = (session, patch) => session.status === 'completed'
   && TEXTS.some((c) => c in patch && text(session[c]) && text(patch[c]) !== text(session[c]));
 
 /**
- * The same for finance, on every session. A text counts as there wherever it is read from; private
- * notes do not count, they stay as they are.
+ * The same for finance, on every session. A text counts as there wherever it is read from. What finance
+ * is not shown (private notes, the parts for Koott's team) does not count: it stays as it is.
  */
 function changesStoredText(session, patch) {
   const stored = {
     summary: text(session.summary) || text(session.session_summary), session_summary: text(session.session_summary) || text(session.summary),
-    report: reportText(session), session_notes: text(staffSessionNotes(session)),
+    report: visiblePart(reportText(session)), session_notes: visiblePart(text(staffSessionNotes(session))),
   };
-  const next = { ...patch, session_notes: staffSessionNotes({ ...session, ...patch, status: session.status }) };
+  const next = {
+    ...patch, report: visiblePart(text(patch.report)),
+    session_notes: visiblePart(text(staffSessionNotes({ ...session, ...patch, status: session.status }))),
+  };
   return TEXTS.some((c) => c in patch && stored[c] && text(next[c]) !== stored[c]);
 }
 
@@ -324,6 +340,6 @@ async function prefillFor(session) {
   };
 }
 
-module.exports = { TEXTS, replacesTexts, changesStoredText, holdsTherapistTexts,
+module.exports = { TEXTS, summaryInBoth, replacesTexts, changesStoredText, holdsTherapistTexts,
   INTAKE, DETAILS, DETAIL_COLUMNS, readCompletion, saveCompletion, saveClientDetails, clientDetailsOf, prefillFor, editedTexts, storedParts,
 };

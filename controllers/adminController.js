@@ -4226,7 +4226,8 @@ const updateSession = async (req, res, _next, again = 0) => {
     Object.assign(updateData, require('../services/sessionCompletion').editedTexts(currentSession, { report, session_notes }, {
       finance: byFinance, therapistNotes: holdsTherapistNotes(currentSession),
     }));
-    const { TEXTS, replacesTexts, changesStoredText } = require('../services/sessionCompletion');
+    const { TEXTS, summaryInBoth, replacesTexts, changesStoredText } = require('../services/sessionCompletion');
+    Object.assign(updateData, summaryInBoth(currentSession, updateData));
     const editsTexts = TEXTS.some((c) => c in updateData);
     // Finance's page of a session leaves the texts out, so finance never saw what it would replace.
     if (byFinance && changesStoredText(currentSession, updateData)) {
