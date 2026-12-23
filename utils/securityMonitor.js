@@ -1,6 +1,7 @@
 const env = require('../config/env');
 const { webAddress, browserName } = require('./redact');
 const { visitorOf } = require('./clientIp');
+const { fetchAll } = require('./fetchAll');
 // Lazy load supabaseAdmin to avoid requiring it before dotenv is loaded
 let _supabaseAdmin = null;
 function getSupabaseAdmin() {
@@ -257,17 +258,19 @@ class SecurityMonitor {
       }
 
       // Get unique suspicious IPs
-      const { data: ipData, error: ipError } = await supabaseAdmin
-        .from('security_logs')
-        .select('ip_address')
-        .eq('event_type', 'BLOCKED_REQUEST')
-        .gte('timestamp', oneWeekAgo.toISOString())
-        .not('ip_address', 'is', null);
-      if (ipError && ipError.code !== '42P01' && ipError.code !== 'PGRST205') {
-        console.error('Failed to get suspicious IPs:', ipError);
+      let uniqueIPs = this.metrics.suspiciousIPs; // a failed read keeps the last answer
+      try {
+        const ipData = await fetchAll(() => supabaseAdmin
+          .from('security_logs')
+          .select('id, ip_address')
+          .eq('event_type', 'BLOCKED_REQUEST')
+          .gte('timestamp', oneWeekAgo.toISOString())
+          .not('ip_address', 'is', null)
+          .order('id'));
+        uniqueIPs = new Set(ipData.map(log => log.ip_address).filter(Boolean));
+      } catch (ipError) {
+        if (ipError.code !== '42P01' && ipError.code !== 'PGRST205') console.error('Failed to get suspicious IPs:', ipError);
       }
-
-      const uniqueIPs = new Set((ipData || []).map(log => log.ip_address).filter(Boolean));
 
       // Update metrics
       this.metrics.requestsBlocked = blockedCount || 0;

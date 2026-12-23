@@ -1,4 +1,5 @@
 const { supabaseAdmin } = require('../config/supabase');
+const { pageOf } = require('../utils/listPaging');
 const { 
   successResponse, 
   errorResponse 
@@ -8,7 +9,8 @@ const {
 const getNotifications = async (req, res) => {
   try {
     const psychologistId = req.user.id;
-    const { page = 1, limit = 20, unread_only = false } = req.query;
+    const { unread_only = false } = req.query;
+    const { page, limit, from, to } = pageOf(req.query, 20);
 
     console.log('📄 Fetching notifications for psychologist');
 
@@ -23,10 +25,10 @@ const getNotifications = async (req, res) => {
     }
 
     // Apply pagination
-    const offset = (page - 1) * limit;
     query = query
-      .range(offset, offset + limit - 1)
-      .order('created_at', { ascending: false });
+      .range(from, to)
+      .order('created_at', { ascending: false })
+      .order('id');
 
     const { data: notifications, error, count } = await query;
 
@@ -228,7 +230,8 @@ const deleteNotification = async (req, res) => {
 const getClientNotifications = async (req, res) => {
   try {
     const clientId = req.user.id;
-    const { page = 1, limit = 20, unread_only = false } = req.query;
+    const { unread_only = false } = req.query;
+    const { page, limit, from, to } = pageOf(req.query, 20);
 
     console.log('📄 Fetching notifications for client');
 
@@ -243,10 +246,10 @@ const getClientNotifications = async (req, res) => {
     }
 
     // Apply pagination
-    const offset = (page - 1) * limit;
     query = query
-      .range(offset, offset + limit - 1)
-      .order('created_at', { ascending: false });
+      .range(from, to)
+      .order('created_at', { ascending: false })
+      .order('id');
 
     const { data: notifications, error, count } = await query;
 

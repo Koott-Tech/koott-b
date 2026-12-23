@@ -475,7 +475,8 @@ const getSessions = async (req, res) => {
   try {
     const userId = req.user.id;
     const userRole = req.user.role;
-    const { page = 1, limit = 5, status } = req.query;
+    const { status } = req.query;
+    const { page, limit } = require('../utils/listPaging').pageOf(req.query, 5); // numbers
 
     // Determine client ID based on system (new or old)
     // For new system: req.user.id is users.id, use req.user.client_id (set by middleware)
@@ -544,7 +545,7 @@ const getSessions = async (req, res) => {
         } else {
           query = query.order('scheduled_date', { ascending: false });
         }
-        return query;
+        return query.order('id'); // sessions of one day keep their place between pages
       };
 
       // For upcoming and pending, fetch a larger batch to filter properly, then paginate client-side
@@ -618,7 +619,8 @@ const getSessions = async (req, res) => {
           .select('*', { count: 'exact', head: true })
           .eq('client_id', clientId)
           .eq('status', status);
-        const { count: totalSessionsCount } = await countQuery;
+        const { count: totalSessionsCount, error: countError } = await countQuery;
+        if (countError) throw countError;
         sessionsCount = totalSessionsCount || 0;
         
         // Then get paginated results
@@ -2098,8 +2100,7 @@ const rescheduleSession = async (req, res) => {
               type: 'warning', // Must be one of: 'info', 'success', 'warning', 'error' per schema constraint
               related_id: session.id,
               related_type: 'session',
-          is_read: false,
-              status: 'pending', // Set status for reschedule request filtering
+          is_read: false, // unread is what the pending list goes by
               created_at: new Date().toISOString()
             });
           });

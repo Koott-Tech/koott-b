@@ -1,7 +1,7 @@
 /**
  * Story 5.5, through the real server.js: a price below ₹0 is refused on every staff address that
  * saves one, before anything is saved; and the old POST /api/finance/payouts, which would have
- * marked everything pending as paid, is gone. Finance may read a therapist's free times, no more.
+ * marked everything pending as paid, only says to use Mark as paid (story 5.6). Finance may read a therapist's free times, no more.
  */
 jest.mock('dotenv', () => ({ config: () => ({ parsed: {} }) }));
 jest.mock('../config/supabase', () => require('./support/fakeSupabase.cjs').mockModule());
@@ -74,10 +74,11 @@ test('a price of ₹0 is saved', async () => {
   expect(fake.rows('sessions')[0].price).toBe(0);
 });
 
-test('POST /api/finance/payouts: no such address, and nothing is marked as paid', async () => {
+test('POST /api/finance/payouts names Mark as paid; nothing is read or saved', async () => {
   const before = stored();
   const res = await send('post', '/api/finance/payouts', { psychologist_id: IDS.therapist, payout_date: '2026-12-20', total_commission: 600, payment_method: 'upi' });
-  expect([res.status, res.body]).toEqual([404, { success: false, message: 'Route not found', code: 'NOT_FOUND' }]);
+  expect(res.status).toBe(410);
+  expect(res.body).toMatchObject({ success: false, code: 'USE_MARK_AS_PAID', message: expect.stringContaining('Mark as paid') });
   expect(stored()).toEqual(before);
   expect((await send('post', '/api/finance/payouts/mark-paid', {})).status).toBe(400); // the one that is used is there
 });

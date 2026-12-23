@@ -10,6 +10,8 @@ const { newPasswordErrors, makeLogin } = require('../services/accountPasswords')
 const auditLogger = require('../utils/auditLogger');
 const { isValidEmail } = require('../utils/emailAddress');
 const { clientRecordsOf, refuseClientRecord } = require('../utils/clientRecord');
+const { fetchAll } = require('../utils/fetchAll');
+const { expertiseList } = require('../utils/expertiseText');
 
 // Create admin user
 const createAdmin = async (req, res) => {
@@ -332,12 +334,7 @@ const deleteUser = async (req, res) => {
 // Get comprehensive platform analytics
 const getPlatformAnalytics = async (req, res) => {
   try {
-    // SECURITY FIX: Add pagination and date filtering
-    const { start_date, end_date, limit, offset } = req.query;
-    
-    // Validate and set pagination defaults
-    const queryLimit = Math.min(parseInt(limit) || 1000, 10000); // Default 1000, max 10000
-    const queryOffset = parseInt(offset) || 0;
+    const { start_date, end_date } = req.query;
 
     // SECURITY FIX: Validate date inputs to prevent silent query errors
     if (start_date) {
@@ -390,11 +387,16 @@ const getPlatformAnalytics = async (req, res) => {
     let psychologistsCountQuery = supabaseAdmin.from('psychologists').select('*', { count: 'exact', head: true });
     let clientsCountQuery = supabaseAdmin.from('clients').select('*', { count: 'exact', head: true });
 
-    // Build paginated queries for detailed data
-    let usersQuery = supabaseAdmin.from('users').select('role, created_at', { count: 'exact' });
-    let sessionsQuery = supabaseAdmin.from('sessions').select('status, scheduled_date, price, created_at', { count: 'exact' });
-    let psychologistsQuery = supabaseAdmin.from('psychologists').select('area_of_expertise, created_at', { count: 'exact' });
-    let clientsQuery = supabaseAdmin.from('clients').select('child_age, created_at', { count: 'exact' });
+    // The breakdowns count every row, so that each one adds up to its total (story 5.6)
+    const everyRow = (table, columns, day = 'created_at') => {
+      const rows = fetchAll(() => {
+        let q = supabaseAdmin.from(table).select(columns).order('id');
+        if (start_date) q = q.gte(day, start_date);
+        if (end_date) q = q.lte(day, end_date);
+        return q;
+      });
+      return rows.then((data) => ({ data, error: null }), (error) => ({ data: null, error }));
+    };
 
     // Apply date filtering if provided
     // Note: totalRevenueQuery uses RPC with date parameters, so no need to chain filters
@@ -403,49 +405,35 @@ const getPlatformAnalytics = async (req, res) => {
       sessionsCountQuery = sessionsCountQuery.gte('scheduled_date', start_date);
       psychologistsCountQuery = psychologistsCountQuery.gte('created_at', start_date);
       clientsCountQuery = clientsCountQuery.gte('created_at', start_date);
-      usersQuery = usersQuery.gte('created_at', start_date);
-      sessionsQuery = sessionsQuery.gte('scheduled_date', start_date);
-      psychologistsQuery = psychologistsQuery.gte('created_at', start_date);
-      clientsQuery = clientsQuery.gte('created_at', start_date);
     }
     if (end_date) {
       usersCountQuery = usersCountQuery.lte('created_at', end_date);
       sessionsCountQuery = sessionsCountQuery.lte('scheduled_date', end_date);
       psychologistsCountQuery = psychologistsCountQuery.lte('created_at', end_date);
       clientsCountQuery = clientsCountQuery.lte('created_at', end_date);
-      usersQuery = usersQuery.lte('created_at', end_date);
-      sessionsQuery = sessionsQuery.lte('scheduled_date', end_date);
-      psychologistsQuery = psychologistsQuery.lte('created_at', end_date);
-      clientsQuery = clientsQuery.lte('created_at', end_date);
     }
 
-    // Apply pagination only to detailed queries
-    usersQuery = usersQuery.range(queryOffset, queryOffset + queryLimit - 1);
-    sessionsQuery = sessionsQuery.range(queryOffset, queryOffset + queryLimit - 1);
-    psychologistsQuery = psychologistsQuery.range(queryOffset, queryOffset + queryLimit - 1);
-    clientsQuery = clientsQuery.range(queryOffset, queryOffset + queryLimit - 1);
-
-    // Get comprehensive statistics - full counts and paginated data
+    // Get comprehensive statistics - full counts and the rows of the breakdowns
     const [
       { count: usersCount, error: usersCountError },
       { count: sessionsCount, error: sessionsCountError },
       { data: revenueResult, error: revenueError },
       { count: psychologistsCount, error: psychologistsCountError },
       { count: clientsCount, error: clientsCountError },
-      { data: users, error: usersError, count: usersPaginatedCount },
-      { data: sessions, error: sessionsError, count: sessionsPaginatedCount },
-      { data: psychologists, error: psychologistsError, count: psychologistsPaginatedCount },
-      { data: clients, error: clientsError, count: clientsPaginatedCount }
+      { data: users, error: usersError },
+      { data: sessions, error: sessionsError },
+      { data: psychologists, error: psychologistsError },
+      { data: clients, error: clientsError }
     ] = await Promise.all([
       usersCountQuery,
       sessionsCountQuery,
       totalRevenueQuery,
       psychologistsCountQuery,
       clientsCountQuery,
-      usersQuery,
-      sessionsQuery,
-      psychologistsQuery,
-      clientsQuery
+      everyRow('users', 'id, role, created_at'),
+      everyRow('sessions', 'id, status, scheduled_date, price', 'scheduled_date'),
+      everyRow('psychologists', 'id, area_of_expertise'),
+      everyRow('clients', 'id, child_age')
     ]);
 
     // Treat get_total_revenue RPC missing (42883) as non-fatal: use revenue 0 and continue
@@ -478,8 +466,8 @@ const getPlatformAnalytics = async (req, res) => {
         total_sessions: sessionsCount || 0,
         total_revenue: totalRevenue,
         pagination: {
-          limit: queryLimit,
-          offset: queryOffset,
+          limit: null, // every row is counted, whatever ?limit= or ?offset= says
+          offset: 0,
           users_returned: users?.length || 0,
           sessions_returned: sessions?.length || 0,
           psychologists_returned: psychologists?.length || 0,
@@ -550,7 +538,8 @@ const getPlatformAnalytics = async (req, res) => {
 
     // Psychologist analytics
     (psychologists || []).forEach(psychologist => {
-      psychologist.area_of_expertise?.forEach(expertise => {
+      // Text in production's database, a list in ours (utils/expertiseText.js)
+      expertiseList(psychologist.area_of_expertise).forEach(expertise => {
         analytics.psychologists.expertise_distribution[expertise] = (analytics.psychologists.expertise_distribution[expertise] || 0) + 1;
       });
     });

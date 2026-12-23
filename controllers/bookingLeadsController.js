@@ -20,16 +20,18 @@ const list = async (req, res) => {
       .from('booking_leads')
       .select('*, psychologist:psychologists(first_name, last_name)')
       .order('updated_at', { ascending: false })
+      .order('id')
       .limit(limit);
     if (STATUSES.includes(status)) query = query.eq('status', status);
     const term = searchTerm(q);
     if (term) query = query.or(ilikeAny(['phone', 'name', 'email'], term));
 
-    const [{ data: leads, error }, { data: all, error: countError }] = await Promise.all([
+    // Counted in the database: reading the rows stops at 1,000 (story 5.6)
+    const [{ data: leads, error }, ...counted] = await Promise.all([
       query,
-      supabaseAdmin.from('booking_leads').select('status').limit(10000)
+      ...STATUSES.map((s) => supabaseAdmin.from('booking_leads').select('id', { count: 'exact', head: true }).eq('status', s)),
     ]);
-    const failed = error || countError;
+    const failed = error || counted.find((r) => r.error)?.error;
     if (failed) {
       const missing = failed.code === 'PGRST205';
       return res.status(missing ? 503 : 500).json({
@@ -38,8 +40,7 @@ const list = async (req, res) => {
       });
     }
 
-    const counts = Object.fromEntries(STATUSES.map((s) => [s, 0]));
-    (all || []).forEach((r) => { if (r.status in counts) counts[r.status] += 1; });
+    const counts = Object.fromEntries(STATUSES.map((s, i) => [s, counted[i].count || 0]));
 
     res.json({ success: true, data: { leads: leads || [], counts } });
   } catch (error) {

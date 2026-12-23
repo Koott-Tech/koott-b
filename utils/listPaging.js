@@ -38,7 +38,18 @@ async function pagedRows(build, paging) {
   return { data: r.data, count: r.count ?? null, error: r.error || null };
 }
 
+/**
+ * First and last row of a page for a list that always answers one page: numbers, because a
+ * limit that is still text makes '10' + 9 row 109, and page 2 then holds rows of page 1 too.
+ */
+function pageOf(query = {}, defaultLimit = 10) {
+  const page = Math.max(1, Number.parseInt(query.page, 10) || 1);
+  const limit = Math.max(1, Number.parseInt(query.limit, 10) || defaultLimit);
+  const from = (page - 1) * limit;
+  return { page, limit, from, to: from + limit - 1 };
+}
+
 /** The `pagination` block of a paged answer. */
 const paginationOf = (paging, total) => ({ page: paging.page, limit: paging.limit, total: total ?? 0 });
 
-module.exports = { pagingOf, pagedRows, paginationOf, DEFAULT_LIMIT, MAX_LIMIT };
+module.exports = { pagingOf, pageOf, pagedRows, paginationOf, DEFAULT_LIMIT, MAX_LIMIT };

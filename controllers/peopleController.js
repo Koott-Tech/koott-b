@@ -6,6 +6,7 @@
  */
 const { makePassword } = require('../utils/makePassword');
 const { supabaseAdmin } = require('../config/supabase');
+const { fetchAll } = require('../utils/fetchAll');
 const { hashPassword } = require('../utils/helpers');
 const { answeredBusy } = require('../utils/passwordHash');
 const { isAdmin, personOf, ONBOARDABLE_ROLES, ROLE_LABEL, STAFF_USER_ROLES, UUID_RE } = require('../utils/staffRoles');
@@ -401,12 +402,12 @@ async function therapistOnboarding(req, res) {
     const today = new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
     const [psychs, pkgs, avail] = await Promise.all([
       supabaseAdmin.from('psychologists').select('id, first_name, last_name, email, designation, description, profile_picture_url, cover_image_url, individual_session_price, psychiatrist_15min_price, working_hours, google_calendar_credentials, therapist_group_id, password_hash, is_active, created_at'),
-      supabaseAdmin.from('packages').select('psychologist_id, is_active'),
-      supabaseAdmin.from('availability').select('psychologist_id, is_available').gte('date', today).eq('is_available', true).limit(5000),
+      fetchAll(() => supabaseAdmin.from('packages').select('id, psychologist_id, is_active').order('id')),
+      fetchAll(() => supabaseAdmin.from('availability').select('id, psychologist_id').gte('date', today).eq('is_available', true).order('id')),
     ]);
     if (psychs.error) return handle(res, psychs.error, 'load therapists');
-    const hasPkg = new Set((pkgs.data || []).filter((p) => p.is_active !== false).map((p) => p.psychologist_id));
-    const hasDays = new Set((avail.data || []).map((a) => a.psychologist_id));
+    const hasPkg = new Set(pkgs.filter((p) => p.is_active !== false).map((p) => p.psychologist_id));
+    const hasDays = new Set(avail.map((a) => a.psychologist_id));
     const rows = (psychs.data || []).filter((p) => p.is_active !== false).map((p) => {
       const creds = p.google_calendar_credentials;
       const steps = [

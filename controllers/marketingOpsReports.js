@@ -176,14 +176,15 @@ const bookedAt = (s) => s.booking_created_at || s.created_at || null;
 async function clientsSeenBefore(clientIds, beforeUtc) {
   if (!clientIds.length) return new Set();
   const seen = new Set();
-  for (let i = 0; i < clientIds.length; i += 200) {
-    const batch = clientIds.slice(i, i + 200);
+  for (let i = 0; i < clientIds.length; i += 100) { // more ids do not fit in one address
+    const batch = clientIds.slice(i, i + 100);
     const rows = await readAll(() => supabaseAdmin
       .from('sessions')
       .select('client_id')
       .in('client_id', batch)
       .lt('booking_created_at', beforeUtc)
-      .order('client_id'));
+      .order('client_id')
+      .order('id'));
     rows.forEach((r) => seen.add(r.client_id));
   }
   return seen;
@@ -398,7 +399,7 @@ async function slotsAvailable({ from, to, scope }) {
       .select('psychologist_id, date, time_slots, is_available')
       .gte('date', from).lte('date', to);
     if (ids) q = q.in('psychologist_id', ids);
-    return q.order('date');
+    return q.order('date').order('id');
   });
 
   const booked = await readAll(() => {

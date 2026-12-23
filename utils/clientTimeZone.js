@@ -205,6 +205,8 @@ async function clientTimeZoneByPhone(phone) {
       .select('time_zone')
       .eq('phone_number', value)
       .not('time_zone', 'is', null)
+      .order('updated_at', { ascending: false, nullsFirst: false }) // two people may share a number: the latest change
+      .order('id')
       .limit(1);
     const tz = !error && data?.[0]?.time_zone;
     return isValidZone(tz) ? tz : null;

@@ -14,8 +14,9 @@
  *
  * A client's request (clientController) writes one notification per admin, related_type
  * 'session', related_id = the session, and the dates in its message:
- * "… from YYYY-MM-DD at HH:MM:SS to YYYY-MM-DD at HH:MM …". Handling one marks only that
- * copy read (with status / is_approved where the column exists).
+ * "… from YYYY-MM-DD at HH:MM:SS to YYYY-MM-DD at HH:MM …". Handling one marks that copy read
+ * (with status / is_approved where the column exists), then the other copies of the same
+ * request, so that it leaves the pending list for everybody (story 5.6).
  *
  * Approve moves the session through the admin session edit (adminController.updateSession,
  * one booking change at a time per therapist): the slot is checked against every session,
@@ -48,6 +49,7 @@ const { logChanges, change } = require('../utils/accessLog');
 const { withTherapistLock } = require('../utils/therapistLock');
 const { innerCall } = require('../utils/innerCall');
 const { UUID_RE } = require('../utils/staffRoles');
+const { fetchAll } = require('../utils/fetchAll');
 
 const VIA = 'reschedule-request';
 /** Statuses a session can still be moved from. */
@@ -99,6 +101,22 @@ async function markHandled(notificationId, outcome) {
   if (error) console.warn('[rescheduleRequests] could not mark request read:', notificationId, error.code || error.message);
 }
 
+/** The other unread copies of a handled request: same session, same dates asked for. */
+async function markCopiesRead(notification) {
+  const asked = JSON.stringify(parseRequestMessage(notification.message));
+  try {
+    const copies = await fetchAll(() => supabaseAdmin.from('notifications').select('id, title, message, related_id, related_type')
+      .eq('related_id', notification.related_id).eq('related_type', 'session').eq('is_read', false).neq('id', notification.id).order('id'));
+    const ids = copies.filter((n) => isSessionRequest(n) && JSON.stringify(parseRequestMessage(n.message)) === asked).map((n) => n.id);
+    for (let i = 0; i < ids.length; i += 100) {
+      const { error } = await supabaseAdmin.from('notifications').update({ is_read: true }).in('id', ids.slice(i, i + 100));
+      if (error) throw error;
+    }
+  } catch (error) {
+    console.warn('[rescheduleRequests] could not mark the other copies read:', notification.id, error?.code || error?.message);
+  }
+}
+
 async function notify(rows) {
   const list = rows.filter((r) => r && r.user_id);
   if (!list.length) return;
@@ -145,6 +163,7 @@ async function approveSession(req, res, notification, session, when) {
   if (sameTime && session.status !== 'reschedule_requested') {
     // Another admin's copy of the same request was approved first.
     await markHandled(notification.id, 'approved');
+    await markCopiesRead(notification);
     return res.json(successResponse(session, 'The session is already at the requested time'));
   }
 
@@ -167,6 +186,7 @@ async function approveSession(req, res, notification, session, when) {
 
   await syncDependents(session, date, time);
   await markHandled(notification.id, 'approved');
+  await markCopiesRead(notification);
 
   const { clientUserId, psychUserId } = await userIdsFor(session);
   await notify([
@@ -188,6 +208,7 @@ async function rejectSession(req, res, notification, session, reason) {
   if (!MOVABLE.includes(String(session.status || '').toLowerCase())) {
     // Cancelled, completed or no-show since: nothing to keep, so no one is told it "remains".
     await markHandled(notification.id, 'rejected');
+    await markCopiesRead(notification);
     return res.json(successResponse(session, 'Reschedule request rejected'));
   }
   let updated = session;
@@ -202,6 +223,7 @@ async function rejectSession(req, res, notification, session, reason) {
     }
   }
   await markHandled(notification.id, 'rejected');
+  await markCopiesRead(notification);
 
   const when = `${session.scheduled_date} at ${session.scheduled_time}`;
   const { clientUserId, psychUserId } = await userIdsFor(session);

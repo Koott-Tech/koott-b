@@ -2,36 +2,38 @@ const { supabaseAdmin } = require('../config/supabase');
 const { successResponse, errorResponse } = require('../utils/helpers');
 const multer = require('multer');
 const { searchTerm, ilikeAny } = require('../utils/searchTerm');
+const { pageOf } = require('../utils/listPaging');
 
 // List (admin)
 const getAllAssessmentsAdmin = async (req, res) => {
   try {
-    const { page = 1, limit = 20, search = '' } = req.query;
-    const offset = (page - 1) * limit;
+    const { search = '' } = req.query;
+    const { page, limit, from, to } = pageOf(req.query, 20);
 
     let query = supabaseAdmin
       .from('assessments')
       .select('*', { count: 'exact' })
-      .order('created_at', { ascending: false });
+      .order('created_at', { ascending: false })
+      .order('id');
 
     if (searchTerm(search)) {
       query = query.or(ilikeAny(['slug', 'hero_title', 'seo_title'], searchTerm(search)));
     }
 
-    let { data: rows, error, count } = await query.range(offset, offset + limit - 1);
+    let { data: rows, error, count } = await query.range(from, to);
     if (error) {
       // Handle missing table gracefully
       if (error.code === '42P01') {
         return res.json(successResponse({
           assessments: [],
-          pagination: { page: parseInt(page), limit: parseInt(limit), total: 0, totalPages: 0 }
+          pagination: { page, limit, total: 0, totalPages: 0 }
         }, 'Assessments retrieved'));
       }
       throw error;
     }
 
     // Seed demo assessments if empty (use minimal columns to avoid schema mismatches)
-    if ((rows?.length || 0) === 0 && offset === 0) {
+    if ((rows?.length || 0) === 0 && from === 0) {
       const demoNow = Date.now();
       const demoSlugs = [
         'adhd',
@@ -60,7 +62,8 @@ const getAllAssessmentsAdmin = async (req, res) => {
           .from('assessments')
           .select('*', { count: 'exact' })
           .order('created_at', { ascending: false })
-          .range(offset, offset + limit - 1);
+      .order('id')
+          .range(from, to);
         rows = refetch.data || rows;
         count = refetch.count ?? 0;
       }
@@ -68,40 +71,38 @@ const getAllAssessmentsAdmin = async (req, res) => {
 
     res.json(successResponse({
       assessments: rows || [],
-      pagination: { page: parseInt(page), limit: parseInt(limit), total: count || 0, totalPages: Math.ceil((count || 0) / limit) }
+      pagination: { page, limit, total: count || 0, totalPages: Math.ceil((count || 0) / limit) }
     }, 'Assessments retrieved'));
   } catch (err) {
-    // Gracefully return empty when table/rls not ready yet
-    return res.json(successResponse({
-      assessments: [],
-      pagination: { page: parseInt(req.query?.page || 1), limit: parseInt(req.query?.limit || 20), total: 0, totalPages: 0 }
-    }, 'Assessments retrieved'));
+    // An empty list would say there are none
+    return res.status(500).json(errorResponse('Failed to fetch assessments'));
   }
 };
 
 // List (public)
 const getAllAssessments = async (req, res) => {
   try {
-    const { page = 1, limit = 20, search = '' } = req.query;
-    const offset = (page - 1) * limit;
+    const { search = '' } = req.query;
+    const { page, limit, from, to } = pageOf(req.query, 20);
 
     // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
     let query = supabaseAdmin
       .from('assessments')
       .select('*', { count: 'exact' })
       .eq('status', 'published')
-      .order('created_at', { ascending: false });
+      .order('created_at', { ascending: false })
+      .order('id');
 
     if (searchTerm(search)) {
       query = query.or(ilikeAny(['slug', 'hero_title', 'seo_title'], searchTerm(search)));
     }
 
-    const { data: rows, error, count } = await query.range(offset, offset + limit - 1);
+    const { data: rows, error, count } = await query.range(from, to);
     if (error) {
       if (error.code === '42P01') {
         return res.json(successResponse({
           assessments: [],
-          pagination: { page: parseInt(page), limit: parseInt(limit), total: 0, totalPages: 0 }
+          pagination: { page, limit, total: 0, totalPages: 0 }
         }, 'Assessments retrieved'));
       }
       throw error;
@@ -109,7 +110,7 @@ const getAllAssessments = async (req, res) => {
 
     res.json(successResponse({
       assessments: rows || [],
-      pagination: { page: parseInt(page), limit: parseInt(limit), total: count || 0, totalPages: Math.ceil((count || 0) / limit) }
+      pagination: { page, limit, total: count || 0, totalPages: Math.ceil((count || 0) / limit) }
     }, 'Assessments retrieved'));
   } catch (err) {
     res.status(500).json(errorResponse('Failed to fetch assessments'));

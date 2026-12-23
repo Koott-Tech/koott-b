@@ -29,6 +29,7 @@ const dayjs = require('dayjs');
 const utc = require('dayjs/plugin/utc');
 const timezone = require('dayjs/plugin/timezone');
 const { saysInOrder } = require('../utils/linearText');
+const { fetchAll, fetchAllByIds } = require('../utils/fetchAll');
 
 dayjs.extend(utc);
 dayjs.extend(timezone);
@@ -277,10 +278,11 @@ const getSessions = async (req, res) => {
       }
 
       // Add pagination and ordering
-      const offset = (page - 1) * limit;
-      query = query.range(offset, offset + limit - 1).order('scheduled_date', { ascending: false });
+      const { from, to } = require('../utils/listPaging').pageOf(req.query);
+      query = query.range(from, to).order('scheduled_date', { ascending: false }).order('id');
 
       const { data: sessions, error, count } = await query;
+      if (error) throw error;
 
       const enrichedRegular = (sessions || []).map((s) => ({
         ...s,
@@ -297,19 +299,22 @@ const getSessions = async (req, res) => {
       if (enrichedRegular.length > 0) {
         const packageIds = [...new Set(enrichedRegular.map(s => s.package_id).filter(Boolean))];
         if (packageIds.length > 0) {
-          const [{ data: packages }, { data: allPackageSessions }] = await Promise.all([
-            supabaseAdmin
+          const [packages, allPackageSessions] = await Promise.all([
+            fetchAllByIds(packageIds, (part) => supabaseAdmin
               .from('packages')
               .select('id, package_type, session_count')
-              .in('id', packageIds),
-            supabaseAdmin
+              .in('id', part)
+              .order('id')),
+            fetchAllByIds(packageIds, (part) => supabaseAdmin
               .from('sessions')
-              .select('id, client_id, package_id, scheduled_date')
+              .select('id, client_id, package_id, scheduled_date, scheduled_time')
               .eq('psychologist_id', psychologistId)
-              .in('package_id', packageIds)
-              .order('scheduled_date', { ascending: true, nullsFirst: false }),
+              .in('package_id', part)
+              .order('scheduled_date', { ascending: true, nullsFirst: false })
+              .order('scheduled_time', { ascending: true, nullsFirst: false })
+              .order('id')),
           ]);
-          const packagesMap = (packages || []).reduce((acc, p) => { acc[p.id] = p; return acc; }, {});
+          const packagesMap = packages.reduce((acc, p) => { acc[p.id] = p; return acc; }, {});
 
           const sessionToPackageInfo = {};
           if (allPackageSessions && allPackageSessions.length > 0) {
@@ -394,18 +399,9 @@ const getSessions = async (req, res) => {
       );
 
     } catch (dbError) {
-      // If there's any database error, return empty sessions
-      console.log('Database error in sessions query, returning empty sessions for psychologist:', dbError.message);
-      return res.json(
-        successResponse({
-          sessions: [],
-          pagination: {
-            page: parseInt(page),
-            limit: parseInt(limit),
-            total: 0
-          }
-        })
-      );
+      // An empty list would say there are no sessions
+      console.error('Get psychologist sessions error:', dbError.code || dbError.message);
+      return res.status(500).json(errorResponse('Failed to fetch sessions'));
     }
 
   } catch (error) {
@@ -532,8 +528,8 @@ const getAvailability = async (req, res) => {
         query = query.gte('date', start_date).lte('date', end_date);
       }
 
-      // Order by date ascending
-      query = query.order('date', { ascending: true });
+      // Order by date ascending; the id settles a day with two rows
+      query = query.order('date', { ascending: true }).order('id');
 
       // Apply pagination
       const pageNum = parseInt(page) || 1;
@@ -542,51 +538,31 @@ const getAvailability = async (req, res) => {
       query = query.range(offset, offset + limitNum - 1);
 
       // Booked sessions / assessment sessions (to filter out of availability)
-      let bookedSessionsQuery = supabaseAdmin
+      const inPeriod = (query) => {
+        if (date) return query.eq('scheduled_date', date);
+        return start_date && end_date ? query.gte('scheduled_date', start_date).lte('scheduled_date', end_date) : query;
+      };
+      const bookedSessionsQuery = fetchAll(() => inPeriod(supabaseAdmin
         .from('sessions')
         .select('scheduled_date, scheduled_time')
         .eq('psychologist_id', psychologistId)
-        .in('status', ['booked', 'rescheduled', 'confirmed']);
-      let bookedAssessmentSessionsQuery = supabaseAdmin
+        .in('status', ['booked', 'rescheduled', 'confirmed'])).order('id'));
+      const bookedAssessmentSessionsQuery = fetchAll(() => inPeriod(supabaseAdmin
         .from('assessment_sessions')
         .select('scheduled_date, scheduled_time')
         .eq('psychologist_id', psychologistId)
-        .in('status', ['booked', 'reserved', 'rescheduled', 'reschedule_requested']);
-      if (date) {
-        bookedSessionsQuery = bookedSessionsQuery.eq('scheduled_date', date);
-        bookedAssessmentSessionsQuery = bookedAssessmentSessionsQuery.eq('scheduled_date', date);
-      } else if (start_date && end_date) {
-        bookedSessionsQuery = bookedSessionsQuery.gte('scheduled_date', start_date).lte('scheduled_date', end_date);
-        bookedAssessmentSessionsQuery = bookedAssessmentSessionsQuery.gte('scheduled_date', start_date).lte('scheduled_date', end_date);
-      }
+        .in('status', ['booked', 'reserved', 'rescheduled', 'reschedule_requested'])).order('id'));
 
       // All five lookups at once (they were one after another: ~5 database round trips)
-      const [countResult, mainResult, bookedResult, bookedAssessmentResult, recurringBlocks] = await Promise.all([
+      const [countResult, mainResult, bookedSessions, bookedAssessmentSessions, recurringBlocks] = await Promise.all([
         countQuery, query, bookedSessionsQuery, bookedAssessmentSessionsQuery,
         getRecurringBlocksForPsychologist(psychologistId),
       ]);
-      const { count } = countResult;
+      const { count, error: countError } = countResult;
+      if (countError) throw countError;
       const { data: availability, error } = mainResult;
-      const { data: bookedSessions } = bookedResult;
-      const { data: bookedAssessmentSessions } = bookedAssessmentResult;
 
       if (error) {
-        // If there's a database relationship error, return empty availability
-        if (error.code === 'PGRST200' || error.message.includes('relationship') || error.message.includes('schema cache')) {
-          console.log('Database relationships not fully established, returning empty availability for psychologist');
-          return res.json(
-            successResponse({
-              availability: [],
-              pagination: {
-                page: parseInt(page) || 1,
-                limit: parseInt(limit) || 10,
-                total: 0,
-                totalPages: 0
-              }
-            })
-          );
-        }
-        
         console.error('Get availability error:', error);
         return res.status(500).json(
           errorResponse('Failed to fetch availability')
@@ -930,20 +906,10 @@ const getAvailability = async (req, res) => {
       }
 
     } catch (dbError) {
-      // If there's any database error, return empty availability
-      console.log('Database error in availability query, returning empty availability for psychologist:', dbError.message);
-      return res.json(
-        successResponse({
-          availability: [],
-          pagination: {
-            page: parseInt(page) || 1,
-            limit: parseInt(limit) || 10,
-            total: 0,
-            totalPages: 0
-          }
-        })
-      );
-      }
+      // An empty list would say there are no working hours
+      console.error('Get availability error:', dbError.code || dbError.message);
+      return res.status(500).json(errorResponse('Failed to fetch availability'));
+    }
   } catch (error) {
     console.error('Get availability error:', error);
     res.status(500).json(

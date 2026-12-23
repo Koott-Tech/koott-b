@@ -1142,14 +1142,14 @@ const upsertSalaryEmployee = async (req, res) => {
       is_active: true,
       updated_at: new Date().toISOString(),
     };
-    // Not an upsert: that needs a unique index on employee_id, which no migration makes, and
-    // without it Postgres refuses the save.
+    // Not an upsert: that needs the unique rule on employee_id, and a database before migration
+    // 0075 may not have it.
     const people = () => supabaseAdmin.from('finance_salary_employees');
     const change = () => people().update(person).eq('employee_id', employeeId).select(SALARY_EMPLOYEE_SELECT);
     let { data: saved, error } = await change();
     if (!error && !saved.length) {
       ({ data: saved, error } = await people().insert(person).select(SALARY_EMPLOYEE_SELECT));
-      // Where the database does have that index: somebody added the same id a moment ago.
+      // The rule is there: somebody added the same id a moment ago.
       if (error?.code === '23505') {
         const added = error;
         ({ data: saved, error } = await change());
@@ -2464,11 +2464,14 @@ const updateCommissionRate = async (req, res) => {
         .maybeSingle();
 
       if (existingErr && String(existingErr.message || '').includes('effective_from')) {
-        const { data: fallbackRows } = await supabaseAdmin
+        const { data: fallbackRows, error: fallbackErr } = await supabaseAdmin
           .from('doctor_commissions')
           .select('id')
           .eq('psychologist_id', psychologistId)
+          .order('created_at', { ascending: false }) // the newest: there is no start date to go by
+          .order('id')
           .limit(1);
+        if (fallbackErr) throw fallbackErr;
         existingRecord = fallbackRows?.[0] || null;
       } else {
         existingRecord = data || null;
@@ -3106,13 +3109,16 @@ const createExpenseCategory = async (req, res) => {
         errorResponse('Category name is required')
       );
     }
+    // Categories have one level here: the table has no parent
+    if (parent_category_id) {
+      return res.status(400).json(errorResponse('Expense categories cannot sit under another category. Save it without a parent category.'));
+    }
 
     const { data: category, error } = await supabaseAdmin
       .from('expense_categories')
       .insert([{
         name,
         description,
-        parent_category_id,
         is_active: true,
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString()

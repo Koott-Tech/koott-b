@@ -3503,6 +3503,96 @@
      "generated": null,
      "identity": null,
      "collation": null
+    },
+    {
+     "name": "short_description",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "department",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "experience_level",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "application_email",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "application_url",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "is_remote",
+     "type": "boolean",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "is_featured",
+     "type": "boolean",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "responsibilities",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "requirements",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "benefits",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
     }
    ],
    "constraints": [
@@ -6433,12 +6523,18 @@
    ],
    "constraints": [
     {
+     "name": "finance_salary_employees_employee_id_key",
+     "type": "u",
+     "def": "UNIQUE (employee_id)"
+    },
+    {
      "name": "finance_salary_employees_pkey",
      "type": "p",
      "def": "PRIMARY KEY (id)"
     }
    ],
    "unique": [
+    "CREATE UNIQUE INDEX finance_salary_employees_employee_id_key ON public.finance_salary_employees USING btree (employee_id)",
     "CREATE UNIQUE INDEX finance_salary_employees_pkey ON public.finance_salary_employees USING btree (id)"
    ],
    "triggers": [

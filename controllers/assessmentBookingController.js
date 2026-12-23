@@ -426,13 +426,11 @@ const getAssessmentSessions = async (req, res) => {
       query = query.eq('status', status);
     }
 
-    const offset = (page - 1) * limit;
-    const { data: sessions, error, count } = await query.range(offset, offset + limit - 1);
+    const { from, to } = require('../utils/listPaging').pageOf(req.query);
+    const { data: sessions, error, count } = await query.order('id').range(from, to);
 
-    if (error) {
-      console.error('Get assessment sessions error:', error);
-      return res.json(successResponse({ sessions: [], pagination: { page: parseInt(page), limit: parseInt(limit), total: 0 } }));
-    }
+    // An empty list would say the client has none
+    if (error) throw error;
 
     res.json(successResponse({
       sessions: sessions || [],

@@ -23,6 +23,7 @@ const { fail } = require('../utils/envelope');
 const logger = require('../utils/logger');
 
 const { selectOptional } = require('../utils/optionalColumns');
+const { fetchAll, fetchAllByIds } = require('../utils/fetchAll');
 
 const POST_CARD_COLUMNS = ['id', 'slug', 'title', 'excerpt', 'featured_image_url', 'author_name', 'author_slug', 'tags', 'categories', 'read_time_minutes', 'published_at', 'modified_at', 'created_at', 'seo_title', 'seo_description'];
 /** Card columns added by migration 0050 (story 6.4); a database before it answers without them. */
@@ -73,9 +74,14 @@ const categoryOut = (c) => ({
 const newestFirst = (a, b) => String(b.published_at || b.created_at || '').localeCompare(String(a.published_at || a.created_at || ''));
 const byPosition = (a, b) => (a.display_position ?? 1e9) - (b.display_position ?? 1e9) || String(a.label).localeCompare(String(b.label));
 
-async function publishedPosts(filter) {
+/** The answer of a query, with an error instead of a throw (selectOptional reads it). */
+const answerOf = (rows) => rows.then((data) => ({ data, error: null }), (error) => ({ data: null, error }));
+
+/** Published cards, newest first. `ids`: only these posts. */
+async function publishedPosts(filter, ids = null) {
+  const query = (columns) => filter(supabaseAdmin.from('blogs').select(columns).eq('status', 'published')).order('id');
   const { data, error } = await selectOptional(
-    (columns) => filter(supabaseAdmin.from('blogs').select(columns).eq('status', 'published')),
+    (columns) => answerOf(ids ? fetchAllByIds(ids, (part) => query(columns).in('id', part)) : fetchAll(() => query(columns))),
     POST_CARD_COLUMNS, POST_CARD_COLUMNS_0050, '0050',
   );
   if (error) throw error;
@@ -84,15 +90,11 @@ async function publishedPosts(filter) {
 
 /** category_id -> number of published posts, from the link table. */
 async function categoryCounts() {
-  const { data: links, error } = await supabaseAdmin.from('blog_post_categories').select('blog_id, category_id');
-  if (error) throw error;
-  const ids = [...new Set((links || []).map((l) => l.blog_id))];
-  if (!ids.length) return new Map();
-  const { data: pub, error: e2 } = await supabaseAdmin.from('blogs').select('id').eq('status', 'published').in('id', ids);
-  if (e2) throw e2;
-  const live = new Set((pub || []).map((b) => b.id));
+  const links = await fetchAll(() => supabaseAdmin.from('blog_post_categories').select('blog_id, category_id').order('blog_id').order('category_id'));
+  const pub = await fetchAllByIds(links.map((l) => l.blog_id), (part) => supabaseAdmin.from('blogs').select('id').eq('status', 'published').in('id', part).order('id'));
+  const live = new Set(pub.map((b) => b.id));
   const counts = new Map();
-  (links || []).forEach((l) => { if (live.has(l.blog_id)) counts.set(l.category_id, (counts.get(l.category_id) || 0) + 1); });
+  links.forEach((l) => { if (live.has(l.blog_id)) counts.set(l.category_id, (counts.get(l.category_id) || 0) + 1); });
   return counts;
 }
 
@@ -114,10 +116,8 @@ const getCategory = async (req, res) => {
     const { data: cat, error } = await supabaseAdmin.from('blog_categories').select('*').eq('slug', req.params.slug).maybeSingle();
     if (error) throw error;
     if (!cat) return fail(res, 404, 'Category not found');
-    const { data: links, error: e2 } = await supabaseAdmin.from('blog_post_categories').select('blog_id').eq('category_id', cat.id);
-    if (e2) throw e2;
-    const ids = (links || []).map((l) => l.blog_id);
-    const posts = ids.length ? await publishedPosts((q) => q.in('id', ids)) : [];
+    const links = await fetchAll(() => supabaseAdmin.from('blog_post_categories').select('blog_id').eq('category_id', cat.id).order('blog_id'));
+    const posts = links.length ? await publishedPosts((q) => q, links.map((l) => l.blog_id)) : [];
     return ok(res, 'Category retrieved successfully', { category: { ...categoryOut(cat), post_count: posts.length }, posts });
   } catch (e) {
     console.error('blog category:', e.message);
@@ -129,8 +129,7 @@ const listAuthors = async (req, res) => {
   try {
     const { data, error } = await supabaseAdmin.from('blog_authors').select('*');
     if (error) throw error;
-    const { data: posts, error: e2 } = await supabaseAdmin.from('blogs').select('author_slug').eq('status', 'published').not('author_slug', 'is', null);
-    if (e2) throw e2;
+    const posts = await fetchAll(() => supabaseAdmin.from('blogs').select('id, author_slug').eq('status', 'published').not('author_slug', 'is', null).order('id'));
     const counts = new Map();
     (posts || []).forEach((p) => counts.set(p.author_slug, (counts.get(p.author_slug) || 0) + 1));
     const authors = (data || []).map((a) => ({ ...authorOut(a), post_count: counts.get(a.slug) || 0 }))

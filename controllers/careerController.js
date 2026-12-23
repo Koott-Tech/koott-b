@@ -1,5 +1,6 @@
 const { supabaseAdmin } = require('../config/supabase');
 const { searchTerm, ilikeAny } = require('../utils/searchTerm');
+const { pageOf } = require('../utils/listPaging');
 
 const successResponse = (message, data = null) => ({
   success: true,
@@ -36,21 +37,20 @@ const generateSlug = (title) =>
 const getAllCareers = async (req, res) => {
   try {
     const {
-      page = 1,
-      limit = 20,
       status = 'open',
       search = '',
       department = '',
       location = '',
     } = req.query;
 
-    const offset = (page - 1) * limit;
+    const { page, limit, from, to } = pageOf(req.query, 20);
 
     let query = supabaseAdmin
       .from('careers')
       .select('*', { count: 'exact' })
       .order('created_at', { ascending: false })
-      .range(offset, offset + limit - 1);
+      .order('id')
+      .range(from, to);
 
     const isAdminContext = !!req.user && (req.user.role === 'admin' || req.user.role === 'superadmin');
 
@@ -77,8 +77,8 @@ const getAllCareers = async (req, res) => {
       successResponse('Careers retrieved successfully', {
         careers: (data || []).map(withTeam),
         pagination: {
-          page: Number(page),
-          limit: Number(limit),
+          page,
+          limit,
           total: count || 0,
           totalPages: Math.ceil((count || 0) / limit),
         },

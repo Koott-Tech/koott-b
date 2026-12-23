@@ -11,6 +11,7 @@
  */
 
 const { supabaseAdmin } = require('../config/supabase');
+const { fetchAll, fetchAllByIds } = require('./fetchAll');
 
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
@@ -88,25 +89,21 @@ function isSlotBlockedByRecurring(blocks, dayOfWeek, timeSlot, dateStr = null) {
 
 /** A table or column that the migration has not created yet. */
 const notMigrated = (error) => error?.code === '42P01'
+  || error?.code === 'PGRST205'
   || error?.code === '42703'
   || /does not exist/i.test(error?.message || '');
 
+/** A failed read is an error: with no blocks, a blocked hour would show as free (story 5.6). */
 async function readBlocks(table, psychologistId) {
   try {
-    const { data, error } = await supabaseAdmin
+    return await fetchAll(() => supabaseAdmin
       .from(table)
       .select('*')
-      .eq('psychologist_id', psychologistId);
-
-    if (error) {
-      if (notMigrated(error)) return [];
-      console.error(`Error fetching ${table}:`, error);
-      return [];
-    }
-    return data || [];
-  } catch (err) {
-    console.error(`Error fetching ${table}:`, err);
-    return [];
+      .eq('psychologist_id', psychologistId)
+      .order('id'));
+  } catch (error) {
+    if (notMigrated(error)) return [];
+    throw error;
   }
 }
 
@@ -130,32 +127,21 @@ async function getRecurringBlocksForPsychologist(psychologistId) {
 /**
  * The same lists for many psychologists at once (each table read once, 1000 rows a page):
  * Map(psychologistId → [...weekly, ...dated]), as getRecurringBlocksForPsychologist gives
- * for each one. A table that can't be read counts as empty, as it does there.
+ * for each one. A failed read is an error, as it is there.
  */
 async function getRecurringBlocksForPsychologists(psychologistIds) {
   const ids = [...new Set(psychologistIds)];
   const readMany = async (table) => {
-    const rows = [];
     try {
-      for (let from = 0; ; from += 1000) {
-        const { data, error } = await supabaseAdmin
-          .from(table)
-          .select('*')
-          .in('psychologist_id', ids)
-          .order('id', { ascending: true })
-          .range(from, from + 999);
-        if (error) {
-          if (!notMigrated(error)) console.error(`Error fetching ${table}:`, error);
-          return [];
-        }
-        rows.push(...(data || []));
-        if (!data || data.length < 1000) break;
-      }
-    } catch (err) {
-      console.error(`Error fetching ${table}:`, err);
-      return [];
+      return await fetchAllByIds(ids, (part) => supabaseAdmin
+        .from(table)
+        .select('*')
+        .in('psychologist_id', part)
+        .order('id'));
+    } catch (error) {
+      if (notMigrated(error)) return [];
+      throw error;
     }
-    return rows;
   };
   const [weekly, dated] = ids.length ? await Promise.all([
     readMany('psychologist_recurring_blocks'),

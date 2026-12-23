@@ -102,6 +102,7 @@ it('only the save on the Receipts page writes to the table, and no migration or 
     'scripts/production-upgrade/production.json',
     'scripts/production-upgrade/upgrade.sql',
     'supabase/migrations/0001_initial_schema.sql', // makes it
+    'supabase/migrations/0075_job_form_and_salary_person_rule.sql', // one row for one person (5.6); no rows
   ]);
   files.filter((f) => f.name.endsWith('.sql')).forEach((f) => {
     expect([f.name, /(?:insert\s+into|copy|update)\s+(?:only\s+)?(?:public\.)?"?finance_salary_employees/i.test(f.text)]).toEqual([f.name, false]);

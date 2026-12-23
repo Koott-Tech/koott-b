@@ -7,6 +7,7 @@ const financeController = require('../controllers/financeController');
 const sessionController = require('../controllers/sessionController');
 const adminController = require('../controllers/adminController');
 const { createRateLimiters } = require('../middleware/security');
+const { fail } = require('../utils/envelope');
 
 // Apply rate limiting
 const { generalLimiter } = createRateLimiters();
@@ -125,5 +126,7 @@ router.get('/payouts/doctors', financeController.getDoctorPayouts);
 router.get('/payouts/:payoutId', financeController.getPayoutDetails);
 // One at a time per therapist, so a double click can't pay the same sessions twice.
 router.post('/payouts/mark-paid', serializeByTherapist, financeController.markPayoutAsPaid);
+// The old "process a payout" address: there is one way to pay a therapist (story 5.6)
+router.post('/payouts', (req, res) => fail(res, 410, 'Payouts are no longer processed here, and nothing was saved. Use Mark as paid.', 'USE_MARK_AS_PAID'));
 
 module.exports = router;

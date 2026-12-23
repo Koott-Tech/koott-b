@@ -1801,6 +1801,8 @@ const createRecordOnlyBooking = async (req, res) => {
 // These are minimal implementations to allow server to start
 // Full implementations need to be restored
 
+const { fetchAll, fetchAllByIds } = require('../utils/fetchAll');
+
 const getAllUsers = async (req, res) => {
   try {
     const { role, search } = req.query;
@@ -1849,13 +1851,12 @@ const getAllUsers = async (req, res) => {
               .from('users')
               .select('id')
               .ilike('email', `%${escapedSearch}%`)
+              .order('id') // the same 100 for every page of the list
               .limit(100);
 
-        if (matchedUsersError) {
-          console.warn('[admin.getAllUsers] client email search lookup failed:', matchedUsersError.message);
-        } else {
-          emailMatchedUserIds = (matchedUsers || []).map((row) => row.id).filter(Boolean);
-        }
+        // Without them the list would be shorter and nobody would know.
+        if (matchedUsersError) throw matchedUsersError;
+        emailMatchedUserIds = (matchedUsers || []).map((row) => row.id).filter(Boolean);
 
         // Quoted LIKE literals inside the .or() filter (H148): a comma or bracket in the search
         // can't add or close a filter.
@@ -1883,7 +1884,7 @@ const getAllUsers = async (req, res) => {
         query = query.or(searchTerms.join(','));
       }
 
-      query = query.range(offset, offset + limit - 1).order('created_at', { ascending: false });
+      query = query.range(offset, offset + limit - 1).order('created_at', { ascending: false }).order('id');
 
       const { data, error, count } = await query;
 
@@ -1896,11 +1897,12 @@ const getAllUsers = async (req, res) => {
       const userIds = (data || []).map(c => c.user_id).filter(Boolean);
       const userMap = new Map();
       if (userIds.length) {
-        const { data: usersData } = await supabaseAdmin
+        const usersData = await fetchAllByIds(userIds, (part) => supabaseAdmin
           .from('users')
           .select('id, email, role, profile_picture_url, created_at')
-          .in('id', userIds);
-        (usersData || []).forEach(u => userMap.set(u.id, u));
+          .in('id', part)
+          .order('id'));
+        usersData.forEach(u => userMap.set(u.id, u));
       }
 
       // Transform the data to match expected format
@@ -1948,7 +1950,7 @@ const getAllUsers = async (req, res) => {
         query = query.or(ilikeAny(['email'], searchTerm(search)));
       }
       
-      query = query.range(offset, offset + limit - 1).order('created_at', { ascending: false });
+      query = query.range(offset, offset + limit - 1).order('created_at', { ascending: false }).order('id');
       
       const { data, error, count } = await query;
       
@@ -2351,8 +2353,8 @@ const searchUsers = async (req, res) => {
     }
 
     // Add pagination at database level
-    const offset = (page - 1) * limit;
-    supabaseQuery = supabaseQuery.range(offset, offset + limit - 1);
+    const { from, to } = require('../utils/listPaging').pageOf({ page, limit });
+    supabaseQuery = supabaseQuery.order('created_at', { ascending: false }).order('id').range(from, to);
 
     const { data: users, error, count } = await supabaseQuery;
 
@@ -2539,6 +2541,7 @@ const getPsychologistBookingDetails = async (req, res) => {
     const { data: sessions, error, count } = await buildSessionsQuery()
       .order('scheduled_date', { ascending: false, nullsLast: true })
       .order('created_at', { ascending: false })
+      .order('id')
       .range(from, to);
 
     if (error) {
@@ -2546,16 +2549,11 @@ const getPsychologistBookingDetails = async (req, res) => {
       return res.status(500).json(errorResponse('Failed to fetch psychologist bookings'));
     }
 
-    const { data: allSummarySessions, error: summaryError } = await supabaseAdmin
+    const summaryRows = await fetchAll(() => supabaseAdmin
       .from('sessions')
       .select('id, status, price, amount, session_type, session_count, package_group_id, package_session_number')
-      .eq('psychologist_id', psychologistId);
-
-    if (summaryError) {
-      console.warn('Get psychologist booking details: summary fetch error:', summaryError.message || summaryError);
-    }
-
-    const summaryRows = allSummarySessions || [];
+      .eq('psychologist_id', psychologistId)
+      .order('id'));
     const normalizeStatus = (value) => String(value || '').toLowerCase();
     const completedStatuses = new Set(['completed']);
     const upcomingStatuses = new Set(['booked', 'scheduled', 'confirmed', 'rescheduled', 'reschedule_requested']);
@@ -4923,23 +4921,15 @@ const getRescheduleRequests = async (req, res) => {
 
     // Get all notifications that are reschedule requests
     // Filter by type='warning' and message contains 'reschedule' or title contains 'Reschedule'
-    let query = supabaseAdmin
+    const allNotifications = await fetchAll(() => supabaseAdmin
       .from('notifications')
       .select('*')
       .or('type.eq.warning,type.eq.info')
-      .order('created_at', { ascending: false });
-
-    const { data: allNotifications, error: fetchError } = await query;
-
-    if (fetchError) {
-      console.error('Get reschedule requests error:', fetchError);
-      return res.status(500).json(
-        errorResponse('Failed to fetch reschedule requests')
-      );
-    }
+      .order('created_at', { ascending: false })
+      .order('id'));
 
     // Filter for reschedule-related notifications
-    let rescheduleRequests = (allNotifications || []).filter(notif => 
+    let rescheduleRequests = allNotifications.filter(notif => 
       (notif.message?.toLowerCase().includes('reschedule') || 
        notif.title?.toLowerCase().includes('reschedule')) &&
       notif.related_type === 'session'
@@ -4971,7 +4961,7 @@ const getRescheduleRequests = async (req, res) => {
       .filter(Boolean))];
     let sessionMap = {};
     if (sessionIds.length > 0) {
-      const { data: sessions, error: sessionsError } = await supabaseAdmin
+      const sessions = await fetchAllByIds(sessionIds, (part) => supabaseAdmin
         .from('sessions')
         .select(`
           *,
@@ -4981,13 +4971,8 @@ const getRescheduleRequests = async (req, res) => {
           ),
           psychologist:psychologists!sessions_psychologist_id_fkey(*)
         `)
-        .in('id', sessionIds);
-      if (sessionsError) {
-        console.error('Get reschedule requests: batch fetch sessions error:', sessionsError);
-        return res.status(500).json(
-          errorResponse('Failed to fetch session details for reschedule requests')
-        );
-      }
+        .in('id', part)
+        .order('id'));
       await require('../utils/attachSessionMinutes').attachSessionMinutes(sessions || []);
       (sessions || []).forEach(s => { sessionMap[s.id] = s; });
     }
@@ -5544,16 +5529,15 @@ const getPackagesWithRemainingSessions = async (req, res) => {
     //  • Linked to a real packages-table entry (package_id IS NOT NULL), or
     //  • Grouped package sessions with no packages-table row (admin manual packages),
     //    identified by session_type='package' with session_count > 1
-    // All of them, and never a part: a missing one would show a wrong length and a wrong count.
-    const { fetchAll, fetchAllByIds } = require('../utils/fetchAll');
     const sessions = await fetchAll(() => supabaseAdmin
       .from('sessions')
       .select('id, client_id, psychologist_id, package_id, package_group_id, session_type, session_count, status, package_cancel_rule, scheduled_date, scheduled_time, price')
       .or('package_id.not.is.null,session_type.eq.package')
       .neq('session_type', 'free_assessment')
+      .order('created_at')
       .order('id'));
 
-    if (!sessions || sessions.length === 0) {
+    if (sessions.length === 0) {
       return res.json(successResponse({ packages: [] }));
     }
 
@@ -5591,11 +5575,12 @@ const getPackagesWithRemainingSessions = async (req, res) => {
     const packageIds = [...new Set(Object.values(byKey).filter(p => p.kind === 'real').map(p => p.package_id))];
     let packagesMap = {};
     if (packageIds.length > 0) {
-      const packages = await fetchAllByIds(packageIds, (part) => supabaseAdmin
+      const rows = await fetchAllByIds(packageIds, (part) => supabaseAdmin
         .from('packages')
         .select('id, name, package_type, session_count, psychologist_id, price')
-        .in('id', part).order('id'));
-      packagesMap = packages.reduce((acc, p) => { acc[p.id] = p; return acc; }, {});
+        .in('id', part)
+        .order('id'));
+      packagesMap = rows.reduce((acc, p) => { acc[p.id] = p; return acc; }, {});
     }
     // Reference for later — also used in psychIds collection below
     const packages = Object.values(packagesMap);
@@ -5604,14 +5589,16 @@ const getPackagesWithRemainingSessions = async (req, res) => {
     const clients = await fetchAllByIds(clientIds, (part) => supabaseAdmin
       .from('clients')
       .select('id, first_name, last_name, child_name')
-      .in('id', part).order('id'));
+      .in('id', part)
+      .order('id'));
     const clientsMap = clients.reduce((acc, c) => { acc[c.id] = c; return acc; }, {});
 
     const psychIds = [...new Set([...Object.values(byKey).map(p => p.psychologist_id), ...(packages || []).map(p => p.psychologist_id)].filter(Boolean))];
     const psychologists = await fetchAllByIds(psychIds, (part) => supabaseAdmin
       .from('psychologists')
       .select('id, first_name, last_name')
-      .in('id', part).order('id'));
+      .in('id', part)
+      .order('id'));
     const psychologistsMap = psychologists.reduce((acc, p) => { acc[p.id] = p; return acc; }, {});
 
     const bookedStatuses = ['booked', 'scheduled', 'reschedule_requested', 'rescheduled'];
@@ -5740,21 +5727,11 @@ const getPackagesWithRemainingSessions = async (req, res) => {
  */
 const getPackageLabels = async (req, res) => {
   try {
-    // Pull all package-ish sessions (paginate to avoid the default row cap).
-    let all = [];
-    let from = 0;
-    while (true) {
-      const { data, error } = await supabaseAdmin
-        .from('sessions')
-        .select('client_id, psychologist_id, package_group_id, scheduled_date, session_type, session_count')
-        .or('session_type.eq.package,session_count.gt.1')
-        .range(from, from + 999);
-      if (error) throw error;
-      if (!data || !data.length) break;
-      all = all.concat(data);
-      if (data.length < 1000) break;
-      from += 1000;
-    }
+    const all = await fetchAll(() => supabaseAdmin
+      .from('sessions')
+      .select('client_id, psychologist_id, package_group_id, scheduled_date, session_type, session_count')
+      .or('session_type.eq.package,session_count.gt.1')
+      .order('id'));
 
     // pair -> { groupId: earliestDate }
     const pairs = {};
@@ -5774,13 +5751,12 @@ const getPackageLabels = async (req, res) => {
     const multi = Object.keys(pairs).filter((pair) => Object.keys(pairs[pair]).length > 1);
     const groupIds = [...new Set(multi.flatMap((pair) => Object.keys(pairs[pair])))];
     const purchaseById = {};
-    for (let i = 0; i < groupIds.length; i += 200) {
-      const { data: purchases } = await supabaseAdmin
-        .from('client_packages')
-        .select('id, purchased_at, created_at')
-        .in('id', groupIds.slice(i, i + 200));
-      (purchases || []).forEach((p) => { purchaseById[p.id] = p; });
-    }
+    const purchases = await fetchAllByIds(groupIds, (part) => supabaseAdmin
+      .from('client_packages')
+      .select('id, purchased_at, created_at')
+      .in('id', part)
+      .order('id'));
+    purchases.forEach((p) => { purchaseById[p.id] = p; });
 
     const labels = {};
     for (const pair of multi) {
@@ -5849,9 +5825,9 @@ const getEventRegistrationsPage = async (req, res, paging) => {
   const rows = data || [];
   const slugs = [...new Set(rows.map((r) => r.event_slug).filter(Boolean))];
   const { data: pages } = slugs.length
-    ? await supabaseAdmin.from('event_pages').select('slug, title, content').in('slug', slugs)
+    ? { data: await fetchAllByIds(slugs, (part) => supabaseAdmin.from('event_pages').select('slug, title, content').in('slug', part).order('slug')) }
     : { data: [] };
-  const titleOf = new Map((pages || []).map((p) => [p.slug, p.title || p.content?.cms_data?.title || p.content?.cms_data?.hero?.title || null]));
+  const titleOf = new Map(pages.map((p) => [p.slug, p.title || p.content?.cms_data?.title || p.content?.cms_data?.hero?.title || null]));
   return res.json(successResponse({
     registrations: rows.map((row) => {
       const meta = row.metadata || {};
@@ -5879,10 +5855,11 @@ const getEventRegistrations = async (req, res) => {
   try {
     const paging = require('../utils/listPaging').pagingOf(req.query);
     if (paging) return await getEventRegistrationsPage(req, res, paging);
-    const readAll = (columns) => supabaseAdmin
+    const readAll = (columns) => fetchAll(() => supabaseAdmin
       .from('event_registrations')
       .select(columns)
-      .order('created_at', { ascending: false });
+      .order('created_at', { ascending: false })
+      .order('id')).then((data) => ({ data, error: null }), (failed) => ({ data: null, error: failed }));
     let { data: rawEvents, error } = await readAll(REGISTRATION_COLUMNS_0050);
     if (isUnknownColumn(error)) ({ data: rawEvents, error } = await readAll(REGISTRATION_COLUMNS)); // before 0050
 
@@ -5901,9 +5878,11 @@ const getEventRegistrations = async (req, res) => {
     const bySlug = new Map();
 
     // Fetch all defined events from event_pages
-    const { data: pageEvents } = await supabaseAdmin
+    const pageEvents = await fetchAll(() => supabaseAdmin
       .from('event_pages')
-      .select('slug, title, content');
+      .select('slug, title, content')
+      .order('created_at')
+      .order('id'));
 
     if (pageEvents) {
       for (const pEvent of pageEvents) {
@@ -5920,10 +5899,11 @@ const getEventRegistrations = async (req, res) => {
     }
 
     // Fetch legacy events from CMS
-    const { data: cmsEvents } = await supabaseAdmin
+    const cmsEvents = await fetchAll(() => supabaseAdmin
       .from('cms')
       .select('key, data')
-      .like('key', 'event_%');
+      .like('key', 'event_%')
+      .order('key'));
 
     if (cmsEvents) {
       for (const cmsEvent of cmsEvents) {
@@ -6227,40 +6207,33 @@ const getTherapistsSummary = async (req, res) => {
   try {
     const { dateFrom, dateTo } = req.query;
 
-    const { data: psychologists, error: psychErr } = await supabaseAdmin
+    const psychologists = await fetchAll(() => supabaseAdmin
       .from('psychologists')
       .select('id, email, first_name, last_name, phone, designation, profile_picture_url, cover_image_url, description, card_intro, experience_years, area_of_expertise, shown_on_site, created_at, google_calendar_credentials')
-      .limit(5000);
+      .order('id'));
 
-    if (psychErr) {
-      return res.status(500).json(errorResponse('Failed to load psychologists'));
-    }
-
-    let sessionQuery = supabaseAdmin
-      .from('sessions')
-      .select('id, psychologist_id, status, price, scheduled_date, created_at, booking_created_at, source')
-      .neq('session_type', 'free_assessment');
-
-    if (dateFrom && dateTo) {
-      sessionQuery = sessionQuery.or(
-        `and(scheduled_date.gte.${dateFrom},scheduled_date.lte.${dateTo}),` +
-        `and(created_at.gte.${dateFrom}T00:00:00.000+05:30,created_at.lte.${dateTo}T23:59:59.999+05:30)`
-      );
-    } else if (dateFrom) {
-      sessionQuery = sessionQuery.gte('created_at', `${dateFrom}T00:00:00.000+05:30`);
-    } else if (dateTo) {
-      sessionQuery = sessionQuery.lte('created_at', `${dateTo}T23:59:59.999+05:30`);
-    }
-
-    const { data: sessions, error: sessErr } = await sessionQuery;
-    if (sessErr) {
-      return res.status(500).json(errorResponse('Failed to load sessions'));
-    }
+    const sessionQuery = () => {
+      const query = supabaseAdmin
+        .from('sessions')
+        .select('id, psychologist_id, status, price, created_at, booking_created_at, source')
+        .neq('session_type', 'free_assessment')
+        .order('id');
+      if (dateFrom && dateTo) {
+        return query.or(
+          `and(scheduled_date.gte.${dateFrom},scheduled_date.lte.${dateTo}),` +
+          `and(created_at.gte.${dateFrom}T00:00:00.000+05:30,created_at.lte.${dateTo}T23:59:59.999+05:30)`
+        );
+      }
+      if (dateFrom) return query.gte('created_at', `${dateFrom}T00:00:00.000+05:30`);
+      if (dateTo) return query.lte('created_at', `${dateTo}T23:59:59.999+05:30`);
+      return query;
+    };
+    const sessions = await fetchAll(sessionQuery);
 
     // Aggregate per psychologist_id.
     const stats = new Map();
     let unassignedBookings = 0;
-    for (const s of sessions || []) {
+    for (const s of sessions) {
       if (!s.psychologist_id) { unassignedBookings += 1; continue; }
       let row = stats.get(s.psychologist_id);
       if (!row) {
@@ -6276,7 +6249,7 @@ const getTherapistsSummary = async (req, res) => {
       }
     }
 
-    const therapists = (psychologists || []).map((p) => {
+    const therapists = psychologists.map((p) => {
       const st = stats.get(p.id) || { bookingsCount: 0, completedCount: 0, revenue: 0, latestBookingAt: null };
       return {
         name: `${p.first_name || ''} ${p.last_name || ''}`.trim() || null,
@@ -6322,7 +6295,7 @@ const getTherapistsSummary = async (req, res) => {
         // The page's footer reads this name.
         psychologistsTableCount: therapists.length,
         linkedCount: therapists.filter((t) => t.bookingsCount > 0).length,
-        bookingsScanned: (sessions || []).length,
+        bookingsScanned: sessions.length,
         unassignedBookings,
       },
     }));

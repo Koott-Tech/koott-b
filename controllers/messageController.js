@@ -143,13 +143,12 @@ const getMessages = async (req, res) => {
     if (access && access.notFound) return res.status(404).json(errorResponse('Client profile not found'));
     if (!access) return denyChat(res);
 
-    const { data: messages, error } = await supabaseAdmin
+    const messages = await require('../utils/fetchAll').fetchAll(() => supabaseAdmin
       .from('messages')
       .select('*')
       .eq('conversation_id', conversationId)
-      .order('created_at', { ascending: true });
-
-    if (error) throw error;
+      .order('created_at', { ascending: true })
+      .order('id'));
 
     // Someone outside the conversation read it (requirement 9): who, which conversation, when.
     if (access === 'oversight') {

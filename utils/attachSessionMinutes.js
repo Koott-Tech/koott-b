@@ -8,17 +8,11 @@
  */
 const { supabaseAdmin } = require('../config/supabase');
 const { bookedMinutes } = require('./sessionMeetDuration');
-
-const BATCH = 200;
+const { fetchAllByIds } = require('./fetchAll');
 
 async function readByIds(table, columns, ids) {
-  const unique = [...new Set(ids.filter(Boolean))];
-  const parts = [];
-  for (let i = 0; i < unique.length; i += BATCH) parts.push(unique.slice(i, i + BATCH));
-  const answers = await Promise.all(parts.map((part) => supabaseAdmin.from(table).select(columns).in('id', part)));
-  const failed = answers.find((a) => a.error);
-  if (failed) throw failed.error;
-  return new Map(answers.flatMap((a) => a.data || []).map((row) => [row.id, row]));
+  const rows = await fetchAllByIds(ids, (part) => supabaseAdmin.from(table).select(columns).in('id', part).order('id'));
+  return new Map(rows.map((row) => [row.id, row]));
 }
 
 /** @param {object|object[]} rows  session rows with an id; each gets session_minutes */

@@ -1,28 +1,30 @@
 const { supabaseAdmin } = require('../config/supabase');
 const { successResponse, errorResponse } = require('../utils/helpers');
 const { searchTerm, ilikeAny } = require('../utils/searchTerm');
+const { pageOf } = require('../utils/listPaging');
 
 // Admin list
 const getAllBetterParentingAdmin = async (req, res) => {
   try {
-    const { page = 1, limit = 20, search = '' } = req.query;
-    const offset = (page - 1) * limit;
+    const { search = '' } = req.query;
+    const { page, limit, from, to } = pageOf(req.query, 20);
 
     let query = supabaseAdmin
       .from('better_parenting')
       .select('*', { count: 'exact' })
-      .order('created_at', { ascending: false });
+      .order('created_at', { ascending: false })
+      .order('id');
 
     if (searchTerm(search)) {
       query = query.or(ilikeAny(['slug', 'hero_title', 'seo_title'], searchTerm(search)));
     }
 
-    const { data: rows, error, count } = await query.range(offset, offset + limit - 1);
+    const { data: rows, error, count } = await query.range(from, to);
     if (error) throw error;
 
     return res.json(successResponse({
       pages: rows || [],
-      pagination: { page: parseInt(page), limit: parseInt(limit), total: count || 0, totalPages: Math.ceil((count || 0) / limit) }
+      pagination: { page, limit, total: count || 0, totalPages: Math.ceil((count || 0) / limit) }
     }, 'Pages retrieved'));
   } catch (err) {
     return res.status(500).json(errorResponse('Failed to fetch pages'));
@@ -32,26 +34,27 @@ const getAllBetterParentingAdmin = async (req, res) => {
 // Public list (published)
 const getAllBetterParenting = async (req, res) => {
   try {
-    const { page = 1, limit = 20, search = '' } = req.query;
-    const offset = (page - 1) * limit;
+    const { search = '' } = req.query;
+    const { page, limit, from, to } = pageOf(req.query, 20);
 
     let query = supabaseAdmin
       .from('better_parenting')
       .select('*', { count: 'exact' })
       .eq('status', 'published')
       .order('menu_order', { ascending: true })
-      .order('created_at', { ascending: false });
+      .order('created_at', { ascending: false })
+      .order('id');
 
     if (searchTerm(search)) {
       query = query.or(ilikeAny(['slug', 'hero_title', 'seo_title'], searchTerm(search)));
     }
 
-    const { data: rows, error, count } = await query.range(offset, offset + limit - 1);
+    const { data: rows, error, count } = await query.range(from, to);
     if (error) throw error;
 
     return res.json(successResponse({
       pages: rows || [],
-      pagination: { page: parseInt(page), limit: parseInt(limit), total: count || 0, totalPages: Math.ceil((count || 0) / limit) }
+      pagination: { page, limit, total: count || 0, totalPages: Math.ceil((count || 0) / limit) }
     }, 'Pages retrieved'));
   } catch (err) {
     return res.status(500).json(errorResponse('Failed to fetch pages'));

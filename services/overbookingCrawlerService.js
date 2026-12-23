@@ -13,6 +13,7 @@
 const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 const emailService = require('../utils/emailService');
+const { fetchAll, fetchAllByIds } = require('../utils/fetchAll');
 const dayjs = require('dayjs');
 const utc = require('dayjs/plugin/utc');
 const timezone = require('dayjs/plugin/timezone');
@@ -39,25 +40,21 @@ class OverbookingCrawlerService {
   async findOverbookings() {
     const today = dayjs().tz('Asia/Kolkata').format('YYYY-MM-DD');
 
-    const { data: sessions, error } = await supabaseAdmin
+    // A failed page fails the scan: part of the sessions would look like a clean day (story 5.6)
+    const sessions = await fetchAll(() => supabaseAdmin
       .from('sessions')
       .select('id, client_id, psychologist_id, package_id, scheduled_date, scheduled_time, status, source, session_type, duration_minutes')
       .gte('scheduled_date', today)
       .in('status', ACTIVE_STATUSES)
       .not('psychologist_id', 'is', null)
-      .not('scheduled_time', 'is', null);
-
-    if (error) {
-      throw new Error(`Overbooking query failed: ${error.message}`);
-    }
+      .not('scheduled_time', 'is', null)
+      .order('id')).catch((error) => { throw new Error(`Overbooking query failed: ${error.message}`); });
 
     // Sessions differ in length (individual 50 min, couple 80 min), so a clash
     // is any overlap on the same day — not only an identical start time.
-    const packageIds = [...new Set((sessions || []).map((s) => s.package_id).filter(Boolean))];
-    const { data: packages } = packageIds.length
-      ? await supabaseAdmin.from('packages').select('id, package_type').in('id', packageIds)
-      : { data: [] };
-    const typeOf = new Map((packages || []).map((p) => [p.id, p.package_type]));
+    const packages = await fetchAllByIds(sessions.map((s) => s.package_id), (part) => supabaseAdmin
+      .from('packages').select('id, package_type').in('id', part).order('id'));
+    const typeOf = new Map(packages.map((p) => [p.id, p.package_type]));
 
     const byDay = new Map();
     for (const s of sessions || []) {
@@ -97,20 +94,15 @@ class OverbookingCrawlerService {
    */
   async hydrate(clashes) {
     const flat = clashes.flat();
-    const psychIds = [...new Set(flat.map((s) => s.psychologist_id).filter(Boolean))];
-    const clientIds = [...new Set(flat.map((s) => s.client_id).filter(Boolean))];
-
-    const [{ data: psychs }, { data: clients }] = await Promise.all([
-      psychIds.length
-        ? supabaseAdmin.from('psychologists').select('id, first_name, last_name, email').in('id', psychIds)
-        : Promise.resolve({ data: [] }),
-      clientIds.length
-        ? supabaseAdmin.from('clients').select('id, first_name, last_name, phone_number, user:users(email)').in('id', clientIds)
-        : Promise.resolve({ data: [] }),
+    const [psychs, clients] = await Promise.all([
+      fetchAllByIds(flat.map((s) => s.psychologist_id), (part) => supabaseAdmin
+        .from('psychologists').select('id, first_name, last_name, email').in('id', part).order('id')),
+      fetchAllByIds(flat.map((s) => s.client_id), (part) => supabaseAdmin
+        .from('clients').select('id, first_name, last_name, phone_number, user:users(email)').in('id', part).order('id')),
     ]);
 
-    const pMap = new Map((psychs || []).map((p) => [p.id, p]));
-    const cMap = new Map((clients || []).map((c) => [c.id, c]));
+    const pMap = new Map(psychs.map((p) => [p.id, p]));
+    const cMap = new Map(clients.map((c) => [c.id, c]));
     return { pMap, cMap };
   }
 

@@ -15,6 +15,7 @@
  */
 
 const { supabaseAdmin } = require('../config/supabase');
+const { fetchAll } = require('./fetchAll');
 
 const { bookedMinutes } = require('./sessionMeetDuration');
 
@@ -40,14 +41,13 @@ const firstNameOf = (client) => {
  * Rounded down to the ten below, the way the design writes them ("1,200+").
  */
 async function workDone(psychologistId) {
-  const { data, error } = await supabaseAdmin
+  const rows = await fetchAll(() => supabaseAdmin
     .from('sessions')
     .select('client_id, session_type, duration_minutes, package:packages(package_type)')
     .eq('psychologist_id', psychologistId)
-    .eq('status', 'completed');
-  if (error) throw error;
+    .eq('status', 'completed')
+    .order('id'));
 
-  const rows = data || [];
   const minutes = rows.reduce((sum, s) => sum + minutesOf(s), 0);
   return {
     sessions: rows.length,
@@ -65,6 +65,7 @@ async function reviews(psychologistId, limit = 6) {
     .eq('status', 'completed')
     .not('rating', 'is', null)
     .order('scheduled_date', { ascending: false })
+    .order('id')
     .limit(limit);
   // Before migration 0034 there is no feedback_tags column; the rest still works.
   if (error && error.code === '42703') return reviewsWithoutTags(psychologistId, limit);
@@ -81,14 +82,16 @@ async function reviews(psychologistId, limit = 6) {
 }
 
 async function reviewsWithoutTags(psychologistId, limit) {
-  const { data } = await supabaseAdmin
+  const { data, error } = await supabaseAdmin
     .from('sessions')
     .select('id, rating, feedback, completion_date, scheduled_date, client:clients(first_name, last_name)')
     .eq('psychologist_id', psychologistId)
     .eq('status', 'completed')
     .not('rating', 'is', null)
     .order('scheduled_date', { ascending: false })
+    .order('id')
     .limit(limit);
+  if (error) throw error;
   return (data || []).map((s) => ({
     id: s.id,
     rating: Number(s.rating) || 0,
@@ -100,30 +103,22 @@ async function reviewsWithoutTags(psychologistId, limit) {
 }
 
 /**
- * Everything the profile needs, in one call. Never throws: a profile that cannot count
- * its sessions still has to load, so a failure comes back as zeros.
+ * Everything the profile needs, in one call. A failed read is an error (story 5.6): zeros would
+ * say the therapist has seen nobody, and the public page would keep them for ten minutes.
  */
 async function profileStats(psychologistId) {
-  try {
-    const [done, said] = await Promise.all([workDone(psychologistId), reviews(psychologistId)]);
-    const rated = said.filter((r) => r.rating > 0);
-    return {
-      therapy_hours: done.hours,
-      clients_helped: done.clients,
-      sessions_done: done.sessions,
-      rating_average: rated.length
-        ? Math.round((rated.reduce((s, r) => s + r.rating, 0) / rated.length) * 10) / 10
-        : null,
-      rating_count: rated.length,
-      reviews: said.filter((r) => r.words || r.tags.length),
-    };
-  } catch (e) {
-    console.warn('⚠️ Could not read therapist stats:', e.message);
-    return {
-      therapy_hours: 0, clients_helped: 0, sessions_done: 0,
-      rating_average: null, rating_count: 0, reviews: [],
-    };
-  }
+  const [done, said] = await Promise.all([workDone(psychologistId), reviews(psychologistId)]);
+  const rated = said.filter((r) => r.rating > 0);
+  return {
+    therapy_hours: done.hours,
+    clients_helped: done.clients,
+    sessions_done: done.sessions,
+    rating_average: rated.length
+      ? Math.round((rated.reduce((s, r) => s + r.rating, 0) / rated.length) * 10) / 10
+      : null,
+    rating_count: rated.length,
+    reviews: said.filter((r) => r.words || r.tags.length),
+  };
 }
 
 module.exports = { profileStats, workDone, reviews, parseTags, minutesOf };

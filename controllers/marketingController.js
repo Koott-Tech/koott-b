@@ -13,6 +13,7 @@ const { supabaseAdmin } = require('../config/supabase');
 const { isMissingTable } = require('../analytics/analytics.service');
 const meta = require('../analytics/providers/meta');
 const { searchSummary, searchQueries } = require('../analytics/searchConsole');
+const { fetchAll } = require('../utils/fetchAll');
 
 const ENVS = ['production', 'staging', 'development'];
 
@@ -141,8 +142,8 @@ async function highlightsData(s) {
     rpc('mkt_path_engagement', { p_from: s.prevFrom, p_to: s.prevTo, p_env: s.env, p_prefix: '/blog/' }),
     counts(s, ['page_view'], ['dow', 'hour', 'page_group'], { limit: 2000 }),
     supabaseAdmin.from('blogs').select('slug, title, featured_image_url, published_at').eq('status', 'published').order('published_at', { ascending: false }).limit(3),
-    supabaseAdmin.from('analytics_outbox').select('status, last_error, created_at').eq('provider', 'meta')
-      .gte('created_at', new Date(`${s.from}T00:00:00+05:30`).toISOString()).limit(5000),
+    fetchAll(() => supabaseAdmin.from('analytics_outbox').select('status, last_error, created_at').eq('provider', 'meta')
+      .gte('created_at', new Date(`${s.from}T00:00:00+05:30`).toISOString()).order('id')).then((data) => ({ data })),
     searchSummary({ from: s.from, to: s.to, prevFrom: s.prevFrom, prevTo: s.prevTo }),
   ]);
 
@@ -491,7 +492,7 @@ const REPORTS = {
     const split = splitOf(q);
     const [paths, posts, bySplit] = await Promise.all([
       rpc('mkt_path_stats', { p_from: s.from, p_to: s.to, p_env: s.env, p_prefix: '/blog/' }),
-      supabaseAdmin.from('blogs').select('slug, title, featured_image_url, published_at').eq('status', 'published').limit(1000),
+      fetchAll(() => supabaseAdmin.from('blogs').select('slug, title, featured_image_url, published_at').eq('status', 'published').order('id')).then((data) => ({ data })),
       split ? counts(s, ['page_view'], ['page_path', 'device_class'], { limit: 5000 }) : [],
     ]);
     const bySlug = Object.fromEntries((posts.data || []).map((p) => [`/blog/${p.slug}`, p]));
@@ -637,15 +638,14 @@ const REPORTS = {
   async realtime(s, q) {
     const minutes = [5, 15, 30, 60].includes(Number(q.minutes)) ? Number(q.minutes) : 15;
     const since = new Date(Date.now() - minutes * 60000).toISOString();
-    const { data, error } = await supabaseAdmin
+    const data = await fetchAll(() => supabaseAdmin
       .from('analytics_events')
       .select('session_id, anonymous_id, occurred_at, event_name, page_path, page_group, channel, utm_campaign, device_class, region')
       .eq('environment', s.env)
       .eq('is_bot', false)
       .gte('occurred_at', since)
       .order('occurred_at', { ascending: true })
-      .limit(5000);
-    if (error) fail(error);
+      .order('id')).catch(fail);
 
     const bySession = new Map();
     (data || []).forEach((e) => {
@@ -955,11 +955,26 @@ async function savedReports(req, res) {
     const name = String(req.body?.name || '').trim().slice(0, 80);
     if (!name) return res.status(400).json({ success: false, message: 'Give the report a name.' });
     const config = req.body?.config && typeof req.body.config === 'object' ? req.body.config : {};
-    const { data, error } = await supabaseAdmin
-      .from('marketing_saved_reports')
-      .upsert({ user_id: userId, name, config, updated_at: new Date().toISOString() }, { onConflict: 'user_id,name' })
-      .select('id, name, config, updated_at')
-      .single();
+    // One report per person and name, whatever its capitals: that rule is on lower(name), which an
+    // upsert cannot name. So: change the one there is, else add it; when another request added it
+    // a moment ago (23505), change that one.
+    const reports = () => supabaseAdmin.from('marketing_saved_reports');
+    const values = { name, config, updated_at: new Date().toISOString() };
+    const change = async () => {
+      const own = await fetchAll(() => reports().select('id, name').eq('user_id', userId).order('id'));
+      const held = own.find((r) => r.name.toLowerCase() === name.toLowerCase());
+      if (!held) return { data: null, error: null };
+      return reports().update(values).eq('user_id', userId).eq('id', held.id).select('id, name, config, updated_at').maybeSingle();
+    };
+    let { data, error } = await change();
+    if (!error && !data) {
+      ({ data, error } = await reports().insert({ user_id: userId, ...values }).select('id, name, config, updated_at').single());
+      if (error?.code === '23505') {
+        const added = error;
+        ({ data, error } = await change());
+        if (!error && !data) error = added;
+      }
+    }
     if (error) throw error;
     return res.json({ success: true, data: { report: data } });
   } catch (e) {
@@ -992,12 +1007,14 @@ async function live(req, res) {
       .eq('environment', env).eq('is_bot', false).in('event_name', LIVE_EVENTS)
       .gte('occurred_at', new Date(Date.now() - 24 * 3600000).toISOString()).order('id', { ascending: false }).limit(20);
     if (after > 0) q = q.gt('id', after);
+    const activeSince = new Date(Date.now() - 5 * 60000).toISOString(); // one moment for every page
     const [{ data, error }, active] = await Promise.all([
       q,
-      supabaseAdmin.from('analytics_events').select('anonymous_id').eq('environment', env).eq('is_bot', false)
-        .gte('occurred_at', new Date(Date.now() - 5 * 60000).toISOString()).limit(5000),
+      fetchAll(() => supabaseAdmin.from('analytics_events').select('anonymous_id').eq('environment', env).eq('is_bot', false)
+        .gte('occurred_at', activeSince).order('id')).then((rows) => ({ data: rows }), (failed) => ({ error: failed })),
     ]);
     if (error) { if (isMissingTable(error)) return res.status(503).json({ success: false, code: 'NOT_MIGRATED' }); throw error; }
+    if (active.error) throw active.error;
     res.set('Cache-Control', 'no-store');
     res.json({
       success: true,

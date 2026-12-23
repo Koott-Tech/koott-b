@@ -362,9 +362,9 @@ async function paidBookingsByChannel(from, to) {
   }
   const paid = new Map();
   const ids = rows.map((r) => r.payment_id);
-  for (let i = 0; i < ids.length; i += 150) {
+  for (let i = 0; i < ids.length; i += 100) {
     const part = await fetchAll(() => supabaseAdmin.from('payments').select('id, amount, status')
-      .in('id', ids.slice(i, i + 150)).in('status', ['success', 'completed', 'captured', 'paid']).order('id'));
+      .in('id', ids.slice(i, i + 100)).in('status', ['success', 'completed', 'captured', 'paid']).order('id'));
     part.forEach((p) => paid.set(p.id, Number(p.amount) || 0));
   }
   const out = {};
@@ -427,8 +427,8 @@ async function inboundLead(req, res) {
 /** Which of these clients have a successful payment (in chunks: long .in() lists break the URL). */
 async function payingClients(clientIds) {
   const paying = new Set();
-  for (let i = 0; i < clientIds.length; i += 150) {
-    const rows = await fetchAll(() => supabaseAdmin.from('payments').select('id, client_id').in('client_id', clientIds.slice(i, i + 150)).eq('status', 'success').order('id'));
+  for (let i = 0; i < clientIds.length; i += 100) {
+    const rows = await fetchAll(() => supabaseAdmin.from('payments').select('id, client_id').in('client_id', clientIds.slice(i, i + 100)).eq('status', 'success').order('id'));
     rows.forEach((p) => paying.add(p.client_id));
   }
   return paying;
@@ -638,7 +638,7 @@ async function eventResults(req, res) {
   try {
     const [regRows, pages, leadRows] = await Promise.all([
       fetchAll(() => supabaseAdmin.from('event_registrations').select('id, event_slug, event_title, attendance_status, metadata, created_at').order('id')),
-      supabaseAdmin.from('event_pages').select('slug, title, is_published').limit(1000),
+      fetchAll(() => supabaseAdmin.from('event_pages').select('slug, title, is_published').order('id')).then((data) => ({ data })),
       fetchAll(() => supabaseAdmin.from('leads').select('id, source_ref, source_detail, stage, client_id').eq('source', 'event').order('id')),
     ]);
     const regs = { data: regRows };

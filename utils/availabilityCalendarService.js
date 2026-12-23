@@ -8,6 +8,7 @@ const istTimeOf = (value) => {
   return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:00`;
 };
 const { early, late } = require('./queryOverlap');
+const { fetchAll } = require('./fetchAll');
 const googleCalendarService = require('./googleCalendarService');
 const {
   getRecurringBlocksForPsychologist,
@@ -210,13 +211,12 @@ class AvailabilityCalendarService {
         .select('*')
         .eq('psychologist_id', psychologistId)
         .eq('date', date)
+        .order('created_at') // the oldest row, when a day has two
+        .order('id')
         .limit(1);
 
-      // If there's a DB error, don't hard‑fail the slot – fall back to treating it as available.
-      if (availabilityError) {
-        console.error('Error fetching availability for isTimeSlotAvailable:', availabilityError);
-        return true;
-      }
+      // A failed read is an error, never a free slot (story 5.6).
+      if (availabilityError) throw availabilityError;
 
       // Get first record if multiple exist (shouldn't happen, but handle gracefully)
       const availabilityData = availabilityRecords && availabilityRecords.length > 0 ? availabilityRecords[0] : null;
@@ -302,8 +302,7 @@ class AvailabilityCalendarService {
       return isAvailable;
     } catch (error) {
       console.error('Error checking time slot availability:', error);
-      // On unexpected errors, don't block rescheduling entirely – let later conflict checks handle it.
-      return true;
+      throw error;
     }
   }
 
@@ -317,29 +316,33 @@ class AvailabilityCalendarService {
       
       // Every read below needs only the id and the dates: all are sent now and read in the
       // original order (so a missing therapist or availability error surfaces as before).
-      const availabilityP = early(supabaseAdmin
+      const availabilityP = early(fetchAll(() => supabaseAdmin
         .from('availability')
         .select('id, psychologist_id, date, time_slots, is_available')
         .eq('psychologist_id', psychologistId)
         .gte('date', startDate)
         .lte('date', endDate)
-        .order('date', { ascending: true }));
-      const bookedP = Promise.allSettled([
-        supabaseAdmin
+        .order('date', { ascending: true })
+        .order('id')));
+      const bookedP = early(Promise.all([
+        fetchAll(() => supabaseAdmin
           .from('sessions')
           .select('scheduled_date, scheduled_time, status')
+          .order('id')
           .eq('psychologist_id', psychologistId)
           .gte('scheduled_date', startDate)
           .lte('scheduled_date', endDate)
-          .in('status', ['booked', 'rescheduled', 'confirmed']),
-        supabaseAdmin
+          .in('status', ['booked', 'rescheduled', 'confirmed'])),
+        fetchAll(() => supabaseAdmin
           .from('assessment_sessions')
           .select('scheduled_date, scheduled_time, status')
+          .order('id')
           .eq('psychologist_id', psychologistId)
           .gte('scheduled_date', startDate)
           .lte('scheduled_date', endDate)
           .in('status', ['booked', 'reserved', 'rescheduled', 'reschedule_requested']) // Include reserved as they're also blocked
-      ]);
+        ),
+      ]));
       const recurringBlocksP = early(getRecurringBlocksForPsychologist(psychologistId));
 
       // Get psychologist details including Google Calendar credentials
@@ -355,31 +358,14 @@ class AvailabilityCalendarService {
       }
 
       // SINGLE QUERY: Get availability from availability table (optimized - select only needed columns)
-      const { data: availabilityData, error: availabilityError } = await late(availabilityP);
-      
-      if (availabilityError) {
-        console.error('Error fetching availability:', availabilityError);
-        throw availabilityError;
-      }
+      const availabilityData = await late(availabilityP);
 
       console.log(`📊 Found ${availabilityData.length} availability records in date range`);
 
       // Get all booked sessions in the date range to filter them out (optimized - parallel queries)
       // Check both regular therapy sessions and assessment sessions
-      const [sessionsResult, assessmentSessionsResult] = await bookedP;
-
-      const bookedSessions = sessionsResult.status === 'fulfilled' ? sessionsResult.value.data : null;
-      const sessionsError = sessionsResult.status === 'fulfilled' ? sessionsResult.value.error : sessionsResult.reason;
-      const bookedAssessmentSessions = assessmentSessionsResult.status === 'fulfilled' ? assessmentSessionsResult.value.data : null;
-      const assessmentSessionsError = assessmentSessionsResult.status === 'fulfilled' ? assessmentSessionsResult.value.error : assessmentSessionsResult.reason;
-
-      if (sessionsError) {
-        console.error('Error fetching booked sessions:', sessionsError);
-      }
-
-      if (assessmentSessionsError) {
-        console.error('Error fetching booked assessment sessions:', assessmentSessionsError);
-      }
+      // A failed read is an error: a booked time must never show as free (story 5.6)
+      const [bookedSessions, bookedAssessmentSessions] = await late(bookedP);
 
       // Combine both types of booked sessions
       const allBookedSessions = [
@@ -626,7 +612,8 @@ class AvailabilityCalendarService {
       for (let i = 0; i < 3; i += 1) {
         const { data, error } = await supabaseAdmin
           .from('availability').select('id, time_slots, is_available, updated_at')
-          .eq('psychologist_id', psychologistId).eq('date', ymd).limit(1);
+          .eq('psychologist_id', psychologistId).eq('date', ymd)
+          .order('created_at').order('id').limit(1); // the oldest row, when a day has two
         if (error) throw error;
         const day = (data || [])[0];
         if (!day || day.is_available === false) return false;

@@ -422,7 +422,6 @@ const GROUPS = [
     why: 'Production\'s rule, kept: copied rows already obey it, and what koott-b writes can go back.',
     differences: [
       'unique account_lockouts (email, ip): yes -> none',
-      'unique finance_salary_employees (employee_id): yes -> none',
       'unique sessions (wix_booking_id) WHERE (wix_booking_id IS NOT NULL): yes -> none',
       'unique psychologists (email): yes -> none',
       'unique revoked_tokens (token_hash): yes -> none',

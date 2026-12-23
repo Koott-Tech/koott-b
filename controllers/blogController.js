@@ -64,7 +64,7 @@ const getAllBlogs = async (req, res) => {
       query = editorsPick
         ? query.order('published_at', { ascending: false, nullsFirst: false }).order('created_at', { ascending: false })
         : query.order('created_at', { ascending: false });
-      query = query.range(offset, offset + limitNum - 1);
+      query = query.order('id').range(offset, offset + limitNum - 1);
 
       // Filter by status
       if (status && status !== 'all') {

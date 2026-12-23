@@ -12,6 +12,9 @@ const TEXT_FIELD = /"area_of_expertise":\s*("(?:[^"\\]|\\.)*")/g;
 
 const asList = (text) => text.split(',').map((t) => t.trim()).filter(Boolean);
 
+/** The list, from a list or from that text. */
+const expertiseList = (value) => (Array.isArray(value) ? value : asList(String(value || '')));
+
 /** A JSON answer with that text replaced by its list. */
 const withLists = (json) => (json.includes(FIELD)
   ? json.replace(TEXT_FIELD, (all, value) => `${FIELD}${JSON.stringify(asList(JSON.parse(value)))}`)
@@ -30,4 +33,4 @@ const hasExpertise = (therapist, values) => {
   return values.every((v) => own.includes(v));
 };
 
-module.exports = { withLists, readExpertiseAsList, hasExpertise };
+module.exports = { expertiseList, withLists, readExpertiseAsList, hasExpertise };

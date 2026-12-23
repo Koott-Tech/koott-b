@@ -242,7 +242,7 @@ describe('Documents', () => {
 describe('Event registrations', () => {
   const reg = { id: 'r1', event_slug: 'parenting-101', name: 'P Q', email: 'p@q.in', phone: '98000', metadata: { country_code: '+91', event_title: 'Old title' }, attendance_status: 'registered', created_at: '2026-12-01T00:00:00Z' };
 
-  it('without ?page= keeps the grouped { events } answer', async () => {
+  it('without ?page= keeps the grouped { events } answer, of every row', async () => {
     respond.event_registrations = { data: [reg] };
     respond.event_pages = { data: [] };
     respond.cms = { data: [] };
@@ -250,7 +250,7 @@ describe('Event registrations', () => {
     await getEventRegistrations({ query: {} }, r);
     expect(Object.keys(r.body.data)).toEqual(['events']);
     expect(r.body.data.events[0].registrations[0]).toMatchObject({ id: 'r1', full_name: 'P Q' });
-    expect(has(tableQ('event_registrations'), 'range')).toBe(false);
+    expect(tableQ('event_registrations').calls.find((c) => c[0] === 'range')).toEqual(['range', 0, 999]);
   });
 
   it('with ?page= answers flat rows, filtered, with pagination and the page title', async () => {

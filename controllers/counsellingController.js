@@ -1,18 +1,20 @@
 const { supabaseAdmin } = require('../config/supabase');
 const { successResponse, errorResponse } = require('../utils/helpers');
 const { searchTerm, ilikeAny } = require('../utils/searchTerm');
+const { pageOf } = require('../utils/listPaging');
 
 // Get all counselling services (admin - includes drafts)
 const getAllCounsellingServicesAdmin = async (req, res) => {
   try {
-    const { page = 1, limit = 10, search = '' } = req.query;
-    const offset = (page - 1) * limit;
+    const { search = '' } = req.query;
+    const { page, limit, from, to } = pageOf(req.query, 10);
 
     // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
     let query = supabaseAdmin
       .from('counselling_services')
       .select('*', { count: 'exact' })
-      .order('created_at', { ascending: false });
+      .order('created_at', { ascending: false })
+      .order('id');
 
     // Add search functionality
     if (searchTerm(search)) {
@@ -20,7 +22,7 @@ const getAllCounsellingServicesAdmin = async (req, res) => {
     }
 
     const { data: services, error, count } = await query
-      .range(offset, offset + limit - 1);
+      .range(from, to);
 
     if (error) {
       console.error('Error fetching counselling services:', error);
@@ -30,8 +32,8 @@ const getAllCounsellingServicesAdmin = async (req, res) => {
     res.json(successResponse({
       services: services || [],
       pagination: {
-        page: parseInt(page),
-        limit: parseInt(limit),
+        page,
+        limit,
         total: count || 0,
         totalPages: Math.ceil((count || 0) / limit)
       }
@@ -45,15 +47,16 @@ const getAllCounsellingServicesAdmin = async (req, res) => {
 // Get all counselling services (public - only published)
 const getAllCounsellingServices = async (req, res) => {
   try {
-    const { page = 1, limit = 10, search = '' } = req.query;
-    const offset = (page - 1) * limit;
+    const { search = '' } = req.query;
+    const { page, limit, from, to } = pageOf(req.query, 10);
 
     // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
     let query = supabaseAdmin
       .from('counselling_services')
       .select('*', { count: 'exact' })
       .eq('status', 'published')
-      .order('created_at', { ascending: false });
+      .order('created_at', { ascending: false })
+      .order('id');
 
     // Add search functionality
     if (searchTerm(search)) {
@@ -61,7 +64,7 @@ const getAllCounsellingServices = async (req, res) => {
     }
 
     const { data: services, error, count } = await query
-      .range(offset, offset + limit - 1);
+      .range(from, to);
 
     if (error) {
       console.error('Error fetching counselling services:', error);
@@ -71,8 +74,8 @@ const getAllCounsellingServices = async (req, res) => {
     res.json(successResponse({
       services: services || [],
       pagination: {
-        page: parseInt(page),
-        limit: parseInt(limit),
+        page,
+        limit,
         total: count || 0,
         totalPages: Math.ceil((count || 0) / limit)
       }

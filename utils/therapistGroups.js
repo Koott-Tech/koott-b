@@ -14,6 +14,7 @@
 
 const { supabaseAdmin } = require('../config/supabase');
 const { getBookableSlotsMany, ACTIVE_SESSION_STATUSES } = require('./sessionSlots');
+const { fetchAll } = require('./fetchAll');
 const { early, late } = require('./queryOverlap');
 
 const PAID = ['success', 'captured', 'completed', 'paid', 'cash'];
@@ -43,18 +44,6 @@ const lastDayOfMonth = (ymd) => {
   return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
 };
 const fullName = (p) => `${p.first_name || ''} ${p.last_name || ''}`.trim();
-
-/** Every row of a query, 1000 at a time (PostgREST caps a response at 1000). */
-async function fetchAll(build) {
-  const out = [];
-  for (let from = 0; ; from += 1000) {
-    const { data, error } = await build().range(from, from + 999);
-    if (error) throw error;
-    out.push(...(data || []));
-    if (!data || data.length < 1000) return out;
-  }
-}
-
 
 /** Groups (with member ids) and every therapist with their group. */
 async function listGroups() {
@@ -185,13 +174,15 @@ async function groupReport({ dateFrom, dateTo } = {}) {
       .from('sessions')
       .select('psychologist_id, status, scheduled_date')
       .gte('scheduled_date', from)
-      .lte('scheduled_date', to)),
+      .lte('scheduled_date', to)
+      .order('id')),
     fetchAll(() => supabaseAdmin
       .from('payments')
       .select('psychologist_id, amount, status, created_at')
       .in('status', PAID)
       .gte('created_at', `${from}T00:00:00+05:30`)
-      .lt('created_at', `${shiftDay(to, 1)}T00:00:00+05:30`)),
+      .lt('created_at', `${shiftDay(to, 1)}T00:00:00+05:30`)
+      .order('id')),
   ]));
   const { ready, message, groups, therapists } = await listGroups();
 
@@ -231,22 +222,13 @@ async function groupReport({ dateFrom, dateTo } = {}) {
   if (slotFrom <= to) {
     // One read per table for every active therapist (getBookableSlotsMany), each therapist's
     // rows through the same slot calculation as getBookableSlots.
-    let byTherapist = null;
-    try {
-      byTherapist = await late(slotsP);
-    } catch (err) {
-      active.forEach((t) => console.error(`therapist groups: slots unavailable for ${t.id}:`, err.message));
-    }
-    if (byTherapist) {
-      active.forEach((t) => {
-        const days = byTherapist.get(t.id);
-        if (days instanceof Error) {
-          console.error(`therapist groups: slots unavailable for ${t.id}:`, days.message);
-          return;
-        }
-        stats.get(t.id).openSlots = (days || []).reduce((n, d) => n + d.slots.length, 0);
-      });
-    }
+    // Slots that can't be read are an error: 0 open slots would change the utilisation (story 5.6).
+    const byTherapist = await late(slotsP);
+    active.forEach((t) => {
+      const days = byTherapist.get(t.id);
+      if (days instanceof Error) throw days;
+      stats.get(t.id).openSlots = (days || []).reduce((n, d) => n + d.slots.length, 0);
+    });
   }
 
   const withRates = (m) => ({

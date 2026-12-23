@@ -97,6 +97,7 @@ const listPublic = async (req, res) => {
       .select('*')
       .eq('is_published', true)
       .order('updated_at', { ascending: false })
+      .order('id')
       .limit(lim);
 
     if (error) {
@@ -126,7 +127,8 @@ const listAdmin = async (req, res) => {
     let q = supabaseAdmin
       .from('event_pages')
       .select('*', { count: 'exact' })
-      .order('updated_at', { ascending: false });
+      .order('updated_at', { ascending: false })
+      .order('id');
 
     if (searchTerm(search)) {
       q = q.or(ilikeAny(['slug', 'title'], searchTerm(search)));

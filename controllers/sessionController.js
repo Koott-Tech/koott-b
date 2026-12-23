@@ -27,6 +27,8 @@ const { getMeetEventDurationMinutes } = require('../utils/sessionMeetDuration');
 const { early, late } = require('../utils/queryOverlap');
 const { logChanges, change } = require('../utils/accessLog');
 const { ilikeValue } = require('../utils/searchTerm');
+const { fetchAll, fetchAllByIds } = require('../utils/fetchAll');
+const { pageOf } = require('../utils/listPaging');
 function isPendingAdminSessionStatus(status) {
   return ['booked', 'scheduled', 'rescheduled', 'reschedule_requested', 'confirmed'].includes(
     String(status || '').toLowerCase()
@@ -393,18 +395,23 @@ const getAllSessions = async (req, res) => {
           .from('users')
           .select('id')
           .ilike('email', `%${searchTerm}%`)
+          .order('id') // the same people for every page of the list
           .limit(100),
         supabaseAdmin
           .from('clients')
           .select('id, first_name, last_name, child_name')
           .or(anyWord(['first_name', 'last_name', 'child_name']))
+          .order('id')
           .limit(300),
         supabaseAdmin
           .from('psychologists')
           .select('id, first_name, last_name')
           .or(anyWord(['first_name', 'last_name']))
+          .order('id')
           .limit(300),
       ]);
+      const failedLookup = [matchedUsersRes, matchedClientsRes, matchedPsychologistsRes].find((r) => r.error);
+      if (failedLookup) throw failedLookup.error;
       // Narrow the any-word candidates down to rows containing every word.
       if (matchedClientsRes.data) {
         matchedClientsRes.data = matchedClientsRes.data.filter((r) =>
@@ -417,11 +424,13 @@ const getAllSessions = async (req, res) => {
 
       const matchedUserIds = (matchedUsersRes.data || []).map((row) => row.id).filter(Boolean);
       if (matchedUserIds.length) {
-        const { data: emailClients } = await supabaseAdmin
+        const { data: emailClients, error: emailClientsError } = await supabaseAdmin
           .from('clients')
           .select('id')
           .in('user_id', matchedUserIds)
+          .order('id')
           .limit(100);
+        if (emailClientsError) throw emailClientsError;
         (emailClients || []).forEach((row) => {
           if (row?.id) emailClientIds.add(row.id);
         });
@@ -535,9 +544,7 @@ const getAllSessions = async (req, res) => {
     // this project's schema cache. Email is fetched separately below and
     // reattached as client.user.email so the frontend contract is preserved.
     //
-    let query = supabaseAdmin
-      .from('sessions')
-      .select(`
+    const pageColumns = `
         id,client_id,psychologist_id,package_id,session_type,status,scheduled_date,scheduled_time,original_scheduled_date,original_scheduled_time,google_meet_link,google_meet_join_url,google_meet_start_url,google_calendar_link,notes,summary,summary_notes,report,completion_date,feedback,rating,client_feedback,price,amount,created_at,updated_at,source,locally_modified,therapist_commission,package_group_id,package_session_number,session_count,payment_id,session_summary,session_notes,booking_created_at,notified_at,google_calendar_event_id,reminder_sent,is_first_session,payment_verified,payment_verified_at,original_psychologist_id,google_calendar_id,email_sent_at,whatsapp_sent_at,email_error,whatsapp_error,notification_alert_sent,
         client:clients(
           id,
@@ -555,62 +562,139 @@ const getAllSessions = async (req, res) => {
           area_of_expertise,
           email
         )
-      `)
-      .neq('session_type', 'free_assessment'); // Exclude free assessments
-    if (!isCancelledTab) {
-      query = query.neq('status', 'cancelled'); // Hide cancelled rows for non-cancelled tabs
-    }
-    console.log('Supabase query built, executing...');
-
-    // Apply filters
-    query = applySessionStatusFilter(query);
-    query = applySourceFilter(query);
-    if (session_type) {
-      query = query.eq('session_type', String(session_type));
-    }
-    if (psychologist_id) {
-      query = query.eq('psychologist_id', psychologist_id);
-    }
-    if (client_id) {
-      query = query.eq('client_id', client_id);
-    }
-    if (date) {
-      query = query.eq('scheduled_date', date);
-    }
-    if (searchCandidates) {
-      query = applySearchCandidateFilter(query, searchCandidates);
-    }
-    // Date filter — same rules as the count query above
-    if (isUpcomingTab && dateFrom && dateTo) {
-      query = query.or(
-        `and(scheduled_date.gte.${dateFrom},scheduled_date.lte.${dateTo}),` +
-        `and(${adminBookingTimeCol}.gte.${dateFrom}T00:00:00+05:30,${adminBookingTimeCol}.lte.${dateTo}T23:59:59.999+05:30)`
-      );
-    } else if (tabUsesScheduledDate) {
-      if (dateFrom) query = query.gte('scheduled_date', dateFrom);
-      if (dateTo) query = query.lte('scheduled_date', dateTo);
-    } else {
-      if (dateFrom) query = query.gte(adminBookingTimeCol, `${dateFrom}T00:00:00+05:30`);
-      if (dateTo) query = query.lte(adminBookingTimeCol, `${dateTo}T23:59:59.999+05:30`);
-    }
-
-    // Apply sorting (scheduled_time as tiebreaker so "All" matches Booked-style ordering)
-    if (sort && order) {
-      const asc = order === 'asc';
-      const sortCol = sort === 'created_at' ? adminBookingTimeCol : sort;
-      query = query.order(sortCol, { ascending: asc });
-      if (sortCol === 'scheduled_date') {
-        query = query.order('scheduled_time', { ascending: asc });
+      `;
+    const buildQuery = (columns) => {
+      let query = supabaseAdmin
+        .from('sessions')
+        .select(columns)
+        .neq('session_type', 'free_assessment'); // Exclude free assessments
+      if (!isCancelledTab) {
+        query = query.neq('status', 'cancelled'); // Hide cancelled rows for non-cancelled tabs
       }
-    }
+      // Apply filters
+      query = applySessionStatusFilter(query);
+      query = applySourceFilter(query);
+      if (session_type) {
+        query = query.eq('session_type', String(session_type));
+      }
+      if (psychologist_id) {
+        query = query.eq('psychologist_id', psychologist_id);
+      }
+      if (client_id) {
+        query = query.eq('client_id', client_id);
+      }
+      if (date) {
+        query = query.eq('scheduled_date', date);
+      }
+      if (searchCandidates) {
+        query = applySearchCandidateFilter(query, searchCandidates);
+      }
+      // Date filter — same rules as the count query above
+      if (isUpcomingTab && dateFrom && dateTo) {
+        query = query.or(
+          `and(scheduled_date.gte.${dateFrom},scheduled_date.lte.${dateTo}),` +
+          `and(${adminBookingTimeCol}.gte.${dateFrom}T00:00:00+05:30,${adminBookingTimeCol}.lte.${dateTo}T23:59:59.999+05:30)`
+        );
+      } else if (tabUsesScheduledDate) {
+        if (dateFrom) query = query.gte('scheduled_date', dateFrom);
+        if (dateTo) query = query.lte('scheduled_date', dateTo);
+      } else {
+        if (dateFrom) query = query.gte(adminBookingTimeCol, `${dateFrom}T00:00:00+05:30`);
+        if (dateTo) query = query.lte(adminBookingTimeCol, `${dateTo}T23:59:59.999+05:30`);
+      }
+
+      // Apply sorting (scheduled_time as tiebreaker so "All" matches Booked-style ordering)
+      if (sort && order) {
+        const asc = order === 'asc';
+        const sortCol = sort === 'created_at' ? adminBookingTimeCol : sort;
+        query = query.order(sortCol, { ascending: asc });
+        if (sortCol === 'scheduled_date') {
+          query = query.order('scheduled_time', { ascending: asc });
+        }
+      }
+      // The id settles ties, so that every page agrees on the order.
+      return query.order('id');
+    };
 
     // Excluded from SQL pagination: the "pending" tab (past-due is computed from wall-clock
     // in JS) and the scheduled_date sort (re-sorted in JS with a time tiebreaker).
     const canUseDatabasePagination = !isPendingFilter && sort !== 'scheduled_date';
 
-    if (canUseDatabasePagination) {
-      query = query.range(startIndex, endIndex - 1);
-    }
+    // Wall-clock date+time are interpreted as Asia/Kolkata (same as admin date filters / product).
+    /** Millis for wall-clock sort; missing date → null (caller sorts those last — avoids bare stubs on page 1). */
+    const scheduledDateTimeMs = (s) => {
+      const d = s?.scheduled_date;
+      if (!d) return null;
+      const dateOnly = String(d).slice(0, 10);
+      const rawT = s.scheduled_time != null ? String(s.scheduled_time) : '00:00:00';
+      const t = rawT.split('.')[0].trim();
+      const parts = t.split(':');
+      const hh = String(parts[0] || '00').padStart(2, '0');
+      const mm = String(parts[1] || '00').padStart(2, '0');
+      const ss = String((parts[2] || '00').split('.')[0]).padStart(2, '0');
+      const ms = new Date(`${dateOnly}T${hh}:${mm}:${ss}+05:30`).getTime();
+      if (Number.isFinite(ms)) return ms;
+      const fallback = new Date(`${dateOnly}T00:00:00+05:30`).getTime();
+      return Number.isFinite(fallback) ? fallback : null;
+    };
+
+    const scheduledSortKey = (s) => {
+      const ms = scheduledDateTimeMs(s);
+      if (ms != null && Number.isFinite(ms)) return ms;
+      return sort === 'scheduled_date' && order === 'asc'
+        ? Number.POSITIVE_INFINITY
+        : Number.NEGATIVE_INFINITY;
+    };
+
+    // Admin "Upcoming" (booked + rescheduled) and Rescheduled tab: show next session from now first,
+    // not the earliest calendar day in the range (which buries today's slots behind overdue rows).
+    const nearestFirstUpcomingView =
+      sort === 'scheduled_date' &&
+      order === 'asc' &&
+      statusList.length > 0 &&
+      statusList.every((s) => s === 'booked' || s === 'rescheduled');
+
+    const nowMs = Date.now();
+
+    const byScheduledDate = (a, b) => {
+      const aMs = scheduledSortKey(a);
+      const bMs = scheduledSortKey(b);
+      if (nearestFirstUpcomingView) {
+        const aEff = scheduledDateTimeMs(a);
+        const bEff = scheduledDateTimeMs(b);
+        const aMissing = aEff == null || !Number.isFinite(aEff);
+        const bMissing = bEff == null || !Number.isFinite(bEff);
+        if (aMissing !== bMissing) return aMissing ? 1 : -1;
+        if (aMissing && bMissing) return 0;
+        const aPast = aEff < nowMs;
+        const bPast = bEff < nowMs;
+        if (aPast !== bPast) return aPast ? 1 : -1;
+        if (aPast && bPast) return bEff - aEff;
+        return aEff - bEff;
+      }
+      return order === 'asc' ? aMs - bMs : bMs - aMs;
+    };
+
+    /** The pending tab: past its time and not marked yet, latest first. */
+    const pendingOnly = (rows) => rows
+      .filter((s) => isPendingAdminSession(s, nowMs))
+      .sort((a, b) => (getSessionScheduledAtMs(b) ?? Number.NEGATIVE_INFINITY) - (getSessionScheduledAtMs(a) ?? Number.NEGATIVE_INFINITY));
+
+    // Those two need every matching session, and one request answers at most 1,000. Without a
+    // search only what they sort by is read of all of them, and the full rows of the page after
+    // that; a search also looks at names, so it reads the full rows.
+    let matching = null;
+    const wholeList = async () => {
+      if (loweredSearchTerm) return fetchAll(() => buildQuery(pageColumns));
+      const light = await fetchAll(() => buildQuery('id, status, scheduled_date, scheduled_time'));
+      if (sort === 'scheduled_date') light.sort(byScheduledDate);
+      const wanted = isPendingFilter ? pendingOnly(light) : light;
+      matching = wanted.length;
+      const ids = wanted.slice(startIndex, endIndex).map((s) => s.id);
+      const rows = await fetchAllByIds(ids, (part) => supabaseAdmin.from('sessions').select(pageColumns).in('id', part).order('id'));
+      const byId = new Map(rows.map((s) => [s.id, s]));
+      return ids.map((id) => byId.get(id)).filter(Boolean);
+    };
 
     console.log('[getAllSessions] query mode:', {
       sourceFilter: sourceFilter || null,
@@ -624,8 +708,11 @@ const getAllSessions = async (req, res) => {
     console.log(canUseDatabasePagination
       ? 'Executing paginated sessions query...'
       : 'Executing query for all sessions (runtime filtering/sorting required)...');
-    const pageP = early(query);
+    const pageP = early(canUseDatabasePagination
+      ? buildQuery(pageColumns).range(startIndex, endIndex - 1)
+      : wholeList().then((data) => ({ data, error: null }), (failed) => ({ data: null, error: failed })));
     ({ count: sessionsCount, error: countError } = await late(countP));
+    if (countError) throw countError; // never a total that is only this page's
     console.log('Total sessions count:', sessionsCount);
     const { data: sessions, error } = await late(pageP);
     console.log('Query result:', { sessionsCount: sessions?.length, error });
@@ -648,17 +735,19 @@ const getAllSessions = async (req, res) => {
     // Plans, every session of those plans, and client emails need only this page: all sent now.
     const pagePackageIds = sessions && sessions.length > 0 ? [...new Set(sessions.map(s => s.package_id).filter(Boolean))] : [];
     const pagePackagesP = pagePackageIds.length > 0
-      ? early(supabaseAdmin
+      ? early(fetchAllByIds(pagePackageIds, (part) => supabaseAdmin
         .from('packages')
         .select('id, name, package_type, price, description, session_count')
-        .in('id', pagePackageIds))
+        .in('id', part)
+        .order('id')))
       : null;
     const pagePackageSessionsP = pagePackageIds.length > 0
-      ? early(supabaseAdmin
+      ? early(fetchAllByIds(pagePackageIds, (part) => supabaseAdmin
         .from('sessions')
         .select(`id, package_id, client_id, status, created_at, ${appendBookingTimeSelectFragment(adminBookingTimeCol)} source`)
-        .in('package_id', pagePackageIds)
-        .order(adminBookingTimeCol, { ascending: true }))
+        .in('package_id', part)
+        .order(adminBookingTimeCol, { ascending: true })
+        .order('id')))
       : null;
     // Client emails (same chunks and retries as below, each chunk on its own).
     const emailUserIds = [...new Set((sessions || []).map((s) => s?.client?.user_id).filter(Boolean))];
@@ -676,6 +765,7 @@ const getAllSessions = async (req, res) => {
             return users || [];
           } catch (batchErr) {
             if (attempt === 2) {
+              if (loweredSearchTerm) throw batchErr; // the search looks at emails: without them it would drop sessions
               console.warn(`[getAllSessions] users email lookup failed for a batch (after retries):`, batchErr?.message || batchErr);
             } else {
               await new Promise((r) => setTimeout(r, 300 * (attempt + 1)));
@@ -692,20 +782,20 @@ const getAllSessions = async (req, res) => {
       const packageIds = [...new Set(sessions.map(s => s.package_id).filter(Boolean))];
 
       if (packageIds.length > 0) {
-        const { data: packages, error: packagesError } = await late(pagePackagesP);
+        const packages = await late(pagePackagesP);
 
-        if (!packagesError && packages) {
+        if (packages) {
           const packagesMap = packages.reduce((acc, pkg) => {
             acc[pkg.id] = pkg;
             return acc;
           }, {});
 
           // Fetch ALL sessions per package to determine session numbers and completed counts
-          const { data: allPackageSessions, error: allPackageSessionsError } = await late(pagePackageSessionsP);
+          const allPackageSessions = await late(pagePackageSessionsP);
 
           const completedCountsByClientPackage = {};
           const sessionNumberMap = {};
-          if (!allPackageSessionsError && allPackageSessions) {
+          if (allPackageSessions) {
             const counterByClientPackage = {};
             allPackageSessions.forEach(s => {
               if (s.package_id && s.client_id) {
@@ -766,66 +856,13 @@ const getAllSessions = async (req, res) => {
         assessmentSessions.forEach(attach);
       }
     } catch (emailAttachError) {
+      if (loweredSearchTerm) throw emailAttachError;
       console.warn('[getAllSessions] email reattach non-blocking error:', emailAttachError?.message || emailAttachError);
     }
 
-    // Combine regular sessions and assessment sessions
-    // Wall-clock date+time are interpreted as Asia/Kolkata (same as admin date filters / product).
-    /** Millis for wall-clock sort; missing date → null (caller sorts those last — avoids bare stubs on page 1). */
-    const scheduledDateTimeMs = (s) => {
-      const d = s?.scheduled_date;
-      if (!d) return null;
-      const dateOnly = String(d).slice(0, 10);
-      const rawT = s.scheduled_time != null ? String(s.scheduled_time) : '00:00:00';
-      const t = rawT.split('.')[0].trim();
-      const parts = t.split(':');
-      const hh = String(parts[0] || '00').padStart(2, '0');
-      const mm = String(parts[1] || '00').padStart(2, '0');
-      const ss = String((parts[2] || '00').split('.')[0]).padStart(2, '0');
-      const ms = new Date(`${dateOnly}T${hh}:${mm}:${ss}+05:30`).getTime();
-      if (Number.isFinite(ms)) return ms;
-      const fallback = new Date(`${dateOnly}T00:00:00+05:30`).getTime();
-      return Number.isFinite(fallback) ? fallback : null;
-    };
-
-    const scheduledSortKey = (s) => {
-      const ms = scheduledDateTimeMs(s);
-      if (ms != null && Number.isFinite(ms)) return ms;
-      return sort === 'scheduled_date' && order === 'asc'
-        ? Number.POSITIVE_INFINITY
-        : Number.NEGATIVE_INFINITY;
-    };
-
-    // Admin "Upcoming" (booked + rescheduled) and Rescheduled tab: show next session from now first,
-    // not the earliest calendar day in the range (which buries today's slots behind overdue rows).
-    const nearestFirstUpcomingView =
-      sort === 'scheduled_date' &&
-      order === 'asc' &&
-      statusList.length > 0 &&
-      statusList.every((s) => s === 'booked' || s === 'rescheduled');
-
-    const nowMs = Date.now();
-
     let allSessions = [...(sessions || []), ...assessmentSessions]
       .sort((a, b) => {
-        if (sort === 'scheduled_date') {
-          const aMs = scheduledSortKey(a);
-          const bMs = scheduledSortKey(b);
-          if (nearestFirstUpcomingView) {
-            const aEff = scheduledDateTimeMs(a);
-            const bEff = scheduledDateTimeMs(b);
-            const aMissing = aEff == null || !Number.isFinite(aEff);
-            const bMissing = bEff == null || !Number.isFinite(bEff);
-            if (aMissing !== bMissing) return aMissing ? 1 : -1;
-            if (aMissing && bMissing) return 0;
-            const aPast = aEff < nowMs;
-            const bPast = bEff < nowMs;
-            if (aPast !== bPast) return aPast ? 1 : -1;
-            if (aPast && bPast) return bEff - aEff;
-            return aEff - bEff;
-          }
-          return order === 'asc' ? aMs - bMs : bMs - aMs;
-        }
+        if (sort === 'scheduled_date') return byScheduledDate(a, b);
         if (sort === 'created_at') {
           const aIso = getSessionBookingCreatedAtIso(a) || a.created_at;
           const bIso = getSessionBookingCreatedAtIso(b) || b.created_at;
@@ -855,19 +892,13 @@ const getAllSessions = async (req, res) => {
     let visibleSessions = allSessions.slice();
 
     if (isPendingFilter) {
-      const nowMs = Date.now();
-      visibleSessions = visibleSessions.filter((s) => isPendingAdminSession(s, nowMs));
-      visibleSessions.sort((a, b) => {
-        const aMs = getSessionScheduledAtMs(a) ?? Number.NEGATIVE_INFINITY;
-        const bMs = getSessionScheduledAtMs(b) ?? Number.NEGATIVE_INFINITY;
-        return bMs - aMs;
-      });
+      visibleSessions = pendingOnly(visibleSessions);
     }
 
     const totalSessions = canUseDatabasePagination
       ? (sessionsCount || visibleSessions.length)
-      : visibleSessions.length;
-    const paginatedSessions = canUseDatabasePagination
+      : (matching ?? visibleSessions.length);
+    const paginatedSessions = canUseDatabasePagination || matching !== null
       ? visibleSessions
       : visibleSessions.slice(startIndex, endIndex);
 
@@ -877,10 +908,11 @@ const getAllSessions = async (req, res) => {
       .map((s) => s.id)
       .filter(Boolean);
     const commRowsP = commPageIds.length
-      ? early(supabaseAdmin
+      ? early(fetchAllByIds(commPageIds, (part) => supabaseAdmin
         .from('commission_history')
-        .select('session_id, psychologist_id, payment_status, commission_amount, company_revenue, net_company_revenue')
-        .in('session_id', commPageIds))
+        .select('id, session_id, psychologist_id, payment_status, commission_amount, company_revenue, net_company_revenue')
+        .in('session_id', part)
+        .order('id')))
       : null;
     const transferredIdsEarly = Array.from(new Set(
       paginatedSessions
@@ -901,8 +933,8 @@ const getAllSessions = async (req, res) => {
         .map((s) => s.id)
         .filter(Boolean);
       if (pageIds.length) {
-        const { data: commRows, error: commErr } = await late(commRowsP);
-        if (!commErr && commRows?.length) {
+        const commRows = await late(commRowsP);
+        if (commRows?.length) {
           // Not an unpaid row that is still another therapist's (services/financeMoney.js).
           const { rowCounts } = require('../services/financeMoney');
           for (const s of paginatedSessions) {
@@ -1001,9 +1033,8 @@ const getClientSessions = async (req, res) => {
       query = query.eq('status', status);
     }
 
-    // Apply pagination
-    const offset = (page - 1) * limit;
-    query = query.range(offset, offset + limit - 1).order('scheduled_date', { ascending: false });
+    const { from, to } = pageOf(req.query);
+    query = query.range(from, to).order('scheduled_date', { ascending: false }).order('id');
 
     const { data: sessions, error, count } = await query;
 
@@ -1070,9 +1101,8 @@ const getPsychologistSessions = async (req, res) => {
       query = query.eq('status', status);
     }
 
-    // Apply pagination
-    const offset = (page - 1) * limit;
-    query = query.range(offset, offset + limit - 1).order('scheduled_date', { ascending: false });
+    const { from, to } = pageOf(req.query);
+    query = query.range(from, to).order('scheduled_date', { ascending: false }).order('id');
 
     const { data: sessions, error, count } = await query;
 
@@ -1562,22 +1592,15 @@ const getSessionStats = async (req, res) => {
     const { start_date, end_date } = req.query;
 
     // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
-    let query = supabaseAdmin
-      .from('sessions')
-      .select('status, scheduled_date, price');
-
-    if (start_date && end_date) {
-      query = query.gte('scheduled_date', start_date).lte('scheduled_date', end_date);
-    }
-
-    const { data: sessions, error } = await query;
-
-    if (error) {
-      console.error('Get session stats error:', error);
-      return res.status(500).json(
-        errorResponse('Failed to fetch session statistics')
-      );
-    }
+    const sessions = await fetchAll(() => {
+      const query = supabaseAdmin
+        .from('sessions')
+        .select('id, status, scheduled_date, price')
+        .order('id');
+      return start_date && end_date
+        ? query.gte('scheduled_date', start_date).lte('scheduled_date', end_date)
+        : query;
+    });
 
     // Calculate statistics
     const stats = {
@@ -1664,8 +1687,8 @@ const searchSessions = async (req, res) => {
     }
 
     // Add pagination
-    const offset = (page - 1) * limit;
-    supabaseQuery = supabaseQuery.range(offset, offset + limit - 1);
+    const { from, to } = pageOf(req.query);
+    supabaseQuery = supabaseQuery.order('scheduled_date', { ascending: false }).order('id').range(from, to);
 
     const { data: sessions, error, count } = await supabaseQuery;
 
@@ -2031,11 +2054,12 @@ const handleRescheduleRequest = async (req, res) => {
         .insert([clientNotificationData]);
       }
 
-      // Mark original request as read and set status to approved
-      await supabaseAdmin
+      // Read is what marks a request as handled: the table has no status or is_approved
+      const { error: markError } = await supabaseAdmin
         .from('notifications')
-        .update({ is_read: true, status: 'approved', is_approved: true })
+        .update({ is_read: true })
         .eq('id', notificationId);
+      if (markError) console.error('Reschedule request not marked as handled:', notificationId, markError.code || markError.message);
 
       console.log('✅ Reschedule request approved');
       res.json(
@@ -2072,11 +2096,12 @@ const handleRescheduleRequest = async (req, res) => {
         .insert([clientNotificationData]);
       }
 
-      // Mark original request as read and set status to rejected
-      await supabaseAdmin
+      // Read is what marks a request as handled: the table has no status or is_approved
+      const { error: markError } = await supabaseAdmin
         .from('notifications')
-        .update({ is_read: true, status: 'rejected', is_approved: false })
+        .update({ is_read: true })
         .eq('id', notificationId);
+      if (markError) console.error('Reschedule request not marked as handled:', notificationId, markError.code || markError.message);
 
       console.log('❌ Reschedule request rejected');
       res.json(
@@ -2520,41 +2545,32 @@ const getRescheduleRequests = async (req, res) => {
     // Get all reschedule request notifications
     // These are notifications where related_type='session' and message/title contains 'reschedule'
     // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
-    let query = supabaseAdmin
+    const allNotifications = await fetchAll(() => supabaseAdmin
       .from('notifications')
       .select('*')
       .or('type.eq.warning,type.eq.info')
       .eq('related_type', 'session')
-      .order('created_at', { ascending: false });
-
-    const { data: allNotifications, error: fetchError } = await query;
-
-    if (fetchError) {
-      console.error('Get reschedule requests error:', fetchError);
-      return res.status(500).json(
-        errorResponse('Failed to fetch reschedule requests')
-      );
-    }
+      .order('created_at', { ascending: false })
+      .order('id'));
 
     // Filter for reschedule-related notifications
-    let rescheduleNotifications = (allNotifications || []).filter(notif => 
+    let rescheduleNotifications = allNotifications.filter(notif => 
       (notif.message?.toLowerCase().includes('reschedule') || 
        notif.title?.toLowerCase().includes('reschedule'))
     );
 
     // Get sessions for these notifications and filter by psychologist_id
     const enrichedRequests = [];
-    
+    const sessions = await fetchAllByIds(rescheduleNotifications.map((n) => n.related_id), (part) => supabaseAdmin
+      .from('sessions')
+      .select('*, client:clients(*), psychologist:psychologists!sessions_psychologist_id_fkey(*)')
+      .in('id', part)
+      .eq('psychologist_id', psychologistId) // Only sessions for this psychologist
+      .order('id'));
+    const sessionById = new Map(sessions.map((s) => [s.id, s]));
+
     for (const notification of rescheduleNotifications) {
-      const sessionId = notification.related_id;
-      
-      // Get session details
-      const { data: session } = await supabaseAdmin
-        .from('sessions')
-        .select('*, client:clients(*), psychologist:psychologists!sessions_psychologist_id_fkey(*)')
-        .eq('id', sessionId)
-        .eq('psychologist_id', psychologistId) // Only sessions for this psychologist
-        .single();
+      const session = sessionById.get(notification.related_id);
 
       // Only include if session belongs to this psychologist
       if (session) {
@@ -2920,6 +2936,8 @@ module.exports = {
   getClientSessions,
   getPsychologistSessions,
   getAllSessions,
+  getSessionStats,
+  searchSessions,
   getSessionById,
   updateSessionStatus,
   deleteSession,

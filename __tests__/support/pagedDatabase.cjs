@@ -8,7 +8,9 @@
  *     without an order so do all of them
  *   · or(), ilike and column->>key filters work; `neq` and `in` leave out empty values, as SQL does
  *   · more than 400 ids in one in() fail, as an over-long address does
- *   · a column named in db.missingColumns fails the request with 42703, wherever it is named
+ *   · a column named in db.missingColumns fails the request with 42703, wherever it is named, and
+ *     a save that writes it with PGRST204
+ *   · select(…, { count: 'exact', head: true }) answers the count and no rows
  *   · only the columns asked for come back
  *   · an update without any value changes nothing and answers no row
  *   · every update of a session gives it a new updated_at, to the microsecond, as the trigger does.
@@ -175,7 +177,7 @@ function builder(name) {
     });
     return q;
   };
-  ['eq', 'neq', 'in', 'is', 'gt', 'gte', 'lt', 'lte'].forEach((op) => { q[op] = (column, value) => where(column, op, value); });
+  ['eq', 'neq', 'in', 'is', 'like', 'gt', 'gte', 'lt', 'lte'].forEach((op) => { q[op] = (column, value) => where(column, op, value); });
   q.ilike = (column, value) => {
     const [embed, inner] = column.split('.');
     if (inner) { st.embedWhere.push({ embed, column: inner, passes: test('ilike', value) }); return q; }
@@ -183,7 +185,7 @@ function builder(name) {
   };
   q.not = (column, op, value) => where(column, op, value, true);
   q.or = (text) => { st.filters.push({ column: 'or', op: 'or', value: text }); st.where.push(() => condition(`or(${text})`)); return q; };
-  q.select = (columns, opts = {}) => { st.select = columns || '*'; if (st.op !== 'select') st.returning = true; if (opts.count) st.count = opts.count; return q; };
+  q.select = (columns, opts = {}) => { st.select = columns || '*'; if (st.op !== 'select') st.returning = true; if (opts.count) st.count = opts.count; st.head = Boolean(opts.head); return q; };
   q.order = (column, { ascending = true } = {}) => { st.orders.push({ column, ascending }); return q; };
   q.limit = (n) => { st.to = st.from + n - 1; return q; };
   q.range = (from, to) => { st.from = from; st.to = to; return q; };
@@ -232,6 +234,10 @@ function run(name, st) {
   const absent = (missingColumns[name] || []).find((c) => named.includes(c));
   if (absent) return { data: null, count: null, error: { code: '42703', message: `column ${name}.${absent} does not exist` } };
 
+  const written = [st.payload].flat().filter(Boolean).flatMap((p) => Object.keys(p).filter((k) => p[k] !== undefined));
+  const unknown = (missingColumns[name] || []).find((c) => written.includes(c));
+  if (unknown) return { data: null, count: null, error: { code: 'PGRST204', message: `Could not find the '${unknown}' column of '${name}' in the schema cache` } };
+
   const rows = table(name);
   let hits;
   if (st.op === 'insert' || st.op === 'upsert') {
@@ -273,6 +279,7 @@ function run(name, st) {
     return a.tie - b.tie;
   }).map((x) => x.row);
   const total = hits.length;
+  if (st.head) return { data: null, error: null, count: st.count ? total : null };
   if (st.count && st.from > total) return { data: null, count: null, error: { code: 'PGRST103', message: 'Requested range not satisfiable' } };
   const asked = st.to === null ? PAGE : st.to - st.from + 1;
   hits = hits.slice(st.from, st.from + Math.min(PAGE, asked));

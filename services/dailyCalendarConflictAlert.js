@@ -6,6 +6,7 @@
  */
 
 const { supabaseAdmin } = require('../config/supabase');
+const { fetchAll, fetchAllByIds } = require('../utils/fetchAll');
 const googleCalendarService = require('../utils/googleCalendarService');
 const calendarSyncService = require('./calendarSyncService');
 const dayjs = require('dayjs');
@@ -362,18 +363,14 @@ class CalendarConflictMonitorService {
     const ACTIVE = ['booked', 'rescheduled', 'reschedule_requested', 'confirmed', 'scheduled', 'upcoming'];
     const today = dayjs().tz('Asia/Kolkata').format('YYYY-MM-DD');
     try {
-      const { data: sessions, error } = await supabaseAdmin
+      const sessions = await fetchAll(() => supabaseAdmin
         .from('sessions')
         .select('id, client_id, psychologist_id, scheduled_date, scheduled_time, status, source')
         .gte('scheduled_date', today)
         .in('status', ACTIVE)
         .not('psychologist_id', 'is', null)
-        .not('scheduled_time', 'is', null);
-
-      if (error) {
-        console.error('   ❌ Double-booking query failed:', error.message);
-        return 0;
-      }
+        .not('scheduled_time', 'is', null)
+        .order('id'));
 
       // Group by psychologist + date + time
       const groups = new Map();
@@ -390,16 +387,14 @@ class CalendarConflictMonitorService {
       }
 
       // Resolve names for the clashing rows
-      const psychIds = [...new Set(clashes.flat().map(s => s.psychologist_id))];
-      const clientIds = [...new Set(clashes.flat().map(s => s.client_id).filter(Boolean))];
-      const [{ data: psychs }, { data: clients }] = await Promise.all([
-        supabaseAdmin.from('psychologists').select('id, first_name, last_name').in('id', psychIds),
-        clientIds.length
-          ? supabaseAdmin.from('clients').select('id, first_name, last_name, phone_number').in('id', clientIds)
-          : Promise.resolve({ data: [] }),
+      const [psychs, clients] = await Promise.all([
+        fetchAllByIds(clashes.flat().map(s => s.psychologist_id), (part) => supabaseAdmin
+          .from('psychologists').select('id, first_name, last_name').in('id', part).order('id')),
+        fetchAllByIds(clashes.flat().map(s => s.client_id), (part) => supabaseAdmin
+          .from('clients').select('id, first_name, last_name, phone_number').in('id', part).order('id')),
       ]);
-      const pName = new Map((psychs || []).map(p => [p.id, `${p.first_name || ''} ${p.last_name || ''}`.trim()]));
-      const cMap = new Map((clients || []).map(c => [c.id, c]));
+      const pName = new Map(psychs.map(p => [p.id, `${p.first_name || ''} ${p.last_name || ''}`.trim()]));
+      const cMap = new Map(clients.map(c => [c.id, c]));
 
       for (const g of clashes) {
         const [{ psychologist_id, scheduled_date, scheduled_time }] = g;
@@ -413,8 +408,9 @@ class CalendarConflictMonitorService {
       console.log(`   ⚠️  Found ${clashes.length} double-booked slot(s)`);
       return clashes.length;
     } catch (e) {
+      // 0 would say there are none (story 5.6)
       console.error('   ❌ checkSameSlotDoubleBookings error:', e.message || e);
-      return 0;
+      throw e;
     }
   }
 

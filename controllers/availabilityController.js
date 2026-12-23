@@ -267,69 +267,35 @@ const getAvailability = async (req, res) => {
     }
 
     // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
-    let query = supabaseAdmin
+    const { fetchAll } = require('../utils/fetchAll');
+    const between = (query, column) => {
+      const from = start_date ? query.gte(column, start_date) : query;
+      return end_date ? from.lte(column, end_date) : from;
+    };
+    const availability = await fetchAll(() => between(supabaseAdmin
       .from('availability')
       .select('*')
       .eq('psychologist_id', psychologist_id)
-      .eq('is_available', true);
-
-    if (start_date) {
-      query = query.gte('date', start_date);
-    }
-    if (end_date) {
-      query = query.lte('date', end_date);
-    }
-
-    query = query.order('date', { ascending: true });
-
-    const { data: availability, error } = await query;
-
-    if (error) {
-      console.error('Get availability error:', error);
-      return res.status(500).json(
-        errorResponse('Failed to fetch availability')
-      );
-    }
+      .eq('is_available', true), 'date')
+      .order('date', { ascending: true })
+      .order('id'));
 
     // Get booked sessions for the same period (exclude cancelled sessions)
-    let sessionsQuery = supabaseAdmin
+    // A failed read is an error: a booked time must never show as free (story 5.6).
+    const bookedSessions = await fetchAll(() => between(supabaseAdmin
       .from('sessions')
       .select('scheduled_date, scheduled_time, status, id')
       .eq('psychologist_id', psychologist_id)
-      .in('status', ['booked', 'rescheduled', 'confirmed']);
-
-    if (start_date) {
-      sessionsQuery = sessionsQuery.gte('scheduled_date', start_date);
-    }
-    if (end_date) {
-      sessionsQuery = sessionsQuery.lte('scheduled_date', end_date);
-    }
-
-    const { data: bookedSessions, error: sessionsError } = await sessionsQuery;
-    
-    if (sessionsError) {
-      console.error('Error fetching booked sessions:', sessionsError);
-    }
+      .in('status', ['booked', 'rescheduled', 'confirmed']), 'scheduled_date')
+      .order('id'));
 
     // Also get booked assessment sessions for the same period
-    let assessmentSessionsQuery = supabaseAdmin
+    const bookedAssessmentSessions = await fetchAll(() => between(supabaseAdmin
       .from('assessment_sessions')
       .select('scheduled_date, scheduled_time, status, id')
       .eq('psychologist_id', psychologist_id)
-      .in('status', ['booked', 'reserved', 'rescheduled', 'reschedule_requested']); // Include reserved as they're also blocked
-
-    if (start_date) {
-      assessmentSessionsQuery = assessmentSessionsQuery.gte('scheduled_date', start_date);
-    }
-    if (end_date) {
-      assessmentSessionsQuery = assessmentSessionsQuery.lte('scheduled_date', end_date);
-    }
-
-    const { data: bookedAssessmentSessions, error: assessmentSessionsError } = await assessmentSessionsQuery;
-    
-    if (assessmentSessionsError) {
-      console.error('Error fetching booked assessment sessions:', assessmentSessionsError);
-    }
+      .in('status', ['booked', 'reserved', 'rescheduled', 'reschedule_requested']), 'scheduled_date') // Include reserved as they're also blocked
+      .order('id'));
 
     // Combine both types of booked sessions
     const allBookedSessions = [
@@ -535,9 +501,13 @@ const getAvailableTimeSlots = async (req, res) => {
       .eq('psychologist_id', psychologist_id)
       .eq('date', date)
       .eq('is_available', true)
-      .single();
+      .order('created_at') // the oldest row, when a day has two
+      .order('id')
+      .limit(1)
+      .maybeSingle();
 
-    if (availabilityError || !availability) {
+    if (availabilityError) throw availabilityError;
+    if (!availability) {
       return res.json(
         successResponse({ available_slots: [], booked_slots: [] })
       );
@@ -545,7 +515,7 @@ const getAvailableTimeSlots = async (req, res) => {
 
     // Get booked sessions for the date
     // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
-    const { data: bookedSessions } = await supabaseAdmin
+    const { data: bookedSessions, error: sessionsError } = await supabaseAdmin
       .from('sessions')
       .select('scheduled_time')
       .eq('psychologist_id', psychologist_id)
@@ -553,12 +523,15 @@ const getAvailableTimeSlots = async (req, res) => {
       .in('status', ['booked', 'rescheduled']);
 
     // Also get booked assessment sessions for the date
-    const { data: bookedAssessmentSessions } = await supabaseAdmin
+    const { data: bookedAssessmentSessions, error: assessmentSessionsError } = await supabaseAdmin
       .from('assessment_sessions')
       .select('scheduled_time')
       .eq('psychologist_id', psychologist_id)
       .eq('scheduled_date', date)
       .in('status', ['booked', 'reserved', 'rescheduled', 'reschedule_requested']);
+
+    const failed = sessionsError || assessmentSessionsError;
+    if (failed) throw failed;
 
     // Combine booked times from both sources
     const bookedTimes = [
