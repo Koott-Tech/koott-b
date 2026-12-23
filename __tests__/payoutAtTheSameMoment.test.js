@@ -168,6 +168,80 @@ describe.each(DATABASES)('%s', (_db, prepareDb) => {
   });
 });
 
+describe('a deadlock with a payout (40P01)', () => {
+  const deadlock = (over) => db.fail({ error: { code: '40P01', message: 'deadlock detected' }, ...over });
+  const PLACES = [['the first row', () => {}, { table: 'commission_history', op: 'insert' }], ['a row that was there', () => typeFor(900), { table: 'commission_history', op: 'update' }], ['the session', () => typeFor(900), { table: 'sessions', op: 'update' }]];
+
+  test.each(PLACES)('while saving %s: it is tried once more, and saved', async (_name, before, where) => {
+    start(() => db.oneRowASession());
+    await before();
+    deadlock(where);
+    expect((await typeFor(800)).status).toBe(200);
+    expect([ledger().map(share), row().therapist_commission]).toEqual([[800], 800]);
+  });
+
+  test.each(PLACES)('%s, twice: 409, and the amounts are as they were', async (_name, before, where) => {
+    start(() => db.oneRowASession());
+    await before();
+    const was = [ledger(), row().therapist_commission];
+    deadlock(where); deadlock(where);
+    expect(await typeFor(800)).toMatchObject({ status: 409, code: 'SESSION_CHANGED' });
+    expect([ledger(), row().therapist_commission]).toEqual(was);
+  });
+
+  test.each(PLACES.slice(0, 2))('while saving %s, and the payout went through: 409, it was paid out', async (_name, before, where) => {
+    start(() => db.oneRowASession());
+    await before();
+    deadlock(where);
+    let paid = null;
+    const hook = (at) => db.interrupt(at, async () => { paid = await pay(GAURI); });
+    const from = db.requests.length; // where the amount is saved: as many requests as a whole save makes before it
+    await typeFor(800);
+    const nth = db.requests.slice(from).findIndex((r) => r.table === where.table && r.op === where.op) + 1;
+    start(() => db.oneRowASession());
+    await before();
+    deadlock(where);
+    hook(nth);
+    expect(await typeFor(800)).toMatchObject({ status: 409, code: 'SESSION_PAID_OUT' });
+    expect(ledger().map((h) => [h.payment_status, share(h)])).toEqual([['paid', paid.data.total_doctor_wallet]]);
+  });
+});
+
+describe('the server stopped after the amount was saved, before the price of the session', () => {
+  const halfSaved = async (body) => {
+    start(() => {});
+    await type(body);
+    Object.assign(row(), { price: 1000, amount: 1000, therapist_commission: null });
+  };
+  test.each([['', {}], [', and set to paid', { payout_status: 'paid' }]])('the same amounts sent again%s: the price is saved', async (_name, more) => {
+    const body = { session_amount: 900, commission_amount: 200 };
+    await halfSaved(body);
+    expect((await type({ ...body, ...more })).status).toBe(200);
+    expect(row()).toMatchObject({ price: 900, amount: 900, therapist_commission: 700 });
+    expect(ledger().map(share)).toEqual([700]);
+    if (!more.payout_status) expect((await pay(GAURI)).data.total_doctor_wallet).toBe(700);
+  });
+
+  test('also of one that was paid since, and First stays chosen', async () => {
+    const body = { session_amount: 900, commission_amount: 300, session_sequence: 'first' };
+    await halfSaved(body);
+    const { notes } = ledger()[0];
+    await pay(GAURI);
+    expect((await type({ session_amount: 900, commission_amount: 300 })).status).toBe(200);
+    expect(row()).toMatchObject({ price: 900 });
+    expect(ledger()).toMatchObject([{ payment_status: 'paid', session_amount: 900, commission_amount: 300, notes }]);
+    expect(notes).toContain('SEQ:first');
+  });
+
+  test('nothing is behind: nothing is saved', async () => {
+    start(() => {});
+    await type({ session_amount: 900, commission_amount: 200 });
+    const before = [db.rows('sessions'), db.rows('commission_history')];
+    expect((await type({ session_amount: 900, commission_amount: 200 })).status).toBe(200);
+    expect([db.rows('sessions'), db.rows('commission_history')]).toEqual(before);
+  });
+});
+
 test('an amount that cannot be saved on the session leaves the row as it was', async () => {
   for (const before of [() => {}, () => typeFor(900)]) {
     start(() => {});

@@ -1,27 +1,30 @@
--- Commission rows to look at before the first payout (story 5.5).
+-- Sessions to look at before the first payout (story 5.5).
 --
--- Too high: the therapist's amount on an unpaid commission row is more than one and a half times
--- that therapist's usual rate for such a session.
+-- Every session that is still to be paid is looked at, with a commission row or without. Too high:
+-- the therapist's amount that is stored, or what the new Mark as paid would pay, is more than one
+-- and a half times that therapist's usual rate for such a session.
 --
--- It reads only, and the connection it ran on stays read only. Run the whole file on the database
--- that Mark as paid will work on. No names, emails or phone numbers come out.
+-- It runs in a transaction that can only read, and leaves the connection as it was. Run the whole
+-- file on the database that Mark as paid will work on. No names, emails or phone numbers come out.
 --
 --   session_date, session_id   the session, completed or a no-show, so Mark as paid would pay it
---   amount_stored              the therapist's amount on the row: session amount less Koott's share
+--   amount_stored              the therapist's amount: on the commission row, the session amount less
+--                              Koott's share; without a row that says anything, the one on the session
 --   usual_rate                 what the therapist's rate sheet gives for such a session today
 --   new_api_pays               what the new Mark as paid would pay for it, to the paisa
 --   note                       what this list cannot tell apart, for finance to decide:
 --     typed by hand            finance entered this amount, so it may be meant
---     no usual rate            the rate sheet gives nothing to compare with: every such row is listed
+--     amount on the session    no commission row says anything; this amount stands on the session itself
+--     no usual rate            the rate sheet gives nothing to compare with: every amount is listed
 --     rate changed since       the rate sheet is newer than the session, so the old rate may be right
 --
--- Not listed: a row up to one and a half times the rate, one that is already paid, and one of a
--- cancelled, refunded or coming session. To correct one: edit the amounts in Finance.
+-- Not listed: a session up to one and a half times the rate, one that is already paid, and one that
+-- was cancelled or refunded or is still to come. Another therapist's old row is not looked at: it
+-- is never paid. To correct one: edit the amounts in Finance.
 --
 -- The rules are those of utils/sessionCommission.js and services/financeMoney.js. When they change,
 -- this changes too: run.js (part tooHigh) compares new_api_pays with the API's own answer.
-set default_transaction_read_only = on;
-set transaction read only;
+begin transaction read only;
 
 with plan as (
   select id, session_count, package_type ~* 'couple|cpl' as is_couple from public.packages
@@ -67,7 +70,8 @@ with plan as (
   from public.commission_history h join session s on s.id = h.session_id
   order by h.session_id, (lower(coalesce(h.payment_status, '')) = 'paid') desc, (h.psychologist_id is null or h.psychologist_id = s.psychologist_id) desc, h.id
 ), due as (
-  select s.id, s.scheduled_date, s.price, s.is_package, s.therapist_commission, h.koott as koott_stored, h.notes like '%MANUAL_COMMISSION_EDIT%' as by_hand, d.*,
+  select s.id, s.scheduled_date, s.price, s.is_package, s.therapist_commission, h.session_id is null as no_row, coalesce(h.koott, 0) as koott_stored,
+    coalesce(h.notes, '') like '%MANUAL_COMMISSION_EDIT%' as by_hand, d.*,
     case when h.session_amount = 0 and h.notes not like '%MANUAL_COMMISSION_EDIT%' then null else h.session_amount end as amount,
     s.kind ~ 'couple|cpl' or s.wix_couple or (s.is_package and (coalesce(p.is_couple, false) or w.purchase is not null)) as is_couple,
     greatest(1, coalesce(nullif(s.session_count, 0), case when s.is_package then p.session_count end, 1)) as n,
@@ -76,11 +80,11 @@ with plan as (
          when s.is_package and s.purchase is not null then exists (select 1 from first_ever f where f.purchase = s.purchase)
          else exists (select 1 from first_ever f where f.id = s.id) end as is_first
   from session s
-  join ledger h on h.session_id = s.id and h.is_theirs and not h.is_paid
+  left join ledger h on h.session_id = s.id and (h.is_theirs or h.is_paid)
   left join plan p on p.id = s.package_id
   left join wix_purchase w on w.purchase = s.purchase
   left join sheet d on d.psychologist_id = s.psychologist_id
-  where s.status in ('completed', 'no_show', 'noshow') and s.kind <> 'free_assessment'
+  where h.is_paid is not true and s.psychologist_id is not null and s.status in ('completed', 'no_show', 'noshow') and s.kind <> 'free_assessment'
 ), totals as (
   select due.*,
     coalesce((therapist ->> 'couple_session')::numeric, (therapist ->> 'cpl_session')::numeric, couple_rate) as per_couple,
@@ -106,20 +110,26 @@ with plan as (
     case when is_first then coalesce(first_total, followup_total) else coalesce(followup_total, first_total) end as set_total,
     case when is_first then coalesce(nullif(first_rate, 0), followup_rate) else coalesce(nullif(followup_rate, 0), first_rate) end as single) x
 ), paid as (
-  select rated.*, greatest(0, round(coalesce(amount, case when is_package then 0 else price end) - koott_stored, 2)) as amount_stored,
+  select rated.*, says_nothing and therapist_commission > 0 as on_session,
+    greatest(case when no_row then 0 else round(coalesce(amount, case when is_package then 0 else price end) - koott_stored, 2) end,
+      case when says_nothing and therapist_commission > 0 then round(therapist_commission, 2) end, 0) as amount_stored,
     case
-      -- The row says nothing: the amount on the booking counts, else the rate.
-      when (amount is null and is_package and price > 0) or (not by_hand and coalesce(amount, 0) <= 0 and koott_stored = 0 and price <= 0) then
+      -- No row, or it says nothing: the amount on the session counts, else the rate, and for a
+      -- single session that was sold below the rate its price.
+      when says_nothing then
         case when therapist_commission > 0 then round(therapist_commission)
-             when is_package or (is_couple and per_couple > 0) then rate
+             when is_package or (is_couple and per_couple > 0 and price <= 0) then rate
              else least(rate, greatest(0, price)) end
       when coalesce(amount, price) > 0 and not is_package and not by_hand then greatest(0, round(coalesce(amount, price) - greatest(0, koott_stored), 2))
       else greatest(0, round(coalesce(amount, price) - koott_stored, 2))
     end as new_api_pays
-  from rated
+  from rated cross join lateral (select no_row or (amount is null and is_package and price > 0)
+    or (not by_hand and coalesce(amount, 0) <= 0 and koott_stored = 0 and price <= 0) as says_nothing) x
 )
 select scheduled_date as session_date, id as session_id, amount_stored, rate as usual_rate, new_api_pays,
-  concat_ws(', ', case when by_hand then 'typed by hand' end, case when rate <= 0 then 'no usual rate' end, case when since > scheduled_date then 'rate changed since' end) as note
+  concat_ws(', ', case when by_hand then 'typed by hand' end, case when on_session then 'amount on the session' end,
+  case when rate <= 0 then 'no usual rate' end, case when since > scheduled_date then 'rate changed since' end) as note
 from paid
-where amount_stored > 1.5 * rate
+where greatest(amount_stored, new_api_pays) > 1.5 * rate
 order by scheduled_date, id;
+commit;

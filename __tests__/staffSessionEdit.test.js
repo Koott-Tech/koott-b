@@ -188,6 +188,14 @@ describe.each(ADDRESSES)('PUT %s/sessions/:id, a date or time without a status',
       expect(db.rows('payments').filter((p) => p.session_id === NO_SHOW)).toMatchObject([{ amount: 500 }]);
     });
 
+    test.each(['no_show', 'cancelled', 'completed'])('live, and %s in the same save as its new date: it was a move, so it is recorded', async (status) => {
+      for (const before of ['booked', 'pending', 'rescheduled']) {
+        Object.assign(row(LATER), { status: before, scheduled_date: '2026-12-28', original_scheduled_date: null });
+        expect((await edit(at, LATER, { scheduled_date: '2026-12-29', status })).status).toBe(200);
+        expect([before, row(LATER).status, original(LATER)]).toEqual([before, status, '2026-12-28']);
+      }
+    });
+
     test.each(['no_show', 'cancelled', 'refund_request', 'refunded'])('%s: a date put right records nothing', async (status) => {
       row(NO_SHOW).status = status;
       await edit(at, NO_SHOW, { scheduled_date: '2026-12-09' });
@@ -195,6 +203,29 @@ describe.each(ADDRESSES)('PUT %s/sessions/:id, a date or time without a status',
       expect([row(NO_SHOW).scheduled_date, original(NO_SHOW)]).toEqual(['2026-12-10', null]);
       expect((await call(finance.getSessionDetails, { params: { sessionId: NO_SHOW } })).data.session).toMatchObject({ original_scheduled_date: null });
     });
+  });
+});
+
+describe('a transfer records the original date by the same rule', () => {
+  const transfer = async (sessionId, more) => {
+    const answer = await call(require('../controllers/sessionController').transferSession, { params: { sessionId }, body: { new_psychologist_id: INDU, ...more } });
+    await settle();
+    return answer.status;
+  };
+  const LATE = { new_date: '2027-01-05', new_time: '10:00' };
+
+  test.each(['booked', 'pending', 'scheduled', 'confirmed', 'reschedule_requested', 'rescheduled'])('%s, to another date: recorded, and then kept', async (status) => {
+    Object.assign(row(LATER), { status, original_scheduled_date: null });
+    expect(await transfer(LATER, LATE)).toBe(200);
+    expect(row(LATER)).toMatchObject({ psychologist_id: INDU, scheduled_date: '2027-01-05', original_scheduled_date: '2026-12-28' });
+    expect(await transfer(LATER, { new_psychologist_id: GAURI, new_date: '2027-01-06' })).toBe(200);
+    expect(row(LATER)).toMatchObject({ psychologist_id: GAURI, scheduled_date: '2027-01-06', original_scheduled_date: '2026-12-28' });
+  });
+
+  test.each([['only another therapist', LATER, 'booked', {}], ['another time', LATER, 'booked', { new_time: '18:00' }], ['a no-show', NO_SHOW, 'no_show', LATE], ['a cancelled one', NO_SHOW, 'cancelled', LATE], ['a completed one', HELD, 'completed', LATE]])('%s: nothing is recorded', async (_name, sessionId, status, more) => {
+    Object.assign(row(sessionId), { status, original_scheduled_date: null });
+    expect(await transfer(sessionId, more)).toBe(200);
+    expect(row(sessionId)).toMatchObject({ psychologist_id: INDU, original_scheduled_date: null });
   });
 });
 
@@ -274,6 +305,62 @@ describe.each(ADDRESSES)('PUT %s/sessions/:id, payment ids', (at) => {
       expect(await edit(at, LATER, { [field]: empty })).toMatchObject({ status: 200, success: true, data: { id: LATER, status: 'booked' } });
       expect(payment()).toMatchObject({ ...before, [field]: null });
     }
+  });
+
+  const NONE = { status: 409, success: false, code: 'NO_OWN_PAYMENT', message: "This session has no payment of its own, so the payment details can't be saved here." };
+  const FEE = { amount: 500, status: 'completed', payment_method: 'upi', notes: 'No-show reschedule fee (made up)' };
+  const TYPED = [{ transaction_id: 'T2' }, { razorpay_order_id: 'order_T2' }, { razorpay_payment_id: 'pay_T2' }, { payment_method: 'cash' }, { payment_channel: 'direct' }];
+
+  test('typed for a session without a payment of its own: 409, and nothing is saved or told', async () => {
+    for (const rows of [[], [{ id: id('fee'), session_id: HELD, ...FEE }]]) {
+      db.table('payments').push(...rows);
+      const before = stored();
+      for (const body of TYPED) {
+        expect(await edit(at, HELD, { ...body, price: 1200, notes: 'a note' })).toMatchObject(NONE);
+        expect(await edit(at, HELD, { ...body, status: 'no_show', status_was: 'completed' })).toMatchObject(NONE);
+      }
+      expect(stored()).toEqual(before);
+      expect(told()).toEqual([]);
+    }
+  });
+
+  test('empty ones, for a session without a payment: no effect, the rest is saved', async () => {
+    const before = db.rows('payments');
+    expect((await edit(at, HELD, { transaction_id: null, razorpay_order_id: '', razorpay_payment_id: null, payment_method: '', notes: 'a note' })).status).toBe(200);
+    expect(row(HELD).notes).toBe('a note');
+    expect(db.rows('payments')).toEqual(before);
+  });
+
+  test('a form that sends all of its fields, with what it was loaded with: saved as before', async () => {
+    const whole = { client_id: row(HELD).client_id, psychologist_id: GAURI, status: 'completed', notes: 'a note' };
+    const none = { transaction_id: null, razorpay_order_id: null, razorpay_payment_id: null };
+    expect((await edit(at, HELD, { ...whole, ...none, payment_method: 'cash' })).status).toBe(200);
+    expect(await edit(at, HELD, { ...whole, ...none, payment_method: 'cash', transaction_id: 'T2' })).toMatchObject(NONE);
+    row(HELD).payment_id = id('payment'); // the one of its package, on another session
+    const loaded = { transaction_id: 'made-up-1', razorpay_order_id: 'made-up-2', razorpay_payment_id: 'made-up-3' };
+    const before = db.rows('payments');
+    expect((await edit(at, HELD, { ...whole, ...loaded, payment_method: 'UPI Payment' })).status).toBe(200);
+    expect(await edit(at, HELD, { ...whole, ...loaded, razorpay_payment_id: 'pay_T2' })).toMatchObject(NONE);
+    expect(db.rows('payments')).toEqual(before);
+  });
+
+  test.each([['before', '2026-01-01T00:00:00Z'], ['after', '2027-01-01T00:00:00Z']])('a no-show fee recorded %s it: the session\'s own payment is meant', async (_when, created_at) => {
+    db.table('payments')[0].created_at = '2026-06-01T00:00:00Z';
+    db.table('payments').push({ id: id('fee'), session_id: LATER, created_at, ...FEE });
+    expect((await edit(at, LATER, { payment_method: 'card', transaction_id: 'T2' })).status).toBe(200);
+    expect(payment()).toMatchObject({ payment_method: 'card', transaction_id: 'T2' });
+    expect(db.rows('payments').find((p) => p.id === id('fee'))).toMatchObject(FEE);
+  });
+
+  test('the payment cannot be read: 500 and nothing is saved; cannot be updated: 500', async () => {
+    const before = stored();
+    db.fail({ table: 'payments' });
+    expect((await edit(at, LATER, { transaction_id: 'T2', notes: 'a note' })).status).toBe(500);
+    expect(stored()).toEqual(before);
+    db.fail({ table: 'payments', op: 'update' });
+    const answer = await edit(at, LATER, { transaction_id: 'T2' });
+    expect(answer).toMatchObject({ status: 500, success: false, message: 'Failed to update the payment details of this session' });
+    expect(payment().transaction_id).toBe('made-up-1');
   });
 
   test('nothing about the payment sent: it stays', async () => {
@@ -388,6 +475,22 @@ describe.each(['cancelled', 'canceled', 'refunded'])('a %s session', (status) =>
     expect(row(HELD)).toMatchObject({ price: 1000, therapist_commission: null });
     expect(logAction).toHaveBeenCalledWith(expect.objectContaining({ resourceId: HELD, details: { payment_status: 'pending' } }));
     expect(await due(GAURI)).toBe(1200);
+  });
+
+  test('back to pending, while someone else already put it back: 409, and nothing more is saved', async () => {
+    payOut();
+    const { supabaseAdmin } = require('../config/supabase');
+    const from = supabaseAdmin.from;
+    const spy = jest.spyOn(supabaseAdmin, 'from').mockImplementation((name) => {
+      const q = from(name);
+      const update = q.update;
+      q.update = (...a) => { if (name === 'commission_history') db.table(name).forEach((h) => { h.payment_status = 'pending'; }); return update(...a); };
+      return q;
+    });
+    const answer = await save(HELD, { session_amount: 1000, commission_amount: 0, payout_status: 'pending' });
+    spy.mockRestore();
+    expect(answer).toMatchObject(CHANGED);
+    expect(ledger(HELD)).toMatchObject([{ session_amount: 1000, commission_amount: 400, payment_status: 'pending', notes: null }]);
   });
 
   test('as shown, or pending without a payout before: 200 and nothing is saved', async () => {

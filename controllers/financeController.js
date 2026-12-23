@@ -5,7 +5,7 @@ const { fail, publicMessage } = require('../utils/envelope');
 const { UUID_RE } = require('../utils/staffRoles');
 const { successResponse, errorResponse } = require('../utils/helpers');
 const {
-  computeSessionDoctorWallet, isPackageSessionLike, isCoupleSession, markCoupleSessions, isPaidCommission, NOT_ASSESSMENT, MANUAL_COMMISSION_EDIT_TAG,
+  computeSessionDoctorWallet, isPackageSessionLike, isCoupleSession, markCoupleSessions, isPaidCommission, isManualCommission, NOT_ASSESSMENT, MANUAL_COMMISSION_EDIT_TAG,
 } = require('../utils/sessionCommission');
 const { refuseChanged, nextStamp, whoWasPaid, refusePaidAmounts, ofTherapist, unchangedSince } = require('../utils/settledSession');
 
@@ -2772,112 +2772,6 @@ const getPendingPayouts = async (req, res) => {
 };
 
 /**
- * Process Payout
- * POST /api/finance/payouts
- */
-const processPayout = async (req, res) => {
-  try {
-    const userRole = req.user.role;
-    const userId = req.user.id;
-
-    if (!['finance', 'admin', 'superadmin'].includes(userRole)) {
-      return res.status(403).json(
-        errorResponse('Access denied. Finance role required.')
-      );
-    }
-
-    const {
-      psychologist_id,
-      payout_date,
-      total_commission,
-      tds_percentage = 0,
-      payment_method,
-      bank_account_number,
-      ifsc_code,
-      upi_id,
-      cheque_number,
-      transaction_id,
-      reference_number,
-      notes
-    } = req.body;
-
-    if (!psychologist_id || !payout_date || !total_commission || !payment_method) {
-      return res.status(400).json(
-        errorResponse('Psychologist ID, payout date, commission amount, and payment method are required')
-      );
-    }
-
-    // Calculate TDS and net payout
-    const tds_amount = (parseFloat(total_commission) * parseFloat(tds_percentage)) / 100;
-    const net_payout = parseFloat(total_commission) - tds_amount;
-
-    // Create payout record
-    const { data: payout, error } = await supabaseAdmin
-      .from('payouts')
-      .insert([{
-        psychologist_id,
-        payout_date,
-        total_commission: parseFloat(total_commission),
-        tds_amount,
-        tds_percentage: parseFloat(tds_percentage),
-        net_payout,
-        payment_method,
-        bank_account_number,
-        ifsc_code,
-        upi_id,
-        cheque_number,
-        transaction_id,
-        reference_number,
-        status: 'paid',
-        processed_by: userId,
-        processed_at: new Date().toISOString(),
-        notes,
-        created_by: userId,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString()
-      }])
-      .select('id, psychologist_id, payout_amount, net_payout, payout_date, status, payment_method, notes, created_at')
-      .single();
-
-    if (error) throw error;
-
-    // Update commission history to mark as paid
-    await supabaseAdmin
-      .from('commission_history')
-      .update({
-        payment_status: 'paid',
-        updated_at: new Date().toISOString()
-      })
-      .eq('psychologist_id', psychologist_id)
-      .eq('payment_status', 'pending');
-
-    await auditLogger.logAction({
-      userId,
-      userEmail: req.user.email,
-      userRole,
-      action: AUDIT.FINANCE_PAYOUT_PROCESSED,
-      resource: 'payouts',
-      resourceId: payout.id,
-      endpoint: '/api/finance/payouts',
-      method: 'POST',
-      details: { psychologist_id, amount: net_payout },
-      ip: req.ip,
-      userAgent: req.headers['user-agent']
-    }).catch(err => console.error('Audit log error:', err));
-
-    res.status(201).json(
-      successResponse(payout, 'Payout processed successfully')
-    );
-
-  } catch (error) {
-    console.error('Process payout error:', error);
-    res.status(500).json(
-      errorResponse('Internal server error while processing payout')
-    );
-  }
-};
-
-/**
  * Mark Payout as Paid
  * POST /api/finance/payouts/mark-paid
  * Pays one therapist for the given sessions, or for everything due in a month or period:
@@ -3518,7 +3412,10 @@ const updateSessionCommission = async (req, res) => {
     // follow the price and the rate.
     const asShown = !sequenceOverride && sessionAmount === shown.amount && effectiveCompany === shown.koott;
     const wasPaid = isPaidCommission(existing);
-    if (asShown && (!payoutStatusToSet || (wasPaid && payoutStatusToSet === 'paid'))) {
+    // An amount typed before that never reached the session's price (the server stopped in
+    // between): sent again it is as shown, and the price is saved now.
+    const priceBehind = asShown && !inPackage && isManualCommission(money.history(session)) && Number(session.price) !== sessionAmount;
+    if (asShown && !priceBehind && (!payoutStatusToSet || (wasPaid && payoutStatusToSet === 'paid'))) {
       return res.json(successResponse({
         session_id: sessionId, session_amount: shown.amount, commission_amount: shown.koott, doctor_wallet: shown.therapist,
       }, 'Commission updated successfully'));
@@ -3556,14 +3453,21 @@ const updateSessionCommission = async (req, res) => {
       // Tag the row so recalculation/backfill jobs leave it alone. Without this, the
       // next backfill recomputes from config and silently wipes the manual correction —
       // which is why edits "saved" and then reverted.
-      notes: MANUAL_COMMISSION_EDIT_TAG + (sequenceOverride ? `|SEQ:${sequenceOverride}` : ''),
+      notes: priceBehind ? existing.notes : MANUAL_COMMISSION_EDIT_TAG + (sequenceOverride ? `|SEQ:${sequenceOverride}` : ''),
       payment_status: payoutStatusToSet || existing?.payment_status || 'pending',
     };
     const table = () => supabaseAdmin.from('commission_history');
-    const { data: saved, error: saveError } = await (existing
+    // A payout of the same session at the same moment can end in a deadlock, which the database
+    // settles by refusing one of the two (40P01). By then the other is done: once more.
+    const DEADLOCK = '40P01';
+    const twice = async (query) => {
+      const first = await query();
+      return first.error?.code === DEADLOCK ? query() : first;
+    };
+    const { data: saved, error: saveError } = await twice(() => (existing
       ? holding(table().update(typed).eq('id', existing.id), existing)
-      : table().insert({ session_id: sessionId, payment_id: session.payment_id || null, ...typed })).select('id');
-    if (saveError?.code === '23505') return refuseLate(); // a row for this session came in meanwhile
+      : table().insert({ session_id: sessionId, payment_id: session.payment_id || null, ...typed })).select('id'));
+    if (['23505', DEADLOCK].includes(saveError?.code)) return refuseLate(); // a row for this session came in meanwhile
     if (saveError) {
       console.error('updateSessionCommission save error:', saveError.message);
       return res.status(500).json(errorResponse('Failed to update commission record'));
@@ -3575,15 +3479,15 @@ const updateSessionCommission = async (req, res) => {
     // of a package session: the amount here is its part of the package, while the price is what
     // the client paid for all of it (₹0 on the follow-ups), which the revenue is added up from.
     // Nor an amount that is only what was shown, which for a ₹0 session is not its price.
-    const syncSession = (narrow) => narrow(ofTherapist(supabaseAdmin
+    const syncSession = (narrow) => twice(() => narrow(ofTherapist(supabaseAdmin
       .from('sessions')
       .update({
-        ...(inPackage || sessionAmount === shown.amount ? {} : { price: sessionAmount, amount: sessionAmount }),
+        ...(inPackage || (sessionAmount === shown.amount && !priceBehind) ? {} : { price: sessionAmount, amount: sessionAmount }),
         therapist_commission: doctorWallet,
         updated_at: nextStamp(session.updated_at),
       })
       .eq('id', sessionId), session.psychologist_id))
-      .select('id');
+      .select('id'));
     let { data: synced, error: syncError } = await syncSession((q) => unchangedSince(q, session.updated_at));
     if (syncError || !synced?.length) {
       // Put the row back as it was, unless it is no longer as it was typed. Of a session that has
@@ -3591,11 +3495,11 @@ const updateSessionCommission = async (req, res) => {
       const { data: now, error: nowError } = await supabaseAdmin.from('sessions').select('id, psychologist_id').eq('id', sessionId).maybeSingle();
       if (nowError) throw nowError;
       const moved = now?.psychologist_id !== session.psychologist_id;
-      const { data: undone, error: undoError } = await holding(existing && (wasPaid || !moved)
+      const { data: undone, error: undoError } = await twice(() => holding(existing && (wasPaid || !moved)
         ? table().update(Object.fromEntries(Object.keys(typed).map((k) => [k, existing[k] ?? null])))
-        : table().delete(), typed).eq('id', rowId).select('id');
+        : table().delete(), typed).eq('id', rowId).select('id'));
       if (undoError) throw undoError;
-      if (syncError) throw syncError;
+      if (syncError && syncError.code !== DEADLOCK) throw syncError;
       // Paid out in between, with the amount that was just typed: then it is saved after all.
       const paid = undone?.length ? null : (await rowsOf()).find((r) => r.id === rowId && isPaidCommission(r));
       const asTyped = paid && Number(paid.session_amount) === sessionAmount && Number(paid.commission_amount) === effectiveCompany;
@@ -3641,7 +3545,6 @@ module.exports = {
   updateCommissionRate,
   updateSessionCommission,
   getPendingPayouts,
-  processPayout,
   getIncome,
   createIncome,
   getExpenseCategories,
@@ -3979,7 +3882,6 @@ module.exports = {
   getCommissions,
   updateCommissionRate,
   getPendingPayouts,
-  processPayout,
   getIncome,
   createIncome,
   updateIncome,
@@ -4159,7 +4061,6 @@ module.exports = {
   updateCommissionRate,
   updateSessionCommission,
   getPendingPayouts,
-  processPayout,
   getIncome,
   createIncome,
   updateIncome,

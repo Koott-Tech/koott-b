@@ -243,6 +243,7 @@ describe('roleAccess()', () => {
     expect(area('marketing', 'Bookings')).toBeUndefined();
     expect(area('hr', 'Therapist groups').rules[0]).toEqual({ methods: null, path: expect.stringContaining('therapist-groups') });
     expect(byRole.staff.areas).toEqual([]);
-    expect(byRole.finance.areas.map((a) => a.area)).toEqual(['Saved views']);
+    expect(byRole.finance.areas.map((a) => a.area)).toEqual(['Saved views', 'Therapist free times']);
+    expect(area('finance', 'Therapist free times')).toEqual({ area: 'Therapist free times', view: true, change: false, rules: [{ methods: ['GET'], path: expect.stringContaining('availability') }] });
   });
 });

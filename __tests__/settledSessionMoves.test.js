@@ -403,6 +403,41 @@ describe("the therapist's own list shows what finance pays", () => {
   });
 });
 
+test('after a move an amount typed for the new therapist by then stays', async () => {
+  for (const oneRow of [true, false]) {
+    db.load(seedRows());
+    if (oneRow) db.oneRowASession();
+    db.table('commission_history').push({ id: id('row held'), session_id: HELD, psychologist_id: GAURI, session_amount: 1000, commission_amount: 100, payment_status: 'pending', notes: null });
+    const clearing = db.interrupt.bind(db);
+    let calls = 0;
+    clearing(1e9, () => {}); // count the requests of a whole transfer first
+    const from = db.requests.length;
+    await transfer(HELD);
+    calls = db.requests.length - from;
+    const last = db.requests.slice(from).findIndex((r) => r.table === 'commission_history' && r.op === 'delete') + 1;
+    expect(last).toBeGreaterThan(0); expect(last).toBeLessThanOrEqual(calls);
+
+    db.load(seedRows());
+    if (oneRow) db.oneRowASession();
+    db.table('commission_history').push({ id: id('row held'), session_id: HELD, psychologist_id: GAURI, session_amount: 1000, commission_amount: 100, payment_status: 'pending', notes: null });
+    let typed;
+    db.interrupt(last, async () => { typed = await call(finance.updateSessionCommission, { params: { sessionId: HELD }, body: { session_amount: 1000, commission_amount: 450 } }); });
+    expect((await transfer(HELD)).status).toBe(200);
+    expect(typed).toMatchObject({ status: 200, data: { doctor_wallet: 550 } });
+    expect(ledger(HELD)).toMatchObject([{ psychologist_id: FARAH, commission_amount: 450, payment_status: 'pending' }]);
+    expect((await call(finance.markPayoutAsPaid, { body: { psychologist_id: FARAH, ...DEC } })).data).toMatchObject({ total_doctor_wallet: 550 });
+  }
+});
+
+test.each([['transfer', () => transfer(HELD)], ['edit', () => edit(HELD, { psychologist_id: FARAH })]])('%s: when an old row without a therapist cannot be put under the last one, the session does not move', async (_name, move) => {
+  db.load(seedRows());
+  db.table('commission_history').push({ id: id('nobody'), session_id: HELD, psychologist_id: null, session_amount: 1000, commission_amount: 100, payment_status: 'pending', notes: null });
+  const before = state();
+  db.fail({ table: 'commission_history', op: 'update' });
+  expect((await move()).status).toBe(500);
+  expect(state()).toEqual(before);
+});
+
 test('after a move only an unpaid row goes: one that was paid by then stays', async () => {
   db.load(seedRows());
   db.table('commission_history').push({ id: id('row held'), session_id: HELD, psychologist_id: GAURI, session_amount: 1000, commission_amount: 100, payment_status: 'pending', notes: null });

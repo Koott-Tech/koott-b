@@ -68,7 +68,10 @@ const ADMIN_ROUTE_RULES = [
   { area: 'Assessment sessions', methods: ['DELETE'], path: /^\/assessment-sessions\/[^/]+$/, roles: ['operations'] },
   // Saved views (redesign S2.3): everyone's own, on whichever admin lists they share
   { area: 'Saved views', path: /^\/views(\/[^/]+)?$/, roles: ['operations', 'hr', 'marketing', 'finance'] },
-  { area: 'Therapist calendars', methods: ['GET'], path: /^\/psychologists\/[^/]+\/(availability|calendar-events|blocking-options|booking-details)$/, roles: ['operations', 'hr'] },
+  // Free and taken times without a name: finance too, whose session edit can move a session (story 5.5).
+  // An area of its own: the roles of 'Therapist availability' may also change it (availabilityControllerRoutes).
+  { area: 'Therapist free times', methods: ['GET'], path: /^\/psychologists\/[^/]+\/availability$/, roles: ['operations', 'hr', 'finance'] },
+  { area: 'Therapist calendars', methods: ['GET'], path: /^\/psychologists\/[^/]+\/(calendar-events|blocking-options|booking-details)$/, roles: ['operations', 'hr'] },
 
   // HR: therapist onboarding (profile, pricing, availability, calendar), groups, tags
   { area: 'Therapists', methods: ['POST'], path: /^\/psychologists$/, roles: ['hr'] },

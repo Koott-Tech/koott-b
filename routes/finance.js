@@ -123,7 +123,6 @@ router.get('/payouts', financeController.getPayouts);
 router.get('/payouts/pending', financeController.getPendingPayouts);
 router.get('/payouts/doctors', financeController.getDoctorPayouts);
 router.get('/payouts/:payoutId', financeController.getPayoutDetails);
-router.post('/payouts', financeController.processPayout);
 // One at a time per therapist, so a double click can't pay the same sessions twice.
 router.post('/payouts/mark-paid', serializeByTherapist, financeController.markPayoutAsPaid);
 

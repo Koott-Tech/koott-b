@@ -2703,7 +2703,7 @@ async function transferSession(req, res) {
       .from('sessions')
       .select(`
         id, status, psychologist_id, client_id, session_type, package_id, therapist_commission,
-        scheduled_date, scheduled_time,
+        scheduled_date, scheduled_time, original_scheduled_date,
         google_calendar_event_id, google_meet_link, google_meet_join_url,
         google_meet_start_url, google_calendar_link${hasOrigPsychCol ? ', original_psychologist_id' : ''},
         client:clients(id, first_name, last_name, child_name, phone_number, user:users(email)),
@@ -2856,6 +2856,8 @@ async function transferSession(req, res) {
       updates.status = 'rescheduled';
       updates.reminder_sent = false;
     }
+    const firstDate = require('../utils/originalDate').originalDateOf(session, updates.scheduled_date, updates.status || session.status);
+    if (firstDate) updates.original_scheduled_date = firstDate;
 
     // Refused from here on: the old meeting is still there, and the new one goes.
     const dropNewMeeting = async () => {

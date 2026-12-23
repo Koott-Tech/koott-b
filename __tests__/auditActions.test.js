@@ -101,7 +101,9 @@ describe('every audit write names an action from the list', () => {
     });
     used.add(A.RECORD_CHANGED); // logChanges
     const oldBackend = ['WIX_BOOKING_RESCHEDULED', 'WIX_BOOKING_TRANSFERRED', 'WIX_BOOKING_EDITED', 'SESSION_UPDATED', 'SESSION_RESCHEDULED', 'SESSION_DELETED', 'SESSION_CANCELLED'];
-    expect(Object.keys(ACTIONS).filter((n) => !used.has(n) && !oldBackend.includes(n))).toEqual([]);
+    // Its address is gone (story 5.5). The name stays, so that log rows written by it stay protected.
+    const nowGone = ['FINANCE_PAYOUT_PROCESSED'];
+    expect(Object.keys(ACTIONS).filter((n) => !used.has(n) && !oldBackend.includes(n) && !nowGone.includes(n))).toEqual([]);
   });
 
   it('the scan catches a free-text name', () => {

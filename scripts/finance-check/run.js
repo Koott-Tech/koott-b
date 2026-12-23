@@ -558,13 +558,15 @@ async function editing() {
 /** amounts-too-high.sql: the list for finance, and its last figure against the API's own answer. */
 async function tooHigh() {
   const file = fs.readFileSync(path.join(__dirname, 'amounts-too-high.sql'), 'utf8');
-  const limit = 'where amount_stored > 1.5 * rate';
+  const limit = 'where greatest(amount_stored, new_api_pays) > 1.5 * rate';
   const run = async (sql) => {
     const c = await connect();
     try {
       const answers = [].concat(await c.query(sql));
-      const write = await c.query('update public.sessions set price = 1 where false').catch((e) => e.code);
-      return { rows: answers[answers.length - 1].rows, write };
+      const write = async (text) => c.query(text).then(() => 'done', (e) => e.code);
+      const later = await write('update public.sessions set price = 1 where false');
+      const inside = await write(sql.replace(/\ncommit;\s*$/, '\nupdate public.sessions set price = 1 where false;\ncommit;'));
+      return { rows: answers.find((x) => x.command === 'SELECT').rows, writes: { inside, later } };
     } finally { await c.end(); }
   };
   const KIND = {
@@ -594,7 +596,20 @@ async function tooHigh() {
     add('a whole package on one session', { ...PART, price: 4500, package_session_number: 1, package_group_id: id('purchase whole') }, { session_amount: 4500, commission_amount: 1800 });
     add('no rate sheet', { psychologist_id: more[0] }, {});
     add('₹3,850 on an old sheet', { ...seed.on('2025-11-10') }, { commission_amount: -2850 });
+    // The amount stands on the session: without a row, with one that says nothing, or next to another therapist's.
+    const ON = { therapist_commission: 3850 };
+    add('₹3,850 on the session, no row', ON);
+    add('the same, a package', { ...PART, ...ON, price: 4500, package_session_number: 1 });
+    add('the same, with a row of 0/0', { ...ON, price: 0 }, { session_amount: 0, commission_amount: 0 });
+    add("the same, with another therapist's row", ON, { psychologist_id: INDU });
+    add('the same, no rate sheet', { ...ON, psychologist_id: more[0] });
     // Not to be listed: innocent ones …
+    add('no row, at the rate', {});
+    add('no row, below the couple rate', { ...KIND.couple, psychologist_id: more[1], price: 700 });
+    add('just above the rate on the session', { therapist_commission: 650 });
+    add('the row counts, not the session', ON, {});
+    ['cancelled', 'refunded', 'booked'].forEach((status) => add(`${status}, amount on the session`, { ...ON, status }));
+    add('no therapist', { ...ON, psychologist_id: null });
     add('at the rate', {}, {});
     add('a package session at its share', { ...PART, price: 0, package_session_number: 2, package_group_id: id('purchase whole') }, { session_amount: 1500, commission_amount: 600 });
     add('a couple rate', { ...KIND.couple, psychologist_id: more[1], price: 2000 }, { session_amount: 2000, commission_amount: 500 });
@@ -608,10 +623,10 @@ async function tooHigh() {
     add('an assessment', { session_type: 'free_assessment' }, { commission_amount: -2850 });
     // Every kind of row there could be, to compare the figures.
     let turn = 0;
-    for (const kind of Object.values(KIND)) for (const psychologist_id of [GAURI, HEMA, INDU, more[0], more[1]]) for (const price of [0, 500, 4500]) for (const [session_amount, commission_amount] of [[0, 0], [0, -900], [0, 400], [null, 400], [null, null], [500, 600], [1500, 600], [4500, 600.55], [633.33, -100.01]]) {
+    for (const kind of Object.values(KIND)) for (const psychologist_id of [GAURI, HEMA, INDU, more[0], more[1]]) for (const price of [0, 500, 4500]) for (const [session_amount, commission_amount] of [[0, 0], [0, -900], [0, 400], [null, 400], [null, null], [500, 600], [1500, 600], [4500, 600.55], [633.33, -100.01], ['no row'], ["another's", 1]]) {
       turn += 1;
       add(null, { ...kind, psychologist_id, price, package_session_number: 1 + (turn % 3), therapist_commission: turn % 4 ? null : 777, status: turn % 7 ? 'completed' : 'no_show', package_group_id: kind.package_id && turn % 5 ? id(`purchase list ${turn % 11}`) : null, ...(turn % 13 ? {} : { session_count: null }) },
-        { session_amount, commission_amount, notes: [null, null, 'MANUAL_COMMISSION_EDIT', 'MANUAL_COMMISSION_EDIT|SEQ:first', 'MANUAL_COMMISSION_EDIT|SEQ:followup'][turn % 5], ...(turn % 6 ? {} : { psychologist_id: null }) }, ['client noshow', 'client couple', 'client package'][turn % 3]);
+        session_amount === 'no row' ? null : session_amount === "another's" ? { commission_amount: -2850, psychologist_id: psychologist_id === INDU ? GAURI : INDU } : { session_amount, commission_amount, notes: [null, null, 'MANUAL_COMMISSION_EDIT', 'MANUAL_COMMISSION_EDIT|SEQ:first', 'MANUAL_COMMISSION_EDIT|SEQ:followup'][turn % 5], ...(turn % 6 ? {} : { psychologist_id: null }) }, ['client noshow', 'client couple', 'client package'][turn % 3]);
     }
   });
   const compare = async (what) => {
@@ -619,7 +634,7 @@ async function tooHigh() {
     const a = await koottB(['Gauri', 'Hema', 'Indu', 'Nora', 'Omana'].flatMap((n) => [[12, 2026], [11, 2025]].map(([month, year]) => [`${n} ${year}`, 'getPendingPayouts', { query: { month, year, psychologistId: id(`therapist ${n}`) } }])));
     const pays = new Map(Object.values(a).flatMap((x) => data(x).payouts).flatMap((p) => p.session_details).map((d) => [d.session_id, d.doctor_wallet]));
     const other = rows.filter((r) => Number(r.new_api_pays) !== pays.get(r.session_id));
-    check(`${what}: what the API pays, for each of ${rows.length} rows`, [rows.length > 780, other.length, other.slice(0, 4).map((r) => ({ ...r, api: pays.get(r.session_id) }))], [true, 0, []]);
+    check(`${what}: what the API pays, for each of ${rows.length} rows`, [rows.length > 990, other.length, other.slice(0, 4).map((r) => ({ ...r, api: pays.get(r.session_id) }))], [true, 0, []]);
   };
 
   await fillRows(false);
@@ -632,15 +647,17 @@ async function tooHigh() {
   await fillRows(true);
   await compare('with it');
   check('the limit is the one line that was taken out for that', file.split(limit).length, 2);
-  const { rows, write } = await run(file);
+  const { rows, writes } = await run(file);
   const named = rows.filter((r) => names[r.session_id]);
   named.forEach((r) => console.log(`     ${names[r.session_id].padEnd(32)} stored ${r.amount_stored}, rate ${r.usual_rate}, the new API pays ${r.new_api_pays}${r.note ? ` (${r.note})` : ''}`));
   const list = Object.fromEntries(named.map((r) => [names[r.session_id], [r.amount_stored, r.usual_rate, r.new_api_pays].map(Number).concat(r.note)]));
   check('the list', Object.fromEntries(Object.entries(list).sort()), Object.fromEntries(Object.entries({
     '₹3,850 on a ₹1,000 session': [3850, 600, 1000, ''], 'the same, typed by hand': [3850, 600, 3850, 'typed by hand'], 'a whole package on one session': [2700, 900, 2700, ''],
     'no rate sheet': [600, 0, 600, 'no usual rate'], '₹3,850 on an old sheet': [3850, 600, 1000, 'rate changed since'],
+    '₹3,850 on the session, no row': [3850, 600, 3850, 'amount on the session'], 'the same, a package': [3850, 900, 3850, 'amount on the session'], 'the same, with a row of 0/0': [3850, 600, 3850, 'amount on the session'],
+    "the same, with another therapist's row": [3850, 600, 3850, 'amount on the session'], 'the same, no rate sheet': [3850, 0, 3850, 'amount on the session, no usual rate'],
   }).sort()));
-  check('its columns, and that its connection cannot write', [Object.keys(rows[0]), write], [['session_date', 'session_id', 'amount_stored', 'usual_rate', 'new_api_pays', 'note'], '25006']);
+  check('its columns; it cannot write, and its connection can afterwards', [Object.keys(rows[0]), writes], [['session_date', 'session_id', 'amount_stored', 'usual_rate', 'new_api_pays', 'note'], { inside: '25006', later: 'done' }]);
 }
 
 /** As production's: no unique key on session_id, no session date or company revenue on the rows. */

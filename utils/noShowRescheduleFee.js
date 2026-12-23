@@ -1,5 +1,9 @@
 const { supabaseAdmin } = require('../config/supabase');
 
+const FEE_NOTE = 'No-show reschedule fee';
+/** Whether a payments row is such a fee (or a transfer's), and not what was paid for the session. */
+const isFee = (payment) => String(payment?.notes || '').startsWith(FEE_NOTE);
+
 /**
  * Record the additional payment collected when a NO-SHOW session is rescheduled.
  * The client no-showed (their mistake), so a top-up (usually half) is charged before we
@@ -32,7 +36,7 @@ async function recordNoShowRescheduleFee({ sessionId, clientId, psychologistId, 
       provider: 'manual',
       payment_method: method || 'cash',
       receipt_url: receiptUrl,
-      notes: 'No-show reschedule fee (additional payment collected before rescheduling a no-show session)',
+      notes: `${FEE_NOTE} (additional payment collected before rescheduling a no-show session)`,
       paid_at: new Date().toISOString(),
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
@@ -49,4 +53,4 @@ async function recordNoShowRescheduleFee({ sessionId, clientId, psychologistId, 
   }
 }
 
-module.exports = { recordNoShowRescheduleFee };
+module.exports = { recordNoShowRescheduleFee, isFee };

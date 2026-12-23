@@ -496,6 +496,8 @@ const createRecordOnlyPackage = async (req, res) => {
     if (!client_id || !psychologist_id) {
       return res.status(400).json(errorResponse('client_id and psychologist_id are required'));
     }
+    const { priceBelowZero, refusePrice } = require('../utils/priceBelowZero');
+    if (priceBelowZero(req.body)) return refusePrice(res);
     if (!Number.isFinite(totalSessions) || totalSessions < 1) {
       return res.status(400).json(errorResponse('total_sessions must be a positive whole number'));
     }
@@ -2668,6 +2670,8 @@ const createPsychologist = async (req, res) => {
     if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || !String(first_name || '').trim()) {
       return res.status(400).json(errorResponse('A first name and a valid email are needed.'));
     }
+    const { priceBelowZero, refusePrice } = require('../utils/priceBelowZero');
+    if (priceBelowZero(req.body)) return refusePrice(res);
     {
       const [{ data: takenUser }] = await Promise.all([supabaseAdmin.from('users').select('id').eq('email', email).maybeSingle()]);
       if (takenUser) return res.status(409).json(errorResponse('That email already has a Koott login. One email, one role.'));
@@ -2933,6 +2937,9 @@ const updatePsychologist = async (req, res) => {
   try {
     const { psychologistId } = req.params;
     const updateData = req.body;
+
+    const { priceBelowZero, refusePrice } = require('../utils/priceBelowZero');
+    if (priceBelowZero(updateData)) return refusePrice(res);
 
     console.log('📝 [ADMIN] Updating psychologist:', psychologistId);
     console.log('📦 [ADMIN] Update data keys:', Object.keys(updateData));
@@ -4033,8 +4040,7 @@ async function isShownPrice(req, session, price) {
   return money.line(row).amount === price;
 }
 
-/** Moving a session with one of these statuses makes it 'rescheduled', when no status is sent. */
-const LIVE_STATUSES = ['booked', 'rescheduled', 'reschedule_requested', 'scheduled', 'confirmed'];
+const { LIVE_STATUSES, originalDateOf } = require('../utils/originalDate');
 /** Not taking place: an edit of its date or therapist tells nobody and touches no calendar. */
 const AT_REST_STATUSES = ['no_show', 'noshow', 'cancelled', 'canceled', 'refund_request', 'refunded', 'deleted'];
 
@@ -4081,6 +4087,8 @@ const updateSession = async (req, res) => {
     if (!sessionId) {
       return res.status(400).json(errorResponse('Session ID is required'));
     }
+    const { priceBelowZero, refusePrice } = require('../utils/priceBelowZero');
+    if (priceBelowZero(req.body)) return refusePrice(res);
 
     // Get current session to check if doctor changed
     const { data: currentSession, error: fetchError } = await supabaseAdmin
@@ -4102,6 +4110,31 @@ const updateSession = async (req, res) => {
     // was cancelled meanwhile (story 5.5). Looked at again by the save itself.
     const statusSeen = status_was !== undefined && status_was !== null;
     if (statusSeen && String(status_was).toLowerCase() !== String(currentSession.status || '').toLowerCase()) return refuseChanged(res);
+
+    // The payment this edit is about: the session's own, not a no-show fee and not the one of a
+    // package that hangs on another session. Without one, typed details are refused before
+    // anything is saved.
+    const sentIds = { transaction_id, razorpay_order_id, razorpay_payment_id };
+    let sessionPayment = null;
+    if (payment_method || req.body.payment_channel || Object.values(sentIds).some((v) => v !== undefined)) {
+      const { isFee } = require('../utils/noShowRescheduleFee');
+      const { data: rows, error: paymentsError } = await supabaseAdmin.from('payments').select('id, notes')
+        .eq('session_id', sessionId).order('created_at', { ascending: true }).order('id', { ascending: true });
+      if (paymentsError) throw paymentsError;
+      sessionPayment = (rows || []).find((p) => !isFee(p)) || null;
+      if (!sessionPayment) {
+        // A form that sends all of its fields (it has a status without status_was) sends the ids
+        // it was loaded with and 'cash' by itself: there only another id was typed.
+        let typed = !!payment_method || !!req.body.payment_channel || Object.values(sentIds).some(Boolean);
+        if (typed && status !== undefined && !statusSeen) {
+          const { data: shown, error: shownError } = currentSession.payment_id
+            ? await supabaseAdmin.from('payments').select('transaction_id, razorpay_order_id, razorpay_payment_id').eq('id', currentSession.payment_id).maybeSingle() : {};
+          if (shownError) throw shownError;
+          typed = Object.entries(sentIds).some(([k, v]) => v && v !== shown?.[k]);
+        }
+        if (typed) return fail(res, 409, "This session has no payment of its own, so the payment details can't be saved here.", 'NO_OWN_PAYMENT');
+      }
+    }
 
     const originalPsychId = currentSession.psychologist_id;
     const doctorChanged = psychologist_id && psychologist_id !== originalPsychId;
@@ -4484,12 +4517,8 @@ const updateSession = async (req, res) => {
       // out of its month.
       updateData.original_scheduled_date = original_scheduled_date || (scheduled_date ? formatDate(scheduled_date) : currentSession.scheduled_date);
     }
-    // The first move of a session records the date it had, as a client's own move does
-    // (clientController.rescheduleSession). A date put right on one that does not take place is no move.
-    if (original_scheduled_date === undefined && (isSessionWithMeet || statusAfter === 'pending') && !currentSession.original_scheduled_date && currentSession.scheduled_date
-      && updateData.scheduled_date && updateData.scheduled_date !== currentSession.scheduled_date) {
-      updateData.original_scheduled_date = currentSession.scheduled_date;
-    }
+    const firstDate = originalDateOf(currentSession, updateData.scheduled_date, statusAfter);
+    if (original_scheduled_date === undefined && firstDate) updateData.original_scheduled_date = firstDate;
     if (status) updateData.status = status;
     if (price !== undefined) {
       const parsed = price === null ? null : parseFloat(price);
@@ -4601,29 +4630,29 @@ const updateSession = async (req, res) => {
 
     // Update payment details if provided. An emptied id counts too, without a method: the stored
     // method then stays.
-    if (payment_method || transaction_id !== undefined || razorpay_order_id !== undefined || razorpay_payment_id !== undefined || req.body.payment_channel) {
-      const { data: payment } = await supabaseAdmin
-        .from('payments')
-        .select('id')
-        .eq('session_id', sessionId)
-        .maybeSingle();
+    let paymentFailed = false;
+    if (sessionPayment) {
+      const payment = sessionPayment;
+      const paymentUpdate = {};
+      if (payment_method) paymentUpdate.payment_method = payment_method;
+      if (transaction_id !== undefined) paymentUpdate.transaction_id = transaction_id || null;
+      if (razorpay_order_id !== undefined) paymentUpdate.razorpay_order_id = razorpay_order_id || null;
+      if (razorpay_payment_id !== undefined) paymentUpdate.razorpay_payment_id = razorpay_payment_id || null;
 
-      if (payment) {
-        const paymentUpdate = {};
-        if (payment_method) paymentUpdate.payment_method = payment_method;
-        if (transaction_id !== undefined) paymentUpdate.transaction_id = transaction_id || null;
-        if (razorpay_order_id !== undefined) paymentUpdate.razorpay_order_id = razorpay_order_id || null;
-        if (razorpay_payment_id !== undefined) paymentUpdate.razorpay_payment_id = razorpay_payment_id || null;
-
-        await supabaseAdmin
+      if (Object.keys(paymentUpdate).length) {
+        const { error: paymentError } = await supabaseAdmin
           .from('payments')
           .update(paymentUpdate)
           .eq('id', payment.id);
-        // Channel only changes when the edit form says so explicitly (a website payment's
-        // stored method can be 'upi' and is still a Razorpay payment).
-        if (req.body.payment_channel === 'razorpay' || req.body.payment_channel === 'direct') {
-          await markManualChannel(payment.id, req.body.payment_channel, req.body.gateway_fee);
+        if (paymentError) {
+          console.error('Error updating the payment details:', paymentError.message);
+          paymentFailed = true;
         }
+      }
+      // Channel only changes when the edit form says so explicitly (a website payment's
+      // stored method can be 'upi' and is still a Razorpay payment).
+      if (req.body.payment_channel === 'razorpay' || req.body.payment_channel === 'direct') {
+        await markManualChannel(payment.id, req.body.payment_channel, req.body.gateway_fee);
       }
     }
 
@@ -4835,6 +4864,8 @@ const updateSession = async (req, res) => {
     // undone for a few seconds (S2.6, POST /sessions/:id/revert). Awaited so the Undo finds it.
     await logChanges(req, res, 'session', sessionId, sessionChanges(currentSession, updatedSession, req.revertOf, req.auditVia || 'edit'));
 
+    // The session is saved and its people were told; only its payment is not.
+    if (paymentFailed) return res.status(500).json(errorResponse('Failed to update the payment details of this session'));
     return res.json(successResponse(updatedSession, 'Session updated successfully'));
 
   } catch (error) {
