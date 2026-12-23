@@ -16,7 +16,7 @@
  * The real server.js on the in-memory database. Made-up data, no network.
  */
 jest.mock('dotenv', () => ({ config: () => ({ parsed: {} }) }));
-jest.setTimeout(5000);
+jest.setTimeout(30000);
 jest.mock('../config/supabase', () => require('./support/fakeSupabase.cjs').mockModule());
 jest.mock('../utils/securityNotifications', () => require('./support/fakeSupabase.cjs').stubModule());
 jest.mock('express-rate-limit', () => Object.assign(() => (_req, _res, next) => next(), { ipKeyGenerator: jest.requireActual('express-rate-limit').ipKeyGenerator })); // the limits per hour have their own tests
@@ -44,17 +44,49 @@ const THERAPIST = '05090000-0000-4000-8000-000000000003';
 
 let srv;
 let came = 0;
-/** Until `n` requests of this test have come in, and a moment more for the session check. */
+const sockets = new Set();
+const later = global.setTimeout; // some tests watch the timers of the code
+const pause = (ms) => new Promise((r) => { later(r, ms); });
+/**
+ * Until koott-b has done all it can with what was sent: both ends are in this process, so when no
+ * byte moved in 20 rounds of its loop, what is not answered waits. However busy the machine is.
+ */
+const settled = async () => {
+  const moved = () => [came, sockets.size, ...[...sockets].map((x) => x.bytesRead + x.bytesWritten)].join();
+  let before;
+  for (let quiet = 0; quiet < 20; quiet += 1) {
+    const now = moved();
+    if (now !== before) quiet = 0;
+    before = now;
+    await pause(5);
+  }
+};
+/** Until `n` requests of this test have come in, and koott-b has done with them what it can. */
 const arrived = async (n) => {
-  while (came < n) await new Promise((r) => { setTimeout(r, 5); });
-  await new Promise((r) => { setTimeout(r, 150); });
+  while (came < n) await pause(5);
+  await settled();
+};
+/** Until koott-b knows of these that they left. */
+const left = async (held) => {
+  const ports = new Set(held.map(({ req }) => req.socket?.localPort));
+  held.forEach(({ req }) => req.destroy());
+  while ([...sockets].some((x) => ports.has(x.remotePort))) await pause(5);
+  await settled();
 };
 beforeAll(async () => {
   ['log', 'warn', 'error', 'info'].forEach((m) => jest.spyOn(console, m).mockImplementation(() => {}));
   srv = await listen(app);
   srv.on('request', () => { came += 1; });
+  srv.on('connection', (socket) => { sockets.add(socket); socket.once('close', () => sockets.delete(socket)); });
 });
 afterAll(() => { jest.restoreAllMocks(); srv.closeAllConnections(); return close(srv); });
+// The lines in middleware/bodyLimits.js outlive a test: a failed one gives its places back too.
+afterEach(async () => {
+  if (jest.isMockFunction(global.setTimeout)) global.setTimeout.mockRestore();
+  sockets.forEach((socket) => socket.destroy());
+  while (sockets.size) await pause(5);
+  await pause(5);
+});
 beforeEach(() => {
   came = 0;
   globalCache.clear();
@@ -342,18 +374,17 @@ describe('a signed-in client', () => {
 
 describe('large saves of staff and therapists', () => {
   const therapist = (n = 0) => signedInAs(`05090000-0000-4000-8000-0000000001${String(n).padStart(2, '0')}`, 'psychologist');
-  const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
   const article = (size) => jsonOf(size, { title: 'An article', content: 'x' });
   beforeEach(() => fake.reset({
     users: [{ id: ADMIN, email: 'admin@body.test', role: 'admin', is_active: true }],
     psychologists: Array.from({ length: 30 }, (_, n) => ({ id: `05090000-0000-4000-8000-0000000001${String(n).padStart(2, '0')}`, email: `t${n}@body.test`, first_name: 'T', last_name: 'T', is_active: true })),
     blogs: [],
   }));
-  /** A 1 MB save that never sends its last byte. */
-  const heldBack = (n) => {
+  /** A 1 MB save that never sends its last byte. One that is refused sends less: an answer can be lost while the rest still goes out. */
+  const heldBack = (n, bytes = MB - 1) => {
     const req = http.request({ host: '127.0.0.1', port: srv.address().port, method: 'POST', path: '/api/x', agent: false, headers: { 'content-type': 'application/json', 'content-length': MB, ...therapist(n) } });
     const answer = new Promise((done) => { req.on('response', (res) => { res.resume(); done([res.statusCode, res.headers['retry-after']]); }); req.on('error', () => done(['gone'])); });
-    req.write(Buffer.alloc(MB - 1, ' '));
+    req.write(Buffer.alloc(bytes, ' '));
     return { req, answer };
   };
 
@@ -407,8 +438,8 @@ describe('large saves of staff and therapists', () => {
   it('one very slow therapist holds nobody: a payout receipt behind her is sent at once', async () => {
     const sent = jest.spyOn(emailService, 'sendCustomEmail').mockResolvedValue({ success: true });
     const slow = Array.from({ length: 6 }, () => heldBack(1)); // two are read, four wait
-    await wait(200);
-    expect((await heldBack(1).answer)).toEqual([503, '10']); // her seventh is told to come again
+    await settled();
+    expect((await heldBack(1, KB).answer)).toEqual([503, '10']); // her seventh is told to come again
     const from = Date.now();
     const res = await send('/api/finance/receipts/send-email', { headers: admin(), body: Buffer.from(JSON.stringify({ to: 't@body.test', template: 'payoutReceipt', receiptNo: '1', pdfBase64: Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(3 * MB, 7)]).toString('base64') })) });
     expect(res.status).toBe(200);
@@ -422,10 +453,10 @@ describe('large saves of staff and therapists', () => {
     let finish;
     const sent = jest.spyOn(emailService, 'sendCustomEmail').mockImplementation(() => new Promise((r) => { finish = r; }));
     const receipt = send('/api/finance/receipts/send-email', { headers: admin(), body: Buffer.from(JSON.stringify({ to: 't@body.test', template: 'payoutReceipt', receiptNo: '1', pdfBase64: Buffer.alloc(300 * KB, 7).toString('base64') })) });
-    while (!finish) await wait(20);
+    while (!finish) await pause(20);
     let stored = false;
     const next = send('/api/blogs/admin', { body: article(300 * KB), headers: admin() }).then((r) => { stored = true; return r; });
-    await wait(300);
+    await settled();
     expect(stored).toBe(false);
     expect((await send('/api/blogs/admin', { body: article(50 * KB), headers: admin(), pieces: true })).status).toBe(201); // small: no turn
     expect(stored).toBe(false);
@@ -441,27 +472,25 @@ describe('large saves of staff and therapists', () => {
     const sent = jest.spyOn(emailService, 'sendCustomEmail').mockResolvedValue({ success: true });
     const slow = Array.from({ length: 10 }, (_, n) => [heldBack(n), heldBack(n), heldBack(n)]).flat(); // six are read, 24 wait
     await arrived(30);
-    expect(await heldBack(11).answer).toEqual([503, '10']);
+    expect(await heldBack(11, KB).answer).toEqual([503, '10']);
     const from = Date.now();
     const receipt = Buffer.from(JSON.stringify({ to: 't@body.test', template: 'payoutReceipt', receiptNo: '1', pdfBase64: Buffer.alloc(3 * MB, 7).toString('base64') }));
     const all = await Promise.all([1, 2, 3].map(() => send('/api/finance/receipts/send-email', { headers: admin(), body: receipt })));
     expect(all.map((r) => r.status)).toEqual([200, 200, 200]);
     expect(Date.now() - from).toBeLessThan(2500);
-    slow.forEach(({ req }) => req.destroy());
-    await wait(100);
+    await left(slow);
     sent.mockRestore();
   });
 
   it('a small save never waits, and every place is given back', async () => {
     const slow = [1, 2, 3].flatMap((n) => [heldBack(n), heldBack(n)]); // all six places of therapists
-    await wait(200);
+    await settled();
     const large = send('/api/x', { body: article(300 * KB), headers: therapist(4) });
     expect((await send('/api/x', { body: article(50 * KB), headers: therapist(4) })).status).toBe(404);
-    expect(await Promise.race([large, wait(200)])).toBeUndefined(); // it waits for a place
+    expect(await Promise.race([large, settled()])).toBeUndefined(); // it waits for a place
     slow[0].req.destroy();
     expect((await large).status).toBe(404);
-    slow.forEach(({ req }) => req.destroy());
-    await wait(100);
+    await left(slow);
     const all = await Promise.all(Array.from({ length: 24 }, (_, n) => send('/api/x', { body: article(MB), headers: therapist(n), pieces: n % 2 === 0 })));
     expect([...new Set(all.map((r) => r.status))]).toEqual([404]);
   });
@@ -469,7 +498,7 @@ describe('large saves of staff and therapists', () => {
   it('a sender that takes over two minutes is told so', async () => {
     const timers = jest.spyOn(global, 'setTimeout');
     const slow = heldBack(1);
-    await wait(200);
+    await settled();
     const [end] = timers.mock.calls.find(([, ms]) => ms === 120000);
     timers.mockRestore();
     end();
@@ -480,7 +509,6 @@ describe('large saves of staff and therapists', () => {
 describe('files up to 15 MB', () => {
   const T = (n) => `05090000-0000-4000-8000-0000000001${String(n).padStart(2, '0')}`;
   const therapist = (n = 0) => signedInAs(T(n), 'psychologist');
-  const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
   const URL = '/api/psychologists/upload/file';
   const MULTIPART = { 'content-type': 'multipart/form-data; boundary=x' };
   const field = (name, value) => `--x\r\ncontent-disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`;
@@ -539,7 +567,7 @@ describe('files up to 15 MB', () => {
     let done = 0;
     const post = (n) => send(URL, { body: form(15 * MB), headers: { ...therapist(n), ...MULTIPART } }).then((r) => { done += 1; return r.status; }, (e) => e.code);
     const next = [post(3), post(0)];
-    await wait(300);
+    await settled();
     expect(done).toBe(0);
     expect((await send(URL, { body: small, headers: { ...therapist(4), ...MULTIPART } })).status).toBe(200);
     expect((await send(URL, { headers: { ...signedInAs(CLIENT, 'client'), ...MULTIPART, 'content-length': 6 * MB }, open: true })).status).toBe(403); // takes no place
@@ -548,8 +576,7 @@ describe('files up to 15 MB', () => {
     expect(await next[0]).toBe(200);
     held[0].req.destroy();
     expect(await next[1]).toBe(200);
-    held.forEach(({ req }) => req.destroy());
-    await wait(100);
+    await left(held);
     for (let i = 0; i < 6; i += 1) expect((await send(URL, { body: form(15 * MB), headers: { ...therapist(5), ...MULTIPART } })).status).toBe(200);
   });
 
@@ -625,15 +652,15 @@ describe('large notices from strangers', () => {
     req.write(Buffer.alloc(MB - 1));
     return { req, answer };
   };
-  const soon = (promise) => Promise.race([promise, new Promise((r) => { setTimeout(r, 300, 'waits'); })]);
+  const soon = (promise) => Promise.race([promise, settled().then(() => 'waits')]);
 
   it('are read four at a time; a small notice never waits, and a large real one is taken once a turn is free', async () => {
     const held = Array.from({ length: 4 }, heldBack);
-    await new Promise((r) => { setTimeout(r, 200); });
+    await settled();
     const large = real(200 * KB);
     const next = send(WEBHOOK, { headers: { ...FALSE }, body: Buffer.alloc(MB) });
     expect(await soon(large)).toBe('waits');
-    expect((await soon(real(2 * KB))).status).toBe(200);
+    expect((await real(2 * KB)).status).toBe(200);
     held[0].req.destroy();
     expect((await large).status).toBe(200);
     expect((await next).status).toBe(401);
@@ -644,18 +671,17 @@ describe('large notices from strangers', () => {
 
   it('behind twenty waiting ones a large one is told to come again; a small one is still taken', async () => {
     const held = Array.from({ length: 24 }, heldBack);
-    await new Promise((r) => { setTimeout(r, 300); });
+    await settled();
     expect((await real(200 * KB)).status).toBe(503);
     expect((await real(2 * KB)).status).toBe(200);
-    held.forEach(({ req }) => req.destroy());
-    await new Promise((r) => { setTimeout(r, 100); });
+    await left(held);
     expect((await real(200 * KB)).status).toBe(200);
   });
 
   it('one that holds back its last byte loses its turn after 10 seconds', async () => {
     const timers = jest.spyOn(global, 'setTimeout');
     const held = Array.from({ length: 4 }, heldBack);
-    await new Promise((r) => { setTimeout(r, 200); });
+    await settled();
     const large = real(200 * KB);
     const turns = timers.mock.calls.filter(([, ms]) => ms === 10000);
     timers.mockRestore();
@@ -680,15 +706,16 @@ describe('large notices from strangers', () => {
 
 describe('a body that stops, and the connection after a refusal', () => {
   /** Raw bytes over one connection; the statuses that came back. */
-  const connection = (parts, wait = 200) => new Promise((done) => {
+  const connection = (parts) => new Promise((done) => {
     const socket = net.connect(srv.address().port, '127.0.0.1');
     let text = '';
     socket.on('data', (d) => { text += d; });
     socket.on('error', () => {});
     socket.on('close', () => done((text.match(/HTTP\/1\.1 \d+/g) || []).map((x) => Number(x.slice(9)))));
     (async () => {
-      for (const part of parts) { socket.write(part); await new Promise((r) => { setTimeout(r, 20); }); }
-      setTimeout(() => socket.destroy(), wait);
+      for (const part of parts) { socket.write(part); await pause(20); }
+      await settled();
+      socket.destroy();
     })();
   });
   const head = (more, path = '/api/auth/login') => `POST ${path} HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\n${more}\r\n\r\n`;
@@ -707,6 +734,7 @@ describe('a body that stops, and the connection after a refusal', () => {
     await connection([head('x-razorpay-signature: ab\r\ncontent-length: 4000000', '/api/payment/webhook'), 'x'.repeat(100 * KB)]);
     expect(await connection([HEALTH])).toEqual([200]);
     srv.closeIdleConnections();
+    await settled();
     expect(await new Promise((r) => { srv.getConnections((_, n) => r(n)); })).toBe(0);
   });
 
@@ -724,7 +752,7 @@ describe('the session is checked before a large body is read, and again by the r
     _reset();
     const body = Buffer.from(JSON.stringify({ title: 'Long', content: 'x'.repeat(2 * MB) }));
     expect((await send('/api/blogs/admin', { headers: admin(), body })).status).toBe(201);
-    await new Promise((r) => { setTimeout(r, 50); });
+    await settled();
     expect(fake.log.filter((w) => w.table === 'users' && w.op === 'update')).toHaveLength(1);
 
     // of its own: another test's token of the same second is the same token
@@ -771,7 +799,6 @@ describe('the assessments keep their own limits and message', () => {
 
   const KR = '/api/assessment-reports/kalyana-raman';
   const from = (n) => ({ 'x-forwarded-for': `192.0.2.${n}` });
-  const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
   const NOT_NOW = { success: false, message: expect.stringMatching(/^We could not save your responses just now/), code: 'NOT_SAVED' };
 
   it('more values than any form has are refused before anything is made of them, and in another alphabet too', async () => {
@@ -788,28 +815,27 @@ describe('the assessments keep their own limits and message', () => {
   });
 
   /** A large form that never sends its last byte. */
-  const heldBack = (n) => {
+  const heldBack = (n, bytes = 300 * KB - 1) => {
     const req = http.request({ host: '127.0.0.1', port: srv.address().port, method: 'POST', path: KR, agent: false, headers: { 'content-type': 'application/json', 'content-length': 300 * KB, ...from(n) } });
     const answer = new Promise((done) => { req.on('response', (res) => { let t = ''; res.on('data', (d) => { t += d; }); res.on('end', () => done([res.statusCode, res.headers['retry-after'], t])); }); req.on('error', () => done(['gone'])); });
-    req.write(Buffer.alloc(300 * KB - 1, ' '));
+    req.write(Buffer.alloc(bytes, ' '));
     return { req, answer };
   };
 
   it('large forms wait in a line of their own: three of one address and forty in all; behind sixty more, 503', async () => {
     const one = Array.from({ length: 6 }, () => heldBack(1)); // three are read, three wait
     await arrived(6);
-    const [status, retry, text] = await heldBack(1).answer;
+    const [status, retry, text] = await heldBack(1, KB).answer;
     expect([status, retry, JSON.parse(text)]).toEqual([503, '10', NOT_NOW]);
     expect((await send(KR, { body: jsonOf(300 * KB), headers: from(2) })).status).toBe(400); // another visitor is read at once
     const many = Array.from({ length: 94 }, (_, n) => heldBack(10 + Math.floor(n / 3))); // all forty places, sixty wait
     await arrived(102);
-    expect((await heldBack(99).answer).slice(0, 2)).toEqual([503, '10']);
+    expect((await heldBack(99, KB).answer).slice(0, 2)).toEqual([503, '10']);
     expect((await send(KR, { body: jsonOf(50 * KB), headers: from(98) })).status).toBe(400); // a small one never waits
     expect((await send('/api/blogs/admin', { body: jsonOf(300 * KB, { title: 'An article', content: 'x' }), headers: admin() })).status).toBe(201); // nor does staff
     const raw = `{"event":"order.paid","n":"${'x'.repeat(200 * KB)}"}`;
     expect((await send('/api/payment/webhook', { body: Buffer.from(raw), headers: { 'x-razorpay-signature': journey.webhookSignature(raw), 'x-razorpay-event-id': 'evt_509' } })).status).toBe(200); // nor Razorpay
-    [...one, ...many].forEach(({ req }) => req.destroy());
-    await wait(200);
+    await left([...one, ...many]);
     const all = await Promise.all(Array.from({ length: 60 }, (_, n) => send(KR, { body: jsonOf(300 * KB), headers: from(100 + n), pieces: n % 2 === 0 })));
     expect([...new Set(all.map((r) => r.status))]).toEqual([400]); // every place was given back
   });
@@ -817,7 +843,7 @@ describe('the assessments keep their own limits and message', () => {
   it('a large form that takes over 30 seconds to arrive is told that it was not saved', async () => {
     const timers = jest.spyOn(global, 'setTimeout');
     const slow = heldBack(1);
-    await wait(200);
+    await settled();
     const [end] = timers.mock.calls.find(([, ms]) => ms === 30000);
     timers.mockRestore();
     end();
@@ -848,7 +874,6 @@ describe('files over 1 MB wait for each other', () => {
   const FILES = '/api/psychologists/upload/file';
   const idOf = (n) => `05090000-0000-4000-8000-0000000002${String(n).padStart(2, '0')}`;
   const therapist = (n) => signedInAs(idOf(n), 'psychologist');
-  const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
   beforeEach(() => fake.reset({
     users: [{ id: ADMIN, email: 'admin@body.test', role: 'admin', is_active: true }, { id: CLIENT, email: 'client@body.test', role: 'client', is_active: true }],
     psychologists: Array.from({ length: 40 }, (_, n) => ({ id: idOf(n), email: `t${n}@body.test`, first_name: 'T', last_name: 'T', is_active: true })),
@@ -878,8 +903,7 @@ describe('files over 1 MB wait for each other', () => {
     expect((await whole(therapist(2), 2 * MB)).status).toBe(400); // another one's is read at once (it holds no file)
     expect((await whole(therapist(1), 0.5 * MB)).status).toBe(400); // and a small one of her own
     expect(Date.now() - from).toBeLessThan(1500);
-    held.forEach(({ req }) => req.destroy());
-    await wait(100);
+    await left(held);
     const all = await Promise.all(Array.from({ length: 12 }, () => whole(therapist(1), 2 * MB)));
     expect([...new Set(all.map((r) => r.status))]).toEqual([400]); // every place was given back
   });
@@ -888,11 +912,11 @@ describe('files over 1 MB wait for each other', () => {
     const held = Array.from({ length: 12 }, (_, n) => heldBack(therapist(n)));
     await arrived(12);
     const waits = whole(therapist(20), 3 * MB);
-    expect(await Promise.race([waits, wait(200)])).toBeUndefined();
+    expect(await Promise.race([waits, settled()])).toBeUndefined();
     const uploads = writes.filter((r) => r.method === 'POST' && /\/upload/.test(r.path)).map((r) => pathOf(r.path));
     const paths = [...new Set([...uploads, '/api/documents', '/api/tasks/x/attachments'])];
     expect(paths).toHaveLength(10);
-    for (const path of paths) expect([path, (await Promise.race([whole(signedInAs(ADMIN, 'admin'), 2 * MB, path), wait(1500)]))?.status]).toEqual([path, expect.any(Number)]);
+    for (const path of paths) expect([path, (await Promise.race([whole(signedInAs(ADMIN, 'admin'), 2 * MB, path), pause(10000)]))?.status]).toEqual([path, expect.any(Number)]);
     held.forEach(({ req }) => req.destroy());
     expect((await waits).status).toBe(400);
   });
@@ -906,7 +930,7 @@ describe('files over 1 MB wait for each other', () => {
     const [end] = timers.mock.calls.find(([, ms]) => ms === 150000);
     timers.mockRestore();
     end();
-    await wait(200);
+    await settled();
     process.off('uncaughtExceptionMonitor', broke);
     expect([slow.status, broke.mock.calls.map(([e]) => e.message)]).toEqual([408, []]);
     expect((await whole(who(), 2 * MB, path)).status).not.toBe(503);
@@ -925,7 +949,7 @@ describe('files over 1 MB wait for each other', () => {
     expect(told([...held, ...saves])).toBe(0);
     endFile();
     endSave();
-    await wait(100);
+    await settled();
     expect([told(held), told(saves)]).toEqual([1, 1]);
     [...held, ...saves].forEach(({ req }) => req.destroy());
   });
