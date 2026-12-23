@@ -20,7 +20,7 @@ test.each([
 
 test('it reads only, and prints ids and counts', async () => {
   const asked = [];
-  class Client { on() {} async connect() {} async end() {} async query(sql) { asked.push(sql); if (/as likely/.test(sql)) return { rows: [{ alone: 7, likely: 2 }] }; if (/second_text/.test(sql)) return { rows: TWO }; return { rows: /^select/.test(sql) ? [{ id: 'id-1', report: 'SECRET message to operations' }] : [] }; } }
+  class Client { on() {} async connect() {} async end() {} async query(sql) { asked.push(sql); if (/as likely/.test(sql)) return { rows: [{ alone: 7, likely: 2 }] }; if (/second_text/.test(sql)) return { rows: TWO }; if (/only_first/.test(sql)) return { rows: [{ only_first: 4 }] }; return { rows: /^select/.test(sql) ? [{ id: 'id-1', report: 'SECRET message to operations' }] : [] }; } }
   const said = [];
   expect(await run({ argv: [], env: { KOOTT_ENV: 'local', DATABASE_URL: 'postgresql://u:p@127.0.0.1:1/x' }, Client, out: (l) => said.push(l) })).toBe(1);
   expect(asked[0]).toBe('begin transaction read only');
@@ -28,5 +28,6 @@ test('it reads only, and prints ids and counts', async () => {
   expect(said.join('\n')).toMatch(/id-1: operations/);
   expect(said.join('\n')).toMatch(/7 sessions that are not completed .*; 2 of them/);
   expect(said.join('\n')).toMatch(/^3 completed sessions .* in 2 one of them is a title of ours, in 1 both look written by a person\.$/m);
+  expect(said.join('\n')).toMatch(/^4 completed sessions hold the client's summary only in summary/m);
   expect(said.join('\n')).not.toMatch(/SECRET|Meera/);
 });

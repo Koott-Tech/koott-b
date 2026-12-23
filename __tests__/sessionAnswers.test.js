@@ -358,6 +358,15 @@ describe('the admin\'s form', () => {
     expect(row(S.one)).toMatchObject({ report: REPORT, session_notes: `PRIV${SEP}${REPORT}`, to_operation: 'call her' });
   });
 
+  test('finance\'s address in capitals is the same address: its rules hold there too', async () => {
+    for (const address of ['/api/Finance', '/API/FINANCE']) {
+      put(S.one, { status: 'completed', report: REPORT, session_notes: `PRIV${SEP}${REPORT}`, summary: 'the sum' });
+      const res = await finance('put', `${address}/sessions/${S.one}`, { report: 'put right', summary: 'x', status_was: 'completed' });
+      expect([address, res.status, res.body.code]).toEqual([address, 409, 'TEXT_ALREADY_STORED']);
+      expect(row(S.one)).toMatchObject({ report: REPORT, summary: 'the sum' });
+    }
+  });
+
   // Its page of one session leaves the texts out (GET /finance/sessions/:id).
   test.each([['completed', 'completed'], ['completed', undefined], ['booked', 'booked'], ['booked', undefined], ['no_show', 'no_show']])('finance changes no stored text, session %s, status_was %s', async (status, seen) => {
     const TEXT = { summary: 'the sum', session_summary: null, report: REPORT, session_notes: `PRIV${SEP}${REPORT}` };

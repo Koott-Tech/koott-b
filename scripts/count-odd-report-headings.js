@@ -11,7 +11,9 @@
  *
  * And how many completed sessions hold two different texts in summary and session_summary? Clients read
  * the first, and a correction on the live site changed only the second. Those whose first text is a title
- * of ours are counted apart; of the others some clients may read a text that was corrected since.
+ * of ours are counted apart; of the others some clients may read a text that was corrected since. And how
+ * many hold a text only in summary? The staff form shows session_summary, so it is empty there, and what
+ * staff type into it does not reach the client.
  *
  *   DATABASE_URL=… node scripts/count-odd-report-headings.js     read only: no text and no names
  *   --allow-production   needed for production
@@ -44,6 +46,8 @@ const BLANKS = "E' \\t\\r\\n'";
 const TWO_TEXTS = `select summary as first_text, session_summary as second_text from public.sessions
   where status = 'completed' and btrim(summary, ${BLANKS}) <> '' and btrim(session_summary, ${BLANKS}) <> ''
     and btrim(summary, ${BLANKS}) <> btrim(session_summary, ${BLANKS})`;
+const ONLY_FIRST = `select count(*)::int as only_first from public.sessions
+  where status = 'completed' and btrim(summary, ${BLANKS}) <> '' and btrim(coalesce(session_summary, ''), ${BLANKS}) = ''`;
 
 const run = (options) => runCommand({ ...options, name: 'count-odd-report-headings' }, async (client) => {
   const { out } = options;
@@ -57,6 +61,8 @@ const run = (options) => runCommand({ ...options, name: 'count-odd-report-headin
   const { rows: two } = await client.query(TWO_TEXTS);
   const titles = two.filter((r) => isOurTitle(r.first_text) || isOurTitle(r.second_text)).length;
   out(`${two.length} completed sessions hold two different texts as the client's summary: in ${titles} one of them is a title of ours, in ${two.length - titles} both look written by a person.`);
+  const { rows: [{ only_first: onlyFirst }] } = await client.query(ONLY_FIRST);
+  out(`${onlyFirst} completed sessions hold the client's summary only in summary, where the staff form does not show it.`);
   await client.query('rollback');
   return odd.length ? 1 : 0;
 });

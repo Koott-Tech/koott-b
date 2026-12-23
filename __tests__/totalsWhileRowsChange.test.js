@@ -242,7 +242,17 @@ describe('an export is whole, or says that it is not', () => {
     expect(await exportOf({}, { handler: shrinking })).toMatchObject({ note: true });
     const cut = await exportOf({}, { handler: list(many(1200)), totalOf: () => null, maxRows: 700 });
     expect([cut.ids.length, cut.note, cut.headers['X-Export-Truncated']]).toEqual([700, true, 'false']);
+    // Also when the page that passes the limit is the last one.
+    const late = await exportOf({}, { handler: list(many(720)), totalOf: () => null, maxRows: 700 });
+    expect([late.ids.length, late.note]).toEqual([700, true]);
     expect(csvLine(['x'])).toBe('x\r\n');
+  });
+
+  test('a list that got longer is read to its new end, not to the total of the first page', async () => {
+    let calls = 0;
+    const handler = list(many(1000), (rows) => { calls += 1; if (calls === 2) rows.push(...Array.from({ length: 600 }, (_, i) => ({ id: `new${i}` }))); });
+    const got = await exportOf({}, { handler });
+    expect([got.ids.length, got.note]).toEqual([1600, false]);
   });
 
   test('a list that got shorter than the next page: all rows, no note', async () => {

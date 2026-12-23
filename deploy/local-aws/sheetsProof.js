@@ -283,7 +283,7 @@ async function prove(which) {
         const said = [];
         const code = await require('../../scripts/count-odd-report-headings').run({ argv: [], env: { KOOTT_ENV: 'local', DATABASE_URL: db.DATABASE_URL }, Client, out: (l) => said.push(l) });
         return [code, ...(said.join('\n').match(/(\d+) sessions that are not completed .*; (\d+) of them/) || []).slice(1).map(Number), said.join('\n'),
-          ...(said.join('\n').match(/(\d+) completed sessions .* in (\d+) one .* in (\d+) both/) || []).slice(1).map(Number)];
+          ...(said.join('\n').match(/(\d+) completed sessions .* in (\d+) one .* in (\d+) both/) || []).slice(1).map(Number), Number((said.join('\n').match(/(\d+) completed sessions hold the client's summary only/) || [])[1])];
       };
       const before = await count();
       await book(p, { status: 'on_hold', session_notes: 'PRIV', completion_date: '2026-12-01', scheduled_date: '2027-05-08' });
@@ -293,7 +293,7 @@ async function prove(which) {
         await book(p, { status: 'completed', summary, session_summary, scheduled_date: `2027-05-1${i + 1}` });
       }
       const after = await count();
-      say(after[4] === before[4] + 2 && after[5] === before[5] + 1 && after[6] === before[6] + 1, 'two different summaries are counted, those with a title of ours apart', [before.slice(4), after.slice(4)]);
+      say(after[4] === before[4] + 2 && after[5] === before[5] + 1 && after[6] === before[6] + 1 && after[7] === before[7] + 2, 'two different summaries are counted, those with a title of ours apart, and those only in the first column', [before.slice(4), after.slice(4)]);
       say(before[0] === 0 && before[1] >= 1 && after[1] === before[1] + 1 && after[2] === before[2] + 1 && !/PRIV/.test(after[3]), 'the count of such texts from before is right, and prints numbers only', [before, after]);
     }
 

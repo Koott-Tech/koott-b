@@ -3996,13 +3996,16 @@ function sessionUpdateAudit(before, after, updateData, { via, wasCompleted }) {
   };
 }
 
+/** Asked for at finance's address? Express takes it in capitals too, and what finance may change hangs on it. */
+const atFinance = (req) => /\/finance$/i.test(req.baseUrl || '');
+
 /**
  * Finance screens show a package session with its own part of the package (₹1,500 of ₹4,500), and
  * an empty price for a stored ₹0. Sent back from there as it was shown, that is no new price:
  * saved, it would replace what the client paid (story 5.5). A price that is really typed is saved.
  */
 async function isShownPrice(req, session, price) {
-  if (!/\/finance$/.test(req.baseUrl || '')) return false;
+  if (!atFinance(req)) return false;
   const stored = Number(session.price) || 0;
   if (price === null) return stored === 0;
   if (price === stored || !(parseInt(session.session_count, 10) > 1)) return false;
@@ -4222,7 +4225,7 @@ const updateSession = async (req, res, _next, again = 0) => {
     // session_notes keeps what is stored. Finance changes no stored text, and the part of a
     // report it does not see is no change of its own (story 5.2).
     if (session_summary !== undefined) updateData.session_summary = session_summary || null;
-    const byFinance = /\/finance$/.test(req.baseUrl || '');
+    const byFinance = atFinance(req);
     Object.assign(updateData, require('../services/sessionCompletion').editedTexts(currentSession, { report, session_notes }, {
       finance: byFinance, therapistNotes: holdsTherapistNotes(currentSession),
     }));
