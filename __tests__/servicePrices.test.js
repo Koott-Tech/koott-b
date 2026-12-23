@@ -23,7 +23,7 @@ const id = (n) => `0d020000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
 const therapist = (n, over = {}) => ({
   id: id(n), first_name: `T${n}`, last_name: 'Test', email: `t${n}@therapists.koott.invalid`, phone: '+910000000000',
-  is_active: true, designation: 'Consultant Psychologist', area_of_expertise: [], specialist_category: null,
+  is_active: true, shown_on_site: true, designation: 'Consultant Psychologist', area_of_expertise: [], specialist_category: null,
   individual_session_price: 1000 + n, psychiatrist_15min_price: null, psychiatrist_30min_price: null, qualifications: null,
   ...over,
 });
@@ -37,7 +37,7 @@ const THERAPISTS = [
   therapist(5, { individual_session_price: 1599, specialist_category: 'better_parent' }),
   therapist(6, { designation: 'Consultant Psychiatrist', individual_session_price: 1699, psychiatrist_15min_price: 1799, psychiatrist_30min_price: 2999 }),
   therapist(7, { designation: 'Psychiatrist', individual_session_price: 500, area_of_expertise: ['geriatric'] }), // psychiatrist: not "individual"
-  therapist(8, { individual_session_price: 100, is_active: false, area_of_expertise: ['child-behaviour', 'sexual-dysfunction'] }), // not listed
+  therapist(8, { individual_session_price: 100, shown_on_site: false, area_of_expertise: ['child-behaviour', 'sexual-dysfunction'] }), // not listed
   therapist(9, { individual_session_price: 0 }), // no price
   therapist(10, { individual_session_price: 50, email: 'assessment.koott@gmail.com' }), // the free-assessment account
 ];
@@ -62,7 +62,7 @@ const ASSESSMENTS = [
 const EXPECTED = { individual: 749, couple: 1499, psychiatry: 1699, child: 749, sexual: 999, parenting: 999, elderly: 500, assessment: 1800 };
 
 describe('utils/serviceFromPrices', () => {
-  const listed = THERAPISTS.filter((t) => t.is_active && t.email !== 'assessment.koott@gmail.com');
+  const listed = THERAPISTS.filter((t) => t.shown_on_site && t.email !== 'assessment.koott@gmail.com');
 
   test('the lowest price per service among listed therapists', () => {
     expect(fromPrices({

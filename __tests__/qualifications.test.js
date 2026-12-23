@@ -89,7 +89,7 @@ const Q = { roles: ['Clinical Psychologist'], degrees: ['M.Phil', 'PhD'] };
 
 const therapistRow = (over) => ({
   first_name: 'Test', last_name: 'Therapist', email: `${over.id}@therapists.koott.invalid`, phone: '+910000000000',
-  password_hash: 'hash', user_id: 'uid', is_active: true, designation: 'Clinical Psychologist - M.Phil',
+  password_hash: 'hash', user_id: 'uid', is_active: true, shown_on_site: true, designation: 'Clinical Psychologist - M.Phil',
   description: 'About me.', card_intro: 'Hi', experience_years: 4, individual_session_price: 999, cover_image_url: '/t.webp',
   display_order: null, created_at: '2026-12-01T00:00:00Z', languages: ['Malayalam'], session_modes: ['online'],
   specialist_category: null, area_of_expertise: [], ...over,

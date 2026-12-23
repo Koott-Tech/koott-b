@@ -4,6 +4,11 @@ const availabilityController = require('../controllers/availabilityController');
 const { authenticateToken } = require('../middleware/auth');
 const { ADMINS, ADMIN_ROUTE_RULES } = require('../utils/staffRoles');
 const { fail } = require('../utils/envelope');
+const { hiddenAsUnknown } = require('../utils/shownOnSite');
+
+// Reading, for anyone signed in: a therapist who is not shown on koott.in is answered as unknown,
+// except to staff and to that therapist's own clients (story 2.4).
+const shownOrOwn = hiddenAsUnknown('psychologist_id', 'query');
 
 // Who may change a therapist's availability (story 12.2, requirement 2; SB-06; AD-12): the
 // therapist themselves, or staff whose job it is: admins plus the roles of utils/staffRoles'
@@ -51,7 +56,7 @@ router.post('/sync-google-calendar', authenticateToken, therapistOrStaff, ownThe
  * When one therapist is busy in Google Calendar: { start, end } per period, at most 14 days,
  * to any signed-in user (the booking pages check for a clash). Never what the event is.
  */
-router.get('/google-calendar-busy-times', authenticateToken, availabilityController.getGoogleCalendarBusyTimes);
+router.get('/google-calendar-busy-times', authenticateToken, shownOrOwn, availabilityController.getGoogleCalendarBusyTimes);
 
 /**
  * POST /api/availability/set
@@ -63,13 +68,13 @@ router.post('/set', authenticateToken, therapistOrStaff, ownTherapist, availabil
  * GET /api/availability/get
  * Get psychologist availability
  */
-router.get('/get', authenticateToken, availabilityController.getAvailability);
+router.get('/get', authenticateToken, shownOrOwn, availabilityController.getAvailability);
 
 /**
  * GET /api/availability/time-slots
  * Get available time slots for a specific date
  */
-router.get('/time-slots', authenticateToken, availabilityController.getAvailableTimeSlots);
+router.get('/time-slots', authenticateToken, shownOrOwn, availabilityController.getAvailableTimeSlots);
 
 /**
  * DELETE /api/availability/:availabilityId

@@ -53,14 +53,14 @@ async function mapLimit(items, limit, fn) {
   }));
 }
 
-/** Active, client-facing therapists (same filter as /api/public/psychologists). */
+/** The therapists shown on koott.in (same filter as /api/public/psychologists, story 2.4). */
 async function loadTherapists() {
   const run = (cols) => supabaseAdmin
     .from('psychologists')
     .select(cols)
-    .eq('is_active', true)
+    .eq('shown_on_site', true)
     .neq('email', assessmentEmail());
-  const base = 'id, first_name, last_name, designation, display_order';
+  const base = 'id, first_name, last_name, designation, display_order, is_active';
   let { data, error } = await run(`${base}, therapist_group_id, listing_priority`);
   // Before 0056 there is no listing_priority; before the groups update, no therapist_group_id.
   if (error && missingPriority(error)) ({ data, error } = await run(`${base}, therapist_group_id`));
@@ -76,6 +76,11 @@ async function computeSnapshot() {
   const next = new Map();
   const freeDays = new Map(); // therapist id → the IST days (YYYY-MM-DD) with at least one free start
   await mapLimit(therapists, 4, async (t) => {
+    if (t.is_active === false) { // shown, but nobody can book them: no free time to offer
+      next.set(t.id, null);
+      freeDays.set(t.id, new Set());
+      return;
+    }
     const kind = /psychiatr/i.test(t.designation || '') ? 'psychiatry_15' : 'individual';
     try {
       const days = await getBookableSlots(t.id, from, to, kind);

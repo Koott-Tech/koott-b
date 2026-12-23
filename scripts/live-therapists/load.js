@@ -2,15 +2,13 @@
 /**
  * Put the captured koott.in profiles (data/live-therapists-2026-12-09.json, kept up to date by
  * scripts/wix-backup/refresh.js)
- * into the local database, or the koott-demo Supabase project. Run after migration 0041.
+ * into the local database, or the koott-demo Supabase project. Run after migration 0068.
  *
  *  - Every profile that matches an existing psychologists row (match.js; each match is
- *    printed) gets slug, seo_title and seo_description from the live page.
+ *    printed) gets slug, seo_title and seo_description from the live page, and is shown (shown_on_site).
  *  - Neeraja S Mahesh, Renima K Prema and any therapist whose page is new on koott.in since
  *    (match.js addIfMissing), when they are not in our table, are added as
- *    not listed and not bookable: is_active = false (kept out of the public list, the Home
- *    cards and the listing order) and no packages. Their profile opens by slug only
- *    (GET /api/public/psychologists/by-slug/:slug). No login: user_id stays null and the
+ *    shown but not bookable: is_active = false and no packages. No login: user_id stays null and the
  *    email is a placeholder on koott.invalid (a reserved TLD, never mailed). The photo is
  *    the live Wix image URL, stored in cover_image_url / profile_picture_url as for others.
  *  - Profile details the live page states (fillsFor): only into an EMPTY value (null, '',
@@ -54,10 +52,10 @@ const DEMO = Object.freeze({
 
 /** Columns the loader reads, and the only ones it may write. */
 const READ_COLUMNS = ['id', 'first_name', 'last_name', 'email', 'user_id', 'slug', 'seo_title', 'seo_description',
-  'is_active', 'experience_years', 'languages', 'approaches', 'pg_college'];
+  'is_active', 'shown_on_site', 'experience_years', 'languages', 'approaches', 'pg_college'];
 const WRITE_COLUMNS = new Set(['first_name', 'last_name', 'email', 'designation', 'description', 'area_of_expertise',
   'approaches', 'languages', 'session_modes', 'individual_session_price', 'profile_picture_url', 'cover_image_url',
-  'is_active', 'slug', 'seo_title', 'seo_description', 'experience_years', 'pg_college']);
+  'is_active', 'shown_on_site', 'slug', 'seo_title', 'seo_description', 'experience_years', 'pg_college']);
 
 /** Filled into an empty value only. Rows this loader added get more than real rows. */
 const OWN_FILL = ['experience_years', 'languages', 'approaches', 'pg_college'];
@@ -163,6 +161,8 @@ function fillsFor(row, p) {
 }
 
 const seoOf = (p) => ({ slug: p.slug, seo_title: p.title || null, seo_description: p.description || null });
+/** Whoever has a page on koott.in is shown (0068, story 2.4). */
+const SHOWN = { shown_on_site: true };
 const changed = (row, want) => Object.fromEntries(Object.entries(want).filter(([k, v]) => row[k] !== v));
 
 /** Only known columns reach SQL (they are interpolated as identifiers). */
@@ -258,15 +258,15 @@ async function main() {
     for (const m of matches) {
       const p = profiles.find((x) => x.slug === m.slug);
       if (m.row) {
-        const diff = { ...changed(m.row, seoOf(p)), ...fillsFor(m.row, p) };
+        const diff = { ...changed(m.row, { ...seoOf(p), ...SHOWN }), ...fillsFor(m.row, p) };
         const label = `${m.slug.padEnd(26)} -> ${rowName(m.row)} [${m.row.id}] (${m.how}${isOwnRow(m.row, p) ? ', added by loader' : ''})`;
         if (!Object.keys(diff).length) { unchanged += 1; console.log(`  same     ${label}`); continue; }
         console.log(`  ${dry ? 'would set' : 'set'}  ${label}: ${Object.keys(diff).join(', ')}`);
         if (!dry) await db.update(m.row.id, diff);
         updated += 1;
       } else if (addIfMissing(p)) {
-        const row = newRowFor(p);
-        console.log(`  ${dry ? 'would add' : 'add'}  ${m.slug.padEnd(26)} (not listed, not bookable): ${Object.keys(detailsOf(p)).join(', ') || 'no extra details'}`);
+        const row = { ...newRowFor(p), ...SHOWN };
+        console.log(`  ${dry ? 'would add' : 'add'}  ${m.slug.padEnd(26)} (not bookable): ${Object.keys(detailsOf(p)).join(', ') || 'no extra details'}`);
         if (!dry) console.log(`           -> ${await db.insert(row)}`);
         added += 1;
       } else {

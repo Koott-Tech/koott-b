@@ -6249,7 +6249,7 @@ const getTherapistsSummary = async (req, res) => {
 
     const { data: psychologists, error: psychErr } = await supabaseAdmin
       .from('psychologists')
-      .select('id, email, first_name, last_name, phone, designation, profile_picture_url, cover_image_url, description, card_intro, experience_years, area_of_expertise, created_at, google_calendar_credentials')
+      .select('id, email, first_name, last_name, phone, designation, profile_picture_url, cover_image_url, description, card_intro, experience_years, area_of_expertise, shown_on_site, created_at, google_calendar_credentials')
       .limit(5000);
 
     if (psychErr) {
@@ -6322,6 +6322,7 @@ const getTherapistsSummary = async (req, res) => {
           card_intro: p.card_intro,
           experience_years: p.experience_years,
           area_of_expertise: p.area_of_expertise,
+          shown_on_site: p.shown_on_site ?? null, // on koott.in (story 2.4); set by its own command
           createdAt: p.created_at,
           google_calendar_connected: !!p.google_calendar_credentials,
         },

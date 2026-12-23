@@ -51,8 +51,8 @@ const CREDS = { access_token: 'fake-access', refresh_token: 'fake-refresh' };
 beforeEach(() => {
   fake.reset({
     psychologists: [
-      { id: A, first_name: 'Asha', last_name: 'Therapist', email: 'a@e2e.test', is_active: true, google_calendar_credentials: CREDS },
-      { id: B, first_name: 'Bala', last_name: 'Therapist', email: 'b@e2e.test', is_active: true, google_calendar_credentials: CREDS },
+      { id: A, first_name: 'Asha', last_name: 'Therapist', email: 'a@e2e.test', is_active: true, shown_on_site: true, google_calendar_credentials: CREDS },
+      { id: B, first_name: 'Bala', last_name: 'Therapist', email: 'b@e2e.test', is_active: true, shown_on_site: true, google_calendar_credentials: CREDS },
     ],
     users: [
       { id: CLIENT_USER, email: 'client@e2e.test', role: 'client', is_active: true },

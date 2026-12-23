@@ -146,6 +146,7 @@ const row = (t, i) => ({
   description: `${DEMO_MARK} placeholder record for layout and filter testing. `
     + `${t.designation} with ${t.experience_years} years of practice.`,
   is_active: true,
+  shown_on_site: true,
   display_order: i + 2, // the existing seed row sits first
 });
 

@@ -68,6 +68,7 @@ async function upsertUser({ email, name, role, password }) {
     area_of_expertise: ['anxiety', 'depression'],
     individual_session_price: 1500,
     is_active: true,
+    shown_on_site: true,
     password_hash: await hash(psychPassword),
   };
   const { data: existingPsych } = await supabaseAdmin

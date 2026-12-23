@@ -34,8 +34,10 @@ router.put('/sessions/:sessionId/reschedule', serializeByTherapist, clientContro
 router.post('/sessions/:sessionId/feedback', clientController.submitSessionFeedback);
 
 // Psychologist discovery
+// One of the client's own therapists, shown on koott.in or not (utils/shownOnSite.js)
+router.get('/therapists/:key', require('../controllers/publicPsychologistsController').ofClient);
 router.get('/psychologists', clientController.getAvailablePsychologists);
-router.get('/psychologists/:psychologistId/packages', clientController.getPsychologistPackages);
+router.get('/psychologists/:psychologistId/packages', require('../utils/shownOnSite').hiddenAsUnknown('psychologistId'), clientController.getPsychologistPackages);
 
 // Book remaining session from package
 router.post('/book-remaining-session', serializeByTherapist, clientController.bookRemainingSession);

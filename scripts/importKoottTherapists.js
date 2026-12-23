@@ -72,6 +72,7 @@ const rowOf = (t) => ({
   approaches: (t.approaches || []).join('\n') || null,
   display_order: t.display_order,
   is_active: true,
+  shown_on_site: true,
 });
 
 (async () => {
@@ -104,7 +105,7 @@ const rowOf = (t) => ({
     if (pk.error) console.warn(`${t.slug} packages: ${pk.error.message}`);
   }
 
-  const hide = await supabaseAdmin.from('psychologists').update({ is_active: false }).like('email', `%${DEMO_DOMAIN}`).select('id');
+  const hide = await supabaseAdmin.from('psychologists').update({ is_active: false, shown_on_site: false }).like('email', `%${DEMO_DOMAIN}`).select('id');
   console.log(`imported ${added} new, updated ${updated}; demo profiles hidden: ${hide.data?.length || 0}`);
   process.exit(0);
 })();

@@ -129,7 +129,7 @@ const seedPeople = () => ({
     { id: IDS.client, user_id: IDS.user, first_name: 'Test', last_name: 'Client', email: 'client@e2e.test', phone_number: '+919999999999' },
   ],
   psychologists: [
-    { id: IDS.therapist, first_name: 'Test', last_name: 'Therapist', email: 'therapist@e2e.test', individual_session_price: 1500, is_active: true },
+    { id: IDS.therapist, first_name: 'Test', last_name: 'Therapist', email: 'therapist@e2e.test', individual_session_price: 1500, is_active: true, shown_on_site: true },
   ],
 });
 

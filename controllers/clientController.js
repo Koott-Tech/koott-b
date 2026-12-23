@@ -1840,7 +1840,8 @@ const getAvailablePsychologists = async (req, res) => {
         cover_image_url,
         profile_picture_url,
         packages(id, package_type, price, description)
-      `);
+      `)
+      .eq('shown_on_site', true); // a hidden therapist is no choice for a new booking (utils/shownOnSite.js)
 
     // Several of a kind narrow together: ?language=malayalam&language=hindi
     // asks for someone who speaks both, which is what picking two in the UI
@@ -5115,8 +5116,8 @@ const switchTherapist = async (req, res) => {
     }
 
     const { data: newPsych } = await supabaseAdmin.from('psychologists')
-      .select('id, first_name, last_name, is_active, individual_session_price').eq('id', newPsychId).maybeSingle();
-    if (!newPsych || newPsych.is_active === false) return res.status(404).json(errorResponse('That therapist is not available.'));
+      .select('id, first_name, last_name, is_active, shown_on_site, individual_session_price').eq('id', newPsychId).maybeSingle();
+    if (!newPsych || newPsych.is_active === false || newPsych.shown_on_site === false) return res.status(404).json(errorResponse('That therapist is not available.'));
 
     // Same kind of session (individual / couple) with the new therapist, at no more than was paid.
     const couple = String(session.session_type || '').toLowerCase().includes('couple');

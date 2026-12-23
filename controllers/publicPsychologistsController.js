@@ -1,16 +1,18 @@
 /**
  * Public therapist reads, no login:
  *
- *   GET /api/public/psychologists              the listed therapists (is_active), as cards.
+ *   GET /api/public/psychologists              the therapists shown on koott.in, as cards.
  *                                              Moved here from server.js; same path, query and
  *                                              envelope, plus slug / seo_title / seo_description.
  *   GET /api/public/psychologists/:id/details  one therapist's full profile (education, FAQs,
  *                                              profile lists, counts and reviews). Moved here
  *                                              from server.js; no email since 15.1 follow-up.
  *   GET /api/public/psychologists/by-slug/:slug one therapist by public URL slug (migration 0041),
- *                                              listed or not: a profile kept only so its old
- *                                              koott.in URL still opens (is_active = false) is
- *                                              found too, with bookable: false. 404 when unknown.
+ *                                              shown on koott.in. 404 for anyone else.
+ *
+ * Shown means psychologists.shown_on_site and nothing else (story 2.4; utils/shownOnSite.js, which
+ * also has the signed-in way for a hidden therapist's own clients). Someone shown who cannot be
+ * booked (is_active = false) has bookable: false, in the list and by slug.
  *
  * The list, by-slug (the same card fields as the list) and /details also carry the 12 Dec
  * fields (story 3.13): voice_intro_url, therapy_methods and expertise
@@ -21,19 +23,20 @@
  * All answers are built from whitelists (utils/publicPsychologistFormat.js): never email,
  * phone, user_id, password, Google or calendar fields. The free-assessment account is never returned.
  */
-const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 const { formatPublicPsychologist, formatPublicPsychologistCard, therapistDataFields } = require('../utils/publicPsychologistFormat');
 const { profileLists, parseConcernLines } = require('../utils/profileLists');
 const { readVocabulary } = require('../utils/expertise');
 const { profileStats } = require('../utils/therapistStats');
 const { withDemoReviews } = require('../utils/demoReviews');
+const { isShown, assessmentEmail, therapistsOfClient, notFound } = require('../utils/shownOnSite');
+const { fail } = require('../utils/envelope');
 
 const LIST_COLUMNS = [
   'id', 'first_name', 'last_name', 'area_of_expertise', 'description', 'card_intro',
   'experience_years', 'cover_image_url', 'individual_session_price', 'display_order', 'created_at',
   'designation', 'specialist_category', 'better_parent_pricing', 'session_modes', 'languages',
-  'slug', 'seo_title', 'seo_description',
+  'slug', 'seo_title', 'seo_description', 'is_active',
 ];
 /**
  * The card columns plus the 12 Dec ones (story 3.13) and qualifications (0054, D0.1); read
@@ -47,8 +50,6 @@ const CARD_COLUMNS = [
 
 /** Lower-case letters, digits and single hyphens (the 0041 check). */
 const SLUG_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
-
-const assessmentEmail = () => (env.FREE_ASSESSMENT_PSYCHOLOGIST_EMAIL || 'assessment.koott@gmail.com').toLowerCase();
 
 /**
  * "column … does not exist" for one of the optional columns: card_intro (0003), therapy_methods
@@ -116,7 +117,7 @@ async function list(req, res) {
         .from('psychologists')
         .select(columns)
         .neq('email', assessmentEmail())
-        .eq('is_active', true) // Only listed therapists on client-facing pages
+        .eq('shown_on_site', true)
         .order('created_at', { ascending: false }), CARD_COLUMNS),
       readVocabulary(),
     ]);
@@ -130,7 +131,7 @@ async function list(req, res) {
     const formattedPsychologists = psychologists
       .map((p) => {
         const card = formatPublicPsychologistCard(p);
-        return card && { ...card, ...therapistDataFields(p, vocab.expertise) };
+        return card && { ...card, ...therapistDataFields(p, vocab.expertise), bookable: p.is_active === true };
       })
       .filter(Boolean);
 
@@ -152,8 +153,6 @@ async function list(req, res) {
   }
 }
 
-const notFound = (res) => res.status(404).json({ success: false, error: 'Psychologist not found' });
-
 async function bySlug(req, res) {
   const slug = String(req.params.slug || '').toLowerCase();
   if (!SLUG_RE.test(slug) || slug.length > 120) return notFound(res);
@@ -163,10 +162,11 @@ async function bySlug(req, res) {
         .from('psychologists')
         .select(columns)
         .eq('slug', slug)
+        .eq('shown_on_site', true)
         .neq('email', assessmentEmail())
         // Before 0041 there are no slugs, so nothing can be found (404 below): only the
         // 12 Dec columns are dropped when missing.
-        .maybeSingle(), [...CARD_COLUMNS, 'is_active'], OPTIONAL.filter((o) => !o.cols.includes('slug'))),
+        .maybeSingle(), CARD_COLUMNS, OPTIONAL.filter((o) => !o.cols.includes('slug'))),
       readVocabulary(),
     ]);
 
@@ -183,6 +183,41 @@ async function bySlug(req, res) {
   } catch (error) {
     console.error('Error fetching psychologist by slug:', error.message);
     res.status(500).json({ success: false, error: 'Failed to fetch psychologist' });
+  }
+}
+
+const nameSlug = (p) => `${p.first_name || ''}-${p.last_name || ''}`.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+
+/**
+ * GET /api/clients/therapists/:key, for a signed-in client: one of their own therapists, shown on
+ * the site or not (utils/shownOnSite.js says what it answers).
+ */
+async function ofClient(req, res) {
+  try {
+    const key = String(req.params.key || '').toLowerCase();
+    const own = await therapistsOfClient(req.user.id);
+    if (!own.length || key.length > 120) return notFound(res);
+    const [{ data, error }, vocab] = await Promise.all([
+      selectTolerant((columns) => supabaseAdmin.from('psychologists').select(columns).in('id', own).neq('email', assessmentEmail()),
+        [...CARD_COLUMNS, 'shown_on_site']),
+      readVocabulary(),
+    ]);
+    if (error) throw error;
+    const rows = data || [];
+    const row = rows.find((p) => p.id === key) || rows.find((p) => p.slug === key) || rows.find((p) => !p.slug && nameSlug(p) === key);
+    if (!row) return notFound(res);
+    const mayBeBooked = row.is_active !== false;
+    res.set('Cache-Control', 'private, no-store');
+    return res.json({
+      success: true,
+      data: { psychologist: {
+        ...formatPublicPsychologistCard(row), ...therapistDataFields(row, vocab.expertise),
+        shown_on_site: isShown(row), bookable: isShown(row) && mayBeBooked, can_use_paid: mayBeBooked,
+      } },
+    });
+  } catch (error) {
+    console.error('Error fetching a client\'s own therapist:', error.message);
+    return fail(res, 500, 'Failed to fetch psychologist');
   }
 }
 
@@ -245,4 +280,4 @@ async function details(req, res) {
   }
 }
 
-module.exports = { list, bySlug, details, byDisplayOrder, LIST_COLUMNS, CARD_COLUMNS, SLUG_RE };
+module.exports = { list, bySlug, ofClient, details, byDisplayOrder, LIST_COLUMNS, CARD_COLUMNS, SLUG_RE };

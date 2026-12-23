@@ -45,7 +45,7 @@ const PEOPLE = {
 };
 const THERAPIST_ROW = {
   id: PEOPLE.therapist.id, first_name: 'Test', last_name: 'Therapist', email: PEOPLE.therapist.email, phone: '+910000000001',
-  password_hash: HASH, is_active: true, slug: 'test-therapist', designation: 'Psychologist', individual_session_price: 999,
+  password_hash: HASH, is_active: true, shown_on_site: true, slug: 'test-therapist', designation: 'Psychologist', individual_session_price: 999,
   created_at: '2026-12-01T00:00:00Z',
 };
 

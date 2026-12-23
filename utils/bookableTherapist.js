@@ -8,6 +8,9 @@
  * public page still opens (with bookable: false), but every client booking path checks
  * here first, before any Razorpay order, slot lock, payment row or session is written.
  *
+ * A new booking also needs a therapist who is shown on koott.in (psychologists.shown_on_site,
+ * story 2.4; the free-assessment account aside). For work already paid for it does not matter.
+ *
  * Two answers:
  *  - New bookings (payment create-order and cash, reserve-slot, assessment reserve-slot,
  *    slotLockService.holdSlot): 404 THERAPIST_NOT_BOOKABLE. A therapist who doesn't exist
@@ -21,6 +24,7 @@
  * Staff/admin booking paths do not use it.
  */
 const { supabaseAdmin } = require('../config/supabase');
+const { isAssessmentAccount } = require('./shownOnSite');
 
 const THERAPIST_NOT_BOOKABLE = 'THERAPIST_NOT_BOOKABLE';
 const NOT_BOOKABLE_MESSAGE = 'This therapist is not taking bookings right now. Please choose another therapist, or talk to our team.';
@@ -35,13 +39,15 @@ const NO_LONGER_AVAILABLE_MESSAGES = {
 };
 
 /** The rule itself, on a psychologists row. */
-const isBookable = (row) => Boolean(row) && row.is_active !== false;
+const isBookable = (row, { paid, reserved } = {}) => Boolean(row) && row.is_active !== false
+  && (Boolean(paid || reserved) || row.shown_on_site !== false || isAssessmentAccount(row));
 
 /**
  * @param {string} psychologistId
- * @param {{ paid?: 'reschedule'|'assessment'|'package'|'credit' }} [opts]
+ * @param {{ paid?: 'reschedule'|'assessment'|'package'|'credit', reserved?: boolean }} [opts]
  *   paid: the client is using a session they have already paid for; refuse with
  *   THERAPIST_NO_LONGER_AVAILABLE and that path's message.
+ *   reserved: the time was reserved before, under this check, so being shown is not asked again.
  * @returns {Promise<{ ok: true, psychologist: object } | { ok: false, status: number, body: object }>}
  *   body is the JSON to send: { success: false, code, message }.
  */
@@ -60,7 +66,7 @@ async function checkBookableTherapist(psychologistId, opts = {}) {
   if (!psychologistId) return refuse();
   const { data, error } = await supabaseAdmin
     .from('psychologists')
-    .select('id, is_active')
+    .select('id, email, is_active, shown_on_site')
     .eq('id', psychologistId)
     .maybeSingle();
   if (error) {
@@ -68,8 +74,8 @@ async function checkBookableTherapist(psychologistId, opts = {}) {
     if (error.code === '22P02') return refuse();
     return { ok: false, status: 500, body: { success: false, message: 'Could not check the therapist. Please try again.' } };
   }
-  if (!isBookable(data)) return refuse();
-  return { ok: true, psychologist: data };
+  if (!isBookable(data, opts)) return refuse();
+  return { ok: true, psychologist: { id: data.id, is_active: data.is_active } };
 }
 
 /** Express helper: sends the refusal and returns false, or returns true when bookable. */

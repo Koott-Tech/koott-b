@@ -10788,6 +10788,15 @@
      "generated": null,
      "identity": null,
      "collation": null
+    },
+    {
+     "name": "shown_on_site",
+     "type": "boolean",
+     "notNull": true,
+     "default": "false",
+     "generated": null,
+     "identity": null,
+     "collation": null
     }
    ],
    "constraints": [

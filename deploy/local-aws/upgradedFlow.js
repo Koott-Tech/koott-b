@@ -46,8 +46,8 @@ async function prove(open, folder) {
   const rows = productionRows(loadProduction());
   await insertRows(superuser, rows);
   const q = async (text, params) => (await superuser.query(text, params)).rows;
-  // Two therapists at work, and a member of staff.
-  await q('update public.psychologists set is_active = true where id = any($1)', [[MEERA, DEV]]);
+  // What only the new system knows: who is shown, and a member of staff.
+  await q('update public.psychologists set is_active = true, shown_on_site = true where id = any($1)', [[MEERA, DEV]]);
   await q("insert into public.users (id, email, role, name, is_active) values ($1, 'finance@example.invalid', 'admin', 'Sample Staff', true)", [FINANCE]);
   check(true, `1: ${rows.length} rows are in the upgraded database`);
 

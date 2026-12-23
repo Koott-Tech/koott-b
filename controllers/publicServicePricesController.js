@@ -21,12 +21,12 @@ const PACKAGE_TYPES = ['couple', 'psychiatry_15', 'psychiatry_30'];
 
 const assessmentEmail = () => (env.FREE_ASSESSMENT_PSYCHOLOGIST_EMAIL || 'assessment.koott@gmail.com').toLowerCase();
 
-/** The listed therapists; before 0054 (no qualifications column) the read drops that column. */
+/** The therapists shown on koott.in (utils/shownOnSite.js); before 0054 (no qualifications column) the read drops that column. */
 async function readTherapists() {
   const run = (cols) => supabaseAdmin
     .from('psychologists')
     .select(cols.join(', '))
-    .eq('is_active', true)
+    .eq('shown_on_site', true)
     .neq('email', assessmentEmail());
   let result = await run(THERAPIST_COLUMNS);
   if (result.error?.code === '42703' && /qualifications/.test(result.error.message || '')) {

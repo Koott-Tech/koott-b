@@ -39,6 +39,8 @@
 !scripts/production-upgrade/times.js
 !scripts/production-upgrade/upgrade.js
 !scripts/production-upgrade/upgrade.sql
+!scripts/shown-therapists.js
+!data/live-therapists-2026-12-09.json
 !supabase/migrations/*.sql
 
 # Out again, wherever they are

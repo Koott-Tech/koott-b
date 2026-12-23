@@ -21,11 +21,11 @@ it('.dockerignore leaves everything out first, then names what goes in', () => {
   allowed.forEach((r) => expect(r).toMatch(/\.(js|json|sql|pdf|png|ttf)$/));
   // Everything but the code folders, name by name: nothing more, and nothing koott-b reads is left out.
   expect(allowed.filter((r) => !r.endsWith('/**/*.js')).sort()).toEqual([
-    'assets/Certificate.png', 'assets/GreatVibes-Regular.ttf', 'assets/kalyana-couple-comparison-template.pdf', 'assets/koott-letterhead*.pdf', 'package-lock.json', 'package.json',
+    'assets/Certificate.png', 'assets/GreatVibes-Regular.ttf', 'assets/kalyana-couple-comparison-template.pdf', 'assets/koott-letterhead*.pdf', 'data/live-therapists-2026-12-09.json', 'package-lock.json', 'package.json',
     'scripts/bootstrap-database.js', 'scripts/healthcheck.js', 'scripts/list-missing-prices.js', 'scripts/migrate.js',
-    // preparing the database production is copied into (story 2.4)
+    // preparing the database production is copied into, and who is shown (story 2.4)
     'scripts/production-upgrade/answers.js', 'scripts/production-upgrade/check.js', 'scripts/production-upgrade/command.js', 'scripts/production-upgrade/facts.js', 'scripts/production-upgrade/production.json',
-    'scripts/production-upgrade/rebuild.js', 'scripts/production-upgrade/rules.js', 'scripts/production-upgrade/structure.js', 'scripts/production-upgrade/times.js', 'scripts/production-upgrade/upgrade.js', 'scripts/production-upgrade/upgrade.sql',
+    'scripts/production-upgrade/rebuild.js', 'scripts/production-upgrade/rules.js', 'scripts/production-upgrade/structure.js', 'scripts/production-upgrade/times.js', 'scripts/production-upgrade/upgrade.js', 'scripts/production-upgrade/upgrade.sql', 'scripts/shown-therapists.js',
     'server.js', 'supabase/migrations/*.sql', 'templates/*.pdf', 'worker.js',
   ]);
   expect(rules.slice(rules.findLastIndex((r) => r.startsWith('!')) + 1)).toEqual(['**/__tests__', '**/*.test.js', '**/*.spec.js', '**/.*']);

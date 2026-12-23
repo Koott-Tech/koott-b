@@ -60,7 +60,7 @@ const NOTE_KEYS = /"(summary_notes|private_notes|session_notes)"/;
 
 const therapistRow = (over) => ({
   first_name: 'Test', last_name: 'Therapist', email: `${over.id}@therapists.koott.invalid`, phone: '+910000000000',
-  password_hash: 'hash', user_id: 'uid', private_note_password_hash: 'hash2', is_active: true,
+  password_hash: 'hash', user_id: 'uid', private_note_password_hash: 'hash2', is_active: true, shown_on_site: true,
   designation: 'Counselling Psychologist', description: 'About me.', card_intro: 'Hi', experience_years: 4,
   individual_session_price: 999, cover_image_url: '/t.webp', display_order: null, created_at: '2026-12-01T00:00:00Z',
   languages: ['Malayalam'], session_modes: ['online'], specialist_category: null, slug: null, seo_title: null, seo_description: null,
@@ -155,7 +155,7 @@ describe('GET /api/public/psychologists', () => {
     expect(res.status).toBe(200);
     const byId = (pid) => res.body.data.psychologists.find((p) => p.id === pid);
     const [full, empty] = [byId(T.full), byId(T.empty)];
-    expect(Object.keys(full).sort()).toEqual([...CARD_KEYS, ...NEW_KEYS].sort());
+    expect(Object.keys(full).sort()).toEqual([...CARD_KEYS, ...NEW_KEYS, 'bookable'].sort());
     expect(full).toMatchObject({
       id: T.full, name: 'Asha Therapist', area_of_expertise: ['anxiety', 'grief', 'not-a-tag'],
       voice_intro_url: 'https://cdn.koott.invalid/voice/asha.mp3',

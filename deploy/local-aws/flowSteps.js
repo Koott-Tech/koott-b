@@ -110,8 +110,8 @@ async function run(ctx) {
   const job = (name, more = {}) => koott.once(['worker.js', '--run', name], { LIVE_JOBS: 'on', ...more });
 
   // ── Made-up therapists, a package and a plan ───────────────────────────────────────────────
-  const therapist = async (first, price) => (await one(`insert into psychologists (first_name, last_name, email, phone, password_hash, designation, description, individual_session_price, is_active, slug, display_order)
-    values ($1, 'Sample', $2, null, 'x', 'Counselling Psychologist', 'Made up for the booking flow', $3, true, $4, $5) returning id`, [first, `${first.toLowerCase()}@example.invalid`, price, `${first.toLowerCase()}-sample`, first === 'Thara' ? 1 : 2])).id;
+  const therapist = async (first, price) => (await one(`insert into psychologists (first_name, last_name, email, phone, password_hash, designation, description, individual_session_price, is_active, shown_on_site, slug, display_order)
+    values ($1, 'Sample', $2, null, 'x', 'Counselling Psychologist', 'Made up for the booking flow', $3, true, true, $4, $5) returning id`, [first, `${first.toLowerCase()}@example.invalid`, price, `${first.toLowerCase()}-sample`, first === 'Thara' ? 1 : 2])).id;
   const thara = await therapist('Thara', PRICE);
   const vivek = await therapist('Vivek', PRICE);
   const open = (id, date, list) => q('insert into availability (psychologist_id, date, time_slots) values ($1, $2, $3)', [id, date, JSON.stringify(list)]);

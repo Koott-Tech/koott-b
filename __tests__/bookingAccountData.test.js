@@ -62,7 +62,7 @@ function seed() {
       { id: CLIENT, user_id: P.client, first_name: 'Client', last_name: 'One' },
       { id: OTHER_CLIENT, user_id: P.other, first_name: 'Other', last_name: 'Two' },
     ],
-    psychologists: [{ id: P.therapist, first_name: 'Tara', last_name: 'T', email: 't-3-14@e2e.test', is_active: true, individual_session_price: 1500 }],
+    psychologists: [{ id: P.therapist, first_name: 'Tara', last_name: 'T', email: 't-3-14@e2e.test', is_active: true, shown_on_site: true, individual_session_price: 1500 }],
     packages: [
       { id: PKG.valid, psychologist_id: P.therapist, package_type: 'package_3', session_count: 3, price: 4000, name: '3 sessions', validity_days: 90 },
       { id: PKG.none, psychologist_id: P.therapist, package_type: 'package_4', session_count: 4, price: 5000, name: '4 sessions', validity_days: null },

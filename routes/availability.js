@@ -7,7 +7,11 @@ const { getBookableSlots, sessionMinutes, BREAK_MINUTES } = require('../utils/se
 const calendarSyncService = require('../services/calendarSyncService');
 const { successResponse, errorResponse } = require('../utils/helpers');
 const { globalCache } = require('../utils/cache');
+const { hiddenAsUnknown } = require('../utils/shownOnSite');
 const router = express.Router();
+
+// Times of a therapist who is not shown on koott.in: only for staff and their own clients.
+router.use(['/psychologist/:id', '/public/psychologist/:id'], hiddenAsUnknown('id'));
 
 // Rate limiter for sync requests (prevent abuse of on-demand calendar sync)
 const syncLimiter = rateLimit({

@@ -1,6 +1,6 @@
 /**
  * "From ₹X" for Home's Our Services cards (18 Dec design update, D0.2; decision H5): the lowest
- * price among the listed (is_active) therapists who offer each service, from live data.
+ * price among the listed (shown_on_site) therapists who offer each service, from live data.
  *
  *   SERVICE_KEYS          the eight services, in the cards' order
  *   fromPrices({ therapists, packages, assessmentPrices }) → { individual: 749 | null, … }

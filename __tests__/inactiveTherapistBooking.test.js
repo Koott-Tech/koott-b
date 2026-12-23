@@ -58,8 +58,9 @@ const ORDER = 'order_INACTIVE001';
 
 const asClient = (r) => r.set('Authorization', `Bearer ${journey.tokenFor(IDS.user, 'client')}`);
 
-const seed = ({ sessionTherapist = INACTIVE, payments = [] } = {}) => {
+const seed = ({ sessionTherapist = INACTIVE, payments = [], therapists = [] } = {}) => {
   const people = journey.seedPeople();
+  people.psychologists.push(...therapists);
   people.psychologists.push({
     id: INACTIVE, first_name: 'Off', last_name: 'Therapist', individual_session_price: 1500, is_active: false,
   });
@@ -234,6 +235,20 @@ describe('client booking routes', () => {
       .send({ psychologist_id: INACTIVE, new_date: journey.istDate(9), new_time: '12:00:00' });
     expect(res.status).toBe(404);
     expect(fake.rows('sessions')[0].psychologist_id).toBe(IDS.therapist);
+  });
+
+  it('switch-therapist refuses a therapist who is not shown on koott.in, and takes the same one once shown', async () => {
+    const to = '0e2e0000-0000-4000-8000-0000000000f6';
+    const ask = async (shown) => {
+      seed({ sessionTherapist: IDS.therapist, therapists: [{ id: to, first_name: 'Not', last_name: 'Shown', individual_session_price: 1500, is_active: true, shown_on_site: shown }] });
+      return asClient(request(app).post(`/api/clients/sessions/${SESSION}/switch-therapist`))
+        .send({ psychologist_id: to, new_date: journey.istDate(9), new_time: '12:00:00' });
+    };
+    const refused = await ask(false);
+    expect([refused.status, refused.body.message]).toEqual([404, 'That therapist is not available.']);
+    expect(fake.rows('sessions')[0].psychologist_id).toBe(IDS.therapist);
+    expect((await ask(true)).status).toBe(200);
+    expect(fake.rows('sessions')[0].psychologist_id).toBe(to);
   });
 
   it('assessment reserve-slot refuses an inactive therapist', async () => {

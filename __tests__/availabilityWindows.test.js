@@ -61,7 +61,7 @@ beforeEach(() => {
   listing.invalidateListingCache();
   fake.reset({
     psychologists: Object.entries(T).map(([name, pid], i) => ({
-      id: pid, first_name: name, last_name: 'Test', designation: 'Psychologist', display_order: i, is_active: true, email: `${name}@therapists.koott.invalid`,
+      id: pid, first_name: name, last_name: 'Test', designation: 'Psychologist', display_order: i, is_active: true, shown_on_site: true, email: `${name}@therapists.koott.invalid`,
     })),
     cms: [],
   });

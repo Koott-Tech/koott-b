@@ -266,6 +266,8 @@ app.use('/api', clearPublicCacheOnWrite);
 // Long TTLs are safe: any successful write clears these (clearPublicCacheOnWrite). Only
 // data that changes with the clock (next availability, free slots) keeps a short one.
 const publicPsychologists = require('./controllers/publicPsychologistsController');
+// A therapist who is not shown on koott.in is answered as unknown (utils/shownOnSite.js).
+const { hiddenAsUnknown } = require('./utils/shownOnSite');
 app.get('/api/public/psychologists', cachePublic(10 * 60 * 1000), publicPsychologists.list);
 app.get('/api/public/psychologists/by-slug/:slug', cachePublic(10 * 60 * 1000), publicPsychologists.bySlug);
 
@@ -345,10 +347,10 @@ app.get('/api/public/tax', cachePublic(10 * 60 * 1000), (req, res) => res.json({
 app.get('/api/public/services/prices', cachePublic(10 * 60 * 1000), require('./controllers/publicServicePricesController').prices);
 
 // One therapist's full public profile, by id: controllers/publicPsychologistsController.js.
-app.get('/api/public/psychologists/:psychologistId/details', cachePublic(10 * 60 * 1000), publicPsychologists.details);
+app.get('/api/public/psychologists/:psychologistId/details', hiddenAsUnknown('psychologistId'), cachePublic(10 * 60 * 1000), publicPsychologists.details);
 
 // Public psychologist packages endpoint
-app.get('/api/public/psychologists/:psychologistId/packages', cachePublic(10 * 60 * 1000), async (req, res) => {
+app.get('/api/public/psychologists/:psychologistId/packages', hiddenAsUnknown('psychologistId'), cachePublic(10 * 60 * 1000), async (req, res) => {
   try {
     const { supabaseAdmin } = require('./config/supabase');
     const { psychologistId } = req.params;

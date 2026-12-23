@@ -153,7 +153,7 @@ describe('getAvailablePsychologists: therapists free on a date', () => {
 
   test('same therapists with the same slots; one availability read', async () => {
     fake.reset({
-      psychologists: [1, 2, 3, 4].map((n) => ({ id: id(n), first_name: `T${n}` })),
+      psychologists: [1, 2, 3, 4].map((n) => ({ id: id(n), first_name: `T${n}`, shown_on_site: true })),
       availability: [
         { id: id(30), psychologist_id: id(1), date: '2027-01-04', time_slots: ['10:00'], is_available: true },
         { id: id(31), psychologist_id: id(2), date: '2027-01-04', time_slots: [], is_available: true },

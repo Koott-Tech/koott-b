@@ -3627,7 +3627,7 @@ const createCashPayment = async (req, res) => {
       });
     }
 
-    if (!(await ensureBookableTherapist(res, psychologistId))) return;
+    if (!(await ensureBookableTherapist(res, psychologistId, { reserved: true }))) return;
 
     // The reserved assessment session must be this client's (a client can't settle
     // someone else's hold, and staff can't attach it to a different client).
