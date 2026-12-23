@@ -29,13 +29,26 @@ function getSessionBookingCreatedAtIso(sessionRow) {
   return parseIsoFlexible(sessionRow.booking_created_at) || parseIsoFlexible(sessionRow.created_at);
 }
 
+/**
+ * One formatter per zone, kept. Making one costs about 30 microseconds and memory outside Node's
+ * heap, which is given back late: the finance dashboard made one for every session, and three
+ * people opening it together ended the API in a 1 GB container (story 5.9).
+ */
+const ymdFormatters = new Map();
+function ymdFormatter(timeZone) {
+  if (!ymdFormatters.has(timeZone)) {
+    ymdFormatters.set(timeZone, new Intl.DateTimeFormat('sv-SE', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }));
+  }
+  return ymdFormatters.get(timeZone);
+}
+
 /** YYYY-MM-DD for `iso` in a given IANA zone. */
 function getCalendarYmdInTimeZone(iso, timeZone = 'Asia/Kolkata') {
   if (!iso) return '';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
   try {
-    return new Intl.DateTimeFormat('sv-SE', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d).slice(0, 10);
+    return ymdFormatter(timeZone).format(d).slice(0, 10);
   } catch {
     return '';
   }

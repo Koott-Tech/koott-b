@@ -1432,11 +1432,9 @@ const getRevenue = async (req, res) => {
     sessions?.forEach(s => {
       if (s.scheduled_date) {
         const monthKey = s.scheduled_date.substring(0, 7); // YYYY-MM
-        const dateObj = new Date(s.scheduled_date + 'T00:00:00');
-        const monthName = dateObj.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
         if (!monthlyBreakdown[monthKey]) {
           monthlyBreakdown[monthKey] = {
-            month: monthName,
+            month: new Date(s.scheduled_date + 'T00:00:00').toLocaleDateString('en-US', { month: 'long', year: 'numeric' }),
             monthKey: monthKey,
             revenue: 0
           };

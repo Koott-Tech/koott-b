@@ -72,6 +72,16 @@ describe('criterion 1: the dashboard counts every session', () => {
   });
 });
 
+test('the revenue report names each month once, in order', async () => {
+  db.load(seed.build(['months']));
+  const revenue = (await call(finance.getRevenue, { query: { dateFrom: '2026-09-01', dateTo: '2026-11-30' } })).data;
+  expect(revenue.monthly_breakdown).toEqual([
+    { month: 'September 2026', monthKey: '2026-09', revenue: 1200000 },
+    { month: 'October 2026', monthKey: '2026-10', revenue: 1400000 },
+    { month: 'November 2026', monthKey: '2026-11', revenue: 1100000 },
+  ]);
+});
+
 /** October on every screen, as { sessions, revenue, therapists }. */
 async function october() {
   const screens = {};
