@@ -3209,15 +3209,23 @@ const updatePsychologist = async (req, res) => {
 
         const dates = [...slotsByDate.keys()];
         if (dates.length) {
-          const { data: existingRows } = await supabaseAdmin
+          const { data: existingRows, error: daysError } = await supabaseAdmin
             .from('availability')
-            .select('id, date, time_slots, is_available')
+            .select('id, date, time_slots, is_available, updated_at')
             .eq('psychologist_id', psychologistId)
             .in('date', dates);
+          if (daysError) throw daysError;
           // .single() per date treated two rows for a date as none: kept.
           const rowsByDate = new Map();
           (existingRows || []).forEach((r) => rowsByDate.set(r.date, [...(rowsByDate.get(r.date) || []), r.id]));
           const idByDate = new Map([...rowsByDate].filter(([, ids]) => ids.length === 1).map(([d, ids]) => [d, ids[0]]));
+
+          // Hours that are booked, blocked or taken in the calendar stay (utils/dayHours.js)
+          const { keepHidden, hiddenHours } = require('../utils/dayHours');
+          if (existingRows?.length) {
+            const hidden = await hiddenHours(psychologistId, dates);
+            existingRows.forEach((r) => slotsByDate.set(r.date, keepHidden(r.time_slots, slotsByDate.get(r.date), (hour) => hidden(r.date, hour))));
+          }
 
           const stamp = new Date().toISOString();
           const updates = new Map(); // JSON of the slots -> { time_slots, ids }

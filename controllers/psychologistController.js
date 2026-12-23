@@ -19,12 +19,11 @@ const {
 const { getSessionBookingCreatedAtIso } = require('../utils/sessionBookingCreatedAt');
 const assessmentSessionService = require('../services/assessmentSessionService');
 const {
-  getRecurringBlocksForPsychologist,
-  filterSlotsByRecurringBlocks,
   getDayName
 } = require('../utils/recurringBlocksHelper');
 const timeBlockingService = require('../utils/timeBlockingService');
-const { syncFutureAvailabilityForRecurringBlockDay } = require('../utils/defaultAvailabilityService');
+const { followBlockChange } = require('../utils/defaultAvailabilityService');
+const { hourOf, hoursOf, tidy, bookedAndBlocked, calendarEvents, eventsOn, inCalendar, isBlocked, changeDay, hiddenBy, refused } = require('../utils/dayHours');
 const { istMonth, istWallTime, lastDayOfMonthYmd } = require('../utils/istDate');
 const dayjs = require('dayjs');
 const utc = require('dayjs/plugin/utc');
@@ -546,27 +545,11 @@ const getAvailability = async (req, res) => {
       const offset = (pageNum - 1) * limitNum;
       query = query.range(offset, offset + limitNum - 1);
 
-      // Booked sessions / assessment sessions (to filter out of availability)
-      const inPeriod = (query) => {
-        if (date) return query.eq('scheduled_date', date);
-        return start_date && end_date ? query.gte('scheduled_date', start_date).lte('scheduled_date', end_date) : query;
-      };
-      const bookedSessionsQuery = fetchAll(() => inPeriod(supabaseAdmin
-        .from('sessions')
-        .select('scheduled_date, scheduled_time')
-        .eq('psychologist_id', psychologistId)
-        .in('status', ['booked', 'rescheduled', 'confirmed'])).order('id'));
-      const bookedAssessmentSessionsQuery = fetchAll(() => inPeriod(supabaseAdmin
-        .from('assessment_sessions')
-        .select('scheduled_date, scheduled_time')
-        .eq('psychologist_id', psychologistId)
-        .in('status', ['booked', 'reserved', 'rescheduled', 'reschedule_requested'])).order('id'));
+      // What the page does not show: booked hours and blocks (utils/dayHours.js)
+      const period = date ? { from: date, to: date } : (start_date && end_date ? { from: start_date, to: end_date } : {});
 
-      // All five lookups at once (they were one after another: ~5 database round trips)
-      const [countResult, mainResult, bookedSessions, bookedAssessmentSessions, recurringBlocks] = await Promise.all([
-        countQuery, query, bookedSessionsQuery, bookedAssessmentSessionsQuery,
-        getRecurringBlocksForPsychologist(psychologistId),
-      ]);
+      // All the lookups at once (they were one after another: ~5 database round trips)
+      const [countResult, mainResult, { booked, blocks }] = await Promise.all([countQuery, query, bookedAndBlocked(psychologistId, period)]);
       const { count, error: countError } = countResult;
       if (countError) throw countError;
       const { data: availability, error } = mainResult;
@@ -581,338 +564,43 @@ const getAvailability = async (req, res) => {
       // Calculate pagination info
       const totalPages = count ? Math.ceil(count / limitNum) : 0;
 
-      // Helper function to convert 24-hour time to 12-hour format for comparison
-      const convertTo12Hour = (time24) => {
-        if (!time24) return null;
-        const timeStr = typeof time24 === 'string' ? time24 : String(time24);
-        const timeOnly = timeStr.split(' ')[0]; // Remove timezone if present
-        const [hours, minutes = '00'] = timeOnly.split(':');
-        const hourNum = parseInt(hours, 10);
-        if (isNaN(hourNum)) return null;
-        
-        const minuteStr = minutes.padStart(2, '0');
-        if (hourNum === 0) return `12:${minuteStr} AM`;
-        if (hourNum === 12) return `12:${minuteStr} PM`;
-        if (hourNum > 12) return `${hourNum - 12}:${minuteStr} PM`;
-        return `${hourNum}:${minuteStr} AM`;
-      };
+      // The calendar for the days listed (this month at least)
+      const { year, month } = istMonth();
+      const listed = (availability || []).map((day) => String(day.date).slice(0, 10));
+      const firstDay = period.from || `${year}-${String(month).padStart(2, '0')}-01`;
+      const lastDay = period.to || [lastDayOfMonthYmd(year, month), ...listed].sort().pop();
+      const { state, events } = await calendarEvents(psychologistId, String(firstDay).slice(0, 10), String(lastDay).slice(0, 10));
 
-      // Create a map of booked times by date: { 'YYYY-MM-DD': Set(['9:00 PM', '21:00', ...]) }
-      // Store both 12-hour and 24-hour formats for matching
-      const bookedTimesByDate = new Map();
-      [...(bookedSessions || []), ...(bookedAssessmentSessions || [])].forEach(session => {
-        if (!session.scheduled_date || !session.scheduled_time) return;
-        const dateKey = session.scheduled_date;
-        const time24 = typeof session.scheduled_time === 'string' 
-          ? session.scheduled_time.substring(0, 5) 
-          : String(session.scheduled_time).substring(0, 5);
-        const time12 = convertTo12Hour(session.scheduled_time);
-        
-        if (!bookedTimesByDate.has(dateKey)) {
-          bookedTimesByDate.set(dateKey, new Set());
-        }
-        // Add both formats for matching
-        bookedTimesByDate.get(dateKey).add(time24);
-        if (time12) {
-          bookedTimesByDate.get(dateKey).add(time12);
-          // Also add variations like "9:00PM", "9:00 PM", "09:00 PM"
-          bookedTimesByDate.get(dateKey).add(time12.replace(' ', ''));
-          if (time12.includes(':')) {
-            const [hour, rest] = time12.split(':');
-            const paddedHour = hour.padStart(2, '0');
-            bookedTimesByDate.get(dateKey).add(`${paddedHour}:${rest}`);
-            bookedTimesByDate.get(dateKey).add(`${paddedHour}:${rest.replace(' ', '')}`);
-          }
-        }
-      });
-
-      // Recurring blocks (e.g. block every Sunday) were fetched above
-
-      // Filter out booked slots from availability, then apply recurring blocks
-      const filteredAvailability = (availability || []).map(dayAvailability => {
-        const bookedTimes = bookedTimesByDate.get(dayAvailability.date) || new Set();
-        let availableSlots = (dayAvailability.time_slots || []).filter(slot => {
-          const slotStr = typeof slot === 'string' ? slot.trim() : String(slot).trim();
-          if (!slotStr) return false;
-          
-          // Check if slot matches any booked time format
-          const slotNormalized = slotStr.toLowerCase();
-          const isBooked = Array.from(bookedTimes).some(bookedTime => {
-            const bookedStr = String(bookedTime).trim();
-            const bookedNormalized = bookedStr.toLowerCase();
-            
-            // Exact match
-            if (slotNormalized === bookedNormalized) return true;
-            
-            // Match without spaces (e.g., "9:00PM" vs "9:00 PM")
-            if (slotNormalized.replace(/\s+/g, '') === bookedNormalized.replace(/\s+/g, '')) return true;
-            
-            // Extract time components for both slot and booked time
-            const slotTimeMatch = slotStr.match(/(\d{1,2}):(\d{2})/);
-            const bookedTimeMatch = bookedStr.match(/(\d{1,2}):(\d{2})/);
-            
-            if (!slotTimeMatch || !bookedTimeMatch) return false;
-            
-            const slotHour = parseInt(slotTimeMatch[1], 10);
-            const slotMin = slotTimeMatch[2];
-            const bookedHour = parseInt(bookedTimeMatch[1], 10);
-            const bookedMin = bookedTimeMatch[2];
-            
-            // Check AM/PM for both
-            const slotPeriod = slotStr.match(/(AM|PM)/i)?.[1]?.toUpperCase();
-            const bookedPeriod = bookedStr.match(/(AM|PM)/i)?.[1]?.toUpperCase();
-            
-            // Convert both to 24-hour format for accurate comparison
-            let slotHour24 = slotHour;
-            let bookedHour24 = bookedHour;
-            
-            // Convert slot to 24-hour
-            if (slotPeriod === 'PM' && slotHour !== 12) {
-              slotHour24 = slotHour + 12;
-            } else if (slotPeriod === 'AM' && slotHour === 12) {
-              slotHour24 = 0;
-            }
-            
-            // Convert booked to 24-hour
-            if (bookedPeriod === 'PM' && bookedHour !== 12) {
-              bookedHour24 = bookedHour + 12;
-            } else if (bookedPeriod === 'AM' && bookedHour === 12) {
-              bookedHour24 = 0;
-            }
-            
-            // If booked time is already in 24-hour format (no period), use it directly
-            if (!bookedPeriod && bookedHour >= 0 && bookedHour <= 23) {
-              bookedHour24 = bookedHour;
-            }
-            
-            // Compare in 24-hour format
-            if (slotHour24 === bookedHour24 && slotMin === bookedMin) {
-              return true;
-            }
-            
-            return false;
-          });
-          
-          return !isBooked;
-        });
-        // Apply recurring blocks (e.g. block every Sunday) - only this psychologist affected
-        availableSlots = filterSlotsByRecurringBlocks(availableSlots, dayAvailability.date, recurringBlocks);
-
-        return {
-          ...dayAvailability,
-          time_slots: availableSlots
-        };
-      });
-
-      // Get psychologist's Google Calendar credentials to check for blocked slots
-      const { data: psychologist, error: psychError } = await supabaseAdmin
-        .from('psychologists')
-        .select('google_calendar_credentials')
-        .eq('id', psychologistId)
-        .single();
-
-      if (psychError || !psychologist) {
-        console.log('Psychologist not found or no Google Calendar credentials');
-        const totalPages = count ? Math.ceil(count / limitNum) : 0;
-        return res.json(
-          successResponse({
-            availability: filteredAvailability || [],
-            pagination: {
-              page: pageNum,
-              limit: limitNum,
-              total: count || 0,
-              totalPages: totalPages
-            }
-          })
-        );
-      }
-
-      // If Google Calendar is connected, check for blocked slots
-      if (psychologist.google_calendar_credentials) {
-        try {
-          const googleCalendarService = require('../utils/googleCalendarService');
-          
-          // Determine date range for Google Calendar check
-          // (whole days in India, whatever zone the server runs in; this month by default)
-          const { year, month } = istMonth();
-          const firstDay = date || (start_date && end_date ? start_date : `${year}-${String(month).padStart(2, '0')}-01`);
-          const lastDay = date || (start_date && end_date ? end_date : lastDayOfMonthYmd(year, month));
-          const calendarStartDate = istWallTime(String(firstDay).slice(0, 10), '00:00');
-          const calendarEndDate = istWallTime(String(lastDay).slice(0, 10), '23:59:59');
-
-          // Get Google Calendar busy slots (all events including external Google Meet sessions)
-          const result = await googleCalendarService.getBusyTimeSlots(
-            psychologist.google_calendar_credentials,
-            calendarStartDate,
-            calendarEndDate
-          );
-          const busySlots = result.busySlots || [];
-
-          // Filter logic:
-          // 1. Block ALL events in Google Calendar (system events, external events, etc.)
-          //    - If an event corresponds to a session in our database, it's already blocked by the session
-          //    - If an event doesn't correspond to a session, it should still block (orphaned system event or external event)
-          // 2. Exclude only public holidays
-          // 3. Exclude cancelled/deleted events
-          const externalSlots = busySlots.filter(slot => {
-            // Skip cancelled or deleted events
-            if (slot.status === 'cancelled') {
-              return false;
-            }
-            
-            const title = (slot.title || '').toLowerCase();
-            
-            // Exclude only public holidays (common patterns)
-            const isPublicHoliday = 
-              title.includes('holiday') ||
-              title.includes('public holiday') ||
-              title.includes('national holiday') ||
-              title.includes('festival') ||
-              title.includes('celebration') ||
-              title.includes('observance');
-            
-            // Block ALL events that are NOT public holidays
-            // Note: System events will also block, but if they correspond to sessions in our DB,
-            // those sessions will already block the slot (no double-blocking issue)
-            return !isPublicHoliday;
-          });
-
-          console.log(`📅 Found ${busySlots.length} total Google Calendar events, ${externalSlots.length} external events (including Google Meet sessions) to block`);
-
-          // Process availability data to remove external Google Calendar events (already filtered booked sessions above)
-          const processedAvailability = filteredAvailability.map(dayAvailability => {
-            // Get all external events for this date (including multi-day events)
-            const dayExternalEvents = externalSlots.filter(slot => {
-              // Extract dates in IST timezone to avoid day boundary issues
-              const slotStartDate = dayjs(slot.start).tz('Asia/Kolkata').format('YYYY-MM-DD');
-              const slotEndDate = dayjs(slot.end).tz('Asia/Kolkata').format('YYYY-MM-DD');
-              
-              // Include event if:
-              // 1. Event starts on this date, OR
-              // 2. Event ends on this date (multi-day event)
-              return slotStartDate === dayAvailability.date || slotEndDate === dayAvailability.date;
-            });
-
-            // Get already booked times for this date (from database sessions)
-            const bookedTimesForDate = bookedTimesByDate.get(dayAvailability.date) || new Set();
-            
-            // Convert external events to time slots and add to blocked times
-            // An event might span multiple time slots, so we need to check overlap
-            const googleCalendarBlockedTimes = new Set();
-            dayExternalEvents.forEach(event => {
-              // Extract dates in IST timezone to avoid day boundary issues
-              const eventStartTz = dayjs(event.start).tz('Asia/Kolkata');
-              const eventEndTz = dayjs(event.end).tz('Asia/Kolkata');
-              const eventStartDate = eventStartTz.format('YYYY-MM-DD');
-              const eventEndDate = eventEndTz.format('YYYY-MM-DD');
-              const isMultiDayEvent = eventStartDate !== eventEndDate;
-              
-              // For each time slot in availability, check if it overlaps with this event
-              (dayAvailability.time_slots || []).forEach(slot => {
-                // Store original slot format for blocking (normalized to HH:MM for consistency)
-                const slotTime = typeof slot === 'string' ? slot.substring(0, 5) : String(slot).substring(0, 5);
-                
-                // Convert slot time to 24-hour format (handles both "5:00 PM" and "17:00" formats)
-                const time24Hour = convertSlotTimeTo24Hour(slot);
-                if (!time24Hour) return; // Skip invalid times
-                
-                
-                // Create slot start and end times using timezone-aware dayjs (Asia/Kolkata)
-                const slotStart = dayjs(istWallTime(dayAvailability.date, time24Hour)).tz('Asia/Kolkata');
-                const slotEnd = slotStart.add(60, 'minutes'); // 1-hour slot
-                
-                // Parse event times with timezone support (already parsed above, reuse)
-                // eventStartTz and eventEndTz are already defined above
-                
-                // Check if slot overlaps with event
-                let overlaps = false;
-                
-                if (isMultiDayEvent) {
-                  // Multi-day event: check if this date is the start date or end date
-                  if (dayAvailability.date === eventStartDate) {
-                    // On start date: block from event start time until end of day
-                    const endOfDay = dayjs(istWallTime(dayAvailability.date, '23:59:59'));
-                    overlaps = slotStart.isBefore(eventEndTz) && slotEnd.isAfter(eventStartTz) && slotStart.isBefore(endOfDay);
-                  } else if (dayAvailability.date === eventEndDate) {
-                    // On end date: block from start of day until event end time
-                    const startOfDay = dayjs(istWallTime(dayAvailability.date, '00:00:00'));
-                    overlaps = slotStart.isBefore(eventEndTz) && slotEnd.isAfter(startOfDay);
-                  }
-                } else {
-                  // Single-day event: standard overlap check using timezone-aware comparisons
-                  overlaps = slotStart.isBefore(eventEndTz) && slotEnd.isAfter(eventStartTz);
-                }
-                
-                if (overlaps) {
-                  googleCalendarBlockedTimes.add(slotTime);
-                }
-              });
-            });
-
-            // Combine booked times and Google Calendar blocked times
-            const allBlockedTimes = new Set([...bookedTimesForDate, ...googleCalendarBlockedTimes]);
-
-            // Remove all blocked time slots from availability (booked sessions + external Google Calendar events)
-            const availableSlots = (dayAvailability.time_slots || []).filter(slot => {
-              const slotTime = typeof slot === 'string' ? slot.substring(0, 5) : String(slot).substring(0, 5);
-              return !allBlockedTimes.has(slotTime);
-            });
-
+      res.json(
+        successResponse({
+          availability: (availability || []).map((day) => {
+            const bookedHours = booked.get(day.date) || new Set();
+            // The times as "09:00", however they are stored: the page's edit window knows no other
+            // form, and left "9:00 AM" out of what it saved. An entry that is no time stays as it is.
+            const free = (day.time_slots || []).filter((slot) => String(slot ?? '').trim())
+              .map((slot) => hourOf(slot) || slot)
+              .filter((slot) => !hourOf(slot) || !(bookedHours.has(slot) || isBlocked(blocks, day.date, slot)));
+            if (state !== 'read') return { ...day, time_slots: free };
+            const inGoogle = new Set(free.filter((slot) => hourOf(slot) && inCalendar(events, day.date, slot)));
+            const taken = [...new Set([...bookedHours, ...inGoogle])];
             return {
-              ...dayAvailability,
-              time_slots: availableSlots,
-              blocked_slots: Array.from(allBlockedTimes),
-              total_blocked: allBlockedTimes.size,
-              external_events: dayExternalEvents.length,
-              booked_sessions: bookedTimesForDate.size,
-              google_calendar_blocked: googleCalendarBlockedTimes.size
+              ...day,
+              time_slots: free.filter((slot) => !inGoogle.has(slot)),
+              blocked_slots: taken,
+              total_blocked: taken.length,
+              external_events: eventsOn(events, day.date).length,
+              booked_sessions: bookedHours.size,
+              google_calendar_blocked: inGoogle.size
             };
-          });
-
-          const totalPages = count ? Math.ceil(count / limitNum) : 0;
-          res.json(
-            successResponse({
-              availability: processedAvailability,
-              pagination: {
-                page: pageNum,
-                limit: limitNum,
-                total: count || 0,
-                totalPages: totalPages
-              }
-            })
-          );
-
-        } catch (calendarError) {
-          console.error('Error checking Google Calendar for blocked slots:', calendarError);
-          // Return filtered availability (booked sessions already removed) without Google Calendar data if it fails
-          const totalPages = count ? Math.ceil(count / limitNum) : 0;
-          res.json(
-            successResponse({
-              availability: filteredAvailability || [],
-              pagination: {
-                page: pageNum,
-                limit: limitNum,
-                total: count || 0,
-                totalPages: totalPages
-              }
-            })
-          );
-        }
-      } else {
-        // No Google Calendar connected, return filtered availability (booked sessions already removed)
-        const totalPages = count ? Math.ceil(count / limitNum) : 0;
-        res.json(
-          successResponse({
-            availability: filteredAvailability || [],
-            pagination: {
-              page: pageNum,
-              limit: limitNum,
-              total: count || 0,
-              totalPages: totalPages
-            }
-          })
-        );
-      }
+          }),
+          pagination: {
+            page: pageNum,
+            limit: limitNum,
+            total: count || 0,
+            totalPages: totalPages
+          }
+        })
+      );
 
     } catch (dbError) {
       // An empty list would say there are no working hours
@@ -927,114 +615,54 @@ const getAvailability = async (req, res) => {
   }
 };
 
-// Update availability
+/**
+ * PUT /api/psychologists/availability: change one of the therapist's own days.
+ *   { date, add: ["10:00"], remove: ["11:00"] }   these hours and no other
+ *   { date, time_slots: [...] }                   the hours the page shows: a missing one is closed,
+ *                                                 unless the page was not shown it (utils/dayHours.js)
+ * An hour that is new to the day is left out when the Google Calendar has something then; one that
+ * is stored already is not asked about.
+ */
 const updateAvailability = async (req, res) => {
   try {
     const psychologistId = req.user.id;
-    const { date, time_slots } = req.body;
+    const { time_slots: list, add = [], remove = [] } = req.body;
+    const date = String(req.body.date).slice(0, 10);
+    const added = hoursOf(list || add);
+    const removed = hoursOf(remove);
 
-    // Check for conflicts with Google Calendar
-    let filteredTimeSlots = time_slots;
+    // Read first: a session cancelled from here on still counts as booked, so its hour is kept
+    const [taken, calendar] = await Promise.all([
+      list ? bookedAndBlocked(psychologistId, { from: date, to: date }) : null,
+      added.size ? calendarEvents(psychologistId, date, date) : { events: [] },
+    ]);
+    const hidden = list && hiddenBy(taken, calendar);
+
     let blockedSlots = [];
-    
-    try {
-      const { data: psychologist } = await supabaseAdmin
-        .from('psychologists')
-        .select('id, first_name, last_name, google_calendar_credentials')
-        .eq('id', psychologistId)
-        .single();
-
-      if (psychologist && psychologist.google_calendar_credentials) {
-        const googleCalendarService = require('../utils/googleCalendarService');
-        const conflictingSlots = [];
-        
-        for (const timeSlot of time_slots) {
-          const slotStart = istWallTime(String(date).slice(0, 10), convertSlotTimeTo24Hour(timeSlot) || timeSlot);
-          const slotEnd = new Date(slotStart.getTime() + 60 * 60000); // Assuming 1-hour sessions
-          
-          const hasConflict = await googleCalendarService.hasTimeConflict(
-            psychologist.google_calendar_credentials,
-            slotStart,
-            slotEnd
-          );
-          
-          if (hasConflict) {
-            conflictingSlots.push(timeSlot);
-          }
-        }
-        
-        // Filter out conflicting time slots
-        filteredTimeSlots = time_slots.filter(slot => !conflictingSlots.includes(slot));
-        blockedSlots = conflictingSlots;
-        
-        if (conflictingSlots.length > 0) {
-          console.log(`⚠️  Blocked ${conflictingSlots.length} conflicting slots: ${conflictingSlots.join(', ')}`);
-        }
-      }
-    } catch (googleError) {
-      console.error('Error checking Google Calendar conflicts:', googleError);
-      // Continue without blocking if Google Calendar check fails
-    }
-
-    // Check if availability already exists for this date
-    const { data: existingAvailability } = await supabaseAdmin
-      .from('availability')
-      .select('id, time_slots, is_available')
-      .eq('psychologist_id', psychologistId)
-      .eq('date', date)
-      .single();
-
-    let result;
-    if (existingAvailability) {
-      // Update existing availability with filtered slots
-      const { data: updatedAvailability, error } = await supabaseAdmin
-        .from('availability')
-        .update({
-          time_slots: filteredTimeSlots,
-          updated_at: new Date().toISOString()
-        })
-        .eq('id', existingAvailability.id)
-        .select('*')
-        .single();
-
-      if (error) {
-        console.error('Update availability error:', error);
-        return res.status(500).json(
-          errorResponse('Failed to update availability')
-        );
-      }
-      result = updatedAvailability;
-    } else {
-      // Create new availability with filtered slots
-      const { data: newAvailability, error } = await supabaseAdmin
-        .from('availability')
-        .insert([{
-          psychologist_id: psychologistId,
-          date,
-          time_slots: filteredTimeSlots
-        }])
-        .select('*')
-        .single();
-
-      if (error) {
-        console.error('Create availability error:', error);
-        return res.status(500).json(
-          errorResponse('Failed to create availability')
-        );
-      }
-      result = newAvailability;
-    }
+    const { before, after } = await changeDay({ psychologistId, date }, (day) => {
+      const stored = day?.time_slots || [];
+      const have = hoursOf(stored);
+      const fresh = [...added].filter((hour) => !have.has(hour));
+      blockedSlots = fresh.filter((hour) => inCalendar(calendar.events, date, hour));
+      const opened = fresh.filter((hour) => !blockedSlots.includes(hour));
+      const closes = (hour) => (list ? !added.has(hour) && !hidden(date, hour) : removed.has(hour));
+      const kept = stored.filter((slot) => !hourOf(slot) || !closes(hourOf(slot)));
+      const next = list ? tidy([...kept, ...opened]) : [...kept, ...opened];
+      if (day ? JSON.stringify(next) === JSON.stringify(stored) : !next.length) return null;
+      return { time_slots: next };
+    });
 
     // Written down, so an hour the therapist closed is not given back when a session is cancelled
+    const open = (day) => (day && day.is_available !== false ? day.time_slots || [] : []);
     await require('../utils/slotEvents').recordSlotChange({
       psychologistId,
       date,
-      before: existingAvailability && existingAvailability.is_available !== false ? existingAvailability.time_slots || [] : [],
-      after: result?.is_available === false ? [] : filteredTimeSlots,
+      before: open(before),
+      after: open(after),
       actor: 'therapist',
       actorId: psychologistId,
       source: 'psychologistController.updateAvailability',
-      isNewDay: !existingAvailability,
+      isNewDay: !before,
     });
 
     const message = blockedSlots.length > 0 
@@ -1043,18 +671,47 @@ const updateAvailability = async (req, res) => {
 
     res.json(
       successResponse({
-        ...result,
+        ...(after || { psychologist_id: psychologistId, date, time_slots: [] }),
         blocked_slots: blockedSlots,
         blocked_count: blockedSlots.length
       }, message)
     );
 
   } catch (error) {
+    if (refused(res, error)) return undefined;
     console.error('Update availability error:', error);
     res.status(500).json(
       errorResponse('Internal server error while updating availability')
     );
   }
+};
+
+/**
+ * POST /api/psychologists/availability/clean-duplicates: each hour once, written "09:00", on all of
+ * the therapist's own days. No hour opens or closes, and an entry that is no time stays.
+ */
+const cleanDuplicateHours = async (req, res) => {
+  try {
+    const psychologistId = req.user.id;
+    const days = await fetchAll(() => supabaseAdmin.from('availability').select('id, date, time_slots, updated_at').eq('psychologist_id', psychologistId).order('id'));
+    const messy = days.filter((day) => JSON.stringify(cleaned(day)) !== JSON.stringify(day.time_slots || []));
+    let changed = 0;
+    for (let i = 0; i < messy.length; i += 10) {
+      const saved = await Promise.all(messy.slice(i, i + 10).map((day) => changeDay({ psychologistId, date: day.date, day }, (now) => (
+        now && JSON.stringify(cleaned(now)) !== JSON.stringify(now.time_slots || []) ? { time_slots: cleaned(now) } : null))));
+      changed += saved.filter(({ before, after }) => before !== after).length;
+    }
+    return res.json(successResponse({ days_changed: changed }));
+  } catch (error) {
+    if (refused(res, error)) return undefined;
+    console.error('Clean duplicate hours error:', error);
+    return res.status(500).json(errorResponse('Failed to clean up duplicate time slots'));
+  }
+};
+/** The day's entries in their order, a double left out. */
+const cleaned = (day) => {
+  const seen = new Set();
+  return (day.time_slots || []).map((slot) => hourOf(slot) || slot).filter((slot) => !hourOf(slot) || (!seen.has(slot) && seen.add(slot)));
 };
 
 // Add new availability
@@ -1269,10 +926,13 @@ const addRecurringBlock = async (req, res) => {
     // If updating an existing block, remove old Google Calendar event(s) first (may be comma-separated for specific slots)
     const { data: existing } = await supabaseAdmin
       .from('psychologist_recurring_blocks')
-      .select('id, google_calendar_event_id')
+      .select('*')
       .eq('psychologist_id', psychologistId)
       .eq('day_of_week', dayNum)
       .maybeSingle();
+
+    // The hours that only the old block covered come back
+    if (existing) await followBlockChange(psychologistId, { gone: existing, next: payload });
 
     if (existing?.google_calendar_event_id) {
       const ids = String(existing.google_calendar_event_id).split(',').map((id) => id.trim()).filter(Boolean);
@@ -1316,8 +976,9 @@ const addRecurringBlock = async (req, res) => {
       console.error('Add recurring block error:', error);
       return res.status(500).json(errorResponse(publicMessage(error, 'Failed to add recurring block')));
     }
-    // Sync future availability so a blocked day has empty/reduced slots in the DB
-    await syncFutureAvailabilityForRecurringBlockDay(psychologistId, dayNum, { useDefaultSlots: false });
+    // The blocked hours go out of the days ahead. If that fails the block is there all the same.
+    await followBlockChange(psychologistId, { saved: block })
+      .catch((failed) => console.error('Blocked hours not taken out of the days:', failed.message));
     res.json(successResponse(
       { ...block, calendar_synced: !calendarError, calendar_error: calendarError },
       'Weekly block saved. It repeats for the next six months.'
@@ -1335,10 +996,13 @@ const deleteRecurringBlock = async (req, res) => {
 
     const { data: block } = await supabaseAdmin
       .from('psychologist_recurring_blocks')
-      .select('id, google_calendar_event_id, day_of_week')
+      .select('*')
       .eq('id', blockId)
       .eq('psychologist_id', psychologistId)
       .single();
+
+    // First give the hours back: while the block is there they are not shown, and if this fails it can be tried again
+    if (block) await followBlockChange(psychologistId, { gone: block });
 
     if (block?.google_calendar_event_id) {
       const ids = String(block.google_calendar_event_id).split(',').map((id) => id.trim()).filter(Boolean);
@@ -1356,10 +1020,6 @@ const deleteRecurringBlock = async (req, res) => {
     if (error) {
       console.error('Delete recurring block error:', error);
       return res.status(500).json(errorResponse('Failed to delete recurring block'));
-    }
-    // Restore default slots for that day in future availability (visible as available again)
-    if (block?.day_of_week != null) {
-      await syncFutureAvailabilityForRecurringBlockDay(psychologistId, block.day_of_week, { useDefaultSlots: true });
     }
     res.json(successResponse(null, 'Recurring block removed'));
   } catch (err) {
@@ -2156,6 +1816,7 @@ module.exports = {
   getAvailability,
   addAvailability,
   updateAvailability,
+  cleanDuplicateHours,
   deleteAvailability,
   getRecurringBlocks,
   addRecurringBlock,

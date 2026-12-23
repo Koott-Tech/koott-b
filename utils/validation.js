@@ -236,6 +236,31 @@ const validateAvailability = [
   handleValidationErrors
 ];
 
+// PUT: the hours of the page (time_slots), or only what changes (add, remove)
+const { hourOf } = require('./dayHours');
+const validateAvailabilityChange = [
+  body('date')
+    .isISO8601()
+    .withMessage('Invalid date format')
+    .matches(/^\d{4}-\d{2}-\d{2}/)
+    .withMessage('Invalid date format'),
+  body().custom((change) => {
+    const { time_slots, add, remove } = change || {};
+    if (add === undefined && remove === undefined) {
+      if (!Array.isArray(time_slots) || !time_slots.length) throw new Error('At least one time slot is required');
+      if (!time_slots.every((slot) => /^([01]?[0-9]|2[0-3]):[0-5][0-9]$/.test(slot))) throw new Error('Invalid time slot format (HH:MM)');
+      return true;
+    }
+    if (time_slots !== undefined) throw new Error('Send either time_slots, or add and remove');
+    const lists = [add, remove].filter((list) => list !== undefined);
+    if (!lists.every((list) => Array.isArray(list) && list.every((slot) => typeof slot === 'string' && hourOf(slot)))) throw new Error('add and remove are lists of times (HH:MM)');
+    const removed = new Set((remove || []).map(hourOf));
+    if ((add || []).some((slot) => removed.has(hourOf(slot)))) throw new Error('An hour cannot be added and removed at once');
+    return true;
+  }),
+  handleValidationErrors
+];
+
 module.exports = {
   handleValidationErrors,
   validateClientRegistration,
@@ -245,5 +270,6 @@ module.exports = {
   validatePackage,
   validateSessionBooking,
   validateSessionUpdate,
-  validateAvailability
+  validateAvailability,
+  validateAvailabilityChange
 };

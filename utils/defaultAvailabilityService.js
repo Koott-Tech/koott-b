@@ -1,6 +1,8 @@
 const { supabaseAdmin } = require('../config/supabase');
-const { getRecurringBlocksForPsychologist, getRecurringBlocksForPsychologists, filterSlotsByRecurringBlocks } = require('./recurringBlocksHelper');
-const { recordSlotChange } = require('./slotEvents');
+const { getRecurringBlocksForPsychologist, getRecurringBlocksForPsychologists, filterSlotsByRecurringBlocks, getDayOfWeekFromDate } = require('./recurringBlocksHelper');
+const { recordSlotChange, lastSlotEvents, BY_BLOCK } = require('./slotEvents');
+const { fetchAll } = require('./fetchAll');
+const { hourOf, hoursOf, tidy, isBlocked, changeDay } = require('./dayHours');
 // Each therapist's own weekly hours (set by admin) when they have them; the
 // 8 AM–10 PM default below otherwise.
 const { slotsForDate, loadPsychologistsForAvailability } = require('./workingHours');
@@ -393,56 +395,55 @@ const updateAllPsychologistsAvailability = async () => {
 };
 
 /**
- * Sync future availability rows for a psychologist for a given day-of-week to match recurring blocks.
- * Called when a recurring block is added/updated (so blocked days get empty/reduced slots in DB)
- * or deleted (so that day gets default slots back).
- * @param {string} psychologistId - Psychologist ID
- * @param {number} dayOfWeek - 0-6 (Sunday-Saturday)
- * @param {{ useDefaultSlots?: boolean }} options - If true (e.g. after block delete), refill from default slots; else filter existing slots
- * @returns {Promise<{ updated: number }>}
+ * The hours of the days ahead after a block changed. `gone`: the block as it was before (deleted or
+ * replaced); `next`: what will replace it, whose hours need not come back; `saved`: the weekly block
+ * as it is now. What a block gives back is asked for before the block goes: until then these hours
+ * are not shown, so if it fails nothing is lost and it can be tried again.
+ *
+ * A weekly block takes its hours out of the stored days. Each is written down in slot_events with the
+ * source 'block', and that is how it comes back when the block goes, also an hour outside the
+ * therapist's usual week. An hour that was never put into the day because the block was there comes
+ * back from the therapist's week. One that a person closed stays closed, and is_available is not touched.
  */
-const syncFutureAvailabilityForRecurringBlockDay = async (psychologistId, dayOfWeek, options = {}) => {
-  const { useDefaultSlots = false } = options;
-  try {
-    const todayStr = todayIst();
-    const recurringBlocks = await getRecurringBlocksForPsychologist(psychologistId);
+const followBlockChange = async (psychologistId, { gone, next, saved }) => {
+  const block = saved || gone;
+  const [psych] = await loadPsychologistsForAvailability(psychologistId);
+  if (!psych) return { updated: 0 };
+  const rows = await fetchAll(() => {
+    const ahead = supabaseAdmin.from('availability').select('*').eq('psychologist_id', psychologistId).gte('date', todayIst());
+    return (block.date ? ahead.eq('date', block.date) : ahead).order('id');
+  });
+  const days = rows.filter((row) => block.date || getDayOfWeekFromDate(row.date) === block.day_of_week);
+  if (!days.length) return { updated: 0 };
+  const last = await lastSlotEvents(psychologistId, days.map((row) => row.date));
+  const covers = (one, date) => (hour) => Boolean(one) && isBlocked([one], date, hour);
 
-    // Fetch psychologist once to decide which default grid to use
-    let psych = null;
-    try {
-      [psych] = await loadPsychologistsForAvailability(psychologistId);
-    } catch (psychError) {
-      console.error('Error fetching psychologist for recurring block sync:', psychError);
-    }
-    if (!psych) return { updated: 0 };
-
-    const { data: rows, error } = await supabaseAdmin
-      .from('availability')
-      .select('id, date, time_slots')
-      .eq('psychologist_id', psychologistId)
-      .gte('date', todayStr);
-    if (error || !rows || rows.length === 0) return { updated: 0 };
-    const getDayOfWeek = (dateStr) => {
-      const d = new Date(dateStr + 'T12:00:00');
-      return Number.isNaN(d.getTime()) ? null : d.getDay();
-    };
-    let updated = 0;
-    for (const row of rows) {
-      if (getDayOfWeek(row.date) !== dayOfWeek) continue;
-      const baseSlots = useDefaultSlots ? slotsForDate(psych, row.date) : (row.time_slots || []);
-      const newSlots = filterSlotsByRecurringBlocks(baseSlots, row.date, recurringBlocks);
-      if (JSON.stringify(newSlots) === JSON.stringify(row.time_slots || [])) continue;
-      const { error: updateErr } = await supabaseAdmin
-        .from('availability')
-        .update({ time_slots: newSlots, updated_at: new Date().toISOString() })
-        .eq('id', row.id);
-      if (!updateErr) updated++;
-    }
-    return { updated };
-  } catch (err) {
-    console.error('Error syncing future availability for recurring block day:', err);
-    return { updated: 0 };
+  let updated = 0;
+  for (const row of days) {
+    const { date } = row;
+    const change = { psychologistId, date, source: BY_BLOCK };
+    const weekHours = [...hoursOf(slotsForDate(psych, date))];
+    const { before, after } = await changeDay({ psychologistId, date, day: row }, async (day) => {
+      if (!day) return null;
+      const have = hoursOf(day.time_slots);
+      const takenOut = [...last].filter(([key, e]) => key.startsWith(`${date} `) && e.event === 'closed' && e.source === BY_BLOCK).map(([key]) => key.slice(11));
+      // Never put in: a weekly block was there, or the day is younger than the block on this date
+      const leftOut = !gone?.date || Date.parse(day.created_at) > Date.parse(gone.created_at)
+        ? weekHours.filter((hour) => last.get(`${date} ${hour}`)?.event !== 'closed') : [];
+      const back = [...new Set([...takenOut, ...leftOut])].filter((hour) => !have.has(hour) && covers(gone, date)(hour) && !covers(next, date)(hour));
+      const out = [...have].filter(covers(saved, date));
+      if (!back.length && !out.length) return null;
+      // Written down before they are taken out. If that fails they stay: a blocked hour is not offered anyway.
+      if (out.length && (await recordSlotChange({ ...change, before: out, after: [] })).error) return null;
+      return { time_slots: tidy([...(day.time_slots || []).filter((slot) => !out.includes(hourOf(slot))), ...back]) };
+    });
+    if (before === after) continue;
+    updated += 1;
+    const had = hoursOf(before.time_slots);
+    const back = [...hoursOf(after.time_slots)].filter((hour) => !had.has(hour));
+    if (back.length) await recordSlotChange({ ...change, before: [], after: back });
   }
+  return { updated };
 };
 
 module.exports = {
@@ -452,6 +453,6 @@ module.exports = {
   addNextDayAvailability,
   cleanupPastAvailability,
   updateAllPsychologistsAvailability,
-  syncFutureAvailabilityForRecurringBlockDay
+  followBlockChange
 };
 

@@ -18,6 +18,10 @@
 
 const { supabaseAdmin } = require('../config/supabase');
 const { normalizeSlotTime } = require('./recurringBlocksHelper');
+const { fetchAllByIds } = require('./fetchAll');
+
+/** The `source` of an hour that a weekly block took out of a day, or that came back when it went. */
+const BY_BLOCK = 'block';
 
 /** The table arrives with migration 0019; before that, quietly do nothing. */
 const missingTable = (error) => error?.code === '42P01'
@@ -114,6 +118,26 @@ function slotChangeRows({
   ];
 }
 
+/**
+ * The last thing written about each hour of these days: Map('2026-12-15 09:00' → { event, source }),
+ * without bookings. Empty before migration 0019.
+ */
+async function lastSlotEvents(psychologistId, dates) {
+  const last = new Map();
+  let rows;
+  try {
+    rows = await fetchAllByIds([...dates], (part) => supabaseAdmin.from('slot_events')
+      .select('id, slot_date, slot_time, event, source, occurred_at')
+      .eq('psychologist_id', psychologistId).in('slot_date', part).in('event', ['created', 'opened', 'closed']).order('id'));
+  } catch (error) {
+    if (missingTable(error) || error.code === 'PGRST205') return last;
+    throw error;
+  }
+  rows.sort((a, b) => Date.parse(a.occurred_at) - Date.parse(b.occurred_at))
+    .forEach((r) => last.set(`${r.slot_date} ${String(r.slot_time).slice(0, 5)}`, r));
+  return last;
+}
+
 /** Several days' changes in one write (story 12.3, CH-18): recordSlotChange for each, at once. */
 async function recordSlotChanges(changes) {
   return writeEvents((changes || []).flatMap(slotChangeRows));
@@ -169,6 +193,8 @@ module.exports = {
   recordSlotChanges,
   slotChangeRows,
   recordSlotBooking,
+  lastSlotEvents,
+  BY_BLOCK,
   currentSlots,
   toSqlTime,
 };

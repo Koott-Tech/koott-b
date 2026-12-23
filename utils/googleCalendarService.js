@@ -218,7 +218,9 @@ class GoogleCalendarService {
       console.error('Error getting busy time slots:', error);
       return {
         busySlots: [],
-        nextSyncToken: null
+        nextSyncToken: null,
+        // Whoever saves something by it has to know that nothing was read
+        failed: /reconnect|refresh failed|invalid_grant/i.test(error.message) ? 'disconnected' : 'failed'
       };
     }
   }

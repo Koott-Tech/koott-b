@@ -1,6 +1,7 @@
 const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 const googleCalendarService = require('../utils/googleCalendarService');
+const { changeDay } = require('../utils/dayHours');
 
 class CalendarSyncService {
   constructor() {
@@ -425,7 +426,7 @@ class CalendarSyncService {
       // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
       const { data: availabilityRecords, error: availError } = await supabaseAdmin
         .from('availability')
-        .select('id, date, time_slots')
+        .select('id, date, time_slots, updated_at')
         .eq('psychologist_id', psychologist.id)
         .in('date', datesArray);
       
@@ -534,18 +535,15 @@ class CalendarSyncService {
     // OPTIMIZATION: Batch update all availability records at once
     if (updatesToApply.size > 0) {
       const updatePromises = [];
-      const now = new Date().toISOString();
-      
       for (const [availabilityId, updatedSlots] of updatesToApply.entries()) {
         // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
+        // Only the hours the events took: one that someone else put into the day meanwhile stays
+        const read = [...availabilityMap.values()].find((day) => day.id === availabilityId);
+        const taken = new Set(read.time_slots.filter((slot) => !updatedSlots.includes(slot)));
         updatePromises.push(
-          supabaseAdmin
-            .from('availability')
-            .update({ 
-              time_slots: updatedSlots,
-              updated_at: now
-            })
-            .eq('id', availabilityId)
+          changeDay({ psychologistId: psychologist.id, date: read.date, day: read }, (day) => (
+            day && day.time_slots.some((slot) => taken.has(slot)) ? { time_slots: day.time_slots.filter((slot) => !taken.has(slot)) } : null))
+            .catch((error) => errors.push({ event: read.date, error: error.message }))
         );
       }
       

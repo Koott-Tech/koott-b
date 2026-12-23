@@ -6,7 +6,8 @@ const sessionController = require('../controllers/sessionController');
 const { authenticateToken, requirePsychologist } = require('../middleware/auth');
 const { 
   validatePsychologistProfile,
-  validateAvailability
+  validateAvailability,
+  validateAvailabilityChange
 } = require('../utils/validation');
 const multer = require('multer');
 const path = require('path');
@@ -99,7 +100,8 @@ router.delete('/assessment-sessions/:assessmentSessionId', psychologistControlle
 // Availability management
 router.get('/availability', psychologistController.getAvailability);
 router.post('/availability', validateAvailability, psychologistController.addAvailability);
-router.put('/availability', validateAvailability, psychologistController.updateAvailability);
+router.put('/availability', validateAvailabilityChange, psychologistController.updateAvailability);
+router.post('/availability/clean-duplicates', psychologistController.cleanDuplicateHours);
 router.delete('/availability/:availabilityId', psychologistController.deleteAvailability);
 
 // Time blocking, the two shapes a therapist can choose between.

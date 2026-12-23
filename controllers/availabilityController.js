@@ -12,6 +12,7 @@ const actorOf = (req) => {
   return 'system';
 };
 const { successResponse, errorResponse } = require('../utils/helpers');
+const { hourOf, hoursOf, changeDay, keepHidden, hiddenHours, refused } = require('../utils/dayHours');
 const googleCalendarService = require('../utils/googleCalendarService');
 const { istWallTime, todayIst } = require('../utils/istDate');
 const dayjs = require('dayjs');
@@ -123,8 +124,11 @@ const setAvailability = async (req, res) => {
 
       if (psychologist && psychologist.google_calendar_credentials) {
         const googleConflicts = [];
+        // An hour the day has already is not new: its own booking may be what is in the calendar
+        const { data: days } = await supabaseAdmin.from('availability').select('time_slots').eq('psychologist_id', psychologist_id).eq('date', date);
+        const have = hoursOf((days || []).flatMap((day) => day.time_slots || []));
         
-        for (const timeSlot of time_slots) {
+        for (const timeSlot of time_slots.filter((slot) => !have.has(hourOf(slot)))) {
           const slotStart = istWallTime(String(date).slice(0, 10), convertSlotTimeTo24Hour(timeSlot) || timeSlot);
           const slotEnd = new Date(slotStart.getTime() + 60 * 60000); // Assuming 1-hour sessions
           
@@ -150,86 +154,24 @@ const setAvailability = async (req, res) => {
       // Continue without blocking if Google Calendar check fails
     }
 
-    // Check if availability already exists for this date
-    // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
-    const { data: existingAvailability } = await supabaseAdmin
-      .from('availability')
-      .select('id, time_slots')
-      .eq('psychologist_id', psychologist_id)
-      .eq('date', date)
-      .single();
-
-    // What the day held before this write, so the change can be recorded as a
-    // difference rather than as the whole day opening again.
-    const slotsBefore = Array.isArray(existingAvailability?.time_slots)
-      ? existingAvailability.time_slots
-      : [];
-
-    let availability;
-    if (existingAvailability) {
-      // Update existing availability
-      // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
-      const { data: updatedAvailability, error: updateError } = await supabaseAdmin
-        .from('availability')
-        .update({
-          time_slots,
-          is_available,
-          updated_at: new Date().toISOString()
-        })
-        .eq('id', existingAvailability.id)
-        .select()
-        .single();
-
-      if (updateError) {
-        console.error('Update availability error:', updateError);
-        return res.status(500).json(
-          errorResponse('Failed to update availability')
-        );
-      }
-      availability = updatedAvailability;
-      await recordSlotChange({
-        psychologistId: psychologist_id,
-        date,
-        before: slotsBefore,
-        after: is_available ? time_slots : [],
-        actor: actorOf(req),
-        actorId: req.user?.id || null,
-        source: 'availabilityController.setAvailability',
-      });
-    } else {
-      // Create new availability
-      // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
-      const { data: newAvailability, error: createError } = await supabaseAdmin
-        .from('availability')
-        .insert({
-          psychologist_id,
-          date,
-          time_slots,
-          is_available,
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString()
-        })
-        .select()
-        .single();
-
-      if (createError) {
-        console.error('Create availability error:', createError);
-        return res.status(500).json(
-          errorResponse('Failed to create availability')
-        );
-      }
-      availability = newAvailability;
-      await recordSlotChange({
-        psychologistId: psychologist_id,
-        date,
-        before: [],
-        after: is_available ? time_slots : [],
-        actor: actorOf(req),
-        actorId: req.user?.id || null,
-        source: 'availabilityController.setAvailability',
-        isNewDay: true,
-      });
-    }
+    // The list replaces the day's hours, but an hour that is booked, blocked or taken in the calendar is
+    // not on the list that staff are shown, so it stays (utils/dayHours.js).
+    const day = String(date).slice(0, 10);
+    const hidden = await hiddenHours(psychologist_id, [day]);
+    const { before, after: availability } = await changeDay({ psychologistId: psychologist_id, date: day }, (stored) => ({
+      time_slots: keepHidden(stored?.time_slots, time_slots, (hour) => hidden(day, hour)), is_available,
+    }));
+    // Only the difference is recorded, not the whole day opening again
+    await recordSlotChange({
+      psychologistId: psychologist_id,
+      date: day,
+      before: before && before.is_available !== false ? before.time_slots || [] : [],
+      after: is_available ? availability.time_slots : [],
+      actor: actorOf(req),
+      actorId: req.user?.id || null,
+      source: 'availabilityController.setAvailability',
+      isNewDay: !before,
+    });
 
     // COMMENTED OUT: Google Calendar sync (optional - for blocking time)
     /*
@@ -248,6 +190,7 @@ const setAvailability = async (req, res) => {
     );
 
   } catch (error) {
+    if (refused(res, error)) return;
     console.error('Set availability error:', error);
     res.status(500).json(
       errorResponse('Internal server error while setting availability')
@@ -682,16 +625,20 @@ const setBulkAvailability = async (req, res) => {
     }
 
     // What those days held, so the change is written down (utils/slotEvents.js)
-    const { data: daysBefore } = await supabaseAdmin
+    const { data: daysBefore, error: daysError } = await supabaseAdmin
       .from('availability')
       .select('date, time_slots, is_available')
       .eq('psychologist_id', psychologist_id)
       .in('date', dates);
+    if (daysError) throw daysError;
 
+    // Hours that are hidden from whoever wrote the list stay (utils/dayHours.js)
+    const stored = new Map((daysBefore || []).map((d) => [String(d.date).slice(0, 10), d.time_slots]));
+    const hidden = stored.size ? await hiddenHours(psychologist_id, stored.keys()) : null;
     const rowFor = (entry, stamp) => ({
       psychologist_id,
       date: entry.date,
-      time_slots: entry.time_slots,
+      time_slots: keepHidden(stored.get(String(entry.date).slice(0, 10)), entry.time_slots, (hour) => hidden(String(entry.date).slice(0, 10), hour)),
       is_available: true,
       updated_at: stamp
     });
@@ -791,6 +738,7 @@ const setBulkAvailability = async (req, res) => {
     );
 
   } catch (error) {
+    if (refused(res, error)) return;
     console.error('Set bulk availability error:', error);
     res.status(500).json(
       errorResponse('Internal server error while setting bulk availability')
@@ -943,10 +891,10 @@ const syncGoogleCalendar = async (req, res) => {
     for (let i = 0; i < allDates.length; i += 100) {
       const { data: rows } = await supabaseAdmin
         .from('availability')
-        .select('id, date, time_slots')
+        .select('id, date, time_slots, updated_at')
         .eq('psychologist_id', psychologist_id)
         .in('date', allDates.slice(i, i + 100));
-      (rows || []).forEach((r) => rowsByDate.set(r.date, rowsByDate.has(r.date) ? null : r));
+      (rows || []).forEach((r) => rowsByDate.set(r.date, rowsByDate.has(r.date) ? null : { ...r, read: r }));
     }
     const changedRows = new Map(); // id -> row (its time_slots already updated)
 
@@ -1023,16 +971,17 @@ const syncGoogleCalendar = async (req, res) => {
       }
     });
 
-    // Each changed day written once, with what every event left it.
+    // Each changed day written once, without the hours the events took. An hour that someone else put
+    // into the day meanwhile stays.
     for (const row of changedRows.values()) {
-      // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
-      await supabaseAdmin
-        .from('availability')
-        .update({
-          time_slots: row.time_slots,
-          updated_at: new Date().toISOString()
-        })
-        .eq('id', row.id);
+      const taken = new Set(row.read.time_slots.filter((slot) => !row.time_slots.includes(slot)));
+      try {
+        await changeDay({ psychologistId: psychologist_id, date: row.date, day: row.read }, (day) => (
+          day && day.time_slots.some((slot) => taken.has(slot)) ? { time_slots: day.time_slots.filter((slot) => !taken.has(slot)) } : null));
+      } catch (error) {
+        console.error(`Hours not closed on ${row.date}:`, error.message);
+        errors.push({ event: row.date, error: error.message });
+      }
     }
 
     res.json(

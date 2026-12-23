@@ -145,7 +145,8 @@ describe('setBulkAvailability (POST /api/availability-controller/bulk-set)', () 
   test('with fewer queries: one conflict read and one upsert for any number of dates', async () => {
     seed();
     await call({ psychologist_id: P, availability_data: DATA });
-    expect(count('sessions', 'select')).toBe(1);
+    // One for the conflicts and one for the booked hours that have to stay in their days
+    expect(count('sessions', 'select')).toBe(2);
     expect(count('availability', 'upsert')).toBe(1);
   });
 

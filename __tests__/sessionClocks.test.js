@@ -129,8 +129,10 @@ describe(`a therapist's free times beside Google events (process zone: ${ZONE})`
     expect([from.toISOString(), to.toISOString()]).toEqual(['2027-01-13T18:30:00.000Z', '2027-01-14T18:29:59.000Z']);
     const day = (body.data.availability || body.data).find((d) => d.date === '2027-01-14');
     expect(text).toContain('2027-01-14');
-    expect(day.time_slots).not.toContain('10:00 AM');
-    expect(day.time_slots).toEqual(expect.arrayContaining(['9:00 AM', '11:00 AM', '4:00 AM', '4:00 PM']));
+    // The therapist's own page is given "09:00", the public one "9:00 AM"
+    const times = day.time_slots.map(require('../utils/dayHours').hourOf);
+    expect(times).not.toContain('10:00');
+    expect(times).toEqual(expect.arrayContaining(['09:00', '11:00', '04:00', '16:00']));
   });
 });
 

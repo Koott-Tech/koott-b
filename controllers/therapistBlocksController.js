@@ -25,6 +25,7 @@ const { supabaseAdmin } = require('../config/supabase');
 const { publicMessage } = require('../utils/envelope');
 const { successResponse, errorResponse } = require('../utils/helpers');
 const timeBlockingService = require('../utils/timeBlockingService');
+const { followBlockChange } = require('../utils/defaultAvailabilityService');
 const { normalizeTimeSlotsForStorage, getDateBlocksForPsychologist } = require('../utils/dateBlocksHelper');
 const { normalizeSlotTime, DAYS } = require('../utils/recurringBlocksHelper');
 const { DAY_KEYS, DEFAULT_WORKING_HOURS, slotsForRanges, getWorkingHours } = require('../utils/workingHours');
@@ -143,12 +144,15 @@ const addDateBlock = async (req, res) => {
 
     const { data: existing } = await supabaseAdmin
       .from('psychologist_date_blocks')
-      .select('id, google_calendar_event_id')
+      .select('*')
       .eq('psychologist_id', psychologistId)
       .eq('date', payload.date)
       .maybeSingle();
 
-    if (existing) await removeCalendarEvents(psychologistId, existing);
+    if (existing) {
+      await followBlockChange(psychologistId, { gone: existing, next: payload });
+      await removeCalendarEvents(psychologistId, existing);
+    }
 
     const gcal = await timeBlockingService.createDateBlockCalendarEvent(
       psychologistId,
@@ -187,12 +191,15 @@ const deleteDateBlock = async (req, res) => {
 
     const { data: block } = await supabaseAdmin
       .from('psychologist_date_blocks')
-      .select('id, google_calendar_event_id')
+      .select('*')
       .eq('id', req.params.blockId)
       .eq('psychologist_id', psychologistId)
       .maybeSingle();
 
     if (!block) return res.status(404).json(errorResponse('Block not found'));
+
+    // Hours the day was made without because of this block. While it is there they are not shown.
+    await followBlockChange(psychologistId, { gone: block });
 
     await removeCalendarEvents(psychologistId, block);
 

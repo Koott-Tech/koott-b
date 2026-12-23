@@ -7,7 +7,7 @@
  * this file under both zones (CI does too); plain `npm test` runs it in the machine's zone.
  *
  *   - utils/defaultAvailabilityService.js: setDefaultAvailability (IST today .. today + 21),
- *     addNextDayAvailability (IST today + 21), syncFutureAvailabilityForRecurringBlockDay
+ *     addNextDayAvailability (IST today + 21), followBlockChange
  *     (rows from IST today)
  *   - services/monthlyFinanceSnapshotService.js runDaily: the IST previous month, through its
  *     last day
@@ -80,10 +80,10 @@ describe(`IST clock reads (process zone: ${ZONE})`, () => {
       expect(fake.rows('availability').map((r) => r.date)).toEqual([m.plus21]);
     });
 
-    test('syncFutureAvailabilityForRecurringBlockDay reads rows from IST today', async () => {
+    test('followBlockChange reads rows from IST today', async () => {
       seedTherapist({ availability: [{ id: id(50), psychologist_id: PSY, date: m.plus21, time_slots: ['10:00'] }] });
-      await availability.syncFutureAvailabilityForRecurringBlockDay(PSY, 1, { useDefaultSlots: false });
-      const read = fake.log.find((q) => q.table === 'availability' && q.op === 'select' && q.select === 'id, date, time_slots');
+      await availability.followBlockChange(PSY, { saved: { day_of_week: 1, block_entire_day: true } });
+      const read = fake.log.find((q) => q.table === 'availability' && q.op === 'select' && q.select === '*');
       expect(read.filters).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'gte', col: 'date', val: m.today })]));
     });
 

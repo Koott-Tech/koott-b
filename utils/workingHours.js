@@ -17,7 +17,8 @@ const { getRecurringBlocksForPsychologist, filterSlotsByRecurringBlocks } = requ
 const sessionSlots = require('./sessionSlots');
 const { bookedMinutes } = require('./sessionMeetDuration');
 
-const { recordSlotChanges } = require('./slotEvents');
+const { recordSlotChanges, lastSlotEvents, BY_BLOCK } = require('./slotEvents');
+const { hourOf, hoursOf } = require('./dayHours');
 const DAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const DEFAULT_WORKING_HOURS = {
   days: Object.fromEntries(DAY_KEYS.map((k) => [k, [{ start: '08:00', end: '22:00' }]])),
@@ -213,8 +214,12 @@ async function saveWorkingHours(psychologistId, input) {
   // write (story 12.3, CH-18; was an update and an event write per day).
   const updateGroups = new Map(); // JSON shape -> { time_slots, is_available, days: [{ id, date }] }
   for (const date of dates) {
-    const time_slots = filterSlotsByRecurringBlocks(slotsForDate(psych, date), date, blocks);
-    const is_available = time_slots.length > 0;
+    const week = slotsForDate(psych, date);
+    // A blocked hour is left out, but not taken out (and written down as closed) where the day has it:
+    // it has to be there when the block goes. So a day that is only blocked is no day off either.
+    const had = hoursOf(slotsByDate.get(date));
+    const time_slots = week.filter((slot) => had.has(hourOf(slot)) || filterSlotsByRecurringBlocks([slot], date, blocks).length);
+    const is_available = week.length > 0;
     const id = idByDate.get(date);
     if (id) {
       const key = JSON.stringify([time_slots, is_available]);
@@ -244,6 +249,15 @@ async function saveWorkingHours(psychologistId, input) {
         actor: 'admin',
         source: 'workingHours.saveWorkingHours',
       }));
+    }
+  }
+  // An hour a weekly block took out, and that is no longer in the week, does not come back with the block
+  if (blocks.length) {
+    const last = await lastSlotEvents(psychologistId, dates);
+    for (const date of dates) {
+      const week = hoursOf(slotsForDate(psych, date));
+      const over = [...last].filter(([key, e]) => key.startsWith(`${date} `) && e.source === BY_BLOCK && e.event === 'closed' && !week.has(key.slice(11))).map(([key]) => key.slice(11));
+      if (over.length) changes.push({ psychologistId, date, before: over, after: [], actor: 'admin', source: 'workingHours.saveWorkingHours' });
     }
   }
   if (changes.length) await recordSlotChanges(changes);
