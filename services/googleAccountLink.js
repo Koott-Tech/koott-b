@@ -20,9 +20,18 @@
  *      to the subject, once: the first link by the confirmed Google email.
  *   4. no account with that email: a new client.
  *
+ * With GOOGLE_SIGN_IN=direct (parallel AWS story 4.1; the identity then says googleRunsEmail) step 2
+ * cannot occur, and step 3 is stricter: the stored email may be in any letter case, two accounts with
+ * it are refused, and so is a first link when Google does not run the address itself, because
+ * somebody else may own it by now. That client links from inside the account instead:
+ *
+ *   const match = await matchForLink(db, userId, identity);   // the same shape: { refused } or a match
+ *
  * Precedence, as the email login: psychologists, then users, then clients. Writes are
  * conditional (`google_id` still what was read), so a subject is stored once.
  */
+
+const { rowsWithEmail } = require('./accountPasswords');
 
 const norm = (e) => (typeof e === 'string' ? e.trim().toLowerCase() : '');
 
@@ -91,6 +100,35 @@ function settle(match, identity, from, previous) {
   return { ...match, link: needs ? { from, previous } : null };
 }
 
+/** Step 3 of a direct sign-in: the account with this confirmed email, for its first link. */
+async function byConfirmedEmail(db, identity, email) {
+  const [psychologists, users, clients] = await Promise.all(['psychologists', 'users', 'clients'].map((t) => rowsWithEmail(t, email)));
+  const found = psychologists.length ? psychologists : users;
+  if (!found.length && !clients.length) return { none: true };
+  const [row] = found;
+  const accountId = (row || clients[0]).id;
+  // Linked in the moment since step 1: the same person on another device.
+  const linkedNow = row && row.google_id === String(identity.subject);
+  if (!identity.googleRunsEmail && !linkedNow) return { refused: 'email-not-run-by-google', accountId };
+  if (!row) return { none: true }; // only a contact holds it: a new account, as before (4.2 joins them)
+  if (found.length > 1) return { refused: 'email-on-several-accounts', accountId };
+  const kind = psychologists.length ? 'psychologist' : 'user';
+  return settle({ kind, row, clientRow: kind === 'user' ? await clientOfUser(db, row) : null }, identity, 'email', null);
+}
+
+/** The signed-in client's own account, when this Google identity may be linked to it. */
+async function matchForLink(db, userId, identity) {
+  const refused = (reason) => ({ refused: reason, accountId: userId });
+  const [row] = await rowsWhere(db, 'users', 'id', userId);
+  if (!row || row.role !== 'client') return refused('link-not-a-client');
+  const clients = await rowsWhere(db, 'clients', 'user_id', userId);
+  if (row.google_id || clients.some((c) => c.google_id)) return refused('link-account-has-a-google-id');
+  if (norm(row.email) !== identity.email) return refused('link-another-email');
+  const holders = await Promise.all(['psychologists', 'users', 'clients'].map((t) => rowsWhere(db, t, 'google_id', String(identity.subject))));
+  if (holders.some((rows) => rows.length)) return refused('link-google-id-on-another-account');
+  return { kind: 'user', row, clientRow: clients[0] || null, link: { from: 'account', previous: null } };
+}
+
 async function findGoogleAccount(db, identity) {
   const email = norm(identity.email);
 
@@ -106,6 +144,7 @@ async function findGoogleAccount(db, identity) {
   }
 
   // 3. By email: today's account (a therapist, else a users row).
+  if (typeof identity.googleRunsEmail === 'boolean') return byConfirmedEmail(db, identity, email);
   const [psychologist] = await rowsWhere(db, 'psychologists', 'email', email);
   let found = psychologist ? { kind: 'psychologist', row: psychologist, clientRow: null } : null;
   if (!found) {
@@ -136,6 +175,9 @@ async function linkGoogleAccount(db, match, identity, { picture } = {}) {
   const subject = String(identity.subject);
   const { link } = match;
   const stillWas = (q, previous) => (previous == null ? q.is('google_id', null) : q.eq('google_id', previous));
+  // Chosen by its email (always so with the direct sign-in): staff may give the account another one
+  // between the read and the write, and the old mailbox must not open it then.
+  const sameEmail = (q) => (typeof identity.googleRunsEmail === 'boolean' ? q.eq('email', match.row.email) : q);
 
   if (match.kind === 'old-client') {
     const { clientRow } = match;
@@ -163,7 +205,7 @@ async function linkGoogleAccount(db, match, identity, { picture } = {}) {
   const own = match.row.google_id || null;
   if (link && own !== subject) {
     const { data: written, error } = await stillWas(
-      db.from(table).update({ google_id: subject }).eq('id', match.row.id), own,
+      sameEmail(db.from(table).update({ google_id: subject }).eq('id', match.row.id)), own,
     ).select('id');
     // Someone else linked it between the read and the write: not this person's to take.
     if (error || !Array.isArray(written) || written.length !== 1) throw new LinkChanged();
@@ -180,4 +222,4 @@ async function linkGoogleAccount(db, match, identity, { picture } = {}) {
   return { row: { ...match.row, google_id: subject }, clientRow };
 }
 
-module.exports = { findGoogleAccount, linkGoogleAccount, LinkChanged };
+module.exports = { findGoogleAccount, matchForLink, linkGoogleAccount, LinkChanged };

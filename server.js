@@ -404,6 +404,10 @@ app.use('/api/files', require('./routes/files'));
 const security = require('./middleware/security');
 app.post('/api/auth/forgot-password', passwordResetLimiter);
 app.post('/api/auth/reset-password', security.createResetLinkAddressLimiter(), security.createResetLinkLimiter(), security.createPasswordResetLimiter());
+// Google sign-in without Supabase: counts of its own per address (parallel AWS story 4.1).
+const googleLimiters = security.createGoogleLimiters();
+app.post('/api/auth/google/start', googleLimiters.start);
+app.post('/api/auth/google-login', googleLimiters.exchange);
 // Uploads: 10 failed uploads per hour per IP (successes do not count: staff upload many
 // files from one office). Every route that takes a file (story 12.2, requirement 4).
 const UPLOAD_PATHS = [

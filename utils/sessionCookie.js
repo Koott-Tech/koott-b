@@ -28,14 +28,17 @@ const STAFF_SESSION_MS = 12 * 60 * 60 * 1000;
 /** Every role but `client` is staff for the session's life, therapists included (SB-17). */
 const sessionLifeMs = (role) => (role === 'client' ? CLIENT_SESSION_MS : STAFF_SESSION_MS);
 
+/** Spaces and tabs only, as browsers do. trim() also drops a byte like A0, and `\xa0__Host-x` is another cookie, one that a sister site may set. */
+const trimmed = (text) => text.replace(/^[ \t]+|[ \t]+$/g, '');
+
 /** One cookie's value from the Cookie header, or null. The first one of that name wins. */
 function readCookie(req, name = COOKIE_NAME) {
   const header = req && req.headers && req.headers.cookie;
   if (typeof header !== 'string' || !header) return null;
   for (const part of header.split(';')) {
     const eq = part.indexOf('=');
-    if (eq < 0 || part.slice(0, eq).trim() !== name) continue;
-    let value = part.slice(eq + 1).trim();
+    if (eq < 0 || trimmed(part.slice(0, eq)) !== name) continue;
+    let value = trimmed(part.slice(eq + 1));
     if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) value = value.slice(1, -1);
     try { value = decodeURIComponent(value); } catch (_) { /* not percent-encoded: keep it */ }
     return value || null;

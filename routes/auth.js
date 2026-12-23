@@ -10,6 +10,7 @@ const {
 // Public routes
 router.post('/register/client', validateClientRegistration, authController.register); // Only clients can register
 router.post('/login', validateUserLogin, authController.login);
+router.post('/google/start', require('../controllers/googleSignInController').start); // GOOGLE_SIGN_IN=direct; else 503
 router.post('/google-login', authController.googleLogin); // Google OAuth login
 router.post('/forgot-password', authController.sendPasswordResetOTP); // Send password reset OTP
 router.post('/reset-password', authController.resetPassword); // Reset password with OTP

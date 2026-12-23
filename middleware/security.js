@@ -100,6 +100,33 @@ const createResetLinkLimiter = () => rateLimit({ ...RESET_LINK_LIMIT, ...resetLi
 const createResetLinkAddressLimiter = () => rateLimit({ ...RESET_LINK_ADDRESS_LIMIT, ...resetLimit, keyGenerator: (req) => `password-reset-links-${clientIp(req)}` });
 
 /**
+ * Google sign-in with GOOGLE_SIGN_IN=direct (parallel AWS story 4.1): its two calls carry no email, so
+ * each address has counts of its own, per 15 minutes. An `email` in the body changes nothing. An office
+ * of 30 people signs in at once and makes some mistakes; a stranger's junk codes, each three rows in the
+ * database, stop at 60. Refusals and successes count apart. server.js mounts them on the routes. With
+ * the setting off they count nothing, and authLimiter below counts as it always has.
+ */
+const GOOGLE_LIMIT = Object.freeze({ starts: 120, refused: 60, signedIn: 120 });
+const TOO_MANY_SIGN_INS = Object.freeze({
+  error: 'Too many authentication attempts',
+  message: 'Too many login attempts. Please try again in 15 minutes.',
+  retryAfter: '15 minutes'
+});
+const googleDirect = () => env.GOOGLE_SIGN_IN === 'direct';
+const createGoogleLimiters = () => {
+  const limiter = (kind, more) => rateLimit({
+    windowMs: 15 * 60 * 1000, max: GOOGLE_LIMIT[kind], message: TOO_MANY_SIGN_INS, standardHeaders: true, legacyHeaders: false,
+    skip: () => !googleDirect(), keyGenerator: (req) => `google-${kind}-${clientIp(req)}`, ...more,
+  });
+  return {
+    start: [limiter('starts')],
+    exchange: [limiter('signedIn', { skipFailedRequests: true }), limiter('refused', { skipSuccessfulRequests: true })],
+  };
+};
+/** Counted by the limiters above, not by authLimiter. Written any other way, a path counts in both. */
+const countedAsGoogle = (req) => googleDirect() && ['/api/auth/google/start', '/api/auth/google-login'].includes(`${req.baseUrl}${req.path}`);
+
+/**
  * POST /api/auth/forgot-password and /api/auth/reset-password (story 12.2, requirement 4; SB-18):
  * 3 per hour per address and IP, every request counted. forgot-password always answers 200 (it
  * never says whether an account exists), so a limit that skipped successes never limited it.
@@ -193,11 +220,7 @@ const createRateLimiters = () => {
   const authLimiter = rateLimit({
     windowMs: 15 * 60 * 1000, // 15 minutes
     max: 5, // Only 5 login attempts per 15 minutes
-    message: {
-      error: 'Too many authentication attempts',
-      message: 'Too many login attempts. Please try again in 15 minutes.',
-      retryAfter: '15 minutes'
-    },
+    message: TOO_MANY_SIGN_INS,
     standardHeaders: true,
     legacyHeaders: false,
     skipSuccessfulRequests: true,
@@ -206,7 +229,7 @@ const createRateLimiters = () => {
     // every visitor, so five expired cookies must not lock staff out (story 10.3).
     // "Forgot password" and the reset have their own, stricter counts, above: five wrong passwords
     // must not close the way back, nor five refused codes the sign-in (story 5.10).
-    skip: (req) => req.method === 'GET' || ['/api/auth/forgot-password', '/api/auth/reset-password'].includes(`${req.baseUrl}${req.path}`),
+    skip: (req) => req.method === 'GET' || ['/api/auth/forgot-password', '/api/auth/reset-password'].includes(`${req.baseUrl}${req.path}`) || countedAsGoogle(req),
     keyGenerator: (req) => {
       return `auth-${clientIp(req)}-${req.body?.email || 'unknown'}`;
     }
@@ -347,6 +370,8 @@ module.exports = {
   createAssessmentLimiter,
   createPasswordResetLimiter,
   createResetLinkLimiter,
+  GOOGLE_LIMIT,
+  createGoogleLimiters,
   createResetLinkAddressLimiter,
   createSlowDown,
   memoryMonitor,

@@ -54,6 +54,16 @@ async function succeeded(key, address = null) {
   if (error) logger.warn({ event: 'auth.limit-not-cleared', code: error.code }, 'Sign-in limit not cleared');
 }
 
+/**
+ * True for the first caller with this value, false for every later one until `ms` have passed, over
+ * every koott-b process: the same count with room for one. Throws when it could not be counted.
+ */
+async function firstUse(kind, value, ms) {
+  const { data, error } = await supabaseAdmin.rpc('sign_in_try', { p_account: hashed(kind, value), p_account_max: 1, p_account_ms: ms });
+  if (error || !data) throw Object.assign(new Error('One-time use could not be checked (is migration 0065 applied?)'), { code: error && error.code });
+  return !data.blocked;
+}
+
 const minutesUntil = (until) => Math.max(1, Math.ceil((until.getTime() - Date.now()) / 60000));
 
-module.exports = { PER_ACCOUNT, PER_ADDRESS, accountKey, changeKey: (id) => hashed('change', String(id)), begin, succeeded, minutesUntil };
+module.exports = { PER_ACCOUNT, PER_ADDRESS, accountKey, changeKey: (id) => hashed('change', String(id)), begin, succeeded, firstUse, minutesUntil };

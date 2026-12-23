@@ -18,6 +18,14 @@
  * Which check runs is chosen from the token's unverified issuer claim; only the check itself
  * decides whether the token is good.
  *
+ * With GOOGLE_SIGN_IN=direct (parallel AWS story 4.1) neither is accepted. koott-b then trades the
+ * code Google sent back for the ID token itself:
+ *
+ *   const id = await verifyGoogleCode({ code, codeVerifier, redirectUri, nonce });
+ *   // the same, and googleRunsEmail: does Google itself run this address?
+ *
+ * It uses the sign-in client only (GOOGLE_SIGN_IN_CLIENT_ID), never the one for calendars and Meet.
+ *
  * `subject` is the Google account id (the ID token's `sub`; through Supabase, the Google
  * identity's id). Accounts are linked by it (story 10.4).
  * `supabaseUserId` is the Supabase user id (null for a Google ID token): the only way an old
@@ -130,6 +138,100 @@ async function fromSupabaseToken(token) {
   };
 }
 
+const TOKEN_URL = 'https://oauth2.googleapis.com/token';
+const GOOGLE_WAIT_MS = 10 * 1000;
+const GOOGLE_ANSWER_MAX = 64 * 1024; // its real answers are a few KB
+
+/** The sign-in client { id, secret }, or null unless GOOGLE_SIGN_IN is direct and both are set. */
+function directClient() {
+  if (env.GOOGLE_SIGN_IN !== 'direct') return null;
+  const [id, secret] = [env.GOOGLE_SIGN_IN_CLIENT_ID, env.GOOGLE_SIGN_IN_CLIENT_SECRET];
+  return id && secret ? { id, secret } : null;
+}
+
+/**
+ * fetch for Google's two addresses: no redirect is followed, all of it within ten seconds, and reading
+ * stops (and the connection ends) at 64 KB, counted as unpacked, so many large answers fill no memory.
+ */
+async function askGoogle(address, init) {
+  const res = await fetch(address, { ...init, redirect: 'error', signal: AbortSignal.timeout(GOOGLE_WAIT_MS) });
+  const parts = [];
+  let size = 0;
+  for await (const part of res.body || []) {
+    size += part.length;
+    if (size > GOOGLE_ANSWER_MAX) throw new Error('too large'); // leaving the loop cancels the answer
+    parts.push(part);
+  }
+  return new Response(size ? Buffer.concat(parts) : null, { status: res.status, headers: res.headers });
+}
+
+/** Google's ID token for a code. No error from here carries what was sent or answered. */
+async function idTokenFor({ code, codeVerifier, redirectUri }, client) {
+  let answer;
+  try {
+    const res = await askGoogle(TOKEN_URL, {
+      method: 'POST',
+      headers: { accept: 'application/json' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code', code, code_verifier: codeVerifier, redirect_uri: redirectUri, client_id: client.id, client_secret: client.secret,
+      }),
+    });
+    if (res.status >= 500) throw new Error('down');
+    answer = res.ok ? await res.json() : null;
+  } catch {
+    throw new IdentityError('invalid', 'google-unreachable');
+  }
+  if (!answer || typeof answer.id_token !== 'string') throw new IdentityError('invalid', 'google-refused-code');
+  return answer.id_token;
+}
+
+let checker = null; // one for the process: it keeps Google's public keys for as long as Google says
+function idTokenChecker() {
+  if (!checker) {
+    const { OAuth2Client } = require('google-auth-library');
+    checker = new OAuth2Client({ transporterOptions: { timeout: GOOGLE_WAIT_MS, fetchImplementation: askGoogle } });
+  }
+  return checker;
+}
+
+/**
+ * Does Google itself run this address, so that its word proves who owns it today? A Gmail address,
+ * or one in the company domain that Google names (`hd`). For any other address Google only knows
+ * that somebody once confirmed it.
+ */
+function runByGoogle(email, hd) {
+  const domain = email ? email.slice(email.lastIndexOf('@') + 1) : '';
+  return domain === 'gmail.com' || (typeof hd === 'string' && hd !== '' && hd.toLowerCase() === domain);
+}
+
+/** The person behind a code that Google sent back to this sign-in attempt; see the header. */
+async function verifyGoogleCode({ code, codeVerifier, redirectUri, nonce }) {
+  const client = directClient();
+  if (!client) throw new IdentityError('unavailable', 'no-client');
+  const idToken = await idTokenFor({ code, codeVerifier, redirectUri }, client);
+  let claims;
+  try {
+    // Signature, issuer, audience and time.
+    claims = (await idTokenChecker().verifyIdToken({ idToken, audience: client.id })).getPayload();
+  } catch {
+    throw new IdentityError('invalid', 'google-id-token');
+  }
+  if (!nonce || claims.nonce !== nonce) throw new IdentityError('invalid', 'nonce');
+  if (!claims.sub) throw new IdentityError('invalid', 'no-subject');
+  const email = normEmail(claims.email);
+  if (!email) throw new IdentityError('invalid', 'no-email');
+  if (claims.email_verified !== true && claims.email_verified !== 'true') throw new IdentityError('invalid', 'email-unverified');
+  return {
+    provider: 'google',
+    subject: String(claims.sub),
+    email,
+    emailVerified: true,
+    googleRunsEmail: runByGoogle(email, claims.hd),
+    supabaseUserId: null,
+    profile: { name: claims.name || null, picture: claims.picture || null },
+  };
+}
+
 /** Verify a Supabase (Google) access token or a Google ID token; see the header. */
 async function verifyGoogleIdentity(token) {
   if (typeof token !== 'string' || !token.trim()) throw new IdentityError('invalid', 'missing');
@@ -142,4 +244,4 @@ async function verifyGoogleIdentity(token) {
   return identity;
 }
 
-module.exports = { verifyGoogleIdentity, IdentityError };
+module.exports = { verifyGoogleIdentity, verifyGoogleCode, directClient, IdentityError };

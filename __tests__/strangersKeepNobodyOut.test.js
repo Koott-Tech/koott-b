@@ -114,6 +114,15 @@ describe.each(CASES)('%s, a stranger comes by %s', (kind, way) => {
   });
 });
 
+test('an old client row counts as a sign-in only with a password and without a login of its own', async () => {
+  const email = 'owner_o@e2e.test';
+  const only = async (more) => { fake.reset({ users: [], psychologists: [], clients: [{ id: uuid(1), email, first_name: 'Test', user_id: null, password_hash: HASH, created_at: OLD, ...more }] }); return passwords.findSignInAccount(email); };
+  expect((await only()).row.id).toBe(uuid(1));
+  expect(await only({ password_hash: null })).toBeNull();
+  expect(await only({ user_id: uuid(2) })).toBeNull();
+  expect((await login(email, OWN)).status).toBe(401);
+});
+
 describe('a stranger with a client login under a therapist\'s email', () => {
   test.each(['sign-up', 'booking', 'manual booking', 'lead'])('by %s: made as before, and it opens nothing of the therapist\'s', async (way) => {
     ownerWith('therapist', 'owner_t@e2e.test');

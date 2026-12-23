@@ -39,6 +39,7 @@ const NOTICE_LIMIT = 10 * MB; // a compressed notice of Razorpay's, opened
 const PUBLIC_ROUTES = Object.freeze([
   { path: '/api/auth/register/client' },
   { path: '/api/auth/login' },
+  { path: '/api/auth/google/start' },
   { path: '/api/auth/google-login' },
   { path: '/api/auth/forgot-password' },
   { path: '/api/auth/reset-password' },

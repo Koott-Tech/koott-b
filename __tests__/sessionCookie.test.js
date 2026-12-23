@@ -279,6 +279,12 @@ describe('requirement 3: the API reads the cookie, then the header', () => {
     expect(sessionCookie.readCookie(r('koott_session=a%2Eb'))).toBe('a.b');
     expect(sessionCookie.readCookie(r('koott_session='))).toBeNull();
     expect(sessionCookie.readCookie(r(undefined))).toBeNull();
+    expect(sessionCookie.readCookie(r('a=1; \t koott_session \t= abc \t;b=2'))).toBe('abc');
+    // Only spaces and tabs are not part of a name: these are other cookies, which a sister site may set.
+    for (const c of ['\xa0', '\ufeff', '\v', '\f', '\u2003']) {
+      expect(sessionCookie.readCookie(r(`${c}koott_session=planted; koott_session=mine`))).toBe('mine');
+      expect(sessionCookie.readCookie(r(`koott_session${c}=planted`))).toBeNull();
+    }
     expect(sessionCookie.sessionToken({ headers: { authorization: 'Bearer h.t.x' } })).toBe('h.t.x');
     expect(sessionCookie.sessionToken({ headers: { authorization: 'Bearer h.t.x', cookie: 'koott_session=c.k.y' } })).toBe('c.k.y');
     const pkg = require('../package.json');

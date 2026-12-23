@@ -5,6 +5,7 @@
  *   findSignInAccount(email)          { table, row } the sign-in reads for this email, or null:
  *                                     psychologists, else users, else a client row from before
  *                                     that has no login of its own
+ *   rowsWithEmail(table, email)       the rows whose stored email is this one (lower case), in any letter case
  *   accountOf(role, id)               { table, row } of a signed-in person
  *   checkPassword(account, typed)     { ok, known }. The same work for every account, with or
  *                                     without a password, and for none. known: the typed password
@@ -53,18 +54,21 @@ function storedForms(email) {
 }
 
 /**
- * The rows of `table` for this email, one list per form (storedForms). All forms are asked for at once,
- * so an address without an account costs no more questions than one with. `ilike` finds any letter
- * case, and reads % _ and * as "anything". % and _ are escaped; for * PostgREST has no escape, so it is
- * asked for as any one letter. The answer is compared again here: only the email itself ever counts.
+ * The rows of `table` whose stored email is `email` (lower case), in any letter case. `ilike` finds any
+ * letter case, and reads % _ and * as "anything". % and _ are escaped; for * PostgREST has no escape, so
+ * it is asked for as any one letter. The answer is compared again here: only the email itself ever counts.
  */
+async function rowsWithEmail(table, email) {
+  const { data, error } = await supabaseAdmin.from(table).select('*')
+    .ilike('email', email.replace(/[\\%_]/g, '\\$&').replace(/\*/g, '_')).limit(20);
+  if (error) throw Object.assign(new Error(`Account lookup failed (${table})`), { code: error.code });
+  return (data || []).filter((r) => sameText(r.email, email));
+}
+
+/** The rows that a sign-in reads, one list per form (storedForms). All forms are asked for at once, so an address without an account costs no more questions than one with. */
 async function rowsByEmail(table, forms) {
-  const found = await Promise.all(forms.map((form) => supabaseAdmin.from(table).select('*')
-    .ilike('email', form.replace(/[\\%_]/g, '\\$&').replace(/\*/g, '_')).limit(20)));
-  const failed = found.find((r) => r.error);
-  if (failed) throw Object.assign(new Error(`Account lookup failed (${table})`), { code: failed.error.code });
-  return forms.map((form, i) => (found[i].data || [])
-    .filter((r) => sameText(r.email, form) && (table !== 'clients' || (!r.user_id && r.password_hash))));
+  const found = await Promise.all(forms.map((form) => rowsWithEmail(table, form)));
+  return found.map((rows) => rows.filter((r) => table !== 'clients' || (!r.user_id && r.password_hash)));
 }
 
 /** Of rows that differ in letter case only, the one that was there first: a later one is no reason to keep its owner out. */
@@ -315,6 +319,7 @@ async function reportSetup() {
 
 module.exports = {
   findSignInAccount,
+  rowsWithEmail,
   accountById,
   accountOf,
   checkPassword,

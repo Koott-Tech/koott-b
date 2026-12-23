@@ -122,6 +122,10 @@ const SETTINGS = Object.freeze([
   S('Sign-in', 'KNOWN_PASSWORD_RULES', 'json', { secret: true, check: (raw) => parseRules(raw).problem, doc: 'The passwords koott-b does not accept, as JSON: one list, or lists under therapists, clients, staff and everyone (utils/knownPasswords). An account with one sets a new password by email. Required when KOOTT_ENV is staging or production' }),
   S('Sign-in', 'SESSION_COOKIE_DOMAIN', 'string', { doc: 'Domain of the koott_session cookie, so the site and its API share it (demo: koott-demo.duckdns.org; production: the site\'s own domain). Unset: host-only, as on a laptop' }),
   S('Sign-in', 'FRONTEND_GOOGLE_CLIENT_ID', 'string', { doc: 'Google OAuth client id koott-f signs in with (checks Google ID tokens); unset: GOOGLE_CLIENT_ID' }),
+  S('Sign-in', 'GOOGLE_SIGN_IN', 'enum', { default: 'supabase', values: ['supabase', 'direct'], doc: 'How "Continue with Google" works: supabase = through Supabase, as before; direct = koott-b asks Google itself, and no Supabase token signs in. direct needs the three settings below' }),
+  S('Sign-in', 'GOOGLE_SIGN_IN_CLIENT_ID', 'string', { doc: 'Google OAuth client id for signing in, with GOOGLE_SIGN_IN=direct only. A client of its own: never the one for calendars and Meet, and nothing stands in for it' }),
+  S('Sign-in', 'GOOGLE_SIGN_IN_CLIENT_SECRET', 'string', { secret: true, doc: 'Secret of GOOGLE_SIGN_IN_CLIENT_ID' }),
+  S('Sign-in', 'GOOGLE_SIGN_IN_RETURN_URLS', 'list', { doc: 'Comma-separated pages Google may send people back to, each written exactly as at Google: <site>/auth/callback. Nothing else is accepted, and no entry stands for several' }),
   S('Sign-in', 'REQUEST_SIGNING_SECRET', 'string', { secret: true, doc: 'Signs critical requests (middleware/requestSigning); required in production by that middleware' }),
   S('Sign-in', 'DEBUG_AUTH', 'flag', { default: false, doc: 'on (development only): log the auth middleware steps' }),
 
@@ -560,6 +564,28 @@ function knownPasswordProblems(source = process.env) {
   return [{ name: 'KNOWN_PASSWORD_RULES', problem: 'required when KOOTT_ENV is staging or production, not set' }];
 }
 
+/** One exact page: https (http on this machine only), written as a browser writes it, nothing after the path. */
+function isExactPage(raw) {
+  let u;
+  try { u = new URL(raw); } catch (_) { return false; }
+  const here = LOCAL_HOSTS.includes(u.hostname) || u.hostname.endsWith('.localhost');
+  return u.href === raw && raw === `${u.origin}${u.pathname}` && !raw.includes('*')
+    && (u.protocol === 'https:' || (u.protocol === 'http:' && here));
+}
+
+/** Signing in at Google directly needs its own client and its return pages (parallel AWS story 4.1). Never a value. */
+function googleSignInProblems(source = process.env) {
+  if (read('GOOGLE_SIGN_IN', source) !== 'direct') return [];
+  const problems = ['GOOGLE_SIGN_IN_CLIENT_ID', 'GOOGLE_SIGN_IN_CLIENT_SECRET', 'GOOGLE_SIGN_IN_RETURN_URLS']
+    .filter((name) => isUnset(source[name]))
+    .map((name) => ({ name, problem: 'required when GOOGLE_SIGN_IN is direct, not set' }));
+  const pages = read('GOOGLE_SIGN_IN_RETURN_URLS', source);
+  if (pages && !(pages.length && pages.every(isExactPage))) {
+    problems.push({ name: 'GOOGLE_SIGN_IN_RETURN_URLS', problem: 'takes exact pages only: https (http on this machine), no *, nothing after the path' });
+  }
+  return problems;
+}
+
 /** Every missing or invalid setting, and everything the guards refuse. */
 function check(source = process.env) {
   const problems = [];
@@ -576,7 +602,7 @@ function check(source = process.env) {
   if (!(read('LOCAL_SERVICE_HOSTS', source) || []).every(isServiceName)) {
     problems.push({ name: 'LOCAL_SERVICE_HOSTS', problem: 'takes container names only: one word each, no dots, no IP addresses' });
   }
-  return problems.concat(missingKeyProblems(source), knownPasswordProblems(source), dataProblems(source), bypassProblems(source));
+  return problems.concat(missingKeyProblems(source), knownPasswordProblems(source), googleSignInProblems(source), dataProblems(source), bypassProblems(source));
 }
 
 /** One line naming every problem (names and reasons only, never a value). */
