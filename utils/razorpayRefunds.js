@@ -12,6 +12,7 @@
  *   settle(refund, requestId)          writes down what Razorpay says (0063, settle_refund)
  *   settleFromList(request)            looks for this request's refund in Razorpay's list
  *   checkOpenRefunds()                 the job: every refund still waiting for an answer
+ *   failedRefundsDone(request)         closes Operations' task for a refund that failed after it was sent
  *   notReached(e)                      Razorpay could not be asked, or does not know the payment
  *
  * What goes back without anybody pressing Refund (mayGoByItself): a payment whose time was taken
@@ -72,25 +73,46 @@ async function sendRefund(rzp, razorpayPaymentId, body, key) {
 const inr = (n) => `₹${Number(n || 0).toLocaleString('en-IN')}`;
 const nowIso = () => new Date().toISOString();
 
-/** One task for Finance; the same auto_key makes no second one. Never throws: false when it was not written. */
-async function financeTask(fields) {
+/** One task for a team; the same auto_key makes no second one. Never throws: false when it was not written. */
+async function teamTask(name, fields) {
   try {
-    const team = await require('./people').teamByName('Finance');
+    const team = await require('./people').teamByName(name);
     await require('../controllers/tasksController').createTask({ assignee_type: 'team', assignee_id: team.id, priority: 'high', ...fields }, { type: 'system' });
     return true;
   } catch (e) { console.warn('refunds: no task', fields.auto_key, e.message); return false; }
 }
+const financeTask = (fields) => teamTask('Finance', fields);
+
+/**
+ * Razorpay took a refund and could not complete it later. Koott told the client that somebody writes
+ * to them, so Operations, who handle refund requests, get one task per refund number.
+ */
+const failedRefundTask = (r, amount) => {
+  const { clientRef } = require('../controllers/refundsController');
+  return teamTask('Operations', {
+    title: `A refund failed: send it again and write to the client${r.client_id ? ` (${clientRef(r.client_id)})` : ''}, ${inr(amount || r.amount_suggested)}`,
+    details: `Razorpay could not complete refund ${r.razorpay_refund_id}. The client read that we will write to them. Open the refund request, send it again or record how it was refunded, and tell the client.`,
+    link_type: 'url', link_url: `/admin/bookings?refund=${r.id}`, link_label: 'Refund request', auto_key: `refund-failed:${r.id}:${r.razorpay_refund_id}`,
+  });
+};
+
+/** The request is refunded or refused: nothing is left to do for the refunds of it that failed. */
+const failedRefundsDone = (r) => supabaseAdmin.from('tasks').update({ status: 'done', completed_at: nowIso(), updated_at: nowIso() })
+  .like('auto_key', `refund-failed:${r.id}:%`).not('status', 'in', '(done,cancelled)').then(() => {}, () => {});
 
 /**
  * What follows once: the client's email when a refund of a cancelled session is on its way,
- * the staff task closed, or a task for a refund that no longer fits its request.
+ * the staff task closed, or a task for a refund that failed or no longer fits its request.
  */
-async function afterSettling(out) {
+async function afterSettling(out, amount) {
   const r = out.request;
   if (['processing', 'refunded'].includes(r.status) && r.session_id) {
     await supabaseAdmin.from('tasks').update({ status: 'done', completed_at: nowIso(), updated_at: nowIso() })
       .eq('auto_key', `refund:${r.session_id}`).not('status', 'in', '(done,cancelled)').then(() => {}, () => {});
   }
+  if (r.status === 'refunded') await failedRefundsDone(r);
+  // Told again it is 'known', so this comes once. Not when 'rejected': an extra refund that needs nobody.
+  if (out.what === 'failed' && r.status === 'failed') await failedRefundTask(r, amount);
   if (!out.first) return;
   if (out.what === 'request' && r.session_id) {
     const { tellClient, esc } = require('../controllers/refundsController');
@@ -117,7 +139,7 @@ async function settle(refund, requestId = refund.request_id) {
   if (error) throw error;
   if (!data) throw new Error('settle_refund gave no answer (migration 0063)');
   if (!data.ok) return null;
-  await afterSettling(data);
+  await afterSettling(data, refund.amount);
   return data;
 }
 
@@ -196,6 +218,11 @@ async function checkOpenRefunds() {
       console.warn('refund-check: not sent', r.id, e?.message);
     }
   }
+  // The program stopped between the notice and its task: the task is made now (one per refund number).
+  const { data: failed, error: failedError } = await supabaseAdmin.from('refund_requests').select('*')
+    .eq('status', 'failed').eq('razorpay_status', 'failed').gte('updated_at', new Date(Date.now() - 3 * 864e5).toISOString()).limit(100);
+  if (failedError) throw failedError;
+  for (const r of failed || []) if (r.razorpay_refund_id) await failedRefundTask(r);
   result.finished = await finishByHand();
   return result;
 }
@@ -228,4 +255,4 @@ async function finishByHand() {
   return n;
 }
 
-module.exports = { notReached, mayGoByItself, financeTask, refundsAtRazorpay, isClearNo, sendRefund, settle, settleFromList, checkOpenRefunds, isUnclear, isSlotRefund, seen, NOT_SENT_HOURS, CUT_OFF_MS };
+module.exports = { notReached, mayGoByItself, financeTask, failedRefundsDone, refundsAtRazorpay, isClearNo, sendRefund, settle, settleFromList, checkOpenRefunds, isUnclear, isSlotRefund, seen, NOT_SENT_HOURS, CUT_OFF_MS };

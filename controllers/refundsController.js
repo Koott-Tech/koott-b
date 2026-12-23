@@ -34,7 +34,7 @@ const { personOf, UUID_RE } = require('../utils/staffRoles');
 const { key, namesFor, isMissingTable } = require('../utils/people');
 const { rupees } = require('../utils/refunds');
 const { cancelSessionCore, LIVE } = require('../utils/sessionCancel');
-const { refundsAtRazorpay, isClearNo, sendRefund, settle, settleFromList, isUnclear, isSlotRefund, mayGoByItself, notReached, financeTask, seen, NOT_SENT_HOURS } = require('../utils/razorpayRefunds');
+const { refundsAtRazorpay, isClearNo, sendRefund, settle, settleFromList, isUnclear, isSlotRefund, mayGoByItself, notReached, financeTask, failedRefundsDone, seen, NOT_SENT_HOURS } = require('../utils/razorpayRefunds');
 
 const NOT_READY = 'Refund requests need backend/supabase/RUN_PENDING_0023.sql to be run in Supabase.';
 const ok = (res, data, status = 200) => res.status(status).json({ success: true, data });
@@ -376,6 +376,7 @@ async function cancelOnly(req, res) {
       .eq('id', r.id).in('status', ['pending', 'failed']).select('*');
     if (error) return handle(res, error, 'update the request');
     if (!data || !data.length) return fail(res, 409, 'This request was already handled.');
+    await failedRefundsDone(r);
     await tellClient(r.client_id, 'Your Koott session is cancelled',
       `<p>Your session has been cancelled as you asked. As it was within 24 hours of the session, it is not refunded.</p><p>${esc(note)}</p>`);
     return ok(res, { request: data[0] });
@@ -398,6 +399,7 @@ async function reject(req, res) {
       .eq('id', r.id).in('status', ['pending', 'failed']).select('*');
     if (error) return handle(res, error, 'update the request');
     if (!data || !data.length) return fail(res, 409, 'This request was already handled.');
+    await failedRefundsDone(r);
     if (keep) {
       await tellClient(r.client_id, 'About your cancellation request',
         `<p>We could not cancel this session, so it stays booked.</p><p>${esc(note)}</p><p>Reply to this email or message us if you have any questions.</p>`);
@@ -445,6 +447,7 @@ async function manual(req, res) {
     if (!claim) await claimIt();
     if (!claim.ok) return fail(res, claim.status, claim.status === 409 ? 'This request was already handled.' : claim.message);
     await payment(r, outside);
+    await failedRefundsDone(r);
     if (r.session_id) {
       const now = new Date().toISOString();
       await supabaseAdmin.from('tasks').update({ status: 'done', completed_at: now, updated_at: now })
@@ -561,4 +564,4 @@ async function packageSentBack(paid) {
   return true;
 }
 
-module.exports = { count, list, refund, cancelOnly, reject, manual, check, refundWebhook, packageSentBack, executeRefund, tellClient, esc };
+module.exports = { count, list, refund, cancelOnly, reject, manual, check, refundWebhook, packageSentBack, executeRefund, tellClient, esc, clientRef };

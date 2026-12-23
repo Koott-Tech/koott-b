@@ -436,6 +436,60 @@ describe('a refund by hand of a request to cancel (j3, h8)', () => {
   });
 });
 
+describe('Razorpay took a refund and could not complete it later: Operations get one task per refund number', () => {
+  // Another person of the staff: the routes allow each 30 money requests in 10 minutes.
+  const post = (what, body = {}) => asAdmin(request(app).post(`/api/refunds/${REQUEST}/${what}`)).send(body);
+  const tasks = (status = 'todo') => fake.rows('tasks').filter((t) => String(t.auto_key).startsWith(`refund-failed:${REQUEST}:`) && t.status === status);
+  const told = (event, refundId = 'rfnd_1', amount = 130000) => notice(event, { refund: { entity: { id: refundId, payment_id: RZP_PAY, amount, status: 'x', notes: { refund_request_id: REQUEST, refund_key: stored().refund_key } } }, payment: { entity: { id: RZP_PAY, amount: 390000, amount_refunded: 0 } } });
+  const sent = async (amount = 1300) => {
+    seed({ requests: [row()], extra: { teams: [{ id: id(130), name: 'Finance' }, { id: id(131), name: 'Operations' }] } }); cancelled();
+    expect((await post('refund', { amount })).status).toBe(200);
+  };
+  const failNow = (refundId) => { atRazorpay.find((r) => r.id === refundId).status = 'failed'; };
+
+  it('told twice: one task, with the client’s code and the amount that was sent', async () => {
+    await sent(1000);
+    for (let i = 0; i < 2; i += 1) await told('refund.failed', 'rfnd_1', 100000);
+    expect(stateOf()).toBe('failed');
+    expect(tasks()).toEqual([expect.objectContaining({ assignee_type: 'team', assignee_id: id(131), priority: 'high', link_url: `/admin/bookings?refund=${REQUEST}`, title: expect.stringMatching(/^A refund failed: send it again and write to the client \(K-[0-9A-F]{6}\), ₹1,000$/) })]);
+  });
+  it('sent again and failed again: a second task; refunded at last: both are closed', async () => {
+    await sent();
+    await told('refund.failed'); failNow('rfnd_1');
+    expect((await post('refund', { amount: 1300 })).status).toBe(200);
+    expect(stored().razorpay_refund_id).toBe('rfnd_2');
+    await told('refund.failed', 'rfnd_2'); failNow('rfnd_2');
+    expect(new Set(fake.rows('tasks').map((t) => t.auto_key))).toEqual(new Set([`refund-failed:${REQUEST}:rfnd_1`, `refund-failed:${REQUEST}:rfnd_2`]));
+    expect((await post('refund', { amount: 1300 })).status).toBe(200);
+    expect([stateOf(), tasks().length, tasks('done').length]).toEqual(['refunded', 0, 2]);
+  });
+  it.each([['manual', { amount: 1300, note: 'bank transfer' }], ['reject', { note: 'agreed with the client' }]])('settled by staff (%s): closed', async (what, body) => {
+    await sent();
+    await told('refund.failed'); failNow('rfnd_1');
+    expect(tasks()).toHaveLength(1);
+    expect((await post(what, body)).status).toBe(200);
+    expect([tasks().length, tasks('done').length]).toEqual([0, 1]);
+  });
+  it('the task could not be written: the job makes it, once, and not again after staff closed it', async () => {
+    await sent();
+    fake.failNext('tasks', 'upsert', { message: 'connection lost' });
+    await told('refund.failed'); failNow('rfnd_1');
+    expect([stateOf(), tasks().length]).toEqual(['failed', 0]);
+    await checkOpenRefunds(); await checkOpenRefunds();
+    expect(tasks()).toHaveLength(1);
+    fake.table('tasks').forEach((t) => { t.status = 'done'; });
+    await checkOpenRefunds();
+    expect([tasks().length, tasks('done').length]).toEqual([0, 1]);
+  });
+  it('refused at once, while staff look at it: no task', async () => {
+    seed({ requests: [row()] }); cancelled();
+    mockRzp.payments.refund.mockRejectedValue(refused('Your account balance is low'));
+    expect((await post('refund', { amount: 1300 })).status).toBe(502);
+    await checkOpenRefunds();
+    expect([stateOf(), fake.rows('tasks').length]).toEqual(['failed', 0]);
+  });
+});
+
 describe('sent back in Razorpay’s dashboard (j4)', () => {
   const sentBack = (amount) => ({ refund: { entity: { id: 'rfnd_dash', payment_id: RZP_PAY, amount, status: 'processed', notes: {} } }, payment: { entity: { id: RZP_PAY, amount: 390000, amount_refunded: amount } } });
   const next = () => asAdmin(request(app).post('/api/admin/bookings/book-package-next-session')).send({ client_id: IDS.client, package_id: PACKAGE, package_group_id: PURCHASE, scheduled_date: '2030-01-07', scheduled_time: '15:00' });
