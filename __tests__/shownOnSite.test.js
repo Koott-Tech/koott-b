@@ -157,6 +157,17 @@ describe('GET /api/clients/therapists/:key', () => {
     }
   });
 
+  it('someone with a stored address is found by it and by their name; a name that fits two is nobody', async () => {
+    const person = (t) => fake.table('psychologists').find((p) => p.id === t);
+    const opened = async (key) => { const res = await call(`/api/clients/therapists/${key}`, 'withSession'); return res.status === 200 ? res.body.data.psychologist.id : res.status; };
+    person(T.hidden).slug = 'stored-address';
+    expect([await opened('stored-address'), await opened('test-hidden')]).toEqual([T.hidden, T.hidden]);
+    person(T.gone).last_name = 'Hidden';
+    expect([await opened('test-hidden'), await opened(T.gone), await opened('stored-address')]).toEqual([404, T.gone, T.hidden]);
+    person(T.gone).slug = 'test-hidden'; // a stored address wins over somebody else's name
+    expect(await opened('test-hidden')).toBe(T.gone);
+  });
+
   it('has the by-slug answer\'s fields and two more', async () => {
     const [own, slug] = [await call(`/api/clients/therapists/${T.hidden}`, 'withPack'), await call('/api/public/psychologists/by-slug/test-shown')];
     expect(Object.keys(own.body.data.psychologist).sort()).toEqual([...Object.keys(slug.body.data.psychologist), 'can_use_paid', 'shown_on_site'].sort());

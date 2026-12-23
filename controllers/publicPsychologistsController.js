@@ -204,7 +204,10 @@ async function ofClient(req, res) {
     ]);
     if (error) throw error;
     const rows = data || [];
-    const row = rows.find((p) => p.id === key) || rows.find((p) => p.slug === key) || rows.find((p) => !p.slug && nameSlug(p) === key);
+    // The site builds the address from the name where a row carries no stored one, so the name counts
+    // for everyone here; a name that fits two of the client's therapists is nobody.
+    const named = rows.filter((p) => nameSlug(p) === key);
+    const row = rows.find((p) => p.id === key) || rows.find((p) => p.slug === key) || (named.length === 1 ? named[0] : null);
     if (!row) return notFound(res);
     const mayBeBooked = row.is_active !== false;
     res.set('Cache-Control', 'private, no-store');
