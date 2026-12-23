@@ -517,7 +517,7 @@ class MeetLinkCreationQueue {
     // What is already done for this booking (a retry or the sweeper may be here again).
     const { data: state } = await supabaseAdmin
       .from('sessions')
-      .select('status, google_meet_link, google_calendar_event_id, email_sent_at, whatsapp_sent_at, notified_at')
+      .select('status, google_meet_link, google_calendar_event_id, email_sent_at, email_error, whatsapp_sent_at, notified_at')
       .eq('id', session.id)
       .maybeSingle();
     if (!state) return; // session deleted
@@ -526,6 +526,11 @@ class MeetLinkCreationQueue {
       await markSession(session.id, { notified_at: new Date().toISOString() });
       return;
     }
+
+    // Which copies of the booking email are still to go. The job knows it too, for a try that
+    // follows one whose mark could not be written.
+    const copies = { ...copiesOf(state), ...job.copies };
+    const owed = COPIES.filter((who) => copies[who] === TO_SEND);
 
     // Client and psychologist details for Meet link, emails, and WhatsApp (together)
     const [{ data: clientDetails, error: clientError }, { data: psychologistDetails, error: psychologistError }] = await Promise.all([
@@ -709,7 +714,7 @@ class MeetLinkCreationQueue {
 
     // Generate receipt before sending emails (only needed for the emails)
     let receiptResult = null;
-    if (!state.email_sent_at) try {
+    if (owed.length) try {
       const { generateAndStoreReceipt } = require('./receiptService');
       
       // Fetch full payment record with transaction_id and package_id
@@ -749,7 +754,8 @@ class MeetLinkCreationQueue {
     // Booking notifications: email to client / therapist / admin, then WhatsApp to
     // client and therapist. The client copies show the client's own time zone.
     const clientTimeZone = paymentRecord.razorpay_params?.notes?.clientTimeZone || null;
-    if (!state.email_sent_at) try {
+    let mailWaits = null;
+    if (owed.length) try {
       const emailResult = await emailService.sendSessionConfirmation({
         clientName,
         psychologistName,
@@ -772,13 +778,17 @@ class MeetLinkCreationQueue {
         receiptNumber: receiptResult?.receiptNumber || null,
         receiptPdfBuffer: receiptResult?.pdfBuffer || null,
         clientTimeZone,
-        clientPhone: clientDetails.phone_number || null
+        clientPhone: clientDetails.phone_number || null,
+        sendOnly: owed,
+        own: 'if that is within two days of the booking'
       });
       console.log('📧 Booking emails:', emailResult?.success ? 'sent' : 'failed', emailResult?.clientEmailError || '');
-      // Marked even when one address failed: the rest went out and must not go twice.
-      await markSession(session.id, emailResult?.success
-        ? { email_sent_at: new Date().toISOString(), email_error: null }
-        : { email_sent_at: new Date().toISOString(), email_error: String(emailResult?.clientEmailError || emailResult?.error || 'failed').slice(0, 500) });
+      // Only what the mail server took counts as sent. A copy that certainly never left goes out
+      // with a later try (here, then the sweeper); one that may have arrived is never sent again.
+      Object.assign(copies, emailResult?.copies);
+      job.copies = copies;
+      if (COPIES.some((who) => copies[who] === TO_SEND)) mailWaits = new Error('A booking email could not be sent yet');
+      await markSession(session.id, marksOf(copies, state));
     } catch (emailError) {
       console.error('❌ Booking emails failed:', emailError?.message || emailError);
       throw emailError; // retried (nothing was marked as sent)
@@ -794,6 +804,7 @@ class MeetLinkCreationQueue {
       throw new Error('No Meet link yet (Google Calendar)');
     }
     if (state.whatsapp_sent_at) {
+      if (mailWaits) throw mailWaits;
       await markSession(session.id, { notified_at: new Date().toISOString() });
       return;
     }
@@ -802,6 +813,7 @@ class MeetLinkCreationQueue {
       .from('sessions').update({ whatsapp_sent_at: new Date().toISOString() })
       .eq('id', session.id).is('whatsapp_sent_at', null).select('id');
     if (!claimed || !claimed.length) {
+      if (mailWaits) throw mailWaits;
       await markSession(session.id, { notified_at: new Date().toISOString() });
       return;
     }
@@ -848,10 +860,32 @@ class MeetLinkCreationQueue {
       console.log('ℹ️ Therapist has no phone number — skipping therapist WhatsApp');
     }
     await markSession(session.id, {
-      notified_at: new Date().toISOString(),
+      ...(mailWaits ? {} : { notified_at: new Date().toISOString() }), // else the booking stays open
       whatsapp_error: waErrors.length ? waErrors.join('; ').slice(0, 500) : null,
     });
+    if (mailWaits) throw mailWaits;
   }
+}
+
+/**
+ * The three copies of a booking email. `email_sent_at` says the client's went out. While one of them
+ * did not, `email_error` holds how each stands, for staff and for the next try:
+ * 'client: not sent yet; therapist: sent; staff: may have arrived'.
+ */
+const COPIES = ['client', 'therapist', 'staff'];
+const TO_SEND = 'not sent yet';
+const STATES = [TO_SEND, 'sent', 'may have arrived', 'refused', 'no address'];
+function copiesOf({ email_sent_at: sentAt, email_error: error }) {
+  const noted = new Map(String(error || '').split('; ').map((part) => part.split(': ')));
+  const known = COPIES.some((who) => STATES.includes(noted.get(who)));
+  return Object.fromEntries(COPIES.map((who) => [who, known ? noted.get(who) || 'sent' : sentAt ? 'sent' : TO_SEND]));
+}
+function marksOf(copies, { email_sent_at: sentAt }) {
+  const clean = copies.client === 'sent' && COPIES.every((who) => ['sent', 'no address'].includes(copies[who]));
+  return {
+    ...(copies.client === 'sent' && !sentAt ? { email_sent_at: new Date().toISOString() } : {}),
+    email_error: clean ? null : COPIES.map((who) => `${who}: ${copies[who]}`).join('; '),
+  };
 }
 
 /** Write markers on a session (never throws). */

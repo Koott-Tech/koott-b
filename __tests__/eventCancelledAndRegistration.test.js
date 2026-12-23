@@ -201,10 +201,10 @@ describe('requirement 6: a signed-in user registers, reads and cancels', () => {
     expect(res.body.data.registeredAt).toBe(rows[0].created_at);
   });
 
-  test('POST sends the workshop route\'s email and WhatsApp (same templates, same arguments)', async () => {
+  test('POST sends the workshop route\'s email and WhatsApp (same templates, same arguments, and the row the staff task names if the email fails)', async () => {
     await browser('post', REG('anxiety-workshop')).expect(201);
     await settle();
-    expect(emailService.sendEventRegistrationConfirmation.mock.calls).toEqual([[{ to: 'asha@example.invalid', fullName: 'Asha K', eventTitle: 'Anxiety workshop', sessionJoinUrl: LINK }]]);
+    expect(emailService.sendEventRegistrationConfirmation.mock.calls).toEqual([[{ to: 'asha@example.invalid', fullName: 'Asha K', eventTitle: 'Anxiety workshop', sessionJoinUrl: LINK, registrationId: userRows()[0].id }]]);
     expect(whatsapp.sendBookingConfirmationTemplate.mock.calls).toEqual([['+919000000001', { clientName: 'Asha K', date: 'Anxiety workshop', time: 'TBA', meetLink: LINK }]]);
 
     // today's workshop route, for the same person and event: the same two calls
@@ -213,7 +213,7 @@ describe('requirement 6: a signed-in user registers, reads and cancels', () => {
     await request(srv).post('/api/events/workshop-register').set('X-Forwarded-For', '192.0.2.250')
       .send({ fullName: 'Asha K', email: 'asha@example.invalid', countryCode: '+91', phone: '9000000001', eventSlug: 'anxiety-workshop' }).expect(200);
     await settle();
-    expect(emailService.sendEventRegistrationConfirmation.mock.calls).toEqual([[{ to: 'asha@example.invalid', fullName: 'Asha K', eventTitle: 'Anxiety workshop', sessionJoinUrl: LINK }]]);
+    expect(emailService.sendEventRegistrationConfirmation.mock.calls).toEqual([[{ to: 'asha@example.invalid', fullName: 'Asha K', eventTitle: 'Anxiety workshop', sessionJoinUrl: LINK, registrationId: fake.rows('event_registrations').at(-1).id }]]);
     expect(whatsapp.sendBookingConfirmationTemplate.mock.calls).toEqual([['+919000000001', { clientName: 'Asha K', date: 'Anxiety workshop', time: 'TBA', meetLink: LINK }]]);
   });
 

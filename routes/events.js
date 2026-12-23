@@ -172,6 +172,7 @@ router.post('/workshop-register', workshopVisitorLimiter, readWorkshopForm, work
             fullName,
             eventTitle,
             sessionJoinUrl,
+            registrationId: registration?.id,
           });
         } catch (e) {
           console.warn('[events/workshop-register] confirmation email failed:', e?.message || e);

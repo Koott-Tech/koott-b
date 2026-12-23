@@ -1225,6 +1225,7 @@ const sendReceiptEmail = async (req, res) => {
     const emailService = require('../utils/emailService');
     await emailService.sendCustomEmail({
       to: email,
+      about: { kind: `${receiptLabel} email`, id: safeReceiptNo },
       subject: `Koott ${receiptLabel} - ${safeReceiptNo}`,
       text: [
         `Dear ${safeRecipientName},`,

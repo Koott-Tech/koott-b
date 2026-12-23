@@ -248,9 +248,10 @@ async function sendOne(row, recipients) {
     try { mail = await compose(row); } catch (err) { return retry('pdf-failed', err); }
     try {
       const emailService = require('../utils/emailService');
-      // It drops its connection for good when the mail server was away at start.
-      if (!emailService.transporter) await emailService.initializeTransporter();
-      const info = await emailService.sendCustomEmail({ to: owed.join(', '), ...mail, headers: { 'Message-ID': `<assessment-${row.id}@koott.com>` } });
+      const info = await emailService.sendCustomEmail({
+        to: owed.join(', '), ...mail, headers: { 'Message-ID': `<assessment-${row.id}@koott.com>` },
+        about: { kind: 'Assessment report to staff', id: row.id, own: true },
+      });
       const accepted = named(info && info.accepted);
       const rejected = named(info && info.rejected);
       taken = owed.filter((a) => accepted.has(a));
@@ -258,7 +259,8 @@ async function sendOne(row, recipients) {
     } catch (err) {
       // With nobody left who takes it, the library throws, and names the refused in `rejected`.
       const rejected = named(err && err.rejected);
-      return retry(owed.every((a) => rejected.has(a)) ? 'recipient-refused' : 'email-failed', err);
+      if (!(err && err.mayHaveLeft)) return retry(owed.every((a) => rejected.has(a)) ? 'recipient-refused' : 'email-failed', err);
+      silent = owed; // the server had all of it and gave no answer: never sent a second time
     }
   }
 

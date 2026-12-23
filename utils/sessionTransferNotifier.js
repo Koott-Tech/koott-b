@@ -27,6 +27,7 @@ async function notifySessionTransfer({
   oldSessionDate = null,
   oldSessionTime = null,
   meetLink = null,
+  sessionId = null,
   label = 'transfer',
 }) {
   const results = { client: false, psychologist: false, errors: [] };
@@ -40,6 +41,7 @@ async function notifySessionTransfer({
     oldSessionDate,
     oldSessionTime,
     meetLink,
+    sessionId,
   };
 
   if (clientEmail) {

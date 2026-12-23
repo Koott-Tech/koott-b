@@ -48,7 +48,7 @@ async function tellClient(clientId, subject, body) {
     const { data: c } = await supabaseAdmin.from('clients').select('first_name, email, user:users(email)').eq('id', clientId).maybeSingle();
     const to = c?.email || (Array.isArray(c?.user) ? c.user[0]?.email : c?.user?.email);
     if (!to || /\.invalid$/i.test(to)) return;
-    await require('../utils/emailService').sendEmail({ to, subject, html: `<p>Hi ${esc(c?.first_name || '')},</p>${body}<p>— Team Koott</p>` });
+    await require('../utils/emailService').sendEmail({ to, subject, html: `<p>Hi ${esc(c?.first_name || '')},</p>${body}<p>— Team Koott</p>`, about: { kind: 'Refund email to the client', id: clientId } });
   } catch (e) { console.warn('refunds: client email not sent:', e.message); }
 }
 

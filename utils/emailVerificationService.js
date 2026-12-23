@@ -131,7 +131,7 @@ class EmailVerificationService {
         return { success: false, message: 'Failed to send OTP', error: 'SEND_FAILED' };
       }
 
-      await this.sendOTPEmail(email, otp, verificationType, userRole);
+      await this.sendOTPEmail(email, otp, verificationType, userRole, verification.id);
       logger.info({ event: 'email-code.sent', verificationType, resend: !!carry }, 'Email code sent');
 
       return {
@@ -161,8 +161,9 @@ class EmailVerificationService {
    * @param {string} otp - OTP code
    * @param {string} verificationType - Type of verification
    * @param {string} userRole - User role
+   * @param {string} id - The code's record
    */
-  async sendOTPEmail(email, otp, verificationType, userRole) {
+  async sendOTPEmail(email, otp, verificationType, userRole, id) {
     const subject = this.getEmailSubject(verificationType);
     const htmlContent = this.getEmailHTML(email, otp, verificationType, userRole);
     const textContent = this.getEmailText(email, otp, verificationType, userRole);
@@ -171,7 +172,8 @@ class EmailVerificationService {
       to: email,
       subject: subject,
       html: htmlContent,
-      text: textContent
+      text: textContent,
+      about: { kind: `Email code (${verificationType})`, id }
     });
   }
 

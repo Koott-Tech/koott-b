@@ -522,6 +522,8 @@ console.log(`🚀 Koott Backend running on port ${PORT}`);
   console.log(`📊 Health check: http://localhost:${PORT}/health`);
   console.log(`🔐 Environment: ${env.NODE_ENV}`);
 
+  require('./utils/mailServer').warnIfUnverified();
+
   // Assessment reports that no one would get (story 5.1).
   require('./services/assessmentReportService').reportSetup();
 

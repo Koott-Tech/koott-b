@@ -1,6 +1,6 @@
 const env = require('../config/env');
 const EventEmitter = require('events');
-const nodemailer = require('nodemailer');
+const { openMail, deliver } = require('./mailServer');
 
 class SecurityNotificationSystem extends EventEmitter {
   constructor() {
@@ -30,14 +30,9 @@ class SecurityNotificationSystem extends EventEmitter {
 
   // Setup email transporter for notifications
   setupEmailTransporter() {
-    this.emailTransporter = nodemailer.createTransport({
-      host: env.SMTP_HOST || 'smtp.gmail.com',
-      port: env.SMTP_PORT || 587,
-      secure: false,
-      auth: {
-        user: env.EMAIL_USER || env.SMTP_USER,
-        pass: env.EMAIL_PASSWORD || env.SMTP_PASS
-      }
+    this.emailTransporter = openMail({
+      user: env.EMAIL_USER || env.SMTP_USER,
+      pass: env.EMAIL_PASSWORD || env.SMTP_PASS
     });
   }
 
@@ -130,6 +125,7 @@ class SecurityNotificationSystem extends EventEmitter {
   // Send email notification
   async sendEmailNotification(alert) {
     try {
+      if (!this.emailTransporter) throw new Error('no login for the mail server is set');
       const adminEmails = await this.getAdminEmails();
       
       const mailOptions = {
@@ -139,7 +135,7 @@ class SecurityNotificationSystem extends EventEmitter {
         html: this.generateEmailTemplate(alert)
       };
 
-      await this.emailTransporter.sendMail(mailOptions);
+      await deliver(this.emailTransporter, mailOptions, { kind: `Security alert email (${alert.type})` });
       console.log(`📧 Security alert email sent to admins: ${alert.type}`);
     } catch (error) {
       console.error('Failed to send security alert email:', error);

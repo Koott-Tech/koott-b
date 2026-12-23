@@ -2990,6 +2990,7 @@ async function transferSession(req, res) {
           oldSessionDate: session.scheduled_date,
           oldSessionTime: session.scheduled_time,
           meetLink,
+          sessionId: session.id,
           label: 'transferSession',
         });
 
@@ -3170,33 +3171,35 @@ async function cancelRefundSession(req, res) {
         const clientName = getClientDisplayName(client, 'Client');
         const psychologistName = `${psych?.first_name || ''} ${psych?.last_name || ''}`.trim() || 'Therapist';
 
+        const each = require('../utils/mailServer').oneByOne();
         if (clientEmail) {
-          await emailService.sendCancellationNotification({
+          await each(() => emailService.sendCancellationNotification({
             to: clientEmail,
             clientName, psychologistName,
             sessionDate: session.scheduled_date,
             sessionTime: session.scheduled_time,
             sessionId,
             isPsychologist: false,
-          });
-          console.log(`✅ [cancelRefundSession] Cancellation email sent to client ${clientEmail}`);
+          }));
+          if (!each.failed()) console.log(`✅ [cancelRefundSession] Cancellation email sent to client ${clientEmail}`);
         } else {
           console.warn(`⚠️ [cancelRefundSession] No client email for session ${sessionId}`);
         }
 
         if (psychEmail) {
-          await emailService.sendCancellationNotification({
+          await each(() => emailService.sendCancellationNotification({
             to: psychEmail,
             clientName, psychologistName,
             sessionDate: session.scheduled_date,
             sessionTime: session.scheduled_time,
             sessionId,
             isPsychologist: true,
-          });
-          console.log(`✅ [cancelRefundSession] Cancellation email sent to therapist ${psychEmail}`);
+          }));
+          if (!each.failed()) console.log(`✅ [cancelRefundSession] Cancellation email sent to therapist ${psychEmail}`);
         } else {
           console.warn(`⚠️ [cancelRefundSession] No therapist email for session ${sessionId}`);
         }
+        each.done();
       } catch (mailErr) {
         console.error('[cancelRefundSession] email send failed (non-fatal):', mailErr.message || mailErr);
       }

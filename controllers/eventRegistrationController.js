@@ -142,6 +142,7 @@ function afterRegistering({ row, account, page, eventTitle, joinUrl, whatsapp })
           fullName: account.name || '',
           eventTitle,
           sessionJoinUrl: joinUrl,
+          registrationId: row.id,
         });
       } catch (e) {
         logger.warn({ event: 'event-registration.email-failed', slug: page.slug }, 'Event registration email failed');

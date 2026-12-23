@@ -185,6 +185,7 @@ class OverbookingCrawlerService {
       try {
         await emailService.sendCustomEmail({
           to: ALERT_EMAIL,
+          about: { kind: 'Overbooking alert to staff' },
           subject: `🚨 Overbooking Alert: ${clashes.length} double-booked slot(s)`,
           html,
         });

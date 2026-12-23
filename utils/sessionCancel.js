@@ -61,8 +61,10 @@ async function cancelSessionCore(sessionId, { status = 'canceled', notify = true
         const clientName = getClientDisplayName(client, 'Client');
         const psychologistName = `${psych?.first_name || ''} ${psych?.last_name || ''}`.trim() || 'Therapist';
         const base = { clientName, psychologistName, sessionDate: session.scheduled_date, sessionTime: session.scheduled_time, sessionId };
-        if (clientEmail) await emailService.sendCancellationNotification({ to: clientEmail, ...base, isPsychologist: false });
-        if (psych?.email) await emailService.sendCancellationNotification({ to: psych.email, ...base, isPsychologist: true });
+        const each = require('./mailServer').oneByOne();
+        if (clientEmail) await each(() => emailService.sendCancellationNotification({ to: clientEmail, ...base, isPsychologist: false }));
+        if (psych?.email) await each(() => emailService.sendCancellationNotification({ to: psych.email, ...base, isPsychologist: true }));
+        each.done();
       } catch (e) {
         console.warn('[sessionCancel] email failed (non-fatal):', e.message || e);
       }

@@ -206,6 +206,7 @@ const runDailyCrawler = async () => {
 
       await EmailService.sendEmail({
         to: alertRecipients.join(', '),
+        about: { kind: `Daily check of ${today}, to staff` },
         subject: `⚠️ URGENT: ${missingSessions.length} sessions need attention today (${today}) — ${counts}`,
         html: htmlBody,
         text: `${missingSessions.length} session(s) scheduled today have problems (${counts}). See the HTML version for details.`

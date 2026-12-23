@@ -246,7 +246,7 @@ async function rejectSession(req, res, notification, session, reason) {
         <p>Best regards,<br>Little Care Team</p>
       </div>`;
     const emailService = require('../utils/emailService');
-    await emailService.sendEmail({ to, subject: 'Reschedule Request Declined', html });
+    await emailService.sendEmail({ to, subject: 'Reschedule Request Declined', html, about: { kind: 'Reschedule request declined, to the client', id: session.id } });
   })().catch((e) => console.warn('[rescheduleRequests] decline email failed:', session.id, e?.message));
 
   console.log('[rescheduleRequests] declined:', notification.id, 'session', session.id);

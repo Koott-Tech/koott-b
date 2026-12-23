@@ -195,6 +195,7 @@ const refundTakenSlot = async ({ paymentRecord, slotLock, paymentId, amount, cla
   const amountInr = (Number(amount) || 0) / 100;
   if (alertTo) {
     emailService.sendEmail({
+      about: { kind: 'Paid after the slot was taken, to staff', id: paymentRecord.id },
       to: alertTo,
       subject: refund
         ? '⚠️ Paid after the slot was taken — refunded automatically'
@@ -216,6 +217,7 @@ const refundTakenSlot = async ({ paymentRecord, slotLock, paymentId, amount, cla
   }
   if (notes.clientEmail) {
     emailService.sendEmail({
+      about: { kind: 'Paid after the slot was taken, to the client', id: paymentRecord.id },
       to: notes.clientEmail,
       subject: 'Your Koott booking could not be completed',
       html: `

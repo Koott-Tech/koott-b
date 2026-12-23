@@ -148,6 +148,7 @@ async function main(argv = process.argv.slice(2), exit = (code) => process.exit(
   if (name !== null && !byName(name)) return exit(await runOnce(name, { lock: null }));
   if (!settingsOk()) return exit(1);
   logger.installConsoleBridge();
+  require('./utils/mailServer').warnIfUnverified();
   process.on('unhandledRejection', observability.handleUnhandledRejection);
   if (name !== null) {
     const code = await runOnce(name, { lock: defaultLock({ untilExit: true }) });

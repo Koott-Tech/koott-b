@@ -350,13 +350,16 @@ describe('the report to staff', () => {
     expect(stored()[0].emailed_at).toEqual(expect.any(String));
   });
 
-  it('opens the mail connection again when the mail server was away at start', async () => {
+  // The mail server away at start, then back: mailServer.test.js (story 5.9).
+  it('the line drops after the whole email was given: it may have arrived, so it is never sent again', async () => {
     await post('dass-21', form());
-    emailService.transporter = null;
-    const open = jest.spyOn(emailService, 'initializeTransporter').mockImplementation(async () => { emailService.transporter = transport(); });
-    expect(await service.sendWaitingReports()).toEqual({ success: true, sent: 1, missed: 0 });
-    expect(open).toHaveBeenCalledTimes(1);
-    open.mockRestore();
+    const real = emailService.transporter;
+    emailService.transporter = { koottServer: 'mail.koott-standin', sendMail: async (m) => { sent.push(m); m.onAllSent(); throw Object.assign(new Error('Connection closed'), { code: 'ECONNECTION', command: 'CONN' }); } };
+    await service.sendWaitingReports();
+    expect(stored()[0]).toMatchObject({ email_due_at: null, emailed_at: null, email_error: 'not-confirmed' });
+    emailService.transporter = real;
+    await service.sendWaitingReports();
+    expect(sent).toHaveLength(1);
   });
 
   it('EMAILS_OFF: nothing goes out and no report is marked as sent', async () => {

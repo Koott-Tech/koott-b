@@ -215,6 +215,7 @@ async function raiseAlert(req, res) {
       const emailService = require('../utils/emailService');
       await Promise.all([...new Set(to)].map((addr) => emailService.sendEmail({
         to: addr,
+        about: { kind: 'Safety alert to the clinical lead', id: alert.id },
         subject: `URGENT safety concern from ${from}`,
         html: `<p><strong>${escapeHtml(from)}</strong> raised an urgent safety concern${clientRef ? ` about client ${clientRef}` : ''}.</p>
 <p style="white-space:pre-wrap">${escapeHtml(summary)}</p>

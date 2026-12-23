@@ -2427,6 +2427,7 @@ const handlePaymentSuccess = async (req, res) => {
       try {
         await emailService.sendEmail({
           to: PAYMENT_ALERT_EMAIL,
+          about: { kind: 'Booking failed after payment, to staff', id: paymentRecord.id },
           subject: '🚨 Booking Failed After Payment - Action Required',
           html: `
             <h2>Booking Failed After Payment</h2>
@@ -3290,6 +3291,7 @@ const handlePaymentSuccess = async (req, res) => {
       
       await emailService.sendEmail({
         to: PAYMENT_ALERT_EMAIL,
+        about: { kind: 'Booking failed after payment, to staff', id: razorpay_order_id },
         subject: '🚨 Booking Failed After Payment - Action Required',
         html: `
           <h2>Booking Failed After Payment</h2>
@@ -3440,6 +3442,7 @@ const handlePaymentFailure = async (req, res) => {
         // emailService is already imported at the top of the file
         await emailService.sendEmail({
           to: PAYMENT_ALERT_EMAIL,
+          about: { kind: 'Payment risk alert to staff', id: razorpay_order_id },
           subject: '⚠️ Payment Risk Check Failed - Review Required',
           html: `
             <h2>Payment Risk Check Failed</h2>

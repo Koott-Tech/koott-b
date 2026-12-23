@@ -127,8 +127,8 @@ async function recipientsOf(task) {
 
 const samePerson = (a, b) => a && b && a.type === b.type && a.id === b.id;
 
-/** Dashboard notification (+ email when the person has a real address). Never throws. */
-async function notify(people, task, kind, message, actor, dedupeKey) {
+/** Dashboard notification (+ email when the person has a real address, unless `email` is false). Never throws. */
+async function notify(people, task, kind, message, actor, dedupeKey, { email = true } = {}) {
   try {
     const unique = [];
     people.forEach((p) => {
@@ -158,7 +158,7 @@ async function notify(people, task, kind, message, actor, dedupeKey) {
     if (task.priority === 'urgent' && kind === 'assigned' && env.INTERAKT_TPL_URGENT_TASK) {
       whatsappPeople(fresh, task).catch(() => {});
     }
-    if (!env.TASK_EMAILS) return;
+    if (!email || !env.TASK_EMAILS) return;
     emailPeople(fresh, task, message).catch(() => {});
   } catch (e) {
     console.warn('tasks: notification not saved:', e.message);
@@ -234,6 +234,7 @@ async function emailPeople(people, task, message) {
     to,
     subject: `Koott task: ${String(task.title).replace(/[\r\n]+/g, ' ').slice(0, 150)}`,
     html: emailHtml(task, message),
+    about: { kind: 'Task email', id: task.id },
   }).catch(() => {})));
 }
 
@@ -313,7 +314,7 @@ function nextOccurrence(recurrence, from) {
  * Create a task (used by the API, automatic tasks and templates).
  * creator: { type: 'user'|'psychologist'|'system', id }
  */
-async function createTask(fields, creator) {
+async function createTask(fields, creator, { email } = {}) {
   const row = {
     title: String(fields.title || '').trim().slice(0, 300),
     details: fields.details ? String(fields.details).slice(0, 10000) : null,
@@ -347,7 +348,7 @@ async function createTask(fields, creator) {
   const who = creator.type === 'system' ? 'A new task was created automatically for you.' : 'You have a new task.';
   await Promise.all([
     logEvent(task.id, creator, 'created', null, { title: task.title }),
-    (async () => notify(await recipientsOf(task), task, 'assigned', who, creator, `assigned:${task.id}`))(),
+    (async () => notify(await recipientsOf(task), task, 'assigned', who, creator, `assigned:${task.id}`, { email }))(),
   ]);
   return task;
 }

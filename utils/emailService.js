@@ -1,5 +1,5 @@
 const env = require('../config/env');
-const nodemailer = require('nodemailer');
+const { openMail, deliver, checkAtStart, oneByOne } = require('./mailServer');
 const { resolveSessionDurationMinutes } = require('./sessionMeetDuration');
 // Every value a person supplied goes into the HTML through these (story 12.2, requirement 5;
 // SB-18): escapeHtml for text, safeHref for a link (https: or Koott's own, else empty).
@@ -72,6 +72,9 @@ function formatTimeFromString(timeStr) {
   }
 }
 
+/** What became of an email that failed (utils/mailServer.js deliver): only the first is sent again. */
+const copyState = (e) => (e?.mayHaveLeft ? 'may have arrived' : e?.refused ? 'refused' : 'not sent yet');
+
 class EmailService {
   constructor() {
     this.transporter = null;
@@ -96,117 +99,20 @@ class EmailService {
     };
   }
 
+  /**
+   * The sender for EMAIL_USER (utils/mailServer.js; null without a login, and then no email goes out).
+   * It stays when the mail server cannot be used at start: every email tries again.
+   */
   async initializeTransporter() {
-    try {
-      const emailUser = env.EMAIL_USER;
-      const emailPassword = env.EMAIL_PASSWORD;
-      const emailService = env.EMAIL_SERVICE || 'gmail';
-      const smtpHost = env.SMTP_HOST;
-      const smtpPort = env.SMTP_PORT || null;
-      const smtpSecure = env.SMTP_SECURE;
+    this.transporter = openMail({ user: env.EMAIL_USER, pass: env.EMAIL_PASSWORD });
+    if (!this.transporter) console.error('❌ No email is sent: EMAIL_USER and EMAIL_PASSWORD must be set in environment variables');
+    await checkAtStart(this.transporter);
+  }
 
-      // Check if it's a Google Workspace account (domain is not @gmail.com)
-      const isGoogleWorkspace = emailUser && !emailUser.endsWith('@gmail.com') && emailUser.includes('@');
-      const workspaceDomain = isGoogleWorkspace ? emailUser.split('@')[1] : null;
-
-      if (!emailUser || !emailPassword) {
-        throw new Error('EMAIL_USER and EMAIL_PASSWORD must be set in environment variables');
-      }
-
-      // Configure email transporter
-      let transporterConfig;
-
-      if (smtpHost) {
-        // Custom SMTP configuration (for Google Workspace or other providers)
-        transporterConfig = {
-          host: smtpHost,
-          port: smtpPort || 587,
-          secure: smtpSecure || false, // true for 465, false for other ports
-          auth: {
-            user: emailUser,
-            pass: emailPassword
-          },
-          tls: {
-            rejectUnauthorized: false // For self-signed certificates (use with caution)
-          }
-        };
-        
-        if (isGoogleWorkspace) {
-          console.log(`📧 Configuring email for Google Workspace: ${workspaceDomain}`);
-          console.log(`   SMTP Host: ${smtpHost}`);
-          console.log(`   SMTP Port: ${smtpPort || 587}`);
-        }
-      } else if (isGoogleWorkspace) {
-        // Google Workspace with default Gmail SMTP settings
-        transporterConfig = {
-          host: 'smtp.gmail.com',
-          port: 587,
-          secure: false, // true for 465, false for other ports
-          auth: {
-            user: emailUser,
-            pass: emailPassword
-          },
-          tls: {
-            rejectUnauthorized: false
-          }
-        };
-        console.log(`📧 Configuring email for Google Workspace: ${workspaceDomain}`);
-        console.log(`   Using default Gmail SMTP (smtp.gmail.com:587)`);
-        console.log(`   Note: You may need to use an App Password if 2FA is enabled`);
-      } else {
-        // Regular Gmail account
-        transporterConfig = {
-          service: 'gmail',
-          auth: {
-            user: emailUser,
-            pass: emailPassword
-          }
-        };
-        console.log(`📧 Configuring email for Gmail account`);
-      }
-
-      this.transporter = nodemailer.createTransport(transporterConfig);
-
-      // EMAILS_OFF=true (local tests only): every email is logged and dropped, none is sent.
-      if (env.EMAILS_OFF) {
-        this.transporter = {
-          verify: async () => true,
-          sendMail: async (m) => { console.log(`📧 [EMAILS_OFF] not sent: "${m?.subject}" to ${String(m?.to || '').replace(/^(.).*@/m, '$1***@')}`); return { messageId: 'emails-off', accepted: [] }; },
-        };
-      }
-
-      // Verify connection
-      await this.transporter.verify();
-      console.log('✅ Email service initialized successfully');
-      
-      if (isGoogleWorkspace) {
-        console.log(`   ✅ Google Workspace account verified: ${emailUser}`);
-      }
-    } catch (error) {
-      if (error.code === 'EAUTH') {
-        console.error('❌ Email service authentication failed:');
-        const emailUser = env.EMAIL_USER || 'not set';
-        const isWorkspace = emailUser && !emailUser.endsWith('@gmail.com') && emailUser.includes('@');
-        
-        if (isWorkspace) {
-          console.error(`   Google Workspace account: ${emailUser}`);
-          console.error('   For Google Workspace:');
-          console.error('   1. Ensure 2-Step Verification is enabled');
-          console.error('   2. Generate an App Password at: https://myaccount.google.com/apppasswords');
-          console.error('   3. Use the App Password (16 characters) as EMAIL_PASSWORD');
-          console.error('   4. Or configure custom SMTP with SMTP_HOST, SMTP_PORT in .env');
-        } else {
-          console.error('   Gmail credentials are invalid or missing.');
-          console.error('   For Gmail with 2FA, you MUST use an App Password (not your regular password).');
-          console.error('   Generate one at: https://myaccount.google.com/apppasswords');
-        }
-        console.error('   Set EMAIL_USER and EMAIL_PASSWORD in your .env file.');
-      } else {
-        console.error('❌ Email service initialization failed:', error.message);
-      }
-      // Continue without email service - emails will fail silently
-      this.transporter = null;
-    }
+  /** Every email of this file leaves here. `about`: { kind, id, own }, see utils/mailServer.js. */
+  post(mailOptions, about) {
+    if (!this.transporter) throw new Error('Email service not properly initialized');
+    return deliver(this.transporter, mailOptions, about);
   }
 
   async sendSessionConfirmation(sessionData) {
@@ -353,15 +259,29 @@ class EmailService {
         receiptFileName = `Receipt-${sessionData.receiptNumber}.pdf`;
       }
 
-      // Send email to client — isolated in its own try/catch so a client-send failure is
-      // REPORTED back to the caller (not silently swallowed) and doesn't abort the
-      // psychologist/admin emails below.
+      // Each copy is on its own: one that fails is REPORTED back to the caller (not silently
+      // swallowed), says nothing about the others and doesn't stop them. `sendOnly` (a repeat of
+      // this booking's emails) names the copies still to send.
+      const copies = {};
+      const due = (who) => !sessionData.sendOnly || sessionData.sendOnly.includes(who);
+      const sent = async (who, send) => {
+        try {
+          await send();
+          copies[who] = 'sent';
+          return null;
+        } catch (e) {
+          copies[who] = copyState(e);
+          console.error(`❌ Booking email to the ${who} FAILED:`, e?.message || e);
+          return e?.message || String(e);
+        }
+      };
       let clientEmailSent = false;
       let clientEmailError = null;
-      if (clientEmail && !clientEmail.includes('placeholder')) {
-        try {
+      if (!due('client')) {
+        // sent, or never to be sent again
+      } else if (clientEmail && !clientEmail.includes('placeholder')) {
           console.log('📧 Sending email to client:', clientEmail);
-          await this.sendClientConfirmation({
+          clientEmailError = await sent('client', () => this.sendClientConfirmation({
             to: clientEmail,
             clientName,
             psychologistName,
@@ -377,22 +297,23 @@ class EmailService {
             receiptFileName: receiptFileName, // Receipt filename for attachment (not used anymore)
             packageInfo: packageInfo || null, // Package information
             durationMinutes,
-            tempPassword: tempPassword || null // Pass it through
-          });
-          clientEmailSent = true;
-        } catch (e) {
-          clientEmailError = e?.message || String(e);
-          console.error('❌ Client confirmation email FAILED for', clientEmail, ':', clientEmailError);
-        }
+            tempPassword: tempPassword || null, // Pass it through
+            sessionId,
+            own: sessionData.own
+          }));
+          clientEmailSent = copies.client === 'sent';
       } else {
         clientEmailError = 'no-recipient';
+        copies.client = 'no address';
         console.log('⚠️ Skipping client email (placeholder or missing):', clientEmail);
       }
 
       // Send email to psychologist
-      if (psychologistEmail && !psychologistEmail.includes('placeholder')) {
+      if (!due('therapist')) {
+        // sent, or never to be sent again
+      } else if (psychologistEmail && !psychologistEmail.includes('placeholder')) {
         console.log('📧 Sending email to psychologist:', psychologistEmail);
-        await this.sendPsychologistConfirmation({
+        await sent('therapist', () => this.sendPsychologistConfirmation({
           to: psychologistEmail,
           clientName,
           psychologistName,
@@ -406,16 +327,18 @@ class EmailService {
           calendarFromGoogleApi,
           price: finalPrice || 0,
           packageInfo: packageInfo || null, // Package information
-          durationMinutes
-        });
+          durationMinutes,
+          own: sessionData.own
+        }));
       } else {
+        copies.therapist = 'no address';
         console.log('⚠️ Skipping psychologist email (placeholder or missing):', psychologistEmail);
       }
 
       // Send email to company admin
       const adminRecipients = env.COMPANY_ADMIN_EMAIL;
-      if (adminRecipients) {
-        await this.sendAdminNotification({
+      if (adminRecipients && due('staff')) {
+        await sent('staff', () => this.sendAdminNotification({
           to: adminRecipients,
           clientName,
           psychologistName,
@@ -425,11 +348,15 @@ class EmailService {
           clientId: clientId || sessionData?.clientId || sessionData?.client_id,
           packageId: packageInfo?.packageId || packageInfo?.id || sessionData?.packageId || sessionData?.package_id,
           packageInfo: packageInfo || null,
-          price: finalPrice ?? sessionData?.price ?? sessionData?.amount
-        });
+          price: finalPrice ?? sessionData?.price ?? sessionData?.amount,
+          own: sessionData.own
+        }));
       }
 
-      return { success: true, clientEmailSent, clientEmailError };
+      if (!adminRecipients && due('staff')) copies.staff = 'no address';
+
+      const failed = Object.values(copies).some((state) => !['sent', 'no address'].includes(state));
+      return { success: !failed, clientEmailSent, clientEmailError, copies };
     } catch (error) {
       console.error('Error sending session confirmation emails:', error);
       return { success: false, clientEmailSent: false, clientEmailError: error?.message || String(error) };
@@ -629,7 +556,7 @@ class EmailService {
       }] : []
     };
 
-    return this.transporter.sendMail(mailOptions);
+    return this.post(mailOptions, { kind: 'Booking email to the client', id: emailData.sessionId, own: emailData.own });
   }
 
   async sendPsychologistConfirmation(emailData) {
@@ -792,7 +719,7 @@ class EmailService {
       }] : []
     };
 
-    return this.transporter.sendMail(mailOptions);
+    return this.post(mailOptions, { kind: 'Booking email to the therapist', id: emailData.sessionId, own: emailData.own });
   }
 
   async sendAdminNotification(emailData) {
@@ -965,7 +892,7 @@ class EmailService {
       `
     };
 
-    return this.transporter.sendMail(mailOptions);
+    return this.post(mailOptions, { kind: 'Booking email to staff', id: emailData.sessionId, own: emailData.own });
   }
 
   /**
@@ -1151,7 +1078,7 @@ class EmailService {
       `
     };
 
-    return this.transporter.sendMail(mailOptions);
+    return this.post(mailOptions, { kind: 'Reschedule request to staff', id: emailData.sessionId });
   }
 
   /**
@@ -1310,7 +1237,7 @@ class EmailService {
       `
     };
 
-    return this.transporter.sendMail(mailOptions);
+    return this.post(mailOptions, { kind: 'New account email to staff', id: emailData.clientId || emailData.userId });
   }
 
   async sendRescheduleNotification(sessionData, oldDate, oldTime) {
@@ -1414,9 +1341,10 @@ class EmailService {
         }
       }
 
+      const each = oneByOne();
       // Send reschedule notifications
       if (clientEmail) {
-        await this.sendRescheduleEmail({
+        await each(() => this.sendRescheduleEmail({
           to: clientEmail,
           name: clientName,
           oldDate: clientOld ? clientOld.dateShort : formattedOldDate,
@@ -1430,11 +1358,11 @@ class EmailService {
           googleCalendarLink,
           outlookCalendarLink,
           psychologistName
-        });
+        }));
       }
 
       if (psychologistEmail) {
-        await this.sendRescheduleEmail({
+        await each(() => this.sendRescheduleEmail({
           to: psychologistEmail,
           name: psychologistName,
           oldDate: formattedOldDate,
@@ -1448,9 +1376,10 @@ class EmailService {
           googleCalendarLink,
           outlookCalendarLink,
           psychologistName
-        });
+        }));
       }
 
+      each.done();
       return true;
     } catch (error) {
       console.error('Error sending reschedule notifications:', error);
@@ -1657,7 +1586,7 @@ class EmailService {
       `
     };
 
-    return this.transporter.sendMail(mailOptions);
+    return this.post(mailOptions, { kind: `Reschedule email to the ${type === 'psychologist' ? 'therapist' : 'client'}`, id: sessionId });
   }
 
   async sendFreeAssessmentConfirmation(assessmentData) {
@@ -1687,32 +1616,35 @@ class EmailService {
       // Format time directly (no timezone conversion - time is already in IST)
       const formattedTime = formatTimeFromString(assessmentTime);
 
+      const each = oneByOne();
       // Send email to client
       if (clientEmail && !clientEmail.includes('placeholder')) {
         console.log('📧 Sending free assessment confirmation to client:', clientEmail);
-        await this.sendClientFreeAssessmentConfirmation({
+        await each(() => this.sendClientFreeAssessmentConfirmation({
           to: clientEmail,
           clientName,
           psychologistName,
           assessmentDate: formattedDate,
           assessmentTime: formattedTime,
           assessmentNumber,
-          googleMeetLink
-        });
+          googleMeetLink,
+          assessmentId
+        }));
       }
 
       // Send email to psychologist
       if (psychologistEmail && !psychologistEmail.includes('placeholder')) {
         console.log('📧 Sending free assessment notification to psychologist:', psychologistEmail);
-        await this.sendPsychologistFreeAssessmentNotification({
+        await each(() => this.sendPsychologistFreeAssessmentNotification({
           to: psychologistEmail,
           clientName,
           psychologistName,
           assessmentDate: formattedDate,
           assessmentTime: formattedTime,
           assessmentNumber,
-          googleMeetLink
-        });
+          googleMeetLink,
+          assessmentId
+        }));
       }
 
       // Send same admin email to COMPANY_ADMIN_EMAIL and meet.koott@gmail.com
@@ -1720,7 +1652,7 @@ class EmailService {
       const meetKoottEmail = 'meet.koott@gmail.com';
       const adminRecipients = [adminEmail, meetKoottEmail].filter(Boolean).join(', ');
       if (adminRecipients) {
-        await this.sendAdminNotification({
+        await each(() => this.sendAdminNotification({
           to: adminRecipients,
           clientName,
           psychologistName,
@@ -1733,9 +1665,10 @@ class EmailService {
           price: null,
           isFreeAssessment: true,
           assessmentNumber: assessmentNumber || null
-        });
+        }));
       }
 
+      each.done();
       return true;
     } catch (error) {
       console.error('Error sending free assessment confirmation:', error);
@@ -1943,7 +1876,7 @@ The Koott Team
       `
     };
 
-    return this.transporter.sendMail(mailOptions);
+    return this.post(mailOptions, { kind: 'Free assessment email to the client', id: emailData.assessmentId });
   }
 
   async sendPsychologistFreeAssessmentNotification(emailData) {
@@ -2106,12 +2039,12 @@ The Koott Team
       `
     };
 
-    return this.transporter.sendMail(mailOptions);
+    return this.post(mailOptions, { kind: 'Free assessment email to the therapist', id: emailData.assessmentId });
   }
 
   // Send session completion notification to client
   // Generic email sending function
-  async sendEmail({ to, subject, html, text }) {
+  async sendEmail({ to, subject, html, text, about }) {
     try {
       if (!this.transporter) {
         throw new Error('Email service not initialized');
@@ -2129,7 +2062,7 @@ The Koott Team
         text: text
       };
 
-      return await this.transporter.sendMail(this.addEmailHeaders(mailOptions));
+      return await this.post(this.addEmailHeaders(mailOptions), about);
     } catch (error) {
       console.error('Error sending email:', error);
       throw error;
@@ -2278,7 +2211,7 @@ The Koott Team
         `
       };
 
-      return await this.transporter.sendMail(mailOptions);
+      return await this.post(mailOptions, { kind: `Cancellation email to the ${isPsychologist ? 'therapist' : 'client'}`, id: sessionId });
     } catch (error) {
       console.error('Error sending cancellation notification:', error);
       throw error;
@@ -2303,7 +2236,8 @@ The Koott Team
     oldSessionDate = null,
     oldSessionTime = null,
     meetLink = null,
-    isPsychologist = false
+    isPsychologist = false,
+    sessionId = null
   }) {
     try {
       const formatDateLong = (dateStr) => {
@@ -2447,7 +2381,7 @@ The Koott Team
         `
       };
 
-      return await this.transporter.sendMail(this.addEmailHeaders(mailOptions));
+      return await this.post(this.addEmailHeaders(mailOptions), { kind: `Transfer email to the ${isPsychologist ? 'therapist' : 'client'}`, id: sessionId });
     } catch (error) {
       console.error('Error sending transfer notification:', error);
       throw error;
@@ -2602,7 +2536,7 @@ The Koott Team
         `
       };
 
-      return await this.transporter.sendMail(mailOptions);
+      return await this.post(mailOptions, { kind: 'Missed session email', id: sessionId });
     } catch (error) {
       console.error('Error sending no-show notification:', error);
       throw error;
@@ -2615,7 +2549,8 @@ The Koott Team
     psychologistName,
     sessionDate,
     sessionTime,
-    clientEmail
+    clientEmail,
+    sessionId = null
   }) {
     try {
       const contactEmail = 'hey@koott.com';
@@ -2749,14 +2684,14 @@ The Koott Team
         `
       };
 
-      return this.transporter.sendMail(mailOptions);
+      return this.post(mailOptions, { kind: 'Session completed email', id: sessionId });
     } catch (error) {
       console.error('Error sending session completion notification:', error);
       throw error;
     }
   }
 
-  async sendEventRegistrationConfirmation({ to, fullName, eventTitle, sessionJoinUrl }) {
+  async sendEventRegistrationConfirmation({ to, fullName, eventTitle, sessionJoinUrl, registrationId = null }) {
     if (!this.transporter) {
       console.warn('Email service not available - skipping event registration email');
       return { ok: false, skipped: true };
@@ -2880,7 +2815,7 @@ The Koott Team
       html
     });
 
-    await this.transporter.sendMail(mailOptions);
+    await this.post(mailOptions, { kind: 'Event registration email', id: registrationId });
     return { ok: true };
   }
 
@@ -3017,7 +2952,7 @@ The Koott Team
     };
 
     const finalMailOptions = this.addEmailHeaders(mailOptions);
-    return this.transporter.sendMail(finalMailOptions);
+    return this.post(finalMailOptions, { kind: 'Welcome email to a client', id: emailData.clientId });
   }
 
   /**
@@ -3154,14 +3089,14 @@ The Koott Team
     };
 
     const finalMailOptions = this.addEmailHeaders(mailOptions);
-    return this.transporter.sendMail(finalMailOptions);
+    return this.post(finalMailOptions, { kind: 'Welcome email to a therapist', id: emailData.psychologistId });
   }
 
   /**
    * Generic email sender for internal/ops alerts (e.g. overbooking crawler).
-   * @param {{ to: string, subject: string, html: string, text?: string }} opts
+   * @param {{ to: string, subject: string, html: string, text?: string, about: object }} opts
    */
-  async sendCustomEmail({ to, subject, html, text, attachments, headers }) {
+  async sendCustomEmail({ to, subject, html, text, attachments, headers, about }) {
     if (!this.transporter) {
       console.error('📧 Email Service - Transporter not initialized (sendCustomEmail)');
       throw new Error('Email service not properly initialized');
@@ -3180,13 +3115,13 @@ The Koott Team
       ...(headers ? { headers } : {}),
     };
     const finalMailOptions = this.addEmailHeaders(mailOptions);
-    return this.transporter.sendMail(finalMailOptions);
+    return this.post(finalMailOptions, about);
   }
 
   /**
    * Send Certificate of Participation
    */
-  async sendEventCertificate({ to, fullName, eventTitle, pdfBuffer, materials = [] }) {
+  async sendEventCertificate({ to, fullName, eventTitle, pdfBuffer, materials = [], registrationId = null }) {
     if (!this.transporter) {
       console.error('📧 Email Service - Transporter not initialized (sendEventCertificate)');
       throw new Error('Email service not properly initialized');
@@ -3290,7 +3225,7 @@ The Koott Team
     };
     
     const finalMailOptions = this.addEmailHeaders(mailOptions);
-    return this.transporter.sendMail(finalMailOptions);
+    return this.post(finalMailOptions, { kind: 'Certificate email', id: registrationId });
   }
 }
 

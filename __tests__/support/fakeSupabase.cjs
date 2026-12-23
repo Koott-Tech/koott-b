@@ -27,6 +27,7 @@ const log = [];
 const DEFAULTS = {
   refund_requests: { status: 'pending', source: 'staff', currency: 'INR' }, // 0023_refund_requests.sql
   assessment_submissions: { email_attempts: 0, email_error: null, emailed_at: null, email_sent_to: [] }, // 0060
+  tasks: { updated_at: new Date(0).toISOString() }, // 0006: now(), here one that is told apart from a later one
   phone_verifications: { attempts: 0, verified_at: null }, // 0009
 };
 
@@ -176,6 +177,7 @@ const TESTS = {
   gte: (v, x) => cmp(v, x) >= 0,
   lt: (v, x) => cmp(v, x) < 0,
   lte: (v, x) => cmp(v, x) <= 0,
+  like: (v, x) => v != null && String(v).startsWith(String(x).slice(0, -1)),
 };
 
 function builder(name) {
@@ -186,14 +188,16 @@ function builder(name) {
   q.not = (col, op, val) => { st.filters.push({ kind: 'not', col, op, val }); return q; };
   q.match = (obj) => { Object.entries(obj).forEach(([c, v]) => st.filters.push({ kind: 'eq', col: c, val: v })); return q; };
   q.filter = (col, op, val) => { if (TESTS[op]) st.filters.push({ kind: op, col, val }); return q; };
-  ['or', 'ilike', 'like', 'contains', 'overlaps', 'textSearch', 'abortSignal', 'returns'].forEach((k) => { q[k] = () => q; });
+  // Of `like` only 'the start%', which is what the code asks for (the email task, story 5.9).
+  q.like = (col, val) => (/^[^%_]*(_[^%_]*)*%$/.test(val) ? filter('like')(col, val) : q);
+  ['or', 'ilike', 'contains', 'overlaps', 'textSearch', 'abortSignal', 'returns'].forEach((k) => { q[k] = () => q; });
   q.select = (cols, opts) => {
     if (st.op === 'select') st.select = cols; else { st.returning = true; st.select = cols; }
     if (opts?.count) st.count = opts.count;
     return q;
   };
   q.insert = (payload) => { st.op = 'insert'; st.payload = payload; return q; };
-  q.upsert = (payload, opts) => { st.op = 'upsert'; st.payload = payload; st.onConflict = opts?.onConflict || 'id'; return q; };
+  q.upsert = (payload, opts) => { st.op = 'upsert'; st.payload = payload; st.onConflict = opts?.onConflict || 'id'; st.leaveExisting = Boolean(opts?.ignoreDuplicates); return q; };
   q.update = (payload) => { st.op = 'update'; st.payload = payload; return q; };
   q.delete = () => { st.op = 'delete'; return q; };
   // Several .order() calls sort by each in turn, as PostgREST does (story 8.1).
@@ -235,6 +239,7 @@ function run(name, st) {
     items.forEach((item) => {
       const keys = String(st.onConflict || 'id').split(',').map((k) => k.trim());
       const existing = st.op === 'upsert' && t.find((r) => keys.every((k) => item[k] !== undefined && TESTS.eq(r[k], item[k])));
+      if (existing && st.leaveExisting) return; // on conflict do nothing: it is not returned
       if (existing) { Object.assign(existing, clone(item)); out.push(existing); return; }
       const row = { id: crypto.randomUUID(), created_at: now, ...(DEFAULTS[name] || {}), ...clone(item) };
       t.push(row);

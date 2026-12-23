@@ -6092,6 +6092,7 @@ const createEventRegistration = async (req, res) => {
         fullName: name,
         eventTitle: actualEventTitle,
         sessionJoinUrl,
+        registrationId: data?.id,
       });
       console.log(`Sent registration confirmation email to ${email} for event ${event_slug}`);
     } catch (emailErr) {
@@ -6227,7 +6228,8 @@ const updateEventRegistration = async (req, res) => {
             fullName,
             eventTitle,
             pdfBuffer,
-            materials
+            materials,
+            registrationId: data.id
           });
           console.log(`Certificate emailed to ${data.email} for ${eventTitle}`);
         }
