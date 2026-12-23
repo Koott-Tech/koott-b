@@ -230,6 +230,11 @@ const createRateLimiters = () => {
     // "Forgot password" and the reset have their own, stricter counts, above: five wrong passwords
     // must not close the way back, nor five refused codes the sign-in (story 5.10).
     skip: (req) => req.method === 'GET' || ['/api/auth/forgot-password', '/api/auth/reset-password'].includes(`${req.baseUrl}${req.path}`) || countedAsGoogle(req),
+    // A sign-in's passwords are counted in the database (utils/accountLockout.js), over every process,
+    // and a new password ends that count. A second count here would refuse the new password for up to
+    // 15 minutes. So of the sign-in only a request that never got that far (400) counts here.
+    requestWasSuccessful: (req, res) => res.statusCode < 400
+      || (req.originalUrl.split('?')[0] === '/api/auth/login' && res.statusCode !== 400),
     keyGenerator: (req) => {
       return `auth-${clientIp(req)}-${req.body?.email || 'unknown'}`;
     }

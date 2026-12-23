@@ -101,6 +101,24 @@ describe('the way back does not share the tries of the sign-in, behind one addre
     expect(await times(4, () => post('reset-password', '192.0.2.70', { otp: '000000', newPassword: NEW }))).toEqual([400, 400, 400, 429]);
   });
 
+  test('a new password opens the account at once, on every address that was refused', async () => {
+    const [token] = links(1);
+    const right = (ip) => post('login', ip, { password: NEW });
+    expect(await times(5, () => wrong('192.0.2.72'))).toEqual(Array(5).fill(401));
+    const locked = await wrong('192.0.2.72');
+    expect([locked.status, locked.body.message]).toEqual([429, expect.stringMatching(/^Account temporarily locked .* in (29|30) minute/)]);
+    expect(await times(6, () => right('192.0.2.73'))).toEqual(Array(6).fill(429)); // the lock is the account's
+    expect((await reset('192.0.2.74', { token })).status).toBe(200); // on another device
+    expect([(await right('192.0.2.72')).status, (await right('192.0.2.73')).status]).toEqual([200, 200]);
+    // And the count starts again from nothing.
+    expect(await times(6, () => wrong('192.0.2.72'))).toEqual([401, 401, 401, 401, 401, 429]);
+  });
+
+  test('a sign-in without a password, which the database never counts, still stops after five', async () => {
+    links(1);
+    expect(await times(6, () => post('login', '192.0.2.75', {}))).toEqual([400, 400, 400, 400, 400, 429]);
+  });
+
   test('refused codes cost no try of the sign-in', async () => {
     links(1);
     expect(await times(3, () => post('reset-password', '192.0.2.71', { otp: '000000', newPassword: NEW }))).toEqual([400, 400, 400]);
