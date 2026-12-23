@@ -271,8 +271,10 @@ const getCoupons = async (req, res) => {
  * whether anything is already booked with them, and the next few times that therapist is
  * free — so the card can offer "book again" with real slots rather than a dead link.
  *
- * Answers `{ suggest: false }` when there is nothing to nudge about: no past session, or
- * a session already coming up.
+ * Answers `{ suggest: false }` when there is nothing to nudge about: no past session, a
+ * session already coming up, or a therapist who takes no new bookings (hidden or switched
+ * off; reason 'not_bookable'). With paid sessions left at a hidden therapist it still
+ * suggests: `therapist.bookable` is false and `package_id` is the purchase to book from.
  */
 const getFollowUp = async (req, res) => {
   try {
@@ -293,7 +295,7 @@ const getFollowUp = async (req, res) => {
 
     const { data: last } = await supabaseAdmin
       .from('sessions')
-      .select('id, scheduled_date, session_type, psychologist:psychologists!sessions_psychologist_id_fkey(id, first_name, last_name, designation, profile_picture_url)')
+      .select('id, scheduled_date, session_type, psychologist:psychologists!sessions_psychologist_id_fkey(id, first_name, last_name, designation, profile_picture_url, email, is_active, shown_on_site)')
       .eq('client_id', clientId)
       .eq('status', 'completed')
       .order('scheduled_date', { ascending: false })
@@ -301,13 +303,20 @@ const getFollowUp = async (req, res) => {
       .maybeSingle();
     if (!last?.psychologist?.id) return res.json(successResponse({ suggest: false, reason: 'no_history' }, 'Nothing to suggest'));
 
+    const { isBookable } = require('../utils/bookableTherapist');
+    const { purchaseWithSessionsLeft } = require('../utils/paidSessionsLeft');
+    const bookable = isBookable(last.psychologist);
+    const purchase = !bookable && isBookable(last.psychologist, { paid: 'package' })
+      ? await purchaseWithSessionsLeft(clientId, last.psychologist.id) : null;
+    if (!bookable && !purchase) return res.json(successResponse({ suggest: false, reason: 'not_bookable' }, 'Nothing to suggest'));
+
     // The next few free starts with that therapist, from the same calculation the
     // booking page uses — so a slot offered here is a slot that can be booked.
     let slots = [];
     try {
-      const { getBookableSlots } = require('../utils/sessionSlots');
+      const { getBookableSlots, sessionKind } = require('../utils/sessionSlots');
       const until = new Date(Date.now() + 13 * 864e5).toISOString().slice(0, 10);
-      const days = await getBookableSlots(last.psychologist.id, today, until, 'individual', {});
+      const days = await getBookableSlots(last.psychologist.id, today, until, purchase ? sessionKind(purchase.package?.package_type) : 'individual', {});
       slots = (days || []).flatMap((d) => (d.slots || []).map((s) => ({ date: d.date, ...s }))).slice(0, 4);
     } catch (e) {
       console.warn('⚠️ follow-up slots not read:', e.message);
@@ -320,7 +329,9 @@ const getFollowUp = async (req, res) => {
         name: [last.psychologist.first_name, last.psychologist.last_name].filter(Boolean).join(' ').trim(),
         designation: last.psychologist.designation || null,
         photo: last.psychologist.profile_picture_url || null,
+        bookable,
       },
+      package_id: purchase?.id || null,
       last_session: { id: last.id, date: last.scheduled_date, type: last.session_type || null },
       slots,
     }, 'Follow-up suggestion'));
