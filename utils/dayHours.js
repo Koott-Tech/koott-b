@@ -112,7 +112,7 @@ async function changeDay({ psychologistId, date, day: known }, change) {
     }
     day = undefined;
   }
-  throw Object.assign(new Error('This day was changed by someone else at the same moment. Please try again.'), { status: 409, code: 'DAY_CHANGED' });
+  throw Object.assign(new Error('This day was changed by someone else at the same moment. Please try again.'), { status: 409, code: 'DAY_CHANGED', expose: true });
 }
 
 /**
@@ -131,7 +131,7 @@ function keepHidden(stored, list, hidden) {
  */
 const hiddenBy = ({ booked, blocks }, { state, events }) => (date, hour) => {
   if (booked.get(date)?.has(hour) || isBlocked(blocks, date, hour)) return true;
-  if (state === 'failed') throw Object.assign(new Error('The Google Calendar could not be read just now, so nothing was saved. Please try again.'), { status: 503, code: 'CALENDAR_UNREADABLE' });
+  if (state === 'failed') throw Object.assign(new Error('The Google Calendar could not be read just now, so nothing was saved. Please try again.'), { status: 503, code: 'CALENDAR_UNREADABLE', expose: true });
   return inCalendar(events, date, hour);
 };
 
@@ -145,7 +145,8 @@ async function hiddenHours(psychologistId, dates) {
 /** Answers an error of changeDay or hiddenBy (409, 503); false for any other. */
 function refused(res, error) {
   if (!['DAY_CHANGED', 'CALENDAR_UNREADABLE'].includes(error.code)) return false;
-  require('./envelope').fail(res, error.status, error.message, error.code);
+  const { fail, publicMessage } = require('./envelope');
+  fail(res, error.status, publicMessage(error), error.code);
   return true;
 }
 

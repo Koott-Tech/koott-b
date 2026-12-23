@@ -15,6 +15,7 @@ jest.mock('../../config/supabase', () => {
     gte: () => chain,
     order: () => chain,
     limit: () => Promise.resolve({ data: [], error: null }),
+    range: () => Promise.resolve({ data: [], error: null }), // utils/fetchAll reads page by page
   };
   return { supabaseAdmin: { from: () => chain, rpc: () => Promise.resolve({ data: [], error: null }) } };
 });

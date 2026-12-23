@@ -4,8 +4,8 @@
  * while /health is asked every 50 ms, and no answer may take longer than 100 ms. Each attack is
  * tried up to three times, and one try must stay under it.
  *
- *   1. A visitor over the general limit: each refused request logs its full address when the
- *      security_logs row cannot be saved (the stand-in refuses it).
+ *   1. A visitor over the general limit: the first refused request logs its full address when the
+ *      security_logs row cannot be saved (the stand-in refuses it). Here ten visitors at once.
  *   2. POST /api/payment/success, which logs the order id before it checks it.
  *
  * Before the change one request of the first kind held /health for 0.7 s, ten for 7 s, and one of
@@ -57,9 +57,10 @@ async function during(attack) {
  * The best of up to three attacks: a slow pattern holds /health every time, a busy machine does
  * not. `check` looks at the answers and the log of the attack that counts.
  */
-async function longestWait(attack, check) {
+async function longestWait(attack, check, prepare = async () => {}) {
   let best = Infinity;
   for (let i = 0; i < TRIES && best >= MAX_WAIT_MS; i += 1) {
+    await prepare();
     out = '';
     const { answers, asked, longest } = await during(attack);
     best = Math.min(best, longest);
@@ -127,16 +128,24 @@ afterAll(async () => {
 });
 
 it('ten refused requests at once with 15 KB of letters in the address', async () => {
-  let status;
-  for (let i = 0; i < 520 && status !== 429; i += 1) ({ status } = await ask('GET', '/api/no-such-page'));
-  expect(status).toBe(429);
-  await wait(300);
-  const attack = () => Promise.all(Array.from({ length: 10 }, () => ask('GET', `/api/no-such-page?${'a'.repeat(15000)}`)));
+  const ALLOWED = 500; // requests of one visitor in 15 minutes
+  let visitors = [];
+  let next = 1;
+  // Only the first refused request of a visitor is logged, so each try has ten new ones at their limit.
+  const prepare = async () => {
+    visitors = Array.from({ length: 10 }, () => `198.18.0.${next++}`);
+    for (let i = 0; i < ALLOWED; i += 10) {
+      const answers = await Promise.all(visitors.flatMap((from) => Array.from({ length: 10 }, () => ask('GET', '/api/no-such-page', { from }))));
+      expect(answers.every((a) => a.status === 404)).toBe(true);
+    }
+    await wait(300);
+  };
+  const attack = () => Promise.all(visitors.map((from) => ask('GET', `/api/no-such-page?${'a'.repeat(15000)}`, { from })));
   expect(await longestWait(attack, (answers) => {
     expect(answers.map((a) => a.status)).toEqual(Array(10).fill(429));
     // The addresses did reach the log: cut, with the mark.
     expect(out.split('\n').filter((l) => l.includes('Security log (console only)') && l.includes('[cut: '))).toHaveLength(10);
-  })).toBeLessThan(MAX_WAIT_MS);
+  }, prepare)).toBeLessThan(MAX_WAIT_MS);
 });
 
 it('payment/success with an order id of 40,000 letters, or that is not a text', async () => {
