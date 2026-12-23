@@ -197,7 +197,10 @@ describe('one HTTP request through server.js: every stdout line is JSON with its
   afterAll(async () => { await serverApp.close(srv); jest.restoreAllMocks(); });
 
   it('GET a public route that logs: all lines JSON, all carrying the response X-Request-Id', async () => {
-    fake.reset({ packages: [{ id: 'p1', psychologist_id: PSY, session_count: 1, price: 1500 }] });
+    fake.reset({
+      psychologists: [{ id: PSY, first_name: 'Test', last_name: 'Person', is_active: true, shown_on_site: true }],
+      packages: [{ id: 'p1', psychologist_id: PSY, session_count: 1, price: 1500 }],
+    });
     const logger = loadLogger();
     const out = [];
     const write = jest.spyOn(process.stdout, 'write').mockImplementation((chunk) => { out.push(String(chunk)); return true; });
