@@ -13,13 +13,13 @@
 const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 
-const bcrypt = require('bcryptjs');
+const { hash } = require('../utils/passwordHash');
 require('./footer/footerData').stopOnProduction(); // never production; before any client
 const { supabaseAdmin } = require('../config/supabase');
 const { makePassword } = require('../utils/makePassword');
 
 async function upsertUser({ email, name, role, password }) {
-  const password_hash = await bcrypt.hash(password, 12);
+  const password_hash = await hash(password);
   const { data: existing } = await supabaseAdmin
     .from('users').select('id').eq('email', email).maybeSingle();
 
@@ -68,7 +68,7 @@ async function upsertUser({ email, name, role, password }) {
     area_of_expertise: ['anxiety', 'depression'],
     individual_session_price: 1500,
     is_active: true,
-    password_hash: await bcrypt.hash(psychPassword, 12),
+    password_hash: await hash(psychPassword),
   };
   const { data: existingPsych } = await supabaseAdmin
     .from('psychologists').select('id').eq('email', psychEmail).maybeSingle();

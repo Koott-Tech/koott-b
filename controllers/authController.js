@@ -10,6 +10,7 @@ const env = require('../config/env');
 const emailVerificationService = require('../utils/emailVerificationService');
 const accountLockoutService = require('../utils/accountLockout');
 const { validatePassword } = require('../utils/passwordPolicy');
+const { answeredBusy, takePlace } = require('../utils/passwordHash');
 const auditLogger = require('../utils/auditLogger');
 const sessionManager = require('../utils/sessionManager');
 // Every login sets the koott_session cookie; no answer body carries the token (story 10.2, AD-12).
@@ -322,6 +323,7 @@ const register = async (req, res) => {
     );
 
   } catch (error) {
+    if (answeredBusy(error, res)) return undefined;
     console.error('Registration error:', error);
     res.status(500).json(
       errorResponse('Internal server error during registration')
@@ -607,6 +609,9 @@ const login = async (req, res) => {
       email = email.trim().toLowerCase();
     }
 
+    // Before anything is looked up or counted: a full line is no try, and says nothing about the account.
+    const place = takePlace(res);
+
     // Lockout status and the account lookups run together: one database round trip instead
     // of three in a row (each ~0.3 s from far-off regions, so login took 2-5 s).
     const [lockoutStatus, psychologistLookup, usersLookup] = await Promise.all([
@@ -631,7 +636,7 @@ const login = async (req, res) => {
 
     if (psychologist && !psychologistError) {
       // Verify password for psychologist
-      const isValidPassword = await comparePassword(password, psychologist.password_hash);
+      const isValidPassword = await comparePassword(password, psychologist.password_hash, place);
       if (!isValidPassword) {
         // Record failed attempt
         const ip = req.ip || req.connection.remoteAddress;
@@ -737,7 +742,7 @@ const login = async (req, res) => {
     if (userFromUsers && !userFromUsersError && userFromUsers.role === 'client') {
       // Found a client in users table (new system)
       // Verify password
-      const isValidPassword = await comparePassword(password, userFromUsers.password_hash);
+      const isValidPassword = await comparePassword(password, userFromUsers.password_hash, place);
       
       if (isValidPassword) {
         // Clear failed attempts on successful login
@@ -791,7 +796,7 @@ const login = async (req, res) => {
 
       if (oldClient && !oldClientError && oldClient.password_hash) {
         // Old system client - password is in clients table
-        const isValidPassword = await comparePassword(password, oldClient.password_hash);
+        const isValidPassword = await comparePassword(password, oldClient.password_hash, place);
         
         if (isValidPassword) {
           // Clear failed attempts on successful login
@@ -829,7 +834,7 @@ const login = async (req, res) => {
         const { data: adminUser, error: userError } = usersLookup;
 
         if (adminUser && !userError) {
-          const isValidPassword = await comparePassword(password, adminUser.password_hash);
+          const isValidPassword = await comparePassword(password, adminUser.password_hash, place);
           
           if (isValidPassword) {
             // Clear failed attempts on successful login
@@ -965,6 +970,7 @@ const login = async (req, res) => {
     );
 
   } catch (error) {
+    if (answeredBusy(error, res)) return undefined;
     console.error('Login error:', error);
     res.status(500).json(
       errorResponse('Internal server error during login')
@@ -1109,6 +1115,8 @@ const changePassword = async (req, res) => {
       );
     }
 
+    const place = takePlace(res); // for both passwords
+
     // Get current user to verify current password
     // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
     const { supabaseAdmin } = require('../config/supabase');
@@ -1119,7 +1127,7 @@ const changePassword = async (req, res) => {
       .single();
 
     // Verify current password
-    const isValidPassword = await comparePassword(currentPassword, user.password_hash);
+    const isValidPassword = await comparePassword(currentPassword, user.password_hash, place);
     if (!isValidPassword) {
       return res.status(400).json(
         errorResponse('Current password is incorrect')
@@ -1127,7 +1135,7 @@ const changePassword = async (req, res) => {
     }
 
     // Hash new password
-    const hashedNewPassword = await hashPassword(newPassword);
+    const hashedNewPassword = await hashPassword(newPassword, place);
 
     // Update password
     // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
@@ -1156,6 +1164,7 @@ const changePassword = async (req, res) => {
     );
 
   } catch (error) {
+    if (answeredBusy(error, res)) return undefined;
     console.error('Password change error:', error);
     res.status(500).json(
       errorResponse('Internal server error while changing password')
@@ -1233,6 +1242,8 @@ const resetPassword = async (req, res) => {
       );
     }
 
+    const place = takePlace(res); // the code works once: not used up when the new password would have to wait
+
     // Verify OTP
     const verificationResult = await emailVerificationService.verifyOTP(email, otp, 'password_reset');
     if (!verificationResult.success) {
@@ -1264,7 +1275,7 @@ const resetPassword = async (req, res) => {
     }
 
     // Hash new password
-    const hashedPassword = await hashPassword(newPassword);
+    const hashedPassword = await hashPassword(newPassword, place);
 
     // Update password
     // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
@@ -1291,6 +1302,7 @@ const resetPassword = async (req, res) => {
     );
 
   } catch (error) {
+    if (answeredBusy(error, res)) return undefined;
     console.error('Reset password error:', error);
     res.status(500).json(
       errorResponse('Internal server error while resetting password')

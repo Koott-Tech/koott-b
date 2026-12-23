@@ -17,7 +17,7 @@ jest.mock('../utils/interaktService', () => stub());
 jest.mock('../utils/securityNotifications', () => stub());
 
 // Staff who make an account give it a password; hashing sixty of them is not what is tested.
-jest.mock('bcryptjs', () => ({ ...jest.requireActual('bcryptjs'), hash: async () => 'hash' }));
+jest.mock('../utils/passwordHash', () => ({ ...jest.requireActual('../utils/passwordHash'), hash: async () => 'hash' }));
 
 const fs = require('fs');
 const path = require('path');

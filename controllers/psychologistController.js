@@ -2063,7 +2063,8 @@ const getClientSessionHistory = async (req, res) => {
 // sessions.summary_notes (private clinical notes). Distinct from login password.
 // Backed by psychologists.private_note_password_hash (bcrypt).
 // ─────────────────────────────────────────────────────────────────────────────
-const bcrypt = require('bcryptjs');
+const passwordHash = require('../utils/passwordHash');
+const { answeredBusy } = passwordHash;
 
 // Column may not exist yet — wrap reads so we return a clear message.
 async function fetchPsychologistPasswordRow(psychologistId) {
@@ -2110,7 +2111,7 @@ const setupPrivateNotePassword = async (req, res) => {
     if (row.private_note_password_hash) {
       return res.status(400).json(errorResponse('Password already set. Use change endpoint.'));
     }
-    const hash = await bcrypt.hash(password, 12);
+    const hash = await passwordHash.hash(password);
     const { error: updErr } = await supabaseAdmin
       .from('psychologists')
       .update({ private_note_password_hash: hash, updated_at: new Date().toISOString() })
@@ -2118,6 +2119,7 @@ const setupPrivateNotePassword = async (req, res) => {
     if (updErr) throw updErr;
     res.json(successResponse({ hasPassword: true }, 'Private note password set'));
   } catch (err) {
+    if (answeredBusy(err, res)) return undefined;
     if (err.code === 'MIGRATION_REQUIRED') {
       return res.status(503).json({ ...errorResponse('Private notes are not available yet.'), code: 'NOT_MIGRATED' });
     }
@@ -2139,11 +2141,12 @@ const changePrivateNotePassword = async (req, res) => {
     if (!row.private_note_password_hash) {
       return res.status(400).json(errorResponse('No password set. Use setup endpoint.'));
     }
-    const ok = await bcrypt.compare(currentPassword, row.private_note_password_hash);
+    const place = passwordHash.takePlace(res); // for both passwords
+    const ok = await passwordHash.compare(currentPassword, row.private_note_password_hash, place);
     if (!ok) {
       return res.status(400).json(errorResponse('Current password is incorrect'));
     }
-    const hash = await bcrypt.hash(newPassword, 12);
+    const hash = await passwordHash.hash(newPassword, place);
     const { error: updErr } = await supabaseAdmin
       .from('psychologists')
       .update({ private_note_password_hash: hash, updated_at: new Date().toISOString() })
@@ -2151,6 +2154,7 @@ const changePrivateNotePassword = async (req, res) => {
     if (updErr) throw updErr;
     res.json(successResponse({ hasPassword: true }, 'Private note password changed'));
   } catch (err) {
+    if (answeredBusy(err, res)) return undefined;
     if (err.code === 'MIGRATION_REQUIRED') {
       return res.status(503).json({ ...errorResponse('Private notes are not available yet.'), code: 'NOT_MIGRATED' });
     }
@@ -2168,7 +2172,7 @@ const verifyPrivateNotePassword = async (req, res) => {
     if (!row.private_note_password_hash) {
       return res.status(400).json(errorResponse('No password set'));
     }
-    const ok = await bcrypt.compare(password, row.private_note_password_hash);
+    const ok = await passwordHash.compare(password, row.private_note_password_hash);
     if (!ok) {
       return res.status(400).json(errorResponse('Incorrect password'));
     }
@@ -2178,6 +2182,7 @@ const verifyPrivateNotePassword = async (req, res) => {
     await logClinicalRead(req, AUDIT.PRIVATE_NOTES_UNLOCKED, 'psychologist', psychologistId, {});
     res.json(successResponse({ valid: true, unlocked_until: new Date(until).toISOString() }));
   } catch (err) {
+    if (answeredBusy(err, res)) return undefined;
     if (err.code === 'MIGRATION_REQUIRED') {
       return res.status(503).json({ ...errorResponse('Private notes are not available yet.'), code: 'NOT_MIGRATED' });
     }
@@ -2244,11 +2249,12 @@ const resetPrivateNotePassword = async (req, res) => {
     if (error || !row) {
       return res.status(404).json(errorResponse('Therapist not found'));
     }
-    const ok = await bcrypt.compare(loginPassword, row.password_hash || '');
+    const place = passwordHash.takePlace(res); // for both passwords
+    const ok = await passwordHash.compare(loginPassword, row.password_hash || '', place);
     if (!ok) {
       return res.status(400).json(errorResponse('Login password is incorrect'));
     }
-    const hash = await bcrypt.hash(newPassword, 12);
+    const hash = await passwordHash.hash(newPassword, place);
     const { error: updErr } = await supabaseAdmin
       .from('psychologists')
       .update({ private_note_password_hash: hash, updated_at: new Date().toISOString() })
@@ -2261,6 +2267,7 @@ const resetPrivateNotePassword = async (req, res) => {
     }
     res.json(successResponse({ hasPassword: true }, 'Private note password reset'));
   } catch (err) {
+    if (answeredBusy(err, res)) return undefined;
     console.error('resetPrivateNotePassword error:', err);
     res.status(500).json(errorResponse('Failed to reset private note password'));
   }

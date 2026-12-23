@@ -1,5 +1,5 @@
 const env = require('../config/env');
-const bcrypt = require('bcryptjs');
+const passwordHash = require('./passwordHash');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 
@@ -32,15 +32,10 @@ const isHttpsUrl = (value) => {
 };
 
 // Hash password
-const hashPassword = async (password) => {
-  const saltRounds = 12;
-  return await bcrypt.hash(password, saltRounds);
-};
+const hashPassword = async (password, place) => passwordHash.hash(password, place);
 
 // Compare password
-const comparePassword = async (password, hashedPassword) => {
-  return await bcrypt.compare(password, hashedPassword);
-};
+const comparePassword = async (password, hashedPassword, place) => passwordHash.compare(password, hashedPassword, place);
 
 // Generate UUID (v4, lower-case, as the uuid package's v4() gave)
 const generateUUID = () => {

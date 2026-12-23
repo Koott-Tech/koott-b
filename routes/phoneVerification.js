@@ -28,6 +28,7 @@ const env = require('../config/env');
 const express = require('express');
 const { signedInClaims, setSessionCookie, wantsRemember } = require('../utils/sessionCookie');
 const rateLimit = require('express-rate-limit');
+const { answeredBusy } = require('../utils/passwordHash');
 const { sendCode, verifyCode, phoneFromToken, isDummyToken } = require('../utils/phoneVerification');
 const { afterVerified, createAccount, resolveAge, MIN_AGE, MAX_AGE } = require('../utils/bookingAccounts');
 const { recordLeadAttribution } = require('../analytics/analytics.service');
@@ -146,6 +147,7 @@ router.post('/create-account', limiter(10), async (req, res) => {
     }
     res.json({ success: true, data: moveSessionToCookie(req, res, result) });
   } catch (error) {
+    if (answeredBusy(error, res)) return undefined;
     console.error('❌ phone-verification/create-account:', error.message);
     res.status(500).json({ success: false, message: 'We could not save your details. Please try again.' });
   }

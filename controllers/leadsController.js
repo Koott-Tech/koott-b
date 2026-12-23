@@ -10,6 +10,7 @@ const crypto = require('crypto');
 const { makePassword } = require('../utils/makePassword');
 const { supabaseAdmin } = require('../config/supabase');
 const { hashPassword } = require('../utils/helpers');
+const { answeredBusy } = require('../utils/passwordHash');
 const { personOf, UUID_RE } = require('../utils/staffRoles');
 const validDate = (v) => !Number.isNaN(new Date(v).getTime());
 const { key, namesFor, isMissingTable, NOT_READY } = require('../utils/people');
@@ -285,6 +286,7 @@ async function convertLead(req, res) {
     const [out] = await withNames([updated]);
     return ok(res, { lead: out, clientId, created });
   } catch (e) {
+    if (answeredBusy(e, res)) return undefined;
     if (e.status) return fail(res, e.status, publicMessage(e));
     return handle(res, e, 'convert the lead');
   }

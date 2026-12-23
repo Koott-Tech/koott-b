@@ -9,7 +9,7 @@
  */
 
 require('dotenv').config();
-const bcrypt = require('bcryptjs');
+const { hash } = require('../utils/passwordHash');
 const { supabaseAdmin } = require('../config/supabase');
 const { makePassword } = require('../utils/makePassword');
 const { isValidEmail } = require('../utils/emailAddress');
@@ -30,7 +30,7 @@ const { isValidEmail } = require('../utils/emailAddress');
     process.exit(1);
   }
 
-  const row = { email, name, role: 'marketing', password_hash: await bcrypt.hash(password, 12), is_active: true };
+  const row = { email, name, role: 'marketing', password_hash: await hash(password), is_active: true };
   const { error } = existing
     ? await supabaseAdmin.from('users').update(row).eq('id', existing.id)
     : await supabaseAdmin.from('users').insert([row]);

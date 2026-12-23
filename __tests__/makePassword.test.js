@@ -101,7 +101,7 @@ it('no other place makes a password', () => {
 });
 
 it('every file that stores a password is in the list above, and the ones that make it use makePassword', () => {
-  const hashing = FILES.filter((file) => /\bhashPassword\s*\(|\bbcrypt(?:js)?\.hash(?:Sync)?\s*\(/.test(sourceOf(file)) || file === 'utils/helpers.js');
+  const hashing = FILES.filter((file) => /\bhashPassword\s*\(|\bpasswordHash\.hash\(|\bawait hash\(/.test(sourceOf(file)) || file === 'utils/helpers.js');
   expect(hashing.sort()).toEqual(Object.keys(HASHES).sort());
   const using = FILES.filter((file) => /\bmakePassword\(\)/.test(sourceOf(file)) && file !== 'utils/makePassword.js').sort();
   expect(using).toEqual(Object.keys(HASHES).filter((file) => HASHES[file].startsWith('made here')).sort());

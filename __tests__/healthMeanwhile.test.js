@@ -2,6 +2,9 @@
  * Story 5.9, criterion 4: while 20 requests with the longest text allowed go to each public form one
  * after another, /health is asked every 50 ms, and none of its answers takes over 100 ms.
  *
+ * Then the requests that work on a password, which passes every check and is hashed: twenty one after
+ * another, and twenty at once.
+ *
  * The real server.js on the in-memory database. A form gets nearly 100 KB in every text field it reads,
  * made of the signs that patterns stop at. A slow pattern is slow at every try and a busy machine is
  * not, so a form that goes over is asked once more.
@@ -21,6 +24,7 @@ const fake = require('./support/fakeSupabase.cjs');
 const { loadServer, listen, close } = require('./support/serverApp.cjs');
 const { PLACES, seed } = require('./support/emailPlaces.cjs');
 const { fill } = require('./support/slowPatterns.cjs');
+const passwordPlaces = require('./support/passwordPlaces.cjs');
 
 const FORMS = {
   ...Object.fromEntries(Object.entries(PLACES).filter(([, p]) => !p.role)),
@@ -94,6 +98,33 @@ it.each(Object.entries(FORMS))('%s', async (name, form) => {
   worst[name] = Math.round(ms);
   expect(statuses.filter((s) => s >= 500)).toEqual([]);
   expect(ms).toBeLessThanOrEqual(100);
+});
+
+describe('a password', () => {
+  beforeEach(() => { jest.spyOn(require('../utils/emailVerificationService'), 'verifyOTP').mockResolvedValue({ success: true }); });
+
+  async function roundOf(place) {
+    fake.reset(passwordPlaces.seed());
+    const ask = (i) => passwordPlaces.ask(request, srv, place, i).then((r) => r.status);
+    const stop = askHealth();
+    const statuses = [];
+    for (let i = 0; i < 5; i += 1) statuses.push(await ask(i));
+    statuses.push(...await Promise.all(Array.from({ length: 20 }, (_, i) => ask(10 + i))));
+    const all = await stop();
+    expect(all.length).toBeGreaterThan(10);
+    return { ms: Math.max(...all.map((a) => a.ms)), statuses };
+  }
+
+  it.each(['sign-in of a client', 'sign-in of a therapist', 'sign-in with a wrong password', 'sign-up', 'password reset with a code',
+    'account after a verified phone', 'notes password: open the notes', 'notes password: change'])('%s', async (name) => {
+    let { ms, statuses } = await roundOf(passwordPlaces.PLACES[name]);
+    if (ms > 100) ({ ms, statuses } = await roundOf(passwordPlaces.PLACES[name]));
+    worst[name] = Math.round(ms);
+    const right = { 'sign-in with a wrong password': [401, 423, 429], 'notes password: open the notes': [200, 429] }[name] || [200, 201];
+    expect(statuses.filter((s) => !right.includes(s))).toEqual([]);
+    expect(right).toContain(statuses[0]);
+    expect(ms).toBeLessThanOrEqual(100);
+  });
 });
 
 it('the check sees a request that holds the process', async () => {

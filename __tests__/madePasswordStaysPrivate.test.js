@@ -118,7 +118,7 @@ it.each([
   ['colleague', () => asAdmin('/api/people/onboard', COLLEAGUE)],
   ['lead', () => asAdmin(`/api/leads/${LEAD}/convert`, {})],
 ])('%s: the error of the hash itself shows no password', async (_, run) => {
-  jest.spyOn(bcrypt, 'hash').mockImplementation(async () => { throw new Error('hash failed'); });
+  jest.spyOn(require('../utils/passwordHash'), 'hash').mockImplementation(async () => { throw new Error('hash failed'); });
   const res = await run();
   expect(res.text).not.toContain(await expectPrivate());
   expect(res.status).toBe(500);

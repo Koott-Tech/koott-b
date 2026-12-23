@@ -6,6 +6,7 @@ const {
   hashPassword
 } = require('../utils/helpers');
 const { validatePassword } = require('../utils/passwordPolicy');
+const { answeredBusy } = require('../utils/passwordHash');
 const auditLogger = require('../utils/auditLogger');
 const { isValidEmail } = require('../utils/emailAddress');
 const { clientRecordsOf, refuseClientRecord } = require('../utils/clientRecord');
@@ -87,6 +88,7 @@ const createAdmin = async (req, res) => {
     );
 
   } catch (error) {
+    if (answeredBusy(error, res)) return undefined;
     console.error('Create admin error:', error);
     res.status(500).json(
       errorResponse('Internal server error while creating admin user')

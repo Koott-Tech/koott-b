@@ -17,6 +17,7 @@ const {
   addMinutesToTime
 } = require('../utils/helpers');
 const { validatePassword } = require('../utils/passwordPolicy');
+const { answeredBusy } = require('../utils/passwordHash');
 const { deriveSessionCount, assignSessionToPurchase, findOpenPurchase, purchaseHasRoom, packageLabel, comparePurchases } = require('../services/packageService');
 const availabilityService = require('../utils/availabilityCalendarService');
 const { getMeetEventDurationMinutes } = require('../utils/sessionMeetDuration');
@@ -2917,6 +2918,7 @@ const createPsychologist = async (req, res) => {
     );
 
   } catch (error) {
+    if (answeredBusy(error, res)) return undefined;
     console.error('Create psychologist error:', error);
     res.status(500).json(
       errorResponse('Internal server error while creating psychologist')
@@ -3108,6 +3110,7 @@ const updatePsychologist = async (req, res) => {
           }
         }
       } catch (pwError) {
+        if (pwError.code === 'PASSWORDS_BUSY') throw pwError; // told to try again, not that it was saved
         console.error('❌ Exception during password update:', pwError);
         // Skip password update exception but continue with other updates
       }
@@ -3304,6 +3307,7 @@ const updatePsychologist = async (req, res) => {
     return res.json(successResponse(updatedPsychologist, 'Psychologist updated successfully'));
 
   } catch (error) {
+    if (answeredBusy(error, res)) return undefined;
     console.error('❌ [ADMIN] Error in updatePsychologist:', error);
     return res.status(500).json(errorResponse('Internal server error while updating psychologist'));
   }
@@ -3539,6 +3543,7 @@ const createUser = async (req, res) => {
     );
 
   } catch (error) {
+    if (answeredBusy(error, res)) return undefined;
     console.error('Create user error:', error);
     res.status(500).json(
       errorResponse('Internal server error while creating user')
@@ -3674,6 +3679,7 @@ const updateUser = async (req, res) => {
       }, 'User updated successfully')
     );
   } catch (error) {
+    if (answeredBusy(error, res)) return undefined;
     console.error('Update user error:', error);
     return res.status(500).json(errorResponse('Internal server error while updating user'));
   }

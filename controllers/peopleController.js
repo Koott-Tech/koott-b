@@ -7,6 +7,7 @@
 const { makePassword } = require('../utils/makePassword');
 const { supabaseAdmin } = require('../config/supabase');
 const { hashPassword } = require('../utils/helpers');
+const { answeredBusy } = require('../utils/passwordHash');
 const { isAdmin, personOf, ONBOARDABLE_ROLES, ROLE_LABEL, STAFF_USER_ROLES, UUID_RE } = require('../utils/staffRoles');
 const { logChanges, change } = require('../utils/accessLog');
 const { isValidEmail } = require('../utils/emailAddress');
@@ -140,6 +141,7 @@ async function onboard(req, res) {
     }
     return ok(res, { person: { ...user, type: 'user' }, tempPassword, dashboard: require('../utils/staffRoles').DASHBOARD_BY_ROLE[role] }, 201);
   } catch (e) {
+    if (answeredBusy(e, res)) return undefined;
     return handle(res, e, 'onboard the person');
   }
 }
