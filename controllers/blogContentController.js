@@ -90,7 +90,7 @@ async function publishedPosts(filter, ids = null) {
 
 /** category_id -> number of published posts, from the link table. */
 async function categoryCounts() {
-  const links = await fetchAll(() => supabaseAdmin.from('blog_post_categories').select('blog_id, category_id').order('blog_id').order('category_id'));
+  const links = await fetchAll(() => supabaseAdmin.from('blog_post_categories').select('blog_id, category_id').order('blog_id').order('category_id'), { key: ['blog_id', 'category_id'] });
   const pub = await fetchAllByIds(links.map((l) => l.blog_id), (part) => supabaseAdmin.from('blogs').select('id').eq('status', 'published').in('id', part).order('id'));
   const live = new Set(pub.map((b) => b.id));
   const counts = new Map();
@@ -116,7 +116,7 @@ const getCategory = async (req, res) => {
     const { data: cat, error } = await supabaseAdmin.from('blog_categories').select('*').eq('slug', req.params.slug).maybeSingle();
     if (error) throw error;
     if (!cat) return fail(res, 404, 'Category not found');
-    const links = await fetchAll(() => supabaseAdmin.from('blog_post_categories').select('blog_id').eq('category_id', cat.id).order('blog_id'));
+    const links = await fetchAll(() => supabaseAdmin.from('blog_post_categories').select('blog_id').eq('category_id', cat.id).order('blog_id'), { key: 'blog_id' });
     const posts = links.length ? await publishedPosts((q) => q, links.map((l) => l.blog_id)) : [];
     return ok(res, 'Category retrieved successfully', { category: { ...categoryOut(cat), post_count: posts.length }, posts });
   } catch (e) {

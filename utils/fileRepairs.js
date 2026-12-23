@@ -32,9 +32,9 @@ async function rowOf(bucket, key) {
   if (error) throw error;
   return data;
 }
-const rowsOf = (bucket) => fetchAll(() => supabaseAdmin.from(TABLE).select('*').eq('bucket', bucket).order('key'));
+const rowsOf = (bucket) => fetchAll(() => supabaseAdmin.from(TABLE).select('*').eq('bucket', bucket).order('key'), { key: 'key' });
 const waiting = () => fetchAll(() => supabaseAdmin.from(TABLE)
-  .select('bucket, key, action, s3, supabase, undo, failures, needs_person, reason, next_try_at, created_at').order('bucket').order('key'));
+  .select('bucket, key, action, s3, supabase, undo, failures, needs_person, reason, next_try_at, created_at').order('bucket').order('key'), { key: ['bucket', 'key'] });
 
 async function counts() {
   const rows = await waiting();

@@ -46,7 +46,7 @@ async function findPaidWithNothing(now = Date.now()) {
     .select('id, amount, razorpay_order_id, razorpay_payment_id, razorpay_params, completed_at')
     .eq('status', 'success').is('session_id', null).is('plan_id', null).not('razorpay_order_id', 'is', null)
     .gte('completed_at', new Date(now - LOOK_BACK).toISOString()).lte('completed_at', new Date(now - SETTLED_AFTER).toISOString())
-    .order('completed_at').order('id'));
+    .order('id'), { order: [['completed_at']] });
   if (!paid.length) return [];
   const ids = paid.map((p) => p.id);
   const known = (table) => fetchAllByIds(ids, (part) => supabaseAdmin.from(table).select('id, payment_id').in('payment_id', part).order('id'));

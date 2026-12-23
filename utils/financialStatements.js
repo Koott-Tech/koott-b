@@ -105,7 +105,7 @@ function tableReady(table, cols = 'id') {
 
 async function loadAssets() {
   if (!(await tableReady('fixed_assets'))) return { ready: false, assets: [] };
-  const assets = await allRows(() => supabaseAdmin.from('fixed_assets').select('*').order('purchase_date', { ascending: true }).order('id'));
+  const assets = await allRows(() => supabaseAdmin.from('fixed_assets').select('*').order('id'), { order: [['purchase_date']] });
   return { ready: true, assets };
 }
 
@@ -130,7 +130,7 @@ async function sessionLedger(fromYmd, toYmd) {
       q = q.lte(col, hi.toISOString());
       if (lo) q = q.gte(col, lo.toISOString());
     }
-    return q.order('created_at', { ascending: true }).order('id', { ascending: true });
+    return q.order('id');
   });
   const sessions = raw.filter((s) => {
     const d = getSessionBookingCreatedIstDateString(s);
@@ -265,7 +265,7 @@ const SECTIONS = ['cash_bank', 'current_asset', 'non_current_asset', 'current_li
 
 async function manualItemsAsOf(asOf) {
   if (!(await tableReady('balance_sheet_items'))) return { ready: false, bySection: {} };
-  const rows = await allRows(() => supabaseAdmin.from('balance_sheet_items').select('*').lte('as_of', asOf).order('as_of', { ascending: false }).order('id'));
+  const rows = await allRows(() => supabaseAdmin.from('balance_sheet_items').select('*').lte('as_of', asOf).order('id'), { order: [['as_of', 'desc']] });
   const latest = new Map();
   for (const r of rows) {
     const k = `${r.section}|${String(r.name).trim().toLowerCase()}`;

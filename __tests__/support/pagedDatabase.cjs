@@ -25,6 +25,7 @@
  *   db.load({ sessions: [...] });
  *   db.fail({ table: 'sessions', on: 2 });     the second read of sessions fails
  *   db.interrupt(5, what);                     before the fifth request, first do `what`
+ *   db.answersRows('fn', (args) => rows)       a database function that answers rows
  *   db.requests                                every request made
  */
 const crypto = require('crypto');
@@ -40,6 +41,11 @@ const missingFunctions = new Set();
 let hook = null;
 /** Before request number `on` from now, first do `what`; its own requests are not counted. */
 const interrupt = (on, what) => { hook = { on, what, seen: 0 }; return hook; };
+let open = 0;
+/** Until no request is under way: those of a handler that has answered with an error run on. */
+async function quiet() {
+  for (let calm = 0; calm < 20; calm = open ? 0 : calm + 1) await new Promise(setImmediate);
+}
 async function gate() {
   if (!hook || hook.fired) return;
   hook.seen += 1;
@@ -131,9 +137,17 @@ const oneRowASession = () => { uniqueLedger = true; };
 const stampNow = () => { tick = (tick + 1) % 1000; return new Date().toISOString().replace('Z', `${String(tick).padStart(3, '0')}+00:00`); };
 const comparable = (a, b) => {
   if (typeof a === 'number' || typeof b === 'number') return [Number(a), Number(b)];
-  const [x, y] = [String(a), String(b)];
+  const text = (v) => (v !== null && typeof v === 'object' ? JSON.stringify(v) : String(v)); // jsonb
+  const [x, y] = [text(a), text(b)];
   if (/^\d{4}-\d\d-\d\dT/.test(x) || /^\d{4}-\d\d-\d\dT/.test(y)) return [moment(x), moment(y)];
   return [x, y];
+};
+/** A value as `comparable` compares it with another of its own kind, worked out once a row and not at every comparison. */
+const DATED = /^\d{4}-\d\d-\d\dT/;
+const sortKey = (v) => {
+  if (v == null || typeof v === 'number') return v;
+  const text = typeof v === 'object' ? JSON.stringify(v) : String(v);
+  return DATED.test(text) ? moment(text) : text;
 };
 /** A test for one filter. An empty value is neither equal nor different, as in SQL. */
 function test(op, value) {
@@ -147,6 +161,9 @@ function test(op, value) {
   if (op === 'ilike' || op === 'like') { const re = like(String(value)); return (v) => v != null && re.test(String(v)); }
   const order = { eq: (a, b) => a === b, neq: (a, b) => a !== b, gt: (a, b) => a > b, gte: (a, b) => a >= b, lt: (a, b) => a < b, lte: (a, b) => a <= b }[op];
   if (!order) throw new Error(`pagedDatabase: filter not understood: ${op}`);
+  if (typeof value === 'string' && !DATED.test(value)) { // most filters: text with text, at once
+    return (v) => (typeof v === 'string' && v[10] !== 'T' ? order(v, value) : v != null && order(...comparable(v, value)));
+  }
   return (v) => v != null && value != null && order(...comparable(v, value));
 }
 /** 'a.eq.1', 'not.is.null', 'and(…)' → { columns, match(row, embeds) } */
@@ -195,17 +212,26 @@ function builder(name) {
   q.update = (payload) => { st.op = 'update'; st.payload = payload; return q; };
   q.upsert = (payload, opts = {}) => { st.op = 'upsert'; st.payload = payload; st.onConflict = opts.onConflict || 'id'; return q; };
   q.delete = () => { st.op = 'delete'; return q; };
-  const answer = () => gate().then(() => new Promise((resolve) => { setImmediate(() => { try { resolve(run(name, st)); } catch (error) { resolve({ data: null, count: null, error: { code: error.code || 'TEST', message: error.message } }); } }); }));
+  const answer = () => { open += 1; return gate().then(() => new Promise((resolve) => { setImmediate(() => { try { resolve(run(name, st)); } catch (error) { resolve({ data: null, count: null, error: { code: error.code || 'TEST', message: error.message } }); } }); })).finally(() => { open -= 1; }); };
   q.then = (ok, no) => answer().then(ok, no);
   q.catch = (no) => answer().catch(no);
   return q;
 }
 
-const shuffleKey = (row, salt) => {
-  const text = `${row.id}|${salt}`;
+const hashes = new Map(); // of each id, once: these tables are read hundreds of times
+const hashOf = (id) => {
+  if (hashes.has(id)) return hashes.get(id);
+  const text = String(id);
   let h = 2166136261;
   for (let i = 0; i < text.length; i += 1) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
-  return h >>> 0;
+  hashes.set(id, h);
+  return h;
+};
+/** Another order on every request (`salt`), as the database gives rows that nothing orders. */
+const shuffleKey = (row, salt) => {
+  let h = Math.imul(hashOf(row.id) ^ Math.imul(salt, 2654435769), 2246822507);
+  h = Math.imul(h ^ (h >>> 13), 3266489909);
+  return (h ^ (h >>> 16)) >>> 0;
 };
 const compare = (a, b) => {
   if (a == null || b == null) return (a == null ? 1 : 0) - (b == null ? 1 : 0);
@@ -271,15 +297,18 @@ function run(name, st) {
   }
   turn += 1;
   const salt = turn;
-  hits = hits.map((row) => ({ row, tie: shuffleKey(row, salt) })).sort((a, b) => {
-    for (const o of st.orders) {
-      const c = compare(get(a.row, o.column), get(b.row, o.column));
-      if (c) return o.ascending ? c : -c;
+  if (st.head) return { data: null, error: null, count: st.count ? hits.length : null };
+  hits = hits.map((row) => ({ row, tie: shuffleKey(row, salt), keys: st.orders.map((o) => sortKey(get(row, o.column))) })).sort((a, b) => {
+    for (let i = 0; i < st.orders.length; i += 1) {
+      const [x, y] = [a.keys[i], b.keys[i]];
+      let c;
+      if (x == null || y == null || typeof x !== typeof y) c = compare(get(a.row, st.orders[i].column), get(b.row, st.orders[i].column));
+      else c = x < y ? -1 : (x > y ? 1 : 0);
+      if (c) return st.orders[i].ascending ? c : -c;
     }
     return a.tie - b.tie;
   }).map((x) => x.row);
   const total = hits.length;
-  if (st.head) return { data: null, error: null, count: st.count ? total : null };
   if (st.count && st.from > total) return { data: null, count: null, error: { code: 'PGRST103', message: 'Requested range not satisfiable' } };
   const asked = st.to === null ? PAGE : st.to - st.from + 1;
   hits = hits.slice(st.from, st.from + Math.min(PAGE, asked));
@@ -355,7 +384,15 @@ async function rpc(fn, args = {}) {
   }
 }
 
-const client = { from: builder, rpc };
+/** A function that answers rows: db.answersRows(name, (args) => rows). Paged, sorted and cut at 1,000 like a table. */
+const rowFunctions = {};
+const answersRows = (fn, make) => { rowFunctions[fn] = make; };
+const call = (fn, args) => {
+  if (!rowFunctions[fn]) return rpc(fn, args);
+  tables[`rpc:${fn}`] = rowFunctions[fn](args).slice(0, args.p_limit || undefined);
+  return builder(`rpc:${fn}`);
+};
+const client = { from: builder, rpc: call };
 const mockModule = () => ({ ...client, supabase: client, supabaseAdmin: client });
 
-module.exports = { load, fail, withoutTrigger, oneRowASession, interrupt, requests, rows: (name) => clone(table(name)), table, missingColumns, missingTables, missingFunctions, mockModule };
+module.exports = { load, fail, withoutTrigger, oneRowASession, interrupt, answersRows, quiet, requests, rows: (name) => clone(table(name)), table, missingColumns, missingTables, missingFunctions, mockModule };

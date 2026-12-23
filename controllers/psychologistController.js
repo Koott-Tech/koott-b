@@ -251,37 +251,39 @@ const getSessions = async (req, res) => {
     // Check if sessions table exists and has proper relationships
     // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
     try {
-      let query = supabaseAdmin
-        .from('sessions')
-        .select(`
-          *,
-          client:clients(
-            id,
-            first_name,
-            last_name,
-            phone_number,
-            user:users(
-              email
+      const { pageOf, pagedRows } = require('../utils/listPaging');
+      const list = (opts) => {
+        let query = supabaseAdmin
+          .from('sessions')
+          .select(`
+            *,
+            client:clients(
+              id,
+              first_name,
+              last_name,
+              phone_number,
+              user:users(
+                email
+              )
             )
-          )
-        `)
-        .eq('psychologist_id', psychologistId);
+          `, opts)
+          .eq('psychologist_id', psychologistId);
 
-      // Filter by status if provided
-      if (status) {
-        query = query.eq('status', status);
-      }
+        // Filter by status if provided
+        if (status) {
+          query = query.eq('status', status);
+        }
 
-      // Filter by date if provided
-      if (date) {
-        query = query.eq('scheduled_date', date);
-      }
+        // Filter by date if provided
+        if (date) {
+          query = query.eq('scheduled_date', date);
+        }
 
-      // Add pagination and ordering
-      const { from, to } = require('../utils/listPaging').pageOf(req.query);
-      query = query.range(from, to).order('scheduled_date', { ascending: false }).order('id');
+        return query.order('scheduled_date', { ascending: false }).order('id');
+      };
 
-      const { data: sessions, error, count } = await query;
+      // One page, and how many there are: a page past the last one is empty, not an error
+      const { data: sessions, error, count } = await pagedRows(list, pageOf(req.query));
       if (error) throw error;
 
       const enrichedRegular = (sessions || []).map((s) => ({
@@ -310,9 +312,7 @@ const getSessions = async (req, res) => {
               .select('id, client_id, package_id, scheduled_date, scheduled_time')
               .eq('psychologist_id', psychologistId)
               .in('package_id', part)
-              .order('scheduled_date', { ascending: true, nullsFirst: false })
-              .order('scheduled_time', { ascending: true, nullsFirst: false })
-              .order('id')),
+              .order('id'), { order: [['scheduled_date'], ['scheduled_time']] }),
           ]);
           const packagesMap = packages.reduce((acc, p) => { acc[p.id] = p; return acc; }, {});
 
@@ -393,7 +393,7 @@ const getSessions = async (req, res) => {
           pagination: {
             page: parseInt(page),
             limit: parseInt(limit),
-            total: (count || 0) + assessmentSessions.length
+            total: count + assessmentSessions.length
           }
         })
       );

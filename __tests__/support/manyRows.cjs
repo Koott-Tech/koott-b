@@ -9,7 +9,9 @@
 const crypto = require('crypto');
 
 /** An id that says nothing about the order the rows were made in. */
-const uuid = (text) => {
+const ids = new Map();
+const uuid = (text) => ids.get(text) || ids.set(text, idOf(text)).get(text);
+const idOf = (text) => {
   const h = crypto.createHash('sha256').update(text).digest('hex');
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
 };

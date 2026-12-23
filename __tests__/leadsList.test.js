@@ -84,12 +84,12 @@ describe('GET /api/leads', () => {
   });
 
   it('?format=csv streams every page with the filters kept', async () => {
-    const page1 = Array.from({ length: 500 }, (_, i) => lead(i, { stage: 'follow_up' }));
+    const all = [...Array.from({ length: 500 }, (_, i) => lead(i, { stage: 'follow_up' })), lead(999, { stage: 'contacted', name: '=cmd', notes: 'Call, after 6' })];
     respond = {
       leads: (rec) => {
         if (rec.calls.some((c) => c[0] === 'select' && c[2]?.head)) return { count: 0 };
         const range = rec.calls.find((c) => c[0] === 'range');
-        return { data: range[1] === 0 ? page1 : [lead(999, { stage: 'contacted', name: '=cmd', notes: 'Call, after 6' })] };
+        return { data: all.slice(range[1], range[2] + 1), count: all.length };
       },
     };
     const r = res();

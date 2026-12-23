@@ -392,11 +392,10 @@ const getSessions = async (req, res) => {
       if (psychologistId) query = query.eq('psychologist_id', psychologistId);
       if (status) query = query.eq('status', status);
       // Filter and paginate in memory so totals match the rows actually shown.
-      return query
-        .order(normalizedDateBasis === 'booked' ? bookingTimeCol : 'scheduled_date', { ascending: false })
-        .order('id');
+      return query.order('id');
     };
-    const sessions = (await fetchAll(buildQuery)).filter((s) => s.session_type !== 'free_assessment');
+    const latestFirst = [[normalizedDateBasis === 'booked' ? bookingTimeCol : 'scheduled_date', 'desc']];
+    const sessions = (await fetchAll(buildQuery, { order: latestFirst })).filter((s) => s.session_type !== 'free_assessment');
 
     const safePage = Math.max(1, parseInt(page, 10) || 1);
     const safeLimit = Math.max(1, parseInt(limit, 10) || 50);
@@ -554,7 +553,7 @@ const buildDoctorFinanceProfilePayload = async (psychologistId, { dateFrom, date
           q = q.gte(column, dateFrom).lte(column, dateTo);
         }
       }
-      return q.order('scheduled_date', { ascending: false }).order('id');
+      return q.order('id'); // put in order below
     };
     const [doctorRes, sessionRows] = await Promise.all([
       supabaseAdmin
@@ -1067,8 +1066,7 @@ const getPsychologistOptions = async (req, res) => {
     const psychologists = await fetchAll(() => supabaseAdmin
       .from('psychologists')
       .select('id, first_name, last_name, email')
-      .order('first_name', { ascending: true })
-      .order('id'));
+      .order('id'), { order: [['first_name']] });
 
     res.json(successResponse({ psychologists }, 'Psychologists fetched successfully'));
   } catch (error) {
@@ -1313,15 +1311,12 @@ const getClientOptions = async (req, res) => {
         query = query.ilike(`w${i}.email`, `%${likeLiteral(word)}%`)
           .or(`${ilikeAny(['first_name', 'last_name', 'email'], word)},w${i}.not.is.null`);
       });
-      return query
-        .order('first_name', { ascending: true })
-        .order('last_name', { ascending: true })
-        .order('id');
+      return query;
     };
 
     const rows = req.query.search === undefined
-      ? await fetchAll(buildQuery)
-      : (await fetchWindow(buildQuery, 0, CLIENT_OPTIONS_MAX)).rows;
+      ? await fetchAll(() => buildQuery().order('id'), { order: [['first_name'], ['last_name']] })
+      : (await fetchWindow(() => buildQuery().order('first_name').order('last_name').order('id'), 0, CLIENT_OPTIONS_MAX)).rows;
 
     const clients = rows.map((client) => {
       const login = Array.isArray(client.user) ? client.user[0]?.email : client.user?.email;
@@ -2100,8 +2095,8 @@ const getCommissions = async (req, res) => {
         // Include psychologists even when email is null/empty.
         // Exclude only the configured assessment specialist email.
         .or(`email.is.null,email.neq.${assessmentEmail}`);
-      return (psychologistId ? query.eq('id', psychologistId) : query).order('first_name', { ascending: true }).order('id');
-    });
+      return (psychologistId ? query.eq('id', psychologistId) : query).order('id');
+    }, { order: [['first_name']] });
     const PSYCHOLOGIST_COLUMNS = 'id, first_name, last_name, email, phone, experience_years, cover_image_url, profile_picture_url, created_at, updated_at';
     let psychologists = await readPsychologists(`${PSYCHOLOGIST_COLUMNS}, individual_session_price`)
       .catch((error) => {
@@ -2168,8 +2163,7 @@ const getCommissions = async (req, res) => {
       fetchAll(() => supabaseAdmin
         .from('packages')
         .select('id, psychologist_id, package_type, price, session_count, name')
-        .order('session_count', { ascending: true })
-        .order('id')),
+        .order('id'), { order: [['session_count']] }),
       loadRates(),
       listOnly ? [] : fetchAll(() => (psychologistId ? inPeriod().eq('psychologist_id', psychologistId) : inPeriod()))
         .then((own) => withPaidSessions(psychologistId, own, inPeriod)),

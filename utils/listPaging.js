@@ -23,18 +23,21 @@ function pagingOf(query = {}) {
   return { page, limit, from: (page - 1) * limit, to: page * limit - 1 };
 }
 
+const NOT_COUNTED = () => ({ data: null, count: null, error: new Error('the list was not counted') });
+
 /**
  * One page with the exact count. `build(selectOptions)` must return a new query with its
  * filters and a stable order and no limit. A page past the end (PostgREST answers 416,
- * PGRST103) is an empty page with the real total.
+ * PGRST103) is an empty page with the real total. A count that is not answered is an error.
  */
 async function pagedRows(build, paging) {
   const r = await build({ count: 'exact' }).range(paging.from, paging.to);
   if (r.error && (r.error.code === 'PGRST103' || r.status === 416)) {
     const c = await build({ count: 'exact', head: true });
     if (c.error) return { data: null, count: null, error: c.error };
-    return { data: [], count: c.count ?? 0, error: null };
+    return c.count == null ? NOT_COUNTED() : { data: [], count: c.count, error: null };
   }
+  if (!r.error && r.count == null) return NOT_COUNTED();
   return { data: r.data, count: r.count ?? null, error: r.error || null };
 }
 

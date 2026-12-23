@@ -147,8 +147,7 @@ const getMessages = async (req, res) => {
       .from('messages')
       .select('*')
       .eq('conversation_id', conversationId)
-      .order('created_at', { ascending: true })
-      .order('id'));
+      .order('id'), { order: [['created_at']] });
 
     // Someone outside the conversation read it (requirement 9): who, which conversation, when.
     if (access === 'oversight') {

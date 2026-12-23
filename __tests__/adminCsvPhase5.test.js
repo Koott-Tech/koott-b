@@ -142,7 +142,7 @@ describe('Job applications', () => {
     expect(r.headers['x-total-count']).toBe('620');
     expect(r.headers['content-disposition']).toMatch(/job-applications-\d{4}-\d{2}-\d{2}\.csv/);
     const ranges = queries.filter((q) => q.table === 'job_applications').map((q) => q.calls.find((c) => c[0] === 'range'));
-    expect(ranges).toEqual([['range', 0, 499], ['range', 500, 999]]);
+    expect(ranges).toEqual([['range', 0, 499], ['range', 499, 997]]);
   });
 
   it('flattens an application', () => {

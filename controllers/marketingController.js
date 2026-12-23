@@ -63,20 +63,23 @@ class NotReady extends Error {}
 const fail = (error) => { if (isMissingTable(error)) throw new NotReady(); throw error; };
 
 async function counts(s, events, dims = [], { prev = false, from, to, limit = 500 } = {}) {
-  const { data, error } = await supabaseAdmin.rpc('mkt_event_counts', {
+  const args = {
     p_from: from || (prev ? s.prevFrom : s.from),
     p_to: to || (prev ? s.prevTo : s.to),
     p_env: s.env, p_events: events, p_dims: dims,
     p_channel: null, p_device: null, p_model: 'last', p_limit: limit,
-  });
-  if (error) fail(error);
-  return (data || []).map((r) => ({ ...(r.dims || {}), events: Number(r.events), visitors: Number(r.visitors), sessions: Number(r.sessions), value: Number(r.value) }));
+  };
+  // One request answers at most 1,000 groups, whatever p_limit says.
+  const data = await (limit > 1000 ? rpcAll('mkt_event_counts', args, 'dims', 'events') : rpc('mkt_event_counts', args));
+  return data.map((r) => ({ ...(r.dims || {}), events: Number(r.events), visitors: Number(r.visitors), sessions: Number(r.sessions), value: Number(r.value) }));
 }
 async function rpc(fn, args) {
   const { data, error } = await supabaseAdmin.rpc(fn, args);
   if (error) fail(error);
   return data || [];
 }
+/** All rows of a function that can answer more than 1,000: `key` is what tells them apart, `most` puts them in order. */
+const rpcAll = (fn, args, key, most) => fetchAll(() => supabaseAdmin.rpc(fn, args).order(key), { key, order: [[most, 'desc']] }).catch(fail);
 const sales = (from, to, group) => rpc('mkt_sales', { p_from: from, p_to: to, p_group: group })
   .then((rows) => rows.map((r) => ({ key: r.key, orders: Number(r.orders), revenue: Number(r.revenue) })));
 const bookings = (from, to, group) => rpc('mkt_bookings', { p_from: from, p_to: to, p_group: group })
@@ -138,11 +141,11 @@ async function highlightsData(s) {
     counts(s, ['page_view'], ['page_path'], { limit: 50 }), counts(s, ['page_view'], ['page_path'], { prev: true, limit: 200 }),
     rpc('mkt_session_stats', { p_from: s.from, p_to: s.to, p_env: s.env }), rpc('mkt_session_stats', { p_from: s.prevFrom, p_to: s.prevTo, p_env: s.env }),
     counts(s, ['ui_click'], ['element', 'page_path'], { limit: 20 }),
-    rpc('mkt_path_engagement', { p_from: s.from, p_to: s.to, p_env: s.env, p_prefix: '/blog/' }),
-    rpc('mkt_path_engagement', { p_from: s.prevFrom, p_to: s.prevTo, p_env: s.env, p_prefix: '/blog/' }),
-    counts(s, ['page_view'], ['dow', 'hour', 'page_group'], { limit: 2000 }),
+    rpcAll('mkt_path_engagement', { p_from: s.from, p_to: s.to, p_env: s.env, p_prefix: '/blog/' }, 'page_path', 'views'),
+    rpcAll('mkt_path_engagement', { p_from: s.prevFrom, p_to: s.prevTo, p_env: s.env, p_prefix: '/blog/' }, 'page_path', 'views'),
+    counts(s, ['page_view'], ['dow', 'hour', 'page_group'], { limit: 5000 }),
     supabaseAdmin.from('blogs').select('slug, title, featured_image_url, published_at').eq('status', 'published').order('published_at', { ascending: false }).limit(3),
-    fetchAll(() => supabaseAdmin.from('analytics_outbox').select('status, last_error, created_at').eq('provider', 'meta')
+    fetchAll(() => supabaseAdmin.from('analytics_outbox').select('id, status, last_error, created_at').eq('provider', 'meta')
       .gte('created_at', new Date(`${s.from}T00:00:00+05:30`).toISOString()).order('id')).then((data) => ({ data })),
     searchSummary({ from: s.from, to: s.to, prevFrom: s.prevFrom, prevTo: s.prevTo }),
   ]);
@@ -441,7 +444,7 @@ const REPORTS = {
     const group = q.group === 'day' ? 'day' : 'page';
     const split = splitOf(q);
     const [paths, tot, stats, bySplit] = await Promise.all([
-      rpc('mkt_path_stats', { p_from: s.from, p_to: s.to, p_env: s.env, p_prefix: '' }),
+      rpcAll('mkt_path_stats', { p_from: s.from, p_to: s.to, p_env: s.env, p_prefix: '' }, 'page_path', 'views'),
       counts(s, null, []),
       rpc('mkt_session_stats', { p_from: s.from, p_to: s.to, p_env: s.env }),
       split ? counts(s, ['page_view'], ['page_path', 'device_class'], { limit: 5000 }) : [],
@@ -491,8 +494,8 @@ const REPORTS = {
   async 'blog-posts'(s, q) {
     const split = splitOf(q);
     const [paths, posts, bySplit] = await Promise.all([
-      rpc('mkt_path_stats', { p_from: s.from, p_to: s.to, p_env: s.env, p_prefix: '/blog/' }),
-      fetchAll(() => supabaseAdmin.from('blogs').select('slug, title, featured_image_url, published_at').eq('status', 'published').order('id')).then((data) => ({ data })),
+      rpcAll('mkt_path_stats', { p_from: s.from, p_to: s.to, p_env: s.env, p_prefix: '/blog/' }, 'page_path', 'views'),
+      fetchAll(() => supabaseAdmin.from('blogs').select('id, slug, title, featured_image_url, published_at').eq('status', 'published').order('id')).then((data) => ({ data })),
       split ? counts(s, ['page_view'], ['page_path', 'device_class'], { limit: 5000 }) : [],
     ]);
     const bySlug = Object.fromEntries((posts.data || []).map((p) => [`/blog/${p.slug}`, p]));
@@ -511,8 +514,8 @@ const REPORTS = {
   /** Blog Activity by Time of Day: sessions per weekday and hour, averaged over the weeks in range. */
   async 'blog-time'(s) {
     const [views, clicks] = await Promise.all([
-      counts(s, ['page_view'], ['dow', 'hour', 'page_group'], { limit: 2000 }),
-      counts(s, ['ui_click'], ['dow', 'hour', 'page_group'], { limit: 2000 }),
+      counts(s, ['page_view'], ['dow', 'hour', 'page_group'], { limit: 5000 }),
+      counts(s, ['ui_click'], ['dow', 'hour', 'page_group'], { limit: 5000 }),
     ]);
     const w = weekdayCounts(s);
     const clk = Object.fromEntries(clicks.filter((r) => r.page_group === 'blog').map((r) => [`${r.dow}|${r.hour}`, r.events]));
@@ -640,12 +643,11 @@ const REPORTS = {
     const since = new Date(Date.now() - minutes * 60000).toISOString();
     const data = await fetchAll(() => supabaseAdmin
       .from('analytics_events')
-      .select('session_id, anonymous_id, occurred_at, event_name, page_path, page_group, channel, utm_campaign, device_class, region')
+      .select('id, session_id, anonymous_id, occurred_at, event_name, page_path, page_group, channel, utm_campaign, device_class, region')
       .eq('environment', s.env)
       .eq('is_bot', false)
       .gte('occurred_at', since)
-      .order('occurred_at', { ascending: true })
-      .order('id')).catch(fail);
+      .order('id'), { order: [['occurred_at']] }).catch(fail);
 
     const bySession = new Map();
     (data || []).forEach((e) => {
@@ -1010,7 +1012,7 @@ async function live(req, res) {
     const activeSince = new Date(Date.now() - 5 * 60000).toISOString(); // one moment for every page
     const [{ data, error }, active] = await Promise.all([
       q,
-      fetchAll(() => supabaseAdmin.from('analytics_events').select('anonymous_id').eq('environment', env).eq('is_bot', false)
+      fetchAll(() => supabaseAdmin.from('analytics_events').select('id, anonymous_id').eq('environment', env).eq('is_bot', false)
         .gte('occurred_at', activeSince).order('id')).then((rows) => ({ data: rows }), (failed) => ({ error: failed })),
     ]);
     if (error) { if (isMissingTable(error)) return res.status(503).json({ success: false, code: 'NOT_MIGRATED' }); throw error; }

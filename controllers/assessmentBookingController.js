@@ -401,33 +401,35 @@ const getAssessmentSessions = async (req, res) => {
       return res.json(successResponse({ sessions: [], pagination: { page: parseInt(page), limit: parseInt(limit), total: 0 } }));
     }
 
-    let query = supabaseAdmin
-      .from('assessment_sessions')
-      .select(`
-        *,
-        assessment:assessments(
-          id,
-          slug,
-          hero_title,
-          seo_title
-        ),
-        psychologist:psychologists(
-          id,
-          first_name,
-          last_name,
-          area_of_expertise,
-          cover_image_url
-        )
-      `)
-      .eq('client_id', client.id)
-      .order('scheduled_date', { ascending: false });
+    const list = (opts) => {
+      let query = supabaseAdmin
+        .from('assessment_sessions')
+        .select(`
+          *,
+          assessment:assessments(
+            id,
+            slug,
+            hero_title,
+            seo_title
+          ),
+          psychologist:psychologists(
+            id,
+            first_name,
+            last_name,
+            area_of_expertise,
+            cover_image_url
+          )
+        `, opts)
+        .eq('client_id', client.id)
+        .order('scheduled_date', { ascending: false });
 
-    if (status) {
-      query = query.eq('status', status);
-    }
-
-    const { from, to } = require('../utils/listPaging').pageOf(req.query);
-    const { data: sessions, error, count } = await query.order('id').range(from, to);
+      if (status) {
+        query = query.eq('status', status);
+      }
+      return query.order('id');
+    };
+    const { pageOf, pagedRows } = require('../utils/listPaging');
+    const { data: sessions, error, count } = await pagedRows(list, pageOf(req.query));
 
     // An empty list would say the client has none
     if (error) throw error;
@@ -437,7 +439,7 @@ const getAssessmentSessions = async (req, res) => {
       pagination: {
         page: parseInt(page),
         limit: parseInt(limit),
-        total: count || 0
+        total: count
       }
     }));
 

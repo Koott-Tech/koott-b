@@ -29,6 +29,7 @@
 
 const { supabaseAdmin } = require('../config/supabase');
 const { addDaysYmd } = require('./istDate');
+const { fetchAll } = require('./fetchAll');
 const {
   getRecurringBlocksForPsychologist,
   getRecurringBlocksForPsychologists,
@@ -302,14 +303,8 @@ function daysFromRows(availabilityRows, recurringBlocks, busy, duration, now) {
 }
 
 /** Every row of a query, 1000 at a time (PostgREST caps a response at 1000 rows). */
-async function readAllRows(build) {
-  const rows = [];
-  for (let from = 0; ; from += 1000) {
-    const res = await build().range(from, from + 999);
-    if (res.error) return { data: rows, error: res.error };
-    rows.push(...(res.data || []));
-    if (!res.data || res.data.length < 1000) return { data: rows, error: null };
-  }
+async function readAllRows(build, options) {
+  try { return { data: await fetchAll(build, options), error: null }; } catch (error) { return { data: [], error }; }
 }
 
 const groupBy = (rows, key) => {
@@ -334,12 +329,11 @@ async function getBookableSlotsMany(psychologistIds, startDate, endDate, kindByI
   const [availabilityRes, blocksById, sessionsRes, assessmentsRes, locksRes] = await Promise.all([
     readAllRows(() => supabaseAdmin
       .from('availability')
-      .select('psychologist_id, date, time_slots, is_available')
+      .select('id, psychologist_id, date, time_slots, is_available')
       .in('psychologist_id', ids)
       .gte('date', startDate)
       .lte('date', endDate)
-      .order('date', { ascending: true })
-      .order('id', { ascending: true })),
+      .order('id'), { order: [['date']] }),
     getRecurringBlocksForPsychologists(ids),
     readAllRows(() => supabaseAdmin
       .from('sessions')

@@ -14,6 +14,7 @@
 const { supabaseAdmin } = require('../config/supabase');
 const { successResponse, errorResponse } = require('../utils/helpers');
 const FS = require('../utils/financialStatements');
+const { fetchAll } = require('../utils/fetchAll');
 
 const STAFF = ['finance', 'admin', 'superadmin'];
 const YMD = /^\d{4}-\d{2}-\d{2}$/;
@@ -207,11 +208,11 @@ const listItems = async (req, res) => {
   if (!guard(req, res)) return;
   try {
     if (!(await FS.tableReady('balance_sheet_items'))) return res.json(successResponse({ ready: false, items: [], hints: ITEM_HINTS }));
-    let q = supabaseAdmin.from('balance_sheet_items').select('*').order('as_of', { ascending: false }).order('name');
-    if (validDate(req.query.as_of)) q = q.lte('as_of', req.query.as_of);
-    const { data, error } = await q.limit(1000);
-    if (error) throw error;
-    return res.json(successResponse({ ready: true, items: data || [], hints: ITEM_HINTS }));
+    const items = await fetchAll(() => {
+      const q = supabaseAdmin.from('balance_sheet_items').select('*').order('id');
+      return validDate(req.query.as_of) ? q.lte('as_of', req.query.as_of) : q;
+    }, { order: [['as_of', 'desc'], ['name']] });
+    return res.json(successResponse({ ready: true, items, hints: ITEM_HINTS }));
   } catch (e) { return fail(res, e, 'Could not load balance sheet items.'); }
 };
 
@@ -257,11 +258,11 @@ const listExpenseGroups = async (req, res) => {
   try {
     const [cats, used] = await Promise.all([
       supabaseAdmin.from('expense_categories').select('name, pl_group').then((r) => (r.error ? supabaseAdmin.from('expense_categories').select('name') : r)),
-      supabaseAdmin.from('expenses').select('category, custom_category').limit(5000),
+      fetchAll(() => supabaseAdmin.from('expenses').select('id, category, custom_category').order('id')),
     ]);
     const names = new Map();
     (cats.data || []).forEach((c) => names.set(String(c.name).toLowerCase(), { name: c.name, pl_group: c.pl_group || null, saved: true }));
-    (used.data || []).forEach((e) => {
+    used.forEach((e) => {
       const n = (e.custom_category && e.custom_category.trim()) || e.category;
       if (n && !names.has(n.toLowerCase())) names.set(n.toLowerCase(), { name: n, pl_group: null, saved: false });
     });

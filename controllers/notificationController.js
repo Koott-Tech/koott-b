@@ -1,5 +1,5 @@
 const { supabaseAdmin } = require('../config/supabase');
-const { pageOf } = require('../utils/listPaging');
+const { pageOf, pagedRows } = require('../utils/listPaging');
 const { 
   successResponse, 
   errorResponse 
@@ -14,23 +14,19 @@ const getNotifications = async (req, res) => {
 
     console.log('📄 Fetching notifications for psychologist');
 
-    let query = supabaseAdmin
-      .from('notifications')
-      .select('*')
-      .eq('user_id', psychologistId);
+    const list = (opts) => {
+      let query = supabaseAdmin
+        .from('notifications')
+        .select('*', opts)
+        .eq('user_id', psychologistId);
 
-    // Filter for unread only if requested
-    if (unread_only === 'true') {
-      query = query.eq('is_read', false);
-    }
-
-    // Apply pagination
-    query = query
-      .range(from, to)
-      .order('created_at', { ascending: false })
-      .order('id');
-
-    const { data: notifications, error, count } = await query;
+      // Filter for unread only if requested
+      if (unread_only === 'true') {
+        query = query.eq('is_read', false);
+      }
+      return query.order('created_at', { ascending: false }).order('id');
+    };
+    const { data: notifications, error, count } = await pagedRows(list, { from, to });
 
     if (error) {
       console.error('Get notifications error:', error);
@@ -52,7 +48,7 @@ const getNotifications = async (req, res) => {
         pagination: {
           page: parseInt(page),
           limit: parseInt(limit),
-          total: count || notifications.length,
+          total: count,
           unread_only: unread_only === 'true'
         }
       })
@@ -235,23 +231,19 @@ const getClientNotifications = async (req, res) => {
 
     console.log('📄 Fetching notifications for client');
 
-    let query = supabaseAdmin
-      .from('notifications')
-      .select('*')
-      .eq('user_id', clientId);
+    const list = (opts) => {
+      let query = supabaseAdmin
+        .from('notifications')
+        .select('*', opts)
+        .eq('user_id', clientId);
 
-    // Filter for unread only if requested
-    if (unread_only === 'true') {
-      query = query.eq('is_read', false);
-    }
-
-    // Apply pagination
-    query = query
-      .range(from, to)
-      .order('created_at', { ascending: false })
-      .order('id');
-
-    const { data: notifications, error, count } = await query;
+      // Filter for unread only if requested
+      if (unread_only === 'true') {
+        query = query.eq('is_read', false);
+      }
+      return query.order('created_at', { ascending: false }).order('id');
+    };
+    const { data: notifications, error, count } = await pagedRows(list, { from, to });
 
     if (error) {
       console.error('Get client notifications error:', error);
@@ -266,7 +258,7 @@ const getClientNotifications = async (req, res) => {
         pagination: {
           page: parseInt(page),
           limit: parseInt(limit),
-          total: count || notifications.length,
+          total: count,
           unread_only: unread_only === 'true'
         }
       })

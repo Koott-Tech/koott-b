@@ -322,12 +322,11 @@ class AvailabilityCalendarService {
         .eq('psychologist_id', psychologistId)
         .gte('date', startDate)
         .lte('date', endDate)
-        .order('date', { ascending: true })
-        .order('id')));
+        .order('id'), { order: [['date']] }));
       const bookedP = early(Promise.all([
         fetchAll(() => supabaseAdmin
           .from('sessions')
-          .select('scheduled_date, scheduled_time, status')
+          .select('id, scheduled_date, scheduled_time, status')
           .order('id')
           .eq('psychologist_id', psychologistId)
           .gte('scheduled_date', startDate)
@@ -335,7 +334,7 @@ class AvailabilityCalendarService {
           .in('status', ['booked', 'rescheduled', 'confirmed'])),
         fetchAll(() => supabaseAdmin
           .from('assessment_sessions')
-          .select('scheduled_date, scheduled_time, status')
+          .select('id, scheduled_date, scheduled_time, status')
           .order('id')
           .eq('psychologist_id', psychologistId)
           .gte('scheduled_date', startDate)

@@ -220,8 +220,7 @@ const getAvailability = async (req, res) => {
       .select('*')
       .eq('psychologist_id', psychologist_id)
       .eq('is_available', true), 'date')
-      .order('date', { ascending: true })
-      .order('id'));
+      .order('id'), { order: [['date']] });
 
     // Get booked sessions for the same period (exclude cancelled sessions)
     // A failed read is an error: a booked time must never show as free (story 5.6).

@@ -47,7 +47,7 @@ async function categoriesByTopic(topicSlugs) {
 async function postIdsByCategory(categoryIds) {
   const out = new Map();
   if (!categoryIds.length) return out;
-  const data = await fetchAllByIds(categoryIds, (part) => supabaseAdmin.from('blog_post_categories').select('blog_id, category_id').in('category_id', part).order('category_id').order('blog_id'));
+  const data = await fetchAllByIds(categoryIds, (part) => supabaseAdmin.from('blog_post_categories').select('blog_id, category_id').in('category_id', part).order('category_id').order('blog_id'), { key: ['category_id', 'blog_id'] });
   data.forEach((l) => { if (!out.has(l.category_id)) out.set(l.category_id, []); out.get(l.category_id).push(l.blog_id); });
   return out;
 }

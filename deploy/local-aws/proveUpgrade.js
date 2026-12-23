@@ -150,6 +150,13 @@ async function prove(s, clients) {
   const [stillHeld, stillFresh] = [await content(plain), await readStructure(plain)];
   await plain.query('rollback');
   check(held.includes('Razorpay fees') && stillHeld === held && same(stillFresh, fresh), '2: on a database made by the migrations 0067 changes nothing, with "Razorpay fees" and an expense under it there');
+  // 0075: two salary people with one id are for a person to settle
+  await plain.query('begin');
+  await plain.query('alter table public.finance_salary_employees drop constraint finance_salary_employees_employee_id_key');
+  await plain.query("insert into public.finance_salary_employees (employee_id, name) values ('T-009', 'Asha Varma'), ('T-009', 'Biju Nair')");
+  const twoPeople = await plain.query(fs.readFileSync(path.join(DIR, fs.readdirSync(DIR).find((f) => f.startsWith('0075_'))), 'utf8')).then(() => 'it ran', (e) => e.message);
+  await plain.query('rollback');
+  check(/more than one salary person has the employee id T-009\. Nothing was changed or deleted/.test(twoPeople), '2: two salary people with one id stop 0075, which names the id', twoPeople);
   if (process.env.STRUCTURES) Object.entries({ old, upgraded: after, fresh }).forEach(([n, x]) => fs.writeFileSync(path.join(process.env.STRUCTURES, `${n}.json`), JSON.stringify(x, null, 1)));
   const answers = await go('check', 'new', { env: { FRESH_DATABASE_URL: owner('fresh') } });
   check(answers.code === 0, `3 and 4: ${answers.text.split('\n').pop()}`, answers.text);

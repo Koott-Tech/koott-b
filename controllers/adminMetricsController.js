@@ -160,7 +160,7 @@ const hours = (minutes) => Math.round((minutes / 60) * 100) / 100;
 
 async function utilisationFor(range) {
   const [avail, sessions] = await Promise.all([
-    fetchAll(() => supabaseAdmin.from('availability').select('psychologist_id, date, time_slots, is_available')
+    fetchAll(() => supabaseAdmin.from('availability').select('id, psychologist_id, date, time_slots, is_available')
       .gte('date', range.from).lte('date', range.to).order('id')),
     fetchAll(() => supabaseAdmin.from('sessions').select('id, psychologist_id, session_type, status, duration_minutes, package:packages(package_type)')
       .gte('scheduled_date', range.from).lte('scheduled_date', range.to)

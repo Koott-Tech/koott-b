@@ -24,11 +24,9 @@
 
 const { supabaseAdmin } = require('../config/supabase');
 const { ACTIVE_SESSION_STATUSES } = require('../utils/sessionSlots');
+const { fetchAll } = require('../utils/fetchAll');
 
 const IST_OFFSET_MS = 5.5 * 3600000;
-
-/** Rows are read in pages; Supabase caps a single select at 1000. */
-const PAGE = 1000;
 
 /** The therapists with no team. Their work still counts in the company total. */
 const UNGROUPED = { id: 'ungrouped', name: 'Ungrouped', color: null, sort_order: 9999 };
@@ -53,17 +51,6 @@ const hourLabel = (h) => `${h % 12 || 12} ${h < 12 ? 'AM' : 'PM'}`;
 /** Buckets an hour into a two-hour band, which is what the brief asks for. */
 const bandOf = (h) => Math.floor(h / 2) * 2;
 const bandLabel = (b) => `${hourLabel(b)}–${hourLabel((b + 2) % 24)}`;
-
-/** Read every matching row, a page at a time. */
-async function readAll(build) {
-  const out = [];
-  for (let from = 0; ; from += PAGE) {
-    const { data, error } = await build().range(from, from + PAGE - 1);
-    if (error) throw error;
-    out.push(...(data || []));
-    if (!data || data.length < PAGE) return out;
-  }
-}
 
 /**
  * Which therapists the answer covers.
@@ -140,7 +127,7 @@ async function sessionsInWindow({ from, to, scope, on = 'booking' }) {
   if (ids && ids.length === 0) return [];
 
   const cols = 'id, client_id, psychologist_id, status, booking_created_at, created_at, scheduled_date, scheduled_time';
-  const rows = await readAll(() => {
+  const rows = await fetchAll(() => {
     let q = supabaseAdmin.from('sessions').select(cols);
     if (ids) q = q.in('psychologist_id', ids);
     if (on === 'session') {
@@ -178,12 +165,11 @@ async function clientsSeenBefore(clientIds, beforeUtc) {
   const seen = new Set();
   for (let i = 0; i < clientIds.length; i += 100) { // more ids do not fit in one address
     const batch = clientIds.slice(i, i + 100);
-    const rows = await readAll(() => supabaseAdmin
+    const rows = await fetchAll(() => supabaseAdmin
       .from('sessions')
-      .select('client_id')
+      .select('id, client_id')
       .in('client_id', batch)
       .lt('booking_created_at', beforeUtc)
-      .order('client_id')
       .order('id'));
     rows.forEach((r) => seen.add(r.client_id));
   }
@@ -301,10 +287,10 @@ async function slotOpenings({ from, to, scope }) {
 
   let rows;
   try {
-    rows = await readAll(() => {
+    rows = await fetchAll(() => {
       let q = supabaseAdmin
         .from('slot_events')
-        .select('psychologist_id, slot_date, slot_time, event, actor, occurred_at')
+        .select('id, psychologist_id, slot_date, slot_time, event, actor, occurred_at')
         .in('event', ['created', 'opened'])
         .gte('occurred_at', startUtc)
         .lt('occurred_at', endUtc);
@@ -394,17 +380,17 @@ async function slotsAvailable({ from, to, scope }) {
     return { scheduledInPeriod: 0, bookable: 0, booked: 0, byDay: [], perTherapist: [] };
   }
 
-  const avail = await readAll(() => {
+  const avail = await fetchAll(() => {
     let q = supabaseAdmin.from('availability')
-      .select('psychologist_id, date, time_slots, is_available')
+      .select('id, psychologist_id, date, time_slots, is_available')
       .gte('date', from).lte('date', to);
     if (ids) q = q.in('psychologist_id', ids);
-    return q.order('date').order('id');
-  });
+    return q.order('id');
+  }, { order: [['date']] });
 
-  const booked = await readAll(() => {
+  const booked = await fetchAll(() => {
     let q = supabaseAdmin.from('sessions')
-      .select('psychologist_id, scheduled_date, scheduled_time')
+      .select('id, psychologist_id, scheduled_date, scheduled_time')
       .gte('scheduled_date', from).lte('scheduled_date', to)
       .in('status', ACTIVE_SESSION_STATUSES);
     if (ids) q = q.in('psychologist_id', ids);

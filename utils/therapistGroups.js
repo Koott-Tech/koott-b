@@ -172,13 +172,13 @@ async function groupReport({ dateFrom, dateTo } = {}) {
   const salesP = early(Promise.all([
     fetchAll(() => supabaseAdmin
       .from('sessions')
-      .select('psychologist_id, status, scheduled_date')
+      .select('id, psychologist_id, status, scheduled_date')
       .gte('scheduled_date', from)
       .lte('scheduled_date', to)
       .order('id')),
     fetchAll(() => supabaseAdmin
       .from('payments')
-      .select('psychologist_id, amount, status, created_at')
+      .select('id, psychologist_id, amount, status, created_at')
       .in('status', PAID)
       .gte('created_at', `${from}T00:00:00+05:30`)
       .lt('created_at', `${shiftDay(to, 1)}T00:00:00+05:30`)

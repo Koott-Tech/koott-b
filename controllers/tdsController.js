@@ -62,8 +62,8 @@ const getTds = async (req, res) => {
     const ready = await depositsReady();
     const [payouts, deposits] = await Promise.all([
       allRows(() => supabaseAdmin.from('payouts').select('id, psychologist_id, payout_date, net_payout, tds_amount, tds_percentage, status, notes')
-        .gte('payout_date', from).lte('payout_date', to).order('payout_date', { ascending: true }).order('id')),
-      ready ? allRows(() => supabaseAdmin.from('tds_deposits').select('*').gte('period_month', `${fy}-04-01`).lte('period_month', `${fy + 1}-03-01`).order('deposit_date', { ascending: false }).order('id')) : [],
+        .gte('payout_date', from).lte('payout_date', to).order('id'), { order: [['payout_date']] }),
+      ready ? allRows(() => supabaseAdmin.from('tds_deposits').select('*').gte('period_month', `${fy}-04-01`).lte('period_month', `${fy + 1}-03-01`).order('id'), { order: [['deposit_date', 'desc']] }) : [],
     ]);
     const paid = payouts.filter((p) => String(p.status || '').toLowerCase() === 'paid');
     const psychIds = [...new Set(paid.map((p) => p.psychologist_id).filter(Boolean))];

@@ -76,7 +76,9 @@ describe('streamCsv', () => {
     const res = streamRes();
     await streamCsv({ query: { format: 'csv', page: '3', limit: '10' } }, res, { handler: listHandler(rows, calls), ...spec, pageSize: 500 });
     expect(calls.map((c) => c.page)).toEqual(['1', '2', '3']);
-    expect(calls.every((c) => c.limit === '500' && c.format === undefined)).toBe(true);
+    // Each later page begins with a row that is written already: so none is missing between two
+    expect(calls.map((c) => (c.page - 1) * c.limit)).toEqual([0, 499, 996]);
+    expect(calls.every((c) => Number(c.limit) <= 500 && c.format === undefined)).toBe(true);
     const out = lines(res.text());
     expect(out[0]).toBe('ID,Status');
     expect(out).toHaveLength(1201);

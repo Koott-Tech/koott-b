@@ -43,7 +43,7 @@ const firstNameOf = (client) => {
 async function workDone(psychologistId) {
   const rows = await fetchAll(() => supabaseAdmin
     .from('sessions')
-    .select('client_id, session_type, duration_minutes, package:packages(package_type)')
+    .select('id, client_id, session_type, duration_minutes, package:packages(package_type)')
     .eq('psychologist_id', psychologistId)
     .eq('status', 'completed')
     .order('id'));

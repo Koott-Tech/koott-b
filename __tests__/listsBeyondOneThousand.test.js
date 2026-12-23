@@ -231,7 +231,9 @@ describe('criterion 7: a failed page is an error', () => {
     seed();
     expect((await read()).statusCode).toBe(200);
     // Not counted: how long each session is. Without it the list is whole, and the length empty (5.8).
-    const counts = (r) => r.select !== 'id, session_type, package_id, duration_minutes';
+    // Nor the payment behind each booking: without it the row has no channel and fee (utils/paymentChannel.js).
+    const besides = ['id, session_type, package_id, duration_minutes', 'id, package_group_id, payment_id'];
+    const counts = (r) => !besides.includes(r.select);
     const asked = db.requests.filter((r) => r.table === table && counts(r)).length;
     expect(asked).toBeGreaterThan(0);
     for (const on of new Set([1, 2, asked].filter((n) => n <= asked))) {
@@ -239,7 +241,7 @@ describe('criterion 7: a failed page is an error', () => {
       db.fail({ table, on, where: counts });
       const res = await read();
       expect([on, res.statusCode, res.body.success]).toEqual([on, 500, false]);
-      await new Promise((done) => { setTimeout(done, 30); }); // the requests still under way
+      await db.quiet(); // the requests still under way
     }
   });
 
@@ -250,7 +252,7 @@ describe('criterion 7: a failed page is an error', () => {
       db.fail({ table: 'sessions', where });
       const res = await call(psychologist.getSessions, own);
       expect([res.statusCode, res.body.success]).toEqual([500, false]);
-      await new Promise((done) => { setTimeout(done, 30); });
+      await db.quiet();
     }
   });
 

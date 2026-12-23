@@ -356,7 +356,7 @@ async function paidBookingsByChannel(from, to) {
   try {
     rows = await fetchAll(() => supabaseAdmin.from('booking_attribution')
       .select('payment_id, client_id, first_channel, first_source, first_medium, last_channel, last_source, last_medium')
-      .eq('environment', env()).gte('created_at', from).lte('created_at', to).order('payment_id'));
+      .eq('environment', env()).gte('created_at', from).lte('created_at', to).order('payment_id'), { key: 'payment_id' });
   } catch (_) {
     return []; // tracking tables not set up
   }
@@ -638,7 +638,7 @@ async function eventResults(req, res) {
   try {
     const [regRows, pages, leadRows] = await Promise.all([
       fetchAll(() => supabaseAdmin.from('event_registrations').select('id, event_slug, event_title, attendance_status, metadata, created_at').order('id')),
-      fetchAll(() => supabaseAdmin.from('event_pages').select('slug, title, is_published').order('id')).then((data) => ({ data })),
+      fetchAll(() => supabaseAdmin.from('event_pages').select('id, slug, title, is_published').order('id')).then((data) => ({ data })),
       fetchAll(() => supabaseAdmin.from('leads').select('id, source_ref, source_detail, stage, client_id').eq('source', 'event').order('id')),
     ]);
     const regs = { data: regRows };

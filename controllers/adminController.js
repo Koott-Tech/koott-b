@@ -4947,8 +4947,7 @@ const getRescheduleRequests = async (req, res) => {
       .from('notifications')
       .select('*')
       .or('type.eq.warning,type.eq.info')
-      .order('created_at', { ascending: false })
-      .order('id'));
+      .order('id'), { order: [['created_at', 'desc']] });
 
     // Filter for reschedule-related notifications
     let rescheduleRequests = allNotifications.filter(notif => 
@@ -5553,11 +5552,10 @@ const getPackagesWithRemainingSessions = async (req, res) => {
     //    identified by session_type='package' with session_count > 1
     const sessions = await fetchAll(() => supabaseAdmin
       .from('sessions')
-      .select('id, client_id, psychologist_id, package_id, package_group_id, session_type, session_count, status, package_cancel_rule, scheduled_date, scheduled_time, price')
+      .select('id, client_id, psychologist_id, package_id, package_group_id, session_type, session_count, status, package_cancel_rule, scheduled_date, scheduled_time, price, created_at')
       .or('package_id.not.is.null,session_type.eq.package')
       .neq('session_type', 'free_assessment')
-      .order('created_at')
-      .order('id'));
+      .order('id'), { order: [['created_at']] });
 
     if (sessions.length === 0) {
       return res.json(successResponse({ packages: [] }));
@@ -5751,7 +5749,7 @@ const getPackageLabels = async (req, res) => {
   try {
     const all = await fetchAll(() => supabaseAdmin
       .from('sessions')
-      .select('client_id, psychologist_id, package_group_id, scheduled_date, session_type, session_count')
+      .select('id, client_id, psychologist_id, package_group_id, scheduled_date, session_type, session_count')
       .or('session_type.eq.package,session_count.gt.1')
       .order('id'));
 
@@ -5847,7 +5845,7 @@ const getEventRegistrationsPage = async (req, res, paging) => {
   const rows = data || [];
   const slugs = [...new Set(rows.map((r) => r.event_slug).filter(Boolean))];
   const { data: pages } = slugs.length
-    ? { data: await fetchAllByIds(slugs, (part) => supabaseAdmin.from('event_pages').select('slug, title, content').in('slug', part).order('slug')) }
+    ? { data: await fetchAllByIds(slugs, (part) => supabaseAdmin.from('event_pages').select('slug, title, content').in('slug', part).order('slug'), { key: 'slug' }) }
     : { data: [] };
   const titleOf = new Map(pages.map((p) => [p.slug, p.title || p.content?.cms_data?.title || p.content?.cms_data?.hero?.title || null]));
   return res.json(successResponse({
@@ -5880,8 +5878,7 @@ const getEventRegistrations = async (req, res) => {
     const readAll = (columns) => fetchAll(() => supabaseAdmin
       .from('event_registrations')
       .select(columns)
-      .order('created_at', { ascending: false })
-      .order('id')).then((data) => ({ data, error: null }), (failed) => ({ data: null, error: failed }));
+      .order('id'), { order: [['created_at', 'desc']] }).then((data) => ({ data, error: null }), (failed) => ({ data: null, error: failed }));
     let { data: rawEvents, error } = await readAll(REGISTRATION_COLUMNS_0050);
     if (isUnknownColumn(error)) ({ data: rawEvents, error } = await readAll(REGISTRATION_COLUMNS)); // before 0050
 
@@ -5902,9 +5899,8 @@ const getEventRegistrations = async (req, res) => {
     // Fetch all defined events from event_pages
     const pageEvents = await fetchAll(() => supabaseAdmin
       .from('event_pages')
-      .select('slug, title, content')
-      .order('created_at')
-      .order('id'));
+      .select('id, slug, title, content, created_at')
+      .order('id'), { order: [['created_at']] });
 
     if (pageEvents) {
       for (const pEvent of pageEvents) {
@@ -5925,7 +5921,7 @@ const getEventRegistrations = async (req, res) => {
       .from('cms')
       .select('key, data')
       .like('key', 'event_%')
-      .order('key'));
+      .order('key'), { key: 'key' });
 
     if (cmsEvents) {
       for (const cmsEvent of cmsEvents) {

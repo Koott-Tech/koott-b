@@ -26,6 +26,7 @@
 const { supabaseAdmin } = require('../config/supabase');
 const { teamByName, teamMembers, isMissingTable } = require('../utils/people');
 const { bookedMinutes } = require('../utils/sessionMeetDuration');
+const { fetchAll } = require('../utils/fetchAll');
 
 const IST_OFFSET_MS = 330 * 60 * 1000;
 const istNow = () => new Date(Date.now() + IST_OFFSET_MS);
@@ -136,14 +137,10 @@ async function quietClients(ops) {
   // (was a count per client; "any row" is the same test as count > 0).
   const bookedSince = new Set();
   for (let i = 0; i < ids.length; i += 100) {
-    for (let from = 0; ; from += 1000) {
-      const { data: rows, error } = await supabaseAdmin.from('sessions').select('id, client_id')
-        .in('client_id', ids.slice(i, i + 100)).gt('scheduled_date', day)
-        .order('id', { ascending: true }).range(from, from + 999);
-      if (error) break; // as before: a failed lookup counts as "no later session"
-      (rows || []).forEach((r) => bookedSince.add(r.client_id));
-      if (!rows || rows.length < 1000) break;
-    }
+    const rows = await fetchAll(() => supabaseAdmin.from('sessions').select('id, client_id')
+      .in('client_id', ids.slice(i, i + 100)).gt('scheduled_date', day)
+      .order('id')).catch(() => []); // as before: a failed lookup counts as "no later session"
+    rows.forEach((r) => bookedSince.add(r.client_id));
   }
   let n = 0;
   for (const clientId of ids) {
@@ -317,19 +314,17 @@ async function unavailableOverBookings(ops) {
   const dayKey = (p, d) => `${p}|${String(d).slice(0, 10)}`;
   const psychIds = [...new Set(list.map((b) => b.psychologist_id).filter(Boolean))];
   const days = [...new Set(list.map((b) => b.date).filter(Boolean))];
-  for (let from = 0; psychIds.length && days.length; from += 1000) {
-    const { data: rows, error } = await supabaseAdmin.from('sessions')
+  if (psychIds.length && days.length) {
+    const rows = await fetchAll(() => supabaseAdmin.from('sessions')
       .select('id, psychologist_id, client_id, scheduled_date, scheduled_time, session_type, duration_minutes, package:packages(package_type)')
       .in('psychologist_id', psychIds).in('scheduled_date', days)
       .in('status', ['booked', 'rescheduled', 'confirmed', 'scheduled', 'upcoming'])
-      .order('id', { ascending: true }).range(from, from + 999);
-    if (error) break;
-    (rows || []).forEach((r) => {
+      .order('id')).catch(() => []);
+    rows.forEach((r) => {
       const k = dayKey(r.psychologist_id, r.scheduled_date);
       if (!onDay.has(k)) onDay.set(k, []);
       onDay.get(k).push(r);
     });
-    if (!rows || rows.length < 1000) break;
   }
   let n = 0;
   for (const b of list) {

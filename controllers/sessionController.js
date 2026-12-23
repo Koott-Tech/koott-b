@@ -31,7 +31,7 @@ const { early, late } = require('../utils/queryOverlap');
 const { logChanges, change } = require('../utils/accessLog');
 const { ilikeValue } = require('../utils/searchTerm');
 const { fetchAll, fetchAllByIds } = require('../utils/fetchAll');
-const { pageOf } = require('../utils/listPaging');
+const { pageOf, pagedRows } = require('../utils/listPaging');
 function isPendingAdminSessionStatus(status) {
   return ['booked', 'scheduled', 'rescheduled', 'reschedule_requested', 'confirmed'].includes(
     String(status || '').toLowerCase()
@@ -566,7 +566,11 @@ const getAllSessions = async (req, res) => {
           email
         )
       `;
-    const buildQuery = (columns) => {
+    // scheduled_time as tiebreaker, so "All" matches Booked-style ordering; the id settles the rest.
+    const screenOrder = !(sort && order) ? [] : [sort === 'created_at' ? adminBookingTimeCol : sort, ...(sort === 'scheduled_date' ? ['scheduled_time'] : [])]
+      .map((column) => [column, order === 'asc' ? 'asc' : 'desc']);
+    /** `sorted`: in the order of the screen; else by id alone, to read them all (utils/fetchAll.js). */
+    const buildQuery = (columns, { sorted = false } = {}) => {
       let query = supabaseAdmin
         .from('sessions')
         .select(columns)
@@ -606,22 +610,15 @@ const getAllSessions = async (req, res) => {
         if (dateTo) query = query.lte(adminBookingTimeCol, `${dateTo}T23:59:59.999+05:30`);
       }
 
-      // Apply sorting (scheduled_time as tiebreaker so "All" matches Booked-style ordering)
-      if (sort && order) {
-        const asc = order === 'asc';
-        const sortCol = sort === 'created_at' ? adminBookingTimeCol : sort;
-        query = query.order(sortCol, { ascending: asc });
-        if (sortCol === 'scheduled_date') {
-          query = query.order('scheduled_time', { ascending: asc });
-        }
-      }
+      if (sorted) screenOrder.forEach(([column, direction]) => { query = query.order(column, { ascending: direction === 'asc' }); });
       // The id settles ties, so that every page agrees on the order.
       return query.order('id');
     };
 
     // Excluded from SQL pagination: the "pending" tab (past-due is computed from wall-clock
     // in JS) and the scheduled_date sort (re-sorted in JS with a time tiebreaker).
-    const canUseDatabasePagination = !isPendingFilter && sort !== 'scheduled_date';
+    // An export with a search too: the search drops rows by name, and its pages must join up.
+    const canUseDatabasePagination = !isPendingFilter && sort !== 'scheduled_date' && !(loweredSearchTerm && req.exportMemo);
 
     // Wall-clock date+time are interpreted as Asia/Kolkata (same as admin date filters / product).
     /** Millis for wall-clock sort; missing date → null (caller sorts those last — avoids bare stubs on page 1). */
@@ -686,14 +683,20 @@ const getAllSessions = async (req, res) => {
     // Those two need every matching session, and one request answers at most 1,000. Without a
     // search only what they sort by is read of all of them, and the full rows of the page after
     // that; a search also looks at names, so it reads the full rows.
+    // An export asks for page after page: its first call keeps the list of ids (req.exportMemo,
+    // utils/csvExport.js), so all is read once and no page moves.
+    const memo = req.exportMemo || {};
     let matching = null;
     const wholeList = async () => {
-      if (loweredSearchTerm) return fetchAll(() => buildQuery(pageColumns));
-      const light = await fetchAll(() => buildQuery('id, status, scheduled_date, scheduled_time'));
-      if (sort === 'scheduled_date') light.sort(byScheduledDate);
-      const wanted = isPendingFilter ? pendingOnly(light) : light;
-      matching = wanted.length;
-      const ids = wanted.slice(startIndex, endIndex).map((s) => s.id);
+      if (loweredSearchTerm && !memo.sessionIds) return fetchAll(() => buildQuery(pageColumns), { order: screenOrder });
+      if (!memo.sessionIds) {
+        const columns = [...new Set(['id', 'status', 'scheduled_date', 'scheduled_time', ...screenOrder.map(([column]) => column)])].join(', ');
+        const light = await fetchAll(() => buildQuery(columns), { order: screenOrder });
+        if (sort === 'scheduled_date') light.sort(byScheduledDate);
+        memo.sessionIds = (isPendingFilter ? pendingOnly(light) : light).map((s) => s.id);
+      }
+      matching = memo.sessionIds.length;
+      const ids = memo.sessionIds.slice(startIndex, endIndex);
       const rows = await fetchAllByIds(ids, (part) => supabaseAdmin.from('sessions').select(pageColumns).in('id', part).order('id'));
       const byId = new Map(rows.map((s) => [s.id, s]));
       return ids.map((id) => byId.get(id)).filter(Boolean);
@@ -712,7 +715,7 @@ const getAllSessions = async (req, res) => {
       ? 'Executing paginated sessions query...'
       : 'Executing query for all sessions (runtime filtering/sorting required)...');
     const pageP = early(canUseDatabasePagination
-      ? buildQuery(pageColumns).range(startIndex, endIndex - 1)
+      ? buildQuery(pageColumns, { sorted: true }).range(startIndex, endIndex - 1)
       : wholeList().then((data) => ({ data, error: null }), (failed) => ({ data: null, error: failed })));
     ({ count: sessionsCount, error: countError } = await late(countP));
     if (countError) throw countError; // never a total that is only this page's
@@ -749,8 +752,7 @@ const getAllSessions = async (req, res) => {
         .from('sessions')
         .select(`id, package_id, client_id, status, created_at, ${appendBookingTimeSelectFragment(adminBookingTimeCol)} source`)
         .in('package_id', part)
-        .order(adminBookingTimeCol, { ascending: true })
-        .order('id')))
+        .order('id'), { order: [[adminBookingTimeCol]] }))
       : null;
     // Client emails (same chunks and retries as below, each chunk on its own).
     const emailUserIds = [...new Set((sessions || []).map((s) => s?.client?.user_id).filter(Boolean))];
@@ -877,7 +879,7 @@ const getAllSessions = async (req, res) => {
       });
 
     // Apply search filtering after relation hydration to keep total count aligned with filters.
-    if (loweredSearchTerm) {
+    if (loweredSearchTerm && matching === null) {
       allSessions = allSessions.filter((s) => {
         const sessionId = String(s?.id || '').toLowerCase();
         const clientName = `${s?.client?.first_name || ''} ${s?.client?.last_name || ''}`.toLowerCase();
@@ -897,6 +899,8 @@ const getAllSessions = async (req, res) => {
     if (isPendingFilter) {
       visibleSessions = pendingOnly(visibleSessions);
     }
+
+    if (!canUseDatabasePagination && matching === null) memo.sessionIds = visibleSessions.map((s) => s.id);
 
     const totalSessions = canUseDatabasePagination
       ? (sessionsCount || visibleSessions.length)
@@ -1018,28 +1022,27 @@ const getClientSessions = async (req, res) => {
 
     // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
     const { supabaseAdmin } = require('../config/supabase');
-    let query = supabaseAdmin
-      .from('sessions')
-      .select(`
-        *,
-        psychologist:psychologists!sessions_psychologist_id_fkey(
-          id,
-          first_name,
-          last_name,
-          area_of_expertise,
-          email
-        )
-      `)
-      .eq('client_id', clientId);
+    const list = (opts) => {
+      let query = supabaseAdmin
+        .from('sessions')
+        .select(`
+          *,
+          psychologist:psychologists!sessions_psychologist_id_fkey(
+            id,
+            first_name,
+            last_name,
+            area_of_expertise,
+            email
+          )
+        `, opts)
+        .eq('client_id', clientId);
 
-    if (status) {
-      query = query.eq('status', status);
-    }
-
-    const { from, to } = pageOf(req.query);
-    query = query.range(from, to).order('scheduled_date', { ascending: false }).order('id');
-
-    const { data: sessions, error, count } = await query;
+      if (status) {
+        query = query.eq('status', status);
+      }
+      return query.order('scheduled_date', { ascending: false }).order('id');
+    };
+    const { data: sessions, error, count } = await pagedRows(list, pageOf(req.query));
 
     if (error) {
       console.error('Get client sessions error:', error);
@@ -1065,7 +1068,7 @@ const getClientSessions = async (req, res) => {
         pagination: {
           page: parseInt(page),
           limit: parseInt(limit),
-          total: count || sessions.length
+          total: count
         }
       })
     );
@@ -1085,29 +1088,28 @@ const getPsychologistSessions = async (req, res) => {
     const { page = 1, limit = 10, status } = req.query;
 
     // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
-    let query = supabaseAdmin
-      .from('sessions')
-      .select(`
-        *,
-        client:clients(
-          id,
-          first_name,
-          last_name,
-          child_name,
-          child_age,
-          phone_number
-        )
-      `)
-      .eq('psychologist_id', psychologistId);
+    const list = (opts) => {
+      let query = supabaseAdmin
+        .from('sessions')
+        .select(`
+          *,
+          client:clients(
+            id,
+            first_name,
+            last_name,
+            child_name,
+            child_age,
+            phone_number
+          )
+        `, opts)
+        .eq('psychologist_id', psychologistId);
 
-    if (status) {
-      query = query.eq('status', status);
-    }
-
-    const { from, to } = pageOf(req.query);
-    query = query.range(from, to).order('scheduled_date', { ascending: false }).order('id');
-
-    const { data: sessions, error, count } = await query;
+      if (status) {
+        query = query.eq('status', status);
+      }
+      return query.order('scheduled_date', { ascending: false }).order('id');
+    };
+    const { data: sessions, error, count } = await pagedRows(list, pageOf(req.query));
 
     if (error) {
       console.error('Get psychologist sessions error:', error);
@@ -1122,7 +1124,7 @@ const getPsychologistSessions = async (req, res) => {
         pagination: {
           page: parseInt(page),
           limit: parseInt(limit),
-          total: count || sessions.length
+          total: count
         }
       })
     );
@@ -1662,51 +1664,49 @@ const searchSessions = async (req, res) => {
     } = req.query;
 
     // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
-    let supabaseQuery = supabaseAdmin
-      .from('sessions')
-      .select(`
-        *,
-        client:clients(
-          id,
-          first_name,
-          last_name,
-          child_name
-        ),
-        psychologist:psychologists!sessions_psychologist_id_fkey(
-          id,
-          first_name,
-          last_name,
-          email
-        ),
-        package:packages(
-          id,
-          package_type,
-          price
-        )
-      `);
+    const list = (opts) => {
+      let supabaseQuery = supabaseAdmin
+        .from('sessions')
+        .select(`
+          *,
+          client:clients(
+            id,
+            first_name,
+            last_name,
+            child_name
+          ),
+          psychologist:psychologists!sessions_psychologist_id_fkey(
+            id,
+            first_name,
+            last_name,
+            email
+          ),
+          package:packages(
+            id,
+            package_type,
+            price
+          )
+        `, opts);
 
-    // Apply filters
-    if (status) {
-      supabaseQuery = supabaseQuery.eq('status', status);
-    }
-    if (psychologist_id) {
-      supabaseQuery = supabaseQuery.eq('psychologist_id', psychologist_id);
-    }
-    if (client_id) {
-      supabaseQuery = supabaseQuery.eq('client_id', client_id);
-    }
-    if (start_date) {
-      supabaseQuery = supabaseQuery.gte('scheduled_date', start_date);
-    }
-    if (end_date) {
-      supabaseQuery = supabaseQuery.lte('scheduled_date', end_date);
-    }
-
-    // Add pagination
-    const { from, to } = pageOf(req.query);
-    supabaseQuery = supabaseQuery.order('scheduled_date', { ascending: false }).order('id').range(from, to);
-
-    const { data: sessions, error, count } = await supabaseQuery;
+      // Apply filters
+      if (status) {
+        supabaseQuery = supabaseQuery.eq('status', status);
+      }
+      if (psychologist_id) {
+        supabaseQuery = supabaseQuery.eq('psychologist_id', psychologist_id);
+      }
+      if (client_id) {
+        supabaseQuery = supabaseQuery.eq('client_id', client_id);
+      }
+      if (start_date) {
+        supabaseQuery = supabaseQuery.gte('scheduled_date', start_date);
+      }
+      if (end_date) {
+        supabaseQuery = supabaseQuery.lte('scheduled_date', end_date);
+      }
+      return supabaseQuery.order('scheduled_date', { ascending: false }).order('id');
+    };
+    const { data: sessions, error, count } = await pagedRows(list, pageOf(req.query));
 
     if (error) {
       console.error('Search sessions error:', error);
@@ -1735,7 +1735,7 @@ const searchSessions = async (req, res) => {
         pagination: {
           page: parseInt(page),
           limit: parseInt(limit),
-          total: count || filteredSessions.length
+          total: searchQuery ? filteredSessions.length : count
         }
       })
     );
@@ -2553,8 +2553,7 @@ const getRescheduleRequests = async (req, res) => {
       .select('*')
       .or('type.eq.warning,type.eq.info')
       .eq('related_type', 'session')
-      .order('created_at', { ascending: false })
-      .order('id'));
+      .order('id'), { order: [['created_at', 'desc']] });
 
     // Filter for reschedule-related notifications
     let rescheduleNotifications = allNotifications.filter(notif => 

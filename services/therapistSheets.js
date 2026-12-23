@@ -261,7 +261,7 @@ async function waitingSessions() {
   const columns = 'id, psychologist_id, status, completion_date, scheduled_date';
   const unwritten = () => supabaseAdmin.from('sessions').select(columns).eq('status', 'completed').is('sheet_synced_at', null);
   const marked = await fetchAll(() => supabaseAdmin.from('session_sheet_rows').select('session_id, changed_at').eq('waiting', true)
-    .gte('changed_at', istWallTime(since, '00:00').toISOString()).order('session_id'));
+    .gte('changed_at', istWallTime(since, '00:00').toISOString()).order('session_id'), { key: 'session_id' });
   const changed = new Map(marked.map((m) => [m.session_id, m.changed_at]));
   const rows = [
     ...await fetchAll(() => unwritten().gte('completion_date', since).order('id')),

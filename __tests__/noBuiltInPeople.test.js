@@ -96,6 +96,7 @@ it('only the save on the Receipts page writes to the table, and no migration or 
   expect(holding).toEqual([
     'controllers/financeController.js',
     'deploy/local-aws/compare/schema.json', // its columns
+    'deploy/local-aws/proveUpgrade.js', // two made-up people, rolled back: 0075 stops at one id twice
     'scripts/check-staff-list-saved.js', // reads
     'scripts/finance-check/seed.js', // the made-up people
     'scripts/production-upgrade/answers.js', // production's structure, no rows (2.4)
