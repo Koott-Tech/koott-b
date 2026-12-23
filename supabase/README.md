@@ -23,7 +23,9 @@ created by the first run or baseline (`--status` only reads), with RLS on, no po
 **A file that cannot run on every database** is named in `REPLACED` in `scripts/migrate.js`, with
 the later file that does its work there and a condition asked of the database. Where the condition
 holds, the ledger records the file as replaced (`replaced_by`) and it never runs; everywhere else
-it runs as usual. Today: 0037 needs `pg_net`, which only Supabase has; 0059 does its work elsewhere.
+it runs as usual. Today: 0037 needs `pg_net`, which only
+Supabase has; 0059 does its work elsewhere. And 0017 makes a table production already has in
+another shape; 0060 does its work there.
 
 **Plain Postgres 17 (RDS, or a stack on this Mac)** first needs what Supabase gives for free, the
 API roles and their grants: `scripts/bootstrap-database.js`, run once by the server's admin login.
@@ -36,6 +38,22 @@ Mac (`remove` takes them away), and `node deploy/local-aws/prove.js` proves, fro
 result matches Supabase. koott-b reaches that PostgREST through `DATABASE_API_URL`.
 `deploy/local-aws/compare/compare.js` then runs every query koott-b has on both and compares the
 answers.
+
+**The database production is copied into** starts as production's own structure (story 2.4). On an
+empty database made by `scripts/bootstrap-database.js`, in this order:
+
+| Command | What it does |
+|---|---|
+| `node scripts/production-upgrade/rebuild.js` | Production's 41 empty tables, from `production.json` (names, types, rules and defaults; no rows). |
+| `node scripts/production-upgrade/upgrade.js` | The changes the migrations need. All or nothing, and only on exactly that structure without rows. |
+| `node scripts/migrate.js` | Every migration, as anywhere else. |
+| `node scripts/production-upgrade/check.js` | Every difference from production has an answer in `answers.js`, and the answer is true. `FRESH_DATABASE_URL` names a second database made by the migrations alone, for the full check, with rights, policies, triggers and function bodies. |
+| `node scripts/production-upgrade/times.js` | On the copy's source, reading only: every time kept as text is HH:MM or HH:MM:SS. Before the copy, and again at the switch. |
+| `node scripts/production-upgrade/rules.js` | The five rules left off while rows are copied, and the rows that break them. `--on` before koott-b takes bookings there; `--off` before going back. |
+
+`node deploy/local-aws/proveUpgrade.js` proves all of it with made-up rows and Postgres's own copy, and
+`node deploy/local-aws/upgradedFlow.js` that koott-b works there (about two minutes and one).
+A migration that changes a table production has may need a line in `answers.js`; `check.js` names it.
 
 **Before a new migration is applied to any database that is kept**, run
 `node deploy/local-aws/prove.js` (about two minutes, needs Docker and the Supabase CLI's image) and

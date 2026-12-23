@@ -28,6 +28,17 @@
 !scripts/migrate.js
 !scripts/list-missing-prices.js
 !scripts/healthcheck.js
+!scripts/production-upgrade/answers.js
+!scripts/production-upgrade/check.js
+!scripts/production-upgrade/command.js
+!scripts/production-upgrade/facts.js
+!scripts/production-upgrade/production.json
+!scripts/production-upgrade/rebuild.js
+!scripts/production-upgrade/rules.js
+!scripts/production-upgrade/structure.js
+!scripts/production-upgrade/times.js
+!scripts/production-upgrade/upgrade.js
+!scripts/production-upgrade/upgrade.sql
 !supabase/migrations/*.sql
 
 # Out again, wherever they are

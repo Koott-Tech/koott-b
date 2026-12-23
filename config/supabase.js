@@ -22,6 +22,8 @@ const { createClient } = require('@supabase/supabase-js');
 // Dev-only per-request database timing (DEBUG_DB_TIMING=1); a no-op otherwise.
 const dbTiming = require('../utils/dbTiming');
 const { refuseUnfiltered } = require('../utils/unfilteredWrite');
+// Therapists' expertise, stored as text beside the old system, reads as a list (story 2.4).
+const { readExpertiseAsList } = require('../utils/expertiseText');
 
 // An address without its key, or a wrong one, stops here too: scripts/ do not run env.check().
 const addressProblems = env.serviceAddressProblems();
@@ -53,7 +55,8 @@ const send = (input, init, { url, files: slow }) => {
 };
 const timedFetch = (input, init = {}) => {
   const url = typeof input === 'string' ? input : (input instanceof URL ? input.href : input?.url || '');
-  return send(input, init, { url, files: /\/storage\/v1\//.test(url) });
+  const sent = send(input, init, { url, files: /\/storage\/v1\//.test(url) });
+  return /\/rest\/v1\//.test(url) ? sent.then(readExpertiseAsList) : sent;
 };
 
 /**
@@ -72,7 +75,8 @@ const partFetch = (api, address, root) => {
     // `root`: a database of its own, which has no safeupdate as Supabase has.
     const refused = root && refuseUnfiltered(init.method, rest);
     if (refused) return refused;
-    return send(`${root || prefix}${rest}`, init, { url: `${api}:${rest.replace(/^\//, '')}`, files: api === 'storage' });
+    const answer = await send(`${root || prefix}${rest}`, init, { url: `${api}:${rest.replace(/^\//, '')}`, files: api === 'storage' });
+    return api === 'rest' ? readExpertiseAsList(answer) : answer;
   };
 };
 

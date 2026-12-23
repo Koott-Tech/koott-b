@@ -18,7 +18,7 @@ const { paymentsForSessions, applyPaymentChannel, feeOf } = require('../utils/pa
 const { fetchAll, fetchWindow } = require('../utils/fetchAll');
 const { isMissing } = require('../utils/schemaReady');
 const { isUnknownColumn } = require('../utils/optionalColumns');
-const { istMonth, lastDayOfMonthYmd } = require('../utils/istDate');
+const { todayIst, istMonth, lastDayOfMonthYmd } = require('../utils/istDate');
 const { early, late } = require('../utils/queryOverlap');
 const {
   PAYABLE_STATUSES, NOT_DUE_STATUSES, isPayable, loadSessionMoney, loadRates, loadHistory, rowCounts, withPaidSessions, rowsFor, r2, num,
@@ -2447,12 +2447,12 @@ const updateCommissionRate = async (req, res) => {
     // Deactivate old commission record
     await supabaseAdmin
       .from('doctor_commissions')
-      .update({ is_active: false, effective_to: new Date().toISOString().split('T')[0] })
+      .update({ is_active: false, effective_to: todayIst() })
       .eq('psychologist_id', psychologistId)
       .eq('is_active', true);
 
     // Create new commission record with fixed amounts
-    const effectiveDate = effective_from || new Date().toISOString().split('T')[0];
+    const effectiveDate = effective_from || todayIst();
 
     // Check if a record already exists with this psychologist_id and effective_from.
     // Fallback for older schemas where effective_from may be missing.

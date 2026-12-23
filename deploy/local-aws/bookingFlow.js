@@ -7,6 +7,8 @@
  *
  *   node deploy/local-aws/bookingFlow.js            both databases, then their rows compared
  *   node deploy/local-aws/bookingFlow.js plain      plain Postgres only (or: supabase)
+ *   node deploy/local-aws/bookingFlow.js plain --upgraded   the database starts as production's
+ *                                                   structure (story 2.4), its rules switched on
  *   node deploy/local-aws/bookingFlow.js --fixed=5.8   a `bug` line of story 5.8 fails the run (or: 7.3)
  *   FLOW_LOGS=<folder> node ...                     also keeps koott-b's own output and the rows there
  *
@@ -119,7 +121,15 @@ function koottSettings({ db, razorpay, certFile, ports, guardPorts, made }) {
 // ── One database, from empty to its rows ─────────────────────────────────────────────────────
 const OURS = { plain: PLAIN, supabase: SUPA };
 async function startDatabase(which, at = OURS) {
-  if (which === 'plain') return stack.start(at.plain, { stdio: 'ignore' });
+  if (which === 'plain') {
+    const settings = stack.start(at.plain, { stdio: 'ignore' });
+    if (at.plain.production) {
+      const said = [];
+      const env = { ...process.env, KOOTT_ENV: 'local', DATABASE_URL: settings.DATABASE_URL };
+      if ((await require('../../scripts/production-upgrade/rules').run({ argv: ['--on'], env, out: (l) => said.push(l) })) !== 0) throw new Error(`the rules did not go on: ${said.join(' ')}`);
+    }
+    return settings;
+  }
   const s = await supabaseCopy.start(at.supabase);
   const lines = [];
   if ((await migrate.run({ argv: [], connectionString: s.DATABASE_URL, out: (l) => lines.push(l) })) !== 0) throw new Error(`the migrations did not finish: ${lines.slice(-3).join(' ')}`);
@@ -211,9 +221,11 @@ async function guardChecks(koott, check, dir) {
 const left = () => (docker(['ps', '-a', '--format', '{{.Names}}']) + docker(['network', 'ls', '--format', '{{.Name}}']) + docker(['volume', 'ls', '--format', '{{.Name}}'])).split('\n').filter((n) => n.startsWith(NAME));
 
 async function main(args) {
-  const [flags, [only, ...others]] = [args.filter((a) => a.startsWith('--')), args.filter((a) => !a.startsWith('--'))];
+  const upgraded = args.includes('--upgraded');
+  const [flags, [only, ...others]] = [args.filter((a) => a.startsWith('--') && a !== '--upgraded'), args.filter((a) => !a.startsWith('--'))];
   mustBeFixed = STORIES.find((s) => flags[0] === `--fixed=${s}`) || null;
-  if (others.length || flags.length > (mustBeFixed ? 1 : 0) || (only && !['plain', 'supabase'].includes(only))) { console.error(`Usage: node deploy/local-aws/bookingFlow.js [plain | supabase] [--fixed=${STORIES.join(' | --fixed=')}]`); process.exit(1); }
+  if (others.length || flags.length > (mustBeFixed ? 1 : 0) || (only && !['plain', 'supabase'].includes(only)) || (upgraded && only !== 'plain')) { console.error(`Usage: node deploy/local-aws/bookingFlow.js [plain [--upgraded] | supabase] [--fixed=${STORIES.join(' | --fixed=')}]`); process.exit(1); }
+  PLAIN.production = upgraded;
   const started = Date.now();
   const days = steps.makeDays(); // the same dates and times on both
   const done = {};

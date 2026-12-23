@@ -23,6 +23,9 @@ it('.dockerignore leaves everything out first, then names what goes in', () => {
   expect(allowed.filter((r) => !r.endsWith('/**/*.js')).sort()).toEqual([
     'assets/Certificate.png', 'assets/GreatVibes-Regular.ttf', 'assets/kalyana-couple-comparison-template.pdf', 'assets/koott-letterhead*.pdf', 'package-lock.json', 'package.json',
     'scripts/bootstrap-database.js', 'scripts/healthcheck.js', 'scripts/list-missing-prices.js', 'scripts/migrate.js',
+    // preparing the database production is copied into (story 2.4)
+    'scripts/production-upgrade/answers.js', 'scripts/production-upgrade/check.js', 'scripts/production-upgrade/command.js', 'scripts/production-upgrade/facts.js', 'scripts/production-upgrade/production.json',
+    'scripts/production-upgrade/rebuild.js', 'scripts/production-upgrade/rules.js', 'scripts/production-upgrade/structure.js', 'scripts/production-upgrade/times.js', 'scripts/production-upgrade/upgrade.js', 'scripts/production-upgrade/upgrade.sql',
     'server.js', 'supabase/migrations/*.sql', 'templates/*.pdf', 'worker.js',
   ]);
   expect(rules.slice(rules.findLastIndex((r) => r.startsWith('!')) + 1)).toEqual(['**/__tests__', '**/*.test.js', '**/*.spec.js', '**/.*']);
@@ -36,7 +39,7 @@ it('every folder with code the API or the worker requires is allowed in', () => 
 
 it('every file a script in the image requires exists and is allowed in', () => {
   const allowed = (file) => rules.some((r) => r === `!${file}` || (r.endsWith('/**/*.js') && file.endsWith('.js') && file.startsWith(r.slice(1, -'**/*.js'.length))));
-  const scripts = rules.filter((r) => r.startsWith('!scripts/')).map((r) => r.slice(1));
+  const scripts = rules.filter((r) => /^!scripts\/.*\.js$/.test(r)).map((r) => r.slice(1));
   const missing = scripts.flatMap((script) => [...read(script).matchAll(/require\(\s*['"](\.[^'"]+)['"]\s*\)/g)].map(([, to]) => {
     const file = path.join(path.dirname(script), to);
     const found = [file, `${file}.js`, path.join(file, 'index.js')].find((f) => allowed(f) && fs.existsSync(path.join(__dirname, '..', f)));

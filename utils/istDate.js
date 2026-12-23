@@ -113,7 +113,13 @@ function istParts(value) {
   };
 }
 
+/**
+ * An instant as India's clock writes it: 2026-12-24T01:00:00.000+05:30. A `date` column keeps the
+ * day as written, so it keeps India's day; toISOString() would give it the day in London.
+ */
+const istNow = (d = new Date()) => `${new Date(d.getTime() + 330 * 60000).toISOString().slice(0, -1)}+05:30`;
+
 module.exports = {
-  IST, todayIst, addDaysYmd, istMonth, previousIstMonth, lastDayOfMonthYmd,
+  IST, istNow, todayIst, addDaysYmd, istMonth, previousIstMonth, lastDayOfMonthYmd,
   istWallTime, fmtIstTime, istParts, fmtIst, fmtIstStamp,
 };

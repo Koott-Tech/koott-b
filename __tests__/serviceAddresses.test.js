@@ -64,12 +64,13 @@ describe('requirement 1: only the SUPABASE_* settings', () => {
 
   it('its fetch passes every address on as it is; files get 2 minutes, the rest 20 seconds', async () => {
     const { calls } = built(REQUIRED_OK);
-    const sent = jest.spyOn(global, 'fetch').mockResolvedValue('answer');
+    const answer = new Response('[]');
+    const sent = jest.spyOn(global, 'fetch').mockResolvedValue(answer);
     const timeout = jest.spyOn(AbortSignal, 'timeout');
     const { fetch: timed } = calls[0][2].global;
     for (const url of ['http://127.0.0.1:54321/rest/v1/clients?select=id', 'http://127.0.0.1:54321/storage/v1/object/b/k', 'http://127.0.0.1:54321/auth/v1/user']) {
       // eslint-disable-next-line no-await-in-loop
-      expect(await timed(url, { method: 'GET' })).toBe('answer');
+      expect(await timed(url, { method: 'GET' })).toBe(answer);
       expect(sent.mock.calls.at(-1)).toEqual([url, { method: 'GET', signal: expect.any(AbortSignal), redirect: 'error' }]);
     }
     expect(timeout.mock.calls).toEqual([[20000], [120000], [20000]]);

@@ -86,14 +86,17 @@ function adminSql(password) {
 alter role koott_admin login createdb createrole password '${scramVerifier(password)}';\n`;
 }
 
+/** `stack.production`: a database that starts as production's structure (scripts/production-upgrade). */
 function start(stack = STACK, opts = {}) {
   const s = settings(stack);
   // KOOTT_ENV=local: both scripts below then refuse any database that is not on this machine.
   const env = { PATH: process.env.PATH, HOME: process.env.HOME, NODE_ENV: 'development', KOOTT_ENV: 'local', ...s };
   compose(stack, ['up', '-d', '--wait', 'db'], { env, ...opts });
   compose(stack, ['exec', '-T', 'db', 'psql', '-q', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-d', 'postgres'], { env, input: adminSql(s.DB_ADMIN_PASSWORD), stdio: ['pipe', 'ignore', 'inherit'] });
-  sh(process.execPath, [path.join(ROOT, 'scripts', 'bootstrap-database.js')], { env, ...opts });
-  sh(process.execPath, [path.join(ROOT, 'scripts', 'migrate.js')], { env, ...opts });
+  const script = (name) => sh(process.execPath, [path.join(ROOT, 'scripts', name)], { env, ...opts });
+  script('bootstrap-database.js');
+  if (stack.production) ['production-upgrade/rebuild.js', 'production-upgrade/upgrade.js'].forEach(script);
+  script('migrate.js');
   compose(stack, ['up', '-d', '--wait', 'rest'], { env, ...opts });
   return s;
 }

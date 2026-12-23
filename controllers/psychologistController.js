@@ -5,6 +5,7 @@ const { A: AUDIT } = require('../utils/auditActions');
 const { logClinicalRead } = require('../utils/clinicalReadAudit');
 const { privateNotesOf, splitSessionNotes, privatePartOfSessionNotes, composeSessionNotes } = require('../utils/privateNotes');
 const notesUnlock = require('../utils/notesUnlock');
+const { istNow } = require('../utils/istDate');
 const { loadSessionMoney } = require('../services/financeMoney');
 const { getClientDisplayName } = require('../utils/sessionTitleFormatter');
 const { 
@@ -472,7 +473,7 @@ const updateSession = async (req, res) => {
 
     // Stamp completion_date when marking completed (finance Doctors page filters by it).
     if (allowedUpdates.status === 'completed' && !session.completion_date) {
-      allowedUpdates.completion_date = new Date().toISOString();
+      allowedUpdates.completion_date = istNow();
     }
 
     const { data: updatedSession, error } = await supabaseAdmin
@@ -1436,7 +1437,7 @@ const completeSession = async (req, res) => {
     // completed sessions/payouts by completion_date, so a NULL here makes completed
     // sessions vanish from that page's "Completed" and "Completed Payout" totals.
     if (status === 'completed') {
-      updateData.completion_date = new Date().toISOString();
+      updateData.completion_date = istNow();
     }
     // Store the client-visible summary only if provided (now optional)
     if (finalSummary && finalSummary.trim().length > 0) {

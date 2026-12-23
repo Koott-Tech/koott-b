@@ -23,6 +23,7 @@ const meetLinkService = require('../utils/meetLinkService');
 const { getMeetEventDurationMinutes } = require('../utils/sessionMeetDuration');
 const userInteractionLogger = require('../utils/userInteractionLogger');
 const { ensureBookableTherapist } = require('../utils/bookableTherapist');
+const { hasExpertise } = require('../utils/expertiseText');
 const { bookingForAnswer } = require('../utils/bookingFor');
 const { insertSessionRow } = require('../services/sessionCreationService');
 const { withValidityDays, clientPackageValidity } = require('../utils/packageValidity');
@@ -1808,9 +1809,8 @@ const requestReschedule = async (req, res) => {
  * 0020. Team and employment are deliberately absent: they are internal, and
  * accepting them here would let anyone filter the public listing by them.
  */
+const EXPERTISE_FILTERS = ['expertise', 'condition']; // area_of_expertise, checked in code (utils/expertiseText.js)
 const ARRAY_FILTERS = {
-  expertise: 'area_of_expertise',
-  condition: 'area_of_expertise',
   language: 'languages',
   method: 'therapy_methods',
   mode: 'session_modes',
@@ -1845,12 +1845,12 @@ const getAvailablePsychologists = async (req, res) => {
     // Several of a kind narrow together: ?language=malayalam&language=hindi
     // asks for someone who speaks both, which is what picking two in the UI
     // means.
-    for (const [param, column] of Object.entries(ARRAY_FILTERS)) {
+    const asked = (param) => {
       const raw = req.query[param];
-      if (!raw) continue;
-      const values = (Array.isArray(raw) ? raw : String(raw).split(','))
-        .map((v) => String(v).trim())
-        .filter(Boolean);
+      return (Array.isArray(raw) ? raw : String(raw || '').split(',')).map((v) => String(v).trim()).filter(Boolean);
+    };
+    for (const [param, column] of Object.entries(ARRAY_FILTERS)) {
+      const values = asked(param);
       if (values.length) query = query.contains(column, values);
     }
     if (type) query = query.eq('specialist_category', String(type).trim());
@@ -1861,7 +1861,7 @@ const getAvailablePsychologists = async (req, res) => {
       query = query.lte('individual_session_price', Number(maxPrice));
     }
 
-    const { data: psychologists, error } = await query;
+    const { data: found, error } = await query;
 
     if (error) {
       console.error('Get psychologists error:', error);
@@ -1869,6 +1869,8 @@ const getAvailablePsychologists = async (req, res) => {
         errorResponse('Failed to fetch psychologists')
       );
     }
+    const expertise = EXPERTISE_FILTERS.flatMap(asked);
+    const psychologists = (found || []).filter((p) => hasExpertise(p, expertise));
 
     // Filter by availability if date is provided
     if (date) {
