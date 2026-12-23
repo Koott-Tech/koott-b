@@ -57,7 +57,7 @@ const packageName = (cp) => cp.package?.name
 /** The client's package purchases with how many sessions each has used. */
 async function packagesOf(clientId, all) {
   const { data, error } = await supabaseAdmin.from('client_packages')
-    .select('id, package_id, package_type, session_count, total_sessions, status, purchased_at, created_at, package:packages(name, package_type, session_count), psychologist:psychologists(first_name, last_name)')
+    .select('id, package_id, package_type, session_count, total_sessions, status, purchased_at, created_at, package:packages(name, package_type, session_count, psychologist:psychologists(first_name, last_name)), psychologist:psychologists(first_name, last_name)')
     .eq('client_id', clientId)
     .order('purchased_at', { ascending: false })
     .limit(50);
@@ -76,7 +76,7 @@ async function packagesOf(clientId, all) {
       name: packageName(cp),
       used: mine.filter((s) => s.uses_place).length,
       total: deriveSessionCount(cp, 0) || null,
-      therapistName: fullName(cp.psychologist),
+      therapistName: fullName(cp.psychologist) || fullName(cp.package?.psychologist), // old purchases name only the package
       status: cp.status || null,
       purchasedAt: cp.purchased_at || cp.created_at || null,
     };

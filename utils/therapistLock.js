@@ -68,10 +68,11 @@ async function therapistsForRequest(req) {
   const packageId = b.package_id;
   if (packageId && !b.psychologist_id) {
     // client_packages id (client "book remaining session") or packages id (admin "book next")
-    const { data: cp } = await supabaseAdmin.from('client_packages').select('psychologist_id').eq('id', packageId).maybeSingle();
+    const { data: cp } = await supabaseAdmin.from('client_packages').select('psychologist_id, package_id').eq('id', packageId).maybeSingle();
     if (cp?.psychologist_id) ids.push(cp.psychologist_id);
     else {
-      const { data: pkg } = await supabaseAdmin.from('packages').select('psychologist_id').eq('id', packageId).maybeSingle();
+      // A purchase copied from the old system names its therapist only through its package.
+      const { data: pkg } = await supabaseAdmin.from('packages').select('psychologist_id').eq('id', cp?.package_id || packageId).maybeSingle();
       ids.push(pkg?.psychologist_id);
     }
   }

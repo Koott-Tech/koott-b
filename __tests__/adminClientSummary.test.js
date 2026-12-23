@@ -129,6 +129,17 @@ describe('GET /admin/clients/:id/summary', () => {
     expect(logAccess).not.toHaveBeenCalled();
   });
 
+  it('a purchase copied from the old system: the therapist of its package', async () => {
+    setup();
+    const [bought] = respond.client_packages.data;
+    respond.client_packages = { data: [{ ...bought, psychologist: null, package: { ...bought.package, psychologist: psych } }] };
+    const r = res();
+    await clientSummary({ params: { id: USER_ID }, user: OPS, query: {} }, r);
+    expect(r.body.data.packages[0].therapistName).toBe('Anu R');
+    const asked = queries.find((q) => q.table === 'client_packages').calls.find((c) => c[0] === 'select')[1];
+    expect(asked).toMatch(/package:packages\([^()]*psychologist:psychologists\(first_name, last_name\)\)/);
+  });
+
   it('nextSession is null when nothing is coming up', async () => {
     setup();
     respond.sessions = { data: [{ id: id(12), scheduled_date: day(-5), scheduled_time: '10:00:00', status: 'completed', psychologist: psych }] };
