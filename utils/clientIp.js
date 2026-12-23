@@ -17,11 +17,14 @@
  *                   proxies append koott-f's address. koott-f sits behind as many proxies as
  *                   koott-b, so the visitor is the entry TRUST_PROXY_HOPS further left than
  *                   req.ip. Nothing further left is read (a visitor can write anything there).
+ *                   A call inside the network (koott-f's API_INTERNAL_URL) passes no proxy of
+ *                   koott-b's and says so with x-koott-relay-direct: 1. The visitor is then the
+ *                   entry TRUST_PROXY_HOPS left of the caller itself.
  *   limiterKey(req) relayedVisitorIp(req) when the relay is genuine, else clientIp(req).
  *   isSiteItself(req)
  *                   koott-f's server calls for nobody in particular (a page built ahead or refreshed
- *                   in the background): the right secret and no visitor. The general limit does not
- *                   count it, or a few hundred wrong addresses would close koott-b to the whole site.
+ *                   in the background): the right secret and no X-Forwarded-For of koott-f's. One from
+ *                   which no visitor can be read is not that. The general limit does not count it, or a few hundred wrong addresses would close koott-b to the whole site.
  *   reportSetup()   says at the start of a production process that the secret is missing or short.
  *
  * No key generator reads req.ip itself: express-rate-limit 8 warns (ERR_ERL_KEY_GEN_IPV6)
@@ -74,14 +77,17 @@ function addressChain(req) {
   return [req.socket?.remoteAddress || '', ...xff.reverse()];
 }
 
+/** How many of koott-b's own proxies a relayed call passed: none on a call inside the network. */
+const ownHops = (req) => (req.headers['x-koott-relay-direct'] === '1' ? 0 : trustProxyHops());
+
 function relayedVisitorIp(req) {
   if (!relaySecretOk(req)) return null;
   const hops = trustProxyHops();
   if (hops < 1) return null; // no proxy in front of koott-f: it has no visitor address to pass
   const chain = addressChain(req);
-  // req.ip is chain[hops] (koott-f's own address, appended by our proxy); koott-f's proxies
-  // add `hops` more entries, the outermost of which is the visitor as koott-f's edge saw it.
-  const visitor = stripPort(chain[hops * 2]);
+  // chain[ownHops] is koott-f's own address; koott-f's proxies add `hops` more entries, the
+  // outermost of which is the visitor as koott-f's edge saw it.
+  const visitor = stripPort(chain[ownHops(req) + hops]);
   return net.isIP(visitor) ? ipKey(visitor) : null;
 }
 
@@ -90,7 +96,7 @@ function limiterKey(req) {
   return visitor ? `relay:${visitor}` : clientIp(req);
 }
 
-const isSiteItself = (req) => relaySecretOk(req) && !relayedVisitorIp(req);
+const isSiteItself = (req) => relaySecretOk(req) && addressChain(req).length <= ownHops(req) + 1;
 
 const SECRET_MIN = 32;
 function reportSetup() {
@@ -102,4 +108,4 @@ function reportSetup() {
     : '❌ CONTACT_RELAY_SECRET is not set. koott-b counts every call of the site\'s server as one visitor, so one person with enough wrong addresses closes the whole site. Set the same value here and in koott-f.');
 }
 
-module.exports = { IPV6_SUBNET, trustProxyHops, ipKey, clientIp, relayedVisitorIp, limiterKey, isSiteItself, reportSetup, addressChain };
+module.exports = { IPV6_SUBNET, trustProxyHops, ipKey, clientIp, relayedVisitorIp, limiterKey, isSiteItself, isRelayed: (req) => Boolean(relayedVisitorIp(req)), reportSetup, addressChain };

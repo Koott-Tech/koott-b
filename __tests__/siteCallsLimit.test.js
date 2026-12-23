@@ -38,11 +38,11 @@ const start = (hops = 1) => {
   app.get('/found', (req, res) => res.json({}));
   app.use((req, res) => res.status(404).json({}));
 };
-const get = async (path, from, secret = SECRET) => {
-  const r = request(app).get(path).set('User-Agent', 'node').set('X-Forwarded-For', from);
+const get = async (path, from, secret = SECRET, more = {}) => {
+  const r = request(app).get(path).set('User-Agent', 'node').set({ ...(from ? { 'X-Forwarded-For': from } : {}), ...more });
   return (await (secret === null ? r : r.set('x-koott-relay', secret))).status;
 };
-const wrong = async (n, from, secret) => { const seen = []; for (let i = 0; i < n; i += 1) seen.push(await get(`/wrong-${i}`, typeof from === 'function' ? from(i) : from, secret)); return seen.filter((s) => s === 429).length; };
+const wrong = async (n, from, secret, more) => { const seen = []; for (let i = 0; i < n; i += 1) seen.push(await get(`/wrong-${i}`, typeof from === 'function' ? from(i) : from, secret, typeof more === 'function' ? more(i) : more)); return seen.filter((s) => s === 429).length; };
 
 beforeEach(() => { ['log', 'warn', 'error'].forEach((k) => jest.spyOn(console, k).mockImplementation(() => {})); start(); });
 afterEach(() => { process.env = { ...before }; jest.restoreAllMocks(); });
@@ -80,6 +80,35 @@ it('two proxies in front of each app (CloudFront and the load balancer)', async 
   expect(await wrong(LIMIT + 10, through('198.51.100.40'))).toBe(10);
   expect(await get('/found', through('198.51.100.41'))).toBe(200);
   expect(await get('/found', `${SITE}, 172.16.0.10`)).toBe(200);
+});
+
+describe('a call inside the network, past no proxy of koott-b’s (x-koott-relay-direct: 1)', () => {
+  const DIRECT = { 'x-koott-relay-direct': '1' };
+  it.each([
+    [1, (visitor, forged) => `${forged}, ${visitor}`],
+    [2, (visitor, forged) => `${forged}, 9.9.9.9, ${visitor}, 172.16.0.9`],
+  ])('%i proxies in front of the site: the visitor its edge saw, whatever they wrote in front', async (hops, from) => {
+    start(hops);
+    expect(await wrong(LIMIT + 10, (i) => from('198.51.100.60', `203.0.113.${i % 250}`), SECRET, DIRECT)).toBe(10);
+    expect(await get('/found', from('198.51.100.61', '6.6.6.6'), SECRET, DIRECT)).toBe(200);
+    expect(await wrong(LIMIT + 10, '', SECRET, DIRECT)).toBe(0); // for nobody
+  });
+  it('one count for a person, on both ways', async () => {
+    start(2);
+    await wrong(LIMIT, `198.51.100.62, 172.16.0.9, ${SITE}, 172.16.0.10`);
+    expect(await get('/found', '198.51.100.62, 172.16.0.9', SECRET, DIRECT)).toBe(429);
+  });
+  it('without the secret the header says nothing', async () => {
+    expect(await wrong(LIMIT + 10, (i) => `203.0.113.${i % 250}, 10.9.9.9`, null, DIRECT)).toBe(10);
+  });
+});
+
+it('a relayed visitor who changes the browser’s name stays one visitor', async () => {
+  expect(await wrong(LIMIT + 10, `198.51.100.70, ${SITE}`, SECRET, (i) => ({ 'User-Agent': `made-up-${i}` }))).toBe(10);
+});
+
+it('an address the site passed on that is none: counted as before, not as the site itself', async () => {
+  expect(await wrong(LIMIT + 10, `not-an-address, ${SITE}`)).toBe(10);
 });
 
 describe('at the start of a production process', () => {
