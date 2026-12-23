@@ -29,8 +29,7 @@ jest.setTimeout(60000);
 jest.mock('../config/supabase', () => require('./support/fakeSupabase.cjs').mockModule());
 const stub = () => require('./support/fakeSupabase.cjs').stubModule();
 jest.mock('../utils/emailService', () => stub());
-jest.mock('../utils/whatsappTemplateService', () => stub());
-jest.mock('../utils/interaktService', () => stub());
+jest.mock('../utils/whatsapp', () => stub());
 jest.mock('../utils/leads', () => stub({ upsertSourceLead: jest.fn(async () => 'lead-1') }));
 jest.mock('../utils/securityNotifications', () => stub());
 jest.mock('../utils/emailVerificationService', () => stub({
@@ -43,7 +42,7 @@ const path = require('path');
 const request = require('supertest');
 const fake = require('./support/fakeSupabase.cjs');
 const emailService = require('../utils/emailService');
-const whatsapp = require('../utils/whatsappTemplateService');
+const whatsapp = require('../utils/whatsapp');
 const emailVerificationService = require('../utils/emailVerificationService');
 const { WORKSHOP_VISITOR_LIMIT, WORKSHOP_RECIPIENT_LIMIT } = require('../middleware/security');
 
@@ -80,7 +79,7 @@ const register = (body, xff, relaySecret) => {
   return (relaySecret ? r.set('x-koott-relay', relaySecret) : r).send(body);
 };
 const messagesSent = () => emailService.sendEventRegistrationConfirmation.mock.calls.length
-  + whatsapp.sendBookingConfirmationTemplate.mock.calls.length;
+  + whatsapp.sendWorkshopSignUp.mock.calls.length;
 const RATE_LIMITED = { success: false, message: 'Too many requests, please try again later.', code: 'RATE_LIMITED' };
 
 describe('workshop registration: 5 per hour per visitor', () => {

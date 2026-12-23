@@ -18,7 +18,7 @@ jest.mock('razorpay', () => jest.fn(() => mockRzp));
 jest.mock('../utils/sessionSlots', () => ({ ...jest.requireActual('../utils/sessionSlots'), checkSlotBookable: jest.fn(async () => ({ ok: true })) }));
 const stub = () => require('./support/fakeSupabase.cjs').stubModule();
 jest.mock('../utils/emailService', () => stub());
-jest.mock('../utils/interaktService', () => stub());
+jest.mock('../utils/whatsapp', () => stub());
 jest.mock('../utils/meetLinkService', () => stub());
 jest.mock('../utils/userInteractionLogger', () => stub());
 jest.mock('../services/sessionReminderService', () => stub());

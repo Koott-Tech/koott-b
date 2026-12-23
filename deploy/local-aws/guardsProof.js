@@ -92,7 +92,7 @@ function child() {
       this.refunds = { fetch: (id) => askParent('oneRefund', id) };
     }
   });
-  ['utils/emailService', 'utils/interaktService', 'utils/meetLinkService', 'utils/userInteractionLogger', 'utils/auditLogger', 'services/sessionReminderService', 'services/receiptService']
+  ['utils/emailService', 'utils/whatsapp', 'utils/meetLinkService', 'utils/userInteractionLogger', 'utils/auditLogger', 'services/sessionReminderService', 'services/receiptService']
     .forEach((m) => put(path.join(ROOT, m), nothing()));
   // With MEET=ask the proof decides how long a calendar call takes, and what happens during it.
   if (process.env.MEET === 'ask') put(path.join(ROOT, 'utils/meetLinkService'), new Proxy({}, { get: (_t, k) => (k === 'then' ? undefined : async (data) => askParent('meet', { call: k, data })) }));

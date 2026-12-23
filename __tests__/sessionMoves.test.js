@@ -9,7 +9,7 @@ const mockRzp = { orders: { create: jest.fn(), fetchPayments: jest.fn() }, payme
 jest.mock('razorpay', () => jest.fn(() => mockRzp));
 const stub = () => require('./support/fakeSupabase.cjs').stubModule();
 jest.mock('../utils/emailService', () => stub());
-jest.mock('../utils/interaktService', () => stub());
+jest.mock('../utils/whatsapp', () => stub());
 jest.mock('../utils/meetLinkService', () => stub());
 jest.mock('../utils/userInteractionLogger', () => stub());
 jest.mock('../services/sessionReminderService', () => stub());

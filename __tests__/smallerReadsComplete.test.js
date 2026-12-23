@@ -5,7 +5,7 @@
 jest.mock('../config/supabase', () => require('./support/pagedDatabase.cjs').mockModule());
 const stub = () => require('./support/fakeSupabase.cjs').stubModule();
 jest.mock('../utils/emailService', () => stub());
-jest.mock('../utils/interaktService', () => stub());
+jest.mock('../utils/whatsapp', () => stub());
 jest.mock('../utils/meetLinkService', () => stub());
 jest.mock('../utils/auditLogger', () => stub());
 

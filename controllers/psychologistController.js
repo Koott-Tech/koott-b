@@ -1131,7 +1131,7 @@ const completeSession = async (req, res) => {
         } else {
         console.log(`▶️ Sending session_follow_up_v2 to client (session ${sessionId})`);
         try {
-          const interaktService = require('../utils/interaktService');
+          const whatsapp = require('../utils/whatsapp');
           const clientPhone = client?.phone_number || null;
           if (clientPhone) {
             let psychologistName = `${req.user.first_name || ''} ${req.user.last_name || ''}`.trim();
@@ -1158,7 +1158,7 @@ const completeSession = async (req, res) => {
             );
             const completedAt = updatedSession?.completion_date || updatedSession?.updated_at || new Date().toISOString();
 
-            const result = await interaktService.sendSessionFollowUp(clientPhone, {
+            const result = await whatsapp.sendSessionFollowUp(clientPhone, { event: { session: sessionId },
               clientName, psychologistName, completedAt, therapistNote,
             });
             if (result?.success) console.log(`✅ session_follow_up_v2 sent to client for session ${sessionId}`);

@@ -17,6 +17,7 @@ jest.mock('../services/autoTasksService', () => ({ runAutoTasks: jest.fn() }));
 jest.mock('../services/sessionCreationService', () => ({ sweepUnfinishedBookings: jest.fn() }));
 jest.mock('../analytics/analyticsWorker', () => ({ processBatch: jest.fn(), purge: jest.fn() }));
 jest.mock('../utils/razorpayRefunds', () => ({ checkOpenRefunds: jest.fn() }));
+jest.mock('../utils/whatsapp/record', () => ({ tidyRecord: jest.fn() }));
 jest.mock('../services/assessmentReportService', () => ({ sendWaitingReports: jest.fn() }));
 jest.mock('../services/therapistSheets', () => ({ writeWaitingSessions: jest.fn() }));
 jest.mock('../services/slotLockService', () => ({ releaseExpiredSlots: jest.fn(async () => {}), cleanupAbandonedPendingPayments: jest.fn(async () => {}) }));
@@ -46,6 +47,7 @@ const WIRING = {
   'refund-check': ['../utils/razorpayRefunds', 'checkOpenRefunds'],
   'assessment-reports': ['../services/assessmentReportService', 'sendWaitingReports'],
   'therapist-sheets': ['../services/therapistSheets', 'writeWaitingSessions'],
+  'whatsapp-record': ['../utils/whatsapp/record', 'tidyRecord'],
 };
 
 beforeEach(() => jest.clearAllMocks());

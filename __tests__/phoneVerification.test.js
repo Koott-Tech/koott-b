@@ -33,7 +33,7 @@ const makeLogin = async (_, { p_table: table, p_row: row }) => {
   return { data: { ok: true, row: { id: `${table}-new`, ...row } }, error: null };
 };
 jest.mock('../config/supabase', () => ({ supabaseAdmin: { from: (t) => chain(t), rpc: (...a) => makeLogin(...a) }, supabase: {} }));
-jest.mock('../utils/interaktService', () => ({ sendOtp: jest.fn(async () => ({ success: true })) }));
+jest.mock('../utils/whatsapp', () => ({ sendOtp: jest.fn(async () => ({ success: true })) }));
 jest.mock('../utils/leads', () => ({ upsertSourceLead: jest.fn(), markClientConverted: jest.fn() }));
 jest.mock('../utils/emailService', () => ({ sendNewUserRegistrationNotification: jest.fn(async () => ({})) }));
 jest.mock('../analytics/analytics.service', () => ({ recordLeadAttribution: jest.fn(async () => {}) }));

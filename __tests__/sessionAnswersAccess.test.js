@@ -10,7 +10,7 @@ jest.mock('../config/supabase', () => require('./support/fakeSupabase.cjs').mock
 jest.mock('googleapis', () => require('./support/fakeGoogleSheets.cjs').fakeGoogle().module);
 const mockStub = () => require('./support/fakeSupabase.cjs').stubModule();
 jest.mock('../utils/emailService', () => mockStub());
-jest.mock('../utils/interaktService', () => mockStub());
+jest.mock('../utils/whatsapp', () => mockStub());
 jest.mock('../utils/securityNotifications', () => mockStub());
 jest.mock('express-rate-limit', () => Object.assign(() => (_req, _res, next) => next(), { ipKeyGenerator: jest.requireActual('express-rate-limit').ipKeyGenerator }));
 

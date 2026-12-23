@@ -4,7 +4,7 @@
  * redactValue(v)  a copy of any value with every sensitive key's value replaced by
  *                 '[redacted]' (the key stays), at any depth, and every string run through
  *                 redactText. Errors become { name, message, stack, code } first.
- * redactText(s)   email addresses, phone numbers, Bearer tokens and JWTs in free text; an
+ * redactText(s)   email addresses, phone numbers, meeting links, Bearer tokens and JWTs in free text; an
  *                 address also as a web address writes it (name%40example.com).
  *                 The keys of a value are texts too: an address used as a field's name is hidden.
  *
@@ -94,6 +94,8 @@ const JWT = /\beyJ[A-Za-z0-9_-]{5,}(\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*)?/g;
 // (+91 98765 43210, 98765-43210, 919876543210). Not part of a longer word, id, decimal or
 // date-time: "2026-12-11 10:00" has a ':' after it, a UUID's groups have hex letters.
 const PHONE = /(?<![\w.:/-])\+?\d(?:[ -]?\d){9,14}(?![\w:]|[./-]\w)/g;
+// A meeting link lets whoever has it into the session.
+const MEET_LINK = /(meet\.google\.com\/)[a-z0-9-]+/gi;
 // An @ as a web address writes it, once (%40) or more often (%2540).
 const WRITTEN_AT = /(%(?:25)*40)/;
 const DOMAIN = /^[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
@@ -131,6 +133,7 @@ const replaceAll = (s) => s
   .replace(BEARER, (m, scheme) => `${scheme} ${REDACTED}`)
   .replace(JWT, (m, rest) => (rest ? REDACTED : m))
   .replace(EMAIL, (m, rest) => (rest ? REDACTED : m.includes('40') ? hideWrittenAt(m) : m))
+  .replace(MEET_LINK, `$1${REDACTED}`)
   .replace(PHONE, REDACTED);
 
 function redactText(s, max = LIMITS.text) {

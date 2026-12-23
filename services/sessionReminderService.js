@@ -1,5 +1,5 @@
 const { supabaseAdmin } = require('../config/supabase');
-const interaktService = require('../utils/interaktService');
+const whatsapp = require('../utils/whatsapp');
 const { getClientDisplayName } = require('../utils/sessionTitleFormatter');
 const dayjs = require('dayjs');
 const utc = require('dayjs/plugin/utc');
@@ -159,8 +159,7 @@ class SessionReminderService {
           // Parse directly in IST timezone to avoid UTC conversion issues
           const sessionTime = dayjs.tz(`${session.scheduled_date} ${session.scheduled_time}`, 'YYYY-MM-DD HH:mm:ss', 'Asia/Kolkata');
           const timeDiffMinutes = sessionTime.diff(now, 'minute');
-          const clientName = getClientDisplayName(session.client, 'Unknown');
-          console.log(`   ${index + 1}. Session ${session.id} for ${clientName}: ${session.scheduled_date} ${session.scheduled_time} (${timeDiffMinutes} minutes from now)`);
+          console.log(`   ${index + 1}. Session ${session.id}: ${session.scheduled_date} ${session.scheduled_time} (${timeDiffMinutes} minutes from now)`);
         });
       }
 
@@ -266,7 +265,7 @@ class SessionReminderService {
       const wantsWhatsapp = await clientWantsWhatsapp(client.id);
       if (client.phone_number && wantsWhatsapp) {
         try {
-          const result = await interaktService.sendSessionReminder(client.phone_number, {
+          const result = await whatsapp.sendSessionReminder(client.phone_number, { event: { session: session.id, therapist: session.psychologist_id },
             clientName,
             scheduledTime: formattedTime,
             // raw IST values → converted to the client's zone + labelled in the template
@@ -278,6 +277,10 @@ class SessionReminderService {
           if (result?.success) {
             reminderDelivered = true;
             console.log(`✅ sessionreminderautomatic sent to client for session ${session.id}`);
+          } else if (result?.unknown) {
+            // It may have arrived, so no later run sends it again (utils/whatsapp/record.js shows it to staff).
+            console.warn(`⚠️  Reminder for session ${session.id}: ${result.reason}`);
+            return;
           } else {
             console.warn(`⚠️  Failed to send reminder to client for session ${session.id}:`, result?.error || result?.reason);
           }

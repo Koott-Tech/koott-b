@@ -32,7 +32,7 @@ auditLogger.logAction = async () => {}; // its own table and story; not what is 
 auditLogger.logRequest = async () => {};
 // Moving a session tells people and makes a meeting. Here none of that leaves the process.
 const nobody = new Proxy({}, { get: (_, name) => (name === 'then' ? undefined : async () => ({ success: false })) });
-['emailService', 'interaktService', 'meetLinkService', 'sessionTransferNotifier', 'availabilityCalendarService'].forEach((name) => {
+['emailService', 'whatsapp', 'meetLinkService', 'sessionTransferNotifier', 'availabilityCalendarService'].forEach((name) => {
   const file = require.resolve(`../../utils/${name}`);
   require.cache[file] = { id: file, filename: file, loaded: true, exports: nobody };
 });

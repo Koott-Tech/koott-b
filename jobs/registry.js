@@ -124,6 +124,10 @@ const JOBS = Object.freeze([
     () => require('./fileRepairJob').runFileRepair(),
     { reportAfter: 10, doc: 'With STORAGE_MODE=both: copies files one store missed, and finishes deletes (every minute)' }),
 
+  job('whatsapp-record', '*/5 * * * *',
+    () => require('../utils/whatsapp/record').tidyRecord(),
+    { reportAfter: 3, doc: 'Marks WhatsApp messages left without an answer as not known, for staff, and deletes lines older than 90 days (every 5 minutes)' }),
+
   // Not live: it messages no one and changes no business data, it only tells this database's own
   // koott-b to read the therapist list again. Off, a stack without pg_net shows an old list.
   job('listing-refresh', '*/20 * * * * *',

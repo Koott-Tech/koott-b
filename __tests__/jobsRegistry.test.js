@@ -16,6 +16,7 @@ const EXPECTED = [
   'analytics-outbox', 'analytics-purge', 'slot-lock-cleanup', 'listing-refresh',
   'assessment-reports', // story 5.1
   'therapist-sheets', // story 5.2
+  'whatsapp-record', // story 7.1
 ];
 
 describe('the registry', () => {

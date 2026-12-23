@@ -40,6 +40,7 @@ const UNIQUE = {
   assessment_submissions: ['request_key'], // 0060_assessment_submissions_one_shape.sql (story 5.1)
   blogs: ['wix_post_id'], // 0062_blog_wix_post_id.sql (story 8.2)
   receipts: ['receipt_number'], // 0001 receipts_receipt_number_key
+  whatsapp_messages: ['event'], // 0073_whatsapp_messages.sql (story 7.1)
 };
 
 const clone = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));

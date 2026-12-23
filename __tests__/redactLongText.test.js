@@ -58,6 +58,7 @@ const PATTERNS = {
   [String.raw`[A-Za-z0-9._%+\-@~/=]`]: (n) => fill('!', n), // given one character at a time
   [String.raw`[\d\s+-]`]: (n) => fill('!', n), // given one character at a time
   [String.raw`^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$`]: (n) => `a@${fill('.', n - 3)}@`,
+  [String.raw`(meet\.google\.com\/)[a-z0-9-]+`]: (n) => fill('meet.google.com/', n),
   [String.raw`(%(?:25)*40)`]: (n) => `%${fill('25', n - 1)}`,
   [String.raw`^[A-Za-z0-9.-]+\.[A-Za-z]{2,}`]: (n) => fill('a.', n),
   [String.raw`[@%\s]|\d(?:-?\d){9}|eyJ`]: (n) => fill('1-1-1-1-1-1-1-1-1-a', n),

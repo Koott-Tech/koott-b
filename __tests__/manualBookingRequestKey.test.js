@@ -27,7 +27,7 @@ jest.mock('../utils/sessionSlots', () => ({
 }));
 const stub = (o) => require('./support/fakeSupabase.cjs').stubModule(o);
 jest.mock('../utils/emailService', () => stub());
-jest.mock('../utils/interaktService', () => stub());
+jest.mock('../utils/whatsapp', () => stub());
 jest.mock('../utils/meetLinkService', () => stub({
   generateSessionMeetLink: jest.fn(async () => ({
     success: true, meetLink: 'https://meet.google.com/abc-defg-hij', eventId: 'evt_key_1', eventLink: 'https://calendar.google.com/event?eid=k1', method: 'oauth',
@@ -46,7 +46,7 @@ journey.setTestEnv();
 const fake = require('./support/fakeSupabase.cjs');
 const meetLinkService = require('../utils/meetLinkService');
 const emailService = require('../utils/emailService');
-const interaktService = require('../utils/interaktService');
+const whatsapp = require('../utils/whatsapp');
 const { IDS } = journey;
 
 const quiet = jest.spyOn(console, 'log').mockImplementation(() => {});
@@ -98,7 +98,7 @@ describe('the same request_key twice', () => {
     expect(live('payments')).toHaveLength(1);
     expect(meetLinkService.generateSessionMeetLink).toHaveBeenCalledTimes(1);
     expect(emailService.sendSessionConfirmation).toHaveBeenCalledTimes(1);
-    expect(interaktService.sendBookingConfirmation).toHaveBeenCalledTimes(1);
+    expect(whatsapp.sendBookingConfirmation).toHaveBeenCalledTimes(1);
   });
 
   it('at the same time: one booking, and both answers name it', async () => {

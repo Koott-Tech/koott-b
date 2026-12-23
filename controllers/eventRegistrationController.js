@@ -125,12 +125,7 @@ function afterRegistering({ row, account, page, eventTitle, joinUrl, whatsapp })
   setImmediate(async () => {
     if (whatsapp) {
       try {
-        await require('../utils/whatsappTemplateService').sendBookingConfirmationTemplate(whatsapp, {
-          clientName: account.name || '',
-          date: eventTitle,
-          time: 'TBA',
-          meetLink: joinUrl || 'TBA',
-        });
+        await require('../utils/whatsapp').sendWorkshopSignUp(whatsapp);
       } catch (e) {
         logger.warn({ event: 'event-registration.whatsapp-failed', slug: page.slug }, 'Event registration WhatsApp failed');
       }

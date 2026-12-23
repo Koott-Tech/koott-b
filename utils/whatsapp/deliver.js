@@ -1,0 +1,93 @@
+/**
+ * Sends one message through its type's sender, once for one event, and records it (record.js).
+ *
+ * What the caller gets, as before this module:
+ *   { success: true, data }                       the sender took it
+ *   { success: false, skipped: true, reason }     nothing went out: off, missing_env, invalid_phone, no_record
+ *   { success: false, error: { message } }        refused, busy or not reachable, after every try
+ * and new:
+ *   { success: false, unknown: true, reason }     it may have arrived: do not send it again
+ *   repeated: true                                this event already had its message; nothing went out now
+ */
+const crypto = require('crypto');
+const logger = require('../logger');
+const { TYPES, senderOf } = require('./types');
+const record = require('./record');
+
+const SENDERS = { interakt: require('./senders/interakt'), aws: require('./senders/aws') };
+
+const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
+const unknown = (more) => ({ success: false, unknown: true, reason: record.NOT_KNOWN, ...more });
+
+/** An id worth keeping. Meta's own ids (wamid...) hold the phone number, so such a one is not kept. */
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const safeId = (id) => (UUID.test(id) || (/^[\w-]{1,100}$/.test(id) && !/^wamid|\d{7}/i.test(id)) ? String(id) : null);
+
+/** The line of this event, or null while the record is away. A code or an alert waits only shortly. */
+async function claimed(message, sender) {
+  const asker = crypto.randomUUID();
+  const { always } = TYPES[message.type];
+  for (const ms of always ? [200] : [200, 1000, 3000]) {
+    try { return await record.claim(message, sender, asker); } catch (_) { await wait(ms); }
+  }
+  try { return await record.claim(message, sender, asker); } catch (error) {
+    logger.error({ event: 'whatsapp.record-failed', type: message.type, code: error?.code }, 'WhatsApp record cannot be written');
+    return always ? { id: null, tries: 1 } : null;
+  }
+}
+
+/** message: { type, recipient, to: { countryCode, phoneNumber } | null, values, code, subject, ... } */
+async function deliver(message) {
+  const { type } = message;
+  const { tries: most, callbackData } = TYPES[type];
+  const choice = senderOf(type);
+  const sender = SENDERS[choice];
+  const log = (level, event, more, text) => logger[level]({ event: `whatsapp.${event}`, type, sender: choice, ...more }, text);
+
+  const mine = await claimed(message, choice);
+  if (!mine) {
+    await record.tellStaff(message, record.NOT_RECORDED);
+    return { success: false, skipped: true, reason: 'no_record' };
+  }
+  if (mine.line) {
+    log('info', 'repeated', { line: mine.line.id, state: mine.line.state }, 'WhatsApp message not repeated');
+    return mine.line.state === 'accepted'
+      ? { success: true, repeated: true, data: { result: true, id: mine.line.message_id } }
+      : unknown({ repeated: true });
+  }
+
+  const skip = !sender ? 'off' : sender.missing() || (message.to ? null : 'invalid_phone');
+  if (skip) {
+    await record.finish(mine.id, skip === 'invalid_phone' ? 'refused' : 'off', { reason: skip, tries: mine.tries - 1 });
+    log(skip === 'off' ? 'info' : 'warn', 'skipped', { line: mine.id, reason: skip }, 'WhatsApp message not sent');
+    return { success: false, skipped: true, reason: skip };
+  }
+
+  let result;
+  for (let n = 1; ; n += 1) {
+    try { result = await sender.send({ ...message, callbackData }); } catch (_) { result = { outcome: 'unknown', reason: 'sender_failed' }; }
+    if (['accepted', 'unknown'].includes(result.outcome) || n >= most) break;
+    log('info', 'try-again', { line: mine.id, reason: result.reason, tries: n }, 'WhatsApp message tried again');
+    await wait(n * 1000);
+    await record.nextTry(mine.id, mine.tries + n);
+  }
+
+  const { outcome, reason } = result;
+  if (outcome === 'accepted') {
+    const messageId = safeId(result.id);
+    await record.finish(mine.id, 'accepted', { messageId });
+    log('info', 'accepted', { line: mine.id, messageId }, 'WhatsApp message accepted, not yet known as delivered');
+    return { success: true, data: result.answer };
+  }
+  if (outcome === 'unknown') {
+    await record.finish(mine.id, 'not_known', { reason });
+    log('warn', 'not-known', { line: mine.id, reason }, 'WhatsApp message left without a clear answer');
+    await record.tellStaff(message);
+    return unknown();
+  }
+  await record.finish(mine.id, 'refused', { reason });
+  log('error', 'refused', { line: mine.id, reason }, 'WhatsApp message not taken');
+  return { success: false, error: { result: false, message: `WhatsApp message not taken (${reason})` } };
+}
+
+module.exports = { deliver };

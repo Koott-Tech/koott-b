@@ -72,6 +72,9 @@ const LOCAL_HOSTS = Object.freeze(['127.0.0.1', 'localhost', '::1', '[::1]', 'ho
  */
 const KNOWN_PRODUCTION_SUPABASE_REFS = Object.freeze(['radviiokxmrzwzwxxssd', 'iylutfwntoqcnqnjdnnp']);
 
+/** Who can send a type of WhatsApp message (utils/whatsapp). */
+const WHATSAPP_SENDERS = Object.freeze(['interakt', 'aws', 'off']);
+
 /** Settings that let a phone code through without WhatsApp: never against production (10.3). */
 const PHONE_BYPASS_SETTINGS = Object.freeze(['PHONE_OTP_ANY_NUMBER', 'PHONE_OTP_TEST_NUMBERS', 'PHONE_OTP_DEV_ECHO']);
 
@@ -198,6 +201,14 @@ const SETTINGS = Object.freeze([
   S('Email', 'CRAWLER_ALERT_RECIPIENTS', 'string', { doc: "Get the daily missing-links alert (comma-separated); unset: COMPANY_ADMIN_EMAIL" }),
 
   // ── WhatsApp and phone codes ───────────────────────────────────────────────────
+  S('WhatsApp', 'WHATSAPP_SEND_BOOKING_CONFIRMATION', 'enum', { values: WHATSAPP_SENDERS, default: 'interakt', doc: 'Who sends the booking confirmation, to the client: interakt, aws or off' }),
+  S('WhatsApp', 'WHATSAPP_SEND_SESSION_NOTIFICATION', 'enum', { values: WHATSAPP_SENDERS, default: 'interakt', doc: 'Who sends the new session, to the therapist: interakt, aws or off' }),
+  S('WhatsApp', 'WHATSAPP_SEND_RESCHEDULED', 'enum', { values: WHATSAPP_SENDERS, default: 'interakt', doc: 'Who sends the moved session, to the client and the therapist: interakt, aws or off' }),
+  S('WhatsApp', 'WHATSAPP_SEND_SESSION_FOLLOW_UP', 'enum', { values: WHATSAPP_SENDERS, default: 'interakt', doc: 'Who sends the follow-up after a session, to the client: interakt, aws or off' }),
+  S('WhatsApp', 'WHATSAPP_SEND_SESSION_REMINDER', 'enum', { values: WHATSAPP_SENDERS, default: 'interakt', doc: 'Who sends the reminder, to the client: interakt, aws or off' }),
+  S('WhatsApp', 'WHATSAPP_SEND_OTP', 'enum', { values: WHATSAPP_SENDERS, default: 'interakt', doc: 'Who sends the login code: interakt, aws or off' }),
+  S('WhatsApp', 'WHATSAPP_SEND_SAFETY_ALERT', 'enum', { values: WHATSAPP_SENDERS, doc: 'Who sends the safety alert, to the lead: interakt, aws or off; unset: interakt when INTERAKT_TPL_SAFETY_ALERT is set, else off' }),
+  S('WhatsApp', 'WHATSAPP_SEND_URGENT_TASK', 'enum', { values: WHATSAPP_SENDERS, doc: 'Who sends the urgent task, to staff: interakt, aws or off; unset: interakt when INTERAKT_TPL_URGENT_TASK is set, else off' }),
   S('WhatsApp', 'INTERAKT_API_KEY', 'string', { secret: true, doc: 'Interakt API key (WhatsApp); unset: no WhatsApp message is sent' }),
   S('WhatsApp', 'INTERAKT_TPL_BOOKING_CONFIRMATION', 'string', { default: 'booking_confirmation_v1', doc: 'Interakt template: booking confirmation' }),
   S('WhatsApp', 'INTERAKT_TPL_SESSION_NOTIFICATION', 'string', { default: 'therapistconfirmation', doc: 'Interakt template: new session, to the therapist' }),
@@ -210,11 +221,18 @@ const SETTINGS = Object.freeze([
   S('WhatsApp', 'INTERAKT_TPL_SAFETY_ALERT_LANG', 'string', { default: 'en', doc: 'Language of the safety alert template' }),
   S('WhatsApp', 'INTERAKT_TPL_URGENT_TASK', 'string', { doc: 'Interakt template: urgent task assigned (unset: none sent)' }),
   S('WhatsApp', 'INTERAKT_TPL_URGENT_TASK_LANG', 'string', { default: 'en', doc: 'Language of the urgent task template' }),
-  S('WhatsApp', 'GUPSHUP_API_KEY', 'string', { secret: true, doc: 'Gupshup API key (older WhatsApp sender)' }),
-  S('WhatsApp', 'GUPSHUP_APP_NAME', 'string', { doc: 'Gupshup app name' }),
-  S('WhatsApp', 'GUPSHUP_SOURCE', 'string', { default: 'whatsapp', doc: 'Gupshup source' }),
-  S('WhatsApp', 'WHATSAPP_TOKEN', 'string', { secret: true, doc: 'WhatsApp Cloud API token (template sender)' }),
-  S('WhatsApp', 'WHATSAPP_PHONE_NUMBER_ID', 'string', { doc: 'WhatsApp Cloud API phone number id' }),
+  S('WhatsApp', 'WHATSAPP_AWS_PHONE_NUMBER_ID', 'string', { doc: "AWS's id of the number that sends (phone-number-id-...); needed when a type is on aws" }),
+  S('WhatsApp', 'WHATSAPP_AWS_REGION', 'string', { default: 'ap-south-1', doc: 'AWS region of that number' }),
+  S('WhatsApp', 'WHATSAPP_AWS_API_VERSION', 'string', { default: 'v20.0', doc: "Version of Meta's message format given to AWS (AWS takes v20.0 and later)" }),
+  S('WhatsApp', 'WHATSAPP_AWS_TPL_BOOKING_CONFIRMATION', 'string', { doc: 'Approved template at AWS: booking confirmation, to the client; needed when that type is on aws' }),
+  S('WhatsApp', 'WHATSAPP_AWS_TPL_SESSION_NOTIFICATION', 'string', { doc: 'Approved template at AWS: new session, to the therapist; needed when that type is on aws' }),
+  S('WhatsApp', 'WHATSAPP_AWS_TPL_RESCHEDULED', 'string', { doc: 'Approved template at AWS: moved session, to the client and the therapist; needed when that type is on aws' }),
+  S('WhatsApp', 'WHATSAPP_AWS_TPL_SESSION_FOLLOW_UP', 'string', { doc: 'Approved template at AWS: follow-up after a session, to the client; needed when that type is on aws' }),
+  S('WhatsApp', 'WHATSAPP_AWS_TPL_SESSION_REMINDER', 'string', { doc: 'Approved template at AWS: reminder, to the client; needed when that type is on aws' }),
+  S('WhatsApp', 'WHATSAPP_AWS_TPL_OTP', 'string', { doc: 'Approved template at AWS: login code; needed when that type is on aws' }),
+  S('WhatsApp', 'WHATSAPP_AWS_TPL_SAFETY_ALERT', 'string', { doc: 'Approved template at AWS: safety alert, to the lead; needed when that type is on aws' }),
+  S('WhatsApp', 'WHATSAPP_AWS_TPL_URGENT_TASK', 'string', { doc: 'Approved template at AWS: urgent task, to staff; needed when that type is on aws' }),
+  S('WhatsApp', 'WHATSAPP_AWS_TPL_LANG', 'string', { default: 'en', doc: 'Language of the templates at AWS' }),
   S('WhatsApp', 'WORKSHOP_REGISTRATION_NOTIFY_PHONE', 'string', { doc: 'Also told of each workshop registration; unset: OPERATIONS_WHATSAPP_NUMBER' }),
   S('WhatsApp', 'OPERATIONS_WHATSAPP_NUMBER', 'string', { doc: 'Operations WhatsApp number' }),
   S('WhatsApp', 'PHONE_OTP_ANY_NUMBER', 'flag', { default: false, doc: 'on (laptop / tests / demo testing phase): every number takes PHONE_OTP_TEST_CODE, nothing is sent; that code opens no existing account. Never against production (see PRODUCTION_SUPABASE_REFS)' }),
@@ -631,6 +649,42 @@ function fileStoreProblems(source = process.env) {
   return out;
 }
 
+/**
+ * A type of WhatsApp message on aws needs its number and its template, and the task's own sign-in to
+ * AWS: a stored key would be used instead of it (parallel AWS story 7.1). One put on interakt needs
+ * its template too. Never a value.
+ */
+function whatsappProblems(source = process.env) {
+  const on = (sender) => SETTINGS.map((s) => s.name)
+    .filter((name) => name.startsWith('WHATSAPP_SEND_') && !isUnset(source[name]) && read(name, source) === sender);
+  const needs = (setting, name) => ({ name, problem: `required when ${setting} is ${read(setting, source)}, not set` });
+  const problems = on('interakt').map((name) => [name, name.replace('WHATSAPP_SEND_', 'INTERAKT_TPL_')])
+    .filter(([, template]) => !read(template, source)).map(([name, template]) => needs(name, template));
+  // A mistyped name would leave the message with its old sender, and nobody would know.
+  Object.keys(source).filter((name) => /^WHATSAPP_(SEND|AWS)_/.test(name) && !isUnset(source[name]) && !BY_NAME.has(name))
+    .forEach((name) => problems.push({ name, problem: 'is no setting of koott-b: see .env.example for the names' }));
+  const shaped = (name, shape, problem) => { if (!isUnset(source[name]) && !shape.test(String(source[name]).trim())) problems.push({ name, problem }); };
+  SETTINGS.filter(({ name }) => name.startsWith('WHATSAPP_AWS_TPL_') && name !== 'WHATSAPP_AWS_TPL_LANG')
+    .forEach(({ name }) => shaped(name, /^[a-z0-9_]{1,512}$/, "must be a template's name: small letters, digits and _ only"));
+  shaped('WHATSAPP_AWS_TPL_LANG', /^[a-z]{2,3}(_[A-Z]{2})?$/, 'must be a language as WhatsApp writes it, like en or en_US');
+  shaped('WHATSAPP_AWS_REGION', /^[a-z]{2}(-[a-z]+)+-\d$/, 'must be an AWS region, like ap-south-1');
+  const aws = on('aws');
+  if (!aws.length) return problems;
+  aws.map((name) => [name, name.replace('WHATSAPP_SEND_', 'WHATSAPP_AWS_TPL_')])
+    .filter(([, template]) => isUnset(source[template])).forEach(([name, template]) => problems.push(needs(name, template)));
+  const number = read('WHATSAPP_AWS_PHONE_NUMBER_ID', source);
+  if (!number) problems.push(needs(aws[0], 'WHATSAPP_AWS_PHONE_NUMBER_ID'));
+  else if (!/^(phone-number-id-|arn:[^\s]*:phone-number-id\/)[0-9a-zA-Z]+$/.test(number)) {
+    problems.push({ name: 'WHATSAPP_AWS_PHONE_NUMBER_ID', problem: "must be AWS's id of the number (phone-number-id-...), not the number" });
+  }
+  if (!/^v[2-9]\d\.\d$/.test(read('WHATSAPP_AWS_API_VERSION', source))) {
+    problems.push({ name: 'WHATSAPP_AWS_API_VERSION', problem: 'must be v20.0 or later' });
+  }
+  ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY'].filter((name) => !isUnset(source[name]))
+    .forEach((name) => problems.push({ name, problem: `must not be set when ${aws[0]} is aws: the task's own AWS sign-in is used` }));
+  return problems;
+}
+
 /** Every missing or invalid setting, and everything the guards refuse. */
 function check(source = process.env) {
   const problems = [];
@@ -647,7 +701,7 @@ function check(source = process.env) {
   if (!(read('LOCAL_SERVICE_HOSTS', source) || []).every(isServiceName)) {
     problems.push({ name: 'LOCAL_SERVICE_HOSTS', problem: 'takes container names only: one word each, no dots, no IP addresses' });
   }
-  return problems.concat(missingKeyProblems(source), knownPasswordProblems(source), googleSignInProblems(source), fileStoreProblems(source), dataProblems(source), bypassProblems(source));
+  return problems.concat(missingKeyProblems(source), knownPasswordProblems(source), googleSignInProblems(source), whatsappProblems(source), fileStoreProblems(source), dataProblems(source), bypassProblems(source));
 }
 
 /** One line naming every problem (names and reasons only, never a value). */

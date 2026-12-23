@@ -1,0 +1,324 @@
+[
+ {
+  "name": "confirmation, India",
+  "requests": [
+   "POST /v1/public/message/ HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 285\r\nAuthorization: Basic made-up-key\r\nHost: api.interakt.ai\r\nConnection: keep-alive\r\n\r\n{\"countryCode\":\"+91\",\"phoneNumber\":\"9000000001\",\"type\":\"Template\",\"template\":{\"name\":\"booking_confirmation_v1\",\"languageCode\":\"en\",\"bodyValues\":[\"Meera Test\",\"Dr Anil Test\",\"Tue, 12 Jan 2027\",\"4:00 PM IST\",\"https://meet.google.com/abc-defg-hij\"]},\"callbackData\":\"booking_confirmation\"}"
+  ],
+  "answer": {
+   "success": true,
+   "data": {
+    "result": true,
+    "message": "Message created successfully",
+    "id": "m-1"
+   }
+  }
+ },
+ {
+  "name": "confirmation, a bare Indian number",
+  "requests": [
+   "POST /v1/public/message/ HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 286\r\nAuthorization: Basic made-up-key\r\nHost: api.interakt.ai\r\nConnection: keep-alive\r\n\r\n{\"countryCode\":\"+91\",\"phoneNumber\":\"9000000001\",\"type\":\"Template\",\"template\":{\"name\":\"booking_confirmation_v1\",\"languageCode\":\"en\",\"bodyValues\":[\"Meera Test\",\"Dr Anil Test\",\"Tue, 12 Jan 2027\",\"12:05 AM IST\",\"https://meet.google.com/abc-defg-hij\"]},\"callbackData\":\"booking_confirmation\"}"
+  ],
+  "answer": {
+   "success": true,
+   "data": {
+    "result": true,
+    "message": "Message created successfully",
+    "id": "m-1"
+   }
+  }
+ },
+ {
+  "name": "confirmation, Dubai",
+  "requests": [
+   "POST /v1/public/message/ HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 323\r\nAuthorization: Basic made-up-key\r\nHost: api.interakt.ai\r\nConnection: keep-alive\r\n\r\n{\"countryCode\":\"+971\",\"phoneNumber\":\"500000001\",\"type\":\"Template\",\"template\":{\"name\":\"booking_confirmation_v1\",\"languageCode\":\"en\",\"bodyValues\":[\"Meera Test\",\"Dr Anil Test\",\"Tue, 12 Jan 2027\",\"2:30 PM Gulf Standard Time (GMT+4) · 4:00 PM IST\",\"https://meet.google.com/abc-defg-hij\"]},\"callbackData\":\"booking_confirmation\"}"
+  ],
+  "answer": {
+   "success": true,
+   "data": {
+    "result": true,
+    "message": "Message created successfully",
+    "id": "m-1"
+   }
+  }
+ },
+ {
+  "name": "confirmation, zone of the browser",
+  "requests": [
+   "POST /v1/public/message/ HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 317\r\nAuthorization: Basic made-up-key\r\nHost: api.interakt.ai\r\nConnection: keep-alive\r\n\r\n{\"countryCode\":\"+91\",\"phoneNumber\":\"9000000001\",\"type\":\"Template\",\"template\":{\"name\":\"booking_confirmation_v1\",\"languageCode\":\"en\",\"bodyValues\":[\"Meera Test\",\"Dr Anil Test\",\"Tue, 12 Jan 2027\",\"10:30 AM London time (GMT+0) · 4:00 PM IST\",\"https://meet.google.com/abc-defg-hij\"]},\"callbackData\":\"booking_confirmation\"}"
+  ],
+  "answer": {
+   "success": true,
+   "data": {
+    "result": true,
+    "message": "Message created successfully",
+    "id": "m-1"
+   }
+  }
+ },
+ {
+  "name": "confirmation, nothing known",
+  "requests": [
+   "POST /v1/public/message/ HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 268\r\nAuthorization: Basic made-up-key\r\nHost: api.interakt.ai\r\nConnection: keep-alive\r\n\r\n{\"countryCode\":\"+91\",\"phoneNumber\":\"9000000001\",\"type\":\"Template\",\"template\":{\"name\":\"booking_confirmation_v1\",\"languageCode\":\"en\",\"bodyValues\":[\"\",\"our specialist\",\"Tue, 12 Jan 2027\",\"4:00 PM IST\",\"Link will be shared shortly\"]},\"callbackData\":\"booking_confirmation\"}"
+  ],
+  "answer": {
+   "success": true,
+   "data": {
+    "result": true,
+    "message": "Message created successfully",
+    "id": "m-1"
+   }
+  }
+ },
+ {
+  "name": "therapist notice, India",
+  "requests": [
+   "POST /v1/public/message/ HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 289\r\nAuthorization: Basic made-up-key\r\nHost: api.interakt.ai\r\nConnection: keep-alive\r\n\r\n{\"countryCode\":\"+91\",\"phoneNumber\":\"9000000001\",\"type\":\"Template\",\"template\":{\"name\":\"therapistconfirmation\",\"languageCode\":\"en\",\"bodyValues\":[\"Dr Anil Test\",\"Meera Test\",\"Tue, 12 Jan 2027\",\"4:00 PM\",\"https://meet.google.com/abc-defg-hij\"]},\"callbackData\":\"session_notification_therapist\"}"
+  ],
+  "answer": {
+   "success": true,
+   "data": {
+    "result": true,
+    "message": "Message created successfully",
+    "id": "m-1"
+   }
+  }
+ },
+ {
+  "name": "therapist notice, Dubai keeps India's time",
+  "requests": [
+   "POST /v1/public/message/ HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 289\r\nAuthorization: Basic made-up-key\r\nHost: api.interakt.ai\r\nConnection: keep-alive\r\n\r\n{\"countryCode\":\"+971\",\"phoneNumber\":\"500000001\",\"type\":\"Template\",\"template\":{\"name\":\"therapistconfirmation\",\"languageCode\":\"en\",\"bodyValues\":[\"Dr Anil Test\",\"Meera Test\",\"Tue, 12 Jan 2027\",\"4:00 PM\",\"https://meet.google.com/abc-defg-hij\"]},\"callbackData\":\"session_notification_therapist\"}"
+  ],
+  "answer": {
+   "success": true,
+   "data": {
+    "result": true,
+    "message": "Message created successfully",
+    "id": "m-1"
+   }
+  }
+ },
+ {
+  "name": "therapist notice, no names, no link",
+  "requests": [
+   "POST /v1/public/message/ HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 274\r\nAuthorization: Basic made-up-key\r\nHost: api.interakt.ai\r\nConnection: keep-alive\r\n\r\n{\"countryCode\":\"+91\",\"phoneNumber\":\"9000000001\",\"type\":\"Template\",\"template\":{\"name\":\"therapistconfirmation\",\"languageCode\":\"en\",\"bodyValues\":[\"there\",\"your client\",\"Tue, 12 Jan 2027\",\"9:30 AM\",\"Link will be shared shortly\"]},\"callbackData\":\"session_notification_therapist\"}"
+  ],
+  "answer": {
+   "success": true,
+   "data": {
+    "result": true,
+    "message": "Message created successfully",
+    "id": "m-1"
+   }
+  }
+ },
+ {
+  "name": "moved, client in India",
+  "requests": [
+   "POST /v1/public/message/ HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 284\r\nAuthorization: Basic made-up-key\r\nHost: api.interakt.ai\r\nConnection: keep-alive\r\n\r\n{\"countryCode\":\"+91\",\"phoneNumber\":\"9000000001\",\"type\":\"Template\",\"template\":{\"name\":\"rescheduled_link_sharing\",\"languageCode\":\"en\",\"bodyValues\":[\"Meera Test\",\"Dr Anil Test\",\"Tue, 12 Jan 2027\",\"4:00 PM IST\",\"https://meet.google.com/abc-defg-hij\"]},\"callbackData\":\"session_reschedule\"}"
+  ],
+  "answer": {
+   "success": true,
+   "data": {
+    "result": true,
+    "message": "Message created successfully",
+    "id": "m-1"
+   }
+  }
+ },
+ {
+  "name": "moved, client in Dubai",
+  "requests": [
+   "POST /v1/public/message/ HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 322\r\nAuthorization: Basic made-up-key\r\nHost: api.interakt.ai\r\nConnection: keep-alive\r\n\r\n{\"countryCode\":\"+971\",\"phoneNumber\":\"500000001\",\"type\":\"Template\",\"template\":{\"name\":\"rescheduled_link_sharing\",\"languageCode\":\"en\",\"bodyValues\":[\"Meera Test\",\"Dr Anil Test\",\"Tue, 12 Jan 2027\",\"2:30 PM Gulf Standard Time (GMT+4) · 4:00 PM IST\",\"https://meet.google.com/abc-defg-hij\"]},\"callbackData\":\"session_reschedule\"}"
+  ],
+  "answer": {
+   "success": true,
+   "data": {
+    "result": true,
+    "message": "Message created successfully",
+    "id": "m-1"
+   }
+  }
+ },
+ {
+  "name": "moved, therapist",
+  "requests": [
+   "POST /v1/public/message/ HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 280\r\nAuthorization: Basic made-up-key\r\nHost: api.interakt.ai\r\nConnection: keep-alive\r\n\r\n{\"countryCode\":\"+91\",\"phoneNumber\":\"9000000001\",\"type\":\"Template\",\"template\":{\"name\":\"rescheduled_link_sharing\",\"languageCode\":\"en\",\"bodyValues\":[\"Dr Anil Test\",\"Meera Test\",\"Tue, 12 Jan 2027\",\"4:00 PM\",\"https://meet.google.com/abc-defg-hij\"]},\"callbackData\":\"session_reschedule\"}"
+  ],
+  "answer": {
+   "success": true,
+   "data": {
+    "result": true,
+    "message": "Message created successfully",
+    "id": "m-1"
+   }
+  }
+ },
+ {
+  "name": "moved, no names, no link",
+  "requests": [
+   "POST /v1/public/message/ HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 263\r\nAuthorization: Basic made-up-key\r\nHost: api.interakt.ai\r\nConnection: keep-alive\r\n\r\n{\"countryCode\":\"+91\",\"phoneNumber\":\"9000000001\",\"type\":\"Template\",\"template\":{\"name\":\"rescheduled_link_sharing\",\"languageCode\":\"en\",\"bodyValues\":[\"there\",\"our team\",\"Tue, 12 Jan 2027\",\"12:00 PM\",\"Link will be shared shortly\"]},\"callbackData\":\"session_reschedule\"}"
+  ],
+  "answer": {
+   "success": true,
+   "data": {
+    "result": true,
+    "message": "Message created successfully",
+    "id": "m-1"
+   }
+  }
+ },
+ {
+  "name": "follow-up",
+  "requests": [
+   "POST /v1/public/message/ HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 260\r\nAuthorization: Basic made-up-key\r\nHost: api.interakt.ai\r\nConnection: keep-alive\r\n\r\n{\"countryCode\":\"+91\",\"phoneNumber\":\"9000000001\",\"type\":\"Template\",\"template\":{\"name\":\"session_follow_up_v2\",\"languageCode\":\"en\",\"bodyValues\":[\"Meera Test\",\"Dr Anil Test\",\"Tue, 12 Jan 2027\",\"Rest well. Walk daily.\"]},\"callbackData\":\"session_completed_followup\"}"
+  ],
+  "answer": {
+   "success": true,
+   "data": {
+    "result": true,
+    "message": "Message created successfully",
+    "id": "m-1"
+   }
+  }
+ },
+ {
+  "name": "follow-up, Dubai, a long note",
+  "requests": [
+   "POST /v1/public/message/ HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 488\r\nAuthorization: Basic made-up-key\r\nHost: api.interakt.ai\r\nConnection: keep-alive\r\n\r\n{\"countryCode\":\"+971\",\"phoneNumber\":\"500000001\",\"type\":\"Template\",\"template\":{\"name\":\"session_follow_up_v2\",\"languageCode\":\"en\",\"bodyValues\":[\"Meera Test\",\"Dr Anil Test\",\"Tue, 12 Jan 2027\",\"Breathe slowly. Breathe slowly. Breathe slowly. Breathe slowly. Breathe slowly. Breathe slowly. Breathe slowly. Breathe slowly. Breathe slowly. Breathe slowly. Breathe slowly. Breathe slowly. Breathe slowly. Breathe slowly. Breathe slowly. Breathe...\"]},\"callbackData\":\"session_completed_followup\"}"
+  ],
+  "answer": {
+   "success": true,
+   "data": {
+    "result": true,
+    "message": "Message created successfully",
+    "id": "m-1"
+   }
+  }
+ },
+ {
+  "name": "follow-up, no names, no note",
+  "requests": [
+   "POST /v1/public/message/ HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 292\r\nAuthorization: Basic made-up-key\r\nHost: api.interakt.ai\r\nConnection: keep-alive\r\n\r\n{\"countryCode\":\"+91\",\"phoneNumber\":\"9000000001\",\"type\":\"Template\",\"template\":{\"name\":\"session_follow_up_v2\",\"languageCode\":\"en\",\"bodyValues\":[\"there\",\"your therapist\",\"Tue, 12 Jan 2027\",\"No additional notes from your therapist for this session.\"]},\"callbackData\":\"session_completed_followup\"}"
+  ],
+  "answer": {
+   "success": true,
+   "data": {
+    "result": true,
+    "message": "Message created successfully",
+    "id": "m-1"
+   }
+  }
+ },
+ {
+  "name": "reminder, India",
+  "requests": [
+   "POST /v1/public/message/ HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 263\r\nAuthorization: Basic made-up-key\r\nHost: api.interakt.ai\r\nConnection: keep-alive\r\n\r\n{\"countryCode\":\"+91\",\"phoneNumber\":\"9000000001\",\"type\":\"Template\",\"template\":{\"name\":\"sessionreminderautomatic\",\"languageCode\":\"en\",\"bodyValues\":[\"Meera Test\",\"4:00 PM IST\",\"Dr Anil Test\",\"https://meet.google.com/abc-defg-hij\"]},\"callbackData\":\"session_reminder\"}"
+  ],
+  "answer": {
+   "success": true,
+   "data": {
+    "result": true,
+    "message": "Message created successfully",
+    "id": "m-1"
+   }
+  }
+ },
+ {
+  "name": "reminder, Dubai",
+  "requests": [
+   "POST /v1/public/message/ HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 301\r\nAuthorization: Basic made-up-key\r\nHost: api.interakt.ai\r\nConnection: keep-alive\r\n\r\n{\"countryCode\":\"+971\",\"phoneNumber\":\"500000001\",\"type\":\"Template\",\"template\":{\"name\":\"sessionreminderautomatic\",\"languageCode\":\"en\",\"bodyValues\":[\"Meera Test\",\"2:30 PM Gulf Standard Time (GMT+4) · 4:00 PM IST\",\"Dr Anil Test\",\"https://meet.google.com/abc-defg-hij\"]},\"callbackData\":\"session_reminder\"}"
+  ],
+  "answer": {
+   "success": true,
+   "data": {
+    "result": true,
+    "message": "Message created successfully",
+    "id": "m-1"
+   }
+  }
+ },
+ {
+  "name": "reminder, no names, no link",
+  "requests": [
+   "POST /v1/public/message/ HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 241\r\nAuthorization: Basic made-up-key\r\nHost: api.interakt.ai\r\nConnection: keep-alive\r\n\r\n{\"countryCode\":\"+91\",\"phoneNumber\":\"9000000001\",\"type\":\"Template\",\"template\":{\"name\":\"sessionreminderautomatic\",\"languageCode\":\"en\",\"bodyValues\":[\"there\",\"4:00 PM\",\"our team\",\"Link will be shared shortly\"]},\"callbackData\":\"session_reminder\"}"
+  ],
+  "answer": {
+   "success": true,
+   "data": {
+    "result": true,
+    "message": "Message created successfully",
+    "id": "m-1"
+   }
+  }
+ },
+ {
+  "name": "login code, India",
+  "requests": [
+   "POST /v1/public/message/ HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 203\r\nAuthorization: Basic made-up-key\r\nHost: api.interakt.ai\r\nConnection: keep-alive\r\n\r\n{\"countryCode\":\"+91\",\"phoneNumber\":\"9000000001\",\"type\":\"Template\",\"template\":{\"name\":\"booking_otp\",\"languageCode\":\"en\",\"bodyValues\":[\"482913\"],\"buttonValues\":{\"0\":[\"482913\"]}},\"callbackData\":\"phone_otp\"}"
+  ],
+  "answer": {
+   "success": true,
+   "data": {
+    "result": true,
+    "message": "Message created successfully",
+    "id": "m-1"
+   }
+  }
+ },
+ {
+  "name": "login code, Dubai",
+  "requests": [
+   "POST /v1/public/message/ HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 203\r\nAuthorization: Basic made-up-key\r\nHost: api.interakt.ai\r\nConnection: keep-alive\r\n\r\n{\"countryCode\":\"+971\",\"phoneNumber\":\"500000001\",\"type\":\"Template\",\"template\":{\"name\":\"booking_otp\",\"languageCode\":\"en\",\"bodyValues\":[\"048291\"],\"buttonValues\":{\"0\":[\"048291\"]}},\"callbackData\":\"phone_otp\"}"
+  ],
+  "answer": {
+   "success": true,
+   "data": {
+    "result": true,
+    "message": "Message created successfully",
+    "id": "m-1"
+   }
+  }
+ },
+ {
+  "name": "safety alert",
+  "requests": [
+   "POST /v1/public/message/ HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 162\r\nAuthorization: Basic made-up-key\r\nHost: api.interakt.ai\r\nConnection: keep-alive\r\n\r\n{\"countryCode\":\"+91\",\"phoneNumber\":\"9000000001\",\"type\":\"Template\",\"template\":{\"name\":\"safety_alert_v1\",\"languageCode\":\"en\",\"bodyValues\":[\"Sara Test\",\"K-1A2B3C\"]}}"
+  ],
+  "answer": {
+   "success": true,
+   "data": {
+    "result": true,
+    "message": "Message created successfully",
+    "id": "m-1"
+   }
+  }
+ },
+ {
+  "name": "safety alert, no client",
+  "requests": [
+   "POST /v1/public/message/ HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 163\r\nAuthorization: Basic made-up-key\r\nHost: api.interakt.ai\r\nConnection: keep-alive\r\n\r\n{\"countryCode\":\"+91\",\"phoneNumber\":\"9000000001\",\"type\":\"Template\",\"template\":{\"name\":\"safety_alert_v1\",\"languageCode\":\"en\",\"bodyValues\":[\"Sara Test\",\"not given\"]}}"
+  ],
+  "answer": {
+   "success": true,
+   "data": {
+    "result": true,
+    "message": "Message created successfully",
+    "id": "m-1"
+   }
+  }
+ },
+ {
+  "name": "urgent task",
+  "requests": [
+   "POST /v1/public/message/ HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 284\r\nAuthorization: Basic made-up-key\r\nHost: api.interakt.ai\r\nConnection: keep-alive\r\n\r\n{\"countryCode\":\"+971\",\"phoneNumber\":\"500000001\",\"type\":\"Template\",\"template\":{\"name\":\"urgent_task_v1\",\"languageCode\":\"en\",\"bodyValues\":[\"Call the client back Call the client back Call the client back Call the client back Call the client back Call the client\",\"12 Jan 2027, 4:00 pm\"]}}"
+  ],
+  "answer": {
+   "success": true,
+   "data": {
+    "result": true,
+    "message": "Message created successfully",
+    "id": "m-1"
+   }
+  }
+ }
+]

@@ -2713,7 +2713,7 @@ const handlePaymentSuccess = async (req, res) => {
           console.log('📱 Meet link available:', !!meetData?.meetLink);
           console.log('📱 Receipt URL available:', !!receiptResult?.fileUrl);
       // WhatsApp via Interakt templates
-      const interaktService = require('../utils/interaktService');
+      const whatsapp = require('../utils/whatsapp');
 
       const clientName = getClientDisplayName(clientDetails, 'Client');
       const psychologistName = `${psychologistDetails.first_name} ${psychologistDetails.last_name}`.trim();
@@ -2721,7 +2721,7 @@ const handlePaymentSuccess = async (req, res) => {
       // Send WhatsApp to client → booking_confirmation_v1
       const clientPhone = clientDetails.phone_number || null;
       if (clientPhone && meetData?.meetLink) {
-        const clientWaResult = await interaktService.sendBookingConfirmation(clientPhone, {
+        const clientWaResult = await whatsapp.sendBookingConfirmation(clientPhone, { event: { session: session.id, therapist: session.psychologist_id },
           clientName,
           psychologistName,
           date: actualScheduledDate,
@@ -2813,7 +2813,7 @@ const handlePaymentSuccess = async (req, res) => {
       // Send WhatsApp to therapist → therapistconfirmation template
       const psychologistPhone = psychologistDetails.phone || null;
       if (psychologistPhone && meetData?.meetLink) {
-        const psychologistWaResult = await interaktService.sendSessionNotificationPsychologist(psychologistPhone, {
+        const psychologistWaResult = await whatsapp.sendSessionNotificationPsychologist(psychologistPhone, { event: { session: session.id, therapist: session.psychologist_id },
           therapistName: psychologistName,
           clientName,
           date: actualScheduledDate,

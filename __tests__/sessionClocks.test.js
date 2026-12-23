@@ -8,7 +8,7 @@
 jest.mock('../config/supabase', () => require('./support/fakeSupabase.cjs').mockModule());
 jest.mock('razorpay', () => jest.fn(() => ({ payments: { fetch: jest.fn(async (id) => ({ id, status: 'captured', amount: 150000, amount_refunded: 0 })), refund: jest.fn(async () => ({ id: 'rfnd_1', status: 'processed', amount: 150000 })), fetchMultipleRefund: jest.fn(async () => ({ items: [] })) } })));
 const stub = () => require('./support/fakeSupabase.cjs').stubModule();
-['emailService', 'interaktService', 'meetLinkService', 'userInteractionLogger', 'auditLogger'].forEach((m) => jest.doMock(`../utils/${m}`, stub));
+['emailService', 'whatsapp', 'meetLinkService', 'userInteractionLogger', 'auditLogger'].forEach((m) => jest.doMock(`../utils/${m}`, stub));
 jest.doMock('../services/sessionReminderService', stub);
 const mockGoogle = { getBusyTimeSlots: jest.fn(), hasTimeConflict: jest.fn(async () => false) };
 jest.mock('../utils/googleCalendarService', () => mockGoogle);

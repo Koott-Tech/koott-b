@@ -273,13 +273,13 @@ async function createOneManualPackageSession({
       }
     } catch (e) { console.error('[manualPackage] email failed:', e.message); }
     try {
-      const interaktService = require('../utils/interaktService');
+      const whatsapp = require('../utils/whatsapp');
       const meetOrNull = meetData.meetLink || null;
       if (client.phone_number) {
-        const res = await interaktService.sendBookingConfirmation(client.phone_number, { clientName, psychologistName, date: scheduledDate, time: scheduledTime, meetLink: meetOrNull });
+        const res = await whatsapp.sendBookingConfirmation(client.phone_number, { event: { session: session.id, therapist: psychologist.id }, clientName, psychologistName, date: scheduledDate, time: scheduledTime, meetLink: meetOrNull });
         if (res?.success) await writeSessionDeliveryMarkers(session.id, { whatsapp_sent_at: new Date().toISOString() });
       }
-      if (psychologist.phone) await interaktService.sendSessionNotificationPsychologist(psychologist.phone, { therapistName: psychologistName, clientName, date: scheduledDate, time: scheduledTime, meetLink: meetOrNull });
+      if (psychologist.phone) await whatsapp.sendSessionNotificationPsychologist(psychologist.phone, { event: { session: session.id, therapist: psychologist.id }, therapistName: psychologistName, clientName, date: scheduledDate, time: scheduledTime, meetLink: meetOrNull });
     } catch (e) { console.error('[manualPackage] whatsapp failed:', e.message); }
     try { require('../services/sessionReminderService').checkAndSendReminderForSessionId(session.id).catch(() => {}); } catch {}
   })();
@@ -1377,7 +1377,7 @@ const createManualBooking = async (req, res) => {
 
     try {
       // WhatsApp notifications via Interakt templates
-      const interaktService = require('../utils/interaktService');
+      const whatsapp = require('../utils/whatsapp');
 
       // Use the shared display-name resolver — handles "Not provided", "Pending" etc.
       const clientName = getClientDisplayName(client, 'Client');
@@ -1388,7 +1388,7 @@ const createManualBooking = async (req, res) => {
 
       // Client → booking_confirmation_v1
       if (client.phone_number) {
-        const res = await interaktService.sendBookingConfirmation(client.phone_number, {
+        const res = await whatsapp.sendBookingConfirmation(client.phone_number, { event: { session: session.id, therapist: psychologist_id },
           clientName,
           psychologistName,
           date: scheduled_date,
@@ -1407,7 +1407,7 @@ const createManualBooking = async (req, res) => {
 
       // Psychologist → therapistconfirmation
       if (psychologist.phone) {
-        const res = await interaktService.sendSessionNotificationPsychologist(psychologist.phone, {
+        const res = await whatsapp.sendSessionNotificationPsychologist(psychologist.phone, { event: { session: session.id, therapist: psychologist_id },
           therapistName: psychologistName,
           clientName,
           date: scheduled_date,
@@ -4302,7 +4302,7 @@ const updateSession = async (req, res, _next, again = 0) => {
       let saved;
       try {
         saved = await saveSession(currentSession, {
-          ...updateData, ...(editsTexts ? { updated_at: nextStamp(currentSession.updated_at) } : {}), ...(move ? { updated_at: move.stamp } : {}),
+          ...updateData, ...(editsTexts || scheduleChanged ? { updated_at: nextStamp(currentSession.updated_at) } : {}), ...(move ? { updated_at: move.stamp } : {}),
         }, {
           was: {
             ...(goesByStatus || editsTexts ? { status: currentSession.status } : {}), ...(move ? move.was : {}),
@@ -4649,7 +4649,7 @@ const updateSession = async (req, res, _next, again = 0) => {
       (async () => {
         try {
           const emailService = require('../utils/emailService');
-          const interaktService = require('../utils/interaktService');
+          const whatsapp = require('../utils/whatsapp');
 
           const meetLink = updatedSession.google_meet_link ||
             updatedSession.google_meet_join_url ||
@@ -4719,7 +4719,7 @@ const updateSession = async (req, res, _next, again = 0) => {
           // 2) WhatsApp to client → booking_confirmation_v1
           const clientPhone = updatedSession.client?.phone_number || null;
           if (clientPhone && meetLink) {
-            const res = await interaktService.sendBookingConfirmation(clientPhone, {
+            const res = await whatsapp.sendBookingConfirmation(clientPhone, { event: { session: sessionId, therapist: updatedSession.psychologist_id, change: true, from: currentSession.updated_at },
               clientName, psychologistName,
               date: updatedSession.scheduled_date,
               time: updatedSession.scheduled_time,
@@ -4732,7 +4732,7 @@ const updateSession = async (req, res, _next, again = 0) => {
           // 3) WhatsApp to new psychologist → therapistconfirmation
           const psychologistPhone = updatedSession.psychologist?.phone || null;
           if (psychologistPhone && meetLink) {
-            const res = await interaktService.sendSessionNotificationPsychologist(psychologistPhone, {
+            const res = await whatsapp.sendSessionNotificationPsychologist(psychologistPhone, { event: { session: sessionId, therapist: updatedSession.psychologist_id, change: true, from: currentSession.updated_at },
               therapistName: psychologistName,
               clientName,
               date: updatedSession.scheduled_date,
@@ -4754,7 +4754,7 @@ const updateSession = async (req, res, _next, again = 0) => {
       (async () => {
         try {
           const emailService = require('../utils/emailService');
-          const interaktService = require('../utils/interaktService');
+          const whatsapp = require('../utils/whatsapp');
           const oldDate = currentSession.scheduled_date;
           const oldTime = currentSession.scheduled_time;
           const newDate = updatedSession.scheduled_date;
@@ -4807,7 +4807,7 @@ const updateSession = async (req, res, _next, again = 0) => {
           // Send rescheduled_link_sharing template to both CLIENT and THERAPIST
           const clientPhone = clientWithUser?.phone_number || updatedSession.client?.phone_number || null;
           if (clientPhone) {
-            const waResult = await interaktService.sendRescheduleNotification(clientPhone, {
+            const waResult = await whatsapp.sendRescheduleNotification(clientPhone, { event: { session: sessionId, therapist: updatedSession.psychologist_id, change: true, from: currentSession.updated_at },
               recipientName: clientName,
               otherPartyName: psychologistName,
               date: newDate,
@@ -4824,7 +4824,7 @@ const updateSession = async (req, res, _next, again = 0) => {
 
           const psychologistPhone = psychologistRow?.phone || null;
           if (psychologistPhone) {
-            const waResultPsych = await interaktService.sendRescheduleNotification(psychologistPhone, {
+            const waResultPsych = await whatsapp.sendRescheduleNotification(psychologistPhone, { event: { session: sessionId, therapist: updatedSession.psychologist_id, change: true, from: currentSession.updated_at },
               recipientName: psychologistName,
               otherPartyName: clientName,
               date: newDate,
@@ -5424,7 +5424,7 @@ const bookPackageNextSession = async (req, res) => {
       try {
         const meetLinkService = require('../utils/meetLinkService');
         const emailService = require('../utils/emailService');
-        const interaktService = require('../utils/interaktService');
+        const whatsapp = require('../utils/whatsapp');
         const { data: clientDetails } = await supabaseAdmin
           .from('clients')
           .select('first_name, last_name, child_name, phone_number, user:users(email)')
@@ -5511,13 +5511,13 @@ const bookPackageNextSession = async (req, res) => {
 
         try {
           if (clientDetails?.phone_number) {
-            const res = await interaktService.sendBookingConfirmation(clientDetails.phone_number, {
+            const res = await whatsapp.sendBookingConfirmation(clientDetails.phone_number, { event: { session: session.id, therapist: psychologistId },
               clientName, psychologistName, date: scheduled_date, time: scheduled_time, meetLink: effectiveMeetLink,
             });
             if (res?.success) await writeSessionDeliveryMarkers(session.id, { whatsapp_sent_at: new Date().toISOString() });
           }
           if (psychologistDetails?.phone) {
-            await interaktService.sendSessionNotificationPsychologist(psychologistDetails.phone, {
+            await whatsapp.sendSessionNotificationPsychologist(psychologistDetails.phone, { event: { session: session.id, therapist: psychologistId },
               therapistName: psychologistName, clientName, date: scheduled_date, time: scheduled_time, meetLink: effectiveMeetLink,
             });
           }

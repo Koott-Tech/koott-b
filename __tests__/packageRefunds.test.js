@@ -12,7 +12,7 @@ jest.mock('razorpay', () => jest.fn(() => mockRzp));
 const mockEmail = { sendEmail: jest.fn(async () => ({})), sendCancellationNotification: jest.fn(async () => ({})) };
 jest.mock('../utils/emailService', () => mockEmail);
 const stub = () => require('./support/fakeSupabase.cjs').stubModule();
-jest.mock('../utils/interaktService', () => stub());
+jest.mock('../utils/whatsapp', () => stub());
 jest.mock('../utils/meetLinkService', () => stub());
 jest.mock('../utils/userInteractionLogger', () => stub());
 jest.mock('../services/sessionReminderService', () => stub());

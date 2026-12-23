@@ -28,7 +28,7 @@ jest.mock('../utils/sessionSlots', () => ({
 }));
 const stub = (o) => require('./support/fakeSupabase.cjs').stubModule(o);
 jest.mock('../utils/emailService', () => stub());
-jest.mock('../utils/interaktService', () => stub());
+jest.mock('../utils/whatsapp', () => stub());
 jest.mock('../utils/meetLinkService', () => stub({
   generateSessionMeetLink: jest.fn(async () => ({ success: true, meetLink: 'https://meet.google.com/abc-defg-hij', eventId: 'evt_new' })),
   updateCalendarEvent: jest.fn(async () => ({ success: true, meetLink: 'https://meet.google.com/abc-defg-hij', eventId: 'evt_1' })),

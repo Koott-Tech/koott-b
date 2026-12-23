@@ -12,7 +12,7 @@ jest.mock('../utils/sessionSlots', () => ({
 }));
 const stub = (o) => require('./support/fakeSupabase.cjs').stubModule(o);
 jest.mock('../utils/emailService', () => stub());
-jest.mock('../utils/interaktService', () => stub());
+jest.mock('../utils/whatsapp', () => stub());
 jest.mock('../utils/sessionTransferNotifier', () => stub());
 jest.mock('../utils/availabilityCalendarService', () => stub());
 jest.mock('../services/sessionReminderService', () => stub());

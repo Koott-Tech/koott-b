@@ -24,7 +24,7 @@ jest.mock('../utils/emailService', () => stub());
 jest.mock('../utils/leads', () => stub());
 jest.mock('../analytics/analytics.service', () => stub());
 const mockSendOtp = jest.fn(async () => ({ success: true }));
-jest.mock('../utils/interaktService', () => ({ sendOtp: (...a) => mockSendOtp(...a) }));
+jest.mock('../utils/whatsapp', () => ({ sendOtp: (...a) => mockSendOtp(...a) }));
 
 const path = require('path');
 const { spawn } = require('child_process');

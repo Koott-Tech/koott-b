@@ -14,8 +14,7 @@ jest.setTimeout(120000);
 jest.mock('../config/supabase', () => require('./support/fakeSupabase.cjs').mockModule());
 const stub = () => require('./support/fakeSupabase.cjs').stubModule();
 jest.mock('../utils/emailService', () => stub());
-jest.mock('../utils/whatsappTemplateService', () => stub());
-jest.mock('../utils/interaktService', () => stub());
+jest.mock('../utils/whatsapp', () => stub());
 jest.mock('../utils/securityNotifications', () => stub());
 
 const http = require('http');

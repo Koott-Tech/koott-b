@@ -11,7 +11,7 @@ jest.mock('razorpay', () => jest.fn(() => ({ orders: { create: jest.fn() }, paym
 jest.mock('../utils/sessionSlots', () => ({ ...jest.requireActual('../utils/sessionSlots'), findOverlaps: jest.fn(async () => []) }));
 const stub = (o) => require('./support/fakeSupabase.cjs').stubModule(o);
 jest.mock('../utils/emailService', () => stub());
-jest.mock('../utils/interaktService', () => stub());
+jest.mock('../utils/whatsapp', () => stub());
 jest.mock('../utils/sessionTransferNotifier', () => stub());
 jest.mock('../utils/availabilityCalendarService', () => stub());
 jest.mock('../utils/auditLogger', () => stub());

@@ -33,7 +33,10 @@ jest.mock('../utils/sessionSlots', () => ({
 }));
 const stub = (o) => require('./support/fakeSupabase.cjs').stubModule(o);
 jest.mock('../utils/emailService', () => stub());
-jest.mock('../utils/interaktService', () => stub());
+const mockTold = []; // [function, details] of each WhatsApp message
+jest.mock('../utils/whatsapp', () => new Proxy({}, {
+  get: (_, name) => (name === '__esModule' || name === 'then' || typeof name === 'symbol' ? undefined : async (to, details) => { mockTold.push([name, details]); return { success: true }; }),
+}));
 jest.mock('../utils/meetLinkService', () => stub({
   generateSessionMeetLink: jest.fn(async () => ({
     success: true, meetLink: 'https://meet.google.com/abc-defg-hij', eventId: 'evt_row_1',
@@ -105,6 +108,7 @@ function insertedRows() {
 
 const seed = (extra = {}) => fake.reset({
   ...journey.seedPeople(),
+  psychologists: journey.seedPeople().psychologists.map((p) => ({ ...p, phone: '+919999999998' })),
   packages: [
     { id: PKG, psychologist_id: IDS.therapist, package_type: 'package_3', session_count: 3, price: 4000, name: '3 sessions', is_active: true },
     { id: COUPLE_PKG, psychologist_id: IDS.therapist, package_type: 'couple_package_3', session_count: 3, price: 6000, name: '3 couple sessions', is_active: true },
@@ -148,7 +152,20 @@ async function callAdmin(handler, body) {
   return res;
 }
 
+/** Each new session told to client and therapist, named by its own id: a wrong one is lost or sent twice (parallel AWS 7.1). */
+const toldOf = (sessions) => sessions.flatMap((s) => ['sendBookingConfirmation', 'sendSessionNotificationPsychologist']
+  .map((name) => [name, { session: s.id, therapist: IDS.therapist }, String(s.scheduled_date).slice(0, 10)]));
+const told = () => mockTold.map(([name, d]) => [name, d.event, String(d.date).slice(0, 10)]);
+const sorted = (list) => [...list].sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1));
+async function expectTold() {
+  await journey.settle();
+  const made = fake.rows('sessions').filter((s) => s.scheduled_date >= DATE);
+  expect(made.length).toBeGreaterThan(0);
+  expect(sorted(told())).toEqual(sorted(toldOf(made)));
+}
+
 beforeEach(() => {
+  mockTold.length = 0;
   seed();
   jest.clearAllMocks();
   mockRzp.orders.create.mockImplementation(async (opts) => ({ id: ORDER, amount: opts.amount, currency: 'INR', receipt: opts.receipt, status: 'created' }));
@@ -164,12 +181,14 @@ describe('paid online bookings', () => {
     expect((await createOrder()).status).toBe(200);
     expect((await sendWebhook(150000)).status).toBe(200);
     expect(insertedRows()).toMatchSnapshot();
+    await expectTold();
   });
 
   it('webhook through the slot lock: a package, booked for someone else', async () => {
     expect((await createOrder(orderBody({ packageId: PKG, amount: 4000, sessionType: 'Package Session', bookingFor: FOR }))).status).toBe(200);
     expect((await sendWebhook(400000)).status).toBe(200);
     expect(insertedRows()).toMatchSnapshot();
+    await expectTold();
   });
 
   it('webhook with no slot lock (handleLegacyPaymentDirect)', async () => {
@@ -177,6 +196,8 @@ describe('paid online bookings', () => {
     seed({ payments: fake.rows('payments') }); // a legacy order: no slot lock
     expect((await sendWebhook(400000)).status).toBe(200);
     expect(insertedRows()).toMatchSnapshot();
+    await journey.settle();
+    expect(told()).toEqual([]); // the booking job tells them
   });
 
   it('the success handler\'s own insert (handlePaymentSuccess), after the slot-lock insert fails', async () => {
@@ -184,6 +205,12 @@ describe('paid online bookings', () => {
     fake.failNext('sessions', 'insert', { code: 'XX000', message: 'boom' });
     expect((await paymentSuccess()).status).toBe(200);
     expect(insertedRows()).toMatchSnapshot();
+  });
+  it('and it tells client and therapist itself, when the shared way stopped before it took the payment', async () => {
+    expect((await createOrder()).status).toBe(200);
+    jest.spyOn(require('../utils/therapistLock'), 'withTherapistLock').mockRejectedValueOnce(new Error('no lock'));
+    expect((await paymentSuccess()).status).toBe(200);
+    await expectTold();
   });
 
   it('the success handler\'s retry without session_mode / session_place (before 0033)', async () => {
@@ -205,6 +232,7 @@ describe('paid online bookings', () => {
       .send({ psychologist_id: IDS.therapist, scheduled_date: DATE, scheduled_time: TIME, transaction_id: 'TXN_ROWS_CREDIT' });
     expect(res.status).toBe(200);
     expect(insertedRows()).toMatchSnapshot();
+    await expectTold();
   });
 
   /* Story 5.8: one payment, one session. */
@@ -257,6 +285,7 @@ describe('a client books a remaining package session', () => {
       .send({ package_id: CPKG, scheduled_date: DATE, scheduled_time: TIME });
     expect(res.status).toBe(200);
     expect(insertedRows()).toMatchSnapshot();
+    await expectTold();
   });
 });
 
@@ -270,12 +299,14 @@ describe('staff bookings', () => {
     const res = await callAdmin(admin.createManualBooking, manual());
     expect(res.statusCode).toBe(201);
     expect(insertedRows()).toMatchSnapshot();
+    await expectTold();
   });
 
   it('manual booking: a catalogue package', async () => {
     const res = await callAdmin(admin.createManualBooking, manual({ session_type: 'package_3', amount: 4000 }));
     expect(res.statusCode).toBe(201);
     expect(insertedRows()).toMatchSnapshot();
+    await expectTold();
   });
 
   it('record-only booking (createRecordOnlyBooking)', async () => {
@@ -292,6 +323,7 @@ describe('staff bookings', () => {
     });
     expect(res.statusCode).toBe(200);
     expect(insertedRows()).toMatchSnapshot();
+    await expectTold();
   });
 
   it('record-only package (createRecordOnlyPackage)', async () => {
@@ -312,6 +344,7 @@ describe('staff bookings', () => {
     const res = await callAdmin(admin.bookPackageNextSession, { client_id: IDS.client, package_id: PKG, package_group_id: CPKG, scheduled_date: DATE, scheduled_time: '11:00' });
     expect(res.statusCode).toBe(200);
     expect(insertedRows()).toMatchSnapshot();
+    await expectTold();
   });
 });
 

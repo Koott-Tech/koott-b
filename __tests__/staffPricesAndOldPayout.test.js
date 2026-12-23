@@ -7,7 +7,7 @@ jest.mock('dotenv', () => ({ config: () => ({ parsed: {} }) }));
 jest.mock('../config/supabase', () => require('./support/fakeSupabase.cjs').mockModule());
 const stub = () => require('./support/fakeSupabase.cjs').stubModule();
 jest.mock('../utils/emailService', () => stub());
-jest.mock('../utils/interaktService', () => stub());
+jest.mock('../utils/whatsapp', () => stub());
 jest.mock('../utils/meetLinkService', () => stub());
 
 const request = require('supertest');

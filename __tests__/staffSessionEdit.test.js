@@ -11,10 +11,10 @@ jest.mock('../utils/sessionSlots', () => ({ ...jest.requireActual('../utils/sess
 const mockTold = [];
 const mockWhile = {}; // { name, what }: something that happens during that call
 jest.mock('../utils/emailService', () => mockListen('email'));
-jest.mock('../utils/interaktService', () => mockListen('whatsapp'));
+jest.mock('../utils/whatsapp', () => mockListen('whatsapp'));
 jest.mock('../utils/availabilityCalendarService', () => mockListen('availability'));
 jest.mock('../utils/meetLinkService', () => mockListen('meet', {
-  generateSessionMeetLink: { success: true, meetLink: 'https://meet.google.com/new-made-upp', eventId: 'evt_new' },
+  generateSessionMeetLink: { success: true, meetLink: 'https://meet.google.com/its-new-one', eventId: 'evt_new' },
   updateCalendarEvent: { success: true, meetLink: 'https://meet.google.com/old-made-upp', eventId: 'evt_old' },
 }));
 jest.mock('../utils/auditLogger', () => ({ logAction: jest.fn(async () => {}), logRequest: jest.fn(async () => {}) }));
@@ -204,6 +204,41 @@ describe.each(ADDRESSES)('PUT %s/sessions/:id, a date or time without a status',
       expect([row(NO_SHOW).scheduled_date, original(NO_SHOW)]).toEqual(['2026-12-10', null]);
       expect((await call(finance.getSessionDetails, { params: { sessionId: NO_SHOW } })).data.session).toMatchObject({ original_scheduled_date: null });
     });
+  });
+});
+
+/**
+ * The event each WhatsApp message carries (parallel AWS 7.1): a wrong one is lost or sent twice. It is a
+ * change, made from the session's version as it was read, to the therapist and time of today.
+ */
+describe('the event of the WhatsApp messages about a change', () => {
+  const phones = () => db.table('psychologists').forEach((p) => { p.phone = '+919000000002'; });
+  const events = () => mockTold.filter(([what]) => what.startsWith('whatsapp')).map(([what, , d]) => [what.replace('whatsapp ', ''), d.event, d.recipientRole]);
+  const SEEN = '2026-12-01T10:00:00.000001+00:00';
+  const from = (therapist) => ({ session: LATER, therapist, change: true, from: SEEN });
+  const TO_BOTH = [['sendBookingConfirmation', from(INDU), undefined], ['sendSessionNotificationPsychologist', from(INDU), undefined]];
+  const MOVED = (therapist) => [['sendRescheduleNotification', from(therapist), 'client'], ['sendRescheduleNotification', from(therapist), undefined]];
+  beforeEach(() => { phones(); row(LATER).updated_at = SEEN; });
+
+  test.each(ADDRESSES)('PUT %s/sessions/:id: another therapist, another time, or both', async (at) => {
+    const was = { ...row(LATER) };
+    const edits = [[{ psychologist_id: INDU }, TO_BOTH], [{ scheduled_date: '2026-12-29' }, MOVED(was.psychologist_id)], [{ psychologist_id: INDU, scheduled_date: '2026-12-29' }, [...TO_BOTH, ...MOVED(INDU)]]];
+    for (const [body, wanted] of edits) {
+      Object.assign(row(LATER), was);
+      mockTold.length = 0;
+      expect((await edit(at, LATER, body)).status).toBe(200);
+      expect(events()).toEqual(wanted);
+    }
+  });
+  test('each move leaves a new version, also where the database sets none: there and back are two', async () => {
+    db.withoutTrigger();
+    for (const day of ['2026-12-29', '2026-12-28', '2026-12-29']) expect((await edit('/api/admin', LATER, { scheduled_date: day })).status).toBe(200);
+    expect(new Set(events().map(([, e]) => e.from)).size).toBe(3);
+  });
+  test('a transfer', async () => {
+    expect((await call(require('../controllers/sessionController').transferSession, { params: { sessionId: LATER }, body: { new_psychologist_id: INDU } })).status).toBe(200);
+    await settle();
+    expect(events()).toEqual([TO_BOTH[0]]); // the new therapist's phone is not read there: only the email
   });
 });
 

@@ -11,7 +11,7 @@
  */
 jest.mock('../config/supabase', () => require('./support/fakeSupabase.cjs').mockModule());
 const mockSendOtp = jest.fn(async () => ({ success: true }));
-jest.mock('../utils/interaktService', () => ({ sendOtp: (...a) => mockSendOtp(...a) }));
+jest.mock('../utils/whatsapp', () => ({ sendOtp: (...a) => mockSendOtp(...a) }));
 const stub = () => require('./support/fakeSupabase.cjs').stubModule();
 jest.mock('../utils/emailService', () => stub());
 jest.mock('../utils/leads', () => stub());
@@ -64,11 +64,17 @@ describe('POST /api/phone-verification/send', () => {
     expect(res.status).toBe(200);
     expect(res.body.data).toMatchObject({ phone: KNOWN, channel: 'whatsapp', resendAfter: 30 });
     expect(res.body.data.devCode).toBeUndefined(); // never echoed outside dev-echo mode
-    expect(mockSendOtp).toHaveBeenCalledWith(KNOWN, expect.stringMatching(/^\d{6}$/));
+    expect(mockSendOtp).toHaveBeenCalledWith(KNOWN, expect.stringMatching(/^\d{6}$/), expect.anything()); // and the code's row, for the record
     const [row] = fake.rows('phone_verifications');
     expect(row.phone).toBe(KNOWN);
     expect(row.code_hash).toMatch(/^[0-9a-f]{64}$/);
     expect(Object.values(row)).not.toContain(sentCode()); // the code itself is never stored
+  });
+
+  it('a code that may have arrived stays good (story 7.1)', async () => {
+    mockSendOtp.mockResolvedValueOnce({ success: false, unknown: true, reason: 'not known, it may have arrived' });
+    expect((await send(KNOWN)).status).toBe(200);
+    expect(fake.rows('phone_verifications')).toHaveLength(1);
   });
 
   it('rejects an invalid number (400) without sending', async () => {

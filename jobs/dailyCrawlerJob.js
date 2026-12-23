@@ -3,6 +3,7 @@ const { supabaseAdmin } = require('../config/supabase');
 const EmailService = require('../utils/emailService');
 // Names, addresses and phones in the alert go through the one HTML escaper (story 12.2, requirement 5).
 const { escapeHtml } = require('../utils/escapeHtml');
+const { forStaff } = require('../utils/whatsapp/record');
 const { regenerateSessionMeet } = require('../services/sessionMeetRepairService');
 
 /**
@@ -107,7 +108,8 @@ const runDailyCrawler = async () => {
         problems.push('Email');
         reasons.push(`email: ${sess.email_error || 'never sent'}`);
       }
-      if (!sess.whatsapp_sent_at) {
+      // One left without an answer or without a record counts too, though the session is marked as told (utils/whatsapp).
+      if (!sess.whatsapp_sent_at || forStaff(sess.whatsapp_error)) {
         problems.push('WhatsApp');
         reasons.push(`whatsapp: ${sess.whatsapp_error || 'never sent'}`);
       }
@@ -117,7 +119,7 @@ const runDailyCrawler = async () => {
     console.log(`Problems found: ${missingSessions.length} session(s) — ` +
       `calendar ${missingSessions.filter((s) => !s.google_meet_link || !s.google_calendar_event_id).length}, ` +
       `email ${missingSessions.filter((s) => !s.email_sent_at).length}, ` +
-      `whatsapp ${missingSessions.filter((s) => !s.whatsapp_sent_at).length}`);
+      `whatsapp ${missingSessions.filter((s) => s.problems.includes('WhatsApp')).length}`);
 
     if (missingSessions.length > 0) {
       let htmlBody = `
@@ -130,7 +132,7 @@ const runDailyCrawler = async () => {
           <ul style="font-size: 14px; color: #555;">
             <li>Calendar / Meet missing: <strong>${missingSessions.filter((s) => !s.google_meet_link || !s.google_calendar_event_id).length}</strong></li>
             <li>Email not sent: <strong>${missingSessions.filter((s) => !s.email_sent_at).length}</strong></li>
-            <li>WhatsApp not sent: <strong>${missingSessions.filter((s) => !s.whatsapp_sent_at).length}</strong></li>
+            <li>WhatsApp not sent, or not known: <strong>${missingSessions.filter((s) => s.problems.includes('WhatsApp')).length}</strong></li>
           </ul>
           <table style="width: 100%; border-collapse: collapse; margin-top: 20px;">
             <thead>
@@ -201,7 +203,7 @@ const runDailyCrawler = async () => {
       const counts = [
         `${missingSessions.filter((s) => !s.google_meet_link || !s.google_calendar_event_id).length} calendar`,
         `${missingSessions.filter((s) => !s.email_sent_at).length} email`,
-        `${missingSessions.filter((s) => !s.whatsapp_sent_at).length} whatsapp`,
+        `${missingSessions.filter((s) => s.problems.includes('WhatsApp')).length} whatsapp`,
       ].join(', ');
 
       await EmailService.sendEmail({

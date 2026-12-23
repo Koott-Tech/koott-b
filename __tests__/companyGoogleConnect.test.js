@@ -28,7 +28,7 @@ jest.mock('../utils/tokenRevocation', () => ({
 }));
 const stub = () => require('./support/fakeSupabase.cjs').stubModule();
 jest.mock('../utils/emailService', () => stub());
-jest.mock('../utils/interaktService', () => stub());
+jest.mock('../utils/whatsapp', () => stub());
 jest.mock('../analytics/analytics.service', () => stub());
 
 const fs = require('fs');

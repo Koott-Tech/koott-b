@@ -17,7 +17,7 @@ jest.mock('../utils/timeBlockingService', () => {
 });
 jest.mock('../utils/auditLogger', () => stub());
 jest.mock('../utils/emailService', () => stub());
-jest.mock('../utils/interaktService', () => stub());
+jest.mock('../utils/whatsapp', () => stub());
 jest.mock('../utils/meetLinkService', () => stub());
 
 const express = require('express');

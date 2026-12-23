@@ -1565,11 +1565,11 @@ const rescheduleSession = async (req, res) => {
 
         // Send WhatsApp notification to client via Interakt booking template
         try {
-          const interaktService = require('../utils/interaktService');
+          const whatsapp = require('../utils/whatsapp');
           const clientPhone = clientDetails.phone_number || null;
           if (clientPhone) {
             const meetLink = session.google_meet_link || session.google_meet_join_url || null;
-            const clientResult = await interaktService.sendBookingConfirmation(clientPhone, {
+            const clientResult = await whatsapp.sendBookingConfirmation(clientPhone, { event: { session: session.id, therapist: session.psychologist_id, change: true, from: session.updated_at },
               clientName: getClientDisplayName(clientDetails, 'Client'),
               psychologistName: `${psychologistDetails.first_name} ${psychologistDetails.last_name}`.trim(),
               date: new_date,
@@ -2319,7 +2319,7 @@ const completeSession = async (req, res) => {
       // console.log(`📱 Skipping session_follow_up_v2 (disabled temporarily)`);
       /* DISABLED START
       try {
-        const interaktService = require('../utils/interaktService');
+        const whatsapp = require('../utils/whatsapp');
         const clientPhone = client?.phone_number || null;
 
         if (clientPhone) {
@@ -2342,7 +2342,7 @@ const completeSession = async (req, res) => {
           const completedAt = updatedSession.completion_date || updatedSession.updated_at || new Date().toISOString();
 
           console.log(`📱 Sending session_follow_up_v2 to client (${clientPhone.substring(0,3)}***) for session ${sessionId}`);
-          const result = await interaktService.sendSessionFollowUp(clientPhone, {
+          const result = await whatsapp.sendSessionFollowUp(clientPhone, { event: { session: sessionId },
             clientName,
             psychologistName,
             completedAt,
@@ -2632,7 +2632,7 @@ async function transferSession(req, res) {
     const { data: session, error: fetchErr } = await supabaseAdmin
       .from('sessions')
       .select(`
-        id, status, psychologist_id, client_id, session_type, package_id, therapist_commission,
+        id, status, psychologist_id, client_id, session_type, package_id, therapist_commission, updated_at,
         scheduled_date, scheduled_time, original_scheduled_date, duration_minutes,
         google_calendar_event_id, google_meet_link, google_meet_join_url,
         google_meet_start_url, google_calendar_link${hasOrigPsychCol ? ', original_psychologist_id' : ''},
@@ -2836,7 +2836,7 @@ async function transferSession(req, res) {
     if (!off) (async () => {
       try {
         const emailService = require('../utils/emailService');
-        const interaktService = require('../utils/interaktService');
+        const whatsapp = require('../utils/whatsapp');
         
         const client = Array.isArray(session.client) ? session.client[0] : session.client;
         const clientEmail = client?.user && (Array.isArray(client.user) ? client.user[0]?.email : client.user.email);
@@ -2895,7 +2895,7 @@ async function transferSession(req, res) {
 
         // Send WhatsApp to Client
         if (client?.phone_number && meetLink) {
-          const res = await interaktService.sendBookingConfirmation(client.phone_number, {
+          const res = await whatsapp.sendBookingConfirmation(client.phone_number, { event: { session: session.id, therapist: newPsych.id, change: true, from: session.updated_at },
             clientName, psychologistName,
             date: formatDate(finalDate),
             time: formatTime(finalTime),
@@ -2907,7 +2907,7 @@ async function transferSession(req, res) {
 
         // Send WhatsApp to New Therapist
         if (newPsych.phone && meetLink) {
-          const res = await interaktService.sendSessionNotificationPsychologist(newPsych.phone, {
+          const res = await whatsapp.sendSessionNotificationPsychologist(newPsych.phone, { event: { session: session.id, therapist: newPsych.id, change: true, from: session.updated_at },
             therapistName: psychologistName,
             clientName,
             date: formatDate(finalDate),

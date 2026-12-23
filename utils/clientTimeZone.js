@@ -58,7 +58,7 @@ function isValidZone(tz) {
   }
 }
 
-/** ISO country of a phone number; bare 10-digit numbers are Indian (same rule as interaktService). */
+/** ISO country of a phone number; bare 10-digit numbers are Indian (same rule as utils/whatsapp). */
 function phoneCountry(phone) {
   if (!phone) return null;
   const cleaned = String(phone).trim().replace(/[\s\-().]/g, '');

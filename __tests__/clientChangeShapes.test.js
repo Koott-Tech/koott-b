@@ -24,7 +24,8 @@ jest.mock('../utils/sessionSlots', () => ({
 }));
 const stub = () => require('./support/fakeSupabase.cjs').stubModule();
 jest.mock('../utils/emailService', () => stub());
-jest.mock('../utils/interaktService', () => stub());
+const mockMoved = jest.fn(async () => ({ success: true }));
+jest.mock('../utils/whatsapp', () => require('./support/fakeSupabase.cjs').stubModule({ sendRescheduleNotification: mockMoved }));
 jest.mock('../utils/meetLinkService', () => stub());
 jest.mock('../utils/userInteractionLogger', () => stub());
 jest.mock('../services/sessionReminderService', () => stub());
@@ -158,6 +159,18 @@ describe('2. the reschedule approval rule follows CLIENT_CHANGE_HOURS', () => {
     expect(res.body.message).toBe('Session rescheduled successfully');
     expect(res.body.data?.requiresApproval).toBeUndefined();
     expect(fake.rows('sessions').find((s) => s.id === SESSION).scheduled_date).toBe(istIn(120).scheduled_date);
+  });
+
+  // A wrong event is a lost or a doubled message (parallel AWS 7.1).
+  it('client and therapist hear of it as a change of this session, made from the version that was read', async () => {
+    seed();
+    Object.assign(fake.table('sessions').find((s) => s.id === SESSION), { updated_at: '2026-12-01T10:00:00.000001+00:00', google_meet_link: 'https://meet.google.com/abc-defg-hij' });
+    fake.table('psychologists')[0].phone = '+919000000002';
+    mockMoved.mockClear();
+    expect((await move()).status).toBe(200);
+    for (let i = 0; i < 50 && mockMoved.mock.calls.length < 2; i += 1) await journey.settle();
+    const event = { session: SESSION, therapist: IDS.therapist, change: true, from: '2026-12-01T10:00:00.000001+00:00' };
+    expect(mockMoved.mock.calls.map(([, d]) => [d.recipientRole, d.event])).toEqual([['client', event], [undefined, event]]);
   });
 
   it('a second reschedule still asks for approval', async () => {

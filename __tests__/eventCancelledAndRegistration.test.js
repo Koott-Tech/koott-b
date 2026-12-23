@@ -20,7 +20,7 @@ const stub = () => require('./support/fakeSupabase.cjs').stubModule();
 jest.mock('../utils/auditLogger', () => stub());
 jest.mock('../utils/securityNotifications', () => stub());
 jest.mock('../utils/emailService', () => require('./support/fakeSupabase.cjs').stubModule());
-jest.mock('../utils/whatsappTemplateService', () => require('./support/fakeSupabase.cjs').stubModule());
+jest.mock('../utils/whatsapp', () => require('./support/fakeSupabase.cjs').stubModule());
 
 const crypto = require('crypto');
 const request = require('supertest');
@@ -48,7 +48,7 @@ afterAll(() => { global.fetch = realFetch; jest.restoreAllMocks(); return close(
 const { globalCache } = require('../utils/cache');
 const logger = require('../utils/logger');
 const emailService = require('../utils/emailService');
-const whatsapp = require('../utils/whatsappTemplateService');
+const whatsapp = require('../utils/whatsapp');
 
 const ORIGIN = 'http://localhost:3000';
 const id = (n) => `0e2e0000-0000-4000-8000-0000000065${String(n).padStart(2, '0')}`;
@@ -98,7 +98,7 @@ beforeEach(() => {
   hookFetch.mockReset();
   hookFetch.mockResolvedValue({ ok: true, status: 200 });
   emailService.sendEventRegistrationConfirmation.mockClear();
-  whatsapp.sendBookingConfirmationTemplate.mockClear();
+  whatsapp.sendWorkshopSignUp.mockClear();
   globalCache.clear();
   seed();
 });
@@ -205,16 +205,16 @@ describe('requirement 6: a signed-in user registers, reads and cancels', () => {
     await browser('post', REG('anxiety-workshop')).expect(201);
     await settle();
     expect(emailService.sendEventRegistrationConfirmation.mock.calls).toEqual([[{ to: 'asha@example.invalid', fullName: 'Asha K', eventTitle: 'Anxiety workshop', sessionJoinUrl: LINK, registrationId: userRows()[0].id }]]);
-    expect(whatsapp.sendBookingConfirmationTemplate.mock.calls).toEqual([['+919000000001', { clientName: 'Asha K', date: 'Anxiety workshop', time: 'TBA', meetLink: LINK }]]);
+    expect(whatsapp.sendWorkshopSignUp.mock.calls).toEqual([['+919000000001']]);
 
     // today's workshop route, for the same person and event: the same two calls
     emailService.sendEventRegistrationConfirmation.mockClear();
-    whatsapp.sendBookingConfirmationTemplate.mockClear();
+    whatsapp.sendWorkshopSignUp.mockClear();
     await request(srv).post('/api/events/workshop-register').set('X-Forwarded-For', '192.0.2.250')
       .send({ fullName: 'Asha K', email: 'asha@example.invalid', countryCode: '+91', phone: '9000000001', eventSlug: 'anxiety-workshop' }).expect(200);
     await settle();
     expect(emailService.sendEventRegistrationConfirmation.mock.calls).toEqual([[{ to: 'asha@example.invalid', fullName: 'Asha K', eventTitle: 'Anxiety workshop', sessionJoinUrl: LINK, registrationId: fake.rows('event_registrations').at(-1).id }]]);
-    expect(whatsapp.sendBookingConfirmationTemplate.mock.calls).toEqual([['+919000000001', { clientName: 'Asha K', date: 'Anxiety workshop', time: 'TBA', meetLink: LINK }]]);
+    expect(whatsapp.sendWorkshopSignUp.mock.calls).toEqual([['+919000000001']]);
   });
 
   test('POST records the Operations lead, linked to the client', async () => {
@@ -228,14 +228,14 @@ describe('requirement 6: a signed-in user registers, reads and cancels', () => {
     const first = await browser('post', REG('anxiety-workshop')).expect(201);
     await settle();
     emailService.sendEventRegistrationConfirmation.mockClear();
-    whatsapp.sendBookingConfirmationTemplate.mockClear();
+    whatsapp.sendWorkshopSignUp.mockClear();
     const second = await browser('post', REG('anxiety-workshop'));
     expect(second.status).toBe(200);
     expect(second.body.data).toEqual(first.body.data);
     expect(userRows()).toHaveLength(1);
     await settle();
     expect(emailService.sendEventRegistrationConfirmation).not.toHaveBeenCalled();
-    expect(whatsapp.sendBookingConfirmationTemplate).not.toHaveBeenCalled();
+    expect(whatsapp.sendWorkshopSignUp).not.toHaveBeenCalled();
   });
 
   test('a parallel POST that loses the unique index answers 200 with the winner\'s row', async () => {

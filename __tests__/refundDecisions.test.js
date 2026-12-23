@@ -11,7 +11,7 @@ const stub = () => require('./support/fakeSupabase.cjs').stubModule();
 const mockCalendar = { deleteCalendarEvent: jest.fn(async () => ({ success: true })), generateSessionMeetLink: jest.fn(async () => ({ success: false })) };
 const mockEmail = { sendEmail: jest.fn(async () => ({})), sendCancellationNotification: jest.fn(async () => ({})) };
 jest.mock('../utils/emailService', () => mockEmail);
-jest.mock('../utils/interaktService', () => stub());
+jest.mock('../utils/whatsapp', () => stub());
 jest.mock('../utils/meetLinkService', () => mockCalendar);
 jest.mock('../utils/userInteractionLogger', () => stub());
 jest.mock('../services/sessionReminderService', () => stub());

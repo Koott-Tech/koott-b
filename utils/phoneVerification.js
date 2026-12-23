@@ -37,7 +37,7 @@ const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const { parsePhoneNumberFromString } = require('libphonenumber-js');
 const { supabaseAdmin } = require('../config/supabase');
-const interaktService = require('./interaktService');
+const whatsapp = require('./whatsapp');
 
 const CODE_TTL_MINUTES = 5;
 const MAX_ATTEMPTS = 5;
@@ -144,9 +144,9 @@ async function sendCode(rawPhone, rawChannel = 'whatsapp') {
     return fail(500, 'We could not send a code just now. Please try again.');
   }
 
-  const sent = await interaktService.sendOtp(phone, code);
+  const sent = await whatsapp.sendOtp(phone, code, row.id);
   const devEcho = env.PHONE_OTP_DEV_ECHO && env.NODE_ENV !== 'production';
-  if (!sent.success && !devEcho) {
+  if (!sent.success && !sent.unknown && !devEcho) { // unknown: the code may well be there, so it stays good
     // Not delivered, so it shouldn't count against the client's resend limit.
     await supabaseAdmin.from('phone_verifications').delete().eq('id', row.id);
     return fail(502, 'We could not send the code on WhatsApp. Please check the number is on WhatsApp and try again.');

@@ -9,7 +9,7 @@
 jest.mock('dotenv', () => ({ config: () => ({ parsed: {} }) }));
 jest.mock('../config/supabase', () => require('./support/fakeSupabase.cjs').mockModule());
 const stub = () => require('./support/fakeSupabase.cjs').stubModule();
-jest.mock('../utils/interaktService', () => ({
+jest.mock('../utils/whatsapp', () => ({
   sendBookingConfirmation: jest.fn(async () => ({ success: true })),
   sendSessionNotificationPsychologist: jest.fn(async () => ({ success: true })),
 }));
@@ -25,7 +25,7 @@ Object.assign(process.env, { EMAILS_OFF: 'false', COMPANY_ADMIN_EMAIL: 'staff@ex
 const fake = require('./support/fakeSupabase.cjs');
 const { sweepUnfinishedBookings } = require('../services/sessionCreationService');
 const emailService = require('../utils/emailService');
-const interakt = require('../utils/interaktService');
+const whatsapp = require('../utils/whatsapp');
 
 const id = (n) => `0e2e0509-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const CLIENT = 'meera@example.test';
@@ -98,13 +98,13 @@ it('the mail server cannot be used: nothing is marked, WhatsApp goes, and after 
   await pass();
   expect(sent).toEqual([]);
   expect(session()).toMatchObject({ email_sent_at: null, notified_at: null, email_error: 'client: not sent yet; therapist: not sent yet; staff: not sent yet' });
-  expect(interakt.sendBookingConfirmation).toHaveBeenCalledTimes(1);
+  expect(whatsapp.sendBookingConfirmation).toHaveBeenCalledTimes(1);
   answers = {};
   await pass();
   await pass();
   expect(sent.sort()).toEqual(Object.values(WHO).sort());
   expect(session()).toMatchObject({ email_sent_at: expect.any(String), email_error: null, notified_at: expect.any(String) });
-  expect(interakt.sendBookingConfirmation).toHaveBeenCalledTimes(1);
+  expect(whatsapp.sendBookingConfirmation).toHaveBeenCalledTimes(1);
 });
 
 it('names the kind and the session of each email, and that it goes out by itself', async () => {

@@ -43,7 +43,7 @@ function program() {
     calendar: () => ({}),
   } });
   const nothing = new Proxy({}, { get: (_t, k) => (k === 'then' ? undefined : async () => ({ success: true })) });
-  ['utils/emailService', 'utils/interaktService', 'utils/meetLinkService', 'utils/auditLogger'].forEach((m) => put(path.join(ROOT, m), nothing));
+  ['utils/emailService', 'utils/whatsapp', 'utils/meetLinkService', 'utils/auditLogger'].forEach((m) => put(path.join(ROOT, m), nothing));
   ['log', 'warn', 'error', 'info'].forEach((k) => { console[k] = (...a) => { if (process.env.SHOW) process.stderr.write(`${k} ${a.map((x) => (typeof x === 'string' ? x : require('util').inspect(x))).join(' ')}\n`); }; });
   const at = (m) => require(path.join(ROOT, m));
   const RealDate = Date;

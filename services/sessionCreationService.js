@@ -893,12 +893,12 @@ class MeetLinkCreationQueue {
       return;
     }
     const waErrors = [];
-    const interaktService = require('../utils/interaktService');
-    const describe = (r) => (r?.success ? 'sent' : `not sent (${r?.reason || r?.error?.message || r?.error || 'unknown'})`);
+    const whatsapp = require('../utils/whatsapp');
+    const describe = (r) => (r?.success ? 'sent' : r?.unknown ? r.reason : `not sent (${r?.reason || r?.error?.message || r?.error || 'unknown'})`);
 
     if (clientDetails.phone_number) {
       try {
-        const r = await interaktService.sendBookingConfirmation(clientDetails.phone_number, {
+        const r = await whatsapp.sendBookingConfirmation(clientDetails.phone_number, { event: { session: session.id, therapist: slotLock.psychologist_id },
           clientName,
           psychologistName,
           date: slotLock.scheduled_date,
@@ -918,7 +918,7 @@ class MeetLinkCreationQueue {
 
     if (psychologistDetails.phone) {
       try {
-        const r = await interaktService.sendSessionNotificationPsychologist(psychologistDetails.phone, {
+        const r = await whatsapp.sendSessionNotificationPsychologist(psychologistDetails.phone, { event: { session: session.id, therapist: slotLock.psychologist_id },
           therapistName: psychologistName,
           clientName,
           date: slotLock.scheduled_date,

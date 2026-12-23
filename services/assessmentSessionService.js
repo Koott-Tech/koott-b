@@ -3,7 +3,7 @@ const { supabaseAdmin } = require('../config/supabase');
 const meetLinkService = require('../utils/meetLinkService');
 const emailService = require('../utils/emailService');
 const { getMeetEventDurationMinutes } = require('../utils/sessionMeetDuration');
-const interaktService = require('../utils/interaktService');
+const whatsapp = require('../utils/whatsapp');
 const { getClientDisplayName } = require('../utils/sessionTitleFormatter');
 const {
   formatDate,
@@ -126,7 +126,7 @@ async function sendAssessmentWhatsapps({ session, clientName, meetLink }) {
   // Client → booking_confirmation_v1
   if (clientPhone) {
     try {
-      const r = await interaktService.sendBookingConfirmation(clientPhone, {
+      const r = await whatsapp.sendBookingConfirmation(clientPhone, { event: { assessment: session.id, therapist: session.psychologist_id, change: true },
         clientName: getClientDisplayName(session.client, clientName || 'Client'),
         psychologistName,
         date: scheduledDate, time: scheduledTime, meetLink,
@@ -143,7 +143,7 @@ async function sendAssessmentWhatsapps({ session, clientName, meetLink }) {
   // Therapist → therapistconfirmation
   if (psychologistPhone) {
     try {
-      const r = await interaktService.sendSessionNotificationPsychologist(psychologistPhone, {
+      const r = await whatsapp.sendSessionNotificationPsychologist(psychologistPhone, { event: { assessment: session.id, therapist: session.psychologist_id, change: true },
         therapistName: psychologistName,
         clientName, date: scheduledDate, time: scheduledTime,
         meetLink,

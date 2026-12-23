@@ -1,0 +1,109 @@
+{
+  "about": "The WhatsApp templates of koott-b's messages, ready to submit at AWS for story 10.6. checked 'word for word' means the text stood in koott-b's code before story 7.1. 'to be checked against Interakt' means the text in use is stored in Interakt only: compare it there before anything is submitted. The values are the ones utils/whatsapp/index.js sends, in this order. A template submitted here gets its name into the setting WHATSAPP_AWS_TPL_<type>.",
+  "rules": {
+    "read_on": "2026-12-23",
+    "kept_to": [
+      "name: small letters, digits and _ only, 512 characters at most",
+      "category: UTILITY for something the person booked or must know, with nothing that advertises; AUTHENTICATION for a login code",
+      "body: 1024 characters at most",
+      "values are {{1}}, {{2}} and so on without a gap, each with an example, none next to another, none at the start or the end of the text, and not too many for the length of the text",
+      "a login code: WhatsApp's own fixed text, no link and no emoji, a code of 15 characters at most, and the same code on the copy button"
+    ],
+    "sources": [
+      "https://developers.facebook.com/docs/whatsapp/message-templates/guidelines",
+      "https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/template-review",
+      "https://developers.facebook.com/docs/whatsapp/business-management-api/message-templates/components",
+      "https://developers.facebook.com/docs/whatsapp/updates-to-pricing/new-template-guidelines",
+      "https://developers.facebook.com/docs/whatsapp/business-management-api/authentication-templates/copy-code-button-authentication-templates",
+      "https://docs.aws.amazon.com/social-messaging/latest/userguide/managing-templates_rejection.html"
+    ]
+  },
+  "templates": {
+    "BOOKING_CONFIRMATION": {
+      "name": "booking_confirmation_v1", "category": "UTILITY", "language": "en",
+      "checked": "to be checked against Interakt",
+      "body": "Hi {{1}},\nYour session with {{2}} is confirmed.\nDate: {{3}}\nTime: {{4}}\nJoin here: {{5}}\nIf you need any help, please reply to this message.\nKoott Care",
+      "values": [
+        { "means": "client's name", "example": "Meera" },
+        { "means": "therapist's name, or 'our specialist'", "example": "Dr Anil Test" },
+        { "means": "date in the client's time zone", "example": "Tue, 12 Jan 2027" },
+        { "means": "time in the client's time zone, with its name, and abroad India's time too", "example": "4:00 PM IST" },
+        { "means": "Google Meet link, or 'Link will be shared shortly'", "example": "https://meet.google.com/abc-defg-hij" }
+      ]
+    },
+    "SESSION_NOTIFICATION": {
+      "name": "therapistconfirmation", "category": "UTILITY", "language": "en",
+      "checked": "word for word",
+      "body": "Hi {{1}},\nA new session has been booked with you.\nClient: {{2}}\nWhen: {{3}} at {{4}}\nJoin here: {{5}}\nThank you,\nKoott Care",
+      "values": [
+        { "means": "therapist's name, or 'there'", "example": "Dr Anil Test" },
+        { "means": "client's name, or 'your client'", "example": "Meera" },
+        { "means": "date in India's time", "example": "Tue, 12 Jan 2027" },
+        { "means": "time in India's time", "example": "4:00 PM" },
+        { "means": "Google Meet link, or 'Link will be shared shortly'", "example": "https://meet.google.com/abc-defg-hij" }
+      ]
+    },
+    "RESCHEDULED": {
+      "name": "rescheduled_link_sharing", "category": "UTILITY", "language": "en",
+      "checked": "to be checked against Interakt",
+      "body": "Hi {{1}},\nYour session with {{2}} has been moved to a new time.\nNew date: {{3}}\nNew time: {{4}}\nJoin here: {{5}}\nIf you need any help, please reply to this message.\nKoott Care",
+      "values": [
+        { "means": "name of the client or the therapist who gets it, or 'there'", "example": "Meera" },
+        { "means": "name of the other one, or 'our team'", "example": "Dr Anil Test" },
+        { "means": "new date: in the client's time zone for a client, in India's for a therapist", "example": "Wed, 13 Jan 2027" },
+        { "means": "new time, the same way; for a client with the zone's name", "example": "5:00 PM IST" },
+        { "means": "Google Meet link, or 'Link will be shared shortly'", "example": "https://meet.google.com/abc-defg-hij" }
+      ]
+    },
+    "SESSION_FOLLOW_UP": {
+      "name": "session_follow_up_v2", "category": "UTILITY", "language": "en",
+      "checked": "word for word",
+      "body": "Hi {{1}},\nYour Koott session with {{2}} was completed on {{3}}\nTherapist note: {{4}}\nFeedback: https://www.koott.in/feedback\nIf you require any assistance or follow-up, please reply to this message.\nKoott Care",
+      "values": [
+        { "means": "client's name, or 'there'", "example": "Meera" },
+        { "means": "therapist's name, or 'your therapist'", "example": "Dr Anil Test" },
+        { "means": "day the session was completed", "example": "Tue, 12 Jan 2027" },
+        { "means": "the therapist's note in one line, 250 characters at most, or 'No additional notes from your therapist for this session.'", "example": "Please keep your sleep diary until we meet again." }
+      ]
+    },
+    "SESSION_REMINDER": {
+      "name": "sessionreminderautomatic", "category": "UTILITY", "language": "en",
+      "checked": "to be checked against Interakt",
+      "body": "Hi {{1}},\nThis is a reminder of your session today at {{2}} with {{3}}.\nJoin here: {{4}}\nIf you need any help, please reply to this message.\nKoott Care",
+      "values": [
+        { "means": "client's name, or 'there'", "example": "Meera" },
+        { "means": "time in the client's time zone, with its name, and abroad India's time too", "example": "4:00 PM IST" },
+        { "means": "therapist's name, or 'our team'", "example": "Dr Anil Test" },
+        { "means": "Google Meet link, or 'Link will be shared shortly'", "example": "https://meet.google.com/abc-defg-hij" }
+      ]
+    },
+    "OTP": {
+      "name": "booking_otp", "category": "AUTHENTICATION", "language": "en",
+      "checked": "word for word",
+      "note": "WhatsApp writes this text itself, for every company. Nothing may be added but its own safety line and its own line on how long the code is good (5 minutes).",
+      "body": "{{1}} is your verification code.",
+      "button": { "type": "otp", "otp_type": "copy_code", "text": "Copy code", "value": "the same code as {{1}}" },
+      "values": [{ "means": "the six-digit code", "example": "482913" }]
+    },
+    "SAFETY_ALERT": {
+      "name": "safety_alert_v1", "category": "UTILITY", "language": "en",
+      "checked": "to be checked against Interakt",
+      "note": "Never sent until now, so this text is new.",
+      "body": "Koott safety alert.\n{{1}} has raised an urgent safety concern. Client reference: {{2}}.\nPlease open Safety in the Koott staff pages now and confirm that you have seen it.",
+      "values": [
+        { "means": "name of the staff member who raised it", "example": "Sara Test" },
+        { "means": "the client's short reference, never a name, or 'not given'", "example": "K-1A2B3C" }
+      ]
+    },
+    "URGENT_TASK": {
+      "name": "urgent_task_v1", "category": "UTILITY", "language": "en",
+      "checked": "to be checked against Interakt",
+      "note": "Never sent until now, so this text is new.",
+      "body": "You have an urgent task at Koott.\nTask: {{1}}\nDue: {{2}}\nPlease open Tasks in the Koott staff pages to see it.",
+      "values": [
+        { "means": "the task's title, 120 characters at most", "example": "Call the client back" },
+        { "means": "when it is due, or 'as soon as possible'", "example": "12 Jan 2027, 4:00 pm" }
+      ]
+    }
+  }
+}

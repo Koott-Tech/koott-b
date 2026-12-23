@@ -223,11 +223,8 @@ ${alert.contact_now ? `<p>Reach them now: <strong>${escapeHtml(alert.contact_now
 <p><a href="${site}/admin/safety">Open the alert</a> and acknowledge it so they know you have it.</p>`,
       }).catch((e) => console.error('safety alert email failed:', e.message))));
     }
-    // WhatsApp to the lead too, once a template is approved (INTERAKT_TPL_SAFETY_ALERT: {{1}} = who, {{2}} = client ref)
-    if (!demo && lead?.phone && env.INTERAKT_TPL_SAFETY_ALERT) {
-      require('../utils/interaktService').sendTemplateMessage(lead.phone, env.INTERAKT_TPL_SAFETY_ALERT,
-        env.INTERAKT_TPL_SAFETY_ALERT_LANG || 'en', { bodyValues: [from, clientRef || 'not given'] }).catch(() => {});
-    }
+    // WhatsApp to the lead too; off until a template is approved (WHATSAPP_SEND_SAFETY_ALERT)
+    if (!demo && lead?.phone) require('../utils/whatsapp').sendSafetyAlert(lead.phone, { from, clientRef, alertId: alert.id }).catch(() => {});
     console.warn(`🚨 SAFETY ALERT ${alert.id} raised by ${me.type}:${me.id}${lead ? '' : ' — NO CLINICAL LEAD SET'}`);
     return ok(res, { alert, leadSet: Boolean(lead), emailed: to.length }, 201);
   } catch (e) {

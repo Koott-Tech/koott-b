@@ -3,7 +3,7 @@ const express = require('express');
 const router = express.Router();
 const { supabaseAdmin } = require('../config/supabase');
 const emailService = require('../utils/emailService');
-const whatsappTemplateService = require('../utils/whatsappTemplateService');
+const whatsappMessages = require('../utils/whatsapp');
 const { isValidEmail } = require('../utils/emailAddress');
 
 /** Normalize a phone number string. Accepts "+91 9876 543210", "9876543210" → "+919876543210". */
@@ -155,12 +155,7 @@ router.post('/workshop-register', workshopVisitorLimiter, readWorkshopForm, work
         // Workshop registration WhatsApp notifications enabled for training programs/events
         if (registrantWhatsApp) {
           try {
-            await whatsappTemplateService.sendBookingConfirmationTemplate(registrantWhatsApp, {
-              clientName: fullName,
-              date: eventTitle,
-              time: 'TBA',
-              meetLink: sessionJoinUrl || 'TBA',
-            });
+            await whatsappMessages.sendWorkshopSignUp(registrantWhatsApp);
           } catch (waErr) {
             console.warn('[events/workshop-register] WhatsApp notification failed:', waErr?.message || waErr);
           }

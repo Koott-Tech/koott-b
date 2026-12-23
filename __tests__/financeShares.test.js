@@ -7,7 +7,7 @@ jest.mock('../config/supabase', () => require('./support/pagedDatabase.cjs').moc
 jest.mock('../utils/auditLogger', () => ({ logAction: jest.fn(async () => {}), logRequest: jest.fn(async () => {}) }));
 const stub = (o) => require('./support/fakeSupabase.cjs').stubModule(o);
 jest.mock('../utils/emailService', () => stub());
-jest.mock('../utils/interaktService', () => stub());
+jest.mock('../utils/whatsapp', () => stub());
 jest.mock('../utils/meetLinkService', () => stub());
 jest.mock('../utils/availabilityCalendarService', () => stub());
 const db = require('./support/pagedDatabase.cjs');
