@@ -29,7 +29,14 @@ const STAFF_SESSION_MS = 12 * 60 * 60 * 1000;
 const sessionLifeMs = (role) => (role === 'client' ? CLIENT_SESSION_MS : STAFF_SESSION_MS);
 
 /** Spaces and tabs only, as browsers do. trim() also drops a byte like A0, and `\xa0__Host-x` is another cookie, one that a sister site may set. */
-const trimmed = (text) => text.replace(/^[ \t]+|[ \t]+$/g, '');
+const isBlank = (c) => c === ' ' || c === '\t';
+const trimmed = (text) => { // not a pattern: /[ \t]+$/ takes 100 ms for a header full of spaces
+  let from = 0;
+  let to = text.length;
+  while (from < to && isBlank(text[from])) from += 1;
+  while (to > from && isBlank(text[to - 1])) to -= 1;
+  return text.slice(from, to);
+};
 
 /** One cookie's value from the Cookie header, or null. The first one of that name wins. */
 function readCookie(req, name = COOKIE_NAME) {
