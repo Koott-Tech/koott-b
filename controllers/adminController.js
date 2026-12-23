@@ -4028,8 +4028,9 @@ async function isShownPrice(req, session, price) {
   const stored = Number(session.price) || 0;
   if (price === null) return stored === 0;
   if (price === stored || !(parseInt(session.session_count, 10) > 1)) return false;
-  const money = await require('../services/financeMoney').loadSessionMoney([{ ...session }]);
-  return money.line(session).amount === price;
+  const row = { ...session }; // it is this row that is marked as a couple's, so it is this one that is asked about
+  const money = await require('../services/financeMoney').loadSessionMoney([row]);
+  return money.line(row).amount === price;
 }
 
 /** Moving a session with one of these statuses makes it 'rescheduled', when no status is sent. */
@@ -4483,6 +4484,12 @@ const updateSession = async (req, res) => {
       // out of its month.
       updateData.original_scheduled_date = original_scheduled_date || (scheduled_date ? formatDate(scheduled_date) : currentSession.scheduled_date);
     }
+    // The first move of a session records the date it had, as a client's own move does
+    // (clientController.rescheduleSession). A date put right on one that does not take place is no move.
+    if (original_scheduled_date === undefined && (isSessionWithMeet || statusAfter === 'pending') && !currentSession.original_scheduled_date && currentSession.scheduled_date
+      && updateData.scheduled_date && updateData.scheduled_date !== currentSession.scheduled_date) {
+      updateData.original_scheduled_date = currentSession.scheduled_date;
+    }
     if (status) updateData.status = status;
     if (price !== undefined) {
       const parsed = price === null ? null : parseFloat(price);
@@ -4562,15 +4569,13 @@ const updateSession = async (req, res) => {
       delete retryData[missingColumn];
     }
 
-    if (!updatedSession) {
-      if (move) await move.undo();
-      await dropNewMeeting();
-    }
+    if (!updatedSession) await dropNewMeeting();
     if (updateError) {
       console.error('Error updating session:', updateError);
       return res.status(500).json(errorResponse('Failed to update session'));
     }
     if (!updatedSession) return refuseChanged(res);
+    if (move) await move.finish();
     await freeOldTherapist();
 
     // One SESSION_UPDATED entry per admin session edit (story 12.1, requirement 6; AD-20):

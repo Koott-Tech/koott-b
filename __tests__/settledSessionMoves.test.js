@@ -218,12 +218,24 @@ describe('paid at the very moment it is moved', () => {
       expect(await due(GAURI)).toBe(share + 1200);
     });
 
-    test.each(MOVES)('%s: her amount cannot be taken away: 500, and nothing has moved', async (_name, move) => {
+    test.each(MOVES)('%s: her row stays behind: it is never shown or paid, also when the session comes back to her', async (_name, move) => {
       db.fail({ table: 'commission_history', op: 'delete' });
-      const before = state();
-      expect((await move()).status).toBe(500);
-      expect(state()).toEqual(before);
-      expect(recordNoShowRescheduleFee).not.toHaveBeenCalled();
+      expect((await move()).status).toBe(200);
+      expect(ledger(HELD)).toEqual(typed); // left behind
+      expect([await due(GAURI), await due(FARAH)]).toEqual([1200, 700]);
+      const list = async () => (await call(sessions.getAllSessions, { query: {}, user: { id: id('staff'), role: 'admin' } })).data.sessions.find((s) => s.id === HELD);
+      expect((await list()).commission_amount || 0).toBe(0);
+      const moved = db.rows('sessions'); const left = db.rows('commission_history');
+
+      expect((await call(finance.markPayoutAsPaid, { body: { psychologist_id: FARAH, ...DEC } })).data).toMatchObject({ total_doctor_wallet: 700 });
+      expect(ledger(HELD)).toMatchObject([{ psychologist_id: FARAH, payment_status: 'paid', commission_amount: row(HELD).price - 700 }]);
+
+      db.load({ ...seedRows(), sessions: moved, commission_history: left });
+      db.fail({ table: 'commission_history', op: 'delete' }); // still cannot be deleted: it does not come back to life
+      expect((await transfer(HELD, GAURI)).status).toBe(500);
+      expect(row(HELD).psychologist_id).toBe(FARAH);
+      expect((await transfer(HELD, GAURI)).status).toBe(200);
+      expect(await due(GAURI)).toBe(1800); // her rate again
     });
 
     test.each(MOVES)('%s: the save fails: 500, and her amount is as it was', async (_name, move) => {
@@ -234,11 +246,20 @@ describe('paid at the very moment it is moved', () => {
     });
   });
 
+  test.each(MOVES)('%s: an old row that names no therapist was for Gauri, and does not go to Farah', async (_name, move) => {
+    db.table('commission_history').push({ id: id('nobody'), session_id: HELD, psychologist_id: null, session_amount: 1000, commission_amount: 100, payment_status: 'pending', notes: 'MANUAL_COMMISSION_EDIT' });
+    let paid;
+    between(clearing, async () => { paid = await call(finance.markPayoutAsPaid, { body: { psychologist_id: FARAH, ...DEC } }); });
+    expect((await move()).status).toBe(200);
+    expect(paid.data).toMatchObject({ total_doctor_wallet: 700 });
+    expect(ledger(HELD)).toMatchObject([{ psychologist_id: FARAH, payment_status: 'paid', commission_amount: 300 }]);
+  });
+
   test.each(MOVES)('%s first, then Farah is paid: ₹700, not the ₹900 typed for Gauri', async (_name, move) => {
     await call(finance.updateSessionCommission, { params: { sessionId: HELD }, body: { commission_amount: 100 } });
     let paid;
-    between(clearing, async () => { paid = await payGauri(); });
-    // Gauri is paid just before her row goes: the move is refused.
+    between(saving, async () => { paid = await payGauri(); });
+    // Gauri is paid just before the session is saved: the move is refused, and she gets what was typed.
     expect(await move()).toMatchObject(changedAnswer);
     expect(paid.data).toMatchObject({ total_doctor_wallet: 900 + 1200 });
     db.load(seedRows());
@@ -380,4 +401,13 @@ describe("the therapist's own list shows what finance pays", () => {
     expect(due.pending_payout_amount).toBe(1950);
     expect(new Set((await own(GAURI)).map((s) => s.doctor_wallet))).toEqual(new Set([650]));
   });
+});
+
+test('after a move only an unpaid row goes: one that was paid by then stays', async () => {
+  db.load(seedRows());
+  db.table('commission_history').push({ id: id('row held'), session_id: HELD, psychologist_id: GAURI, session_amount: 1000, commission_amount: 100, payment_status: 'pending', notes: null });
+  const move = await require('../utils/settledSession').prepareMove(row(HELD), FARAH);
+  db.table('commission_history').find((h) => h.session_id === HELD).payment_status = 'paid';
+  await move.finish();
+  expect(ledger(HELD)).toMatchObject([{ psychologist_id: GAURI, commission_amount: 100, payment_status: 'paid' }]);
 });

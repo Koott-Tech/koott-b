@@ -150,6 +150,52 @@ describe.each(ADDRESSES)('PUT %s/sessions/:id, a date or time without a status',
     await edit(at, LATER, { scheduled_date: '2026-12-30' });
     expect(row(LATER).original_scheduled_date).toBe('2026-12-29'); // not sent: as stored
   });
+
+  describe('a session without an original date', () => {
+    beforeEach(() => { db.table('sessions').forEach((s) => { s.original_scheduled_date = null; }); });
+    const original = (sessionId) => row(sessionId).original_scheduled_date;
+
+    test.each(['booked', 'scheduled', 'confirmed', 'reschedule_requested', 'rescheduled'])('%s: its first move records the date it had, the next one keeps that', async (status) => {
+      row(LATER).status = status;
+      await edit(at, LATER, { scheduled_time: '18:00' });
+      expect(original(LATER)).toBeNull(); // another time is the same day
+      await edit(at, LATER, { scheduled_date: '2026-12-29' });
+      expect(original(LATER)).toBe('2026-12-28');
+      await edit(at, LATER, { scheduled_date: '2026-12-30', status: 'rescheduled' });
+      expect(original(LATER)).toBe('2026-12-28');
+      expect((await call(finance.getSessionDetails, { params: { sessionId: LATER } })).data.session.original_scheduled_date).toBe('2026-12-28');
+    });
+
+    test('pending: the same, when it had a date; its status stays', async () => {
+      row(LATER).status = 'pending';
+      await edit(at, LATER, { scheduled_date: '2026-12-29' });
+      expect(row(LATER)).toMatchObject({ status: 'pending', original_scheduled_date: '2026-12-28' });
+      Object.assign(row(LATER), { scheduled_date: null, original_scheduled_date: null });
+      await edit(at, LATER, { scheduled_date: '2026-12-30' });
+      expect(row(LATER)).toMatchObject({ status: 'pending', scheduled_date: '2026-12-30', original_scheduled_date: null });
+    });
+
+    test('one that is sent wins', async () => {
+      await edit(at, LATER, { scheduled_date: '2026-12-29', original_scheduled_date: '2026-12-01' });
+      expect(original(LATER)).toBe('2026-12-01');
+    });
+
+    test.each(['no_show', 'cancelled'])('%s, brought back by the reschedule form: a move, so it is recorded', async (status) => {
+      row(NO_SHOW).status = status;
+      const body = { scheduled_date: '2026-12-30', scheduled_time: '15:30:00', status: 'rescheduled', status_was: status, reason: 'Admin rescheduled', noshow_fee_amount: 500, noshow_fee_method: 'upi', noshow_fee_receipt_url: 'https://files.example.test/made-up.png' };
+      expect((await edit(at, NO_SHOW, body)).status).toBe(200);
+      expect(row(NO_SHOW)).toMatchObject({ status: 'rescheduled', scheduled_date: '2026-12-30', original_scheduled_date: '2026-12-08' });
+      expect(db.rows('payments').filter((p) => p.session_id === NO_SHOW)).toMatchObject([{ amount: 500 }]);
+    });
+
+    test.each(['no_show', 'cancelled', 'refund_request', 'refunded'])('%s: a date put right records nothing', async (status) => {
+      row(NO_SHOW).status = status;
+      await edit(at, NO_SHOW, { scheduled_date: '2026-12-09' });
+      await edit(at, NO_SHOW, { scheduled_date: '2026-12-10', status });
+      expect([row(NO_SHOW).scheduled_date, original(NO_SHOW)]).toEqual(['2026-12-10', null]);
+      expect((await call(finance.getSessionDetails, { params: { sessionId: NO_SHOW } })).data.session).toMatchObject({ original_scheduled_date: null });
+    });
+  });
 });
 
 test('a request of the client that is approved moves the session, with its messages', async () => {
@@ -293,7 +339,19 @@ describe('amounts as they are typed', () => {
   });
 });
 
-describe.each(['cancelled', 'refunded'])('a %s session', (status) => {
+test('an old Wix couple package from the finance address: its shown part does not replace the price', async () => {
+  db.load({ ...seed.build(['couple', 'wix']), payments: [] });
+  const [first, followUp] = [1, 2].map((k) => id(`session couple ${k}`));
+  for (const s of [first, followUp]) {
+    expect(await details(s)).toMatchObject({ session_amount: 1500, doctor_wallet: 900 });
+    expect((await edit('/api/finance', s, { price: 1500, notes: 'a note' })).status).toBe(200);
+  }
+  expect([row(first).price, row(followUp).price]).toEqual([4500, 0]);
+  await edit('/api/finance', first, { price: 4200 });
+  expect(row(first).price).toBe(4200);
+});
+
+describe.each(['cancelled', 'canceled', 'refunded'])('a %s session', (status) => {
   beforeEach(() => { row(HELD).status = status; });
   const payOut = () => db.table('commission_history').push({ id: id('old'), session_id: HELD, psychologist_id: GAURI, session_amount: 1000, commission_amount: 400, payment_status: 'paid', notes: null });
 

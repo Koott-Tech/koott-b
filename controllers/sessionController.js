@@ -892,7 +892,7 @@ const getAllSessions = async (req, res) => {
     const commRowsP = commPageIds.length
       ? early(supabaseAdmin
         .from('commission_history')
-        .select('session_id, commission_amount, company_revenue, net_company_revenue')
+        .select('session_id, psychologist_id, payment_status, commission_amount, company_revenue, net_company_revenue')
         .in('session_id', commPageIds))
       : null;
     const transferredIdsEarly = Array.from(new Set(
@@ -916,9 +916,10 @@ const getAllSessions = async (req, res) => {
       if (pageIds.length) {
         const { data: commRows, error: commErr } = await late(commRowsP);
         if (!commErr && commRows?.length) {
-          const bySession = new Map(commRows.map((c) => [c.session_id, c]));
+          // Not an unpaid row that is still another therapist's (services/financeMoney.js).
+          const { rowCounts } = require('../services/financeMoney');
           for (const s of paginatedSessions) {
-            const c = s?.id && bySession.get(s.id);
+            const c = s?.id && commRows.find((r) => r.session_id === s.id && rowCounts(s, r));
             if (c) {
               s.commission_amount = c.commission_amount ?? 0;
               s.company_revenue = c.company_revenue ?? 0;
@@ -2874,7 +2875,7 @@ async function transferSession(req, res) {
     const { data: updatedSession, error: updateErr } = await (move ? move.onlyIfUnchanged(saving) : saving)
       .select('*')
       .maybeSingle();
-    if (move && !updatedSession) { await move.undo(); await dropNewMeeting(); }
+    if (move && !updatedSession) await dropNewMeeting();
     if (!updateErr && !updatedSession) return refuseChanged(res);
 
     if (updateErr) {
@@ -2882,6 +2883,7 @@ async function transferSession(req, res) {
       return res.status(500).json(errorResponse(publicMessage(updateErr)));
     }
 
+    if (move) await move.finish();
     console.log('✅ [transferSession] Session transferred to psychologist:', new_psychologist_id);
 
     // Record optional differential payment (transfer fee) if provided

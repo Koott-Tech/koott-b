@@ -1,0 +1,125 @@
+-- Commission rows to look at before the first payout (story 5.5).
+--
+-- Too high: the therapist's amount on an unpaid commission row is more than one and a half times
+-- that therapist's usual rate for such a session.
+--
+-- It reads only, and the connection it ran on stays read only. Run the whole file on the database
+-- that Mark as paid will work on. No names, emails or phone numbers come out.
+--
+--   session_date, session_id   the session, completed or a no-show, so Mark as paid would pay it
+--   amount_stored              the therapist's amount on the row: session amount less Koott's share
+--   usual_rate                 what the therapist's rate sheet gives for such a session today
+--   new_api_pays               what the new Mark as paid would pay for it, to the paisa
+--   note                       what this list cannot tell apart, for finance to decide:
+--     typed by hand            finance entered this amount, so it may be meant
+--     no usual rate            the rate sheet gives nothing to compare with: every such row is listed
+--     rate changed since       the rate sheet is newer than the session, so the old rate may be right
+--
+-- Not listed: a row up to one and a half times the rate, one that is already paid, and one of a
+-- cancelled, refunded or coming session. To correct one: edit the amounts in Finance.
+--
+-- The rules are those of utils/sessionCommission.js and services/financeMoney.js. When they change,
+-- this changes too: run.js (part tooHigh) compares new_api_pays with the API's own answer.
+set default_transaction_read_only = on;
+set transaction read only;
+
+with plan as (
+  select id, session_count, package_type ~* 'couple|cpl' as is_couple from public.packages
+), typed as (
+  -- Of the old Wix booking only what kind it was. A database without that column has none.
+  select s.id, s.client_id, s.psychologist_id, s.package_id, s.package_group_id, s.scheduled_date, s.created_at,
+    lower(coalesce(s.status, '')) as status, lower(coalesce(s.session_type, '')) as kind, coalesce(s.price, 0) as price,
+    s.session_count, s.package_session_number, s.therapist_commission,
+    concat_ws(' ', to_jsonb(s) -> 'wix_payload' ->> 'bookingType', to_jsonb(s) -> 'wix_payload' ->> 'booking_type', to_jsonb(s) -> 'wix_payload' ->> 'session_type') ~* 'couple|cpl' as wix_couple
+  from public.sessions s
+), session as (
+  select t.*, p.is_package,
+    case when t.package_group_id is not null then 'g:' || t.package_group_id
+         when t.package_id is not null and t.client_id is not null then 'p:' || t.client_id || '|' || t.package_id end as purchase
+  from typed t
+  cross join lateral (select coalesce(t.session_count, 1) > 1 or t.kind like '%package%' or (t.package_id is not null and t.kind = '') as is_package) p
+), first_ever as (
+  -- A client's earliest session that was not cancelled; clients from the old contact lists have none.
+  select distinct on (s.client_id) s.id, case when s.is_package then s.purchase end as purchase
+  from session s left join public.clients c on c.id = s.client_id
+  where s.client_id is not null and s.kind <> 'free_assessment'
+    and s.status in ('booked', 'pending', 'completed', 'rescheduled', 'reschedule_requested', 'no_show', 'noshow', 'refunded')
+    and (c.created_at is null or c.created_at >= '2025-06-01T00:00:00Z')
+  order by s.client_id, s.created_at, s.id
+), wix_purchase as (
+  select distinct purchase from session where wix_couple and is_package and purchase is not null
+), sheet as (
+  select distinct on (d.psychologist_id) d.psychologist_id, d.effective_from::date as since,
+    d.doctor_commission_first_session as first_rate, d.doctor_commission_followup as followup_rate, d.doctor_commission_individual as couple_rate,
+    d.doctor_commission_first_session_package as first_package, d.doctor_commission_followup_package as followup_package,
+    d.commission_amount_individual as koott_individual, d.commission_amount_package as koott_package, therapist.amounts as therapist, koott.amounts as koott
+  from public.doctor_commissions d
+  cross join lateral (select coalesce(jsonb_object_agg(key, substring(value from '^\s*(-?[0-9]+\.?[0-9]*)')::numeric), '{}') as amounts
+    from jsonb_each_text(case when jsonb_typeof(d.doctor_commission_packages) = 'object' then d.doctor_commission_packages else '{}' end)) therapist
+  cross join lateral (select coalesce(jsonb_object_agg(key, substring(value from '^\s*(-?[0-9]+\.?[0-9]*)')::numeric), '{}') as amounts
+    from jsonb_each_text(case when jsonb_typeof(d.commission_amounts) = 'object' then d.commission_amounts else '{}' end)) koott
+  where d.psychologist_id is not null
+  order by d.psychologist_id, (d.is_active is not false) desc, d.effective_from desc nulls last, d.created_at desc nulls last, d.id
+), ledger as (
+  -- The row that counts: the paid one, else the one of the therapist the session is under now.
+  select distinct on (h.session_id) h.session_id, h.session_amount, coalesce(h.commission_amount, 0) as koott, coalesce(h.notes, '') as notes,
+    lower(coalesce(h.payment_status, '')) = 'paid' as is_paid, h.psychologist_id is null or h.psychologist_id = s.psychologist_id as is_theirs
+  from public.commission_history h join session s on s.id = h.session_id
+  order by h.session_id, (lower(coalesce(h.payment_status, '')) = 'paid') desc, (h.psychologist_id is null or h.psychologist_id = s.psychologist_id) desc, h.id
+), due as (
+  select s.id, s.scheduled_date, s.price, s.is_package, s.therapist_commission, h.koott as koott_stored, h.notes like '%MANUAL_COMMISSION_EDIT%' as by_hand, d.*,
+    case when h.session_amount = 0 and h.notes not like '%MANUAL_COMMISSION_EDIT%' then null else h.session_amount end as amount,
+    s.kind ~ 'couple|cpl' or s.wix_couple or (s.is_package and (coalesce(p.is_couple, false) or w.purchase is not null)) as is_couple,
+    greatest(1, coalesce(nullif(s.session_count, 0), case when s.is_package then p.session_count end, 1)) as n,
+    coalesce(nullif(s.package_session_number, 0), 1) <= 1 as is_number_one,
+    case when h.notes ~ '\|SEQ:first' then true when h.notes ~ '\|SEQ:followup' then false
+         when s.is_package and s.purchase is not null then exists (select 1 from first_ever f where f.purchase = s.purchase)
+         else exists (select 1 from first_ever f where f.id = s.id) end as is_first
+  from session s
+  join ledger h on h.session_id = s.id and h.is_theirs and not h.is_paid
+  left join plan p on p.id = s.package_id
+  left join wix_purchase w on w.purchase = s.purchase
+  left join sheet d on d.psychologist_id = s.psychologist_id
+  where s.status in ('completed', 'no_show', 'noshow') and s.kind <> 'free_assessment'
+), totals as (
+  select due.*,
+    coalesce((therapist ->> 'couple_session')::numeric, (therapist ->> 'cpl_session')::numeric, couple_rate) as per_couple,
+    coalesce((therapist ->> (own || '_first_session'))::numeric, (therapist ->> (plain || '_first_session'))::numeric, first_package) as first_total,
+    coalesce((therapist ->> (own || '_followup'))::numeric, (therapist ->> (plain || '_followup'))::numeric, followup_package) as followup_total,
+    coalesce((koott ->> own)::numeric, (koott ->> plain)::numeric, (koott ->> 'package')::numeric, koott_package, 0) as koott_total,
+    coalesce((koott ->> 'individual')::numeric, koott_individual, 0) as koott_single
+  from due cross join lateral (select 'package_' || n as plain, case when is_couple then 'couple_' else '' end || 'package_' || n as own) names
+), rated as (
+  select totals.*,
+    case
+      when psychologist_id is null then 0
+      when is_package and n > 1 and followup_total > 0 and first_total > 0 and split >= 0 then round(split)
+      when is_package and coalesce(set_total, 0) > 0 then round(set_total / n)
+      when is_package and is_couple and per_couple > 0 then round(per_couple)
+      when is_package then round(greatest(0, case when price > 0 then price - koott_total else 0 end) / n)
+      when is_couple and per_couple > 0 then per_couple
+      when single > 0 then single
+      else greatest(0, price - koott_single)
+    end as rate
+  from totals cross join lateral (select
+    case when is_first and is_number_one then first_total - followup_total / n * (n - 1) else followup_total / n end as split,
+    case when is_first then coalesce(first_total, followup_total) else coalesce(followup_total, first_total) end as set_total,
+    case when is_first then coalesce(nullif(first_rate, 0), followup_rate) else coalesce(nullif(followup_rate, 0), first_rate) end as single) x
+), paid as (
+  select rated.*, greatest(0, round(coalesce(amount, case when is_package then 0 else price end) - koott_stored, 2)) as amount_stored,
+    case
+      -- The row says nothing: the amount on the booking counts, else the rate.
+      when (amount is null and is_package and price > 0) or (not by_hand and coalesce(amount, 0) <= 0 and koott_stored = 0 and price <= 0) then
+        case when therapist_commission > 0 then round(therapist_commission)
+             when is_package or (is_couple and per_couple > 0) then rate
+             else least(rate, greatest(0, price)) end
+      when coalesce(amount, price) > 0 and not is_package and not by_hand then greatest(0, round(coalesce(amount, price) - greatest(0, koott_stored), 2))
+      else greatest(0, round(coalesce(amount, price) - koott_stored, 2))
+    end as new_api_pays
+  from rated
+)
+select scheduled_date as session_date, id as session_id, amount_stored, rate as usual_rate, new_api_pays,
+  concat_ws(', ', case when by_hand then 'typed by hand' end, case when rate <= 0 then 'no usual rate' end, case when since > scheduled_date then 'rate changed since' end) as note
+from paid
+where amount_stored > 1.5 * rate
+order by scheduled_date, id;

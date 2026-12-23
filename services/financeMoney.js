@@ -31,7 +31,7 @@ const { supabaseAdmin } = require('../config/supabase');
 const { fetchAll, fetchAllByIds } = require('../utils/fetchAll');
 const {
   computeSessionDoctorWallet, resolveFirstSessionFlags, isPackageSessionLike, isCoupleSession,
-  markCoupleSessions, isManualCommission, isPaidCommission, isEmptyRow, COUPLE,
+  markCoupleSessions, isManualCommission, isPaidCommission, isEmptyRow, storedAmount, COUPLE,
 } = require('../utils/sessionCommission');
 
 /** Work done, so the therapist is owed for it: held, or the client did not show up. */
@@ -211,7 +211,8 @@ async function loadSessionMoney(input) {
   const line = (s) => {
     const row = historyOf(s);
     const share = therapist(s);
-    const kept = row && (isPaidCommission(row) || isManualCommission(row));
+    const stored = storedAmount(row); // ₹0 is an amount, nothing stored is not
+    const kept = stored !== null && (isPaidCommission(row) || isManualCommission(row));
     if (!kept && isPackageSessionLike(s) && (parseInt(s.session_count, 10) || 1) > 1) {
       // A row that already spreads the package (production saves them so) stays as it is, also at a
       // loss; one with the whole price on one session, or without an amount, is spread now.
@@ -223,7 +224,7 @@ async function loadSessionMoney(input) {
       }
     }
     if (row) {
-      const amount = num(row.session_amount) || (kept ? 0 : num(s.price) || share);
+      const amount = stored ?? (num(s.price) || share);
       return { amount: r2(amount), therapist: share, koott: r2(amount - share) };
     }
     const amount = num(s.price) || share;

@@ -13,6 +13,8 @@
  *   · an update without any value changes nothing and answers no row
  *   · every update of a session gives it a new updated_at, to the microsecond, as the trigger does.
  *     After db.withoutTrigger() it keeps what the code writes
+ *   · db.oneRowASession() adds the unique key on commission_history.session_id that koott-b's own
+ *     migrations have and production's database has not: a second row fails with 23505
  *   · settle_therapist_payout (migration 0061) runs whole or not at all. The SQL itself is
  *     checked on a real Postgres: scripts/finance-check/run.js
  *
@@ -20,6 +22,7 @@
  *   const db = require('./support/pagedDatabase.cjs');
  *   db.load({ sessions: [...] });
  *   db.fail({ table: 'sessions', on: 2 });     the second read of sessions fails
+ *   db.interrupt(5, what);                     before the fifth request, first do `what`
  *   db.requests                                every request made
  */
 const crypto = require('crypto');
@@ -32,6 +35,16 @@ const requests = [];
 const missingColumns = {};
 const missingTables = new Set();
 const missingFunctions = new Set();
+let hook = null;
+/** Before request number `on` from now, first do `what`; its own requests are not counted. */
+const interrupt = (on, what) => { hook = { on, what, seen: 0 }; return hook; };
+async function gate() {
+  if (!hook || hook.fired) return;
+  hook.seen += 1;
+  if (hook.seen !== hook.on) return;
+  hook.fired = true;
+  await hook.what();
+}
 const clone = (v) => (v === undefined ? v : JSON.parse(JSON.stringify(v)));
 const table = (name) => (tables[name] = tables[name] || []);
 
@@ -39,6 +52,8 @@ function load(seed = {}) {
   tables = Object.fromEntries(Object.entries(seed).map(([name, rows]) => [name, rows.map((r) => ({ ...r }))]));
   failing = [];
   trigger = true;
+  uniqueLedger = false;
+  hook = null;
   requests.length = 0;
   Object.keys(missingColumns).forEach((k) => delete missingColumns[k]);
   missingTables.clear();
@@ -109,6 +124,8 @@ const moment = (v) => Date.parse(v) + Number(`0.${(/\.\d{3}(\d{1,3})/.exec(v) ||
 let tick = 0;
 let trigger = true;
 const withoutTrigger = () => { trigger = false; };
+let uniqueLedger = false;
+const oneRowASession = () => { uniqueLedger = true; };
 const stampNow = () => { tick = (tick + 1) % 1000; return new Date().toISOString().replace('Z', `${String(tick).padStart(3, '0')}+00:00`); };
 const comparable = (a, b) => {
   if (typeof a === 'number' || typeof b === 'number') return [Number(a), Number(b)];
@@ -176,7 +193,7 @@ function builder(name) {
   q.update = (payload) => { st.op = 'update'; st.payload = payload; return q; };
   q.upsert = (payload, opts = {}) => { st.op = 'upsert'; st.payload = payload; st.onConflict = opts.onConflict || 'id'; return q; };
   q.delete = () => { st.op = 'delete'; return q; };
-  const answer = () => new Promise((resolve) => { setImmediate(() => { try { resolve(run(name, st)); } catch (error) { resolve({ data: null, count: null, error: { code: error.code || 'TEST', message: error.message } }); } }); });
+  const answer = () => gate().then(() => new Promise((resolve) => { setImmediate(() => { try { resolve(run(name, st)); } catch (error) { resolve({ data: null, count: null, error: { code: error.code || 'TEST', message: error.message } }); } }); }));
   q.then = (ok, no) => answer().then(ok, no);
   q.catch = (no) => answer().catch(no);
   return q;
@@ -218,6 +235,9 @@ function run(name, st) {
   const rows = table(name);
   let hits;
   if (st.op === 'insert' || st.op === 'upsert') {
+    if (st.op === 'insert' && uniqueLedger && name === 'commission_history' && [st.payload].flat().some((p) => rows.some((r) => r.session_id === p.session_id))) {
+      return { data: null, count: null, error: { code: '23505', message: 'duplicate key value violates unique constraint "commission_history_session_uniq"' } };
+    }
     const keys = String(st.onConflict || '').split(',').filter(Boolean);
     hits = (Array.isArray(st.payload) ? st.payload : [st.payload]).map((item) => {
       const held = st.op === 'upsert' && rows.find((r) => keys.every((k) => String(r[k]) === String(item[k])));
@@ -300,6 +320,7 @@ const FUNCTIONS = {
   },
 };
 async function rpc(fn, args = {}) {
+  await gate();
   const request = { table: `rpc:${fn}`, op: 'rpc', payload: clone(args), filters: [] };
   requests.push(request);
   await new Promise(setImmediate);
@@ -312,4 +333,4 @@ async function rpc(fn, args = {}) {
 const client = { from: builder, rpc };
 const mockModule = () => ({ ...client, supabase: client, supabaseAdmin: client });
 
-module.exports = { load, fail, withoutTrigger, requests, rows: (name) => clone(table(name)), table, missingColumns, missingTables, missingFunctions, mockModule };
+module.exports = { load, fail, withoutTrigger, oneRowASession, interrupt, requests, rows: (name) => clone(table(name)), table, missingColumns, missingTables, missingFunctions, mockModule };

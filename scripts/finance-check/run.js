@@ -9,7 +9,7 @@
  * It starts containers of its own (project koott-fin-check, from deploy/local-aws, 127.0.0.1 only)
  * and removes them and their volume at the end, pass or fail. The rows are seed.js, made up.
  * With table-file, October's figure on every screen is written there. FINANCE_CHECK_ONLY=settling,moving
- * runs those parts alone (totals, smallCases, settling, moving, editing, likeProduction). Exit 0 when all pass.
+ * runs those parts alone (totals, smallCases, settling, moving, boundaries, editing, tooHigh, likeProduction). Exit 0 when all pass.
  */
 const fs = require('fs');
 const os = require('os');
@@ -320,16 +320,17 @@ async function moving() {
   // Also on a database whose sessions have no updated_at trigger: production's structure lists none.
   for (const [handler, trigger] of [['transfer', true], ['edit', true], ['transfer', false]]) {
     if (!trigger) { await db.query('alter table public.sessions disable trigger trg_sessions_updated_at'); console.log('     without the updated_at trigger'); }
-    // The move has looked (not paid) and waits in its delete of Gauri's ₹900 row; she is paid
-    // meanwhile. Her payout takes the row lock after it, finds the row gone and marks nothing.
+    // The move has looked (not paid) and is inside its save of the session; Gauri is paid
+    // meanwhile. Her payout still reads the session as hers, waits for the lock, finds it moved and
+    // marks nothing.
     await fill(['noshow', 'package']);
     await koottB([byHand]);
     const before = await now();
     check(`${handler}: the time of the last change has its microseconds`, /\.\d{4,6}\+/.test(before.stamp), true);
-    await hold('commission_history', 'before delete', 3000);
+    await hold('sessions', 'before update', 3000);
     let at = Date.now() + 4000;
     let [moved, paid] = await Promise.all([koottB([ask(handler)], { at }), koottB([mark(GAURI, DEC)], { at: at + 1200 })]);
-    await release('commission_history');
+    await release('sessions');
     let after = await now();
     check(`${handler} first, the payout during it: one of them, and nobody is paid twice`, [moved.move.status, paid.mark.status, paid.mark.body.code, after.therapist === INDU, after.rows, (await payouts()).length], [200, 409, 'PAYOUT_CHANGED', true, null, 0]);
     const later = await koottB([mark(INDU, DEC)]);
@@ -363,6 +364,138 @@ async function moving() {
     const how = `move ${moved.move.status}, payout ${paid.mark.status}`;
     seen[how] = (seen[how] || 0) + 1;
     check(`at the same moment, round ${round + 1}: ${how}`, right || { moved: moved.move, paid: paid.mark.body, s }, true);
+  }
+}
+
+/**
+ * A payout, a move and a typed amount, the second let in before every call to the database that the
+ * first one makes. On koott-b's own database, and as production's: without the updated_at trigger
+ * and without the unique key on commission_history.session_id.
+ */
+async function boundaries() {
+  const [GAURI, FARAH] = ['Gauri', 'Farah'].map((n) => id(`therapist ${n}`));
+  const MOST = 45; // more calls than any of them makes
+  const TYPED = [0, 633.33, 900];
+  const pay = (who) => ['markPayoutAsPaid', { body: { psychologist_id: who, sessionIds: ['$S'] } }];
+  const type = (wallet) => ['updateSessionCommission', { params: { sessionId: '$S' }, body: { session_amount: 1000, commission_amount: Math.round((1000 - wallet) * 100) / 100 } }];
+  const MOVES = {
+    transfer: ['transfer', { params: { sessionId: '$S' }, body: { new_psychologist_id: FARAH } }],
+    edit: ['edit', { params: { sessionId: '$S' }, body: { psychologist_id: FARAH } }],
+  };
+  // [name, the amount typed before, outer, inner, the amounts either may leave behind for Gauri]
+  const cases = [
+    ...Object.entries(MOVES).flatMap(([name, move]) => TYPED.flatMap((w) => [
+      [`${name}, Gauri's payout in between, ₹${w} typed`, w, move, pay(GAURI), [w]],
+      [`${name}, Farah's payout in between, ₹${w} typed`, w, move, pay(FARAH), [w]],
+      [`Gauri's payout, ${name} in between, ₹${w} typed`, w, pay(GAURI), move, [w]],
+    ])),
+    ...TYPED.flatMap((w) => [
+      [`₹${w} typed, Gauri's payout in between`, 500, type(w), pay(GAURI), [500, w]],
+      [`Gauri's payout, ₹${w} typed in between`, 500, pay(GAURI), type(w), [500, w]],
+      [`₹${w} typed, a transfer in between`, 500, type(w), MOVES.transfer, [500, w]],
+      [`₹${w} typed for the first time, a payout in between`, null, type(w), pay(GAURI), [600, w]],
+      [`₹${w} typed, ₹450 typed in between`, 500, type(w), type(450), [450, w]],
+    ]),
+  ];
+  const keyOf = (c, k) => id(`session between ${c} ${k}`);
+  for (const likeProd of [false, true]) {
+    if (likeProd) {
+      await db.query('alter table public.sessions disable trigger trg_sessions_updated_at');
+      await db.query('drop index public.commission_history_session_uniq');
+    }
+    const where = likeProd ? 'as production' : "koott-b's own";
+    await fill(['noshow'], (rows) => {
+      const farah = { id: FARAH, first_name: 'Farah', last_name: 'Other', email: 'farah@therapist.example.test', is_active: true };
+      rows.psychologists.push(farah);
+      rows.doctor_commissions.push(seed.rate(farah, { ...seed.SINGLE, doctor_commission_first_session: 700, doctor_commission_followup: 700 }));
+      cases.forEach(([, before], c) => Array.from({ length: MOST }, (_, k) => k).forEach((k) => {
+        // A time of day each, so that no two overlap when they move to Farah.
+        const minute = c * MOST + k;
+        const s = seed.session(`between ${c} ${k}`, { psychologist_id: GAURI, client_id: id('client noshow'), ...seed.on(`2026-12-${String(1 + Math.floor(minute / 24)).padStart(2, '0')}`), scheduled_time: `${String(minute % 24).padStart(2, '0')}:00:00` });
+        if (minute >= 24 * 19) Object.assign(s, seed.on(`2025-${String(1 + Math.floor((minute - 456) / 672)).padStart(2, '0')}-${String(1 + (Math.floor((minute - 456) / 24) % 28)).padStart(2, '0')}`), { scheduled_time: `${String(minute % 24).padStart(2, '0')}:00:00` });
+        rows.sessions.push(s);
+        if (before !== null) rows.commission_history.push({ id: id(`ledger ${s.id}`), session_id: s.id, psychologist_id: GAURI, payment_id: null, session_amount: 1000, commission_amount: 1000 - before, company_revenue: null, net_company_revenue: null, payment_status: 'pending', session_date: null, notes: 'MANUAL_COMMISSION_EDIT', created_at: s.created_at });
+      }));
+    });
+    // Two processes, each with half of the cases: no two cases share a session.
+    const halves = await Promise.all([0, 1].map((half) => koottB(cases.map(([name, , outer, inner], c) => [name, 'between', { outer, inner, sessions: Array.from({ length: MOST }, (_, k) => keyOf(c, k)) }]).filter((_, c) => c % 2 === half))));
+    const all = Object.assign({}, ...halves);
+    const state = async () => new Map((await db.query(`select s.id, s.psychologist_id as therapist, coalesce((select json_agg(json_build_array(h.psychologist_id, h.payment_status, (h.session_amount - h.commission_amount)::float)) from public.commission_history h where h.session_id = s.id), '[]') as rows from public.sessions s`)).rows.map((r) => [r.id, r]));
+    const after = await state();
+    // Whoever is still owed is paid now, to see that nothing is in the way and what it comes to.
+    const open = cases.flatMap(([name]) => all[name].answers.map((a) => a.session)).filter((s) => !after.get(s).rows.some((r) => r[1] === 'paid'));
+    const late = await koottB(open.map((s) => { const [handler, request] = pay(after.get(s).therapist); return [s, handler, JSON.parse(JSON.stringify(request).replaceAll('$S', s))]; }));
+    const end = await state();
+    let calls = 0;
+    for (const [name, , outer, inner, amounts] of cases) {
+      const wrong = [];
+      all[name].answers.forEach((a, k) => {
+        const [was, is] = [after.get(a.session), end.get(a.session)];
+        const asked = [[outer, a.outer], [inner, a.inner]];
+        const ok = (handler) => asked.some(([request, answer]) => request[0] === handler && answer.status === 200);
+        const moves = asked.filter(([request]) => ['transfer', 'edit'].includes(request[0]));
+        const paid = is.rows.filter((r) => r[1] === 'paid');
+        const typedNow = asked.filter(([request, answer]) => request[0] === 'updateSessionCommission' && answer.status === 200).map(([request]) => Math.round((1000 - request[1].body.commission_amount) * 100) / 100);
+        const allowed = is.therapist === FARAH ? [700, ...typedNow] : (typedNow.length ? typedNow : amounts.slice(0, 1));
+        const problems = [
+          asked.every(([, answer]) => [200, 409].includes(answer.status) || answer.body.code === 'NOTHING_TO_PAY') || 'an answer other than 200, 409 or nothing to pay',
+          asked.every(([, answer]) => answer.status === 200 || ['SESSION_CHANGED', 'SESSION_PAID_OUT', 'PAYOUT_CHANGED', 'ALREADY_PAID', 'NOTHING_TO_PAY'].includes(answer.body.code)) || 'a refusal without a code',
+          asked.some(([, answer]) => answer.status === 200) || 'both refused',
+          (moves.length ? (was.therapist === FARAH) === moves.some(([, answer]) => answer.status === 200) : was.therapist === GAURI) || 'the move is not what was answered',
+          (was.rows.some((r) => r[1] === 'paid')) === ok('markPayoutAsPaid') || 'the payout is not what was answered',
+          (ok('markPayoutAsPaid') || late[a.session].status === 200) || 'a later payout is refused',
+          paid.length === 1 || 'not paid once',
+          paid[0]?.[0] === is.therapist || 'someone else was paid',
+          allowed.includes(paid[0]?.[2]) || `paid ₹${paid[0]?.[2]}, not one of ${allowed}`,
+          is.rows.filter((r) => r[0] === is.therapist).length === 1 || 'two rows for one therapist',
+        ].filter((p) => p !== true);
+        if (problems.length) wrong.push([k + 1, a.outer.status, a.outer.body.code, a.inner.status, a.inner.body.code, ...problems]);
+      });
+      calls += all[name].answers.length;
+      check(`${where}: ${name}, at each of ${all[name].answers.length} calls`, [all[name].answers.length > 5, wrong], [true, []]);
+    }
+    console.log(`     ${calls} times one inside the other`);
+  }
+
+  // Deleting the last therapist's row fails after the session has moved.
+  for (const likeProd of [true, false]) {
+    if (!likeProd) {
+      await db.query('truncate public.commission_history');
+      await db.query('create unique index commission_history_session_uniq on public.commission_history (session_id)');
+      await db.query('alter table public.sessions enable trigger trg_sessions_updated_at');
+    }
+    const where = likeProd ? 'as production' : "koott-b's own";
+    const S = id('session noshow completed 1');
+    const of = (request) => JSON.parse(JSON.stringify(request).replaceAll('$S', S));
+    const back = ['transfer', { params: { sessionId: S }, body: { new_psychologist_id: GAURI } }];
+    const due = (who) => ['getPendingPayouts', { query: { month: 12, year: 2026, psychologistId: who } }];
+    const rows = async () => (await db.query('select psychologist_id, payment_status, (session_amount - commission_amount)::float as share from public.commission_history where session_id = $1 order by share', [S])).rows.map(Object.values);
+    const shown = (a) => data(a).payouts.flatMap((p) => p.session_details).filter((d) => d.session_id === S).map((d) => d.doctor_wallet);
+    const refuse = async (on) => {
+      if (!on) { await db.query('drop trigger finance_check_refuse on public.commission_history'); await db.query('drop function public.finance_check_refuse()'); return; }
+      await db.query(`create function public.finance_check_refuse() returns trigger language plpgsql as $f$ begin raise exception 'made to fail'; end $f$`);
+      await db.query('create trigger finance_check_refuse before delete on public.commission_history for each row execute function public.finance_check_refuse()');
+    };
+    for (const [name, move] of Object.entries(MOVES)) for (const wallet of TYPED) {
+      await fill(['noshow'], (r) => {
+        const farah = { id: FARAH, first_name: 'Farah', last_name: 'Other', email: 'farah@therapist.example.test', is_active: true };
+        r.psychologists.push(farah);
+        r.doctor_commissions.push(seed.rate(farah, { ...seed.SINGLE, doctor_commission_first_session: 700, doctor_commission_followup: 700 }));
+      });
+      await koottB([['typed', ...of(type(wallet))]]);
+      await refuse(true);
+      let a = await koottB([['moved', ...of(move)], ['farah', ...due(FARAH)], ['gauri', ...due(GAURI)], ['back', ...back]]);
+      check(`${where}: ${name}, the row of ₹${wallet} cannot be deleted: moved, and the row counts for nobody`, [a.moved.status, shown(a.farah), shown(a.gauri), await rows()], [200, [700], [], [[GAURI, 'pending', wallet]]]);
+      check('  and it does not go back while that row would count again', [a.back.status, (await db.query('select psychologist_id from public.sessions where id = $1', [S])).rows[0].psychologist_id], [500, FARAH]);
+      await refuse(false);
+      if (wallet === 900) {
+        a = await koottB([['paid', ...of(pay(FARAH))], ['farah', 'getDoctorPayouts', { query: { status: 'completed', dateFrom: '2026-12-01', dateTo: '2026-12-31' } }]]);
+        check('  the new therapist is paid ₹700, once', [a.paid.status, data(a.paid).total_doctor_wallet, data(a.farah).payouts.map((p) => p.total_doctor_wallet), (await rows()).filter((r) => r[1] === 'paid')], [200, 700, [700], [[FARAH, 'paid', 700]]]);
+      } else {
+        a = await koottB([['back', ...back], ['gauri', ...due(GAURI)], ['paid', ...of(pay(GAURI))]]);
+        check('  back with Gauri: her rate, not the amount typed before', [a.back.status, shown(a.gauri), data(a.paid).total_doctor_wallet, await rows()], [200, [600], 600, [[GAURI, 'paid', 600]]]);
+      }
+    }
   }
 }
 
@@ -409,10 +542,105 @@ async function editing() {
   check('and one with Koott at −₹100', [data(a.raised).doctor_wallet, await ledger(id('session package 3')), (await session(id('session package 3'))).price, (await session(FIRST)).price], [1000, [{ amount: 900, koott: -100, status: 'pending' }], 0, 2700]);
   check("the therapist's amount: refused one paisa off, else saved", [a.wrong.status, a.wrong.body.code, a.right.status, await ledger(HELD)], [400, 'AMOUNTS_DO_NOT_MATCH', 200, [{ amount: 1000, koott: 265.45, status: 'pending' }]]);
 
-  await koottB([save('settled', HELD, { commission_amount: 265.45, payout_status: 'paid' })]);
+  // ₹0 typed on the session that carries the package's ₹4,500.
+  await fill(['noshow', 'package']);
+  const INDU = id('therapist Indu');
+  const due = ['due', 'getPendingPayouts', { query: { month: 12, year: 2026, psychologistId: INDU } }];
+  a = await koottB([save('zero', FIRST, { session_amount: 0, commission_amount: 0, doctor_wallet: 0 }), due, ['pay', 'markPayoutAsPaid', { body: { psychologist_id: INDU, sessionIds: [FIRST, FOLLOW_UP] } }]]);
+  check("₹0 typed on a package's first session: ₹0 is shown and paid, and the price stays", [a.zero.status, data(a.due).payouts[0].session_details.map((d) => d.doctor_wallet), data(a.pay).total_doctor_wallet, await ledger(FIRST), (await session(FIRST)).price], [200, [0, 900, 900], 900, [{ amount: 0, koott: 0, status: 'paid' }], 4500]);
+
+  await koottB([save('settled', HELD, { session_amount: 1000, commission_amount: 265.45, payout_status: 'paid' })]);
   await db.query(`update public.sessions set status = 'cancelled' where id = $1`, [HELD]);
   a = await koottB([save('paid', HELD, { commission_amount: 0, payout_status: 'paid' }), save('changed', HELD, { commission_amount: 400 }), save('back', HELD, { commission_amount: 0, payout_status: 'pending' })]);
   check('cancelled: paid and other amounts are refused, back to pending is saved', [a.paid.body.code, a.changed.body.code, a.back.status, await ledger(HELD)], ['SESSION_NOT_PAID', 'SESSION_NOT_PAID', 200, [{ amount: 1000, koott: 265.45, status: 'pending' }]]);
+}
+
+/** amounts-too-high.sql: the list for finance, and its last figure against the API's own answer. */
+async function tooHigh() {
+  const file = fs.readFileSync(path.join(__dirname, 'amounts-too-high.sql'), 'utf8');
+  const limit = 'where amount_stored > 1.5 * rate';
+  const run = async (sql) => {
+    const c = await connect();
+    try {
+      const answers = [].concat(await c.query(sql));
+      const write = await c.query('update public.sessions set price = 1 where false').catch((e) => e.code);
+      return { rows: answers[answers.length - 1].rows, write };
+    } finally { await c.end(); }
+  };
+  const KIND = {
+    single: {}, 'single with a plan': { package_id: id('plan single') }, couple: { session_type: 'Couple Session' }, 'old, without a type': { session_type: null, package_id: id('plan package') },
+    package: { session_type: 'Package Session', package_id: id('plan package'), session_count: 3 }, 'couple package': { session_type: 'Couple Package', package_id: id('plan couple'), session_count: 3 },
+  };
+  const names = {};
+  const fillRows = (withWix) => fill(['noshow', 'couple', 'package'], (rows) => {
+    const [GAURI, HEMA, INDU] = ['Gauri', 'Hema', 'Indu'].map((n) => id(`therapist ${n}`));
+    const more = [['Nora', null], ['Omana', { doctor_commission_first_session: 1250, doctor_commission_followup: 1300, doctor_commission_individual: 1500, commission_amounts: { individual: 500, package_3: 1100 }, doctor_commission_packages: { package_3_first_session: 3850, package_3_followup: 3900 } }]]
+      .map(([first, sheet]) => { const t = { id: id(`therapist ${first}`), first_name: first, last_name: 'Rows', email: `${first.toLowerCase()}@therapist.example.test`, is_active: true }; rows.psychologists.push(t); if (sheet) rows.doctor_commissions.push(seed.rate(t, sheet)); return t.id; });
+    rows.packages.push({ id: id('plan single'), psychologist_id: GAURI, name: 'Individual', package_type: 'individual', session_count: 1, price: 1000 });
+    if (withWix) seed.build(['couple', 'wix']).sessions.filter((s) => s.wix_payload).forEach((w) => { rows.sessions.find((s) => s.id === w.id).wix_payload = w.wix_payload; });
+    let n = 0;
+    const add = (name, over, row, client = 'client noshow') => {
+      n += 1;
+      const s = seed.session(`list ${n}`, { psychologist_id: GAURI, client_id: id(client), ...seed.on(`2026-12-${String(1 + (n % 19)).padStart(2, '0')}`), ...over });
+      rows.sessions.push(s);
+      if (name) names[s.id] = name;
+      if (row) rows.commission_history.push({ id: id(`ledger list ${n}`), session_id: s.id, psychologist_id: s.psychologist_id, payment_id: null, session_amount: 1000, commission_amount: 400, company_revenue: null, net_company_revenue: null, payment_status: 'pending', session_date: null, notes: null, created_at: s.created_at, ...row });
+    };
+    const HAND = { notes: 'MANUAL_COMMISSION_EDIT' };
+    const PART = { ...KIND.package, psychologist_id: INDU };
+    // To be listed.
+    add('₹3,850 on a ₹1,000 session', KIND['single with a plan'], { commission_amount: -2850 });
+    add('the same, typed by hand', {}, { commission_amount: -2850, ...HAND });
+    add('a whole package on one session', { ...PART, price: 4500, package_session_number: 1, package_group_id: id('purchase whole') }, { session_amount: 4500, commission_amount: 1800 });
+    add('no rate sheet', { psychologist_id: more[0] }, {});
+    add('₹3,850 on an old sheet', { ...seed.on('2025-11-10') }, { commission_amount: -2850 });
+    // Not to be listed: innocent ones …
+    add('at the rate', {}, {});
+    add('a package session at its share', { ...PART, price: 0, package_session_number: 2, package_group_id: id('purchase whole') }, { session_amount: 1500, commission_amount: 600 });
+    add('a couple rate', { ...KIND.couple, psychologist_id: more[1], price: 2000 }, { session_amount: 2000, commission_amount: 500 });
+    add('a couple package session of Wix', { ...KIND['couple package'], psychologist_id: HEMA, price: 0, package_session_number: 2, package_group_id: id('purchase couple') }, { session_amount: 1500, commission_amount: 600 });
+    add('typed by hand just above the rate', {}, { commission_amount: 350, ...HAND });
+    add('typed by hand, ₹0', {}, { session_amount: 0, commission_amount: 0, ...HAND });
+    // … and too high, but not going to be paid.
+    add('paid', {}, { commission_amount: -2850, payment_status: 'paid' });
+    ['cancelled', 'canceled', 'refunded', 'booked'].forEach((status) => add(status, { status }, { commission_amount: -2850 }));
+    add("another therapist's old row", {}, { commission_amount: -2850, psychologist_id: INDU });
+    add('an assessment', { session_type: 'free_assessment' }, { commission_amount: -2850 });
+    // Every kind of row there could be, to compare the figures.
+    let turn = 0;
+    for (const kind of Object.values(KIND)) for (const psychologist_id of [GAURI, HEMA, INDU, more[0], more[1]]) for (const price of [0, 500, 4500]) for (const [session_amount, commission_amount] of [[0, 0], [0, -900], [0, 400], [null, 400], [null, null], [500, 600], [1500, 600], [4500, 600.55], [633.33, -100.01]]) {
+      turn += 1;
+      add(null, { ...kind, psychologist_id, price, package_session_number: 1 + (turn % 3), therapist_commission: turn % 4 ? null : 777, status: turn % 7 ? 'completed' : 'no_show', package_group_id: kind.package_id && turn % 5 ? id(`purchase list ${turn % 11}`) : null, ...(turn % 13 ? {} : { session_count: null }) },
+        { session_amount, commission_amount, notes: [null, null, 'MANUAL_COMMISSION_EDIT', 'MANUAL_COMMISSION_EDIT|SEQ:first', 'MANUAL_COMMISSION_EDIT|SEQ:followup'][turn % 5], ...(turn % 6 ? {} : { psychologist_id: null }) }, ['client noshow', 'client couple', 'client package'][turn % 3]);
+    }
+  });
+  const compare = async (what) => {
+    const { rows } = await run(file.replace(limit, 'where true'));
+    const a = await koottB(['Gauri', 'Hema', 'Indu', 'Nora', 'Omana'].flatMap((n) => [[12, 2026], [11, 2025]].map(([month, year]) => [`${n} ${year}`, 'getPendingPayouts', { query: { month, year, psychologistId: id(`therapist ${n}`) } }])));
+    const pays = new Map(Object.values(a).flatMap((x) => data(x).payouts).flatMap((p) => p.session_details).map((d) => [d.session_id, d.doctor_wallet]));
+    const other = rows.filter((r) => Number(r.new_api_pays) !== pays.get(r.session_id));
+    check(`${what}: what the API pays, for each of ${rows.length} rows`, [rows.length > 780, other.length, other.slice(0, 4).map((r) => ({ ...r, api: pays.get(r.session_id) }))], [true, 0, []]);
+  };
+
+  await fillRows(false);
+  await compare('without the Wix data');
+  if (!(await db.query(`select 1 from information_schema.columns where table_schema = 'public' and table_name = 'sessions' and column_name = 'wix_payload'`)).rows.length) {
+    await db.query('alter table public.sessions add column wix_payload jsonb');
+    await db.query(`notify pgrst, 'reload schema'`);
+    await new Promise((r) => { setTimeout(r, 1500); });
+  }
+  await fillRows(true);
+  await compare('with it');
+  check('the limit is the one line that was taken out for that', file.split(limit).length, 2);
+  const { rows, write } = await run(file);
+  const named = rows.filter((r) => names[r.session_id]);
+  named.forEach((r) => console.log(`     ${names[r.session_id].padEnd(32)} stored ${r.amount_stored}, rate ${r.usual_rate}, the new API pays ${r.new_api_pays}${r.note ? ` (${r.note})` : ''}`));
+  const list = Object.fromEntries(named.map((r) => [names[r.session_id], [r.amount_stored, r.usual_rate, r.new_api_pays].map(Number).concat(r.note)]));
+  check('the list', Object.fromEntries(Object.entries(list).sort()), Object.fromEntries(Object.entries({
+    '₹3,850 on a ₹1,000 session': [3850, 600, 1000, ''], 'the same, typed by hand': [3850, 600, 3850, 'typed by hand'], 'a whole package on one session': [2700, 900, 2700, ''],
+    'no rate sheet': [600, 0, 600, 'no usual rate'], '₹3,850 on an old sheet': [3850, 600, 1000, 'rate changed since'],
+  }).sort()));
+  check('its columns, and that its connection cannot write', [Object.keys(rows[0]), write], [['session_date', 'session_id', 'amount_stored', 'usual_rate', 'new_api_pays', 'note'], '25006']);
 }
 
 /** As production's: no unique key on session_id, no session date or company revenue on the rows. */
@@ -434,7 +662,7 @@ async function main() {
     settings = stack.start(CHECK, quiet);
     db = await connect();
     await db.query('set role koott_owner');
-    const parts = { totals: () => totals(tableFile), smallCases, settling, moving, editing, likeProduction };
+    const parts = { totals: () => totals(tableFile), smallCases, settling, moving, boundaries, editing, tooHigh, likeProduction };
     const only = process.env.FINANCE_CHECK_ONLY;
     for (const [name, part] of Object.entries(parts)) if (!only || only.split(',').includes(name)) await part();
   } finally {

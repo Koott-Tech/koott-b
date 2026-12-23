@@ -125,10 +125,11 @@ describe('a row not yet paid of another therapist', () => {
     expect(done.map((p) => [p.psychologist.first_name, p.total_doctor_wallet])).toEqual([['Gauri', 600]]);
   });
 
-  test('a row that was paid stays with who was paid, also when its amount is corrected', async () => {
+  test('a row that was paid stays with who was paid, and as it is', async () => {
     db.table('commission_history')[0].payment_status = 'paid';
-    expect((await save(HELD, { session_amount: 1000, commission_amount: 300 })).status).toBe(200);
-    expect(ledger(HELD)).toMatchObject([{ psychologist_id: INDU, commission_amount: 300 }]);
+    const before = ledger(HELD);
+    expect(await save(HELD, { session_amount: 1000, commission_amount: 300 })).toMatchObject({ status: 409, code: 'SESSION_PAID_OUT', message: "This session was already paid out to Indu Package, so its amounts can't be changed." });
+    expect(ledger(HELD)).toEqual(before);
   });
 
   test('beside a row of their own, theirs counts', async () => {
@@ -179,6 +180,58 @@ describe('nobody gets less than ₹0 by typing', () => {
     expect(ledger(HELD)).toMatchObject([{ session_amount: 1000, commission_amount: 1000 }]);
     db.load(rows);
     expect((await save(HELD, { commission_amount: 400 })).data).toMatchObject({ session_amount: 1000, doctor_wallet: 600 });
+    await agree(GAURI, HELD, [1000, 600, 400]);
+  });
+});
+
+describe('₹0 is an amount', () => {
+  const [FIRST, SECOND, THIRD] = [1, 2, 3].map((k) => id(`session package ${k}`));
+  const old = (sessionId, over) => db.table('commission_history').push({ id: id(`old ${sessionId}`), session_id: sessionId, psychologist_id: sessionId === HELD ? GAURI : INDU, session_amount: 0, commission_amount: 0, payment_status: 'pending', notes: null, ...over });
+  beforeEach(() => db.load(seed.build(['noshow', 'package'])));
+
+  test.each([
+    ['0 / 0 / 0', 0, 0],
+    ['0 / 1,200 / −1,200', 1200, -1200],
+  ])("typed %s on a package's first session, a follow-up and a single one: that is shown and paid, never the ₹4,500", async (_name, wallet, koott) => {
+    for (const s of [FIRST, SECOND, HELD]) {
+      db.load(seed.build(['noshow', 'package']));
+      expect(await save(s, { session_amount: 0, commission_amount: koott, doctor_wallet: wallet })).toMatchObject({ status: 200, data: { session_amount: 0, commission_amount: koott, doctor_wallet: wallet } });
+      expect(row(FIRST).price).toBe(4500);
+      await agree(s === HELD ? GAURI : INDU, s, [0, wallet, koott]);
+      const shown = await profileRow(s === HELD ? GAURI : INDU, s); // paid now, and still the same
+      expect(three(shown)).toEqual([0, wallet, koott]);
+    }
+  });
+
+  test('the others of the package keep their ₹900, and the package its price', async () => {
+    await save(FIRST, { session_amount: 0, commission_amount: 0, doctor_wallet: 0 });
+    expect(three(await profileRow(INDU, SECOND))).toEqual([1500, 900, 600]);
+    expect((await pay(INDU)).data).toMatchObject({ session_count: 3, total_doctor_wallet: 1800 });
+    expect((await call(finance.getDoctorFinanceProfile, { params: { psychologistId: INDU }, query: DEC })).data.summary.gross_revenue).toBe(4500);
+  });
+
+  // Rows the system wrote when nobody had worked the amount out.
+  test.each([
+    ["₹0 and ₹0 on a follow-up: the rate", SECOND, {}, [1500, 900, 600]],
+    ['₹0 and −₹900 on a follow-up, as production wrote them: ₹900', SECOND, { commission_amount: -900 }, [1500, 900, 600]],
+    ['₹0 and −₹850: ₹850, as it says', THIRD, { commission_amount: -850 }, null, 850],
+    ['₹0 and ₹400 on a single session: its price less ₹400', HELD, { commission_amount: 400 }, [1000, 600, 400]],
+    ['₹0 and ₹0 on a single session: the price, as before', HELD, {}, [1000, 1000, 0]],
+    ['no amount and ₹400 on a single session', HELD, { session_amount: null, commission_amount: 400 }, [1000, 600, 400]],
+    ['paid, with ₹0', HELD, { payment_status: 'paid' }, [0, 0, 0]],
+    ["no amount on a package's first session: its share, not ₹4,500", FIRST, { session_amount: null }, [1500, 900, 600]],
+    ['nor less what Koott was to keep', FIRST, { session_amount: null, commission_amount: 600 }, [1500, 900, 600]],
+    ["₹0 and ₹0 there: its share too", FIRST, {}, [1500, 900, 600]],
+    ['an amount typed for the therapist there, without one for the session', FIRST, { session_amount: null, notes: 'MANUAL_COMMISSION_EDIT' }, [1500, 900, 600]],
+  ])('an old row of %s', async (_name, s, over, want, wallet = null) => {
+    old(s, over);
+    const shown = three(await profileRow(s === HELD ? GAURI : INDU, s));
+    if (want) expect(shown).toEqual(want); else expect(shown[1]).toBe(wallet);
+    if (over.payment_status !== 'paid') await agree(s === HELD ? GAURI : INDU, s, shown);
+  });
+
+  test("₹0 for the therapist on the booking form is an empty box, not an amount: the rate", async () => {
+    row(HELD).therapist_commission = 0; // the form for a booking by hand saves 0 when nothing is typed
     await agree(GAURI, HELD, [1000, 600, 400]);
   });
 });

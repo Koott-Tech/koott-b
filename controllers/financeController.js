@@ -7,10 +7,10 @@ const { successResponse, errorResponse } = require('../utils/helpers');
 const {
   computeSessionDoctorWallet, isPackageSessionLike, isCoupleSession, markCoupleSessions, isPaidCommission, NOT_ASSESSMENT, MANUAL_COMMISSION_EDIT_TAG,
 } = require('../utils/sessionCommission');
-const { refuseChanged, nextStamp } = require('../utils/settledSession');
+const { refuseChanged, nextStamp, whoWasPaid, refusePaidAmounts, ofTherapist, unchangedSince } = require('../utils/settledSession');
 
 /** Cancelled or given back: no share for anyone. */
-const VOID_STATUSES = ['cancelled', 'refunded', 'deleted'];
+const VOID_STATUSES = ['cancelled', 'canceled', 'refunded', 'deleted'];
 const isVoid = (s) => VOID_STATUSES.includes(String(s.status || '').toLowerCase());
 /** A session's amount and shares on a row: its own part, or its price and no shares when it was given back. */
 const shownLine = (money, s) => (isVoid(s) ? { amount: parseFloat(s.price ?? s.amount ?? 0) || 0, therapist: 0, koott: 0 } : money.line(s));
@@ -850,7 +850,7 @@ const getSessionDetails = async (req, res) => {
     const { data: session, error } = await supabaseAdmin
       .from('sessions')
       .select(`
-        id, psychologist_id, client_id, source, scheduled_date, scheduled_time, status, session_type, price,
+        id, psychologist_id, client_id, source, scheduled_date, original_scheduled_date, scheduled_time, status, session_type, price,
         therapist_commission, payment_id, package_id, package_group_id, package_session_number, session_count,
         booking_created_at, created_at, updated_at,
         psychologist:psychologists!sessions_psychologist_id_fkey(id, first_name, last_name, email, phone, cover_image_url, experience_years),
@@ -1014,6 +1014,7 @@ const getSessionDetails = async (req, res) => {
         source: session.source || null,
         scheduled_date: session.scheduled_date,
         scheduled_time: session.scheduled_time,
+        original_scheduled_date: session.original_scheduled_date ?? null,
         session_date: session.scheduled_date,   // legacy alias
         session_time: session.scheduled_time,   // legacy alias
         status: session.status,
@@ -3486,8 +3487,10 @@ const updateSessionCommission = async (req, res) => {
         return fail(res, 400, `This session is ${String(session.status).toLowerCase()}, so nothing is paid for it and its amounts can't be changed.`, 'SESSION_NOT_PAID');
       }
       if (payoutStatusToSet && isPaidCommission(existing)) {
-        const { error } = await supabaseAdmin.from('commission_history').update({ payment_status: payoutStatusToSet }).eq('id', existing.id);
+        const { data: back, error } = await supabaseAdmin.from('commission_history').update({ payment_status: payoutStatusToSet })
+          .eq('id', existing.id).eq('payment_status', existing.payment_status).select('id');
         if (error) throw error;
+        if (!back?.length) return refuseChanged(res);
         await auditCommission({ payment_status: payoutStatusToSet });
       }
       return res.json(successResponse({
@@ -3513,79 +3516,93 @@ const updateSessionCommission = async (req, res) => {
     }
     // A row sent back as it was shown is no correction: nothing is saved, so its amounts still
     // follow the price and the rate.
-    if (!payoutStatusToSet && !sequenceOverride && sessionAmount === shown.amount && effectiveCompany === shown.koott) {
+    const asShown = !sequenceOverride && sessionAmount === shown.amount && effectiveCompany === shown.koott;
+    const wasPaid = isPaidCommission(existing);
+    if (asShown && (!payoutStatusToSet || (wasPaid && payoutStatusToSet === 'paid'))) {
       return res.json(successResponse({
         session_id: sessionId, session_amount: shown.amount, commission_amount: shown.koott, doctor_wallet: shown.therapist,
       }, 'Commission updated successfully'));
     }
+    // Paid out: the payout says what the therapist got, so the row goes on saying the same.
+    const alreadyPaid = async (row) => refusePaidAmounts(res, await whoWasPaid(session, row));
+    if (wasPaid && !asShown) return alreadyPaid(existing);
     // Koott's share may be the whole amount, or below zero, but not more than the amount.
     if (doctorWallet < 0) {
       return fail(res, 400, `Koott's share can't be more than ₹${sessionAmount} for this session: the therapist would get less than ₹0.`, 'SHARE_TOO_HIGH');
     }
 
-    let upsertError; let saved;
-    if (existing?.id) {
-      // Update existing row
-      ({ data: saved, error: upsertError } = await supabaseAdmin
-        .from('commission_history')
-        .update({
-          // Whoever was paid stays; a row not yet paid is this session's therapist's.
-          ...(isPaidCommission(existing) ? {} : { psychologist_id: session.psychologist_id }),
-          commission_amount: effectiveCompany,
-          session_amount: sessionAmount,
-          // Tag the row so recalculation/backfill jobs leave it alone. Without this, the
-          // next backfill recomputes from config and silently wipes the manual correction —
-          // which is why edits "saved" and then reverted.
-          notes: MANUAL_COMMISSION_EDIT_TAG + (sequenceOverride ? `|SEQ:${sequenceOverride}` : ''),
-          ...(payoutStatusToSet ? { payment_status: payoutStatusToSet } : {}),
-        })
-        .eq('id', existing.id)
-        .select('id'));
-    } else {
-      // Insert new row
-      ({ data: saved, error: upsertError } = await supabaseAdmin
-        .from('commission_history')
-        .insert({
-          session_id: sessionId,
-          psychologist_id: session.psychologist_id,
-          payment_id: session.payment_id || null,
-          commission_amount: effectiveCompany,
-          session_amount: sessionAmount,
-          payment_status: payoutStatusToSet || 'pending',
-          notes: MANUAL_COMMISSION_EDIT_TAG + (sequenceOverride ? `|SEQ:${sequenceOverride}` : ''),
-        })
-        .select('id'));
-    }
+    const rowsOf = async () => {
+      const { data, error } = await supabaseAdmin.from('commission_history').select('id, psychologist_id, payment_status, session_amount, commission_amount').eq('session_id', sessionId).order('id');
+      if (error) throw error;
+      return data || [];
+    };
+    // Someone else was first: it was paid out meanwhile, or changed in another way.
+    const refuseLate = async () => {
+      const paid = (await rowsOf()).find(isPaidCommission);
+      return paid ? alreadyPaid(paid) : refuseChanged(res);
+    };
+    /** Narrows an update to a row that still holds these values. */
+    const holding = (q, row) => ['session_amount', 'commission_amount', 'payment_status']
+      .reduce((query, k) => (row[k] === null || row[k] === undefined ? query.is(k, null) : query.eq(k, row[k])), q);
 
-    if (upsertError) {
-      console.error('updateSessionCommission upsert error:', upsertError.message);
+    // The row is saved first and the session after it, each only while nobody else changed it. A
+    // payout or a move that came in between is noticed by the session's updated_at, and the row
+    // is then put back.
+    const typed = {
+      // Whoever was paid stays; a row not yet paid is this session's therapist's.
+      psychologist_id: wasPaid ? existing.psychologist_id : session.psychologist_id,
+      commission_amount: effectiveCompany,
+      session_amount: sessionAmount,
+      // Tag the row so recalculation/backfill jobs leave it alone. Without this, the
+      // next backfill recomputes from config and silently wipes the manual correction —
+      // which is why edits "saved" and then reverted.
+      notes: MANUAL_COMMISSION_EDIT_TAG + (sequenceOverride ? `|SEQ:${sequenceOverride}` : ''),
+      payment_status: payoutStatusToSet || existing?.payment_status || 'pending',
+    };
+    const table = () => supabaseAdmin.from('commission_history');
+    const { data: saved, error: saveError } = await (existing
+      ? holding(table().update(typed).eq('id', existing.id), existing)
+      : table().insert({ session_id: sessionId, payment_id: session.payment_id || null, ...typed })).select('id');
+    if (saveError?.code === '23505') return refuseLate(); // a row for this session came in meanwhile
+    if (saveError) {
+      console.error('updateSessionCommission save error:', saveError.message);
       return res.status(500).json(errorResponse('Failed to update commission record'));
     }
-    if (!saved?.length) return refuseChanged(res); // moved to another therapist, which took the row away
+    if (!saved?.length) return refuseLate();
+    const rowId = saved[0].id;
 
     // Sync session money fields so all finance views reconcile after manual edits. Not the price
     // of a package session: the amount here is its part of the package, while the price is what
     // the client paid for all of it (₹0 on the follow-ups), which the revenue is added up from.
     // Nor an amount that is only what was shown, which for a ₹0 session is not its price.
-    // Only while it is still this therapist's: moved in the meantime, the row goes again. A move
-    // that read the session before this sees another updated_at and is not saved.
-    const theirs = (q) => (session.psychologist_id ? q.eq('psychologist_id', session.psychologist_id) : q.is('psychologist_id', null));
-    const { data: synced, error: syncError } = await theirs(supabaseAdmin
+    const syncSession = (narrow) => narrow(ofTherapist(supabaseAdmin
       .from('sessions')
       .update({
         ...(inPackage || sessionAmount === shown.amount ? {} : { price: sessionAmount, amount: sessionAmount }),
         therapist_commission: doctorWallet,
         updated_at: nextStamp(session.updated_at),
       })
-      .eq('id', sessionId))
+      .eq('id', sessionId), session.psychologist_id))
       .select('id');
-    if (syncError) throw syncError;
-    if (!synced?.length) {
-      if (!isPaidCommission(existing)) {
-        const { error: undoError } = await supabaseAdmin.from('commission_history').delete().in('id', saved.map((r) => r.id));
-        if (undoError) throw undoError;
-      }
-      return refuseChanged(res);
+    let { data: synced, error: syncError } = await syncSession((q) => unchangedSince(q, session.updated_at));
+    if (syncError || !synced?.length) {
+      // Put the row back as it was, unless it is no longer as it was typed. Of a session that has
+      // moved the row goes: its amount was the last therapist's.
+      const { data: now, error: nowError } = await supabaseAdmin.from('sessions').select('id, psychologist_id').eq('id', sessionId).maybeSingle();
+      if (nowError) throw nowError;
+      const moved = now?.psychologist_id !== session.psychologist_id;
+      const { data: undone, error: undoError } = await holding(existing && (wasPaid || !moved)
+        ? table().update(Object.fromEntries(Object.keys(typed).map((k) => [k, existing[k] ?? null])))
+        : table().delete(), typed).eq('id', rowId).select('id');
+      if (undoError) throw undoError;
+      if (syncError) throw syncError;
+      // Paid out in between, with the amount that was just typed: then it is saved after all.
+      const paid = undone?.length ? null : (await rowsOf()).find((r) => r.id === rowId && isPaidCommission(r));
+      const asTyped = paid && Number(paid.session_amount) === sessionAmount && Number(paid.commission_amount) === effectiveCompany;
+      if (!asTyped || payoutStatusToSet === 'pending') return refuseLate();
+      ({ data: synced, error: syncError } = await syncSession((q) => q));
+      if (syncError) throw syncError;
+      if (!synced?.length) return refuseLate();
     }
 
     await auditCommission({ commission_amount: effectiveCompany, doctor_wallet: doctorWallet, session_amount: sessionAmount });

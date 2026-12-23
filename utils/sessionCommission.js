@@ -38,6 +38,17 @@ const isEmptyRow = (s, ch) => !!ch && !isPaidCommission(ch) && !isManualCommissi
   && !(parseFloat(ch.session_amount) > 0) && !parseFloat(ch.commission_amount) && !(parseFloat(s.price) > 0);
 
 /**
+ * The session amount a ledger row says, or null when it says none. ₹0 is an amount: typed by hand
+ * or paid out, it counts. Only the system's own unpaid rows have a 0 for "not known": they were
+ * written for sessions whose amount nobody had worked out.
+ */
+function storedAmount(ch) {
+  const amount = parseFloat(ch?.session_amount);
+  if (!Number.isFinite(amount) || (amount === 0 && !isPaidCommission(ch) && !isManualCommission(ch))) return null;
+  return amount;
+}
+
+/**
  * @param {object} session  - The session row (must include session_type, price,
  *                            package_id, session_count, package_session_number,
  *                            therapist_commission, id)
@@ -63,8 +74,12 @@ function computeSessionDoctorWallet(session, dc, ch, opts) {
   // ── 1. commission_history (already settled — most authoritative) ─────────
   // commission_history stores per-session amounts (not totals), so no further
   // splitting by totalSessions is needed here.
-  if (ch && !isEmptyRow(s, ch)) {
-    const sessionAmt = parseFloat(ch.session_amount || s.price || 0);
+  // Without an amount on the row it is the price. Not for a package: its price is what was paid for
+  // all of its sessions, so there the share comes from what was typed or from the rates.
+  const stored = storedAmount(ch);
+  const price = parseFloat(s.price) || 0;
+  if (ch && !isEmptyRow(s, ch) && !(stored === null && isPackage && price > 0)) {
+    const sessionAmt = stored ?? price;
     const recorded = parseFloat(ch.commission_amount || 0);
     // A row the system wrote for a single session sold below the therapist's rate: they get the
     // price, as below. Settled rows and amounts set by hand count as they stand.
@@ -173,7 +188,6 @@ function computeSessionDoctorWallet(session, dc, ch, opts) {
   // A price of ₹0 or none is not a low price (a cancelled session that was put back has ₹0, and
   // nothing in the row tells it from one that was free): it pays what production pays, the rate
   // for a couple and nothing for one person, unless an amount was typed (2 above).
-  const price = Math.max(0, parseFloat(s.price || 0) || 0);
 
   // Non-package: couple session
   if (isCouple) {
@@ -358,6 +372,7 @@ module.exports = {
   isManualCommission,
   isPaidCommission,
   isEmptyRow,
+  storedAmount,
   resolveFirstSessionFlags,
   getPreExistingClientIds,
   purchaseKeyOf,
