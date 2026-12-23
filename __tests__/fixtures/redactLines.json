@@ -348,7 +348,7 @@
   },
   {
    "text": "/api/x?email=meera%40example.com",
-   "log": "/api/x?email=meera%40example.com",
+   "log": "/api/x?email=[redacted]",
    "audit": "/api/x?email=meera%40example.com"
   },
   {
@@ -934,7 +934,7 @@
     "firstName": "M"
    },
    "log": {
-    "meera@example.com": 1,
+    "[redacted]": 1,
     "Content-Type": "x",
     "x-koott-relay": "[redacted]",
     "jobName": "reminders",
@@ -942,7 +942,7 @@
     "firstName": "[redacted]"
    },
    "audit": {
-    "meera@example.com": 1,
+    "[redacted]": 1,
     "Content-Type": "x",
     "x-koott-relay": "s",
     "jobName": "reminders",

@@ -1,0 +1,97 @@
+/**
+ * Finds the regular expressions whose time grows with the square of a text's length (story 5.9,
+ * criteria 2 and 6). Node answers nobody else while one runs, so a single long value from a
+ * visitor would stop the API.
+ *
+ *   runningFiles()        every file koott-b runs (server.js, worker.js and RUNNING_DIRS)
+ *   worstText(pattern)    { ms, make }: the text that made the pattern slowest among some
+ *                         thousands built from its own words and signs; make(length) makes it
+ *                         again at any length. Each is a start, a unit repeated, and an end.
+ *   msAt(re, text)        the best of a few runs: a slow pattern is slow every time, a busy
+ *                         machine is not.
+ */
+const fs = require('fs');
+const path = require('path');
+
+const ROOT = path.join(__dirname, '..', '..');
+const RUNNING_DIRS = ['analytics', 'config', 'controllers', 'data', 'jobs', 'middleware', 'routes', 'services', 'templates', 'utils'];
+
+function runningFiles(root = ROOT) {
+  const found = ['server.js', 'worker.js'];
+  const walk = (dir) => fs.readdirSync(path.join(root, dir), { withFileTypes: true }).forEach((entry) => {
+    const at = `${dir}/${entry.name}`;
+    if (entry.isDirectory()) { if (entry.name !== '__tests__') walk(at); } else if (/\.c?js$/.test(entry.name)) found.push(at);
+  });
+  RUNNING_DIRS.filter((dir) => fs.existsSync(path.join(root, dir))).forEach(walk);
+  return found;
+}
+
+function msAt(re, text, { runs = 5, enough = 0 } = {}) {
+  let best = Infinity;
+  for (let i = 0; i < runs && best > enough; i += 1) {
+    const start = performance.now();
+    text.replace(re, '');
+    best = Math.min(best, performance.now() - start);
+  }
+  return best;
+}
+
+const PIECES = ['a', 'A', '1', ' ', '.', '@', '-', '_', '/', '=', '!', '\n', '<', 'a@'];
+const fill = (unit, length) => unit.repeat(Math.ceil(length / unit.length)).slice(0, length);
+
+/** The words and signs the pattern itself looks for: `<li`, `</li>`, `Android`, `column `. */
+function ownPieces(source) {
+  const plain = source.replace(/\\[bBdDsSwW]/g, ' ').replace(/\\([^a-zA-Z0-9])/g, '$1');
+  return {
+    words: [...new Set([...(plain.match(/[A-Za-z]{2,}/g) || []), ...(plain.match(/<\/?[a-z]+[0-9]?>?/gi) || [])])].slice(0, 14),
+    signs: [...new Set(plain.match(/[^\w\s[\]]/g) || [])],
+  };
+}
+
+function* recipes(source) {
+  const { words, signs } = ownPieces(source);
+  const units = [...new Set([...PIECES, ...signs, ...words, ...words.map((w) => `${w} `)])];
+  const pairs = [...new Set([...PIECES, ...signs, ...words.slice(0, 4)])];
+  const starts = ['', 'a@', 'a', ...words.slice(0, 6)];
+  const ends = ['', '@', ' ', '\u0000', ...words];
+  for (const start of starts) for (const a of units) for (const end of ends) yield [start, a, end];
+  // Two pieces in turn, with fewer starts and ends: this is most of the texts.
+  for (const start of ['', 'a@']) for (const a of pairs) for (const b of pairs) for (const end of ['', '@']) if (a !== b) yield [start, a + b, end];
+}
+
+/** Without *, + or {n,} the work at each place is fixed, so the time is in step with the length. */
+const canGrow = (source) => /(^|[^\\])(\\\\)*[*+]|\{\d+,\}/.test(source.replace(/\[(?:\\.|[^\]\\])*\]/g, 'x'));
+
+const SHORT = 24; // here a pattern that doubles its time with each letter shows
+const SCREEN = 1000; // here the slowest texts of a pattern are chosen
+const KEPT = 8; // of the slowest there, timed again
+const STOP_MS = 1; // at 1,000 characters: in step with the length it is under 0.2
+
+/**
+ * { ms, make }: `ms` at 1,000 characters. The slowest text there is timed again at the length a
+ * caller asks for; one that only a busy moment made slow falls out in the second timing.
+ */
+function worstText({ pattern, flags }) {
+  const re = new RegExp(pattern, flags);
+  if (!canGrow(pattern)) return { ms: 0, make: (n) => fill('a', n) };
+  const textOf = ([start, unit, end], n) => start + fill(unit, Math.max(1, n - start.length - end.length)) + end;
+  let slowest = [];
+  for (const length of [SHORT, SCREEN]) {
+    slowest = [];
+    for (const recipe of recipes(pattern)) {
+      const ms = msAt(re, textOf(recipe, length), { runs: 1 });
+      if (slowest.length < KEPT || ms > slowest[KEPT - 1].ms) {
+        const best = ms > 0.02 ? Math.min(ms, msAt(re, textOf(recipe, length), { runs: 3 })) : ms;
+        slowest = [...slowest, { ms: best, recipe }].sort((a, b) => b.ms - a.ms).slice(0, KEPT);
+        if (best > STOP_MS) { slowest = [slowest[0]]; break; }
+      }
+    }
+    if (slowest[0].ms > STOP_MS) break;
+  }
+  const again = slowest.length === 1 ? slowest : slowest
+    .map(({ recipe }) => ({ recipe, ms: msAt(re, textOf(recipe, 4 * SCREEN), { runs: 3 }) / 4 }))
+    .sort((a, b) => b.ms - a.ms);
+  return { ms: again[0].ms, make: (n) => textOf(again[0].recipe, n) };
+}
+
+module.exports = { runningFiles, worstText, msAt, fill, RUNNING_DIRS, ROOT };

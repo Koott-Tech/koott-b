@@ -1,5 +1,6 @@
 const { supabaseAdmin } = require('../config/supabase');
 const logger = require('../utils/logger');
+const { saysInOrder } = require('../utils/linearText');
 
 /**
  * Coupon rules live here so the public "check this code" endpoint and the
@@ -166,7 +167,7 @@ const COULD_NOT_VERIFY = 'We could not verify that coupon just now.';
 
 /** PostgREST / Postgres answer for a function that is not there (0052 not applied yet). */
 const isMissingFunction = (error) => error?.code === 'PGRST202' || error?.code === '42883'
-  || /could not find the function|function .* does not exist/i.test(error?.message || '');
+  || /could not find the function/i.test(error?.message || '') || saysInOrder(error?.message, 'function ', ' does not exist');
 
 /**
  * Claim one use of a coupon for an order about to be made (story 12.2, requirement 1; SB-11).

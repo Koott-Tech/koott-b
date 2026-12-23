@@ -12,11 +12,12 @@ require('dotenv').config();
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const { supabaseAdmin } = require('../config/supabase');
+const { isValidEmail } = require('../utils/emailAddress');
 
 (async () => {
   const email = String(process.argv[2] || '').trim().toLowerCase();
   const name = process.argv[3] || 'Koott Marketing';
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+  if (!isValidEmail(email)) {
     console.error('Usage: node scripts/createMarketingUser.js <email> ["Full name"]');
     process.exit(1);
   }

@@ -7,6 +7,7 @@
 const { supabaseAdmin } = require('../config/supabase');
 const { isMissingTable, NOT_READY, teamByName } = require('../utils/people');
 const { pagingOf, pagedRows, paginationOf } = require('../utils/listPaging');
+const { isValidEmail, withinEmailMax } = require('../utils/emailAddress');
 
 const STAGES = ['applied', 'interview', 'offer', 'hired', 'rejected'];
 const ok = (res, data, status = 200) => res.status(status).json({ success: true, data });
@@ -32,8 +33,9 @@ const GENERAL_APPLICATION = 'General application';
 async function saveApplication(req, res, job) {
   const b = req.body || {};
   const name = String(b.name || '').trim().slice(0, 120);
-  const email = String(b.email || '').trim().toLowerCase().slice(0, 200);
-  if (!name || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return fail(res, 400, 'Your name and a valid email are needed.');
+  const address = String(b.email || '').trim().toLowerCase();
+  const email = address.slice(0, 200);
+  if (!name || !withinEmailMax(address) || !isValidEmail(email)) return fail(res, 400, 'Your name and a valid email are needed.');
   const career = job || (await jobOfSlug(req));
   if (!career) return fail(res, 404, 'That job is not open.');
   const { data, error } = await supabaseAdmin.from('job_applications').insert({

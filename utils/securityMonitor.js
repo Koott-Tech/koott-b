@@ -1,4 +1,5 @@
 const env = require('../config/env');
+const { webAddress, browserName } = require('./redact');
 // Lazy load supabaseAdmin to avoid requiring it before dotenv is loaded
 let _supabaseAdmin = null;
 function getSupabaseAdmin() {
@@ -88,20 +89,25 @@ class SecurityMonitor {
       return `${maskedLocal}@${domain}`;
     };
     
+    // No limit, check or screen reads these two back, and they can hold what somebody typed
+    // (?email=...): hidden the same way as in a row of audit_logs (story 5.9).
+    const url = webAddress(event.url) || null;
+    const userAgent = browserName(event.userAgent) || null;
+
     // Prepare database entry
     const logEntry = {
       event_type: event.type,
       ip_address: event.ip || null,
-      user_agent: event.userAgent || null,
+      user_agent: userAgent,
       email: maskEmail(event.email), // Use masked email
       reason: event.reason || null,
-      url: event.url || null,
+      url,
       method: event.method || null,
       memory_usage_mb: event.memoryUsage || null,
       event_data: {
         // Store any additional event data (sanitized)
-        ...(event.userAgent ? { userAgent: event.userAgent } : {}),
-        ...(event.url ? { url: event.url } : {}),
+        ...(userAgent ? { userAgent } : {}),
+        ...(url ? { url } : {}),
         ...(event.method ? { method: event.method } : {})
         // Note: email removed from event_data to avoid PII leakage
       },

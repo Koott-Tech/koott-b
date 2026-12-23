@@ -2,6 +2,7 @@ const express = require('express');
 const { publicMessage } = require('../utils/envelope');
 const { createMeetEvent } = require('../utils/meetEventHelper');
 const meetLinkService = require('../utils/meetLinkService'); // New Meet Link Service
+const { isValidEmail } = require('../utils/emailAddress');
 const router = express.Router();
 
 /**
@@ -24,8 +25,6 @@ const router = express.Router();
 router.post('/events/meet', async (req, res, next) => {
   try {
     console.log('📝 Creating Meet event via API...');
-    console.log('   📊 Request body:', JSON.stringify(req.body, null, 2));
-    
     const {
       summary,
       description,
@@ -69,8 +68,7 @@ router.post('/events/meet', async (req, res, next) => {
         return res.status(400).json({ error: 'Each attendee must have an email' });
       }
       // Basic email validation
-      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-      if (!emailRegex.test(attendee.email)) {
+      if (!isValidEmail(String(attendee.email))) {
         return res.status(400).json({ error: `Invalid email format: ${attendee.email}` });
       }
     }

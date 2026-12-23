@@ -15,9 +15,10 @@
  * those keys, and the caller answers its default for them.
  */
 const logger = require('./logger');
+const { saysInOrder } = require('./linearText');
 
 const isUnknownColumn = (error) =>
-  !!error && (error.code === '42703' || /column .* does not exist/i.test(String(error.message || '')));
+  !!error && (error.code === '42703' || saysInOrder(error.message, 'column ', ' does not exist'));
 
 async function selectOptional(build, columns, optional = [], migration = '') {
   const first = await build([...columns, ...optional].join(', '));

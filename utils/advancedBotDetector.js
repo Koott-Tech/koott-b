@@ -45,9 +45,7 @@ class AdvancedBotDetector {
       /Macintosh/i,
       /Mac OS X/i,
       /Safari/i,
-      /Mobile.*Safari/i,
-      /AppleWebKit/i,
-      /Version.*Safari/i
+      /AppleWebKit/i
     ];
 
     // Check if it's a legitimate Apple device - will apply negative weight at end, not bypass

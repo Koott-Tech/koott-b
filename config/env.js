@@ -304,7 +304,7 @@ const PARSERS = {
     if (!def.service) return ok(raw);
     if (!/^https?:$/.test(u.protocol)) return bad('must start with http:// or https://');
     if (u.username || u.password || u.search || u.hash) return bad('must be an address only: no user, password, ? or #');
-    if (def.adds && u.pathname.replace(/\/+$/, '').endsWith(`/${def.adds}`)) return bad(`leave /${def.adds} off: koott-b adds it`);
+    if (def.adds && u.pathname.replace(/(?<!\/)\/+$/, '').endsWith(`/${def.adds}`)) return bad(`leave /${def.adds} off: koott-b adds it`);
     return ok(raw);
   },
   list: (def, raw) => ok(String(raw).split(',').map((v) => v.trim()).filter(Boolean)),
@@ -379,7 +379,7 @@ function serviceAddresses(source = process.env) {
     const u = address && new URL(address.trim());
     return {
       own: true,
-      url: u ? `${u.origin}${u.pathname.replace(/\/+$/, '')}` : undefined,
+      url: u ? `${u.origin}${u.pathname.replace(/(?<!\/)\/+$/, '')}` : undefined,
       key: isUnset(source[names.key]) ? undefined : String(source[names.key]).trim(),
     };
   };

@@ -4,7 +4,9 @@
  * redactValue(v)  a copy of any value with every sensitive key's value replaced by
  *                 '[redacted]' (the key stays), at any depth, and every string run through
  *                 redactText. Errors become { name, message, stack, code } first.
- * redactText(s)   email addresses, phone numbers, Bearer tokens and JWTs in free text.
+ * redactText(s)   email addresses, phone numbers, Bearer tokens and JWTs in free text; an
+ *                 address also as a web address writes it (name%40example.com).
+ *                 The keys of a value are texts too: an address used as a field's name is hidden.
  *
  * Sensitive keys (any case, camelCase or snake_case): passwords, tokens, secrets, API keys,
  * credentials, the authorization / cookie headers, OTP codes, phone / mobile / WhatsApp
@@ -92,6 +94,9 @@ const JWT = /\beyJ[A-Za-z0-9_-]{5,}(\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*)?/g;
 // (+91 98765 43210, 98765-43210, 919876543210). Not part of a longer word, id, decimal or
 // date-time: "2026-12-11 10:00" has a ':' after it, a UUID's groups have hex letters.
 const PHONE = /(?<![\w.:/-])\+?\d(?:[ -]?\d){9,14}(?![\w:]|[./-]\w)/g;
+// An @ as a web address writes it, once (%40) or more often (%2540).
+const WRITTEN_AT = /(%(?:25)*40)/;
+const DOMAIN = /^[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
 
 // Every character an email address or a token is made of, and those of a phone number.
 const WORD_CHAR = /[A-Za-z0-9._%+\-@~/=]/;
@@ -110,10 +115,22 @@ function cutText(s, max = LIMITS.text) {
   return `${s.slice(0, end)}[cut: ${s.length} characters, too long to check]`;
 }
 
+/** `name%40example.com` in a run of letters without an @: hidden up to the end of the domain. */
+function hideWrittenAt(run) {
+  const parts = run.split(WRITTEN_AT); // text, %40, text, %40, text
+  let out = '';
+  let open = parts[0];
+  for (let i = 1; i < parts.length; i += 2) {
+    const domain = open && DOMAIN.exec(parts[i + 1]);
+    if (domain) { out += REDACTED; open = parts[i + 1].slice(domain[0].length); } else open += parts[i] + parts[i + 1];
+  }
+  return out + open;
+}
+
 const replaceAll = (s) => s
   .replace(BEARER, (m, scheme) => `${scheme} ${REDACTED}`)
   .replace(JWT, (m, rest) => (rest ? REDACTED : m))
-  .replace(EMAIL, (m, rest) => (rest ? REDACTED : m))
+  .replace(EMAIL, (m, rest) => (rest ? REDACTED : m.includes('40') ? hideWrittenAt(m) : m))
   .replace(PHONE, REDACTED);
 
 function redactText(s, max = LIMITS.text) {
@@ -149,7 +166,24 @@ function chargeKey(k, budget) {
   if (length > budget.text) budget.over = true;
   budget.text = Math.max(0, budget.text - length);
 }
-const keyToShow = (k) => (k.length > LIMITS.key ? redactText(k, LIMITS.key) : k);
+// Most keys are plain words; only one that can hold an address, a number or a token is read as a
+// text. "Bearer x" has a blank, and so has a number written with blanks.
+const MAY_HOLD_PERSONAL = /[@%\s]|\d(?:-?\d){9}|eyJ/;
+const keyToShow = (k) => (k.length > LIMITS.key || MAY_HOLD_PERSONAL.test(k) ? redactText(k, LIMITS.key) : k);
+
+/** Sets fields of `out` under the key to show. Hidden keys read the same: a second one gets a number. */
+function fieldSetter(out) {
+  let times = null; // the hidden names in use; most values have none
+  return (k, v) => {
+    const shown = keyToShow(k);
+    if (shown === k && !(times && times.has(k))) { out[k] = v; return; }
+    times = times || new Map();
+    const n = (times.get(shown) ?? (Object.hasOwn(out, shown) ? 1 : 0)) + 1;
+    const name = n > 1 ? `${shown} ${n}` : shown;
+    times.set(shown, n).set(name, n);
+    out[name] = v;
+  };
+}
 
 /**
  * A copy of a list or an object's own fields, each value made by each(value, key, budget). A
@@ -162,13 +196,14 @@ function copyWithin(value, budget, each) {
   const keys = isList ? null : Object.keys(value);
   const size = isList ? value.length : keys.length;
   const out = isList ? [] : {};
+  const set = isList ? null : fieldSetter(out);
   budget.items -= size;
   if (budget.items < 0) budget.over = true;
   for (let i = 0; i < size && !budget.over; i += 1) {
     if (!isList) {
       const k = keys[i];
       chargeKey(k, budget);
-      out[keyToShow(k)] = each(value[k], k, budget);
+      set(k, each(value[k], k, budget));
     } else if (i in value) out[i] = each(value[i], undefined, budget);
     else out.length = i + 1; // a gap stays a gap
   }
@@ -217,9 +252,10 @@ function copyShared(value, budget, each) {
   let left = size;
   const list = [];
   const out = {};
+  const set = fieldSetter(out);
   copies.forEach((v, i) => { // steps over the gaps
     left -= 1;
-    if (isList) list.push(v); else out[keyToShow(keys[i])] = v;
+    if (isList) list.push(v); else set(keys[i], v);
   });
   if (left && isList) list.push(CUT_ITEMS);
   if (left && !isList) out[CUT_KEY] = CUT_ITEMS;
@@ -303,7 +339,15 @@ function joinsSecret(parts, format) {
   return replaceAll(joined) !== format(apart);
 }
 
+/**
+ * The web address and the browser's name, as a row in the database may keep them (audit_logs and
+ * security_logs): what somebody typed there (?email=..., ?search=...) is hidden, and they are cut.
+ */
+const hiddenUpTo = (max) => (v) => (typeof v === 'string' ? redactText(v, max) : v);
+const webAddress = hiddenUpTo(2000);
+const browserName = hiddenUpTo(1000);
+
 module.exports = {
   REDACTED, LIMITS, SENSITIVE_WORDS, redactText, redactValue, isSensitiveKey, errorToObject,
-  newBudget, takeText, copyWithin, fitText, redactParts, joinsSecret, // utils/auditLogger.js and logger.js keep to the same limits
+  newBudget, takeText, copyWithin, fitText, redactParts, joinsSecret, webAddress, browserName, // utils/auditLogger.js and logger.js keep to the same limits
 };

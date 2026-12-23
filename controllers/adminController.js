@@ -35,6 +35,8 @@ const { logChanges, change } = require('../utils/accessLog');
 // The one place a session row is written (story 12.1, requirement 3; CH-06).
 const { insertSessionRow } = require('../services/sessionCreationService');
 const { searchTerm, ilikeAny, ilikeValue } = require('../utils/searchTerm');
+const { isValidEmail } = require('../utils/emailAddress');
+const { saysInOrder } = require('../utils/linearText');
 
 /** Statuses that still occupy a therapist's slot (a cancelled/no-show/completed row does not). */
 const SLOT_OCCUPYING_STATUSES = ['booked', 'scheduled', 'confirmed', 'reschedule_requested', 'rescheduled'];
@@ -156,7 +158,7 @@ async function writeSessionDeliveryMarkers(sessionId, fields) {
       .update(fields)
       .eq('id', sessionId);
     if (!error) return;
-    if (/column .*email_sent_at.* does not exist/i.test(error.message || '')) return;
+    if (saysInOrder(error.message, 'column ', 'email_sent_at', ' does not exist')) return;
     console.warn('[admin delivery markers] update failed:', error.message || error);
   } catch (err) {
     console.warn('[admin delivery markers] unexpected error:', err?.message || err);
@@ -2667,7 +2669,7 @@ const createPsychologist = async (req, res) => {
       email = email.trim().toLowerCase();
     }
     // A therapist needs a name and a real email (an empty body used to create a blank login).
-    if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || !String(first_name || '').trim()) {
+    if (!email || !isValidEmail(String(email)) || !String(first_name || '').trim()) {
       return res.status(400).json(errorResponse('A first name and a valid email are needed.'));
     }
     const { priceBelowZero, refusePrice } = require('../utils/priceBelowZero');
@@ -6147,8 +6149,7 @@ const updateEventRegistration = async (req, res) => {
       return res.status(400).json(errorResponse('Please provide a valid full name.'));
     }
     if (patch.email !== undefined) {
-      const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-      if (!emailRe.test(patch.email)) {
+      if (!isValidEmail(patch.email)) {
         return res.status(400).json(errorResponse('Please provide a valid email.'));
       }
     }

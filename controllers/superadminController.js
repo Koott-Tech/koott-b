@@ -7,6 +7,7 @@ const {
 } = require('../utils/helpers');
 const { validatePassword } = require('../utils/passwordPolicy');
 const auditLogger = require('../utils/auditLogger');
+const { isValidEmail } = require('../utils/emailAddress');
 const { clientRecordsOf, refuseClientRecord } = require('../utils/clientRecord');
 
 // Create admin user
@@ -22,7 +23,7 @@ const createAdmin = async (req, res) => {
 
     // SECURITY FIX: Validate and normalize email
     email = email.trim().toLowerCase();
-    if (!email.match(/^[^\s@]+@[^\s@]+\.[^\s@]+$/)) {
+    if (!isValidEmail(email)) {
       return res.status(400).json(
         errorResponse('Valid email address is required')
       );

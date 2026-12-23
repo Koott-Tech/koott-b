@@ -1,5 +1,6 @@
 // Blog content processing utilities for backend
 const path = require('path');
+const { withoutElement, withoutTags, elementsOnOneLine } = require('./linearText');
 
 /**
  * Process and validate structured content
@@ -89,14 +90,7 @@ const sanitizeText = (text) => {
   }
 
   // Remove potentially dangerous HTML tags
-  return text
-    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
-    .replace(/<iframe\b[^<]*(?:(?!<\/iframe>)<[^<]*)*<\/iframe>/gi, '')
-    .replace(/<object\b[^<]*(?:(?!<\/object>)<[^<]*)*<\/object>/gi, '')
-    .replace(/<embed\b[^<]*(?:(?!<\/embed>)<[^<]*)*<\/embed>/gi, '')
-    .replace(/<link\b[^<]*(?:(?!<\/link>)<[^<]*)*<\/link>/gi, '')
-    .replace(/<meta\b[^<]*(?:(?!<\/meta>)<[^<]*)*<\/meta>/gi, '')
-    .trim();
+  return ['script', 'iframe', 'object', 'embed', 'link', 'meta'].reduce(withoutElement, text).trim();
 };
 
 /**
@@ -312,8 +306,7 @@ const htmlToStructuredContent = (htmlContent) => {
   const blocks = [];
   
   // Split content by HTML tags and process
-  const tagRegex = /<(h[1-6]|p|ul|ol|blockquote|img|a)[^>]*>.*?<\/\1>/gi;
-  const matches = htmlContent.match(tagRegex) || [];
+  const matches = elementsOnOneLine(htmlContent, /<(h[1-6]|p|ul|ol|blockquote|img|a)/g);
 
   matches.forEach(match => {
     const block = parseHtmlBlock(match);
@@ -335,13 +328,13 @@ const parseHtmlBlock = (htmlBlock) => {
   // In production, use a proper HTML parser
   
   if (htmlBlock.startsWith('<p')) {
-    const content = htmlBlock.replace(/<[^>]*>/g, '').trim();
+    const content = withoutTags(htmlBlock).trim();
     return content ? { type: 'paragraph', content } : null;
   }
 
   if (htmlBlock.match(/<h[1-6]/)) {
     const levelMatch = htmlBlock.match(/<h([1-6])/);
-    const content = htmlBlock.replace(/<[^>]*>/g, '').trim();
+    const content = withoutTags(htmlBlock).trim();
     return content ? { 
       type: 'heading', 
       level: parseInt(levelMatch[1]), 
@@ -352,9 +345,9 @@ const parseHtmlBlock = (htmlBlock) => {
   if (htmlBlock.startsWith('<ul')) {
     // Parse list items
     const items = [];
-    const liMatches = htmlBlock.match(/<li[^>]*>.*?<\/li>/gi) || [];
+    const liMatches = elementsOnOneLine(htmlBlock, /<(li)/g);
     liMatches.forEach(li => {
-      const content = li.replace(/<[^>]*>/g, '').trim();
+      const content = withoutTags(li).trim();
       if (content) items.push(content);
     });
     return items.length > 0 ? { type: 'bulletList', items } : null;
@@ -363,9 +356,9 @@ const parseHtmlBlock = (htmlBlock) => {
   if (htmlBlock.startsWith('<ol')) {
     // Parse list items
     const items = [];
-    const liMatches = htmlBlock.match(/<li[^>]*>.*?<\/li>/gi) || [];
+    const liMatches = elementsOnOneLine(htmlBlock, /<(li)/g);
     liMatches.forEach(li => {
-      const content = li.replace(/<[^>]*>/g, '').trim();
+      const content = withoutTags(li).trim();
       if (content) items.push(content);
     });
     return items.length > 0 ? { type: 'numberedList', items } : null;

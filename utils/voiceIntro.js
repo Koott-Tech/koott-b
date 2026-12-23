@@ -56,7 +56,7 @@ function audioMatches(mimetype, buffer) {
 function supabasePublicPrefix() {
   try {
     const { url } = env.serviceAddresses().files;
-    return new URL('storage/v1/object/public/', `${url.trim().replace(/\/+$/, '')}/`).href;
+    return new URL('storage/v1/object/public/', `${url.trim().replace(/(?<!\/)\/+$/, '')}/`).href;
   } catch (_) {
     return null;
   }

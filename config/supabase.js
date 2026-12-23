@@ -62,7 +62,7 @@ const timedFetch = (input, init = {}) => {
  * (PostgREST answers at /, not at /rest/v1).
  */
 const partFetch = (api, address, root) => {
-  const prefix = new URL(`${api}/v1`, `${address.trim().replace(/\/+$/, '')}/`).href;
+  const prefix = new URL(`${api}/v1`, `${address.trim().replace(/(?<!\/)\/+$/, '')}/`).href;
   return async (input, init = {}) => {
     const url = String(input);
     const rest = url.slice(prefix.length);

@@ -6,6 +6,7 @@ const { globalCache } = require('../utils/cache');
 const { noteActivity } = require('../utils/lastActive');
 const { setUser } = require('../utils/observability');
 const logger = require('../utils/logger');
+const { saysInOrder } = require('../utils/linearText');
 const { readCookie, bearerToken, issuedAtMs } = require('../utils/sessionCookie');
 
 // The signed-in user behind a backend JWT, remembered briefly. Resolving it was a chain
@@ -48,7 +49,7 @@ const withoutPasswordHash = (row) => {
 };
 
 const isUnknownColumn = (error) =>
-  !!error && (error.code === '42703' || /column .* does not exist/i.test(String(error.message || '')));
+  !!error && (error.code === '42703' || saysInOrder(error.message, 'column ', ' does not exist'));
 
 /** One sign-in lookup: build(columns) runs the query; retried once with '*' on a missing column. */
 async function authLookup(table, build) {

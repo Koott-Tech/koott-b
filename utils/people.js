@@ -5,6 +5,7 @@
  */
 const { supabaseAdmin } = require('../config/supabase');
 const { STAFF_USER_ROLES, ROLE_LABEL } = require('./staffRoles');
+const { saysInOrder } = require('./linearText');
 
 const key = (type, id) => `${type}:${id}`;
 const COMPLETE = Symbol('namesFor.complete');
@@ -17,7 +18,8 @@ function isMissingTable(error) {
   // "Could not query the database for the schema cache" (PGRST002) and timeouts happen when
   // Supabase is busy: that is not a missing migration, and must not tell staff to run SQL.
   if (error.code === 'PGRST002' || /could not query|timeout|fetch failed/i.test(error.message || '')) return false;
-  return /relation .* does not exist|Could not find the table .* in the schema cache/i.test(error.message || '');
+  return saysInOrder(error.message, 'relation ', ' does not exist')
+    || saysInOrder(error.message, 'could not find the table ', ' in the schema cache');
 }
 const NOT_READY = 'The tasks / people tables are not set up yet. Run backend/supabase/RUN_PENDING_0021.sql in Supabase.';
 

@@ -178,7 +178,7 @@ function clampLines(doc, text, width, maxLines, size) {
   let out = text;
   while (out.length > 1) {
     const cut = out.lastIndexOf(' ');
-    out = (cut > 0 ? out.slice(0, cut) : out.slice(0, -1)).replace(/[\s;,.]+$/, '');
+    out = (cut > 0 ? out.slice(0, cut) : out.slice(0, -1)).replace(/(?<![\s;,.])[\s;,.]+$/, '');
     if (doc.heightOfString(safe(out + '\u2026'), { width }) <= limit) return out + '\u2026';
   }
   return out;

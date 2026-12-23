@@ -19,11 +19,10 @@ const rateLimit = require('express-rate-limit');
 const { supabaseAdmin } = require('../config/supabase');
 const { fail } = require('../utils/envelope');
 const { limiterKey } = require('../utils/clientIp');
+const { isValidEmail } = require('../utils/emailAddress');
 const logger = require('../utils/logger');
 
 const router = express.Router();
-
-const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const subscribeLimiter = rateLimit({
   windowMs: 60 * 60 * 1000,
@@ -37,7 +36,7 @@ const subscribeLimiter = rateLimit({
 router.post('/subscribe', subscribeLimiter, async (req, res) => {
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
-  if (!email || email.length > 320 || !EMAIL.test(email)) return fail(res, 400, 'Invalid email', 'INVALID_EMAIL');
+  if (!isValidEmail(email)) return fail(res, 400, 'Invalid email', 'INVALID_EMAIL');
   if (body.consent !== true) return fail(res, 400, 'Consent required', 'CONSENT_REQUIRED');
   try {
     const now = new Date().toISOString();

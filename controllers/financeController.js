@@ -39,6 +39,7 @@ const IST_DAY_END_SUFFIX = 'T23:59:59.999+05:30';
 const { getBookingTimeColumnKey, appendBookingTimeSelectFragment } = require('../utils/sessionsBookingTimeColumn');
 
 const { searchTerm, ilikeAny, likeLiteral } = require('../utils/searchTerm');
+const { isValidEmail } = require('../utils/emailAddress');
 /** One page of a list, also when the page asked for is larger than the 1,000 rows of one read. */
 /** An id the database could not even look up. It answers 400; the database would fail with 500. */
 const notAnId = (id) => !UUID_RE.test(String(id ?? ''));
@@ -1140,7 +1141,7 @@ const upsertSalaryEmployee = async (req, res) => {
     if (!employeeId || !name) {
       return res.status(400).json(errorResponse('Employee ID and name are required.'));
     }
-    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    if (email && !isValidEmail(email)) {
       return res.status(400).json(errorResponse('Valid employee email is required.'));
     }
 
@@ -1199,7 +1200,7 @@ const sendReceiptEmail = async (req, res) => {
     } = req.body || {};
 
     const email = String(to || '').trim();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    if (!isValidEmail(email)) {
       return res.status(400).json(errorResponse('Valid recipient email is required.'));
     }
     if (!['payoutReceipt', 'salaryCertificate'].includes(template)) {

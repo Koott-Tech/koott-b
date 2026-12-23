@@ -6,6 +6,7 @@ const { body, validationResult } = require('express-validator');
 const { authenticateToken, requireAdmin } = require('../middleware/auth');
 const logger = require('../utils/logger');
 const { createEmailAddressLimiter } = require('../middleware/security');
+const { emailField } = require('../utils/emailAddress');
 
 /**
  * Sends per address (story 10.5, requirement 4; SB-18): 3 per 15 minutes across IPs,
@@ -41,7 +42,7 @@ const verificationType = () => body('verification_type').optional().isIn(PUBLIC_
  * Send OTP to email for verification
  */
 router.post('/send-otp', [
-  body('email').isEmail().withMessage('Valid email is required'),
+  emailField('email', 'Valid email is required'),
   verificationType(),
   body('user_role').optional().isIn(['client', 'psychologist', 'admin']).withMessage('Invalid user role')
 ], rejectInvalid, emailAddressLimiter, async (req, res) => {
@@ -74,7 +75,7 @@ router.post('/send-otp', [
  * Verify OTP code
  */
 router.post('/verify-otp', [
-  body('email').isEmail().withMessage('Valid email is required'),
+  emailField('email', 'Valid email is required'),
   body('otp').isLength({ min: 6, max: 6 }).isNumeric().withMessage('Valid 6-digit OTP is required'),
   verificationType()
 ], async (req, res) => {
@@ -118,7 +119,7 @@ router.post('/verify-otp', [
  * Resend OTP to email
  */
 router.post('/resend-otp', [
-  body('email').isEmail().withMessage('Valid email is required'),
+  emailField('email', 'Valid email is required'),
   verificationType(),
   body('user_role').optional().isIn(['client', 'psychologist', 'admin']).withMessage('Invalid user role')
 ], rejectInvalid, emailAddressLimiter, async (req, res) => {

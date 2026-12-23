@@ -1,4 +1,5 @@
 const { body, validationResult } = require('express-validator');
+const { emailField } = require('./emailAddress');
 
 // Validation result handler
 const handleValidationErrors = (req, res, next) => {
@@ -15,9 +16,7 @@ const handleValidationErrors = (req, res, next) => {
 
 // Client registration validation (only clients can register)
 const validateClientRegistration = [
-  body('email')
-    .isEmail()
-    .withMessage('Please provide a valid email address'),
+  emailField('email', 'Please provide a valid email address'),
   body('password')
     .isLength({ min: 6 })
     .withMessage('Password must be at least 6 characters long'),
@@ -30,9 +29,7 @@ const validateClientRegistration = [
 
 // User login validation
 const validateUserLogin = [
-  body('email')
-    .isEmail()
-    .withMessage('Please provide a valid email address'),
+  emailField('email', 'Please provide a valid email address'),
   body('password')
     .notEmpty()
     .withMessage('Password is required'),

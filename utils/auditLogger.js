@@ -8,7 +8,7 @@
 const { supabaseAdmin } = require('../config/supabase');
 const env = require('../config/env');
 const auditActions = require('./auditActions');
-const { LIMITS, redactText, newBudget, takeText, copyWithin, fitText } = require('./redact');
+const { LIMITS, redactText, webAddress, browserName, newBudget, takeText, copyWithin, fitText } = require('./redact');
 
 /**
  * Redact PII from audit log object
@@ -110,6 +110,46 @@ function writeRedacted(write, label, value) {
   write(label, budget.over || text.length > max ? fitText(render, max) : text);
 }
 
+/**
+ * The row's `details`, no longer than a log line may be (story 5.9): what is over the limits is
+ * cut with a mark, the short facts (field, from, to) first. Inside them, nothing changes.
+ */
+function boundedDetails(details) {
+  const copy = (value, budget, depth = 0) => {
+    if (typeof value === 'string') {
+      const max = takeText(value, budget);
+      return value.length > max ? redactText(value, max) : value;
+    }
+    if (value === null || typeof value !== 'object' || typeof value.toJSON === 'function') return value;
+    return depth > 20 ? '[depth]' : copyWithin(value, budget, (v, _, room) => copy(v, room, depth + 1));
+  };
+  const budget = newBudget();
+  const whole = copy(details, budget);
+  return budget.over ? copy(details, newBudget({ items: 1000, fair: true })) : whole;
+}
+
+/**
+ * What the row in audit_logs keeps, for as long as its action is kept (story 5.9).
+ *   - Who did it, to which record, and what changed stay readable: the access log and a record's
+ *     History show them (user_email, details), and a failed sign-in names the address tried.
+ *   - The web address and the browser's name are shown on no screen and can hold what somebody
+ *     typed (?search=..., ?email=...): emails, phone numbers and tokens are hidden there.
+ *   - A text over its limit is cut with a mark.
+ */
+const ROW_TEXT = Object.freeze({ email: 320, id: 200 });
+const upTo = (max) => (v) => (typeof v === 'string' && v.length > max ? redactText(v, max) : v);
+function rowOf(entry) {
+  return {
+    ...entry,
+    user_email: upTo(ROW_TEXT.email)(entry.user_email),
+    resource_id: upTo(ROW_TEXT.id)(entry.resource_id),
+    endpoint: webAddress(entry.endpoint),
+    ip_address: upTo(ROW_TEXT.id)(entry.ip_address),
+    user_agent: browserName(entry.user_agent),
+    details: boundedDetails(entry.details),
+  };
+}
+
 class AuditLogger {
   /**
    * Log an admin action
@@ -172,7 +212,7 @@ class AuditLogger {
         // If schema changes to require user_id, we'll catch the error and log to console as fallback.
         const { error } = await supabaseAdmin
           .from('audit_logs')
-          .insert([auditLog]);
+          .insert([rowOf(auditLog)]);
 
         if (error) {
           // Handle NOT NULL constraint violation for user_id (fallback for schema changes)

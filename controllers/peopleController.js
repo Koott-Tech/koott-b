@@ -9,6 +9,7 @@ const { supabaseAdmin } = require('../config/supabase');
 const { hashPassword } = require('../utils/helpers');
 const { isAdmin, personOf, ONBOARDABLE_ROLES, ROLE_LABEL, STAFF_USER_ROLES, UUID_RE } = require('../utils/staffRoles');
 const { logChanges, change } = require('../utils/accessLog');
+const { isValidEmail } = require('../utils/emailAddress');
 const { key, listPeople, namesFor, teamByName, isMissingTable, NOT_READY, COMPLETE, forgetTeams } = require('../utils/people');
 
 const ok = (res, data, status = 200) => res.status(status).json({ success: true, data });
@@ -83,7 +84,7 @@ async function onboard(req, res) {
     const name = String(b.name || '').trim().slice(0, 120);
     const email = String(b.email || '').trim().toLowerCase();
     const role = String(b.role || '');
-    if (!name || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return fail(res, 400, 'Name and a valid email are needed.');
+    if (!name || !isValidEmail(email)) return fail(res, 400, 'Name and a valid email are needed.');
     if (!ONBOARDABLE_ROLES.includes(role)) return fail(res, 400, 'Pick a role.');
     if (role === 'admin' && !isAdmin(req.user)) return fail(res, 403, 'Only Admin can create another admin.');
     if (b.start_date && !validDay(b.start_date)) return fail(res, 400, 'Start date must be a date (YYYY-MM-DD).');

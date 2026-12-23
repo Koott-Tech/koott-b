@@ -97,7 +97,7 @@ const topicOf = (slug) => (TOPICS.find(([, re]) => re.test(slug)) || ['other_top
  * slugs (counselling_services), loaded and cached by the service.
  */
 function classifyPath(path, conditionSlugs) {
-  const clean = String(path || '/').split(/[?#]/)[0].replace(/\/+$/, '') || '/';
+  const clean = String(path || '/').split(/[?#]/)[0].replace(/(?<!\/)\/+$/, '') || '/';
   if (clean === '/') return { group: 'home', topic: null };
   const [first, second] = clean.slice(1).split('/');
   if (first === 'book-malayali-psychologists' && !second) return { group: 'listing', topic: null };
@@ -129,9 +129,15 @@ const clip = (v, n = 120) => (typeof v === 'string' && v.trim() ? v.trim().slice
 const AI_HOSTS = /(^|\.)(chatgpt\.com|chat\.openai\.com|openai\.com|perplexity\.ai|gemini\.google\.com|bard\.google\.com|claude\.ai|copilot\.microsoft\.com|you\.com|chat\.deepseek\.com|deepseek\.com|meta\.ai|grok\.com|chat\.mistral\.ai)$/;
 const AI_SOURCES = /^(chatgpt(\.com)?|openai|perplexity(\.ai)?|gemini|claude(\.ai)?|copilot|deepseek|grok|meta\.ai)$/;
 
+const HOST_MAX = 253; // the longest name a site can have
+const UA_MAX = 1000; // a browser's name for itself is about 200 characters
+
 function hostOf(ref) {
   if (!ref) return null;
-  try { return new URL(ref).hostname.toLowerCase().replace(/^www\./, ''); } catch (_) { return null; }
+  try {
+    const host = new URL(ref).hostname;
+    return host.length > HOST_MAX ? null : host.toLowerCase().replace(/^www\./, '');
+  } catch (_) { return null; }
 }
 
 /**
@@ -190,7 +196,8 @@ function classifyTouch(raw = {}, ownHosts = []) {
 
 /* ---------------------------------------------------------- device, region */
 
-function deviceOf(ua = '') {
+function deviceOf(userAgent = '') {
+  const ua = userAgent.slice(0, UA_MAX);
   if (/iPad|Tablet|PlayBook|Silk|(Android(?!.*Mobile))/i.test(ua)) return 'tablet';
   if (/Mobi|iPhone|iPod|Android|IEMobile|Opera Mini/i.test(ua)) return 'mobile';
   return 'desktop';

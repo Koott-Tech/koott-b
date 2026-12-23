@@ -26,6 +26,7 @@ const { syncFutureAvailabilityForRecurringBlockDay } = require('../utils/default
 const dayjs = require('dayjs');
 const utc = require('dayjs/plugin/utc');
 const timezone = require('dayjs/plugin/timezone');
+const { saysInOrder } = require('../utils/linearText');
 
 dayjs.extend(utc);
 dayjs.extend(timezone);
@@ -85,7 +86,7 @@ const PROFILE_COLUMNS = [
   'profile_videos', 'profile_media', 'office_address', 'office_maps_url', 'slug', 'seo_title', 'seo_description',
 ].join(', ');
 const isUnknownColumn = (error) =>
-  !!error && (error.code === '42703' || /column .* does not exist/i.test(String(error.message || '')));
+  !!error && (error.code === '42703' || saysInOrder(error.message, 'column ', ' does not exist'));
 
 async function readOwnProfile(psychologistId) {
   const read = (cols) => supabaseAdmin.from('psychologists').select(cols).eq('id', psychologistId).single();
@@ -680,8 +681,8 @@ const getAvailability = async (req, res) => {
             const bookedMin = bookedTimeMatch[2];
             
             // Check AM/PM for both
-            const slotPeriod = slotStr.match(/\s*(AM|PM)/i)?.[1]?.toUpperCase();
-            const bookedPeriod = bookedStr.match(/\s*(AM|PM)/i)?.[1]?.toUpperCase();
+            const slotPeriod = slotStr.match(/(AM|PM)/i)?.[1]?.toUpperCase();
+            const bookedPeriod = bookedStr.match(/(AM|PM)/i)?.[1]?.toUpperCase();
             
             // Convert both to 24-hour format for accurate comparison
             let slotHour24 = slotHour;
@@ -2072,7 +2073,7 @@ async function fetchPsychologistPasswordRow(psychologistId) {
     .eq('id', psychologistId)
     .single();
   if (error) {
-    if (error.code === '42703' || /column .* does not exist/i.test(error.message || '')) {
+    if (error.code === '42703' || saysInOrder(error.message, 'column ', ' does not exist')) {
       const e = new Error('Private note password column missing. Apply migration 20260603_psychologist_private_note_password.sql in Supabase.');
       e.code = 'MIGRATION_REQUIRED';
       throw e;
@@ -2253,7 +2254,7 @@ const resetPrivateNotePassword = async (req, res) => {
       .update({ private_note_password_hash: hash, updated_at: new Date().toISOString() })
       .eq('id', psychologistId);
     if (updErr) {
-      if (updErr.code === '42703' || /column .* does not exist/i.test(updErr.message || '')) {
+      if (updErr.code === '42703' || saysInOrder(updErr.message, 'column ', ' does not exist')) {
         return res.status(503).json(errorResponse('Private note password column missing. Apply migration 20260603_psychologist_private_note_password.sql in Supabase.'));
       }
       throw updErr;

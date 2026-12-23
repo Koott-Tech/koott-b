@@ -10,7 +10,8 @@
  *   - the short facts beside a long value (a status, a code, a time) stay in the line.
  *   - an email address, a phone number and a token never appear, wherever a text is cut.
  *   - texts and values of normal length give the lines they gave before
- *     (fixtures/redactLines.json, written with the code before the change).
+ *     (fixtures/redactLines.json, written with the code before the change; two lines were
+ *     made anew: an address written with %40, and one that is a field's name).
  */
 jest.mock('dotenv', () => ({ config: () => ({ parsed: {} }) }));
 jest.mock('../config/supabase', () => require('./support/fakeSupabase.cjs').mockModule());
@@ -57,6 +58,9 @@ const PATTERNS = {
   [String.raw`[A-Za-z0-9._%+\-@~/=]`]: (n) => fill('!', n), // given one character at a time
   [String.raw`[\d\s+-]`]: (n) => fill('!', n), // given one character at a time
   [String.raw`^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$`]: (n) => `a@${fill('.', n - 3)}@`,
+  [String.raw`(%(?:25)*40)`]: (n) => `%${fill('25', n - 1)}`,
+  [String.raw`^[A-Za-z0-9.-]+\.[A-Za-z]{2,}`]: (n) => fill('a.', n),
+  [String.raw`[@%\s]|\d(?:-?\d){9}|eyJ`]: (n) => fill('1-1-1-1-1-1-1-1-1-a', n),
   [String.raw`%[sdifjoOc]`]: (n) => fill('%', n),
   [IP]: (n) => fill('1', n),
 };
@@ -327,6 +331,36 @@ describe('a secret that stands across two parts of a message', () => {
     [' ', '%', '%%', '\u0001', 'a', '1 '].forEach((unit) => {
       expect(bestMs(() => joinsSecret([fill(unit, 1e6), 'a', fill(unit, 1e6)], (parts) => parts.join(' ')))).toBeLessThan(LIMIT_MS);
     });
+  });
+});
+
+describe('an address in the two places it was still read', () => {
+  it.each([
+    ['?email=zebulon%40example.com&page=2', '?email=[redacted]&page=2'],
+    ['/reset?to=zebulon.q%2B1%40mail.example.org#top', '/reset?to=[redacted]#top'],
+    ['twice written: zebulon%2540example.com', 'twice written: [redacted]'],
+    ['a%40b.co and c%40d.in', '[redacted] and [redacted]'],
+    ['40% of 100%40', '40% of 100%40'],
+    ['x%40localhost', 'x%40localhost'],
+    ['%40example.com', '%40example.com'],
+  ])('written as a web address writes it: %s', (text, shown) => {
+    expect(redactText(text)).toBe(shown);
+  });
+
+  it('as the name of a field, at any depth; two of them stay two', () => {
+    const out = redactValue({ list: [{ 'zebulon@example.com': 1, 'quill%40example.com': 2, '[redacted]': 3, plain: 4 }], 'tel +91 98765 43210': true });
+    expect(out).toEqual({ list: [{ '[redacted]': 1, '[redacted] 2': 2, '[redacted] 3': 3, plain: 4 }], 'tel [redacted]': true });
+    expect(JSON.stringify(logLine('by address', { 'zebulon@example.com': 1 }))).not.toContain('zebulon');
+  });
+
+  it('names that hold no address stay as they are', () => {
+    const value = { '2026-12-11': 1, 'a b': 2, '10:00': 3, 'x-request-id': 4, constructor: 5 };
+    expect(redactValue(value)).toEqual(value);
+  });
+
+  it('ten thousand addresses as names take under 10 ms', () => {
+    const value = Object.fromEntries(Array.from({ length: 10000 }, (_, i) => [`z${i}@example.com`, 1]));
+    expect(bestMs(() => redactValue(value))).toBeLessThan(LIMIT_MS);
   });
 });
 

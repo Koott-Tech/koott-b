@@ -31,6 +31,7 @@ const rateLimit = require('express-rate-limit');
 const { sendCode, verifyCode, phoneFromToken, isDummyToken } = require('../utils/phoneVerification');
 const { afterVerified, createAccount, resolveAge, MIN_AGE, MAX_AGE } = require('../utils/bookingAccounts');
 const { recordLeadAttribution } = require('../analytics/analytics.service');
+const { isValidEmail } = require('../utils/emailAddress');
 
 const router = express.Router();
 
@@ -112,7 +113,7 @@ router.post('/create-account', limiter(10), async (req, res) => {
     const name = String(req.body?.name || '').trim();
     const email = String(req.body?.email || '').trim();
     if (name.length < 2) return res.status(400).json({ success: false, message: 'Please enter your full name.' });
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    if (!isValidEmail(email)) {
       return res.status(400).json({ success: false, message: 'Please enter a valid email address.' });
     }
     const ageMessage = `Please choose your year of birth (you must be ${MIN_AGE}–${MAX_AGE}).`;

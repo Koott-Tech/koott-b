@@ -21,6 +21,7 @@ const ok = (res, data, status = 200) => res.status(status).json({ success: true,
 // One error envelope for every failure (story 13.3, AD-10): { success: false, message, code }.
 const { fail, publicMessage } = require('../utils/envelope');
 const { searchTerm, ilikeAny } = require('../utils/searchTerm');
+const { isValidEmail, withinEmailMax } = require('../utils/emailAddress');
 const handle = (res, e, what) => {
   if (isMissingTable(e)) return fail(res, 503, NOT_READY);
   console.error(`leads: ${what}:`, e?.message || e);
@@ -380,10 +381,11 @@ async function paidBookingsByChannel(from, to) {
 async function inboundLead(req, res) {
   const b = req.body || {};
   const name = String(b.name || '').trim().slice(0, 120);
-  const email = String(b.email || '').trim().toLowerCase().slice(0, 200);
+  const address = String(b.email || '').trim().toLowerCase();
+  const email = address.slice(0, 200);
   const phone = String(b.phone || '').trim().slice(0, 30);
   if (!name || (!email && !phone)) return fail(res, 400, 'Name and an email or phone are needed.');
-  if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return fail(res, 400, 'That email does not look right.');
+  if (email && (!withinEmailMax(address) || !isValidEmail(email))) return fail(res, 400, 'That email does not look right.');
   const id = await upsertSourceLead({
     source: 'contact', sourceRef: `contact:${crypto.randomUUID()}`, sourceDetail: b.topic ? String(b.topic).slice(0, 120) : 'Contact form',
     name, email: email || null, phone: cleanPhone(phone),

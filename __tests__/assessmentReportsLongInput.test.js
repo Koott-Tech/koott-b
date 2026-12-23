@@ -96,7 +96,7 @@ it('isValidEmail gives the answers of the pattern it replaces', () => {
   for (let i = 0; i < 5; i += 1) values = [...new Set(values.flatMap((v) => parts.map((p) => v + p)))];
   expect(values.length).toBeGreaterThan(10000);
   expect(values.filter((v) => isValidEmail(v) !== old.test(v))).toEqual([]);
-  expect([`${'a'.repeat(248)}@b.co`, `${'a'.repeat(250)}@b.co`, null, { length: 5 }].map((v) => isValidEmail(v))).toEqual([true, false, false, false]);
+  expect([`${'a'.repeat(315)}@b.co`, `${'a'.repeat(316)}@b.co`, null, { length: 5 }].map((v) => isValidEmail(v))).toEqual([true, false, false, false]);
 });
 
 describe('nothing of the form reaches a redactor', () => {

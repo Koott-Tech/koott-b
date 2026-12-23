@@ -12,10 +12,10 @@ const PRODUCTION_SITE_URL = String(
   env.SITE_URL ||
   env.PUBLIC_APP_URL ||
   env.FRONTEND_URL || ''
-).replace(/\/+$/, '');
+).replace(/(?<!\/)\/+$/, '');
 
 // Email header images: koott-f serves them from its public folder (FRONTEND_URL), unless set.
-const FRONTEND_BASE = String(env.FRONTEND_URL || '').replace(/\/+$/, '');
+const FRONTEND_BASE = String(env.FRONTEND_URL || '').replace(/(?<!\/)\/+$/, '');
 const CLIENT_EMAIL_HEADER_URL = env.CLIENT_EMAIL_HEADER_URL || `${FRONTEND_BASE}/BookingConfirmationKoott.webp`;
 const THERAPIST_EMAIL_HEADER_URL = env.THERAPIST_EMAIL_HEADER_URL || `${FRONTEND_BASE}/NewKoottBooking.webp`;
 
@@ -171,7 +171,7 @@ class EmailService {
       if (env.EMAILS_OFF) {
         this.transporter = {
           verify: async () => true,
-          sendMail: async (m) => { console.log(`📧 [EMAILS_OFF] not sent: "${m?.subject}" to ${String(m?.to || '').replace(/(.).*@/, '$1***@')}`); return { messageId: 'emails-off', accepted: [] }; },
+          sendMail: async (m) => { console.log(`📧 [EMAILS_OFF] not sent: "${m?.subject}" to ${String(m?.to || '').replace(/^(.).*@/m, '$1***@')}`); return { messageId: 'emails-off', accepted: [] }; },
         };
       }
 
@@ -498,7 +498,7 @@ class EmailService {
       },
       replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || env.EMAIL_USER,
       to: to,
-      subject: `Koott Booking Confirmed | ${psychologistName.replace(/^Dr\.?\s*/i, '').trim()} | ${scheduledDate.replace(/,?\s*\d{4}$/, '').trim()}`,
+      subject: `Koott Booking Confirmed | ${psychologistName.replace(/^Dr\.?\s*/i, '').trim()} | ${scheduledDate.replace(/(?:,\s*|(?<!\s)\s+|)\d{4}$/, '').trim()}`,
       html: `
         <!DOCTYPE html>
         <html lang="en">
@@ -658,7 +658,7 @@ class EmailService {
       },
       replyTo: env.EMAIL_REPLY_TO || env.EMAIL_FROM || env.EMAIL_USER,
       to: to,
-      subject: `Koott Booking Confirmed${clientName ? ` | ${clientName}` : ''} | ${scheduledDate.replace(/,?\s*\d{4}$/, '').trim()}`,
+      subject: `Koott Booking Confirmed${clientName ? ` | ${clientName}` : ''} | ${scheduledDate.replace(/(?:,\s*|(?<!\s)\s+|)\d{4}$/, '').trim()}`,
       html: `
         <!DOCTYPE html>
         <html lang="en">

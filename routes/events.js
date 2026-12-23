@@ -4,6 +4,7 @@ const router = express.Router();
 const { supabaseAdmin } = require('../config/supabase');
 const emailService = require('../utils/emailService');
 const whatsappTemplateService = require('../utils/whatsappTemplateService');
+const { isValidEmail } = require('../utils/emailAddress');
 
 /** Normalize a phone number string. Accepts "+91 9876 543210", "9876543210" → "+919876543210". */
 function normalizePhoneNumber(input) {
@@ -15,7 +16,6 @@ function normalizePhoneNumber(input) {
   return `+${cleaned}`;
 }
 
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const WORKSHOP_NOTIFY_ALSO_E164 = '+918590576385';
 
 function ok(res, data, message = 'OK', status = 200) {
@@ -50,7 +50,7 @@ function readWorkshopForm(req, res, next) {
   const eventSlug = String(req.body?.eventSlug || 'Koott-summer-workshops-2026').trim();
 
   if (!fullName || fullName.length < 2) return fail(res, 'Please enter your full name.');
-  if (!email || !EMAIL_RE.test(email)) return fail(res, 'Please enter a valid email address.');
+  if (!email || !isValidEmail(email)) return fail(res, 'Please enter a valid email address.');
   if (!countryCode) return fail(res, 'Please select a country code.');
   if (!phone || phone.length < 6) return fail(res, 'Please enter a valid phone number.');
 

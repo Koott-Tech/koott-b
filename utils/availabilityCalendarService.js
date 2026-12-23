@@ -516,8 +516,8 @@ class AvailabilityCalendarService {
                   const bookedHour = parseInt(bookedMatch[1], 10);
                   const bookedMin = bookedMatch[2];
                   
-                  const timePeriod = timeStr.match(/\s*(AM|PM)/i)?.[1]?.toUpperCase();
-                  const bookedPeriod = String(booked).match(/\s*(AM|PM)/i)?.[1]?.toUpperCase();
+                  const timePeriod = timeStr.match(/(AM|PM)/i)?.[1]?.toUpperCase();
+                  const bookedPeriod = String(booked).match(/(AM|PM)/i)?.[1]?.toUpperCase();
                   
                   let timeHour24 = timeHour;
                   let bookedHour24 = bookedHour;
@@ -701,8 +701,8 @@ class AvailabilityCalendarService {
         // But we need to also check AM/PM to avoid matching "8:00 PM" with "8:00 AM"
         const slotTimeOnly = slotStr.match(/(\d{1,2}):(\d{2})/)?.[0];
         const matchTimeOnly = timeToMatch.match(/(\d{1,2}):(\d{2})/)?.[0];
-        const slotPeriod = slotStr.match(/\s*(AM|PM)/i)?.[1]?.toUpperCase();
-        const matchPeriod = timeToMatch.match(/\s*(AM|PM)/i)?.[1]?.toUpperCase();
+        const slotPeriod = slotStr.match(/(AM|PM)/i)?.[1]?.toUpperCase();
+        const matchPeriod = timeToMatch.match(/(AM|PM)/i)?.[1]?.toUpperCase();
         
         // Match if:
         // 1. Exact normalized match (handles format variations)
