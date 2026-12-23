@@ -120,6 +120,10 @@ const JOBS = Object.freeze([
     },
     { doc: 'Releases expired slot holds and closes abandoned pending payments (every 10 minutes)' }),
 
+  job('file-repair', '30 * * * * *',
+    () => require('./fileRepairJob').runFileRepair(),
+    { reportAfter: 10, doc: 'With STORAGE_MODE=both: copies files one store missed, and finishes deletes (every minute)' }),
+
   // Not live: it messages no one and changes no business data, it only tells this database's own
   // koott-b to read the therapist list again. Off, a stack without pg_net shows an old list.
   job('listing-refresh', '*/20 * * * * *',

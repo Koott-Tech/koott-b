@@ -72,6 +72,7 @@ function voiceIntroUrlInput(value) {
   try { url = new URL(v); } catch (_) { return { error: 'The voice intro must be an https:// link.' }; }
   const prefix = supabasePublicPrefix();
   if (url.protocol === 'https:' && url.hostname) return { value: url.href };
+  if (url.protocol === 'http:' && env.MEDIA_URL && url.href.startsWith(`${require('./linearText').withoutEndSlashes(env.MEDIA_URL)}/${VOICE_BUCKET}/`)) return { value: url.href }; // the S3 stand-in's
   if (prefix && url.href.startsWith(prefix)) return { value: url.href };
   return { error: 'The voice intro must be an https:// link.' };
 }

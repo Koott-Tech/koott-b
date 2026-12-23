@@ -11,6 +11,7 @@ jest.mock('../services/monthlyFinanceSnapshotService', () => ({ runDaily: jest.f
 jest.mock('../jobs/recoveryJob', () => ({ runRecoveryJob: jest.fn() }));
 jest.mock('../jobs/auditLogsCleanupJob', () => ({ runAuditLogsCleanup: jest.fn() }));
 jest.mock('../jobs/listingRefreshJob', () => ({ runListingRefresh: jest.fn() }));
+jest.mock('../jobs/fileRepairJob', () => ({ runFileRepair: jest.fn() }));
 jest.mock('../jobs/dailyCrawlerJob', () => ({ runDailyCrawler: jest.fn() }));
 jest.mock('../services/autoTasksService', () => ({ runAutoTasks: jest.fn() }));
 jest.mock('../services/sessionCreationService', () => ({ sweepUnfinishedBookings: jest.fn() }));
@@ -28,6 +29,7 @@ jest.mock('../config/supabase', () => require('./support/fakeSupabase.cjs').mock
 const { JOBS, byName } = require('../jobs/registry');
 
 const WIRING = {
+  'file-repair': ['../jobs/fileRepairJob', 'runFileRepair'],
   'calendar-sync': ['../services/calendarSyncService', 'syncAllPsychologists'],
   'session-reminders': ['../services/sessionReminderService', 'checkAndSendReminders'],
   'calendar-conflict-alert': ['../services/dailyCalendarConflictAlert', 'checkForConflicts'],

@@ -103,6 +103,7 @@ describe('utils/linearText.js finds what the pattern before it found', () => {
       (s) => linear.elementsOnOneLine(s, /<(h[1-6]|p|ul|ol|blockquote|img|a)/g)],
     ['saysInOrder', ['column', ' ', 'column ', ' does not exist', 'email_sent_at', '\n', 'x', 'COLUMN '],
       (s) => /column .*email_sent_at.* does not exist/i.test(s), (s) => linear.saysInOrder(s, 'column ', 'email_sent_at', ' does not exist')],
+    ['withoutEndSlashes', ['/', '//', 'a', ' ', '\n', 'https://x'], (s) => s.trim().replace(/\/+$/, ''), (s) => linear.withoutEndSlashes(s)],
   ])('%s', (_, pieces, before, now) => {
     const all = texts(pieces);
     expect(all.filter((s) => JSON.stringify(before(s)) !== JSON.stringify(now(s)))).toEqual([]);
@@ -115,6 +116,7 @@ describe('utils/linearText.js finds what the pattern before it found', () => {
     ['withoutElement', '<script', (s) => linear.withoutElement(s, 'script')],
     ['elementsOnOneLine', '<p>', (s) => linear.elementsOnOneLine(s, /<(h[1-6]|p)/g)],
     ['saysInOrder', 'column ', (s) => linear.saysInOrder(s, 'column ', ' does not exist')],
+    ['withoutEndSlashes', '/', (s) => linear.withoutEndSlashes(`${s}x`)],
   ])('%s takes under 10 ms on 40,000 characters', (_, unit, run) => {
     const text = unit.repeat(Math.ceil(40000 / unit.length));
     let best = Infinity;

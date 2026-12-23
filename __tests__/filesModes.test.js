@@ -1,0 +1,223 @@
+/**
+ * Parallel AWS story 3.1, criteria 1, 2 and 7: koott-b's own addresses in the three modes.
+ *   - without STORAGE_MODE no S3 code is loaded and no new setting is asked for
+ *   - each upload answers the same address in every mode, and its file opens from there
+ *   - nobody without the right opens a private file: not through koott-b, the image address, the media
+ *     address or S3 itself; a link for an allowed person ends within 5 minutes
+ *   - no code path puts a private kind, or a folder nobody listed, in the public bucket
+ * The real server.js app, with stand-ins for S3, Supabase and the table file_repairs.
+ */
+jest.mock('dotenv', () => ({ config: () => ({ parsed: {} }) }));
+jest.mock('../config/supabase', () => require('./support/fakeSupabase.cjs').mockModule());
+jest.mock('../utils/s3Client', () => {
+  const s3 = require('./support/fakeS3.cjs').createFakeS3(['koott-private', 'koott-public']);
+  return { createS3Client: jest.fn(() => s3), s3 };
+});
+jest.mock('../utils/fileRepairs', () => require('./support/fakeFileRepairs.cjs').createFakeRepairs());
+
+const request = require('supertest');
+const jwt = require('jsonwebtoken');
+const fake = require('./support/fakeSupabase.cjs');
+const { loadServer, listen, close } = require('./support/serverApp.cjs');
+
+const app = loadServer(require);
+const storage = require('../utils/storage');
+
+const S3_SETTINGS = {
+  S3_REGION: 'ap-south-1', S3_PRIVATE_BUCKET: 'koott-private', S3_PUBLIC_BUCKET: 'koott-public', MEDIA_URL: 'https://media.example.test',
+  S3_ENDPOINT: 'http://127.0.0.1:55999', S3_ACCESS_KEY_ID: 'stand-in', S3_SECRET_ACCESS_KEY: 'stand-in',
+};
+const setMode = (mode) => {
+  [...Object.keys(S3_SETTINGS), 'STORAGE_MODE'].forEach((k) => { delete process.env[k]; });
+  if (mode !== 'supabase') Object.assign(process.env, S3_SETTINGS, { STORAGE_MODE: mode });
+};
+let srv;
+beforeAll(async () => { srv = await listen(app); });
+afterAll(async () => { setMode('supabase'); await close(srv); });
+
+const id = (n) => `0e2e3100-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const ROLES = { client: 1, psychologist: 2, admin: 3, operations: 4, hr: 5, marketing: 6, finance: 7 };
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0]);
+const PDF = Buffer.from('%PDF-1.4 PRIVATE-BYTES');
+const MP3 = Buffer.from('ID3 sound');
+const TASK = id(21);
+
+beforeEach(() => fake.reset({
+  users: Object.entries(ROLES).filter(([r]) => r !== 'psychologist').map(([role, n]) => ({ id: id(n), email: `${role}@files.test`, role, is_active: true })),
+  psychologists: [{ id: id(2), first_name: 'T', last_name: 'One', email: 't@files.test', is_active: true }],
+  clients: [{ id: id(11), user_id: id(1), first_name: 'C', last_name: 'One' }],
+  tasks: [{ id: TASK, title: 'Task', created_by_type: 'user', created_by_id: id(3), creator_type: 'user', creator_id: id(3), assignee_type: 'user', assignee_id: id(3), status: 'todo' }],
+  staff_documents: [],
+}));
+
+let ip = 10;
+const as = (method, path, role) => {
+  let r = request(srv)[method](path).timeout(5000).set('Origin', 'http://localhost:3000').set('X-Forwarded-For', `198.51.100.${(ip = ip >= 250 ? 10 : ip + 1)}`);
+  if (role) r = r.set('Authorization', `Bearer ${jwt.sign({ userId: id(ROLES[role]), role, iat_ms: Date.now(), jti: `${role}-modes` }, process.env.JWT_SECRET, { algorithm: 'HS256', expiresIn: '1h' })}`);
+  return r.redirects(0);
+};
+const { s3 } = require('../utils/s3Client');
+const inPrivate = () => [...s3.files('koott-private').keys()];
+const inPublic = () => [...s3.files('koott-public').keys()];
+
+test('without the setting no S3 code is loaded, and none is when files are used', async () => {
+  setMode('supabase');
+  await storage.put('blog-images', 'a.png', PNG, { contentType: 'image/png', create: { public: true } });
+  await storage.download('blog-images', 'a.png');
+  await storage.list('blog-images', '');
+  await storage.signedUrl('blog-images', 'a.png', 60);
+  await storage.remove('blog-images', ['a.png']);
+  expect(await require('../jobs/fileRepairJob').runFileRepair()).toEqual({ idle: true });
+  expect(storage.inBoth()).toBeNull();
+  expect(require('../utils/s3Client').createS3Client).not.toHaveBeenCalled();
+  expect(s3.state.calls).toEqual([]);
+  expect(require('../utils/fileRepairs').state.calls).toEqual([]);
+});
+
+test('in a process of its own: Supabase gets the calls it always got, and nothing of S3 is loaded', () => {
+  const script = `
+    const asked = [];
+    global.fetch = async (url, o) => { asked.push(o.method + ' ' + new URL(url).pathname + (o.headers.get ? ' upsert=' + o.headers.get('x-upsert') : '')); return new Response('{"Key":"k","signedURL":"/x"}', { status: 200, headers: { 'content-type': 'application/json' } }); };
+    const storage = require('./utils/storage');
+    (async () => {
+      await storage.put('manual-bookings', 'a b.png', Buffer.from('x'), { contentType: 'image/png' });
+      await storage.download('manual-bookings', 'a b.png');
+      await storage.signedUrl('manual-bookings', 'a b.png', 60);
+      await storage.list('manual-bookings', '2027');
+      await storage.remove('manual-bookings', ['a b.png']);
+      require('./jobs/registry').byName('file-repair').handler().then((r) => {
+        process.stdout.write(JSON.stringify({ asked, r, loaded: Object.keys(require.cache).filter((f) => /s3Client|s3Files|filesInBoth|fileRepairs|aws-sdk/.test(f)) }));
+      });
+    })();`;
+  const { status, stdout, stderr } = require('child_process').spawnSync(process.execPath, ['-e', script], {
+    cwd: require('path').join(__dirname, '..'), encoding: 'utf8', timeout: 20000,
+    env: { PATH: process.env.PATH, NODE_ENV: 'test', SUPABASE_URL: 'http://127.0.0.1:9', SUPABASE_ANON_KEY: 'x', SUPABASE_SERVICE_ROLE_KEY: 'x' },
+  });
+  expect(stderr).toBe('');
+  expect(status).toBe(0);
+  const { asked, r, loaded } = JSON.parse(stdout);
+  expect(loaded).toEqual([]);
+  expect(r).toEqual({ idle: true });
+  expect(asked.map((a) => a.replace(/ upsert=null$/, ''))).toEqual([
+    'POST /storage/v1/object/manual-bookings/a%20b.png upsert=false',
+    'GET /storage/v1/object/manual-bookings/a%20b.png',
+    'POST /storage/v1/object/sign/manual-bookings/a%20b.png',
+    'POST /storage/v1/object/list/manual-bookings',
+    'DELETE /storage/v1/object/manual-bookings',
+  ]);
+});
+
+/** What each address answers, and who may open the file after it. */
+const UPLOADS = [
+  ['profile picture', 'hr', '/api/admin/upload/image', { bucket: 'profile-pictures' }, PNG, 'a.png', 'image/png', /^\/api\/images\/profile-pictures\/[0-9a-f-]{36}\.png$/],
+  ['blog picture', 'marketing', '/api/admin/upload/image', { bucket: 'blog-images' }, PNG, 'a.png', 'image/png', /^\/api\/images\/blog-images\/[0-9a-f-]{36}\.png$/],
+  ['counselling picture', 'marketing', '/api/admin/upload/image', { bucket: 'counselling-images' }, PNG, 'a.png', 'image/png', /^\/api\/images\/counselling-images\/[0-9a-f-]{36}\.png$/],
+  ['event material', 'marketing', '/api/admin/upload/document', {}, PDF, 'a.pdf', 'application/pdf', /^\/api\/images\/event-materials\/[0-9a-f-]{36}\.pdf$/],
+  ['payment proof', 'operations', '/api/admin/upload/image', { bucket: 'manual-bookings' }, PNG, 'a.png', 'image/png', /^\/api\/files\/manual-bookings\/[0-9a-f-]{36}\.png$/],
+  ['session attachment', 'psychologist', '/api/psychologists/upload/file', {}, PDF, 'കുറിപ്പ് 100% + a.pdf', 'application/pdf', /^\/api\/files\/session-attachments\/[0-9a-f-]{36}\.pdf$/],
+];
+describe.each(['supabase', 'both', 's3'])('STORAGE_MODE=%s', (mode) => {
+  beforeEach(() => setMode(mode));
+
+  test.each(UPLOADS)('%s: the same address, and it opens', async (kind, role, path, fields, bytes, filename, contentType, address) => {
+    const req = as('post', path, role);
+    Object.entries(fields).forEach(([k, v]) => req.field(k, v));
+    const res = await req.attach('file', bytes, { filename, contentType });
+    expect(res.status).toBe(200);
+    expect(res.body.url).toMatch(address);
+    const isPrivate = res.body.url.startsWith('/api/files/');
+    // A therapist opens a file that stands in the report of a session of their own (story 5.2).
+    if (role === 'psychologist') {
+      expect((await as('get', res.body.url, role)).status).toBe(404);
+      fake.table('sessions').push({ id: id(41), psychologist_id: id(ROLES.psychologist), report: `--- Attachments for operations ---\n${res.body.url}` });
+    }
+    const open = await as('get', res.body.url, isPrivate ? role : null);
+    if (isPrivate) {
+      expect(open.status).toBe(302);
+      if (mode !== 'supabase') {
+        expect(s3.open(open.headers.location)).toMatchObject({ status: 200, body: bytes, type: contentType });
+        expect(s3.open(open.headers.location, Date.now() + 301 * 1000).status).toBe(403);
+      }
+    } else {
+      expect(open.status).toBe(200);
+      expect(open.headers['content-type']).toContain(contentType);
+      expect(Buffer.from(open.body)).toEqual(bytes);
+    }
+    // Where it lies: by the list, and nowhere else.
+    const key = `${res.body.bucket}/${res.body.path}`;
+    if (mode !== 'supabase') {
+      expect((isPrivate ? inPrivate() : inPublic())).toContain(key);
+      expect((isPrivate ? inPublic() : inPrivate())).not.toContain(key);
+    }
+    if (mode !== 's3') expect(fake.bucket(res.body.bucket).objects.has(res.body.path)).toBe(true);
+  });
+
+  test('voice intro: a public address that a browser can play', async () => {
+    const res = await as('post', '/api/admin/upload/audio', 'hr').attach('file', MP3, { filename: 'a.mp3', contentType: 'audio/mpeg' });
+    expect(res.status).toBe(200);
+    expect(res.body.url).toMatch(mode === 'supabase' ? /^http:\/\/127\.0\.0\.1:54321\/storage\/v1\/object\/public\/therapist-voice\// : /^https:\/\/media\.example\.test\/therapist-voice\/[0-9a-f-]{36}\.mp3$/);
+    if (mode !== 'supabase') {
+      expect(inPublic()).toContain(`therapist-voice/${res.body.path}`);
+      expect(fake.bucket('therapist-voice')).toBeUndefined();
+    }
+  });
+
+  test('a private file of every kind opens for nobody without the right', async () => {
+    const up = async (path, role, fields = {}) => {
+      const req = as('post', path, role);
+      Object.entries(fields).forEach(([k, v]) => req.field(k, v));
+      return req.attach('file', PDF, { filename: 'a.pdf', contentType: 'application/pdf' });
+    };
+    const attachment = (await up('/api/psychologists/upload/file', 'psychologist')).body;
+    const proof = (await as('post', '/api/admin/upload/image', 'operations').field('bucket', 'manual-bookings').attach('file', PNG, { filename: 'a.png', contentType: 'image/png' })).body;
+    const taskFile = (await up(`/api/tasks/${TASK}/attachments`, 'admin')).body.data.attachments[0];
+    const doc = (await up('/api/documents', 'hr', { title: 'Licence', kind: 'other' })).body.data.document;
+    await storage.put('logs', 'a.log', Buffer.from('log'), { contentType: 'text/plain', create: { public: true } });
+    await storage.put('static', 'a.txt', Buffer.from('old'), { contentType: 'text/plain', create: { public: true } });
+    await storage.put('a-new-folder', 'a.txt', Buffer.from('new'), { contentType: 'text/plain', create: { public: true } });
+    const own = [
+      [`/api/files/session-attachments/${attachment.path}`, ['client', 'hr', 'marketing', 'finance']],
+      [`/api/files/manual-bookings/${proof.path}`, ['client', 'psychologist', 'hr', 'marketing']],
+      [`/api/tasks/${TASK}/attachments/${encodeURIComponent(taskFile.id)}`, ['client', 'psychologist', 'marketing']],
+      [`/api/documents/${doc.id}/file`, ['client', 'psychologist', 'marketing']],
+    ];
+    for (const [url, roles] of own) {
+      for (const role of [null, ...roles]) {
+        const res = await as('get', url, role); // eslint-disable-line no-await-in-loop
+        expect([401, 403, 404]).toContain(res.status);
+        expect(res.headers.location).toBeUndefined();
+        expect(JSON.stringify(res.body)).not.toMatch(/signature|token=|PRIVATE-BYTES/);
+      }
+    }
+    const everything = [['session-attachments', attachment.path], ['manual-bookings', proof.path], ['task-files', `${TASK}/${taskFile.id}`], ['staff-documents', doc.file_path], ['logs', 'a.log'], ['static', 'a.txt'], ['a-new-folder', 'a.txt']];
+    for (const [folder, key] of everything) {
+      const image = await as('get', `/api/images/${folder}/${encodeURIComponent(key)}`); // eslint-disable-line no-await-in-loop
+      expect([308, 403]).toContain(image.status);
+      expect(() => storage.publicUrl(folder, key)).toThrow(/no public URL/);
+      await expect((async () => storage.signedUrl(folder, key, 301))()).rejects.toThrow(/at most 300/); // eslint-disable-line no-await-in-loop
+      if (mode === 'supabase') {
+        expect(fake.bucket(folder).public).toBe(false);
+      } else {
+        expect(inPrivate()).toContain(`${folder}/${key}`);
+        expect(inPublic()).not.toContain(`${folder}/${key}`); // so the media address has no such file
+        expect(s3.open(`http://127.0.0.1:55999/koott-private/${folder}/${encodeURIComponent(key)}`).status).toBe(403);
+      }
+    }
+  });
+});
+
+test('an unknown mode stops the call: no file goes where nobody looks', async () => {
+  setMode('supabase');
+  process.env.STORAGE_MODE = 'aws';
+  expect(() => storage.put('blog-images', 'x.png', PNG, {})).toThrow(/STORAGE_MODE \(not one of supabase, both, s3\)/);
+  setMode('supabase');
+});
+
+test('withClient goes to its own Supabase client in every mode', async () => {
+  setMode('s3');
+  const seen = [];
+  const client = { storage: { from: (b) => ({ list: async () => { seen.push(b); return { data: [], error: null }; } }) } };
+  await storage.withClient(client).list('blog-images', 'x');
+  expect(seen).toEqual(['blog-images']);
+  setMode('supabase');
+});

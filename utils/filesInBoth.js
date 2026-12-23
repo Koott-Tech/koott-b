@@ -1,0 +1,473 @@
+/**
+ * Files in S3 and in Supabase at the same time (parallel AWS story 3.1; STORAGE_MODE=both). Loaded by
+ * utils/storage.js in that mode only, with the same calls and answers.
+ *
+ * Only the old system's folders (`mirrored`) are in both; every other folder is in S3 alone.
+ *
+ * One change of one file, a save or a delete:
+ *   1. its row in file_repairs says what is about to happen, and holds the file: until the change is
+ *      finished nobody else, in any process, changes this file
+ *   2. both stores are asked at once. One is enough. Once one has it, the other gets GRACE_MS more
+ *   3. both have it: the row goes. One has it: the row stays for the repair. None: it is as before,
+ *      and the person sees today's message
+ * Opening a file reads the row first: a store that missed the last change is never asked, and a
+ * deleted file is gone at once. When the rows cannot be read nothing opens, because nobody can say
+ * which store is right.
+ *
+ * "Not there" is only a store's own answer. Refused, or no answer, is a fault and is passed on as one.
+ *
+ * A write that got no answer may still land later (`late`): what that store holds does not count for
+ * LATE_SECONDS, and is written once more after them, so an older version cannot come out on top.
+ */
+const crypto = require('crypto');
+const { pageOf, cleanKey, toBuffer, problem } = require('./s3Files');
+
+const STORES = Object.freeze(['s3', 'supabase']);
+
+/** How long is waited, in milliseconds. A tried store costs a person at most LOOK_MS + GRACE_MS more. */
+const TIMES = Object.freeze({
+  look: 1500, // is the store there, and the file in it
+  grace: 2500, // for the second store, after the first has the file
+  save: 110000, // for one store, while the other does not have it either
+  remove: 10000,
+  repair: 30000, // for one download or upload of a repair
+  busy: 4000, // for a file someone else is changing
+  busyStep: 200,
+  again: 200, // between two tries to write the row
+});
+/** Longer than either store's own limit for one request (120 s). */
+const LATE_SECONDS = 150;
+const MAX_FAILURES = 10;
+/** The pause after each failure, in seconds: ten failures take about four hours. */
+const PAUSES = Object.freeze([60, 120, 240, 480, 960, 1920, 3600, 3600, 3600]);
+
+const refused = (error) => ({ data: null, error });
+const notFound = () => problem('Object not found', '404');
+const unsaved = () => problem('File storage could not save the change', '503');
+
+/** missing | exists | file (this file is not accepted) | refused | silent (no answer) */
+function kindOf(error) {
+  const code = String(error?.statusCode ?? error?.status ?? '');
+  const text = `${error?.code || ''} ${error?.message || ''}`;
+  if (code === '404' || /NoSuchKey|NoSuchBucket|not found/i.test(text)) return 'missing';
+  if (code === '409' || /already exists|duplicate/i.test(text)) return 'exists';
+  if (['413', '415'].includes(code) || /InvalidKey|invalid key|not a valid url|InvalidMimeType|EntityTooLarge/i.test(text)) return 'file';
+  return code ? 'refused' : 'silent';
+}
+
+const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
+const sha = (buffer) => crypto.createHash('sha256').update(buffer).digest('hex');
+const plainType = (t) => String(t || '').toLowerCase().replace(/\s+/g, '');
+
+/** The call's own { data, error }, or { late } when it takes longer. Never throws. */
+async function within(call, ms) {
+  let timer;
+  const slow = new Promise((resolve) => { timer = setTimeout(() => resolve({ data: null, error: problem('File storage did not answer', undefined), late: true }), ms); });
+  const answer = (async () => { try { return await call(); } catch (err) { return refused(err); } })();
+  try { return await Promise.race([answer, slow]); } finally { clearTimeout(timer); }
+}
+
+/** Both stores' answers: each has `ms`, and once one has succeeded the other has `grace`. */
+async function together(calls, ms, grace) {
+  const out = {};
+  let hurry;
+  const first = new Promise((resolve) => { hurry = resolve; });
+  await Promise.all(Object.entries(calls).map(async ([store, call]) => {
+    const wait = within(call, ms);
+    const cut = first.then(() => new Promise((r) => { setTimeout(r, grace).unref(); })).then(() => ({ data: null, error: problem('File storage did not answer', undefined), late: true }));
+    out[store] = await Promise.race([wait, cut]);
+    if (!out[store].error) hurry();
+  }));
+  return out;
+}
+
+/** Which stores hold the right version, from the file's row: { gone, stores }. */
+function readable(row) {
+  if (!row || row.action === 'copy') return { gone: false, stores: STORES };
+  if (row.action === 'delete' && !row.undo) return { gone: true, stores: [] };
+  const done = STORES.filter((s) => row[s] === 'done');
+  if (done.length) return { gone: false, stores: done };
+  if (row.undo && row.existed === false) return { gone: true, stores: [] };
+  return readable(row.before); // not finished: what was right before still is
+}
+
+/**
+ * s3 and supabase: the two stores, with the calls of utils/storage.js. rows: utils/fileRepairs.js.
+ * mirrored(folder); mayCreate() false when Supabase's side is production, where no folder is made.
+ */
+function createFilesInBoth({ s3, supabase, rows, mirrored, mayCreate, log, times = {} }) {
+  const T = { ...TIMES, ...times };
+  const stores = { s3, supabase };
+  const note = (event, bucket, more, text) => log().warn({ event, bucket, ...more }, text);
+  const faults = (results) => Object.fromEntries(Object.entries(results).filter(([, r]) => r.error).map(([s, r]) => [s, kindOf(r.error)]));
+
+  // ── One change ───────────────────────────────────────────────────────────────────────────────
+  /** Takes the file, waiting a little for whoever has it. Throws when it cannot be taken. */
+  async function begin(bucket, key, change) {
+    const until = Date.now() + T.busy;
+    let settled = false;
+    for (;;) {
+      const got = await rows.begin(bucket, key, change); // eslint-disable-line no-await-in-loop
+      if (got.ok) return { ...got, bucket, key, at: Date.now() };
+      if (got.reason === 'unsettled' && !settled) {
+        // The last change was cut off. Finished first, so that this one knows what is there.
+        settled = true;
+        const row = await rows.claim(bucket, key); // eslint-disable-line no-await-in-loop
+        if (row) await repairRow(row); // eslint-disable-line no-await-in-loop
+      } else if (got.reason === 'unsettled') {
+        if (change.action === 'save' && !change.replace) throw unsaved(); // a name nobody can say is free
+        const forced = await rows.begin(bucket, key, change, { force: true }); // eslint-disable-line no-await-in-loop
+        if (forced.ok) return { ...forced, bucket, key, at: Date.now() };
+      } else if (got.reason !== 'busy' || Date.now() > until) {
+        throw unsaved();
+      }
+      if (Date.now() > until + T.repair) throw unsaved();
+      await sleep(T.busyStep); // eslint-disable-line no-await-in-loop
+    }
+  }
+
+  /** Writes how it went, three times if need be. False: it could not be written, or the file is not ours any more. */
+  async function finish(change, outcome, result) {
+    for (let i = 0; i < 3; i += 1) {
+      if (i) await sleep(T.again); // eslint-disable-line no-await-in-loop
+      try {
+        return await rows.finish(change.bucket, change.key, change.change_id, outcome, result); // eslint-disable-line no-await-in-loop
+      } catch (err) {
+        note('storage.row-not-written', change.bucket, { code: err?.code }, 'What happened to a file could not be written down');
+      }
+    }
+    return false;
+  }
+
+  const lateOf = (results) => Object.fromEntries(STORES.filter((s) => results[s]?.late).map((s) => [`${s}_late`, LATE_SECONDS]));
+
+  /** Told "failed": what was there before comes back, now if the stores answer, else by the repair. */
+  async function undo(change, results, existed) {
+    await finish(change, 'keep', { undo: true, s3: 'waiting', supabase: 'waiting', existed, pause: 60, ...lateOf(results), reason: 'undo' });
+    try {
+      const row = await rows.claim(change.bucket, change.key);
+      if (row) await repairRow(row);
+    } catch (err) {
+      note('storage.undo-waits', change.bucket, { code: err?.code }, 'A file is put back by the repair');
+    }
+  }
+
+  async function put(bucket, key, body, opts = {}) {
+    if (!mirrored(bucket)) return s3.put(bucket, key, body, opts);
+    const { contentType, upsert = false, cacheControl, create } = opts;
+    const name = cleanKey(key);
+    let change;
+    let buffer;
+    try {
+      buffer = await toBuffer(body);
+      const over = s3.overLimits(bucket, buffer.length, contentType, create);
+      if (over) return refused(over);
+      change = await begin(bucket, name, { action: 'save', sha256: sha(buffer), size: buffer.length, content_type: contentType || null, cache_control: cacheControl || null, replace: Boolean(upsert) });
+    } catch (err) {
+      note('storage.change-not-started', bucket, { code: err?.code }, 'A file was not saved: its row could not be written');
+      return refused(err);
+    }
+
+    const before = readable(change.before);
+    const old = (s) => !before.stores.includes(s); // it missed an earlier change: what it holds does not count
+    const looks = await together(Object.fromEntries(STORES.map((s) => [s, () => stores[s].look(bucket, name)])), T.look, T.look);
+    const there = (s) => !looks[s].error;
+    const answers = (s) => there(s) || kindOf(looks[s].error) === 'missing';
+    const existed = STORES.some((s) => !old(s) && there(s)) || (STORES.every((s) => old(s) || answers(s)) ? false : null);
+    const up = STORES.filter(answers);
+
+    if (existed && !upsert) {
+      await finish(change, 'restore');
+      return refused(problem('The resource already exists', '409'));
+    }
+    const unfit = STORES.find((s) => looks[s].error && kindOf(looks[s].error) === 'file');
+    if (unfit) { // a name one store can never hold: no repair could finish it
+      await finish(change, 'restore');
+      return refused(looks[unfit].error);
+    }
+    if (!up.length) {
+      await finish(change, 'restore');
+      note('storage.both-failed', bucket, faults(looks), 'A file was not saved: neither store answers');
+      return refused(looks.supabase.error);
+    }
+
+    const saves = await together(Object.fromEntries(up.map((s) => [s, () => stores[s].put(bucket, name, buffer, {
+      contentType, cacheControl, upsert: Boolean(upsert) || old(s), create: s === 's3' || mayCreate() ? create : undefined,
+    })])), T.save, T.grace);
+    const results = { ...looks, ...saves };
+    const saved = up.filter((s) => !saves[s].error);
+    // The file itself is not accepted (its name, size or type; or the name is taken): refused as today.
+    const no = up.find((s) => saves[s].error && (kindOf(saves[s].error) === 'file' || (!upsert && kindOf(saves[s].error) === 'exists')));
+    if (no || !saved.length) {
+      if (saved.length || up.some((s) => saves[s].late)) await undo(change, saves, existed);
+      else await finish(change, 'restore');
+      note('storage.both-failed', bucket, faults(results), 'A file was not saved');
+      return { data: null, error: saves[no || up[up.length - 1]].error, ...(saves.supabase?.bucketCreateFailed && { bucketCreateFailed: true }) };
+    }
+
+    const wasLate = (s) => change[`${s}_late`];
+    const state = Object.fromEntries(STORES.map((s) => [s, saved.includes(s) && !wasLate(s) ? 'done' : 'waiting']));
+    if (STORES.every((s) => state[s] === 'waiting')) state[saved[0]] = 'done'; // the repair compares its content first
+    const missing = STORES.filter((s) => state[s] === 'waiting');
+    const written = missing.length
+      ? await finish(change, 'keep', { ...state, existed, replace: Boolean(upsert) || missing.some((s) => old(s) || wasLate(s)), pause: 60, ...lateOf(saves), reason: missing.map((s) => `${s}: ${results[s].error ? kindOf(results[s].error) : 'late'}`).join(', ') })
+      : await finish(change, 'clear');
+    if (!written && (missing.length || change.before)) {
+      // Nobody would know which store is right, so this is not a saved file.
+      const fresh = saved.filter((s) => old(s) || !there(s));
+      await together(Object.fromEntries(fresh.map((s) => [s, () => stores[s].remove(bucket, [name])])), T.remove, T.remove);
+      return refused(unsaved());
+    }
+    if (missing.length) note('storage.one-store-missed', bucket, faults(results), 'A file is saved in one store; the repair copies it');
+    return { data: (saves.supabase?.data) || saves.s3.data, error: null };
+  }
+
+  async function removeOne(bucket, name) {
+    const change = await begin(bucket, name, { action: 'delete' });
+    const results = await together(Object.fromEntries(STORES.map((s) => [s, () => stores[s].remove(bucket, [name])])), T.remove, T.grace);
+    const done = STORES.filter((s) => !results[s].error || kindOf(results[s].error) === 'missing');
+    if (!done.length) {
+      if (STORES.some((s) => results[s].late)) await undo(change, results, null);
+      else await finish(change, 'restore');
+      note('storage.both-failed', bucket, faults(results), 'A file was not deleted');
+      throw results.supabase.error;
+    }
+    const state = Object.fromEntries(STORES.map((s) => [s, done.includes(s) && !change[`${s}_late`] ? 'done' : 'waiting']));
+    // Not written down is no loss here: the row already says "delete", and the repair finishes it.
+    if (Object.values(state).includes('waiting')) {
+      await finish(change, 'keep', { ...state, pause: 60, ...lateOf(results), reason: 'delete' });
+      note('storage.one-store-missed', bucket, faults(results), 'A file is deleted in one store; the repair finishes it');
+    } else await finish(change, 'clear');
+    return results.supabase.data?.length ? results.supabase.data : results.s3.data || [];
+  }
+
+  async function remove(bucket, keys) {
+    if (!mirrored(bucket)) return s3.remove(bucket, keys);
+    try {
+      const gone = [];
+      for (const key of Array.isArray(keys) ? keys : [keys]) gone.push(...await removeOne(bucket, cleanKey(key))); // eslint-disable-line no-await-in-loop
+      return { data: gone, error: null };
+    } catch (err) {
+      return refused(err);
+    }
+  }
+
+  // ── Opening ──────────────────────────────────────────────────────────────────────────────────
+  /** The first store that has the right version now, or the error to answer. */
+  async function holder(bucket, name) {
+    const { gone, stores: right } = readable(await rows.rowOf(bucket, name));
+    if (gone) throw notFound();
+    let fault = null;
+    for (const s of right) {
+      const seen = await within(() => stores[s].look(bucket, name), T.look); // eslint-disable-line no-await-in-loop
+      if (!seen.error) return stores[s];
+      if (kindOf(seen.error) !== 'missing') fault = fault || seen.error;
+    }
+    throw fault || notFound();
+  }
+
+  async function download(bucket, key) {
+    if (!mirrored(bucket)) return s3.download(bucket, key);
+    try {
+      return await (await holder(bucket, cleanKey(key))).download(bucket, cleanKey(key));
+    } catch (err) {
+      return refused(err);
+    }
+  }
+
+  async function look(bucket, key) {
+    if (!mirrored(bucket)) return s3.look(bucket, key);
+    try {
+      return await (await holder(bucket, cleanKey(key))).look(bucket, cleanKey(key));
+    } catch (err) {
+      return refused(err);
+    }
+  }
+
+  async function signedUrl(bucket, key, seconds) {
+    if (!mirrored(bucket)) return s3.signedUrl(bucket, key, seconds);
+    let store;
+    try { store = await holder(bucket, cleanKey(key)); } catch (err) { store = err; }
+    // Asked for too long a link, it throws whatever became of the file: the same check in both stores.
+    return typeof store.signedUrl === 'function' ? store.signedUrl(bucket, cleanKey(key), seconds) : { url: null, error: store };
+  }
+
+  const PAGE = 1000;
+  async function everythingIn(store, bucket, prefix, opts) {
+    const out = [];
+    for (let offset = 0; ; offset += PAGE) {
+      const { data, error } = await within(() => store.list(bucket, prefix, { ...opts, limit: PAGE, offset }), T.repair); // eslint-disable-line no-await-in-loop
+      if (error && kindOf(error) !== 'missing') throw error;
+      out.push(...(data || []));
+      if (!data || data.length < PAGE) return out;
+    }
+  }
+
+  /** Each file once. One store that does not answer is an error: a short list would look complete. */
+  async function list(bucket, prefix = '', opts = {}) {
+    if (!mirrored(bucket)) return s3.list(bucket, prefix, opts);
+    try {
+      const { limit, offset, ...rest } = opts || {};
+      const [known, ...found] = await Promise.all([rows.rowsOf(bucket), ...STORES.map((s) => everythingIn(stores[s], bucket, prefix, rest))]);
+      const under = cleanKey(prefix || '');
+      const byKey = new Map(known.map((r) => [r.key, readable(r)]));
+      const merged = new Map();
+      STORES.forEach((s, i) => found[i].forEach((f) => {
+        const row = f.id && byKey.get(under ? `${under}/${f.name}` : f.name);
+        if (!merged.has(f.name) && (!row || row.stores.includes(s))) merged.set(f.name, f);
+      }));
+      return { data: pageOf([...merged.values()], { limit, offset, sortBy: rest.sortBy }), error: null };
+    } catch (err) {
+      return refused(err);
+    }
+  }
+
+  // ── The repair ───────────────────────────────────────────────────────────────────────────────
+  const failed = (reason, more = {}) => Object.assign(new Error(reason), { reason, ...more });
+
+  /** What a store holds: null, or { sha256, size, type, buffer, cacheControl, createdAt }. Throws when it does not say. */
+  async function contentOf(store, bucket, key) {
+    const seen = await within(() => stores[store].look(bucket, key), T.look);
+    if (seen.error) {
+      if (kindOf(seen.error) === 'missing') return null;
+      throw failed(`${store}: ${kindOf(seen.error)}`);
+    }
+    const got = await within(() => stores[store].download(bucket, key), T.repair);
+    if (got.error) {
+      if (kindOf(got.error) === 'missing') return null;
+      throw failed(`${store}: ${kindOf(got.error)}`);
+    }
+    const buffer = Buffer.from(await got.data.arrayBuffer());
+    return { sha256: sha(buffer), size: buffer.length, type: plainType(got.data.type || seen.data.type), rawType: got.data.type || seen.data.type, buffer, cacheControl: seen.data.cacheControl, createdAt: seen.data.createdAt };
+  }
+  const same = (a, b) => Boolean(a && b && a.sha256 === b.sha256 && a.size === b.size && a.type === b.type);
+
+  /** No write starts in time that is no longer ours. */
+  const stillOurs = (from) => { if (Date.now() - from > rows.HOLD_SECONDS * 1000 - T.repair - 5000) throw failed('took too long'); };
+
+  async function copyTo(store, bucket, key, content, from) {
+    stillOurs(from);
+    const maxAge = /max-age=(\d+)/.exec(content.cacheControl || '')?.[1] || (/^\d+$/.test(content.cacheControl || '') ? content.cacheControl : undefined);
+    const put1 = await within(() => stores[store].put(bucket, key, content.buffer, { contentType: content.rawType || undefined, upsert: true, cacheControl: maxAge, createdAt: content.createdAt }), T.repair);
+    if (put1.error) throw failed(`${store}: ${kindOf(put1.error)}`, { late: put1.late && store });
+    if (!same(await contentOf(store, bucket, key), content)) throw failed(`${store}: the copy is not the same`, { replace: true }); // the next try may write over it
+  }
+
+  async function removeFrom(store, bucket, key, from) {
+    stillOurs(from);
+    const res = await within(() => stores[store].remove(bucket, [key]), T.repair);
+    if (res.error && kindOf(res.error) !== 'missing') throw failed(`${store}: ${kindOf(res.error)}`, { late: res.late && store });
+    const seen = await within(() => stores[store].look(bucket, key), T.look);
+    if (!seen.error) throw failed(`${store}: still there after the delete`);
+    if (kindOf(seen.error) !== 'missing') throw failed(`${store}: ${kindOf(seen.error)}`);
+  }
+
+  /** Makes both stores the same again. Throws { reason, person?, late?, replace? } when it cannot. */
+  async function settle(row, from) {
+    const { bucket, key } = row;
+    if (row.action === 'copy') return; // cut off by hand-copying: that copy is run again
+    if (row.action === 'delete' && !row.undo) {
+      for (const s of STORES.filter((x) => row[x] === 'waiting')) await removeFrom(s, bucket, key, from); // eslint-disable-line no-await-in-loop
+      return;
+    }
+    const [inS3, inSupabase] = await Promise.all(STORES.map((s) => contentOf(s, bucket, key)));
+    const has = { s3: inS3, supabase: inSupabase };
+    const known = STORES.filter((s) => row[s] === 'done');
+    const isNew = (s) => has[s] && has[s].sha256 === row.sha256;
+    let right = null;
+    if (!row.undo) {
+      right = [...known, ...STORES].find(isNew) || null;
+      if (!right && known.length) throw failed('the saved file is gone or was changed by something else', { person: true });
+      const other = known.length && STORES.find((s) => s !== right);
+      if (other && has[other] && !isNew(other) && !row.replace) throw failed(`${other}: holds another file of this name`, { person: true });
+    }
+    if (!right) {
+      // The change never took hold, or is taken back: what was right before, else whatever is left.
+      const before = readable(row.before);
+      right = before.stores.find((s) => has[s] && !isNew(s)) || null;
+      if (!right && row.existed === true && !before.gone) right = STORES.find((s) => has[s]) || null;
+    }
+    for (const s of STORES) {
+      if (!right) { if (has[s]) await removeFrom(s, bucket, key, from); } // eslint-disable-line no-await-in-loop
+      else if (s !== right && !same(has[s], has[right])) await copyTo(s, bucket, key, has[right], from); // eslint-disable-line no-await-in-loop
+    }
+  }
+
+  /** Repairs one claimed file and writes how it went. → true when both stores are right now. */
+  async function repairRow(row) {
+    const change = { bucket: row.bucket, key: row.key, change_id: row.change_id };
+    try {
+      await settle(row, Date.now());
+    } catch (err) {
+      const reason = err.reason || 'an error in the repair';
+      const pause = PAUSES[Math.min(row.failures, PAUSES.length - 1)];
+      await finish(change, 'fail', { reason, pause, max_failures: MAX_FAILURES, needs_person: Boolean(err.person), ...(err.replace && { replace: true }), ...(err.late && { [`${err.late}_late`]: LATE_SECONDS }) });
+      note('storage.repair-failed', row.bucket, { reason, failures: row.failures + 1 }, 'A file could not be repaired yet');
+      return false;
+    }
+    return finish(change, 'clear');
+  }
+
+  /** Repairs every file that is due, for at most `ms`: { repaired, failed }. */
+  async function repairDue(ms) {
+    const until = Date.now() + ms;
+    const out = { repaired: 0, failed: 0 };
+    while (Date.now() < until) {
+      const row = await rows.claim(); // eslint-disable-line no-await-in-loop
+      if (!row) break;
+      if (await repairRow(row)) out.repaired += 1; else out.failed += 1; // eslint-disable-line no-await-in-loop
+    }
+    return out;
+  }
+
+  /** One named file, now, also when it needs a person. → { done, reason } */
+  async function repairFile(bucket, key) {
+    const row = await rows.claim(bucket, cleanKey(key));
+    if (row && await repairRow(row)) return { done: true };
+    const left = await rows.rowOf(bucket, cleanKey(key));
+    return left ? { done: false, reason: left.reason || 'someone is changing this file' } : { done: true };
+  }
+
+  /**
+   * Copies one file from one store to the other (story 3.2), and reads it back. Refuses a file that
+   * waits for repair: only the repair knows which version is right.
+   * → { data: { copied, sha256, size, type }, error }; copied false when it was the same already.
+   */
+  async function copyOne(bucket, key, { from, to }) {
+    if (!mirrored(bucket)) return refused(problem('This folder is in S3 only', '403'));
+    if (!STORES.includes(from) || !STORES.includes(to) || from === to) throw new RangeError('copyOne: from and to are s3 and supabase');
+    const name = cleanKey(key);
+    let change;
+    try { change = await begin(bucket, name, { action: 'copy' }); } catch (err) { return refused(err); }
+    try {
+      const content = await contentOf(from, bucket, name);
+      if (!content) { await finish(change, 'clear'); return refused(notFound()); }
+      const copied = !same(await contentOf(to, bucket, name), content);
+      if (copied) await copyTo(to, bucket, name, content, change.at);
+      await finish(change, 'clear');
+      return { data: { copied, sha256: content.sha256, size: content.size, type: content.type }, error: null };
+    } catch (err) {
+      // A late copy keeps the file's row until it can no longer land; nothing is wrong with the file.
+      if (err.late) await finish(change, 'keep', { [`${err.late}_late`]: LATE_SECONDS, reason: err.reason });
+      else await finish(change, 'clear');
+      return refused(problem(err.reason || 'The file could not be copied', '503'));
+    }
+  }
+
+  const ensureBucket = async (bucket, options) => {
+    if (!mirrored(bucket)) return s3.ensureBucket(bucket, options);
+    return mayCreate() ? supabase.ensureBucket(bucket, options) : refused(problem('No folder is made in the production project', '403'));
+  };
+  const getBucket = (bucket) => (mirrored(bucket) ? supabase : s3).getBucket(bucket);
+  const setBucketPrivate = async (bucket) => {
+    const res = await s3.setBucketPrivate(bucket);
+    return res.error || !mirrored(bucket) ? res : supabase.setBucketPrivate(bucket);
+  };
+
+  return {
+    put, remove, download, look, list, signedUrl, publicUrl: s3.publicUrl, ensureBucket, getBucket, setBucketPrivate,
+    repairDue, repairFile, copyOne, waitingRepairs: rows.waiting, repairCounts: rows.counts,
+  };
+}
+
+module.exports = { createFilesInBoth, readable, kindOf, TIMES, LATE_SECONDS, MAX_FAILURES, PAUSES };

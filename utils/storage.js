@@ -1,8 +1,12 @@
 /**
- * koott-b's one way to Supabase Storage (story 11.2, requirement 3; AD-17). Nothing else in
- * koott-b calls `.storage` or `getPublicUrl` (__tests__/storageModule.test.js scans for it), so
- * the move to S3 (E17) changes this file only. Files are at STORAGE_URL when set, else
- * SUPABASE_URL (config/supabase.js).
+ * koott-b's one way to stored files (story 11.2, requirement 3; AD-17). Nothing else in
+ * koott-b calls `.storage` or `getPublicUrl` (__tests__/storageModule.test.js scans for it).
+ *
+ * STORAGE_MODE says where the files are (parallel AWS story 3.1). Callers do not change:
+ *   supabase (default)  Supabase only, at STORAGE_URL when set, else SUPABASE_URL (config/supabase.js)
+ *   both                S3 and Supabase; one store being down does not stop an upload (utils/filesInBoth.js)
+ *   s3                  S3 only (utils/s3Files.js)
+ * The last two are loaded only in their modes.
  *
  *   const storage = require('../utils/storage');
  *   await storage.put(bucket, key, buffer, { contentType, create: { allowedMimeTypes, fileSizeLimit } })
@@ -13,24 +17,38 @@
  *   storage.publicUrl(bucket, key)                      → { url | null, error } (public buckets only)
  *   await storage.ensureBucket(bucket, opts)            creates it when missing (private buckets private)
  *   await storage.setBucketPrivate(bucket)              the bucket stops serving public URLs
+ *   await storage.look(bucket, key)                     → { data: { size, type, … }, error }, without the content
  *   storage.withClient(client)                          the same calls on another Supabase client
- *                                                       (scripts that target another project)
+ *                                                       (scripts that target another project), in every mode
+ *   storage.inBoth()                                    mode both only, else null: waitingRepairs(), repairCounts(),
+ *                                                       repairFile(bucket, key), repairDue(ms) and
+ *                                                       copyOne(bucket, key, { from, to }) (story 3.2)
  *
  * Every call answers { data, error } like supabase-js (signedUrl: { url, error }) and never throws,
  * except signedUrl for a private bucket asked for more than MAX_PRIVATE_LINK_SECONDS (a coding
  * error, thrown so no caller can hand out a long-lived link to a private file).
  *
- * Private buckets (PRIVATE_BUCKETS): clinical files and personal papers. They open only through
- * a koott-b endpoint that checks the login (GET /api/files/:bucket/:key for session attachments and
+ * A bucket is private unless it is on the short list PUBLIC_BUCKETS: one nobody listed is private.
+ * Private ones hold clinical files and personal papers. They open only through a koott-b endpoint that checks the login (GET /api/files/:bucket/:key for session attachments and
  * payment proofs; the task-file and staff-document endpoints) and hands out a signed link of at
  * most 5 minutes. A missing private bucket is always created private.
  *
  * The blog / counselling image helpers that lived in utils/storageService.js are here too.
  */
 const path = require('path');
+const env = require('../config/env');
 
-/** Buckets whose files are private: never public, signed links of at most 5 minutes. */
-const PRIVATE_BUCKETS = Object.freeze(['session-attachments', 'manual-bookings', 'task-files', 'staff-documents', 'logs']);
+/**
+ * The only buckets whose files anyone may see. Every other one is private: never a public address,
+ * signed links of at most 5 minutes, and in S3 always the private bucket. Production's `static` is not
+ * `static-files` and is private there.
+ */
+const PUBLIC_BUCKETS = Object.freeze([
+  'blog-images', 'counselling-images', 'profile-pictures', 'static-files', 'event-materials', 'therapist-voice',
+  'events-poster', 'certificate-templates', // the image upload has always made these two public
+]);
+/** The folders production's old system has. Only these go to Supabase as well when STORAGE_MODE is both. */
+const OLD_SYSTEM_BUCKETS = Object.freeze(['blog-images', 'counselling-images', 'event-materials', 'profile-pictures', 'manual-bookings', 'session-attachments', 'static']);
 /** The private buckets GET /api/files/:bucket/:key opens (story 11.2, requirement 4). */
 const FILE_ENDPOINT_BUCKETS = Object.freeze(['session-attachments', 'manual-bookings']);
 /** Public media served (and cached) by the image proxy at /api/images/:bucket/:key. */
@@ -62,7 +80,14 @@ const PRIVATE_BUCKET_OPTIONS = Object.freeze({
   'staff-documents': { fileSizeLimit: LARGE_FILE_BYTES },
 });
 
-const isPrivateBucket = (bucket) => PRIVATE_BUCKETS.includes(bucket);
+const isPrivateBucket = (bucket) => !PUBLIC_BUCKETS.includes(bucket);
+
+/** What a file of a bucket may be, for S3, which has no such settings: those the bucket is made with. */
+const LIMITS = Object.freeze({
+  ...PRIVATE_BUCKET_OPTIONS,
+  'event-materials': { fileSizeLimit: 25 * 1024 * 1024 },
+});
+const limitsOf = (bucket, create = {}) => ({ ...(LIMITS[bucket] || {}), ...create, ...(PRIVATE_BUCKET_OPTIONS[bucket] || {}) });
 
 // Lazy: scripts that only use withClient() need neither the app's client nor its settings.
 const defaultClient = () => require('../config/supabase').supabaseAdmin;
@@ -212,6 +237,17 @@ function makeStorage(getClient) {
     }
   }
 
+  /** Size, type and dates of one object, without its content. */
+  async function look(bucket, key) {
+    try {
+      const { data, error } = await st().from(bucket).info(key);
+      if (error || !data) return { data: null, error: error || { message: 'Object not found', statusCode: '404' } };
+      return { data: { size: data.size, type: data.contentType || null, cacheControl: data.cacheControl || null, createdAt: data.createdAt || null }, error: null };
+    } catch (err) {
+      return { data: null, error: err };
+    }
+  }
+
   async function list(bucket, prefix, opts) {
     try {
       const res = await st().from(bucket).list(prefix, opts);
@@ -253,10 +289,51 @@ function makeStorage(getClient) {
     }
   }
 
-  return { put, remove, download, list, signedUrl, publicUrl, ensureBucket, getBucket, setBucketPrivate };
+  return { put, remove, download, look, list, signedUrl, publicUrl, ensureBucket, getBucket, setBucketPrivate };
 }
 
-const api = makeStorage(defaultClient);
+const supabaseFiles = makeStorage(defaultClient);
+
+/** The stores for STORAGE_MODE both and s3, made on first use. */
+let elsewhere = null;
+function filesElsewhere(mode) {
+  if (elsewhere?.mode === mode) return elsewhere.files;
+  const problems = env.fileStoreProblems(); // scripts/ do not run env.check()
+  if (problems.length) throw new Error(env.describe(problems));
+  const { createS3Client } = require('./s3Client');
+  const { createS3Files } = require('./s3Files');
+  const s3 = createS3Files({
+    s3: createS3Client({
+      region: env.S3_REGION,
+      endpoint: env.S3_ENDPOINT,
+      credentials: env.S3_ACCESS_KEY_ID ? { accessKeyId: env.S3_ACCESS_KEY_ID, secretAccessKey: env.S3_SECRET_ACCESS_KEY } : undefined,
+    }),
+    privateBucket: env.S3_PRIVATE_BUCKET,
+    publicBucket: env.S3_PUBLIC_BUCKET,
+    mediaUrl: env.MEDIA_URL,
+    isPrivate: isPrivateBucket,
+    limitsOf,
+    maxLinkSeconds: MAX_PRIVATE_LINK_SECONDS,
+  });
+  const files = mode === 's3' ? s3 : require('./filesInBoth').createFilesInBoth({
+    s3,
+    supabase: supabaseFiles,
+    rows: require('./fileRepairs'),
+    mirrored: (bucket) => OLD_SYSTEM_BUCKETS.includes(bucket),
+    mayCreate: () => env.koottEnv() !== 'production' && !env.atProduction().length,
+    log,
+  });
+  elsewhere = { mode, files };
+  return files;
+}
+
+/** The store of the mode set now. A wrong mode throws: files must not go where nobody looks for them. */
+function files() {
+  const mode = env.storageMode();
+  return mode === 'supabase' ? supabaseFiles : filesElsewhere(mode);
+}
+const api = Object.fromEntries(Object.keys(supabaseFiles).map((name) => [name, (...args) => files()[name](...args)]));
+const inBoth = () => (env.storageMode() === 'both' ? files() : null);
 const withClient = (client) => makeStorage(() => client);
 
 /* ------------------------------------------------ blog and counselling images */
@@ -363,7 +440,9 @@ function generateCounsellingFileName(originalName, slug, imageType) {
 module.exports = {
   ...api,
   withClient,
-  PRIVATE_BUCKETS,
+  inBoth,
+  PUBLIC_BUCKETS,
+  OLD_SYSTEM_BUCKETS,
   FILE_ENDPOINT_BUCKETS,
   PUBLIC_PROXY_BUCKETS,
   IMAGE_UPLOAD_BUCKETS,
@@ -372,6 +451,7 @@ module.exports = {
   MAX_PRIVATE_LINK_SECONDS,
   ATTACHMENT_MIME_TYPES,
   isPrivateBucket,
+  limitsOf,
   isBucketNotFoundError,
   sanitizeFilePath,
   fileEndpointPath,

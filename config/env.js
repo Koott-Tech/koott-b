@@ -32,6 +32,7 @@
  *   productionSupabaseRefs()  the production refs: the built-in list and PRODUCTION_SUPABASE_REFS
  *   serviceAddresses()  { database, files, auth }: the address and key of each (story 1.4)
  *   serviceAddressProblems()  what is wrong with those (config/supabase.js throws on it)
+ *   storageMode() / fileStoreProblems()  where uploads are kept, and what S3 still needs (utils/storage.js)
  *   describe(problems)  one line naming them, for the boot log
  *   template()    the text of koott-b/.env.example (`npm run env:example` writes it)
  *   SETTINGS      the declarations, for the template and the tests
@@ -112,6 +113,14 @@ const SETTINGS = Object.freeze([
   S('Database', 'DATABASE_API_KEY', 'string', { secret: true, doc: 'Service-role key for DATABASE_API_URL. Required with it: the Supabase key is never sent there' }),
   S('Database', 'STORAGE_URL', 'url', { service: true, adds: 'storage/v1', doc: 'Address of file storage, without /storage/v1 (koott-b adds it). Browsers open the links made from it, so it must be reachable from outside, not only by koott-b. Unset: SUPABASE_URL' }),
   S('Database', 'STORAGE_KEY', 'string', { secret: true, doc: 'Service-role key for STORAGE_URL. Required with it: the Supabase key is never sent there' }),
+  S('Database', 'STORAGE_MODE', 'enum', { default: 'supabase', values: ['supabase', 'both', 's3'], doc: 'Where uploads are kept. supabase: as always, and none of the S3 settings is read. both: in S3 and in Supabase, for the move. s3: in S3 only; set it only when no file waits for repair (table file_repairs). both and s3 need S3_REGION, the two buckets and MEDIA_URL; both needs migration 0072 and the worker job file-repair' }),
+  S('Database', 'S3_REGION', 'string', { doc: 'Region of the two S3 buckets, e.g. ap-south-1' }),
+  S('Database', 'S3_PRIVATE_BUCKET', 'string', { doc: 'S3 bucket for private files (session attachments, payment proofs, task files, staff documents, and every folder that is not on the public list)' }),
+  S('Database', 'S3_PUBLIC_BUCKET', 'string', { doc: 'S3 bucket for public media only. Not the private one' }),
+  S('Database', 'MEDIA_URL', 'url', { service: true, doc: 'Address browsers open public media at (CloudFront in front of S3_PUBLIC_BUCKET), e.g. for voice intros. https, except on this machine' }),
+  S('Database', 'S3_ENDPOINT', 'url', { service: true, doc: 'Address of an S3 stand-in on this machine. Leave unset on AWS; refused when KOOTT_ENV is staging or production' }),
+  S('Database', 'S3_ACCESS_KEY_ID', 'string', { secret: true, doc: 'Key of the S3 stand-in, with S3_ENDPOINT only. On AWS koott-b signs in as its own task; refused when KOOTT_ENV is staging or production' }),
+  S('Database', 'S3_SECRET_ACCESS_KEY', 'string', { secret: true, doc: 'Secret of S3_ACCESS_KEY_ID' }),
   S('Database', 'AUTH_URL', 'url', { service: true, adds: 'auth/v1', doc: 'Address of the sign-in service that checks a Google sign-in, without /auth/v1 (koott-b adds it). Unset: SUPABASE_URL' }),
   S('Database', 'AUTH_KEY', 'string', { secret: true, doc: 'Anon key for AUTH_URL. Required with it: the Supabase key is never sent there' }),
   S('Database', 'SUPABASE_TIMEOUT_MS', 'int', { default: 20000, min: 1, doc: 'Every Supabase call gives up after this many ms (file storage: at least 2 minutes)' }),
@@ -588,6 +597,40 @@ function googleSignInProblems(source = process.env) {
   return problems;
 }
 
+/** STORAGE_MODE as set. Throws on an unknown word: read as the default, files would go to the wrong place. */
+function storageMode(source = process.env) {
+  const r = parse(BY_NAME.get('STORAGE_MODE'), source.STORAGE_MODE);
+  if (!r.ok) throw new Error(describe([{ name: 'STORAGE_MODE', problem: r.problem }]));
+  return r.value;
+}
+
+/** What S3 needs, and the stand-in's settings where they do not belong (parallel AWS story 3.1). Never a value. */
+function fileStoreProblems(source = process.env) {
+  const out = [];
+  const add = (name, problem) => out.push({ name, problem });
+  const standIn = ['S3_ENDPOINT', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY'];
+  if (['staging', 'production'].includes(koottEnv(source))) {
+    standIn.filter((name) => !isUnset(source[name])).forEach((name) => add(name, 'is for the stand-in on a laptop only: on AWS koott-b signs in as its own task'));
+  }
+  const mode = parse(BY_NAME.get('STORAGE_MODE'), source.STORAGE_MODE);
+  if (!mode.ok || mode.value === 'supabase') return out;
+  ['S3_REGION', 'S3_PRIVATE_BUCKET', 'S3_PUBLIC_BUCKET', 'MEDIA_URL'].filter((name) => isUnset(source[name]))
+    .forEach((name) => add(name, 'required when STORAGE_MODE is both or s3, not set'));
+  const bucket = (name) => String(source[name] || '').trim();
+  if (bucket('S3_PUBLIC_BUCKET') && bucket('S3_PUBLIC_BUCKET') === bucket('S3_PRIVATE_BUCKET')) add('S3_PUBLIC_BUCKET', 'must not be the private bucket');
+  if (!isUnset(source.MEDIA_URL) && !/^\s*https:/i.test(source.MEDIA_URL) && !isThisMachine(source.MEDIA_URL)) add('MEDIA_URL', 'must be an https address');
+  if (out.length) return out;
+  if (!isUnset(source.S3_ENDPOINT)) {
+    if (!isLocalStack(source.S3_ENDPOINT, source)) add('S3_ENDPOINT', `must point at this machine (${LOCAL_HOSTS.join(', ')}) or a container named in LOCAL_SERVICE_HOSTS: it is for a stand-in`);
+    standIn.slice(1).filter((name) => isUnset(source[name])).forEach((name) => add(name, 'required with S3_ENDPOINT, not set'));
+  } else {
+    standIn.slice(1).filter((name) => !isUnset(source[name])).forEach((name) => add(name, 'only with S3_ENDPOINT: without it koott-b signs in as its own task'));
+    // Else the library would use the AWS sign-in of whoever works on this laptop, on real buckets.
+    if (!['demo', 'staging', 'production'].includes(koottEnv(source))) add('S3_ENDPOINT', 'required on a laptop when STORAGE_MODE is both or s3: real S3 is not used from here');
+  }
+  return out;
+}
+
 /** Every missing or invalid setting, and everything the guards refuse. */
 function check(source = process.env) {
   const problems = [];
@@ -604,7 +647,7 @@ function check(source = process.env) {
   if (!(read('LOCAL_SERVICE_HOSTS', source) || []).every(isServiceName)) {
     problems.push({ name: 'LOCAL_SERVICE_HOSTS', problem: 'takes container names only: one word each, no dots, no IP addresses' });
   }
-  return problems.concat(missingKeyProblems(source), knownPasswordProblems(source), googleSignInProblems(source), dataProblems(source), bypassProblems(source));
+  return problems.concat(missingKeyProblems(source), knownPasswordProblems(source), googleSignInProblems(source), fileStoreProblems(source), dataProblems(source), bypassProblems(source));
 }
 
 /** One line naming every problem (names and reasons only, never a value). */
@@ -655,6 +698,8 @@ const api = {
   DATA_SETTINGS,
   serviceAddresses,
   serviceAddressProblems,
+  storageMode,
+  fileStoreProblems,
   hostsOf,
   isLocalStack,
   isThisMachine,

@@ -22,7 +22,7 @@ describe('the registry', () => {
   it('lists every job, each once', () => {
     const names = JOBS.map((j) => j.name);
     expect(new Set(names).size).toBe(names.length);
-    expect([...names].sort()).toEqual([...EXPECTED].sort());
+    expect([...names].sort()).toEqual([...EXPECTED, 'file-repair'].sort()); // file-repair: parallel AWS story 3.1
   });
 
   it('gives each job a kebab-case name, a valid schedule, a handler, a lock key and live', () => {

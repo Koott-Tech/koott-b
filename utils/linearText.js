@@ -95,4 +95,12 @@ function elementsOnOneLine(s, opening) {
   return found;
 }
 
-module.exports = { saysInOrder, withoutTags, withoutElement, elementsOnOneLine };
+/** An address without the slashes at its end. As s.trim().replace(/\/+$/, ''). */
+function withoutEndSlashes(s) {
+  const text = String(s).trim();
+  let end = text.length;
+  while (end > 0 && text[end - 1] === '/') end -= 1;
+  return text.slice(0, end);
+}
+
+module.exports = { saysInOrder, withoutTags, withoutElement, elementsOnOneLine, withoutEndSlashes };
