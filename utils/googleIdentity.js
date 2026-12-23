@@ -138,7 +138,7 @@ async function fromSupabaseToken(token) {
   };
 }
 
-const TOKEN_URL = 'https://oauth2.googleapis.com/token';
+const EXCHANGE_URL = 'https://oauth2.googleapis.com/token';
 const GOOGLE_WAIT_MS = 10 * 1000;
 const GOOGLE_ANSWER_MAX = 64 * 1024; // its real answers are a few KB
 
@@ -169,7 +169,7 @@ async function askGoogle(address, init) {
 async function idTokenFor({ code, codeVerifier, redirectUri }, client) {
   let answer;
   try {
-    const res = await askGoogle(TOKEN_URL, {
+    const res = await askGoogle(EXCHANGE_URL, {
       method: 'POST',
       headers: { accept: 'application/json' },
       body: new URLSearchParams({
