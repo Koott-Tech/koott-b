@@ -1,3 +1,4 @@
+const v8 = require('v8');
 const env = require('../config/env');
 const rateLimit = require('express-rate-limit');
 const slowDown = require('express-slow-down');
@@ -249,47 +250,33 @@ const createSlowDown = () => {
   });
 };
 
-// Request Size Limiter
-// Routes that take a bigger body than 5 MB, and their limit: the voice-intro upload takes audio up
-// to 10 MB (story 3.13, requirement 2), plus room for the multipart wrapping.
-const LARGER_BODY_PATHS = Object.freeze({ '/api/admin/upload/audio': 10 * 1024 * 1024 + 256 * 1024 });
-
-const requestSizeLimiter = (req, res, next) => {
-  const contentLength = parseInt(req.headers['content-length'] || '0');
-  const maxSize = (req.method === 'POST' && LARGER_BODY_PATHS[req.path]) || 5 * 1024 * 1024; // 5MB
-
-  if (contentLength > maxSize) {
-    const mb = `${Math.floor(maxSize / (1024 * 1024))}MB`;
-    return res.status(413).json({
-      error: 'Request too large',
-      message: `Request size exceeds ${mb} limit`,
-      maxSize: mb
-    });
-  }
-
-  next();
-};
-
-// Memory Usage Monitor
+// Memory Usage Monitor: against the heap this process may really use, which Node sets from the
+// machine's or the container's memory (about 250 MB in a 512 MB container, 4 GB on a laptop).
+const HIGH_MEMORY = 0.75; // of the heap limit: warn
+const FULL_MEMORY = 0.9; // refuse new work, before Node ends the process
+const WARN_EVERY_MS = 60 * 1000; // each warning is also a row in security_logs
+let warnedAt = -Infinity;
 const memoryMonitor = (req, res, next) => {
-  const memUsage = process.memoryUsage();
-  const memUsageMB = memUsage.heapUsed / 1024 / 1024;
+  const memUsageMB = process.memoryUsage().heapUsed / 1024 / 1024;
+  const limitMB = v8.getHeapStatistics().heap_size_limit / 1024 / 1024;
 
-  // Log high memory usage
-  if (memUsageMB > 500) { // 500MB threshold
-    console.warn(`⚠️ High memory usage: ${memUsageMB.toFixed(2)}MB`);
+  if (memUsageMB > limitMB * HIGH_MEMORY && performance.now() - warnedAt > WARN_EVERY_MS) {
+    warnedAt = performance.now();
+    console.warn(`⚠️ High memory usage: ${memUsageMB.toFixed(2)}MB of ${limitMB.toFixed(0)}MB`);
     securityMonitor.trackMemoryAlert(memUsageMB);
     
     // Create memory alert
     securityNotifications.createAlert('high_memory_usage', 'medium', {
       memoryUsage: memUsageMB,
-      threshold: 500,
+      threshold: Math.round(limitMB * HIGH_MEMORY),
       action: 'MONITORING'
     });
   }
 
-  // Block requests if memory usage is too high
-  if (memUsageMB > 1000) { // 1GB threshold
+  // Refuse new work if memory usage is too high. Not Razorpay's notices, which have a limit of their
+  // own (middleware/bodyLimits.js): a refused one is a booking that waits for Razorpay's next try.
+  // /health answers before this, so the platform does not stop a server that recovers.
+  if (memUsageMB > limitMB * FULL_MEMORY && !(req.bodyRule && req.bodyRule.signedBy)) {
     return res.status(503).json({
       error: 'Service temporarily unavailable',
       message: 'Server is experiencing high load. Please try again later.',
@@ -337,8 +324,6 @@ module.exports = {
   createAssessmentLimiter,
   createPasswordResetLimiter,
   createSlowDown,
-  requestSizeLimiter,
-  LARGER_BODY_PATHS,
   memoryMonitor,
   requestValidator
 };

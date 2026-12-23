@@ -36,10 +36,10 @@ const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
 const { 
   createRateLimiters, 
-  requestSizeLimiter, 
   memoryMonitor, 
   requestValidator 
 } = require('./middleware/security');
+const { requestSizeLimiter, readBody, answeredTooLarge } = require('./middleware/bodyLimits');
 const securityMonitor = require('./utils/securityMonitor');
 
 const authRoutes = require('./routes/auth');
@@ -237,25 +237,11 @@ try {
 }
 
 // The three public assessments (story 5.1): health data, with a body limit of its own, so it goes
-// before the app's 10 MB parser.
+// before the app's own parser.
 app.use('/api/assessment-reports', require('./routes/assessmentReports'));
 
-// Body parsing middleware
-app.use(express.json({
-  limit: '10mb',
-  // Razorpay signs the exact bytes it sends; re-serialising the parsed body can differ,
-  // so the webhook keeps the raw text for its signature check.
-  verify: (req, _res, buf) => {
-    if (req.originalUrl && req.originalUrl.startsWith('/api/payment/webhook')) req.rawBody = buf.toString('utf8');
-  }
-}));
-app.use(express.urlencoded({ extended: true, limit: '10mb' }));
-// Express 5 leaves req.body undefined when nothing was parsed (no body, or a type the
-// parsers skip); Express 4 gave {}. Handlers read req.body directly, so keep {}.
-app.use((req, _res, next) => {
-  if (req.body === undefined) req.body = {};
-  next();
-});
+// Body parsing: each route's limit, and Razorpay's notices with their exact bytes (story 5.9).
+app.use(readBody);
 
 // Security status endpoint removed - security page removed from admin dashboard
 
@@ -509,6 +495,7 @@ app.use((req, res) => {
 // Global error handler: one envelope, no exception text in the body (story 13.3, AD-10).
 // The error itself is logged with the request id, and reported (ERROR_TRACKING=on).
 app.use((err, req, res, next) => {
+  if (answeredTooLarge(err, res)) return undefined;
   const status = err && err.name === 'ValidationError' ? 400 : err && err.name === 'UnauthorizedError' ? 401 : 500;
   logger.error({ err, method: req.method, route: observability.routePattern(req), status }, 'Request failed');
   observability.captureException(err, { req, status });

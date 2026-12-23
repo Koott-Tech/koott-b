@@ -458,8 +458,9 @@ describe('POST /api/admin/upload/audio', () => {
 
 describe('request size', () => {
   test('the 5 MB body limit stays for every other route; the audio route takes up to its 10 MB file', () => {
-    const { LARGER_BODY_PATHS } = require('../middleware/security');
-    expect(Object.keys(LARGER_BODY_PATHS)).toEqual(['/api/admin/upload/audio']);
+    const { SIGNED_IN_LIMIT, SIGNED_IN_ROUTES } = require('../middleware/bodyLimits');
+    expect(SIGNED_IN_LIMIT).toBe(5 * 1024 * 1024);
+    expect(SIGNED_IN_ROUTES.map((r) => r.path)).toEqual(['/api/admin/upload/audio']);
   });
 
   test('another upload route still refuses a body over 5 MB (413)', async () => {

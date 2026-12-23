@@ -95,11 +95,10 @@ afterEach(async () => {
   jest.restoreAllMocks();
 });
 
-describe('server.js keeps the raw webhook body (the parser buildApp copies)', () => {
-  it('still captures req.rawBody for /api/payment/webhook in express.json verify', () => {
+describe('server.js reads the notice as buildApp does (middleware/bodyLimits.js)', () => {
+  it('mounts the limits, then the reader, then the payment routes', () => {
     const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
-    expect(src).toMatch(/express\.json\(\{[\s\S]*?verify:[\s\S]*?\/api\/payment\/webhook[\s\S]*?req\.rawBody = buf\.toString\('utf8'\)/);
-    expect(src).toMatch(/app\.use\('\/api\/payment', paymentRoutes\)/);
+    expect(src).toMatch(/app\.use\(requestSizeLimiter\)[\s\S]*app\.use\(readBody\)[\s\S]*app\.use\('\/api\/payment', paymentRoutes\)/);
   });
 });
 
@@ -156,6 +155,18 @@ describe('POST /api/payment/create-order', () => {
 });
 
 describe('create-order → payment.captured webhook → session created', () => {
+  it('books from a notice of 5 MB, the largest koott-b takes (story 5.9)', async () => {
+    expect((await createOrder()).status).toBe(200);
+    const event = capturedEvent();
+    event.payload.payment.entity.notes = { filler: '' };
+    event.payload.payment.entity.notes.filler = 'x'.repeat(5 * 1024 * 1024 - Buffer.byteLength(JSON.stringify(event)));
+    const raw = JSON.stringify(event);
+    expect(Buffer.byteLength(raw)).toBe(5 * 1024 * 1024);
+    const hook = await sendWebhook(raw);
+    expect(hook.body).toMatchObject({ success: true, message: 'Payment processed and session created' });
+    expect(fake.rows('sessions')).toHaveLength(1);
+  });
+
   it('books the session once Razorpay confirms the payment, and the status page sees it', async () => {
     expect((await createOrder()).status).toBe(200);
 

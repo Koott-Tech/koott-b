@@ -10,6 +10,7 @@
 
 const env = require('../config/env');
 const express = require('express');
+const { fewValues } = require('../middleware/bodyLimits');
 const jwt = require('jsonwebtoken');
 const rateLimit = require('express-rate-limit');
 const { authenticateToken } = require('../middleware/auth');
@@ -47,7 +48,7 @@ function optionalUserId(req) {
 }
 
 // sendBeacon posts text/plain; accept that as JSON too.
-const beaconJson = express.text({ type: 'text/plain', limit: '64kb' });
+const beaconJson = express.text({ type: 'text/plain', limit: '64kb', verify: fewValues });
 const parseBody = (req) => {
   if (typeof req.body === 'string') {
     try { return JSON.parse(req.body); } catch (_) { return null; }

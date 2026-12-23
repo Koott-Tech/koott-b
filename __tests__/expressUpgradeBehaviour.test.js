@@ -177,8 +177,7 @@ const upload = (url, buf, filename, contentType, fields = {}) => {
 
 /**
  * A multipart upload with no Content-Length (chunked), as a browser streaming a file can
- * send it: server.js's 5 MB Content-Length check cannot see the size, so multer's own
- * 15 MB limit is what refuses it.
+ * send it: its bytes are counted as they arrive (middleware/bodyLimits.js).
  */
 function chunkedUpload(url, buf, filename, contentType, fields = {}) {
   return new Promise((resolve, reject) => {
@@ -229,10 +228,10 @@ describe('uploads accept a valid file and refuse an oversized or wrong-type one'
       expect(res.body).toEqual({ success: false, error: 'Request too large', message: 'Request size exceeds 5MB limit', maxSize: '5MB', code: 'PAYLOAD_TOO_LARGE' });
     });
 
-    it('over 15 MB sent chunked → multer\'s limit → 500 generic', async () => {
+    it('over 5 MB sent chunked → the same 413 (story 5.9)', async () => {
       const res = await chunkedUpload('/api/admin/upload/image', Buffer.alloc(16 * MB), 'huge.png', 'image/png');
-      expect(res.status).toBe(500);
-      expect(res.body).toEqual({ success: false, message: 'Something went wrong', code: 'INTERNAL_ERROR' });
+      expect(res.status).toBe(413);
+      expect(res.body).toEqual({ success: false, error: 'Request too large', message: 'Request size exceeds 5MB limit', maxSize: '5MB', code: 'PAYLOAD_TOO_LARGE' });
     });
   });
 
@@ -256,10 +255,9 @@ describe('uploads accept a valid file and refuse an oversized or wrong-type one'
       expect(res.status).toBe(413);
     });
 
-    it('over 15 MB sent chunked → 400 "Files can be up to 15 MB."', async () => {
+    it('over 5 MB sent chunked → the same 413, nothing stored (story 5.9)', async () => {
       const res = await chunkedUpload('/api/documents', Buffer.alloc(16 * MB), 'huge.png', 'image/png', { title: 'Huge' });
-      expect(res.status).toBe(400);
-      expect(res.body).toEqual({ success: false, message: 'Files can be up to 15 MB.', code: 'BAD_REQUEST' });
+      expect(res.status).toBe(413);
       expect(fake.rows('staff_documents')).toHaveLength(0);
     });
   });
