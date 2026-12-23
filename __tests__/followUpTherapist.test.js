@@ -1,7 +1,8 @@
 /**
  * GET /api/clients/follow-up suggests only what the client can do: a therapist who takes new bookings,
  * or, at one who is not shown on koott.in, a session already paid for (then with the purchase to book
- * from, and times of that package's length). The real server.js on the in-memory fake Supabase.
+ * from, and times of that package's length). GET /api/clients/packages names the therapist of every
+ * therapist's package. The real server.js on the in-memory fake Supabase.
  */
 jest.mock('dotenv', () => ({ config: () => ({ parsed: {} }) }));
 jest.setTimeout(30000);
@@ -105,5 +106,30 @@ describe('a plan from the Pricing page', () => {
   test.each([['ended', { expires_at: new Date(Date.now() - DAY).toISOString() }], ['bound to someone else', { psychologist_id: OTHER }], ['bound to nobody yet', { psychologist_id: null }]])('%s: not suggested', async (_, over) => {
     setUp({ therapist: HIDDEN, purchases: [plan(over)] });
     expect(await followUp()).toEqual(NOT_BOOKABLE);
+  });
+});
+
+describe('My packages names the therapist (GET /api/clients/packages)', () => {
+  const packages = async () => {
+    const token = jwt.sign({ userId: USER, role: 'client', iat_ms: Date.now(), jti: 'packages-24' }, process.env.JWT_SECRET, { algorithm: 'HS256', expiresIn: '1h' });
+    const res = await request(srv).get('/api/clients/packages').timeout(10000)
+      .set('X-Forwarded-For', `198.51.100.${(ip += 1) % 250}`).set('Origin', 'http://localhost:3000').set('Authorization', `Bearer ${token}`);
+    expect(res.status).toBe(200);
+    return res.body.data.clientPackages;
+  };
+  const NAMED = { id: THERAPIST, first_name: 'Test', last_name: 'Person', slug: 'stored-address' };
+  const THEIRS = { ...HIDDEN, slug: 'stored-address' };
+
+  test.each([['bought here', THERAPIST], ['copied from the old system, named only through the package', null]])('%s', async (_, psychologistId) => {
+    setUp({ therapist: THEIRS, purchases: [purchase({ psychologist_id: psychologistId })], sessions: used(1) });
+    const [one, ...rest] = await packages();
+    expect(rest).toEqual([]);
+    expect(one).toMatchObject({ id: PURCHASE, psychologist: NAMED, remaining_sessions_for_booking: 2 });
+    expect(one.package).not.toHaveProperty('psychologist');
+  });
+
+  test('a plan that is bound to nobody has no therapist', async () => {
+    setUp({ purchases: [purchase({ psychologist_id: null, package_id: null, plan_id: PLAN, total_sessions: 3 })] });
+    expect((await packages())[0].psychologist).toBeNull();
   });
 });

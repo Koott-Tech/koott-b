@@ -3254,6 +3254,7 @@ const getClientPackages = async (req, res) => {
       );
     }
 
+    const THERAPIST_OF_PACKAGE = 'id, first_name, last_name, area_of_expertise, cover_image_url, slug';
     const fetchClientPackages = async () => {
       // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
       return await supabaseAdmin
@@ -3267,13 +3268,7 @@ const getClientPackages = async (req, res) => {
           session_count,
           price
         ),
-        psychologist:psychologists(
-          id,
-          first_name,
-          last_name,
-          area_of_expertise,
-          cover_image_url
-        )
+        psychologist:psychologists(${THERAPIST_OF_PACKAGE})
       `)
       .eq('client_id', clientId)
       .order('purchased_at', { ascending: false });
@@ -3416,6 +3411,19 @@ const getClientPackages = async (req, res) => {
     [...(clientPackages || [])]
       .sort(comparePurchases)
       .forEach((pkg) => { if (!oldestPurchaseOfPlan[pkg.package_id]) oldestPurchaseOfPlan[pkg.package_id] = pkg.id; });
+
+    // A purchase copied from the old system names its therapist only through the package (story 2.4).
+    // A plan that is not bound yet has no therapist.
+    const unnamed = (clientPackages || []).filter((pkg) => !pkg.psychologist && !pkg.psychologist_id && !pkg.plan_id && pkg.package_id);
+    if (unnamed.length) {
+      const { data: theirs, error: theirsError } = await supabaseAdmin
+        .from('packages')
+        .select(`id, psychologist:psychologists(${THERAPIST_OF_PACKAGE})`)
+        .in('id', [...new Set(unnamed.map((pkg) => pkg.package_id))]);
+      if (theirsError) throw theirsError;
+      const byPackage = new Map((theirs || []).map((p) => [p.id, p.psychologist]));
+      unnamed.forEach((pkg) => { pkg.psychologist = byPackage.get(pkg.package_id) || null; });
+    }
 
     const normalizedPackages = (clientPackages || []).map((row) => {
       // 0053's columns (story 8.2) are answered for plan purchases only: a therapist package is
