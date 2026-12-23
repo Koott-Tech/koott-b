@@ -123,6 +123,7 @@ async function packageOf(session) {
  */
 async function cancelPackageSession({ session, pkg, status, rule, onlyLive = false, source = 'staff', requestedBy = null, reason = null }) {
   const { payment } = pkg;
+  if (!onlyLive) await require('./bookingGuard').keepNotesPrivate(session.id); // staff cancel a completed one too
   const gone = payment?.status === 'refunded'; // all of it went back already: no request, and the place stays used
   const { data, error } = await supabaseAdmin.rpc('cancel_package_session', {
     p_session_id: session.id,

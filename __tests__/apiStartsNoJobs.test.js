@@ -68,7 +68,7 @@ it('two starts with every job switch on: nothing scheduled, no job run, no audit
       ],
     });
 
-    const on = { NODE_ENV: 'production', LIVE_JOBS: 'on', AUTO_TASKS: 'on', BOOKING_SWEEPER: 'on', ANALYTICS_OUTBOX_ENABLED: 'on' };
+    const on = { NODE_ENV: 'production', LIVE_JOBS: 'on', AUTO_TASKS: 'on', BOOKING_SWEEPER: 'on', ANALYTICS_OUTBOX_ENABLED: 'on', SHEET_WRITING: 'on' };
     for (let i = 0; i < 2; i += 1) {
       jest.isolateModules(() => {
         require('./support/serverApp.cjs').loadServer(require, on, { runListenCallback: true });

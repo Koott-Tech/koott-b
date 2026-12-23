@@ -176,8 +176,9 @@ function createMockCalendarClient() {
  * Its redirect is GOOGLE_OAUTH_REDIRECT_URI (<api>/api/oauth2/callback), from config/env.js.
  */
 const COMPANY_ACCOUNTS = Object.freeze(['meet', 'calendar']);
-// Asked for when GOOGLE_SCOPES is empty: both accounts make calendar events with Meet links.
-const COMPANY_SCOPES = ['https://www.googleapis.com/auth/calendar', 'https://www.googleapis.com/auth/calendar.events'];
+// Always asked for, whatever GOOGLE_SCOPES adds: both accounts make calendar events with Meet links,
+// and drive.file opens the therapists' sheets this client made (story 5.2).
+const COMPANY_SCOPES = ['calendar', 'calendar.events', 'drive.file'].map((s) => `https://www.googleapis.com/auth/${s}`);
 
 function companyConnectClient() {
   return new google.auth.OAuth2(env.GOOGLE_CLIENT_ID, env.GOOGLE_CLIENT_SECRET, env.GOOGLE_OAUTH_REDIRECT_URI);
@@ -186,11 +187,11 @@ function companyConnectClient() {
 /** The Google consent URL for the company account, carrying the caller's signed state. */
 function authUrl({ state } = {}) {
   if (!state) throw new Error('authUrl: a signed state is required');
-  const scopes = (env.GOOGLE_SCOPES || '').split(' ').filter(Boolean);
+  const more = (env.GOOGLE_SCOPES || '').split(/\s+/).filter(Boolean);
   return companyConnectClient().generateAuthUrl({
     access_type: 'offline',
     prompt: 'consent',
-    scope: scopes.length ? scopes : COMPANY_SCOPES,
+    scope: [...new Set([...COMPANY_SCOPES, ...more])],
     state,
   });
 }

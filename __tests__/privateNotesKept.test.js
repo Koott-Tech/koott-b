@@ -5,6 +5,7 @@
  *     completed session leaves the stored session_notes unchanged;
  *   - a staff completion (POST /api/admin/sessions/:id/complete) with an empty summary_notes,
  *     as useBookingActions sends, leaves stored private notes unchanged;
+ *   - private notes that stand alone stay private on every way out of "completed" (story 5.2);
  *   - a therapist update or completion that sends no private notes leaves them unchanged.
  *
  * The real server.js app on the in-memory fake Supabase. No network.
@@ -30,6 +31,8 @@ const ADMIN = id(1);
 const FINANCE = id(2);
 const THERAPIST = id(3);
 const CLIENT = id(4);
+const CLIENT_USER = id(5);
+const THERAPIST_USER = id(6);
 const S = { done: id(11), sep: id(12), booked: id(13), sn: id(14) };
 
 const SEP = '\n\n--- Report ---\n';
@@ -39,8 +42,10 @@ function seed() {
     users: [
       { id: ADMIN, email: 'a@e2e.test', role: 'admin', is_active: true },
       { id: FINANCE, email: 'f@e2e.test', role: 'finance', is_active: true },
+      { id: THERAPIST_USER, email: 't@e2e.test', role: 'psychologist', is_active: true },
+      { id: CLIENT_USER, email: 'c@e2e.test', role: 'client', is_active: true },
     ],
-    clients: [{ id: CLIENT, first_name: 'C', last_name: 'One' }],
+    clients: [{ id: CLIENT, user_id: CLIENT_USER, first_name: 'C', last_name: 'One' }],
     psychologists: [{ id: THERAPIST, first_name: 'T', last_name: 'One', email: 't@e2e.test', is_active: true }],
     sessions: [
       { id: S.done, client_id: CLIENT, psychologist_id: THERAPIST, status: 'completed', scheduled_date: '2026-11-02', scheduled_time: '10:00:00', session_notes: `PRIV note${SEP}RPT report`, report: 'RPT report', summary: 'SUM' },
@@ -129,10 +134,10 @@ describe('no staff save wipes a therapist\'s notes', () => {
     expect(row(S.done).notes).toBe('booking note 2');
   });
 
-  test('finance edit of a completed session sending session_notes: only the report part is replaced', async () => {
-    const res = await as('put', `/api/finance/sessions/${S.done}`, FINANCE, 'finance', { session_notes: 'RPT edited' });
-    expect(res.status).toBe(200);
-    expect(row(S.done).session_notes).toBe(`PRIV note${SEP}RPT edited`);
+  test('finance edit of a completed session sending session_notes: the stored report part stays', async () => {
+    const res = await as('put', `/api/finance/sessions/${S.done}`, FINANCE, 'finance', { session_notes: 'RPT edited', status_was: 'completed' });
+    expect([res.status, res.body.code]).toEqual([409, 'TEXT_ALREADY_STORED']);
+    expect(row(S.done).session_notes).toBe(`PRIV note${SEP}RPT report`);
     expect(JSON.stringify(res.body)).not.toMatch(/PRIV/);
   });
 
@@ -177,5 +182,60 @@ describe('no staff save wipes a therapist\'s notes', () => {
     expect(res.status).toBe(200);
     expect(row(S.booked).summary_notes).toBe('PRIV staff written');
     expect(JSON.stringify(res.body)).not.toMatch(/PRIV/);
+  });
+});
+
+describe('private notes that stand alone, once the session is no longer completed', () => {
+  const PAY = id(41);
+  const stored = (sid) => fake.table('sessions').find((s) => s.id === sid);
+  const url = `/api/admin/sessions/${S.done}`;
+  const webhook = async (payment) => {
+    const body = JSON.stringify({ event: 'payment.refunded', payload: { payment: { entity: payment } } });
+    return request(srv).post('/api/payment/webhook').set('Content-Type', 'application/json')
+      .set('x-razorpay-signature', require('./support/journeyApp.cjs').webhookSignature(body)).send(body);
+  };
+  const WAYS = [
+    ['put on hold', 'on_hold', () => as('patch', `${url}/cancel-only`, ADMIN, 'admin')],
+    ['cancelled with a refund', 'cancelled', () => as('patch', `${url}/cancel-refund`, ADMIN, 'admin')],
+    ['cancelled with a refund, one of a package', 'cancelled', () => {
+      Object.assign(stored(S.done), { package_id: id(31), package_group_id: id(32), package_session_number: 1 });
+      fake.table('packages').push({ id: id(31), psychologist_id: THERAPIST, package_type: 'package', session_count: 3, price: 3000 });
+      return as('patch', `${url}/cancel-refund`, ADMIN, 'admin');
+    }],
+    ['edited by staff', 'booked', () => as('put', url, ADMIN, 'admin', { status: 'booked' })],
+    ['edited by finance', 'cancelled', () => as('put', `/api/finance/sessions/${S.done}`, FINANCE, 'finance', { status: 'cancelled' })],
+    ['edited by its therapist', 'no_show', () => as('put', `/api/psychologists/sessions/${S.done}`, THERAPIST, 'psychologist', { status: 'no_show' })],
+    ['a completion that is undone', 'booked', () => {
+      fake.table('audit_logs').push({
+        id: id(51), resource: 'session', resource_id: S.done, action: 'RECORD_CHANGED', user_id: ADMIN, timestamp: new Date().toISOString(),
+        details: { field: 'status', from: 'booked', to: 'completed', undoable: true, via: 'complete', commission_id: null }, 'details->>field': 'status',
+      });
+      return as('post', `${url}/revert`, ADMIN, 'admin', { field: 'status', to: 'booked' });
+    }],
+    ['refunded in Razorpay itself', 'refunded', () => webhook({ id: 'pay_1' })],
+    ['refunded in Razorpay itself, known by its order', 'refunded', () => webhook({ order_id: 'order_1' })],
+  ];
+
+  test.each(WAYS)('%s: they stay private', async (_way, status, go) => {
+    Object.assign(stored(S.done), { session_notes: 'PRIV alone', report: null, summary: null, scheduled_date: '2027-01-20' });
+    fake.table('payments').push({ id: PAY, session_id: S.done, client_id: CLIENT, amount: 1000, status: 'success', razorpay_payment_id: 'pay_1', razorpay_order_id: 'order_1' });
+    const res = await go();
+    expect([res.status, res.body.success]).toEqual([200, true]);
+    expect(row(S.done)).toMatchObject({ status, session_notes: `PRIV alone${SEP}` });
+    globalCache.clear();
+    const seen = [
+      res, await as('get', url, ADMIN, 'admin'), await as('get', `/api/clients/sessions/${S.done}`, CLIENT_USER, 'client'),
+      await as('get', '/api/clients/sessions?limit=20', CLIENT_USER, 'client'),
+    ];
+    expect(seen.slice(1).map((r) => r.status)).toEqual([200, 200, 200]);
+    seen.forEach((r) => expect(JSON.stringify(r.body)).not.toMatch(/PRIV/));
+  });
+
+  test('a booking note, and the notes of a session that stays completed, are left as they are', async () => {
+    expect((await as('patch', `/api/admin/sessions/${S.booked}/cancel-only`, ADMIN, 'admin')).status).toBe(200);
+    expect(row(S.booked)).toMatchObject({ status: 'on_hold', session_notes: 'booking note' });
+    stored(S.done).session_notes = 'PRIV alone';
+    expect((await as('put', url, ADMIN, 'admin', { status: 'completed', notes: 'x' })).status).toBe(200);
+    expect(row(S.done).session_notes).toBe('PRIV alone');
   });
 });

@@ -109,6 +109,20 @@ describe('a session already paid out is not moved', () => {
     expect(state()).toEqual(before);
   });
 
+  test('a client changing therapist on a session that holds what its therapist wrote: also the team, without a word about it', async () => {
+    db.load(seedRows()); // nobody was paid
+    Object.assign(row(LATER), { status: 'rescheduled', scheduled_date: '2026-12-29', condition: 'low mood' });
+    db.table('packages').push({ id: id('plan farah'), psychologist_id: FARAH, package_type: 'individual', price: 1000, session_count: 1 });
+    const before = state();
+    const answer = await call(clients.switchTherapist, {
+      user: { id: id('user noshow'), client_id: id('client noshow'), role: 'client' },
+      params: { sessionId: LATER }, body: { psychologist_id: FARAH, new_date: '2026-12-30', new_time: '10:00' },
+    });
+    expect(answer).toMatchObject({ status: 409, success: false, code: 'NEEDS_TEAM', kind: 'switch' });
+    expect(JSON.stringify(answer)).not.toMatch(/notes|answers|HOLDS|low mood/i);
+    expect(state()).toEqual(before);
+  });
+
   test.each([['transfer', () => transfer(HELD)], ['edit', () => edit(HELD, { psychologist_id: FARAH })]])('%s: when it cannot tell, it does not move the session', async (_name, move) => {
     db.fail({ table: 'commission_history' });
     const before = state();

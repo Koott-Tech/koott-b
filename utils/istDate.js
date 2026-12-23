@@ -8,6 +8,7 @@
  * Every function here answers the same in both zones.
  *
  *   todayIst(d?)              'YYYY-MM-DD', the IST calendar day of d (default now)
+ *   istDayOf(value)           'YYYY-MM-DD' of a stored day or moment, or null; isYmd(text)
  *   addDaysYmd(ymd, n)        'YYYY-MM-DD' n calendar days after ymd (pure arithmetic)
  *   istMonth(d?)              { year, month } of d in IST (month 1–12)
  *   previousIstMonth(d?)      { year, month } of the IST month before d's
@@ -46,6 +47,21 @@ function fmtIstStamp(value) {
   const time = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: IST });
   return `${date}, ${time} IST`;
 }
+
+/**
+ * The day a stored date is in India, 'YYYY-MM-DD' or null: a plain day as it is, a moment (an older
+ * completion_date) by India's clock.
+ */
+function istDayOf(value) {
+  if (!value) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? null : todayIst(d);
+}
+
+/** Is this a day of the calendar, written YYYY-MM-DD? (2027-02-30 is not.) */
+const isYmd = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)
+  && !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) && new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v;
 
 const pad2 = (n) => String(n).padStart(2, '0');
 
@@ -120,6 +136,6 @@ function istParts(value) {
 const istNow = (d = new Date()) => `${new Date(d.getTime() + 330 * 60000).toISOString().slice(0, -1)}+05:30`;
 
 module.exports = {
-  IST, istNow, todayIst, addDaysYmd, istMonth, previousIstMonth, lastDayOfMonthYmd,
+  IST, istNow, istDayOf, isYmd, todayIst, addDaysYmd, istMonth, previousIstMonth, lastDayOfMonthYmd,
   istWallTime, fmtIstTime, istParts, fmtIst, fmtIstStamp,
 };

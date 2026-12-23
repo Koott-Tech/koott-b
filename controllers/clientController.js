@@ -5011,8 +5011,8 @@ const switchTherapist = async (req, res) => {
         user: req.user,
       }, fakeRes)).catch((e) => resolve({ status: 500, payload: errorResponse(publicMessage(e, 'Could not switch')) }));
     });
-    if (result.payload?.code === require('../utils/settledSession').PAID_OUT) {
-      // What a therapist was paid is for the team to know.
+    if ([require('../utils/settledSession').PAID_OUT, 'SESSION_HOLDS_THERAPIST_NOTES'].includes(result.payload?.code)) {
+      // What a therapist was paid, or wrote, is for the team to know.
       return res.status(409).json({ success: false, code: 'NEEDS_TEAM', kind: 'switch',
         message: 'Our team needs to arrange this switch. Send a request or talk to us on WhatsApp.' });
     }

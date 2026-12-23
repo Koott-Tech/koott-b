@@ -421,11 +421,15 @@ const UPLOAD_PATHS = [
 app.post(UPLOAD_PATHS, uploadLimiter);
 
 // API routes
+// Routers that clients share with others, or that answer before a sign-in: who asks decides what a
+// session shows (story 5.2; utils/privateNotes). A new one goes in this list.
+['/api/auth', '/api/phone-verification', '/api/email-verification', '/api/payment', '/api/messages', '/api/notifications', '/api/client-notifications',
+  '/api/availability', '/api/availability-controller', '/api/assessments']
+  .forEach((p) => app.use(p, require('./utils/privateNotes').answersByReader()));
 app.use('/api/auth', authLimiter, authRoutes);
-// A client's own answers: no therapist's private notes (summary_notes, the part of
-// session_notes before the separator); session_notes answered as its report part, booking
-// notes on open sessions and the client's own client_note kept (story 11.1 follow-up,
-// 2026-12-12; utils/privateNotes). A new client router goes in this list.
+// A client's own answers: no therapist's private notes, no part of the report and no answer of a
+// completion; booking notes on open sessions and the client's own client_note kept (stories 11.1
+// and 5.2; utils/privateNotes). A new client router goes in this list.
 ['/api/clients'].forEach((p) => app.use(p, require('./utils/privateNotes').answersWithoutPrivateNotes({ client: true })));
 app.use('/api/clients', clientRoutes);
 // The therapist's own routes: no password hash or Google token in any answer (story 11.1,

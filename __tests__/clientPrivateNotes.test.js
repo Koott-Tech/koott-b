@@ -4,13 +4,11 @@
  * through the unlocked notes route) extended to the client routes (/api/clients/*).
  *
  *   - no `summary_notes` on any session row a client receives;
- *   - `session_notes` without its private part: on a completed session, or one whose notes
- *     hold the separator, the report part after it ('' when none; a report-only completion's
- *     text as it is). That is what the client screens showed minus the private notes:
- *     koott-f ClientDashboard's history ("Notes from …") reads session_notes, /profile/reports
- *     reads summary / session_summary / report;
+ *   - since story 5.2 (the user, 23 Dec 2026) no part of the report either: `report` is null and
+ *     `session_notes` '' once the session is completed or holds a report
+ *     (sessionAnswersAccess.test.js asks every address a client can call);
  *   - an open session's booking notes (session_notes without a separator) and the client's own
- *     note to the therapist (client_note) stay; summary, session_summary, report stay.
+ *     note to the therapist (client_note) stay; summary and session_summary stay.
  *
  * The real server.js app on the in-memory fake Supabase. No network.
  */
@@ -105,31 +103,31 @@ describe('GET /api/clients/sessions: the client\'s own list has no private notes
     const rows = byId(res.body.data.sessions);
     expect(Object.keys(rows)).toHaveLength(6);
 
-    // completed, notes + separator + report: the report part stays (ClientDashboard's history)
-    expect(rows[S.sep]).toMatchObject({ session_notes: 'RPT-sep', report: 'RPT-sep', summary: 'SUM-sep', session_summary: 'SUM-sep', client_note: 'CN-sep', feedback: 'FB-sep' });
+    // completed, notes + separator + report: neither of them
+    expect(rows[S.sep]).toMatchObject({ session_notes: '', report: null, summary: 'SUM-sep', session_summary: 'SUM-sep', client_note: 'CN-sep', feedback: 'FB-sep' });
     // completed, private notes with no separator: nothing of them
-    expect(rows[S.whole]).toMatchObject({ session_notes: '', report: 'RPT-whole', summary: 'SUM-whole' });
-    // a report-only completion stored the report alone: it is the report, shown as it is
-    expect(rows[S.reportOnly]).toMatchObject({ session_notes: 'RPT-only', report: 'RPT-only' });
+    expect(rows[S.whole]).toMatchObject({ session_notes: '', report: null, summary: 'SUM-whole' });
+    // a report-only completion stored the report alone
+    expect(rows[S.reportOnly]).toMatchObject({ session_notes: '', report: null });
     // open sessions: booking notes and the client's own note stay
     expect(rows[S.booked]).toMatchObject({ session_notes: 'booking note', client_note: 'CN-booked' });
     expect(rows[S.bookedSn].session_notes).toBeNull();
-    // a reverted completion (open, notes still hold the separator): the report part only
-    expect(rows[S.reverted]).toMatchObject({ session_notes: 'RPT-reverted', report: 'RPT-reverted' });
+    // a reverted completion (open, notes still hold the separator)
+    expect(rows[S.reverted]).toMatchObject({ session_notes: '', report: null });
   });
 
   test('the Reports page\'s list (status=completed)', async () => {
     const res = await asClient('get', '/api/clients/sessions?status=completed&page=1&limit=5');
     expectNoPrivateNotes(res);
     const rows = byId(res.body.data.sessions);
-    expect(rows[S.sep]).toMatchObject({ report: 'RPT-sep', summary: 'SUM-sep' });
+    expect(rows[S.sep]).toMatchObject({ report: null, summary: 'SUM-sep' });
   });
 });
 
 describe('GET /api/clients/sessions/:id: one session has no private notes', () => {
   test.each([
-    ['completed with separator', 'sep', { session_notes: 'RPT-sep', report: 'RPT-sep', summary: 'SUM-sep', client_note: 'CN-sep' }],
-    ['completed, no separator', 'whole', { session_notes: '', report: 'RPT-whole' }],
+    ['completed with separator', 'sep', { session_notes: '', report: null, summary: 'SUM-sep', client_note: 'CN-sep' }],
+    ['completed, no separator', 'whole', { session_notes: '', report: null }],
     ['open, booking notes', 'booked', { session_notes: 'booking note', client_note: 'CN-booked' }],
     ['open, summary_notes', 'bookedSn', { session_notes: null }],
   ])('%s', async (_label, key, expected) => {
@@ -142,10 +140,10 @@ describe('GET /api/clients/sessions/:id: one session has no private notes', () =
 
 describe('utils/privateNotes { client: true }', () => {
   const pn = require('../utils/privateNotes');
-  test('session_notes as its report part; booking notes, client_note, feedback and report fields kept', () => {
+  test('no report; booking notes, client_note and feedback kept', () => {
     expect(pn.withoutPrivateNotes({ status: 'completed', session_notes: `p${SEP}r`, summary_notes: 'x', report: null, client_note: 'c', feedback: 'f', client_feedback: 'cf' }, { client: true }))
-      .toEqual({ status: 'completed', session_notes: 'r', report: 'r', client_note: 'c', feedback: 'f', client_feedback: 'cf' });
-    expect(pn.withoutPrivateNotes({ status: 'completed', session_notes: 'p', report: 'r' }, { client: true })).toEqual({ status: 'completed', session_notes: '', report: 'r' });
+      .toEqual({ status: 'completed', session_notes: '', report: null, client_note: 'c', feedback: 'f', client_feedback: 'cf' });
+    expect(pn.withoutPrivateNotes({ status: 'completed', session_notes: 'p', report: 'r' }, { client: true })).toEqual({ status: 'completed', session_notes: '', report: null });
     expect(pn.withoutPrivateNotes({ status: 'booked', session_notes: 'booking note' }, { client: true })).toEqual({ status: 'booked', session_notes: 'booking note' });
     expect(pn.withoutPrivateNotes({ status: 'booked', session_notes: null, summary_notes: 'p' }, { client: true })).toEqual({ status: 'booked', session_notes: null });
   });

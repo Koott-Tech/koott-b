@@ -11,13 +11,15 @@
  * missing key 404; otherwise 302 to a signed link valid storage.MAX_PRIVATE_LINK_SECONDS (300 s).
  * Every answer: Cache-Control: private, no-store. Each opening writes one audit entry, with no
  * file content: an attachment SESSION_ATTACHMENT_OPENED (reads of clinical data), a proof
- * PAYMENT_PROOF_OPENED (personal-data lifecycle). The roles follow today's screens, not the
- * session (Assumed 2026-12-11, story 11.2): attachment keys are random UUIDs linked to a
- * session only inside report text.
+ * PAYMENT_PROOF_OPENED (personal-data lifecycle). Staff roles follow today's screens. A therapist
+ * opens only the files named in the report of a session of their own (story 5.2); for any other the
+ * answer is 404, the same as for a file that is not there. A name that also stands in another
+ * therapist's session opens for neither: a copied address must not open the file.
  */
 const express = require('express');
 const { authenticateToken } = require('../middleware/auth');
 const { fail } = require('../utils/envelope');
+const { supabaseAdmin } = require('../config/supabase');
 const storage = require('../utils/storage');
 const auditLogger = require('../utils/auditLogger');
 const logger = require('../utils/logger');
@@ -46,6 +48,20 @@ function target(req) {
   return { bucket, key: clean.valid ? clean.normalizedPath : null };
 }
 
+/** True when the file stands in the report of this therapist's sessions, and in nobody else's. */
+async function isOwnAttachment(therapistId, key) {
+  const like = `%${key.replace(/[\\%_]/g, '\\$&')}%`;
+  const texts = ['report', 'session_notes'];
+  const found = await Promise.all(texts.map(async (column) => {
+    const { data, error } = await supabaseAdmin.from('sessions').select('psychologist_id, report, session_notes').ilike(column, like);
+    if (error) throw error;
+    return data || [];
+  }));
+  const named = (text) => String(text || '').split(`/${key}`).slice(1).some((rest) => !/^[\w.%-]/.test(rest));
+  const owners = found.flat().filter((s) => texts.some((c) => named(s[c]))).map((s) => String(s.psychologist_id));
+  return owners.length > 0 && owners.every((o) => o === String(therapistId));
+}
+
 async function audit(req, bucket, key) {
   if (bucket === 'session-attachments') {
     await logClinicalRead(req, AUDIT.SESSION_ATTACHMENT_OPENED, 'session_attachment', key, { bucket });
@@ -64,6 +80,7 @@ async function openFile(req, res) {
     if (!t || !Object.prototype.hasOwnProperty.call(ROLES_BY_BUCKET, t.bucket)) return fail(res, 404, 'File not found.');
     if (!ROLES_BY_BUCKET[t.bucket].includes(req.user?.role)) return fail(res, 403, 'You do not have access to this file.');
     if (!t.key) return fail(res, 404, 'File not found.');
+    if (req.user.role === 'psychologist' && !await isOwnAttachment(req.user.id, t.key)) return fail(res, 404, 'File not found.');
     const { url } = await storage.signedUrl(t.bucket, t.key, LINK_SECONDS);
     if (!url) return fail(res, 404, 'File not found.');
     await audit(req, t.bucket, t.key);

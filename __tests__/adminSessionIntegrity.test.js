@@ -208,7 +208,7 @@ describe('requirement 6: a completed session\'s date stays put; every edit is au
 
   it('an edit of notes, summary or report names the field, never its text', async () => {
     seed();
-    const { res } = await edit({ notes: 'NOTE-TEXT-1', summary: 'SUMMARY-TEXT-2', report: 'REPORT-TEXT-3', session_notes: 'STAFF-TEXT-4' });
+    const { res } = await edit({ status_was: 'completed', notes: 'NOTE-TEXT-1', summary: 'SUMMARY-TEXT-2', report: 'REPORT-TEXT-3', session_notes: 'STAFF-TEXT-4' });
     expect(res.statusCode).toBe(200);
     const calls = sessionUpdated();
     expect(calls).toHaveLength(1);

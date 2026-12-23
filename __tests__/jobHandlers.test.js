@@ -17,6 +17,7 @@ jest.mock('../services/sessionCreationService', () => ({ sweepUnfinishedBookings
 jest.mock('../analytics/analyticsWorker', () => ({ processBatch: jest.fn(), purge: jest.fn() }));
 jest.mock('../utils/razorpayRefunds', () => ({ checkOpenRefunds: jest.fn() }));
 jest.mock('../services/assessmentReportService', () => ({ sendWaitingReports: jest.fn() }));
+jest.mock('../services/therapistSheets', () => ({ writeWaitingSessions: jest.fn() }));
 jest.mock('../services/slotLockService', () => ({ releaseExpiredSlots: jest.fn(async () => {}), cleanupAbandonedPendingPayments: jest.fn(async () => {}) }));
 jest.mock('../utils/defaultAvailabilityService', () => ({
   addNextDayAvailability: jest.fn(async () => ({ success: true, message: 'ok', updated: 2, skipped: 0 })),
@@ -42,6 +43,7 @@ const WIRING = {
   'listing-refresh': ['../jobs/listingRefreshJob', 'runListingRefresh'],
   'refund-check': ['../utils/razorpayRefunds', 'checkOpenRefunds'],
   'assessment-reports': ['../services/assessmentReportService', 'sendWaitingReports'],
+  'therapist-sheets': ['../services/therapistSheets', 'writeWaitingSessions'],
 };
 
 beforeEach(() => jest.clearAllMocks());

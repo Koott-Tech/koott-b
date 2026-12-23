@@ -3,9 +3,10 @@ const { publicMessage, fail } = require('../utils/envelope');
 const logger = require('../utils/logger');
 const { A: AUDIT } = require('../utils/auditActions');
 const { logClinicalRead } = require('../utils/clinicalReadAudit');
-const { privateNotesOf, splitSessionNotes, privatePartOfSessionNotes, composeSessionNotes } = require('../utils/privateNotes');
+const { REPORT_SEPARATOR, privateNotesOf, splitSessionNotes, composeSessionNotes, reportForOthers } = require('../utils/privateNotes');
 const notesUnlock = require('../utils/notesUnlock');
-const { istNow } = require('../utils/istDate');
+const { todayIst } = require('../utils/istDate');
+const completion = require('../services/sessionCompletion');
 const { loadSessionMoney } = require('../services/financeMoney');
 const { getClientDisplayName } = require('../utils/sessionTitleFormatter');
 const { 
@@ -464,6 +465,14 @@ const updateSession = async (req, res) => {
       status: updateData.status
     };
 
+    // The notes of a completed session are private: the report part stays behind them, and the line
+    // between the two keeps them private when the completion is undone.
+    const stored = splitSessionNotes(session.session_notes);
+    if (sentNotes && (stored.hasSeparator || (allowedUpdates.status || session.status) === 'completed')) {
+      const report = stored.after || String(session.report || '').trim();
+      allowedUpdates.session_notes = `${composeSessionNotes(sentNotes, report)}${report ? '' : REPORT_SEPARATOR}`;
+    }
+
     // Remove undefined values
     Object.keys(allowedUpdates).forEach(key =>
       allowedUpdates[key] === undefined && delete allowedUpdates[key]
@@ -471,7 +480,7 @@ const updateSession = async (req, res) => {
 
     // Stamp completion_date when marking completed (finance Doctors page filters by it).
     if (allowedUpdates.status === 'completed' && !session.completion_date) {
-      allowedUpdates.completion_date = istNow();
+      allowedUpdates.completion_date = todayIst();
     }
 
     const { saveSession, refuseChange } = require('../utils/bookingGuard');
@@ -1359,56 +1368,23 @@ const deleteRecurringBlock = async (req, res) => {
   }
 };
 
-// Complete session with summary and notes
+// Complete a session: its answers, summary, report and private notes (services/sessionCompletion.js)
 const completeSession = async (req, res) => {
   try {
     const psychologistId = req.user.id;
     const { sessionId } = req.params;
-    // Accept both frontend format (summary, report, summary_notes) and backend format (session_summary, session_notes)
-    const { 
-      summary, 
-      report, 
-      summary_notes,
-      session_summary, 
-      session_notes, 
-      status = 'completed' 
-    } = req.body;
-
-    // Use frontend format if provided, otherwise fall back to backend format
-    const finalSummary = summary || session_summary;
-    const finalNotes = summary_notes || session_notes;
-    const finalReport = report || '';
+    const body = req.body || {};
+    const finalReport = typeof body.report === 'string' ? body.report.trim() : '';
 
     // Only the "Message to Team" (report) is required — it's what's sent to operations.
     // The client-visible summary and therapist notes are optional.
-    if (!finalReport || finalReport.trim().length === 0) {
+    if (!finalReport) {
       return res.status(400).json(
         errorResponse('Message to Team (report) is required')
       );
     }
-
-    // Prepare update data
-    const updateData = {
-      status: status,
-      updated_at: new Date().toISOString()
-    };
-    // Stamp completion_date when marking completed — the finance Doctors page filters
-    // completed sessions/payouts by completion_date, so a NULL here makes completed
-    // sessions vanish from that page's "Completed" and "Completed Payout" totals.
-    if (status === 'completed') {
-      updateData.completion_date = istNow();
-    }
-    // Store the client-visible summary only if provided (now optional)
-    if (finalSummary && finalSummary.trim().length > 0) {
-      updateData.session_summary = finalSummary.trim();
-    }
-
-    // session_notes holds the therapist's private notes, the separator, then the report
-    // (utils/privateNotes). A completion that sends no notes keeps the stored ones (below).
-    const hasNewNotes = Boolean(finalNotes && String(finalNotes).trim());
-    if (finalReport && finalReport.trim().length > 0) updateData.report = finalReport.trim();
-    const composedNotes = composeSessionNotes(hasNewNotes ? finalNotes : null, finalReport);
-    if (composedNotes) updateData.session_notes = composedNotes;
+    const { day, unchanged, refused } = completion.readCompletion(body);
+    if (refused) return fail(res, 400, refused.message, refused);
 
     // First, try to find it as a regular session with client data (for notifications)
     const { data: regularSession } = await supabaseAdmin
@@ -1438,20 +1414,23 @@ const completeSession = async (req, res) => {
       // Normalize client (Supabase PostgREST can return FK relation as object or array)
       const client = Array.isArray(regularSession.client) ? regularSession.client[0] : regularSession.client;
 
-      // Saving without private notes (the form shows them only after the unlock) keeps the
-      // stored ones (story 11.1, requirement 6).
-      if (!hasNewNotes) {
-        const kept = privatePartOfSessionNotes(regularSession);
-        if (kept) updateData.session_notes = composeSessionNotes(kept, finalReport);
-      }
-
-      // Update regular session
-      // (without the notes or summary columns on an older database that lacks them)
-      const { saveSession, refuseChange } = require('../utils/bookingGuard');
+      const { refuseChange } = require('../utils/bookingGuard');
       const { client: _client, psychologist: _psychologist, ...plain } = regularSession;
-      const saved = await saveSession(plain, updateData, { was: { status: regularSession.status, psychologist_id: psychologistId } });
+      const saved = await completion.saveCompletion(plain, body, {
+        day,
+        unchanged,
+        by: 'therapist',
+        reread: async () => {
+          const { data, error } = await supabaseAdmin.from('sessions').select('*').eq('id', sessionId).eq('psychologist_id', psychologistId).maybeSingle();
+          if (error) throw error;
+          return data;
+        },
+      });
+      if (saved.already) return fail(res, 400, 'Session is already completed', 'ALREADY_COMPLETED');
+      if (saved.gone) return res.status(404).json(errorResponse('Session not found or you do not have permission to complete this session'));
       if (!saved.ok) return refuseChange(res, saved);
-      const updatedSession = saved.row;
+      const detailsKept = await completion.saveClientDetails(saved.row.client_id, body, unchanged);
+      const updatedSession = { ...saved.row, details_kept: detailsKept };
 
       console.log(`📋 Session ${sessionId} updated successfully, proceeding to send notifications...`);
       console.log(`📋 Session client data available:`, {
@@ -1535,6 +1514,7 @@ const completeSession = async (req, res) => {
         // Don't fail the request if notification fails
       }
 
+      require('../services/therapistSheets').writeSoon(sessionId);
       return res.json(
         successResponse(updatedSession, 'Session completed successfully with summary and notes')
       );
@@ -1554,6 +1534,13 @@ const completeSession = async (req, res) => {
       );
     }
 
+    // An assessment has no answers and no date of its own: status, summary, report and notes.
+    const updateData = { status: 'completed', completion_date: day, report: finalReport, updated_at: new Date().toISOString() };
+    const summary = [body.summary, body.session_summary].map((v) => (typeof v === 'string' ? v.trim() : '')).find(Boolean);
+    if (summary) updateData.session_summary = summary;
+    const notes = [body.summary_notes, body.session_notes].map((v) => (typeof v === 'string' ? v.trim() : '')).find(Boolean);
+    updateData.session_notes = composeSessionNotes(notes || splitSessionNotes(assessmentSession.session_notes).before, finalReport);
+
     // Update assessment session
     const { data: updatedAssessmentSession, error: assessUpdateError } = await supabaseAdmin
       .from('assessment_sessions')
@@ -1564,7 +1551,7 @@ const completeSession = async (req, res) => {
       .single();
 
     if (assessUpdateError) {
-      console.error('Complete assessment session error:', assessUpdateError);
+      logger.error({ event: 'sessions.completion-failed', session_id: sessionId, code: assessUpdateError.code }, 'An assessment session could not be completed');
       return res.status(500).json(
         errorResponse('Failed to complete assessment session')
       );
@@ -1577,7 +1564,8 @@ const completeSession = async (req, res) => {
     );
 
   } catch (error) {
-    console.error('Complete session error:', error);
+    // The code alone: Postgres quotes the row, and with it the answers.
+    logger.error({ event: 'sessions.completion-failed', session_id: req.params.sessionId, code: error?.code || error?.name }, 'A session could not be completed');
     res.status(500).json(
       errorResponse('Internal server error while completing session')
     );
@@ -1876,7 +1864,9 @@ const getClientSessionHistory = async (req, res) => {
     const list = (sessions || []).map((s) => {
       const isOwnSession = s.psychologist_id === currentPsychologistId;
       const summary = s.summary ?? s.session_summary ?? null;
-      const report = s.report ?? splitSessionNotes(s.session_notes).after;
+      // Of another therapist's session a therapist reads the summary and the message to other
+      // therapists (the user, 23 December 2026). A superadmin asks here too, and reads all of it.
+      const report = isOwnSession || req.user.role !== 'psychologist' ? s.report ?? splitSessionNotes(s.session_notes).after : reportForOthers(s);
 
       const psychologistName = s.psychologist
         ? [s.psychologist.first_name, s.psychologist.last_name].filter(Boolean).join(' ').trim()
@@ -2089,6 +2079,24 @@ const getSessionPrivateNotes = async (req, res) => {
   }
 };
 
+/** GET /psychologists/sessions/:sessionId/completion-prefill  what the completion form opens with */
+const getSessionCompletionPrefill = async (req, res) => {
+  try {
+    const { sessionId } = req.params;
+    const { clientId } = req.query;
+    if (!UUID_RE.test(String(sessionId || ''))) return fail(res, 404, 'Session not found', 'NOT_FOUND');
+    const { data: session, error } = await supabaseAdmin.from('sessions').select('*')
+      .eq('id', sessionId).eq('psychologist_id', req.user.id).maybeSingle();
+    if (error) throw error;
+    // Not hers, or not with the client the page names: nothing about the client.
+    if (!session || (clientId !== undefined && clientId !== session.client_id)) return fail(res, 404, 'Session not found', 'NOT_FOUND');
+    return res.json(successResponse(await completion.prefillFor(session)));
+  } catch (err) {
+    logger.error({ event: 'psychologists.completion-prefill-failed', code: err?.code || err?.name }, 'The completion form could not be filled in');
+    return res.status(500).json(errorResponse('Failed to load the earlier answers'));
+  }
+};
+
 /** POST /psychologists/private-notes/reset  body:{ loginPassword, newPassword }
  *  Reset using the therapist's login password as proof of identity.
  */
@@ -2138,6 +2146,7 @@ const resetPrivateNotePassword = async (req, res) => {
 };
 
 module.exports = {
+  getSessionCompletionPrefill,
   getProfile,
   updateProfile,
   getSessions,

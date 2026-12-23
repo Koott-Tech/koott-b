@@ -819,6 +819,7 @@ const handleRefundProcessed = async (payload, eventId, res) => {
       if (updatedPayment && !(await require('./refundsController').packageSentBack(updatedPayment))) {
         // 2. Update session status to refunded
         if (updatedPayment.session_id) {
+          await require('../utils/bookingGuard').keepNotesPrivate(updatedPayment.session_id);
           await supabaseAdmin
             .from('sessions')
             .update({
@@ -846,6 +847,7 @@ const handleRefundProcessed = async (payload, eventId, res) => {
         .maybeSingle();
       
       if (updatedPayment?.session_id && !(await require('./refundsController').packageSentBack(updatedPayment))) {
+        await require('../utils/bookingGuard').keepNotesPrivate(updatedPayment.session_id);
         await supabaseAdmin
           .from('sessions')
           .update({ status: 'refunded' })

@@ -198,7 +198,11 @@ describe('GET /sessions/:id/private-notes', () => {
 describe('the therapist\'s saves keep notes they did not send', () => {
   const row = (sid) => fake.rows('sessions').find((s) => s.id === sid);
 
+  /** Completed before, then undone by an admin: only so can it be completed again (story 5.2). */
+  const undone = () => { fake.table('sessions').find((s) => s.id === S.notes).status = 'booked'; };
+
   test('completing again with an empty summary_notes (no unlock): stored notes kept, report and summary updated', async () => {
+    undone();
     const res = await browser('post', `/api/psychologists/sessions/${S.notes}/complete`, login(), { body: { summary: 'SUM two', report: 'RPT two', summary_notes: '' } });
     expect(res.status).toBe(200);
     expect(row(S.notes).session_notes).toBe(`PRIV kept${SEP}RPT two`);
@@ -208,6 +212,7 @@ describe('the therapist\'s saves keep notes they did not send', () => {
   });
 
   test('completing with new notes replaces them', async () => {
+    undone();
     await browser('post', `/api/psychologists/sessions/${S.notes}/complete`, login(), { body: { summary: 'S', report: 'RPT three', summary_notes: 'PRIV new' } });
     expect(row(S.notes).session_notes).toBe(`PRIV new${SEP}RPT three`);
   });

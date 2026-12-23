@@ -217,6 +217,7 @@ async function revertCompletion(req, res, session, row) {
   await logChanges(req, res, 'session', session.id, [change('status', 'completed', to, {
     via: 'revert', revert_of: row.id, commission_removed: commissionRemoved,
   })]);
+  require('../services/therapistSheets').writeSoon(session.id); // its row shows the present status (story 5.2)
   return ok(res, {
     session: { id: session.id, status: to, psychologist_id: session.psychologist_id },
     reverted: { field: 'status', from: 'completed', to, change_id: row.id },
@@ -303,7 +304,7 @@ async function revertSession(req, res) {
     const [row, { data: session, error: sErr }] = await Promise.all([
       latestChange(sessionId, field),
       supabaseAdmin.from('sessions')
-        .select('id, status, psychologist_id, client_id, package_id, package_group_id, session_type, scheduled_date, scheduled_time, duration_minutes')
+        .select('id, status, psychologist_id, client_id, package_id, package_group_id, session_type, scheduled_date, scheduled_time, duration_minutes, report, session_notes')
         .eq('id', sessionId).maybeSingle(),
     ]);
     if (sErr) throw sErr;

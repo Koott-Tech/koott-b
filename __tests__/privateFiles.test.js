@@ -58,6 +58,7 @@ function seed() {
     users: WHO.filter((w) => !['therapist'].includes(w)).map((w) => ({ id: P[w], email: `${w}@e2e.test`, role: ROLE[w], is_active: true })),
     clients: [{ id: id(11), user_id: P.client, first_name: 'C', last_name: 'One' }],
     psychologists: [{ id: P.therapist, first_name: 'T', last_name: 'One', email: 't@e2e.test', is_active: true }],
+    sessions: [{ id: id(41), psychologist_id: P.therapist, report: `x\n\n--- Operation Attachments ---\n- [a.pdf]: https://old.example.test/files/session-attachments/${ATTACHMENT}` }],
     tasks: [{ id: id(21), title: 'Task', created_by_type: 'user', created_by_id: P.admin, assignee_type: 'user', assignee_id: P.admin, status: 'todo' }],
     staff_documents: [{ id: id(31), person_type: 'user', person_id: P.hr, title: 'Licence', kind: 'other', file_path: `user-${P.hr}/abcd__licence.pdf`, uploaded_by: P.hr }],
   });
@@ -107,6 +108,29 @@ describe('GET /api/files/:bucket/:key', () => {
     const loc = new URL(res.headers.location);
     expect(loc.pathname).toBe(`/storage/v1/object/sign/${bucket}/${KEY[bucket]}`);
     expect(Number(loc.searchParams.get('expires_in'))).toBeLessThanOrEqual(300);
+  });
+
+  describe('a therapist opens only the attachments of their own sessions', () => {
+    const open = () => as('get', `/api/files/session-attachments/${ATTACHMENT}`, 'therapist');
+    const other = (extra) => ({ id: id(42), psychologist_id: id(43), ...extra });
+    const mine = () => fake.table('sessions')[0];
+    const line = `- [a.pdf]: /api/files/session-attachments/${ATTACHMENT}`;
+    test.each([
+      ['named only in session_notes, as in old sessions', () => Object.assign(mine(), { report: null, session_notes: `n\n\n--- Report ---\n${line}\n` }), 302],
+      ['in another therapist\'s session', () => Object.assign(mine(), { psychologist_id: id(43) }), 404],
+      ['in no session', () => Object.assign(mine(), { report: 'none' }), 404],
+      ['copied from another therapist\'s session into their own', () => fake.table('sessions').push(other({ report: line })), 404],
+      ['a longer name that begins the same', () => Object.assign(mine(), { report: `${line}.exe` }), 404],
+    ])('%s', async (_n, arrange, status) => {
+      arrange();
+      const res = await open();
+      expect(res.status).toBe(status);
+      expect(Boolean(res.headers.location)).toBe(status === 302);
+    });
+    test('the sessions cannot be read: 500, not opened', async () => {
+      fake.failNext('sessions', 'select', { message: 'down' });
+      expect((await open()).status).toBe(500);
+    });
   });
 
   test('a missing key → 404; a path that climbs out → 404', async () => {

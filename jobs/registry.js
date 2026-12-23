@@ -11,7 +11,7 @@
  *   live      true when the job writes business data or messages people; live jobs run only with
  *             LIVE_JOBS=on (config/env.js), off by default on a laptop and in CI
  *   switch    an older per-job off switch (BOOKING_SWEEPER, AUTO_TASKS,
- *             ANALYTICS_OUTBOX_ENABLED): set to off, the job stays off even with LIVE_JOBS=on
+ *             ANALYTICS_OUTBOX_ENABLED, SHEET_WRITING): set to off, the job stays off even with LIVE_JOBS=on
  *   reportAfter  for a job that runs often: a failure is reported once, when this many runs in a
  *             row have failed, and again only after a run that worked. Without it, every error is
  *
@@ -99,6 +99,10 @@ const JOBS = Object.freeze([
   job('assessment-reports', '* * * * *',
     () => require('../services/assessmentReportService').sendWaitingReports(),
     { doc: 'Emails staff the report of each submitted assessment, and tries failed ones again (every minute)' }),
+
+  job('therapist-sheets', '25 * * * *',
+    () => require('../services/therapistSheets').writeWaitingSessions(),
+    { switch: 'SHEET_WRITING', doc: "Writes completed sessions that are not in their therapist's Google Sheet yet (hourly)" }),
 
   job('analytics-outbox', '* * * * *',
     () => require('../analytics/analyticsWorker').processBatch(),

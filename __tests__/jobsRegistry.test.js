@@ -15,6 +15,7 @@ const EXPECTED = [
   'audit-logs-cleanup', 'missing-links-crawler', 'auto-tasks', 'booking-sweeper', 'refund-check',
   'analytics-outbox', 'analytics-purge', 'slot-lock-cleanup', 'listing-refresh',
   'assessment-reports', // story 5.1
+  'therapist-sheets', // story 5.2
 ];
 
 describe('the registry', () => {
@@ -60,6 +61,7 @@ describe('the registry', () => {
       'booking-sweeper': 'BOOKING_SWEEPER',
       'analytics-outbox': 'ANALYTICS_OUTBOX_ENABLED',
       'analytics-purge': 'ANALYTICS_OUTBOX_ENABLED',
+      'therapist-sheets': 'SHEET_WRITING',
     });
   });
 });

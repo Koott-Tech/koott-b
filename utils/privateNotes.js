@@ -5,7 +5,8 @@
  * "Private notes" are (Assumed 2026-12-11, as the therapist completion stores them and
  * koott-f's getSessionCompletionFields reads them):
  *   - sessions.summary_notes, or else
- *   - the part of sessions.session_notes before REPORT_SEPARATOR, or else
+ *   - the part of sessions.session_notes before the last REPORT_SEPARATOR (notes saved before
+ *     story 5.2 can hold that line themselves), or else
  *   - all of session_notes on a completed session that has no separator (unless that text
  *     is the session's report: a report-only completion stores it there).
  * The part after the separator is the report ("Message to Operations"), also in `report`.
@@ -21,12 +22,13 @@
  *                                       answered as staffSessionNotes(row), i.e. what a staff
  *                                       member saw before minus the private notes (the SB-05
  *                                       hold keeps today's Edit session form minus private notes)
- *       opts.client: true               client answers (/api/clients): session_notes the same
- *                                       way, what the client screens showed minus the private
- *                                       notes (ClientDashboard's history shows session_notes;
- *                                       story 11.1 follow-up, 2026-12-12)
+ *       opts.client: true               client answers: no part of the report (null; story 5.2) and
+ *                                       none of CARE_TEAM_ONLY; session_notes only while it is the
+ *                                       note of an open booking, else ''
+ *       opts.answers: false             leaves out CARE_TEAM_ONLY alone (staff who do not run sessions)
  *       opts.flag: true                 adds has_private_notes: true|false (therapist answers)
- *       opts.finance: true              also leaves out FINANCE_HIDDEN (finance answers)
+ *       opts.finance: true              also leaves out FINANCE_HIDDEN and CARE_TEAM_ONLY, and ends the
+ *                                       report before the first heading for the team (story 5.2)
  *       (every option but client)       also leaves out booking_for (story 3.14: who a session is
  *                                       for is answered to the client only)
  *   staffSessionNotes(row)              session_notes minus the private part: the report part
@@ -34,10 +36,20 @@
  *   staffEditedSessionNotes(stored, text) what a staff edit of session_notes stores: the
  *                                       stored private notes untouched + separator + new text
  *   deepWithoutPrivateNotes(body, opts) the same for every session-like object in a body
- *   answersWithoutPrivateNotes(opts)    Express middleware: every res.json body of the router
+ *   answersWithoutPrivateNotes(opts)    Express middleware: every res.json body of the router. A
+ *                                       finance login gets finance's answers wherever it asks.
+ *   answersByReader()                   the same for the routers that clients share with others: by who
+ *                                       asks; nobody signed in gets what a client gets
  *   composeSessionNotes(notes, report)  what the therapist completion stores
- *   REPORT_SEPARATOR, FINANCE_HIDDEN
+ *   asNotesPart(text)                   a text as it stands inside session_notes: a line that reads as
+ *                                       the separator is changed, so only koott-b's own one splits it
+ *   keepPrivate(row)                    what to store as well when a session leaves "completed" (utils/bookingGuard.js does)
+ *   reportForOthers(row)                what another therapist reads of the report: the message to
+ *                                       other therapists alone (the user, 23 December 2026)
+ *   REPORT_SEPARATOR, FINANCE_HIDDEN, CARE_TEAM_ONLY
  */
+const { visiblePart, hasTeamPart } = require('./sessionReport');
+
 const REPORT_SEPARATOR = '\n\n--- Report ---\n';
 
 /**
@@ -47,17 +59,30 @@ const REPORT_SEPARATOR = '\n\n--- Report ---\n';
  */
 const FINANCE_HIDDEN = ['feedback', 'client_feedback'];
 
+/**
+ * The answers of a completion and the facts about the person (story 5.2): for the therapist and the
+ * staff who work with sessions, not for the client and not for finance.
+ */
+const CARE_TEAM_ONLY = {
+  session: ['client_status', 'condition', 'concern_duration', 'therapy_trigger', 'therapy_awareness', 'tried_therapy_before',
+    'therapy_hesitation', 'client_opening_statement', 'to_operation', 'therapist_session_sequence', 'sheet_synced_at'],
+  client: ['sex', 'pronouns', 'age', 'age_group', 'location', 'partner_sex', 'partner_age_group', 'partner_location'],
+};
+
 /** Keys that make an object a session row (or a row carrying a session's clinical fields). */
 const NOTE_KEYS = ['summary_notes', 'session_notes'];
-const SESSION_MARKERS = [...NOTE_KEYS, 'session_summary', 'scheduled_date', 'client_feedback'];
+const SESSION_MARKERS = [...NOTE_KEYS, 'session_summary', 'scheduled_date', 'client_feedback', 'to_operation', 'therapist_session_sequence'];
+/** Keys that only a row of `clients` has. */
+const CLIENT_MARKERS = ['pronouns', 'partner_sex', 'partner_age_group', 'partner_location'];
 
 const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const textOrNull = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+const asNotesPart = (text) => (typeof text === 'string' ? text.replace(/^--- Report ---[ \t]*$/gm, '- Report -') : text);
 
-/** session_notes split at the separator: { hasSeparator, before, after } (trimmed, or null). */
+/** session_notes split at the last separator: { hasSeparator, before, after } (trimmed, or null). */
 function splitSessionNotes(sessionNotes) {
   if (typeof sessionNotes !== 'string' || !sessionNotes) return { hasSeparator: false, before: null, after: null };
-  const idx = sessionNotes.indexOf(REPORT_SEPARATOR);
+  const idx = sessionNotes.lastIndexOf(REPORT_SEPARATOR);
   if (idx < 0) return { hasSeparator: false, before: textOrNull(sessionNotes), after: null };
   return {
     hasSeparator: true,
@@ -76,7 +101,7 @@ function privatePartOfSessionNotes(row) {
   const { hasSeparator, before } = splitSessionNotes(row.session_notes);
   if (hasSeparator) return before;
   if (row.status !== 'completed' || !before) return null;
-  return before === textOrNull(row.report) ? null : before;
+  return [textOrNull(row.report), textOrNull(asNotesPart(row.report))].includes(before) ? null : before;
 }
 
 /** The session's private notes, or null. */
@@ -87,8 +112,8 @@ function privateNotesOf(row) {
 
 /** The session_notes a therapist completion stores: notes, the separator, the report. */
 function composeSessionNotes(notes, report) {
-  const n = textOrNull(notes);
-  const r = textOrNull(report);
+  const n = textOrNull(asNotesPart(notes));
+  const r = textOrNull(asNotesPart(report));
   if (n && r) return `${n}${REPORT_SEPARATOR}${r}`;
   return n || r || null;
 }
@@ -117,7 +142,25 @@ function staffEditedSessionNotes(stored, text) {
   return composeSessionNotes(privatePartOfSessionNotes(stored), text);
 }
 
-function withoutPrivateNotes(row, { flag = false, finance = false, staff = false, client = false } = {}) {
+/** For a session that leaves "completed": { session_notes } when its private notes would now read as a booking note, else {}. */
+function keepPrivate(row) {
+  const alone = !splitSessionNotes(row?.session_notes).hasSeparator && privatePartOfSessionNotes(row);
+  return alone ? { session_notes: `${alone}${REPORT_SEPARATOR}` } : {};
+}
+
+/** Private notes that stand in front of the report, in whatever spelling, are cut as well. */
+function reportForOthers(row) {
+  const text = textOrNull(row?.report) || splitSessionNotes(row?.session_notes).after || '';
+  return textOrNull(visiblePart(text.split(/^[ \t]*-{2,}[ \t]*Report[ \t]*-{2,}[ \t]*$/im).pop()));
+}
+
+/** The note of an open booking, or '': once there is a report, no part of session_notes is the client's. */
+function clientSessionNotes(row) {
+  const { hasSeparator } = splitSessionNotes(row.session_notes);
+  return hasSeparator || row.status === 'completed' || textOrNull(row.report) || hasTeamPart(row.session_notes) ? '' : row.session_notes;
+}
+
+function withoutPrivateNotes(row, { flag = false, finance = false, staff = false, client = false, answers = true } = {}) {
   if (!row || typeof row !== 'object' || Array.isArray(row)) return row;
   const out = { ...row };
   if (NOTE_KEYS.some((k) => has(row, k))) {
@@ -126,11 +169,21 @@ function withoutPrivateNotes(row, { flag = false, finance = false, staff = false
     if (has(row, 'session_notes') && typeof row.session_notes === 'string') {
       const { hasSeparator, after } = splitSessionNotes(row.session_notes);
       if (hasSeparator && !textOrNull(out.report) && after) out.report = after;
-      if (staff || client) out.session_notes = staffSessionNotes(row);
+      if (client) out.session_notes = clientSessionNotes(row);
+      else if (staff) out.session_notes = staffSessionNotes(row);
       else if (hasSeparator || row.status === 'completed') delete out.session_notes;
     }
   }
-  if (finance && SESSION_MARKERS.some((k) => has(row, k))) FINANCE_HIDDEN.forEach((k) => { delete out[k]; });
+  const isSession = SESSION_MARKERS.some((k) => has(row, k));
+  if (finance && isSession) FINANCE_HIDDEN.forEach((k) => { delete out[k]; });
+  if (client || finance || !answers) {
+    if (isSession) CARE_TEAM_ONLY.session.forEach((k) => { delete out[k]; });
+    if (CLIENT_MARKERS.some((k) => has(row, k))) CARE_TEAM_ONLY.client.forEach((k) => { delete out[k]; });
+  }
+  if (client || finance) {
+    const seen = client ? () => null : visiblePart;
+    ['report', 'session_report', ...(client ? [] : ['session_notes'])].forEach((k) => { if (typeof out[k] === 'string') out[k] = seen(out[k]); });
+  }
   // Who a session is for (a third person's name and age, story 3.14): only the client's own
   // answers carry it; staff and therapist answers leave it out (held: the story's Notes).
   if (!client && has(row, 'booking_for')) delete out.booking_for;
@@ -151,16 +204,28 @@ function deepWithoutPrivateNotes(value, opts = {}, depth = 0) {
 }
 
 /** Router middleware: every JSON answer leaves without private notes. */
-const answersWithoutPrivateNotes = (opts = {}) => (req, res, next) => {
+const answering = (optsFor) => (req, res, next) => {
   const json = res.json.bind(res);
-  res.json = (body) => json(deepWithoutPrivateNotes(body, opts));
+  res.json = (body) => json(deepWithoutPrivateNotes(body, optsFor(String(req.user?.role || '').toLowerCase())));
   next();
 };
+/** Who works with the answers of a completion. Other staff (HR, marketing) see sessions as before, without them. */
+const CARE_TEAM = ['psychologist', 'operations', 'admin', 'superadmin'];
+const forStaff = (role) => (role === 'finance' ? { finance: true } : { answers: CARE_TEAM.includes(role) });
+const answersWithoutPrivateNotes = (opts = {}) => answering((role) => (role ? { ...opts, ...forStaff(role), finance: Boolean(opts.finance) || role === 'finance' } : opts));
+const answersByReader = () => answering((role) => {
+  if (!role || role === 'client') return { client: true };
+  return role === 'psychologist' ? { flag: true } : { staff: true, ...forStaff(role) };
+});
 
 module.exports = {
   REPORT_SEPARATOR,
   FINANCE_HIDDEN,
+  CARE_TEAM_ONLY,
   splitSessionNotes,
+  asNotesPart,
+  keepPrivate,
+  reportForOthers,
   privatePartOfSessionNotes,
   privateNotesOf,
   composeSessionNotes,
@@ -169,4 +234,5 @@ module.exports = {
   withoutPrivateNotes,
   deepWithoutPrivateNotes,
   answersWithoutPrivateNotes,
+  answersByReader,
 };

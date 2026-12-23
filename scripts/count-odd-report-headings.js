@@ -1,0 +1,51 @@
+#!/usr/bin/env node
+/**
+ * How many sessions name a part of the report for Koott's team without a heading koott-b knows
+ * (story 5.2)? Another therapist, finance and the sheets read a report up to its first heading, so
+ * such a text would be shown whole.
+ *
+ * And how many sessions that are not completed hold a text alone in session_notes? There it is read
+ * as a booking note, which staff and the client see. A session that left "completed" before story 5.2
+ * may hold its therapist's private notes in this way, and nothing in the row tells the two apart. The
+ * second number, those with a completion day, a summary or a report as well, are the likely ones.
+ *
+ *   DATABASE_URL=… node scripts/count-odd-report-headings.js     read only: no text and no names
+ *   --allow-production   needed for production
+ *
+ * Exit 1 when a report has no known heading: look at those by hand. The other counts change nothing.
+ */
+const { runCommand, start } = require('./production-upgrade/command');
+const { splitSessionNotes } = require('../utils/privateNotes');
+const { hasTeamPart } = require('../utils/sessionReport');
+
+const WORDS = { operations: /message\s+to\s+operation/i, opening: /opening\s+statement/i, attachments: /operations?\s+attachment/i };
+
+/** The parts a report names with no known heading anywhere in it. */
+function oddParts(row) {
+  const report = String(row.report || '').trim() || splitSessionNotes(row.session_notes).after || '';
+  return hasTeamPart(report) ? [] : Object.keys(WORDS).filter((part) => WORDS[part].test(report));
+}
+
+/** to_jsonb: a database without one of these columns can be counted too. */
+const ALONE = `select count(*)::int as alone, (count(*) filter (where concat_ws('', j ->> 'completion_date', btrim(j ->> 'summary'), btrim(j ->> 'session_summary'), btrim(j ->> 'report')) <> ''))::int as likely
+  from (select to_jsonb(s) as j from public.sessions s
+         where s.status is distinct from 'completed' and btrim(s.session_notes, E' \\t\\r\\n') <> ''
+           and position(E'\\n\\n--- Report ---\\n' in s.session_notes) = 0
+           and btrim(s.session_notes) is distinct from btrim(s.report)) x`;
+
+const run = (options) => runCommand({ ...options, name: 'count-odd-report-headings' }, async (client) => {
+  const { out } = options;
+  await client.query('begin transaction read only');
+  const { rows } = await client.query("select id, report, session_notes from public.sessions where concat_ws(' ', report, session_notes) ~* 'operation|opening' order by id");
+  const odd = rows.map((r) => ({ id: r.id, parts: oddParts(r) })).filter((r) => r.parts.length);
+  odd.forEach((r) => out(`${r.id}: ${r.parts.join(', ')}`));
+  out(`${odd.length} of ${rows.length} reports with these words have no heading that koott-b knows.`);
+  const { rows: [notes] } = await client.query(ALONE);
+  out(`${notes.alone} sessions that are not completed hold a text alone in session_notes; ${notes.likely} of them also have a completion day, a summary or a report, so theirs may be private notes.`);
+  await client.query('rollback');
+  return odd.length ? 1 : 0;
+});
+
+module.exports = { run, oddParts };
+
+if (require.main === module) start(run);

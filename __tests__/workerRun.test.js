@@ -2,7 +2,7 @@
  * Story 13.4b, requirements 5 and 6 (AD-19, AD-22).
  *   5  Live jobs (they write data or message people) are off unless LIVE_JOBS=on: off, the
  *      run is skipped with one log line and the handler never called; on, it runs, unless its
- *      own older switch (BOOKING_SWEEPER, AUTO_TASKS, ANALYTICS_OUTBOX_ENABLED) is off.
+ *      own older switch (BOOKING_SWEEPER, AUTO_TASKS, ANALYTICS_OUTBOX_ENABLED, SHEET_WRITING) is off.
  *   6  `node worker.js --run <name>` runs that job once under its lock, with the same rule,
  *      and exits 0; a failing job exits 1; an unknown name exits 1 listing the known names.
  */
@@ -14,7 +14,7 @@ const { JOBS, byName } = require('../jobs/registry');
 const { createRunner, offReason } = require('../jobs/runner');
 const worker = require('../worker');
 
-const SWITCHES = ['LIVE_JOBS', 'BOOKING_SWEEPER', 'AUTO_TASKS', 'ANALYTICS_OUTBOX_ENABLED'];
+const SWITCHES = ['LIVE_JOBS', 'BOOKING_SWEEPER', 'AUTO_TASKS', 'ANALYTICS_OUTBOX_ENABLED', 'SHEET_WRITING'];
 let saved;
 beforeEach(() => {
   saved = Object.fromEntries(SWITCHES.map((k) => [k, process.env[k]]));
@@ -61,8 +61,10 @@ describe('requirement 5: live jobs are off unless switched on', () => {
     expect(offReason(byName('listing-refresh'))).toBeNull();
   });
 
-  it('on: every job runs (its older switches unset)', async () => {
+  it('on: every job runs (its older switches unset); therapist-sheets only with SHEET_WRITING=on', async () => {
     process.env.LIVE_JOBS = 'on';
+    expect(JOBS.filter((j) => offReason(j)).map((j) => [j.name, offReason(j)])).toEqual([['therapist-sheets', 'switched-off']]);
+    process.env.SHEET_WRITING = 'on';
     expect(JOBS.map(offReason)).toEqual(JOBS.map(() => null));
     const handler = jest.fn(async () => ({ success: true }));
     const lock = fakeLock();
@@ -75,8 +77,10 @@ describe('requirement 5: live jobs are off unless switched on', () => {
     ['BOOKING_SWEEPER', ['booking-sweeper']],
     ['AUTO_TASKS', ['auto-tasks']],
     ['ANALYTICS_OUTBOX_ENABLED', ['analytics-outbox', 'analytics-purge']],
+    ['SHEET_WRITING', ['therapist-sheets']],
   ])('on, with %s=off: its jobs are skipped, the rest run', async (name, jobs) => {
     process.env.LIVE_JOBS = 'on';
+    process.env.SHEET_WRITING = 'on';
     process.env[name] = 'off';
     const off = JOBS.filter((j) => offReason(j) === 'switched-off').map((j) => j.name);
     expect(off).toEqual(jobs);

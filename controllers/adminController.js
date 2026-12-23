@@ -4017,7 +4017,7 @@ async function ownPayment(sessionId, columns) {
   return { data: (data || []).find((p) => !require('../utils/noShowRescheduleFee').isFee(p)) || null, error };
 }
 
-const updateSession = async (req, res) => {
+const updateSession = async (req, res, _next, again = 0) => {
   try {
     const { sessionId } = req.params;
     const {
@@ -4074,7 +4074,7 @@ const updateSession = async (req, res) => {
       return res.status(404).json(errorResponse('Session not found'));
     }
 
-    const { paidOutElsewhere, refusePaidOut, prepareMove, refuseChanged } = require('../utils/settledSession');
+    const { paidOutElsewhere, refusePaidOut, prepareMove, refuseChanged, nextStamp } = require('../utils/settledSession');
     const { saveSession, refuseChange } = require('../utils/bookingGuard');
     // The status the form was loaded with: a form left open does not bring back a session that
     // was cancelled meanwhile (story 5.5). Looked at again by the save itself.
@@ -4211,16 +4211,22 @@ const updateSession = async (req, res) => {
     // once the session is completed, or its session_notes hold the therapist's notes and
     // report, staff answers carry only the report part as session_notes, and a staff edit
     // replaces only that part (stored = private notes + separator + new text); an empty
-    // session_notes keeps what is stored.
-    if (session_notes !== undefined) {
-      if (!holdsTherapistNotes(currentSession)) updateData.session_notes = session_notes || null;
-      else {
-        const edited = require('../utils/privateNotes').staffEditedSessionNotes(currentSession, session_notes);
-        if (edited !== undefined && edited !== currentSession.session_notes) updateData.session_notes = edited;
-      }
-    }
+    // session_notes keeps what is stored. Finance changes no stored text, and the part of a
+    // report it does not see is no change of its own (story 5.2).
     if (session_summary !== undefined) updateData.session_summary = session_summary || null;
-    if (report !== undefined) updateData.report = report || null;
+    const byFinance = /\/finance$/.test(req.baseUrl || '');
+    Object.assign(updateData, require('../services/sessionCompletion').editedTexts(currentSession, { report, session_notes }, {
+      finance: byFinance, therapistNotes: holdsTherapistNotes(currentSession),
+    }));
+    const { TEXTS, replacesTexts, changesStoredText } = require('../services/sessionCompletion');
+    const editsTexts = TEXTS.some((c) => c in updateData);
+    // Finance's page of a session leaves the texts out, so finance never saw what it would replace.
+    if (byFinance && changesStoredText(currentSession, updateData)) {
+      return fail(res, 409, 'This session already has this text, so nothing was saved. Operations or an admin can change it.', 'TEXT_ALREADY_STORED');
+    }
+    // Text without the status its form was loaded with: the therapist may have completed the session
+    // while that form was open, so nothing of theirs is replaced (story 5.2).
+    if (editsTexts && !byFinance && !statusSeen && [summary, session_summary, report, session_notes].some((t) => t !== undefined) && replacesTexts(currentSession, updateData)) return refuseChanged(res);
     // A no-show, a cancelled or a refunded session keeps its status when only its date is put
     // right: it is not brought back, and stays due or not due as it was.
     if (scheduleChanged && isSessionWithMeet) updateData.status = 'rescheduled';
@@ -4286,8 +4292,14 @@ const updateSession = async (req, res) => {
     if (Object.keys(updateData).length) {
       let saved;
       try {
-        saved = await saveSession(currentSession, { ...updateData, ...(move ? { updated_at: move.stamp } : {}) }, {
-          was: { ...(goesByStatus ? { status: currentSession.status } : {}), ...(move ? move.was : {}) },
+        saved = await saveSession(currentSession, {
+          ...updateData, ...(editsTexts ? { updated_at: nextStamp(currentSession.updated_at) } : {}), ...(move ? { updated_at: move.stamp } : {}),
+        }, {
+          was: {
+            ...(goesByStatus || editsTexts ? { status: currentSession.status } : {}), ...(move ? move.was : {}),
+            // Texts are worked out from the row as it was read, so they are saved only on that row.
+            ...(editsTexts ? { updated_at: currentSession.updated_at ?? null } : {}),
+          },
           minutes: adminRescheduleMeetMinutes,
         });
       } catch (saveError) {
@@ -4295,6 +4307,8 @@ const updateSession = async (req, res) => {
         return res.status(500).json(errorResponse('Failed to update session'));
       }
       if (!saved.ok) {
+        // Somebody saved in between: the row is read again and the edit is worked out again.
+        if (editsTexts && saved.reason === 'session_changed' && again < 5) return updateSession(req, res, null, again + 1);
         return refuseChange(res, saved, saved.conflicts ? {
           taken: slotConflictMessage(saved.conflicts), extra: { conflicting_session_ids: saved.conflicts.map((s) => s.id).filter(Boolean) },
         } : {});

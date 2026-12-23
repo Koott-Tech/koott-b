@@ -374,6 +374,18 @@ const takeTry = (key, max, ms, slide) => {
   row.tries = over ? 1 : Math.min(row.tries + 1, max + 1);
   return row.tries > max ? row.until : null;
 };
+// 0070_session_answers_and_therapist_sheets.sql
+Object.assign(RPC, {
+  take_sheet_writer: (a) => {
+    const now = Date.now();
+    const [held] = table('sheet_writer');
+    if (held && Date.parse(held.until) > now) return false;
+    tables.sheet_writer = [{ id: true, holder: a.p_holder, until: new Date(now + a.p_ms).toISOString() }];
+    return true;
+  },
+  free_sheet_writer: (a) => { tables.sheet_writer = table('sheet_writer').filter((w) => w.holder !== a.p_holder); return null; },
+});
+
 Object.assign(RPC, {
   sign_in_try: (a) => {
     const address = a.p_address ? takeTry(a.p_address, a.p_address_max, a.p_address_ms, false) : null;

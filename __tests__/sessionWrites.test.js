@@ -67,6 +67,7 @@ const NAMED = {
   ],
   'services/packageService.js': [['sessions update patch', 'the purchase a new session belongs to']],
   'services/sessionCreationService.js': [['sessions update fields', 'when emails and WhatsApp messages went out']],
+  'utils/bookingGuard.js': [['sessions update kept', 'private notes marked as private, and nothing else, before a write that does not go through the guard']],
 };
 
 it('only the named places write past it', () => {

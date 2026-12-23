@@ -33,12 +33,22 @@
  *   refuseChange(res, out, { taken })            answers that refusal
  *   stillAs(query, row)                          a calendar write only while the session is as saved
  *
+ * A session that holds its therapist's private notes or the answers of a completion is not given to
+ * another therapist, by any route: 'therapist_texts' (story 5.2; services/sessionCompletion.js).
+ *
+ * Private notes that stand alone in session_notes read as a booking note once the session is no longer
+ * completed. Every change here that takes it out of "completed" marks them as private in the same write
+ * (utils/privateNotes.js, keepPrivate). For a write that does not go through here:
+ *
+ *   keepNotesPrivate(sessionId)                  marks them first; throws when it cannot
+ *
  * After a change that frees a time, the hour an older booking took out of the therapist's hours
  * is given back (utils/availabilityCalendarService.js, restoreAvailabilitySlot).
  */
 const { supabaseAdmin } = require('../config/supabase');
 const { addDaysYmd } = require('./istDate');
 const { bookedMinutes, getMeetEventDurationMinutes } = require('./sessionMeetDuration');
+const { keepPrivate } = require('./privateNotes');
 const { readBusy, overlapsIn, hhmm, toMinutes, ACTIVE_SESSION_STATUSES, ACTIVE_LOCK_STATUSES } = require('./sessionSlots');
 
 // Each new reading means somebody else's booking for this therapist landed in between.
@@ -116,16 +126,54 @@ const wasOf = (session) => ({
   scheduled_date: session.scheduled_date, scheduled_time: hhmm(session.scheduled_time),
 });
 
+async function readWhole(id) {
+  const { data, error } = await supabaseAdmin.from('sessions').select('*').eq('id', id).maybeSingle();
+  if (error) throw error;
+  return data;
+}
+
+/**
+ * What the therapist wrote, before a change of therapist or a way out of "completed", with the session
+ * read anew: { ok: false, reason: 'therapist_texts' } while another therapist would get it, else
+ * { patch, was }: the private notes marked as such, and the moment the session was read, so that a
+ * completion in between is noticed by the save.
+ */
+async function withTexts(session, patch, was) {
+  const handsOver = 'psychologist_id' in patch && session.psychologist_id && String(patch.psychologist_id) !== String(session.psychologist_id);
+  // Which status the write itself insists on; unknown when it insists on none.
+  const from = was.status_in ? was.status_in.includes('completed') : [undefined, 'completed'].includes(was.status);
+  const leaves = from && patch.status !== undefined && patch.status !== 'completed' && !('session_notes' in patch);
+  if (!handsOver && !leaves) return { patch, was };
+  const now = await readWhole(session.id);
+  if (handsOver && now && require('../services/sessionCompletion').holdsTherapistTexts(now)) return { ok: false, reason: 'therapist_texts' };
+  return { patch: leaves ? { ...patch, ...keepPrivate(now) } : patch, was: { updated_at: now?.updated_at ?? null, ...was } };
+}
+
+async function keepNotesPrivate(sessionId) {
+  for (let i = 0; i < MAX_READS; i += 1) {
+    const now = await readWhole(sessionId);
+    const kept = now ? keepPrivate(now) : {};
+    if (!kept.session_notes) return;
+    const saving = supabaseAdmin.from('sessions').update(kept).eq('id', sessionId).eq('status', 'completed');
+    const { data, error } = await (now.updated_at == null ? saving.is('updated_at', null) : saving.eq('updated_at', now.updated_at)).select('id');
+    if (error) throw error;
+    if (data?.length) return;
+  }
+  throw new Error('private notes not marked: the session keeps changing');
+}
+
 async function moveSession(session, patch, { ignore = () => false, was = {}, minutes = null } = {}) {
+  const texts = await withTexts(session, patch, { ...wasOf(session), ...was });
+  if (texts.reason) return texts;
   const next = { ...session, ...patch };
   const length = minutes || await minutesOf(next);
-  const out = await withoutMissing(patch, (row) => claimTime({
+  const out = await withoutMissing(texts.patch, (row) => claimTime({
     psychologistId: next.psychologist_id,
     date: next.scheduled_date,
     time: next.scheduled_time,
     minutes: length,
     ignore: (b) => b.id === session.id || ignore(b),
-    write: { table: 'sessions', id: session.id, row, was: { ...wasOf(session), ...was } },
+    write: { table: 'sessions', id: session.id, row, was: texts.was },
   }));
   if (out.ok) await freed(session, out.row);
   return out;
@@ -157,7 +205,9 @@ async function callChange(args, session) {
 }
 
 async function changeSession(session, patch, { was = { status: session.status } } = {}) {
-  const out = await withoutMissing(patch, (row) => callChange({ p_id: session.id, p_patch: row, p_was: was, p_delete: false }, session));
+  const texts = await withTexts(session, patch, was);
+  if (texts.reason) return texts;
+  const out = await withoutMissing(texts.patch, (row) => callChange({ p_id: session.id, p_patch: row, p_was: texts.was, p_delete: false }, session));
   if (out.ok) await freed(session, out.row);
   return out;
 }
@@ -195,6 +245,7 @@ const REFUSALS = {
   refund_open: ['REFUND_OPEN', 'This session has an open refund request. Decide that first (Refunds), then delete it.'],
   no_place: ['NO_PLACE', 'Every session of this package is already booked or used, so this one cannot be booked again.'],
   purchase_refunded: ['PACKAGE_REFUNDED', PACKAGE_REFUNDED],
+  therapist_texts: ['SESSION_HOLDS_THERAPIST_NOTES', "This session holds its therapist's notes or answers, so it stays with this therapist. Please book a new session with the other one."],
   session_changed: ['SESSION_CHANGED', 'This session was changed by someone else just now, so nothing was saved. Please try again.'],
 };
 
@@ -208,4 +259,4 @@ function refuseChange(res, out, { taken = 'This time is taken by another session
   return fail(res, 409, all || message, code);
 }
 
-module.exports = { PACKAGE_REFUNDED, claimTime, moveSession, moveAssessment, changeSession, saveSession, removeSession, refuseChange, stillAs, minutesOf, freed };
+module.exports = { PACKAGE_REFUNDED, claimTime, moveSession, moveAssessment, changeSession, saveSession, removeSession, keepNotesPrivate, refuseChange, stillAs, minutesOf, freed };

@@ -1,5 +1,8 @@
 const { supabaseAdmin } = require('../config/supabase');
-const { publicMessage } = require('../utils/envelope');
+const logger = require('../utils/logger');
+const { publicMessage, fail } = require('../utils/envelope');
+const { privateNotesOf } = require('../utils/privateNotes');
+const completion = require('../services/sessionCompletion');
 const { recordSlotBooking } = require('../utils/slotEvents');
 const { attachPaymentChannel } = require('../utils/paymentChannel');
 const { 
@@ -1132,6 +1135,17 @@ const getPsychologistSessions = async (req, res) => {
   }
 };
 
+/** What the admin's completion form is filled with (story 5.2): the client's details as every form gets them, and whether private notes are stored. Never the notes. */
+function forTheAdminForm(session) {
+  const out = { ...session, has_private_notes: Boolean(privateNotesOf(session)) };
+  const client = Array.isArray(session.client) ? session.client[0] : session.client;
+  if (client) {
+    const { gender: _gender, ...rest } = client;
+    out.client = { ...rest, ...completion.clientDetailsOf(client) };
+  }
+  return out;
+}
+
 // Get session by ID (admin only). Tries sessions table first, then assessment_sessions.
 const getSessionById = async (req, res) => {
   try {
@@ -1157,6 +1171,7 @@ const getSessionById = async (req, res) => {
           child_name,
           child_age,
           phone_number,
+          ${completion.DETAIL_COLUMNS},
           user:users(
             email
           )
@@ -1192,6 +1207,7 @@ const getSessionById = async (req, res) => {
             child_name,
             child_age,
             phone_number,
+            ${completion.DETAIL_COLUMNS},
             user:users(
               email
             )
@@ -1212,7 +1228,7 @@ const getSessionById = async (req, res) => {
       }
 
       const normalized = {
-        ...assessSession,
+        ...forTheAdminForm(assessSession),
         session_type: 'assessment',
         type: 'assessment',
         booking_created_at: assessSession.created_at || null,
@@ -1317,7 +1333,7 @@ const getSessionById = async (req, res) => {
     session.next_session_minutes = await require('../services/packageService').nextMinutesFor(session);
 
     res.json(
-      successResponse({ session })
+      successResponse({ session: forTheAdminForm(session) })
     );
 
   } catch (error) {
@@ -2121,7 +2137,8 @@ const handleRescheduleRequest = async (req, res) => {
 const completeSession = async (req, res) => {
   try {
     const { sessionId } = req.params;
-    const { summary, report, summary_notes, completion_date } = req.body;
+    const body = req.body || {};
+    const { summary, report, summary_notes } = body;
     const userId = req.user.id;
     const userRole = req.user.role;
     const isAdmin = ['admin', 'superadmin'].includes(userRole);
@@ -2174,42 +2191,26 @@ const completeSession = async (req, res) => {
       }
     }
 
-    // Check if session is already completed
-    if (session.status === 'completed') {
-      return res.status(400).json(
-        errorResponse('Session is already completed')
-      );
-    }
+    const { day, unchanged, refused } = completion.readCompletion(body);
+    if (refused) return fail(res, 400, refused.message, refused);
 
-    // Prepare update data (admin may leave summary/report/summary_notes empty)
-    const updateData = {
-      status: 'completed',
-      summary: (summary && summary.trim()) || '',
-      updated_at: new Date().toISOString()
-    };
-    // An empty summary_notes (useBookingActions sends '') leaves stored private notes as they
-    // are: no staff save wipes a therapist's notes (story 11.1, requirement 3).
-    if (summary_notes && String(summary_notes).trim()) updateData.summary_notes = String(summary_notes).trim();
-
-    // Add completion_date if provided (for finance dashboard filtering)
-    // If not provided, use scheduled_date as default
-    if (completion_date) {
-      updateData.completion_date = completion_date;
-    } else {
-      // Default to scheduled_date if completion_date not provided
-      updateData.completion_date = session.scheduled_date || session.original_scheduled_date;
-    }
-
-    // Report: for non-free-assessment, set to trimmed value or empty (optional for admin)
-    if (!isFreeAssessment) {
-      updateData.report = (report && report.trim()) || '';
-    }
-
-    // Update session with completion data
-    // Not one whose money went back or that has no place left in its package (utils/bookingGuard.js).
-    const { changeSession, refuseChange } = require('../utils/bookingGuard');
-    const done = await changeSession(session, updateData);
+    // What an admin leaves empty stays as it is stored (services/sessionCompletion.js).
+    const { refuseChange } = require('../utils/bookingGuard');
+    const { client: _client, ...plain } = session;
+    const done = await completion.saveCompletion(plain, body, {
+      day,
+      unchanged,
+      by: 'admin',
+      reread: async () => {
+        const { data, error } = await supabaseAdmin.from('sessions').select('*').eq('id', sessionId).maybeSingle();
+        if (error) throw error;
+        return data;
+      },
+    });
+    if (done.already) return fail(res, 400, 'Session is already completed', 'ALREADY_COMPLETED');
+    if (done.gone) return res.status(404).json(errorResponse('Session not found or you do not have permission to complete this session'));
     if (!done.ok) return refuseChange(res, done);
+    const detailsKept = await completion.saveClientDetails(session.client_id, body, unchanged);
     const { data: updatedSession, error: updateError } = await supabaseAdmin
       .from('sessions')
       .select(`
@@ -2375,11 +2376,13 @@ const completeSession = async (req, res) => {
     console.log(`✅ Session ${sessionId} completed by ${completedBy} ${userId}${isFreeAssessment ? ' (free assessment)' : ''}`);
     
     res.json(
-      successResponse(updatedSession, 'Session completed successfully')
+      successResponse({ ...updatedSession, details_kept: detailsKept }, 'Session completed successfully')
     );
+    require('../services/therapistSheets').writeSoon(sessionId);
 
   } catch (error) {
-    console.error('Error completing session:', error);
+    // The code alone: Postgres quotes the row, and with it the answers.
+    logger.error({ event: 'sessions.completion-failed', session_id: req.params.sessionId, code: error?.code || error?.name }, 'A session could not be completed');
     res.status(500).json(
       errorResponse('Internal server error while completing session')
     );

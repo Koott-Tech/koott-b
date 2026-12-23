@@ -8,7 +8,7 @@
  *
  * A run is skipped, with one log line, when
  *   - the job is live and LIVE_JOBS is not on, or its own older switch (BOOKING_SWEEPER,
- *     AUTO_TASKS, ANALYTICS_OUTBOX_ENABLED) is off: nothing is written or sent, and no lock
+ *     AUTO_TASKS, ANALYTICS_OUTBOX_ENABLED, SHEET_WRITING) is off: nothing is written or sent, and no lock
  *     or database connection is asked for (offReason, below);
  *   - the same job is still running in this process;
  *   - another process holds its lock (jobs/lock.js).

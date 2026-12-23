@@ -25,6 +25,7 @@ const BOUNDED = {
 /** Patterns built from a string, which cannot be read from the source. */
 const HIDDEN = {
   'controllers/rescheduleRequestsController.js': 'a word of its own code, a colon and a date: no part repeats without an end',
+  'utils/sessionReport.js': 'the headings of a report, built from its own three parts; timed below',
 };
 const nameOf = (file, line) => {
   const own = Object.keys(BOUNDED).filter((k) => k.startsWith(`${file} `)).map((k) => k.split(' ')[1]);
@@ -66,6 +67,15 @@ it('a pattern made from a string is in the list, with its reason', () => {
   const hidden = READ.flatMap(({ file, src }) => hiddenPatterns(src).map((h) => ({ file, line: h.line })));
   expect(hidden.filter((h) => !HIDDEN[h.file]).map((h) => `${h.file}:${h.line}`)).toEqual([]);
   expect(Object.keys(HIDDEN).filter((file) => !hidden.some((h) => h.file === file))).toEqual([]);
+});
+
+it('the headings of a report are found quickly in a long text', () => {
+  const { readReport } = require('../utils/sessionReport');
+  const texts = ['-', '\u2014', ' ', '\u00a0\u2014', '- ', '--- message to operation', '--- message\n'].map((t) => t.repeat(40000 / t.length));
+  texts.push(`--- message${' '.repeat(40000)}x`);
+  readReport(texts[0]);
+  const ms = texts.map((t) => Math.min(...[1, 2, 3].map(() => { const from = performance.now(); readReport(t); return performance.now() - from; })));
+  expect(ms.filter((m) => m > MAX_MS)).toEqual([]);
 });
 
 it.each([

@@ -61,6 +61,7 @@ describe('schedules in IST, whatever TZ the server has', () => {
       'booking-sweeper': '2026-12-11T10:02:00.000Z', // every 2 minutes
       'analytics-outbox': '2026-12-11T10:01:00.000Z', // every minute
       'assessment-reports': '2026-12-11T10:01:00.000Z', // every minute (story 5.1)
+      'therapist-sheets': '2026-12-11T10:55:00.000Z', // 16:25 IST, at 25 past the IST hour (story 5.2)
       'listing-refresh': '2026-12-11T10:00:20.000Z', // every 20 seconds
     });
   });
