@@ -86,9 +86,8 @@ router.post('/upload/image', require('../utils/staffRoles').allowRoles('marketin
     // Allowlist: only these buckets can be targeted from this endpoint. session-attachments and
     // manual-bookings are private (clinical files, payment proofs / IDs): their files open only
     // through GET /api/files/<bucket>/<key> (story 11.2; SB-10; AD-17).
-    const ALLOWED_BUCKETS = ['profile-pictures', 'manual-bookings', 'session-attachments', 'blog-images', 'counselling-images', 'events-poster', 'certificate-templates'];
     const requestedBucket = String(req.body?.bucket || req.query?.bucket || 'profile-pictures').toLowerCase();
-    const bucket = ALLOWED_BUCKETS.includes(requestedBucket) ? requestedBucket : 'profile-pictures';
+    const bucket = storage.IMAGE_UPLOAD_BUCKETS.includes(requestedBucket) ? requestedBucket : 'profile-pictures';
     if (req.user?.role === 'operations' && !OPERATIONS_UPLOAD_BUCKETS.includes(bucket)) {
       return fail(res, 403, 'Your role does not have access to this.');
     }
@@ -98,7 +97,7 @@ router.post('/upload/image', require('../utils/staffRoles').allowRoles('marketin
     const { error: uploadError, bucketCreateFailed } = await storage.put(bucket, objectPath, req.file.buffer, {
       contentType: req.file.mimetype,
       upsert: false,
-      create: { public: !isPrivate, allowedMimeTypes: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'], fileSizeLimit: 10 * 1024 * 1024 },
+      create: { public: !isPrivate, allowedMimeTypes: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'], fileSizeLimit: storage.LARGE_FILE_BYTES },
     });
     if (bucketCreateFailed) {
       return res.status(500).json({ success: false, error: `Storage bucket "${bucket}" missing and could not be created` });

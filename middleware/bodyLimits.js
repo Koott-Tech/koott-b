@@ -32,6 +32,7 @@ const KB = 1024;
 const MB = 1024 * KB;
 const PUBLIC_LIMIT = 100 * KB;
 const SIGNED_IN_LIMIT = 5 * MB;
+const FILE_LIMIT = 15 * MB + 256 * KB; // a file of 15 MB and the form around it
 const NOTICE_LIMIT = 10 * MB; // a compressed notice of Razorpay's, opened
 
 /** POST routes that need no sign-in. `max` other than 100 KB needs a `reason`. */
@@ -67,6 +68,10 @@ const PUBLIC_ROUTES = Object.freeze([
 /** Signed-in POST routes that need more than 5 MB. */
 const SIGNED_IN_ROUTES = Object.freeze([
   { path: '/api/admin/upload/audio', max: 10 * MB + 256 * KB, reason: 'the voice intro: audio up to 10 MB (story 3.13), and the form around it' },
+  { path: '/api/admin/upload/image', max: FILE_LIMIT, reason: 'pictures up to 15 MB, the limit of its own upload' },
+  { path: '/api/psychologists/upload/file', max: FILE_LIMIT, reason: 'files on a session up to 15 MB, the limit of its own upload' },
+  { path: '/api/tasks/:id/attachments', max: FILE_LIMIT, reason: 'files on a task up to 15 MB, the limit of its own upload' },
+  { path: '/api/documents', max: FILE_LIMIT, reason: 'staff documents up to 15 MB, the limit of its own upload' },
 ]);
 
 const label = (max) => (max < MB ? `${Math.floor(max / KB)}KB` : `${Math.floor(max / MB)}MB`);
@@ -85,10 +90,14 @@ const tooManyValues = (res, most) => res.status(413).json({
 
 const notUtf8 = (res) => res.status(415).json({ success: false, message: 'Please send this as UTF-8' });
 
-/** The readers' own refusals (opens too large, too many values, not UTF-8): true once it is answered. */
+/**
+ * The readers' own refusals, true once it is answered: opens too large, too many values, not UTF-8,
+ * or a file over its route's limit (multer) inside a form that is not.
+ */
 function answeredTooLarge(err, res) {
   if (!err || res.headersSent) return false;
   if (err.type === 'entity.too.large') tooLarge(res, err.limit);
+  else if (err.code === 'LIMIT_FILE_SIZE' && res.req.bodyRule) tooLarge(res, res.req.bodyRule.max);
   else if (err.type === 'too.many.values') tooManyValues(res, err.limit);
   else if (err.type === 'not.utf8') notUtf8(res);
   else return false;

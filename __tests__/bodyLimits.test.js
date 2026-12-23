@@ -7,8 +7,8 @@
  *     read in full, whether its length is stated or it comes in pieces.
  *   - Razorpay's notices keep 5 MB and their exact bytes, and are read as JSON only when signed.
  *   - A signed-in client is held to the same 100 KB, sent or opened: anyone can become one.
- *   - For staff and therapists everything up to 5 MB is taken as before (the voice intro: 10 MB), and
- *     nothing larger. Large saves become objects one at a time, and a slow sender holds nobody. A large
+ *   - For staff and therapists everything up to 5 MB is taken as before (the voice intro: 10 MB,
+ *     files on four addresses: 15 MB), and nothing larger. Large saves become objects one at a time, and a slow sender holds nobody. A large
  *     body for a signed-in route is not read before the session is checked.
  *   - Files over 1 MB wait for each other, and so do visitors' large forms, in lines of their own.
  *   - Without a sign-in, and from a client, a body holds at most 5,000 values.
@@ -477,6 +477,99 @@ describe('large saves of staff and therapists', () => {
   });
 });
 
+describe('files up to 15 MB', () => {
+  const T = (n) => `05090000-0000-4000-8000-0000000001${String(n).padStart(2, '0')}`;
+  const therapist = (n = 0) => signedInAs(T(n), 'psychologist');
+  const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
+  const URL = '/api/psychologists/upload/file';
+  const MULTIPART = { 'content-type': 'multipart/form-data; boundary=x' };
+  const field = (name, value) => `--x\r\ncontent-disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`;
+  const form = (size, type = 'application/pdf', before = '') => Buffer.concat([
+    Buffer.from(`${before}--x\r\ncontent-disposition: form-data; name="file"; filename="a.bin"\r\ncontent-type: ${type}\r\n\r\n%PDF-1.4`),
+    Buffer.alloc(size - 8, 7), Buffer.from('\r\n--x--\r\n'),
+  ]);
+  const small = form(10 * KB);
+  beforeEach(() => fake.reset({
+    users: [{ id: ADMIN, email: 'admin@body.test', role: 'admin', is_active: true }, { id: CLIENT, email: 'client@body.test', role: 'client', is_active: true }],
+    psychologists: Array.from({ length: 30 }, (_, n) => ({ id: T(n), email: `t${n}@body.test`, first_name: 'T', last_name: 'T', is_active: true })),
+    tasks: [{ id: T(0), title: 'A task', status: 'open', created_by: ADMIN }],
+  }));
+  /** A large file whose last bytes never come. */
+  const heldBack = (n) => {
+    const req = http.request({ host: '127.0.0.1', port: srv.address().port, method: 'POST', path: URL, agent: false, headers: { ...MULTIPART, 'content-length': 15 * MB, ...therapist(n) } });
+    const answer = new Promise((done) => { req.on('response', (res) => { res.resume(); done([res.statusCode, res.headers['retry-after']]); }); req.on('error', () => done(['gone'])); });
+    req.write(small.subarray(0, 5 * KB));
+    return { req, answer };
+  };
+
+  it.each([
+    ['/api/admin/upload/image', 200, admin, 'image/png', ''],
+    [URL, 200, therapist, 'application/pdf', ''],
+    [`/api/tasks/${T(0)}/attachments`, 201, admin, 'application/pdf', ''],
+    ['/api/documents', 201, admin, 'application/pdf', field('title', 'ID') + field('kind', 'other')],
+  ])('%s takes 15 MB, whole and in pieces, and not one byte more', async (url, status, who, type, before) => {
+    for (const pieces of [false, true]) {
+      const res = await send(url, { body: form(15 * MB, type, before), headers: { ...who(), ...MULTIPART }, pieces });
+      expect([res.status, res.text.slice(0, 200)]).toEqual([status, expect.any(String)]);
+      const more = await send(url, { body: form(15 * MB + 1, type, before), headers: { ...who(), ...MULTIPART }, pieces });
+      expect([more.status, more.body]).toEqual([413, REFUSED('15MB')]);
+    }
+    const over = await send(url, { headers: { ...who(), ...MULTIPART, 'content-length': 16 * MB }, open: true });
+    expect([over.status, over.body]).toEqual([413, REFUSED('15MB')]);
+  });
+
+  it.each([['/api/admin/upload/document'], ['/api/blogs/admin/upload-image'], ['/api/blogs/admin/upload-multiple-images'], ['/api/assessments/admin/upload-image'], ['/api/counselling/admin/upload-image']])('%s keeps 5 MB', async (url) => {
+    const res = await send(url, { headers: { ...admin(), ...MULTIPART, 'content-length': 5 * MB + 1 }, open: true });
+    expect([res.status, res.body]).toEqual([413, REFUSED('5MB')]);
+  });
+
+  it('JSON to these addresses keeps 5 MB', async () => {
+    expect((await send(URL, { body: jsonOf(5 * MB + 1), headers: therapist() })).status).toBe(413);
+  });
+
+  it('is not read for someone who is signed out, or a client', async () => {
+    const large = { ...MULTIPART, 'content-length': 15 * MB };
+    expect((await send(URL, { headers: large, open: true })).status).toBe(401);
+    expect((await send(URL, { headers: { ...large, ...signedInAs(CLIENT, 'client') }, open: true })).status).toBe(403);
+  });
+
+  it('four at a time, one of one person and three of therapists; a small file never waits, and every place is given back', async () => {
+    const held = [0, 1, 2].map(heldBack);
+    await arrived(3);
+    let done = 0;
+    const post = (n) => send(URL, { body: form(15 * MB), headers: { ...therapist(n), ...MULTIPART } }).then((r) => { done += 1; return r.status; }, (e) => e.code);
+    const next = [post(3), post(0)];
+    await wait(300);
+    expect(done).toBe(0);
+    expect((await send(URL, { body: small, headers: { ...therapist(4), ...MULTIPART } })).status).toBe(200);
+    expect((await send(URL, { headers: { ...signedInAs(CLIENT, 'client'), ...MULTIPART, 'content-length': 6 * MB }, open: true })).status).toBe(403); // takes no place
+    expect((await send('/api/admin/upload/image', { body: form(15 * MB, 'image/png'), headers: { ...admin(), ...MULTIPART } })).status).toBe(200); // the fourth place
+    held[2].req.destroy(); // one place: for the one who has none
+    expect(await next[0]).toBe(200);
+    held[0].req.destroy();
+    expect(await next[1]).toBe(200);
+    held.forEach(({ req }) => req.destroy());
+    await wait(100);
+    for (let i = 0; i < 6; i += 1) expect((await send(URL, { body: form(15 * MB), headers: { ...therapist(5), ...MULTIPART } })).status).toBe(200);
+  });
+
+  it('two slow people hold two of the four places, however many files they send', async () => {
+    const held = [0, 0, 0, 0, 1, 1, 1, 1].map(heldBack);
+    await arrived(8);
+    for (const n of [2, 3]) expect((await send(URL, { body: form(15 * MB), headers: { ...therapist(n), ...MULTIPART } })).status).toBe(200);
+    expect((await send(URL, { body: form(MB), headers: { ...therapist(4), ...MULTIPART }, pieces: true })).status).toBe(200);
+    held.forEach(({ req }) => req.destroy());
+  });
+
+  it('one person has ten waiting; the next is told to come again', async () => {
+    const held = Array.from({ length: 11 }, () => heldBack(6));
+    await arrived(11);
+    expect(await heldBack(6).answer).toEqual([503, '10']);
+    expect((await send(URL, { body: form(15 * MB), headers: { ...therapist(7), ...MULTIPART } })).status).toBe(200);
+    held.forEach(({ req }) => req.destroy());
+  });
+});
+
 describe('Razorpay\'s notices', () => {
   const WEBHOOK = '/api/payment/webhook';
   const signed = (raw) => ({ 'x-razorpay-signature': journey.webhookSignature(raw), 'x-razorpay-event-id': 'evt_509' });
@@ -776,10 +869,11 @@ describe('files over 1 MB wait for each other', () => {
     return send(path, { body, headers: { 'content-type': 'multipart/form-data; boundary=x', ...who } });
   };
 
-  it.each([['whole', false], ['in pieces', true]])('one therapist, twenty files %s: three are read, ten wait, the rest are told to come again', async (_, pieces) => {
+  // In pieces nobody knows the size, so each counts as the 15 MB it may become.
+  it.each([['whole: three', false, 7], ['in pieces: one', true, 9]])('one therapist, twenty files %s are read, ten wait, the rest are told to come again', async (_, pieces, rest) => {
     const held = Array.from({ length: 20 }, () => heldBack(therapist(1), { pieces }));
     await arrived(20);
-    expect(told(held)).toBe(7);
+    expect(told(held)).toBe(rest);
     const from = Date.now();
     expect((await whole(therapist(2), 2 * MB)).status).toBe(400); // another one's is read at once (it holds no file)
     expect((await whole(therapist(1), 0.5 * MB)).status).toBe(400); // and a small one of her own

@@ -19,9 +19,9 @@ const upload = multer({
   limits: { fileSize: 15 * 1024 * 1024 },
   fileFilter: (req, file, cb) => (ALLOWED.test(file.mimetype || '') ? cb(null, true) : cb(Object.assign(new Error('PDF, Word or image files only.'), { status: 400 }))),
 });
-const withFile = (req, res, next) => upload.single('file')(req, res, (err) => (err
-  ? res.status(400).json({ success: false, message: err.code === 'LIMIT_FILE_SIZE' ? 'Files can be up to 15 MB.' : publicMessage(err, 'The file could not be uploaded.') })
-  : next()));
+const withFile = (req, res, next) => upload.single('file')(req, res, (err) => (err && err.code !== 'LIMIT_FILE_SIZE' // too large: server.js answers 413
+  ? res.status(400).json({ success: false, message: publicMessage(err, 'The file could not be uploaded.') })
+  : next(err)));
 
 const documents = express.Router();
 documents.use(authenticateToken, requireStaffMember);

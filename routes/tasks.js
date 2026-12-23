@@ -47,9 +47,9 @@ const upload = multer({
   fileFilter: (req, file, cb) => (ALLOWED.test(file.mimetype || '') ? cb(null, true) : cb(Object.assign(new Error('Images, PDF, Word, Excel, PowerPoint, CSV or text files only.'), { status: 400 }))),
 });
 router.get('/:id/attachments', c.getAttachments);
-router.post('/:id/attachments', (req, res, next) => upload.single('file')(req, res, (err) => (err
-  ? res.status(400).json({ success: false, message: err.code === 'LIMIT_FILE_SIZE' ? 'Files can be up to 15 MB.' : publicMessage(err, 'The file could not be uploaded.') })
-  : next())), c.uploadAttachment);
+router.post('/:id/attachments', (req, res, next) => upload.single('file')(req, res, (err) => (err && err.code !== 'LIMIT_FILE_SIZE' // too large: server.js answers 413
+  ? res.status(400).json({ success: false, message: publicMessage(err, 'The file could not be uploaded.') })
+  : next(err))), c.uploadAttachment);
 router.get('/:id/attachments/:file', c.openAttachment);
 router.delete('/:id/attachments/:file', c.deleteAttachment);
 

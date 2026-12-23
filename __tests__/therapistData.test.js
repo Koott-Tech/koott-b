@@ -457,14 +457,14 @@ describe('POST /api/admin/upload/audio', () => {
 });
 
 describe('request size', () => {
-  test('the 5 MB body limit stays for every other route; the audio route takes up to its 10 MB file', () => {
+  test('the 5 MB body limit stays for every other route; the audio route takes up to its 10 MB file, four others files of 15 MB', () => {
     const { SIGNED_IN_LIMIT, SIGNED_IN_ROUTES } = require('../middleware/bodyLimits');
     expect(SIGNED_IN_LIMIT).toBe(5 * 1024 * 1024);
-    expect(SIGNED_IN_ROUTES.map((r) => r.path)).toEqual(['/api/admin/upload/audio']);
+    expect(SIGNED_IN_ROUTES.map((r) => r.path)).toEqual(['/api/admin/upload/audio', '/api/admin/upload/image', '/api/psychologists/upload/file', '/api/tasks/:id/attachments', '/api/documents']);
   });
 
   test('another upload route still refuses a body over 5 MB (413)', async () => {
-    const res = await call('post', '/api/admin/upload/image', 'admin')
+    const res = await call('post', '/api/admin/upload/document', 'admin')
       .attach('file', Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47]), Buffer.alloc(6 * 1024 * 1024)]), { filename: 'a.png', contentType: 'image/png' });
     expect(res.status).toBe(413);
   });

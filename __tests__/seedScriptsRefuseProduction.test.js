@@ -28,7 +28,7 @@ const MAINTENANCE = [
   'createMarketingUser', 'fix-multi-session-package-types', 'releaseMetaQueue', 'seed-doctor-rates-thresiamma-akash', 'setListingWebhook',
 ];
 /** Guarded in their own way (this machine only, or --allow-production), or they write nothing. */
-const OTHERS = ['storage-private-buckets', 'storage-voice-bucket', 'migrate', 'bootstrap-database', 'check-package-types', 'check-migrations', 'check-production-commits', 'env-example', 'list-missing-prices', 'healthcheck'];
+const OTHERS = ['storage-private-buckets', 'storage-voice-bucket', 'migrate', 'bootstrap-database', 'check-package-types', 'check-migrations', 'check-production-commits', 'check-upload-limits', 'env-example', 'list-missing-prices', 'healthcheck'];
 
 let server;
 let address;
@@ -100,7 +100,15 @@ it('every script in scripts/ is in one of the lists', () => {
   expect(files.sort()).toEqual([...SCRIPTS.map(([s]) => s), ...MAINTENANCE, ...OTHERS].sort());
 });
 
-it.each(['setListingWebhook', 'storage-voice-bucket', 'storage-private-buckets'])('%s says which setting is missing', async (script) => {
+it('check-upload-limits only reads, on production too, and prints no address', async () => {
+  const r = await start(['check-upload-limits'], { NODE_ENV: 'production', KOOTT_ENV: 'production' });
+  expect(r.requests.length).toBe(9);
+  r.requests.forEach((q) => expect(q).toMatch(/ GET \/storage\/v1\/bucket\/[a-z-]+$/));
+  expect(r.code).toBe(1); // the stand-in answers none
+  expect(r.out.trim().split('\n').filter((l) => !/^[a-z-]+: COULD NOT BE READ$/.test(l))).toEqual([]);
+});
+
+it.each(['setListingWebhook', 'storage-voice-bucket', 'storage-private-buckets', 'check-upload-limits'])('%s says which setting is missing', async (script) => {
   const r = await start([script, '--check'], { NODE_ENV: 'development', SUPABASE_ANON_KEY: '' });
   expect([r.code, r.requests]).toEqual([1, []]);
   expect(r.out).toMatch(/Missing Supabase environment variables: SUPABASE_ANON_KEY\n/);

@@ -37,6 +37,16 @@ const FILE_ENDPOINT_BUCKETS = Object.freeze(['session-attachments', 'manual-book
 const PUBLIC_PROXY_BUCKETS = Object.freeze(['blog-images', 'counselling-images', 'profile-pictures', 'static-files', 'event-materials']);
 const MAX_PRIVATE_LINK_SECONDS = 300;
 
+/** The buckets POST /api/admin/upload/image may write to. */
+const IMAGE_UPLOAD_BUCKETS = Object.freeze(['profile-pictures', 'manual-bookings', 'session-attachments', 'blog-images', 'counselling-images', 'events-poster', 'certificate-templates']);
+/**
+ * Every bucket the four upload addresses for files up to 15 MB write to (story 5.9; the `files` routes
+ * in middleware/bodyLimits.js). Whoever creates one gives it this limit, whatever its own files need.
+ * One that exists keeps its limit: scripts/check-upload-limits.js lists those that are too low.
+ */
+const LARGE_FILE_BYTES = 15 * 1024 * 1024;
+const LARGE_FILE_BUCKETS = Object.freeze([...IMAGE_UPLOAD_BUCKETS, 'task-files', 'staff-documents']);
+
 /** How a missing private bucket is created (whichever route makes it first). */
 const ATTACHMENT_MIME_TYPES = Object.freeze([
   'image/jpeg', 'image/png', 'image/webp', 'image/gif',
@@ -46,10 +56,10 @@ const ATTACHMENT_MIME_TYPES = Object.freeze([
   'text/plain',
 ]);
 const PRIVATE_BUCKET_OPTIONS = Object.freeze({
-  'session-attachments': { allowedMimeTypes: ATTACHMENT_MIME_TYPES, fileSizeLimit: 15 * 1024 * 1024 },
-  'manual-bookings': { allowedMimeTypes: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'], fileSizeLimit: 10 * 1024 * 1024 },
-  'task-files': { fileSizeLimit: 15 * 1024 * 1024 },
-  'staff-documents': { fileSizeLimit: 15 * 1024 * 1024 },
+  'session-attachments': { allowedMimeTypes: ATTACHMENT_MIME_TYPES, fileSizeLimit: LARGE_FILE_BYTES },
+  'manual-bookings': { allowedMimeTypes: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'], fileSizeLimit: LARGE_FILE_BYTES },
+  'task-files': { fileSizeLimit: LARGE_FILE_BYTES },
+  'staff-documents': { fileSizeLimit: LARGE_FILE_BYTES },
 });
 
 const isPrivateBucket = (bucket) => PRIVATE_BUCKETS.includes(bucket);
@@ -254,7 +264,7 @@ const withClient = (client) => makeStorage(() => client);
 async function uploadBlogImage(fileBuffer, fileName, mimeType) {
   const { data, error } = await api.put(BLOG_IMAGES_BUCKET, fileName, fileBuffer, {
     contentType: mimeType, cacheControl: '3600', upsert: false, // never overwrite an existing file
-    create: { public: true, allowedMimeTypes: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'], fileSizeLimit: 10 * 1024 * 1024 },
+    create: { public: true, allowedMimeTypes: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'], fileSizeLimit: LARGE_FILE_BYTES },
   });
   if (error) {
     log().error({ event: 'storage.upload-failed', bucket: BLOG_IMAGES_BUCKET, err: error }, 'Blog image upload failed');
@@ -320,7 +330,7 @@ function validateImageFile(file) {
 async function uploadCounsellingImage(fileBuffer, fileName, mimeType) {
   const { data, error } = await api.put(COUNSELLING_IMAGES_BUCKET, fileName, fileBuffer, {
     contentType: mimeType, cacheControl: '3600', upsert: true, // counselling pages overwrite
-    create: { public: true, allowedMimeTypes: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'], fileSizeLimit: 10 * 1024 * 1024 },
+    create: { public: true, allowedMimeTypes: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'], fileSizeLimit: LARGE_FILE_BYTES },
   });
   if (error) {
     log().error({ event: 'storage.upload-failed', bucket: COUNSELLING_IMAGES_BUCKET, err: error }, 'Counselling image upload failed');
@@ -356,6 +366,9 @@ module.exports = {
   PRIVATE_BUCKETS,
   FILE_ENDPOINT_BUCKETS,
   PUBLIC_PROXY_BUCKETS,
+  IMAGE_UPLOAD_BUCKETS,
+  LARGE_FILE_BUCKETS,
+  LARGE_FILE_BYTES,
   MAX_PRIVATE_LINK_SECONDS,
   ATTACHMENT_MIME_TYPES,
   isPrivateBucket,

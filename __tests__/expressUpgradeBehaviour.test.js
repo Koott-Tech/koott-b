@@ -222,16 +222,16 @@ describe('uploads accept a valid file and refuse an oversized or wrong-type one'
       expect(res.body).toEqual({ success: false, message: 'Something went wrong', code: 'INTERNAL_ERROR' });
     });
 
-    it('over 5 MB with a Content-Length → 413 before the upload is read', async () => {
-      const res = await upload('/api/admin/upload/image', Buffer.alloc(6 * MB), 'big.png', 'image/png');
+    it('over 15 MB with a Content-Length → 413 before the upload is read', async () => {
+      const res = await upload('/api/admin/upload/image', Buffer.alloc(16 * MB), 'big.png', 'image/png');
       expect(res.status).toBe(413);
-      expect(res.body).toEqual({ success: false, error: 'Request too large', message: 'Request size exceeds 5MB limit', maxSize: '5MB', code: 'PAYLOAD_TOO_LARGE' });
+      expect(res.body).toEqual({ success: false, error: 'Request too large', message: 'Request size exceeds 15MB limit', maxSize: '15MB', code: 'PAYLOAD_TOO_LARGE' });
     });
 
-    it('over 5 MB sent chunked → the same 413 (story 5.9)', async () => {
+    it('over 15 MB sent chunked → the same 413 (story 5.9)', async () => {
       const res = await chunkedUpload('/api/admin/upload/image', Buffer.alloc(16 * MB), 'huge.png', 'image/png');
       expect(res.status).toBe(413);
-      expect(res.body).toEqual({ success: false, error: 'Request too large', message: 'Request size exceeds 5MB limit', maxSize: '5MB', code: 'PAYLOAD_TOO_LARGE' });
+      expect(res.body).toEqual({ success: false, error: 'Request too large', message: 'Request size exceeds 15MB limit', maxSize: '15MB', code: 'PAYLOAD_TOO_LARGE' });
     });
   });
 
@@ -250,12 +250,12 @@ describe('uploads accept a valid file and refuse an oversized or wrong-type one'
       expect(fake.rows('staff_documents')).toHaveLength(0);
     });
 
-    it('over 5 MB with a Content-Length → 413', async () => {
-      const res = await upload('/api/documents', Buffer.alloc(6 * MB), 'big.png', 'image/png', { title: 'Big' });
+    it('over 15 MB with a Content-Length → 413', async () => {
+      const res = await upload('/api/documents', Buffer.alloc(16 * MB), 'big.png', 'image/png', { title: 'Big' });
       expect(res.status).toBe(413);
     });
 
-    it('over 5 MB sent chunked → the same 413, nothing stored (story 5.9)', async () => {
+    it('over 15 MB sent chunked → the same 413, nothing stored (story 5.9)', async () => {
       const res = await chunkedUpload('/api/documents', Buffer.alloc(16 * MB), 'huge.png', 'image/png', { title: 'Huge' });
       expect(res.status).toBe(413);
       expect(fake.rows('staff_documents')).toHaveLength(0);
