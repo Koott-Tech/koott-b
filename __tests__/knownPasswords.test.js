@@ -633,7 +633,7 @@ describe('reset codes', () => {
   });
 });
 
-describe('a password by a rule is not taken as a new one', () => {
+describe('a password on the list is not taken as a new one', () => {
   const RULED = 'Example:Tied@e2e.test1'; // by the rule below and the other email of the therapist
   const env = require('../config/env');
   beforeEach(() => {

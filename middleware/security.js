@@ -204,8 +204,9 @@ const createRateLimiters = () => {
     // Login attempts only: a GET (GET /api/auth/profile) reads a session and guesses no
     // password. koott-f's server reads the role there for every staff page, from one IP for
     // every visitor, so five expired cookies must not lock staff out (story 10.3).
-    // A reset link has its own counts, above: five weak passwords must not stop the whole office.
-    skip: (req) => req.method === 'GET' || Boolean(resetLinkKey(req)),
+    // "Forgot password" and the reset have their own, stricter counts, above: five wrong passwords
+    // must not close the way back, nor five refused codes the sign-in (story 5.10).
+    skip: (req) => req.method === 'GET' || ['/api/auth/forgot-password', '/api/auth/reset-password'].includes(`${req.baseUrl}${req.path}`),
     keyGenerator: (req) => {
       return `auth-${clientIp(req)}-${req.body?.email || 'unknown'}`;
     }

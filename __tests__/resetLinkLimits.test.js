@@ -2,7 +2,7 @@
  * Story 5.10: how often POST /api/auth/reset-password may be asked with an email's link. 10 an hour
  * per link, 100 an hour per address over all links, and the general limit per address on top.
  * Requests with a code, or with anything that has not the form of a link, share 3 an hour per
- * address and email, as before.
+ * address and email, as before. Neither this route nor "Forgot password" shares the sign-in's tries.
  *
  * The real server.js app on the in-memory fake Supabase. Every person here is made up.
  */
@@ -85,4 +85,25 @@ test('a token on another address of sign-in frees nothing', async () => {
   links(1);
   const wrong = () => request(srv).post('/api/auth/google-login').set('X-Forwarded-For', '192.0.2.70').send({ token: invented() });
   expect((await times(6, wrong)).slice(-1)).toEqual([429]);
+});
+
+describe('the way back does not share the tries of the sign-in, behind one address', () => {
+  const EMAIL = 'office0@e2e.test';
+  const post = (route, ip, body) => request(srv).post(`/api/auth/${route}`).set('X-Forwarded-For', ip).send({ email: EMAIL, ...body });
+  const wrong = (ip) => post('login', ip, { password: 'Not-The-Words-13!' });
+
+  test('after five wrong passwords "Forgot password" sends a code, and a code may be tried', async () => {
+    links(1);
+    expect(await times(6, () => wrong('192.0.2.70'))).toEqual([401, 401, 401, 401, 401, 429]);
+    expect((await post('forgot-password', '192.0.2.70')).status).toBe(200);
+    for (let i = 0; i < 100 && !fake.rows('email_verifications').length; i += 1) await new Promise((r) => { setTimeout(r, 20); }); // eslint-disable-line no-await-in-loop
+    expect(fake.rows('email_verifications')).toHaveLength(1);
+    expect(await times(4, () => post('reset-password', '192.0.2.70', { otp: '000000', newPassword: NEW }))).toEqual([400, 400, 400, 429]);
+  });
+
+  test('refused codes cost no try of the sign-in', async () => {
+    links(1);
+    expect(await times(3, () => post('reset-password', '192.0.2.71', { otp: '000000', newPassword: NEW }))).toEqual([400, 400, 400]);
+    expect(await times(4, () => wrong('192.0.2.71'))).toEqual([401, 401, 401, 401]);
+  });
 });
