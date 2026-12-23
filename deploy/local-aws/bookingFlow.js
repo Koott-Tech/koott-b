@@ -117,16 +117,17 @@ function koottSettings({ db, razorpay, certFile, ports, guardPorts, made }) {
 }
 
 // ── One database, from empty to its rows ─────────────────────────────────────────────────────
-async function startDatabase(which) {
-  if (which === 'plain') return stack.start(PLAIN, { stdio: 'ignore' });
-  const s = await supabaseCopy.start(SUPA);
+const OURS = { plain: PLAIN, supabase: SUPA };
+async function startDatabase(which, at = OURS) {
+  if (which === 'plain') return stack.start(at.plain, { stdio: 'ignore' });
+  const s = await supabaseCopy.start(at.supabase);
   const lines = [];
   if ((await migrate.run({ argv: [], connectionString: s.DATABASE_URL, out: (l) => lines.push(l) })) !== 0) throw new Error(`the migrations did not finish: ${lines.slice(-3).join(' ')}`);
   // PostgREST reads the new tables a moment after the last file tells it to.
   await until('PostgREST to know the tables', async () => (await fetch(`${s.DATABASE_API_URL}/listing_changes?limit=1`, { headers: { authorization: `Bearer ${s.DATABASE_API_KEY}` } })).ok);
   return s;
 }
-const removeDatabase = (which) => (which === 'plain' ? stack.remove(PLAIN, { stdio: 'ignore' }) : supabaseCopy.remove(SUPA));
+const removeDatabase = (which, at = OURS) => (which === 'plain' ? stack.remove(at.plain, { stdio: 'ignore' }) : supabaseCopy.remove(at.supabase));
 
 async function runOn(which, days) {
   const started = Date.now();
@@ -233,14 +234,19 @@ async function main(args) {
   process.exit(failed ? 1 : 0);
 }
 
-for (const signal of ['SIGINT', 'SIGTERM']) {
-  process.once(signal, () => {
-    console.log(`stopped by ${signal}`);
-    for (const child of running) child.kill('SIGKILL');
-    for (const dir of folders) fs.rmSync(dir, { recursive: true, force: true });
-    removeDatabase('plain');
-    removeDatabase('supabase');
-    process.exit(1);
-  });
+// assessmentFlow.js runs its databases and koott-b's processes the same way.
+module.exports = { startDatabase, removeDatabase, processes, running, koottSettings, guardChecks, until, sleep };
+
+if (require.main === module) {
+  for (const signal of ['SIGINT', 'SIGTERM']) {
+    process.once(signal, () => {
+      console.log(`stopped by ${signal}`);
+      for (const child of running) child.kill('SIGKILL');
+      for (const dir of folders) fs.rmSync(dir, { recursive: true, force: true });
+      removeDatabase('plain');
+      removeDatabase('supabase');
+      process.exit(1);
+    });
+  }
+  main(process.argv.slice(2));
 }
-main(process.argv.slice(2));

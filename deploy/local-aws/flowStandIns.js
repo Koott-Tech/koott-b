@@ -1,11 +1,13 @@
 /**
- * What koott-b talks to in bookingFlow.js besides its database, all on 127.0.0.1:
+ * What koott-b talks to in bookingFlow.js and assessmentFlow.js besides its database, all on
+ * 127.0.0.1:
  *
  *   outside   api.razorpay.com, oauth2.googleapis.com and www.googleapis.com, over TLS with a
  *             certificate made for this run (flowGuard.cjs sends those hosts here)
  *   nearby    koott-f's /api/revalidate, file storage and the sign-in service, over HTTP
  *   tap       passes requests on to PostgREST and can stop at one of them, so a process can be
  *             killed at a known moment
+ *   mail      a mail server (assessmentFlow.js only) that can be away, or refuse one address
  *
  * Razorpay here keeps the rules koott-b leans on: Basic auth with the test keys, amounts in paise,
  * a payment belongs to an order, and refunds never add up to more than was paid. The key secret
@@ -15,6 +17,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const https = require('https');
+const net = require('net');
 const path = require('path');
 const { execFileSync } = require('child_process');
 
@@ -150,10 +153,13 @@ async function start({ dir, ports, databaseApi }) {
   const pay = razorpay();
   const cal = google();
   const calls = []; // everything asked of a stand-in, in order: 'host METHOD /path status'
+  const heard = []; // the same requests whole, as text
+  const hear = (req, body) => heard.push(`${req.method} ${req.url} ${JSON.stringify(req.headers)} ${body}`);
   const outside = https.createServer({ key: cert.key, cert: cert.cert }, async (req, res) => {
     const host = String(req.headers.host || '').split(':')[0];
     const url = new URL(req.url, `https://${host}`);
     const raw = (await bodyOf(req)).toString();
+    hear(req, raw);
     const body = /json/.test(req.headers['content-type'] || '') && raw ? JSON.parse(raw) : raw;
     const [status, answer] = host === 'api.razorpay.com' ? await pay.answer(req.method, url, req.headers, body) : cal.answer(req.method, host, url, req.headers, body);
     calls.push(`${host} ${req.method} ${url.pathname} ${status}`);
@@ -161,7 +167,7 @@ async function start({ dir, ports, databaseApi }) {
   });
   const site = [];
   const nearby = http.createServer(async (req, res) => {
-    await bodyOf(req);
+    hear(req, await bodyOf(req));
     const { pathname } = new URL(req.url, 'http://local');
     calls.push(`nearby ${req.method} ${pathname}`);
     if (pathname === '/api/revalidate') { site.push({ at: Date.now(), secret: req.headers['x-revalidate-secret'] }); return json(res, 200, { revalidated: true }); }
@@ -189,7 +195,62 @@ async function start({ dir, ports, databaseApi }) {
   await listen(outside, ports.outside);
   await listen(nearby, ports.nearby);
   await listen(tap, ports.tap);
-  return { razorpay: pay, google: cal, site, calls, holdAt, certFile: cert.file, stop: () => Promise.all([outside, nearby, tap].map(close)) };
+  return { razorpay: pay, google: cal, site, calls, heard, holdAt, certFile: cert.file, stop: () => Promise.all([outside, nearby, tap].map(close)) };
 }
 
-module.exports = { start, OUTSIDE_HOSTS };
+// ── A mail server ────────────────────────────────────────────────────────────────────────────
+/**
+ * SMTP as koott-b's mail library speaks it. `mode('down')` drops every connection, `mode('ok')`
+ * takes every mail, and `mode('ok', address)` refuses that one address. `mails`: { id, to, pdfs }.
+ */
+async function mailServer(port) {
+  const mails = [];
+  let up = false;
+  let refused = null;
+  const open = new Set();
+  const server = net.createServer((socket) => {
+    open.add(socket);
+    socket.on('close', () => open.delete(socket));
+    socket.on('error', () => {});
+    if (!up) { socket.destroy(); return; }
+    let rest = '';
+    let mail = null; // its lines, while it comes in
+    let to = [];
+    const say = (line) => socket.write(`${line}\r\n`);
+    const command = (line) => {
+      if (/^EHLO/i.test(line)) say('250-stand-in\r\n250 AUTH PLAIN');
+      else if (/^AUTH/i.test(line)) say('235 ok');
+      else if (/^RCPT/i.test(line)) {
+        const address = /<([^>]*)>/.exec(line)[1].toLowerCase();
+        if (address === refused) { say('550 5.1.1 no such mailbox'); return; }
+        to.push(address);
+        say('250 ok');
+      } else if (/^DATA/i.test(line)) { mail = []; say('354 go on'); } else if (/^QUIT/i.test(line)) { say('221 bye'); socket.end(); } else {
+        if (/^MAIL/i.test(line)) to = [];
+        say('250 ok');
+      }
+    };
+    say('220 stand-in');
+    socket.setEncoding('latin1').on('data', (d) => {
+      const lines = (rest + d).split('\r\n');
+      rest = lines.pop();
+      for (const line of lines) {
+        if (!mail) command(line);
+        else if (line !== '.') mail.push(line);
+        else {
+          mails.push({ id: /^Message-ID: *(\S+)/im.exec(mail.join('\n'))?.[1], to, pdfs: mail.filter((l) => l.startsWith('JVBER')).length }); // '%PDF' in base64
+          mail = null;
+          say('250 ok');
+        }
+      }
+    });
+  });
+  await listen(server, port);
+  return {
+    mails,
+    mode: (now, address = null) => { up = now === 'ok'; refused = address; if (!up) for (const s of open) s.destroy(); },
+    stop: () => new Promise((r) => { for (const s of open) s.destroy(); server.close(r); }),
+  };
+}
+
+module.exports = { start, mailServer, OUTSIDE_HOSTS };

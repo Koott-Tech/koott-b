@@ -1,5 +1,6 @@
 /**
- * Preloaded (`node -r`) into every koott-b process that bookingFlow.js starts, and nowhere else.
+ * Preloaded (`node -r`) into every koott-b process that bookingFlow.js and assessmentFlow.js start,
+ * and nowhere else.
  * It leaves koott-b's code as it is and makes the outside world unreachable from inside Node:
  *
  *   - a connection to one of the proof's own ports on 127.0.0.1 goes through (FLOW_PORTS);
@@ -9,7 +10,7 @@
  *     fails the run;
  *   - a server that names no address listens on 127.0.0.1 only.
  *
- * bookingFlow.js also runs the process in macOS's sandbox with the same ports, so code that went
+ * Both also run the process in macOS's sandbox with the same ports, so code that went
  * round this file would still get nowhere.
  */
 const dgram = require('dgram');
@@ -24,7 +25,7 @@ const LOCAL = new Set(['127.0.0.1', 'localhost', '::1', '']);
 function refuse(what) {
   const from = (new Error().stack || '').split('\n').slice(3).find((l) => !l.includes('node:') && !l.includes(__filename)) || '';
   try { fs.appendFileSync(process.env.FLOW_LOG, `${JSON.stringify({ what, from: from.trim().replace(process.cwd(), '.') })}\n`); } catch (_) { /* the refusal still stands */ }
-  return Object.assign(new Error(`booking flow: ${what} is outside, refused`), { code: 'EOUTSIDE' });
+  return Object.assign(new Error(`flow: ${what} is outside, refused`), { code: 'EOUTSIDE' });
 }
 
 const connect = net.Socket.prototype.connect;
