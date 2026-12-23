@@ -65,6 +65,7 @@ function createFakeDb({ tables = 0, ledger = [], answers = {}, closed = [], lock
         db.ledgerWhole = true;
         return { rows: [] };
       }
+      if (/to_regclass\('production_upgrade\.state'\)/.test(text)) return { rows: [{ yes: Boolean(db.upgraded) }] };
       if (/to_regclass\('public\.schema_migrations'\)/.test(text)) return { rows: [{ there: db.ledgerExists, whole: db.ledgerExists && db.ledgerWhole }] };
       if (/^select file_name, checksum/.test(text)) {
         if (!db.ledgerExists) throw new Error('relation "public.schema_migrations" does not exist');

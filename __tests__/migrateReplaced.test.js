@@ -129,9 +129,11 @@ describe('service_role without BYPASSRLS', () => {
 describe('the real list', () => {
   const names = readMigrations().map((f) => f.name);
 
-  it('is short: 0037 by 0059, where pg_net is not available', () => {
-    expect(REPLACED.map((e) => [e.file, e.by])).toEqual([['0037_listing_changed_webhook.sql', '0059_listing_changes_outbox.sql']]);
-    expect(REPLACED[0].condition).toMatch(/pg_available_extensions where name = 'pg_net'/);
+  it('is short: 0017 by 0060 on production\'s table, 0037 by 0059 where pg_net is not available', () => {
+    expect(REPLACED.map((e) => [e.file, e.by])).toEqual([
+      ['0017_screenings.sql', '0060_assessment_submissions_one_shape.sql'], ['0037_listing_changed_webhook.sql', '0059_listing_changes_outbox.sql'],
+    ]);
+    expect(REPLACED[1].condition).toMatch(/pg_available_extensions where name = 'pg_net'/);
   });
 
   it('names files that exist, each replaced by a later one that is not replaced itself', () => {

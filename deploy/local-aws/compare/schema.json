@@ -926,7 +926,7 @@
     },
     {
      "name": "amount",
-     "type": "numeric(10,2)",
+     "type": "numeric",
      "notNull": false,
      "default": null,
      "generated": null,
@@ -4156,7 +4156,7 @@
     },
     {
      "name": "session_amount",
-     "type": "numeric(10,2)",
+     "type": "numeric(12,2)",
      "notNull": false,
      "default": null,
      "generated": null,
@@ -4165,7 +4165,7 @@
     },
     {
      "name": "commission_amount",
-     "type": "numeric(10,2)",
+     "type": "numeric",
      "notNull": false,
      "default": null,
      "generated": null,
@@ -5397,7 +5397,7 @@
     },
     {
      "name": "commission_percentage",
-     "type": "numeric(5,2)",
+     "type": "numeric(10,2)",
      "notNull": false,
      "default": null,
      "generated": null,
@@ -5406,7 +5406,7 @@
     },
     {
      "name": "commission_amount_individual",
-     "type": "numeric(10,2)",
+     "type": "numeric(12,2)",
      "notNull": false,
      "default": null,
      "generated": null,
@@ -5415,7 +5415,7 @@
     },
     {
      "name": "commission_amount_package",
-     "type": "numeric(10,2)",
+     "type": "numeric(12,2)",
      "notNull": false,
      "default": null,
      "generated": null,
@@ -5433,7 +5433,7 @@
     },
     {
      "name": "doctor_commission_individual",
-     "type": "numeric(10,2)",
+     "type": "numeric(12,2)",
      "notNull": false,
      "default": null,
      "generated": null,
@@ -5442,7 +5442,7 @@
     },
     {
      "name": "doctor_commission_first_session",
-     "type": "numeric(10,2)",
+     "type": "numeric(12,2)",
      "notNull": false,
      "default": null,
      "generated": null,
@@ -5451,7 +5451,7 @@
     },
     {
      "name": "doctor_commission_followup",
-     "type": "numeric(10,2)",
+     "type": "numeric(12,2)",
      "notNull": false,
      "default": null,
      "generated": null,
@@ -5460,7 +5460,7 @@
     },
     {
      "name": "doctor_commission_first_session_package",
-     "type": "numeric(10,2)",
+     "type": "numeric(12,2)",
      "notNull": false,
      "default": null,
      "generated": null,
@@ -5469,7 +5469,7 @@
     },
     {
      "name": "doctor_commission_followup_package",
-     "type": "numeric(10,2)",
+     "type": "numeric(12,2)",
      "notNull": false,
      "default": null,
      "generated": null,
@@ -6143,7 +6143,7 @@
     },
     {
      "name": "amount",
-     "type": "numeric(10,2)",
+     "type": "numeric(12,2)",
      "notNull": true,
      "default": "0",
      "generated": null,
@@ -6152,7 +6152,7 @@
     },
     {
      "name": "total_amount",
-     "type": "numeric(10,2)",
+     "type": "numeric(12,2)",
      "notNull": false,
      "default": null,
      "generated": null,
@@ -7028,7 +7028,7 @@
     },
     {
      "name": "amount",
-     "type": "numeric(10,2)",
+     "type": "numeric(12,2)",
      "notNull": true,
      "default": "0",
      "generated": null,
@@ -8152,7 +8152,7 @@
     },
     {
      "name": "total_revenue",
-     "type": "numeric(12,2)",
+     "type": "numeric(14,2)",
      "notNull": false,
      "default": "0",
      "generated": null,
@@ -8161,7 +8161,7 @@
     },
     {
      "name": "total_expenses",
-     "type": "numeric(12,2)",
+     "type": "numeric(14,2)",
      "notNull": false,
      "default": "0",
      "generated": null,
@@ -8170,7 +8170,7 @@
     },
     {
      "name": "net_profit",
-     "type": "numeric(12,2)",
+     "type": "numeric(14,2)",
      "notNull": false,
      "default": "0",
      "generated": null,
@@ -8179,7 +8179,7 @@
     },
     {
      "name": "pending_payout",
-     "type": "numeric(12,2)",
+     "type": "numeric(14,2)",
      "notNull": false,
      "default": "0",
      "generated": null,
@@ -8188,7 +8188,7 @@
     },
     {
      "name": "payout_received",
-     "type": "numeric(12,2)",
+     "type": "numeric(14,2)",
      "notNull": false,
      "default": "0",
      "generated": null,
@@ -8197,7 +8197,7 @@
     },
     {
      "name": "total_company_commission",
-     "type": "numeric(12,2)",
+     "type": "numeric(14,2)",
      "notNull": false,
      "default": "0",
      "generated": null,
@@ -8206,7 +8206,7 @@
     },
     {
      "name": "total_doctor_wallet",
-     "type": "numeric(12,2)",
+     "type": "numeric(14,2)",
      "notNull": false,
      "default": "0",
      "generated": null,
@@ -8692,7 +8692,7 @@
     },
     {
      "name": "price",
-     "type": "numeric(10,2)",
+     "type": "numeric",
      "notNull": false,
      "default": null,
      "generated": null,
@@ -9040,7 +9040,7 @@
     },
     {
      "name": "amount",
-     "type": "numeric(10,2)",
+     "type": "numeric",
      "notNull": true,
      "default": "0",
      "generated": null,
@@ -9556,7 +9556,7 @@
     },
     {
      "name": "total_commission",
-     "type": "numeric(10,2)",
+     "type": "numeric(12,2)",
      "notNull": false,
      "default": null,
      "generated": null,
@@ -9565,7 +9565,7 @@
     },
     {
      "name": "tds_amount",
-     "type": "numeric(10,2)",
+     "type": "numeric(12,2)",
      "notNull": false,
      "default": null,
      "generated": null,
@@ -9583,7 +9583,7 @@
     },
     {
      "name": "net_payout",
-     "type": "numeric(10,2)",
+     "type": "numeric(12,2)",
      "notNull": false,
      "default": null,
      "generated": null,
@@ -11983,7 +11983,7 @@
     },
     {
      "name": "price",
-     "type": "numeric(10,2)",
+     "type": "numeric",
      "notNull": false,
      "default": "0",
      "generated": null,
@@ -11992,7 +11992,7 @@
     },
     {
      "name": "amount",
-     "type": "numeric(10,2)",
+     "type": "numeric",
      "notNull": false,
      "default": null,
      "generated": null,
@@ -12001,7 +12001,7 @@
     },
     {
      "name": "therapist_commission",
-     "type": "numeric(10,2)",
+     "type": "numeric",
      "notNull": false,
      "default": null,
      "generated": null,

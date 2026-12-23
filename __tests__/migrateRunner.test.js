@@ -159,6 +159,14 @@ describe('scripts/migrate.js applies from a ledger', () => {
     expect(fake.db.ledger).toEqual([]);
   });
 
+  test('production\'s structure made ready by scripts/production-upgrade: every migration runs on it', async () => {
+    const fake = createFakeDb({ tables: 41 });
+    fake.db.upgraded = true;
+    const { code } = await go(fake, tempMigrations({ '0001_x.sql': 'select 1;' }));
+    expect(code).toBe(0);
+    expect(fake.db.ledger.map((r) => r.file_name)).toEqual(['0001_x.sql']);
+  });
+
   test('no DATABASE_URL: exits 1 without connecting', async () => {
     const fake = createFakeDb();
     const lines = [];

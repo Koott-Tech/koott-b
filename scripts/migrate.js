@@ -28,6 +28,7 @@
  *   - Checksum: SHA-256 (hex) of the file's bytes as they are on disk. A changed applied file
  *     stops `--status` (exit 1) and a run (nothing is applied): applied files never change.
  *   - It refuses to apply onto a database that has tables but an empty ledger: baseline first.
+ *     Production's structure, upgraded by scripts/production-upgrade, is the one exception.
  *   - It prints the target as host:port/database, never the user or password.
  *   - Before it connects it refuses (refusals(), story 1.4), for every mode:
  *       production without --allow-production; a production Supabase project while KOOTT_ENV says
@@ -91,10 +92,17 @@ const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
  * Short, and reviewed in code: `when` says the condition in words, `condition` is a query that
  * answers one boolean, `holds`, from the database being migrated.
  *
- * 0017 (production's own assessment_submissions has other columns) joins the list with story
- * 2.4, which writes the file that replaces it.
  */
 const REPLACED = Object.freeze([
+  Object.freeze({
+    file: '0017_screenings.sql',
+    by: '0060_assessment_submissions_one_shape.sql',
+    when: "assessment_submissions has production's columns",
+    condition: `select exists (select 1 from information_schema.columns
+        where table_schema = 'public' and table_name = 'assessment_submissions' and column_name = 'assessment')
+      and not exists (select 1 from information_schema.columns
+        where table_schema = 'public' and table_name = 'assessment_submissions' and column_name = 'test_slug') as holds`,
+  }),
   Object.freeze({
     file: '0037_listing_changed_webhook.sql',
     by: '0059_listing_changes_outbox.sql',
@@ -243,6 +251,12 @@ async function otherTableCount(client) {
     "select count(*)::int as n from information_schema.tables where table_schema = 'public' and table_name <> 'schema_migrations'",
   );
   return rows[0] ? Number(rows[0].n) : 0;
+}
+
+/** True where scripts/production-upgrade/upgrade.js made production's structure ready for 0001. */
+async function startedAsProduction(client) {
+  const { rows } = await client.query("select to_regclass('production_upgrade.state') is not null as yes");
+  return Boolean(rows[0] && rows[0].yes);
 }
 
 /** Replaced files whose later file is no longer in the folder: their work would be missing. */
@@ -402,7 +416,7 @@ async function cmdApply(client, files, replaced, how) {
     return 1;
   }
   if (missing.length) out(`Note: recorded but no longer in the folder: ${missing.join(', ')}`);
-  if (!rows.length && files.length && (await otherTableCount(client)) > 0) {
+  if (!rows.length && files.length && (await otherTableCount(client)) > 0 && !(await startedAsProduction(client))) {
     out('Refusing to apply: this database has tables but its ledger is empty. Baseline it first:');
     out('  node scripts/migrate.js --baseline <the last file it already has>');
     return 1;
