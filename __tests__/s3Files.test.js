@@ -227,9 +227,11 @@ describe('utils/s3Client.js', () => {
     });
   });
 
-  test('no other file names the library', () => {
+  test('no other file names the library; Amazon\'s one for WhatsApp has its own place (story 7.1)', () => {
     const { runtimeFiles, read } = require('./support/envTestKit.cjs');
-    expect(runtimeFiles().filter((f) => read(f).includes('@aws-sdk/'))).toEqual([require('path').join('utils', 's3Client.js')]);
+    const naming = (text) => runtimeFiles().filter((f) => read(f).includes(text)).map((f) => f.split(require('path').sep).join('/')).sort();
+    expect(naming('@aws-sdk/')).toEqual(['utils/s3Client.js', 'utils/whatsapp/senders/aws.js']);
+    for (const s3 of ['@aws-sdk/client-s3', '@aws-sdk/s3-']) expect(naming(s3)).toEqual(['utils/s3Client.js']);
   });
 });
 
