@@ -80,8 +80,9 @@ it('two starts with every job switch on: nothing scheduled, no job run, no audit
     const business = timerCallers.filter(([, file]) => file && !MEMORY_SWEEPS.includes(file));
     expect(business).toEqual([]);
     // No job's query. The one read a start makes is the Meet account's Google tokens
-    // (utils/googleOAuthClient, story 13.4a), which is not a job.
-    expect(fake.log.map((e) => `${e.op} ${e.table}`).filter((q) => q !== 'select google_oauth_tokens')).toEqual([]);
+    // (utils/googleOAuthClient, story 13.4a), which is not a job; and whether migration 0065 is there
+    // (services/accountPasswords.reportSetup, story 5.10).
+    expect(fake.log.map((e) => `${e.op} ${e.table}`).filter((q) => !['select google_oauth_tokens', 'select password_reset_sent'].includes(q))).toEqual([]);
     expect(fake.rows('audit_logs').map((r) => r.id)).toEqual(['a1', 'a2', 'a3']);
   } finally {
     global.setInterval = fakeInterval;

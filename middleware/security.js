@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const v8 = require('v8');
 const env = require('../config/env');
 const rateLimit = require('express-rate-limit');
@@ -76,22 +77,42 @@ const createWorkshopRecipientLimiter = (kind, recipientOf) => formLimiter(
 /** POST /api/assessment-reports/*: 20 per hour per visitor, before the body is read (story 5.1). */
 const createAssessmentLimiter = () => formLimiter(ASSESSMENT_LIMIT, (req) => `assessment-${limiterKey(req)}`);
 
+const RESET_LINK_LIMIT = Object.freeze({ windowMs: 60 * 60 * 1000, max: 10 }); // per link
+const RESET_LINK_ADDRESS_LIMIT = Object.freeze({ windowMs: 60 * 60 * 1000, max: 100 }); // per IP, over all links
+
+/**
+ * POST /api/auth/reset-password with an email's link (story 5.10): the link's hash, or null for any
+ * other request. It has no email, so everybody in one office would share the 3 tries; and each
+ * refused new password is one. Only a token of the right form counts as a link; whether it exists is
+ * not known here, so the tries per IP over all links are limited too.
+ */
+const resetLinkKey = (req) => {
+  const token = `${req.baseUrl}${req.path}` === '/api/auth/reset-password' && req.body ? req.body.token : null;
+  return typeof token === 'string' && /^[\w-]{43}$/.test(token) ? crypto.createHash('sha256').update(token).digest('hex') : null;
+};
+const RESET_LIMIT_BODY = Object.freeze({
+  error: 'Password reset limit exceeded',
+  message: 'Too many password reset attempts. Please try again in 1 hour.',
+  retryAfter: '1 hour'
+});
+const resetLimit = { standardHeaders: true, legacyHeaders: false, message: RESET_LIMIT_BODY, skip: (req) => !resetLinkKey(req) };
+const createResetLinkLimiter = () => rateLimit({ ...RESET_LINK_LIMIT, ...resetLimit, keyGenerator: (req) => `password-reset-link-${resetLinkKey(req)}` });
+const createResetLinkAddressLimiter = () => rateLimit({ ...RESET_LINK_ADDRESS_LIMIT, ...resetLimit, keyGenerator: (req) => `password-reset-links-${clientIp(req)}` });
+
 /**
  * POST /api/auth/forgot-password and /api/auth/reset-password (story 12.2, requirement 4; SB-18):
  * 3 per hour per address and IP, every request counted. forgot-password always answers 200 (it
  * never says whether an account exists), so a limit that skipped successes never limited it.
- * One instance per route: a code request does not spend the reset's tries.
+ * One instance per route: a code request does not spend the reset's tries. A request with an email's
+ * link is counted by the two limiters above instead.
  */
 const createPasswordResetLimiter = () => rateLimit({
   windowMs: 60 * 60 * 1000, // 1 hour
   max: 3, // 3 per hour per address and IP
-  message: {
-    error: 'Password reset limit exceeded',
-    message: 'Too many password reset attempts. Please try again in 1 hour.',
-    retryAfter: '1 hour'
-  },
+  message: RESET_LIMIT_BODY,
   standardHeaders: true,
   legacyHeaders: false,
+  skip: (req) => Boolean(resetLinkKey(req)),
   keyGenerator: (req) => `password-reset-${clientIp(req)}-${addressKey(req.body?.email) || 'unknown'}`
 });
 
@@ -183,7 +204,8 @@ const createRateLimiters = () => {
     // Login attempts only: a GET (GET /api/auth/profile) reads a session and guesses no
     // password. koott-f's server reads the role there for every staff page, from one IP for
     // every visitor, so five expired cookies must not lock staff out (story 10.3).
-    skip: (req) => req.method === 'GET',
+    // A reset link has its own counts, above: five weak passwords must not stop the whole office.
+    skip: (req) => req.method === 'GET' || Boolean(resetLinkKey(req)),
     keyGenerator: (req) => {
       return `auth-${clientIp(req)}-${req.body?.email || 'unknown'}`;
     }
@@ -323,6 +345,8 @@ module.exports = {
   createWorkshopRecipientLimiter,
   createAssessmentLimiter,
   createPasswordResetLimiter,
+  createResetLinkLimiter,
+  createResetLinkAddressLimiter,
   createSlowDown,
   memoryMonitor,
   requestValidator

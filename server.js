@@ -399,9 +399,11 @@ app.use('/api/images', imageProxyRoutes);
 app.use('/api/files', require('./routes/files'));
 
 // Password reset: 3 per hour per address and IP, every request counted (forgot-password always
-// answers 200); each route its own count (story 12.2, requirement 4; SB-18).
+// answers 200); each route its own count (story 12.2, requirement 4; SB-18). With the link of an
+// email: 10 per hour per link, and 100 per IP over all links (story 5.10).
+const security = require('./middleware/security');
 app.post('/api/auth/forgot-password', passwordResetLimiter);
-app.post('/api/auth/reset-password', require('./middleware/security').createPasswordResetLimiter());
+app.post('/api/auth/reset-password', security.createResetLinkAddressLimiter(), security.createResetLinkLimiter(), security.createPasswordResetLimiter());
 // Uploads: 10 failed uploads per hour per IP (successes do not count: staff upload many
 // files from one office). Every route that takes a file (story 12.2, requirement 4).
 const UPLOAD_PATHS = [
@@ -526,6 +528,8 @@ console.log(`🚀 Koott Backend running on port ${PORT}`);
 
   // Assessment reports that no one would get (story 5.1).
   require('./services/assessmentReportService').reportSetup();
+  // Sign-in without its migration, or without the rules on the demo (story 5.10).
+  require('./services/accountPasswords').reportSetup();
 
   // Auth env check (development): ensure backend uses same Supabase project as frontend
   if (env.NODE_ENV === 'development') {

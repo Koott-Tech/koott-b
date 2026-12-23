@@ -18,6 +18,7 @@ people.post('/onboard', allowRoles('hr'), c.onboard);
 people.patch('/:type/:id', allowRoles('hr', 'finance'), c.updatePerson);
 people.post('/:type/:id/offboard', allowRoles('hr'), c.offboard);
 people.post('/:type/:id/reactivate', allowRoles('hr'), c.reactivate);
+people.post('/:type/:id/new-password', allowRoles('hr'), c.newPassword);
 
 const teams = express.Router();
 teams.use(authenticateToken);

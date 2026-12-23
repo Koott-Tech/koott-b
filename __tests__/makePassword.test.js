@@ -67,9 +67,12 @@ const HASHES = {
   'controllers/peopleController.js': 'made here',
   'controllers/psychologistController.js': 'typed by the therapist, for private notes',
   'controllers/superadminController.js': 'typed by the superadmin',
+  'controllers/staffPasswordController.js': 'made here for staff to pass on',
+  'services/accountPasswords.js': 'typed by the person, or made by the caller',
   'utils/bookingAccounts.js': 'made here',
   'utils/helpers.js': 'hashPassword itself',
   'scripts/createMarketingUser.js': 'made here, or from the environment',
+  'scripts/closeKnownPasswords.js': 'nobody\'s: how long one takes',
   'scripts/seed-initial-data.js': 'made here, or from the environment',
   'scripts/seedDemoUsers.js': 'from the environment',
 };
@@ -101,7 +104,7 @@ it('no other place makes a password', () => {
 });
 
 it('every file that stores a password is in the list above, and the ones that make it use makePassword', () => {
-  const hashing = FILES.filter((file) => /\bhashPassword\s*\(|\bpasswordHash\.hash\(|\bawait hash\(/.test(sourceOf(file)) || file === 'utils/helpers.js');
+  const hashing = FILES.filter((file) => /\bhashPassword\s*\(|\bpasswordHash\.hash\(|\bawait hash\(|\bsetByStaff\(/.test(sourceOf(file)) || file === 'utils/helpers.js');
   expect(hashing.sort()).toEqual(Object.keys(HASHES).sort());
   const using = FILES.filter((file) => /\bmakePassword\(\)/.test(sourceOf(file)) && file !== 'utils/makePassword.js').sort();
   expect(using).toEqual(Object.keys(HASHES).filter((file) => HASHES[file].startsWith('made here')).sort());

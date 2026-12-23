@@ -17,6 +17,10 @@ const logger = require('./logger');
 // picks one up within this window.
 const CLEAR_CHECK_TTL_MS = 60 * 1000;
 
+// A user's cutoff is asked for again after this long: a password change, a closed password or an
+// offboarding in another process counts here within it (story 5.10).
+const CUTOFF_CHECK_TTL_MS = 5 * 1000;
+
 class TokenRevocationService {
   constructor() {
     this.revokedTokens = new Map(); // In-memory map for fast lookups (Map<tokenHash, revokedAt>)
@@ -239,26 +243,22 @@ class TokenRevocationService {
       }
 
       const cutoffMs = Date.now();
-      const expiresAt = new Date(cutoffMs + ttl).toISOString();
-
-      if (this.useCache) {
-        globalCache.set(`revoked_user:${userId}`, cutoffMs, ttl);
-      }
-      // Forget the remembered "clear" answer and the signed-in user (middleware/auth.js)
-      globalCache.delete(`user_ok:${userId}`);
-      globalCache.delete(`auth_user:${userId}`);
+      this.noteCutoff([userId], cutoffMs, ttl);
 
       if (this.useDatabase) {
         try {
           // revoked_users has no unique key on user_id (0001_initial_schema), so an upsert
-          // with onConflict fails (42P10). Replace this user's row instead: one cutoff each.
-          await supabaseAdmin.from('revoked_users').delete().eq('user_id', userId);
+          // with onConflict fails (42P10). The new row first, then the older ones go: there is
+          // no moment without a cutoff, and none is lost when the write fails.
+          const createdAt = new Date(cutoffMs).toISOString();
           const { error: dbError } = await supabaseAdmin
             .from('revoked_users')
-            .insert({ user_id: userId, expires_at: expiresAt, reason, created_at: new Date(cutoffMs).toISOString() });
+            .insert({ user_id: userId, expires_at: new Date(cutoffMs + ttl).toISOString(), reason, created_at: createdAt });
 
           if (dbError) {
             logger.error({ event: 'auth.revoke-user.store-failed', code: dbError.code }, 'User sessions revoked on this server only: the revoked_users row was not written');
+          } else {
+            await supabaseAdmin.from('revoked_users').delete().eq('user_id', userId).lt('created_at', createdAt);
           }
         } catch (dbError) {
           logger.error({ event: 'auth.revoke-user.store-failed', err: dbError }, 'User sessions revoked on this server only: the revoked_users row was not written');
@@ -273,21 +273,30 @@ class TokenRevocationService {
     }
   }
 
+  /** A cutoff that is, or is being, stored: this server follows it at once. */
+  noteCutoff(userIds, cutoffMs, ttl = 30 * 24 * 60 * 60 * 1000) {
+    userIds.forEach((userId) => {
+      if (this.useCache) globalCache.set(`revoked_user:${userId}`, cutoffMs, ttl);
+      // Forget the remembered "clear" answer and the signed-in user (middleware/auth.js)
+      globalCache.delete(`user_ok:${userId}`);
+      globalCache.delete(`auth_user:${userId}`);
+    });
+  }
+
   /**
    * The user's session cutoff in ms (sessions issued at or before it are revoked), or null when
-   * there is none. A database or network error reads as none (fail-open, as before; this
-   * server's own revocations are in the cache).
+   * there is none. The one this server knows is kept, and the database is asked again for a later
+   * one every CUTOFF_CHECK_TTL_MS. A database or network error reads as none but the known one
+   * (fail-open, as before).
    */
   async userCutoff(userId) {
     if (!userId) return null;
-    if (this.useCache) {
-      const cached = globalCache.get(`revoked_user:${userId}`);
-      if (typeof cached === 'number') return cached;
-      if (cached === true) return Infinity;
-    }
-    // Checked (and clear) within the last minute
-    if (globalCache.get(`user_ok:${userId}`)) return null;
-    if (!this.useDatabase) return null;
+    const cached = this.useCache ? globalCache.get(`revoked_user:${userId}`) : null;
+    if (cached === true) return Infinity;
+    const known = typeof cached === 'number' ? cached : null;
+    // Asked within the last seconds
+    if (globalCache.get(`user_ok:${userId}`)) return known;
+    if (!this.useDatabase) return known;
     try {
       const { data, error } = await supabaseAdmin
         .from('revoked_users')
@@ -299,20 +308,18 @@ class TokenRevocationService {
         .maybeSingle();
       if (error) {
         logger.warn({ event: 'auth.revoke-user.check-failed', code: error.code }, 'User revocation not checked (allowing request)');
-        return null;
+        return known;
       }
-      if (!data) {
-        globalCache.set(`user_ok:${userId}`, true, CLEAR_CHECK_TTL_MS);
-        return null;
-      }
+      globalCache.set(`user_ok:${userId}`, true, CUTOFF_CHECK_TTL_MS);
+      if (!data) return known;
       const parsed = Date.parse(data.created_at);
-      const cutoffMs = Number.isFinite(parsed) ? parsed : Infinity;
+      const cutoffMs = Math.max(Number.isFinite(parsed) ? parsed : Infinity, known || 0);
       const ttl = new Date(data.expires_at).getTime() - Date.now();
       if (this.useCache && ttl > 0) globalCache.set(`revoked_user:${userId}`, cutoffMs, ttl);
       return cutoffMs;
     } catch (dbError) {
       logger.warn({ event: 'auth.revoke-user.check-failed', err: dbError }, 'User revocation not checked (allowing request)');
-      return null;
+      return known;
     }
   }
 
@@ -367,5 +374,6 @@ setInterval(() => {
   tokenRevocationService.cleanup();
 }, 60 * 60 * 1000).unref();
 
+tokenRevocationService.CUTOFF_CHECK_TTL_MS = CUTOFF_CHECK_TTL_MS;
 module.exports = tokenRevocationService;
 

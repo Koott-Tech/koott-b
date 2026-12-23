@@ -101,8 +101,6 @@ it.each(Object.entries(FORMS))('%s', async (name, form) => {
 });
 
 describe('a password', () => {
-  beforeEach(() => { jest.spyOn(require('../utils/emailVerificationService'), 'verifyOTP').mockResolvedValue({ success: true }); });
-
   async function roundOf(place) {
     fake.reset(passwordPlaces.seed());
     const ask = (i) => passwordPlaces.ask(request, srv, place, i).then((r) => r.status);

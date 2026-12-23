@@ -5,8 +5,8 @@ const {
   errorResponse,
   hashPassword
 } = require('../utils/helpers');
-const { validatePassword } = require('../utils/passwordPolicy');
 const { answeredBusy } = require('../utils/passwordHash');
+const { newPasswordErrors, makeLogin } = require('../services/accountPasswords');
 const auditLogger = require('../utils/auditLogger');
 const { isValidEmail } = require('../utils/emailAddress');
 const { clientRecordsOf, refuseClientRecord } = require('../utils/clientRecord');
@@ -31,23 +31,10 @@ const createAdmin = async (req, res) => {
     }
 
     // SECURITY FIX: Validate password policy BEFORE hashing
-    const passwordValidation = validatePassword(password);
-    if (!passwordValidation.valid) {
+    const passwordErrors = newPasswordErrors(password, [email]);
+    if (passwordErrors.length) {
       return res.status(400).json(
-        errorResponse('Password does not meet requirements', passwordValidation.errors)
-      );
-    }
-
-    // Check if user already exists (use normalized email)
-    const { data: existingUser } = await supabaseAdmin
-      .from('users')
-      .select('id')
-      .eq('email', email)
-      .single();
-
-    if (existingUser) {
-      return res.status(400).json(
-        errorResponse('User with this email already exists')
+        errorResponse('Password does not meet requirements', passwordErrors)
       );
     }
 
@@ -55,15 +42,8 @@ const createAdmin = async (req, res) => {
     const hashedPassword = await hashPassword(password);
 
     // Create admin user
-    const { data: user, error: userError } = await supabaseAdmin
-      .from('users')
-      .insert([{
-        email,
-        password_hash: hashedPassword,
-        role: 'admin'
-      }])
-      .select('id, email, role, created_at')
-      .single();
+    const { row, taken, error: userError } = await makeLogin('users', { email, password_hash: hashedPassword, role: 'admin' });
+    if (taken) return res.status(400).json(errorResponse('User with this email already exists'));
 
     if (userError) {
       console.error('Create admin user error:', userError);
@@ -71,6 +51,8 @@ const createAdmin = async (req, res) => {
         errorResponse('Failed to create admin user')
       );
     }
+
+    const user = { id: row.id, email: row.email, role: row.role, created_at: row.created_at }; // never the hash
 
     // SECURITY FIX: Audit log admin creation (with error handling for resilience)
     auditLogger.logRequest(req, AUDIT.CREATE_ADMIN, 'user', user.id, {

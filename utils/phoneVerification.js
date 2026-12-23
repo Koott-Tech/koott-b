@@ -196,9 +196,18 @@ async function verifyCode(rawPhone, rawCode) {
   if (!row) return fail(400, 'This code has expired. Please ask for a new one.');
   if (row.attempts >= MAX_ATTEMPTS) return fail(429, 'Too many wrong attempts. Please ask for a new code.');
 
+  // The try is counted before the code is looked at, and only by the one who read this count: many
+  // tries at the same moment must not pass as one (story 5.10).
+  const { data: counted } = await supabaseAdmin
+    .from('phone_verifications')
+    .update({ attempts: row.attempts + 1 })
+    .eq('id', row.id)
+    .eq('attempts', row.attempts)
+    .select('id');
+  if (!counted || !counted.length) return fail(400, 'We could not check the code just now. Please try again.');
+
   const matches = crypto.timingSafeEqual(Buffer.from(row.code_hash, 'hex'), Buffer.from(hashCode(phone, code), 'hex'));
   if (!matches) {
-    await supabaseAdmin.from('phone_verifications').update({ attempts: row.attempts + 1 }).eq('id', row.id);
     const left = MAX_ATTEMPTS - row.attempts - 1;
     return fail(400, left > 0
       ? `That code does not match. ${left} ${left === 1 ? 'try' : 'tries'} left.`
@@ -207,7 +216,7 @@ async function verifyCode(rawPhone, rawCode) {
 
   await supabaseAdmin
     .from('phone_verifications')
-    .update({ attempts: row.attempts + 1, verified_at: new Date().toISOString() })
+    .update({ verified_at: new Date().toISOString() })
     .eq('id', row.id);
 
   const token = jwt.sign({ purpose: TOKEN_PURPOSE, phone }, secret(), { expiresIn: TOKEN_TTL });

@@ -91,19 +91,15 @@ async function onboard(req, res) {
     if (b.start_date && !validDay(b.start_date)) return fail(res, 400, 'Start date must be a date (YYYY-MM-DD).');
     if (b.team_id && !UUID_RE.test(String(b.team_id))) return fail(res, 400, 'Unknown team.');
 
-    const [{ data: takenUser }, { data: takenPsych }] = await Promise.all([
-      supabaseAdmin.from('users').select('id').eq('email', email).maybeSingle(),
-      supabaseAdmin.from('psychologists').select('id').eq('email', email).maybeSingle(),
-    ]);
-    if (takenUser || takenPsych) return fail(res, 409, 'That email already has a Koott login. One email, one role.');
-
     // A temporary password HR passes on once; they change it with "Forgot password".
     const tempPassword = makePassword();
-    const { data: user, error: uErr } = await supabaseAdmin.from('users').insert({
+    const { row, taken, error: uErr } = await require('../services/accountPasswords').makeLogin('users', {
       email, name, role, password_hash: await hashPassword(tempPassword),
       phone_number: b.phone ? String(b.phone).slice(0, 30) : null, is_active: true,
-    }).select('id, email, name, role').single();
+    });
+    if (taken) return fail(res, 409, 'That email already has a Koott login. One email, one role.');
     if (uErr) return handle(res, uErr, 'create the login');
+    const user = { id: row.id, email: row.email, name: row.name, role: row.role }; // never the hash
     const person = { type: 'user', id: user.id };
     const me = personOf(req.user);
     await upsertProfile(person, {
@@ -261,13 +257,27 @@ async function reactivate(req, res) {
     const now = new Date().toISOString();
     if (person.type === 'user') await supabaseAdmin.from('users').update({ is_active: true, updated_at: now }).eq('id', person.id);
     else await supabaseAdmin.from('psychologists').update({ is_active: true, updated_at: now }).eq('id', person.id);
-    await supabaseAdmin.from('revoked_users').delete().eq('user_id', person.id).then(() => {}, () => {});
-    const { globalCache } = require('../utils/cache');
-    globalCache.delete(`revoked_user:${person.id}`); globalCache.delete(`auth_user:${person.id}`); globalCache.delete(`user_ok:${person.id}`);
+    // Their earlier sign-ins stay ended (a cutoff, so a new sign-in works): one of them may be
+    // from a password that was closed meanwhile (story 5.10).
+    require('../utils/cache').globalCache.delete(`auth_user:${person.id}`);
     await upsertProfile(person, { offboarded_at: null, offboarded_by: null });
     return ok(res, { reactivated: true });
   } catch (e) {
     return handle(res, e, 'reactivate the person');
+  }
+}
+
+/** POST /api/people/:type/:id/new-password: a random password, shown once (staffPasswordController). */
+async function newPassword(req, res) {
+  try {
+    const person = parsePerson(req.params.type, req.params.id);
+    if (!person) return fail(res, 400, 'Unknown person.');
+    const denied = await guardTarget(req, person);
+    if (denied) return fail(res, denied[0], denied[1], denied[0] === 403 ? 'HIGHER_ROLE' : undefined);
+    const { giveNewPassword } = require('./staffPasswordController');
+    return await giveNewPassword(person.type === 'user' ? 'users' : 'psychologists', () => person.id)(req, res);
+  } catch (e) {
+    return handle(res, e, 'set a new password');
   }
 }
 
@@ -379,7 +389,7 @@ async function removeMember(req, res) {
   }
 }
 
-module.exports = { getPeople, onboard, updatePerson, offboard, reactivate, getTeams, saveTeam, deleteTeam, addMember, removeMember };
+module.exports = { getPeople, onboard, updatePerson, offboard, reactivate, newPassword, getTeams, saveTeam, deleteTeam, addMember, removeMember };
 
 /**
  * HR → Therapist onboarding: each therapist's steps, worked out from their record —

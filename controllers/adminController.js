@@ -16,8 +16,9 @@ const {
   formatTime,
   addMinutesToTime
 } = require('../utils/helpers');
-const { validatePassword } = require('../utils/passwordPolicy');
-const { answeredBusy } = require('../utils/passwordHash');
+const { answeredBusy, takePlace } = require('../utils/passwordHash');
+const { newPasswordErrors, newPasswordErrorsFor, findSignInAccount, makeLogin } = require('../services/accountPasswords');
+const { setByStaff, setEmailByStaff, higherRole, HIGHER_ROLE } = require('./staffPasswordController');
 const { deriveSessionCount, assignSessionToPurchase, findOpenPurchase, purchaseHasRoom, packageLabel, comparePurchases } = require('../services/packageService');
 const availabilityService = require('../utils/availabilityCalendarService');
 const { getMeetEventDurationMinutes } = require('../utils/sessionMeetDuration');
@@ -2675,28 +2676,10 @@ const createPsychologist = async (req, res) => {
     }
     const { priceBelowZero, refusePrice } = require('../utils/priceBelowZero');
     if (priceBelowZero(req.body)) return refusePrice(res);
-    {
-      const [{ data: takenUser }] = await Promise.all([supabaseAdmin.from('users').select('id').eq('email', email).maybeSingle()]);
-      if (takenUser) return res.status(409).json(errorResponse('That email already has a Koott login. One email, one role.'));
-    }
-
     // A random one-time password per new therapist, shown once to whoever created the
     // login (it used to be one fixed password, written in this file, for every therapist).
     // They change it with "Forgot password".
     password = require('../utils/makePassword').makePassword();
-
-    // Check if psychologist already exists with this email
-    const { data: existingPsychologist } = await supabaseAdmin
-      .from('psychologists')
-      .select('id')
-      .eq('email', email)
-      .single();
-
-    if (existingPsychologist) {
-      return res.status(400).json(
-        errorResponse('Psychologist with this email already exists')
-      );
-    }
 
     // Hash password
     const hashedPassword = await hashPassword(password);
@@ -2747,11 +2730,9 @@ const createPsychologist = async (req, res) => {
       psychInsert.child_specialist_pricing = child_specialist_pricing;
     }
 
-    const { data: psychologist, error: psychologistError } = await supabaseAdmin
-      .from('psychologists')
-      .insert([psychInsert])
-      .select('*')
-      .single();
+    const { row: psychologist, taken, error: psychologistError } = await makeLogin('psychologists', psychInsert);
+    if (taken === 'psychologists') return res.status(400).json(errorResponse('Psychologist with this email already exists'));
+    if (taken) return res.status(409).json(errorResponse('That email already has a Koott login. One email, one role.'));
 
     if (psychologistError) {
       console.error('Psychologist creation error:', psychologistError);
@@ -2957,6 +2938,28 @@ const updatePsychologist = async (req, res) => {
     
     // Explicitly remove deletePackages if it somehow got through (safety check)
     delete psychologistUpdateData.deletePackages;
+    // Never through this form: the stored passwords, and what ties the row to another login. With
+    // them an admin could take over a superadmin's sign-in (story 5.10).
+    ['id', 'password_hash', 'private_note_password_hash', 'user_id', 'google_id'].forEach((key) => { delete psychologistUpdateData[key]; });
+
+    const newPassword = typeof password === 'string' && password.trim() ? password : null;
+    const newEmail = typeof psychologistUpdateData.email === 'string' && psychologistUpdateData.email.trim().toLowerCase() !== String(psychologist.email || '').trim().toLowerCase()
+      ? psychologistUpdateData.email.trim().toLowerCase() : null;
+    // Saved on its own, below: a new email also ends the ways in from before it.
+    delete psychologistUpdateData.email;
+    const account = { table: 'psychologists', row: psychologist };
+    // Refused before anything is saved.
+    if ((newPassword || newEmail) && await higherRole(req, account)) return HIGHER_ROLE(res);
+    if (newPassword) {
+      const passwordErrors = await newPasswordErrorsFor(account, newPassword, [newEmail]);
+      if (passwordErrors.length) return res.status(400).json(errorResponse('Password does not meet requirements', passwordErrors));
+    }
+    if (newEmail) {
+      const holder = await findSignInAccount(newEmail);
+      if (holder && holder.row.id !== psychologist.id && holder.row.id !== psychologist.user_id) {
+        return res.status(400).json(errorResponse('That email already has a Koott login. One email, one role.'));
+      }
+    }
     
     // Convert display_order to integer if provided
     if (psychologistUpdateData.display_order !== undefined) {
@@ -3025,6 +3028,14 @@ const updatePsychologist = async (req, res) => {
 
     // Only update psychologist profile if there are fields to update
     let updatedPsychologist = psychologist; // Default to existing psychologist data
+    const place = newPassword ? takePlace(res) : null; // before anything is saved: a full line saves nothing
+    if (newEmail) {
+      const moved = await setEmailByStaff(req, account, newEmail);
+      if (moved.reason === 'role') return HIGHER_ROLE(res);
+      if (moved.reason === 'taken') return res.status(400).json(errorResponse('That email already has a Koott login. One email, one role.'));
+      if (!moved.ok) return res.status(500).json(errorResponse('Failed to update psychologist profile'));
+      updatedPsychologist = { ...psychologist, email: newEmail };
+    }
     
     // Check if there are any fields to update (besides updated_at)
     const hasFieldsToUpdate = Object.keys(optimizedUpdateData).length > 0;
@@ -3069,50 +3080,12 @@ const updatePsychologist = async (req, res) => {
       console.log('No psychologist profile fields to update, skipping profile update');
     }
 
-    // If admin requested a password change, update the psychologist password
-    if (password && typeof password === 'string' && password.trim().length > 0) {
-      try {
-        // Use validatePassword function for consistent password policy enforcement
-        const passwordValidation = validatePassword(password);
-        if (!passwordValidation.valid) {
-          return res.status(400).json(
-            errorResponse('Password does not meet requirements', passwordValidation.errors)
-          );
-        }
-
-        const hashedPassword = await hashPassword(password);
-
-        // Update the password_hash directly in the psychologists table (this is the primary source of auth for psychologists)
-        const { error: psychPwUpdateError } = await supabaseAdmin
-          .from('psychologists')
-          .update({ password_hash: hashedPassword, updated_at: new Date().toISOString() })
-          .eq('id', psychologistId);
-
-        if (psychPwUpdateError) {
-          console.error('❌ Error updating psychologist password_hash:', psychPwUpdateError);
-          throw new Error('Failed to update psychologist password hash');
-        }
-
-        console.log('✅ Successfully updated psychologist password_hash in psychologists table');
-
-        // Update linked user account if user_id is present
-        let targetUserId = psychologist.user_id;
-        if (targetUserId) {
-          const { error: userPasswordUpdateError } = await supabaseAdmin
-            .from('users')
-            .update({ password_hash: hashedPassword, updated_at: new Date().toISOString() })
-            .eq('id', targetUserId);
-
-          if (userPasswordUpdateError) {
-            console.error('❌ Error updating linked user password:', userPasswordUpdateError);
-          } else {
-            console.log('✅ Successfully updated linked user password in users table');
-          }
-        }
-      } catch (pwError) {
-        if (pwError.code === 'PASSWORDS_BUSY') throw pwError; // told to try again, not that it was saved
-        console.error('❌ Exception during password update:', pwError);
-        // Skip password update exception but continue with other updates
+    // In every table at once, and their earlier sign-ins end; or not at all, and staff are told.
+    if (newPassword) {
+      const set = await setByStaff(req, { table: 'psychologists', row: { ...psychologist, email: updatedPsychologist.email } }, newPassword, place);
+      if (set.reason === 'role') return HIGHER_ROLE(res);
+      if (!set.ok) {
+        return fail(res, 500, 'The details were saved, but the new password was not. The old password still works. Please try again.', 'PASSWORD_NOT_SET');
       }
     }
 
@@ -3455,10 +3428,10 @@ const createUser = async (req, res) => {
     if (!password || typeof password !== 'string' || password.trim() === '') {
       return res.status(400).json(errorResponse('Password is required'));
     }
-    const passwordValidation = validatePassword(password);
-    if (!passwordValidation.valid) {
+    const passwordErrors = newPasswordErrors(password, [email]);
+    if (passwordErrors.length) {
       return res.status(400).json(
-        errorResponse('Password does not meet requirements', passwordValidation.errors)
+        errorResponse('Password does not meet requirements', passwordErrors)
       );
     }
 
@@ -3479,15 +3452,8 @@ const createUser = async (req, res) => {
     const hashedPassword = await hashPassword(password);
 
     // Create user (use admin client to bypass RLS)
-    const { data: user, error: userError } = await supabaseAdmin
-      .from('users')
-      .insert([{
-        email,
-        password_hash: hashedPassword,
-        role: 'client'
-      }])
-      .select('id, email, role, created_at')
-      .single();
+    const { row: user, taken, error: userError } = await makeLogin('users', { email, password_hash: hashedPassword, role: 'client' }, { ownWay: true });
+    if (taken) return res.status(400).json(errorResponse('User with this email already exists'));
 
     if (userError) {
       console.error('User creation error:', userError);
@@ -3578,36 +3544,40 @@ const updateUser = async (req, res) => {
     if (email !== undefined && email !== null && String(email).trim()) {
       const newEmail = String(email).trim().toLowerCase();
       if (newEmail !== (user.email || '').toLowerCase()) {
-        const { data: existing } = await supabaseAdmin
-          .from('users')
-          .select('id')
-          .eq('email', newEmail)
-          .maybeSingle();
-        if (existing) {
+        // Any login with this email, a therapist's too: the sign-in would open that one.
+        const holder = await findSignInAccount(newEmail);
+        if (holder && holder.row.id !== userId && holder.row.user_id !== userId) {
           return res.status(400).json(errorResponse('Another user already has this email'));
         }
         updates.email = newEmail;
       }
     }
-    if (password !== undefined && password !== null && String(password).trim()) {
-      const passwordValidation = validatePassword(password);
-      if (!passwordValidation.valid) {
+    const newPassword = password !== undefined && password !== null && String(password).trim() ? password : null;
+    const account = { table: 'users', row: user };
+    if ((newPassword || updates.email) && await higherRole(req, account)) return HIGHER_ROLE(res);
+    if (newPassword) {
+      const passwordErrors = await newPasswordErrorsFor(account, newPassword, [updates.email]);
+      if (passwordErrors.length) {
         return res.status(400).json(
-          errorResponse('Password does not meet requirements', passwordValidation.errors)
+          errorResponse('Password does not meet requirements', passwordErrors)
         );
       }
-      updates.password_hash = await hashPassword(password);
     }
     // Note: users table may not have is_active column; omit to avoid schema errors
 
-    if (Object.keys(updates).length > 0) {
-      const { error: updateUserError } = await supabaseAdmin
-        .from('users')
-        .update(updates)
-        .eq('id', userId);
-      if (updateUserError) {
-        console.error('Update user error:', updateUserError);
-        return res.status(500).json(errorResponse('Failed to update user'));
+    const place = newPassword ? takePlace(res) : null; // before anything is saved: a full line saves nothing
+    if (updates.email) {
+      const moved = await setEmailByStaff(req, account, updates.email);
+      if (moved.reason === 'role') return HIGHER_ROLE(res);
+      if (moved.reason === 'taken') return res.status(400).json(errorResponse('Another user already has this email'));
+      if (!moved.ok) return res.status(500).json(errorResponse('Failed to update user'));
+    }
+    // In every table at once, and their earlier sign-ins end; or not at all, and staff are told.
+    if (newPassword) {
+      const set = await setByStaff(req, { table: 'users', row: { ...user, ...updates } }, newPassword, place);
+      if (set.reason === 'role') return HIGHER_ROLE(res);
+      if (!set.ok) {
+        return fail(res, 500, `${updates.email ? 'The email was saved, but the new password was not' : 'The new password was not saved'}. The old password still works. Please try again.`, 'PASSWORD_NOT_SET');
       }
     }
 

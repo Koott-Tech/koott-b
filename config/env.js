@@ -57,6 +57,7 @@
 const fs = require('fs');
 const { createRequire } = require('module');
 const { domainToASCII } = require('url');
+const { parseRules } = require('../utils/knownPasswords');
 
 
 /** Hosts that are this machine: all a laptop (NODE_ENV=development) may point an address at. */
@@ -118,6 +119,7 @@ const SETTINGS = Object.freeze([
 
   // ── Sign-in ────────────────────────────────────────────────────────────────────
   S('Sign-in', 'JWT_SECRET', 'string', { required: true, secret: true, doc: 'Signs and checks every login token' }),
+  S('Sign-in', 'KNOWN_PASSWORD_RULES', 'json', { secret: true, check: (raw) => parseRules(raw).problem, doc: 'The passwords koott-b does not accept, as JSON: one list, or lists under therapists, clients, staff and everyone (utils/knownPasswords). An account with one sets a new password by email. Required when KOOTT_ENV is staging or production' }),
   S('Sign-in', 'SESSION_COOKIE_DOMAIN', 'string', { doc: 'Domain of the koott_session cookie, so the site and its API share it (demo: koott-demo.duckdns.org; production: the site\'s own domain). Unset: host-only, as on a laptop' }),
   S('Sign-in', 'FRONTEND_GOOGLE_CLIENT_ID', 'string', { doc: 'Google OAuth client id koott-f signs in with (checks Google ID tokens); unset: GOOGLE_CLIENT_ID' }),
   S('Sign-in', 'REQUEST_SIGNING_SECRET', 'string', { secret: true, doc: 'Signs critical requests (middleware/requestSigning); required in production by that middleware' }),
@@ -323,7 +325,9 @@ const PARSERS = {
     return def.values.includes(word) ? ok(word) : bad(`not one of ${def.values.join(', ')}`);
   },
   json: (def, raw) => {
-    try { JSON.parse(raw); return ok(raw); } catch (_) { return bad('not valid JSON'); }
+    try { JSON.parse(raw); } catch (_) { return bad('not valid JSON'); }
+    const problem = def.check && def.check(raw);
+    return problem ? bad(problem) : ok(raw);
   },
   postgres: (def, raw) => {
     try {
@@ -550,6 +554,12 @@ function bypassProblems(source = process.env) {
   return [];
 }
 
+/** Without the list the sign-in could not refuse the passwords on it (story 5.10). */
+function knownPasswordProblems(source = process.env) {
+  if (!['staging', 'production'].includes(koottEnv(source)) || !isUnset(source.KNOWN_PASSWORD_RULES)) return [];
+  return [{ name: 'KNOWN_PASSWORD_RULES', problem: 'required when KOOTT_ENV is staging or production, not set' }];
+}
+
 /** Every missing or invalid setting, and everything the guards refuse. */
 function check(source = process.env) {
   const problems = [];
@@ -566,7 +576,7 @@ function check(source = process.env) {
   if (!(read('LOCAL_SERVICE_HOSTS', source) || []).every(isServiceName)) {
     problems.push({ name: 'LOCAL_SERVICE_HOSTS', problem: 'takes container names only: one word each, no dots, no IP addresses' });
   }
-  return problems.concat(missingKeyProblems(source), dataProblems(source), bypassProblems(source));
+  return problems.concat(missingKeyProblems(source), knownPasswordProblems(source), dataProblems(source), bypassProblems(source));
 }
 
 /** One line naming every problem (names and reasons only, never a value). */

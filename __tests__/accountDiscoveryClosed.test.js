@@ -4,7 +4,8 @@
  *
  *   Requirement 6  POST /api/auth/forgot-password: a client email, a staff email, a therapist
  *                  email and an unknown email all get the same status and the same message;
- *                  only the client gets a code. The email login keeps one message for an
+ *                  each account gets a code at the address Koott has (story 5.10), the unknown
+ *                  one none. The email login keeps one message for an
  *                  unknown email and a wrong password (client, staff and therapist alike).
  *   Requirement 7  With no session: GET /api/email-verification/check-status/:email is gone
  *                  (404), and no public therapist answer (list, by slug, details, packages,
@@ -15,12 +16,14 @@
  */
 jest.mock('dotenv', () => ({ config: () => ({ parsed: {} }) }));
 jest.mock('../config/supabase', () => require('./support/fakeSupabase.cjs').mockModule());
+jest.mock('../utils/passwordCost', () => ({ PASSWORD_COST: 6 }));
 const stub = () => require('./support/fakeSupabase.cjs').stubModule();
 jest.mock('../utils/auditLogger', () => stub());
-const mockSendOTP = jest.fn(async () => ({ success: true }));
+const mockSendCode = jest.fn(async () => true);
 jest.mock('../utils/emailVerificationService', () => ({
-  sendOTP: (...a) => mockSendOTP(...a),
-  verifyOTP: async () => ({ success: false, message: 'Invalid or expired OTP', error: 'INVALID_OTP' }),
+  generateOTP: () => '012345',
+  hashOTP: () => 'ab',
+  sendOTPEmail: (...a) => mockSendCode(...a),
   isEmailVerified: async () => true,
 }));
 
@@ -64,10 +67,10 @@ const from = () => `192.0.2.${(ip += 1) % 250}`;
 const forgot = (email) => request(srv).post('/api/auth/forgot-password').set('X-Forwarded-For', from()).send({ email });
 const settle = () => new Promise((r) => setTimeout(r, 30));
 
-beforeEach(() => { seedAll(); mockSendOTP.mockClear(); });
+beforeEach(() => { seedAll(); mockSendCode.mockClear(); });
 
 describe('requirement 6: forgot-password answers the same for every email', () => {
-  test('client, staff, therapist and unknown: same status, same message; only the client gets a code', async () => {
+  test('client, staff, therapist and unknown: same status, same message; each account gets a code', async () => {
     const answers = {};
     for (const [who, email] of [['client', PEOPLE.client.email], ['staff', PEOPLE.staff.email], ['therapist', PEOPLE.therapist.email], ['unknown', 'nobody-fp@e2e.test']]) {
       // eslint-disable-next-line no-await-in-loop
@@ -80,20 +83,24 @@ describe('requirement 6: forgot-password answers the same for every email', () =
       body: { success: true, message: 'If this email belongs to a Koott client account, we have sent it a code to reset the password.', data: null },
     };
     expect(answers).toEqual({ client: expected, staff: expected, therapist: expected, unknown: expected });
-    expect(mockSendOTP.mock.calls).toEqual([[PEOPLE.client.email, 'password_reset', 'client']]);
+    expect(mockSendCode.mock.calls).toEqual([
+      [PEOPLE.client.email, '012345', 'password_reset', 'client'],
+      [PEOPLE.staff.email, '012345', 'password_reset', 'admin'],
+      [PEOPLE.therapist.email, '012345', 'password_reset', 'psychologist'],
+    ]);
   });
 
-  test('a therapist with no users row answers the same too', async () => {
+  test('a therapist with no users row answers the same too, and gets a code', async () => {
     fake.reset({ users: [], psychologists: [THERAPIST_ROW] });
     const res = await forgot(PEOPLE.therapist.email);
     expect(res.status).toBe(200);
     expect(res.body.message).toMatch(/^If this email belongs to a Koott client account/);
     await settle();
-    expect(mockSendOTP).not.toHaveBeenCalled();
+    expect(mockSendCode.mock.calls).toEqual([[PEOPLE.therapist.email, '012345', 'password_reset', 'psychologist']]);
   });
 
   test('a client whose code cannot be sent still gets the same answer', async () => {
-    mockSendOTP.mockResolvedValueOnce({ success: false, message: 'Maximum verification attempts exceeded. Please try again later.', error: 'MAX_ATTEMPTS_EXCEEDED' });
+    mockSendCode.mockRejectedValueOnce(new Error('mail server down'));
     const res = await forgot(PEOPLE.client.email);
     expect(res.status).toBe(200);
     expect(res.body.message).toMatch(/^If this email belongs to a Koott client account/);
@@ -108,7 +115,7 @@ describe('requirement 6: forgot-password answers the same for every email', () =
 describe('requirement 6: the email login has one message for an unknown email and a wrong password', () => {
   const login = (email, password) => request(srv).post('/api/auth/login').set('X-Forwarded-For', from()).send({ email, password });
   const one = (person) => {
-    // The fake does not model ilike: seed only the one account the login should find.
+    // One account only.
     if (person === 'therapist') fake.reset({ users: [], psychologists: [THERAPIST_ROW] });
     else fake.reset({ users: [{ ...PEOPLE[person], password_hash: HASH, is_active: true }], clients: [], psychologists: [] });
   };

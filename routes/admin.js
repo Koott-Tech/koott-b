@@ -10,6 +10,7 @@ const adminController = require('../controllers/adminController');
 const sessionController = require('../controllers/sessionController');
 const psychologistController = require('../controllers/psychologistController');
 const { authenticateToken, requireAdmin, requireEventOrganizer } = require('../middleware/auth');
+const staffPasswordController = require('../controllers/staffPasswordController');
 const { createRateLimiters } = require('../middleware/security');
 const multer = require('multer');
 const path = require('path');
@@ -294,6 +295,7 @@ router.get('/recent-bookings', adminController.getRecentBookings);
 // Psychologist management (GET moved above requireAdmin)
 router.post('/psychologists', adminController.createPsychologist);
 router.put('/psychologists/:psychologistId', adminController.updatePsychologist);
+router.post('/psychologists/:psychologistId/new-password', requireAdmin, staffPasswordController.giveTherapistPassword);
 router.delete('/psychologists/:psychologistId', adminController.deletePsychologist);
 router.get('/psychologists/:psychologistId/booking-details', adminController.getPsychologistBookingDetails);
 
@@ -303,6 +305,7 @@ router.post('/availability/update-all', adminController.updateAllPsychologistsAv
 // User management
 router.post('/users', adminController.createUser);
 router.put('/users/:userId', logOnSuccess('changed', 'client', (r) => r.params.userId), adminController.updateUser);
+router.post('/users/:userId/new-password', requireAdmin, staffPasswordController.giveUserPassword);
 router.delete('/users/:userId', adminController.deleteUser);
 
 // Session management

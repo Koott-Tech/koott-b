@@ -9,6 +9,8 @@
  *
  *   hash(password, place)            -> the text to store
  *   compare(password, stored, place) -> true or false
+ *   check(typed, stored, place)      -> compare, with the work of one hash of today's cost for every
+ *                                    account: no stored password, or a cheaper one, takes as long
  *   takePlace(res)                   -> a place, or throws PASSWORDS_BUSY when all are taken
  *   answeredBusy(err, res)           the 503 for a full line; the first line of a caller's catch
  *
@@ -24,7 +26,8 @@
 const path = require('path');
 const { Worker } = require('worker_threads');
 
-const COST = 12;
+const cost = require('./passwordCost');
+
 const AT_ONCE = 2;
 const WAITING = 30;
 const PLACE_MS = 15 * 1000;
@@ -124,8 +127,9 @@ const run = async (task, given) => {
   }
 };
 
-const hash = (password, place) => run({ password, cost: COST }, place);
+const hash = (password, place) => run({ password, cost: cost.PASSWORD_COST }, place);
 const compare = (password, stored, place) => run({ password, stored, compare: true }, place);
+const check = (typed, stored, place) => run({ password: typeof typed === 'string' ? typed : '', stored, check: true, cost: cost.PASSWORD_COST }, place);
 
 function answeredBusy(err, res) {
   if (!err || err.code !== 'PASSWORDS_BUSY') return false;
@@ -134,4 +138,4 @@ function answeredBusy(err, res) {
   return true;
 }
 
-module.exports = { hash, compare, takePlace, answeredBusy, AT_ONCE, WAITING };
+module.exports = { hash, compare, check, takePlace, answeredBusy, AT_ONCE, WAITING };

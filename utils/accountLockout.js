@@ -1,294 +1,59 @@
 /**
- * Account Lockout Service
- * 
- * Tracks failed login attempts and locks accounts after threshold.
- * Prevents brute force attacks.
+ * How many passwords may be tried (story 5.10). Counted in the database (migration 0065,
+ * sign_in_limits), so the limits hold over every koott-b process and after a restart, and tries at
+ * the same moment take turns.
+ *
+ *   per account   5 wrong ones, then 30 minutes of none; the count ends with a right password, a
+ *                 new password, or 30 minutes without a try
+ *   per address   30 wrong ones in 15 minutes, over all accounts (an IPv6 /64 counts as one)
+ *
+ * A try is counted before the password is looked at and given back when it was right. An email
+ * without an account is counted the same way, so the answer does not say which emails have one. A
+ * lock stops passwords only: a reset code or link and Google sign-in work during it, and a new
+ * password ends it.
+ *
+ * The keys are hashes. Every way to write a Gmail address that opens the same account (dots) has
+ * one key.
  */
-
+const crypto = require('crypto');
+const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
-const { globalCache } = require('./cache');
+const logger = require('./logger');
 
-class AccountLockoutService {
-  constructor() {
-    this.maxAttempts = 5; // Lock after 5 failed attempts
-    this.lockoutDuration = 30 * 60 * 1000; // 30 minutes
-    this.useDatabase = true; // Use database for persistence
-    this.useCache = true; // Use cache for fast lookups
-  }
+const PER_ACCOUNT = Object.freeze({ max: 5, ms: 30 * 60 * 1000 });
+const PER_ADDRESS = Object.freeze({ max: 30, ms: 15 * 60 * 1000 });
 
-  /**
-   * Record a failed login attempt
-   * @param {string} email - User email
-   * @param {string} ip - IP address
-   * @returns {Promise<{locked: boolean, attemptsRemaining: number, lockoutUntil: Date|null}>}
-   */
-  async recordFailedAttempt(email, ip = null) {
-    try {
-      if (!email) {
-        return { locked: false, attemptsRemaining: this.maxAttempts };
-      }
+const hashed = (kind, value) => `${kind}:${crypto.createHmac('sha256', `${env.JWT_SECRET}:sign-in-limits`).update(value).digest('hex')}`;
 
-      const normalizedEmail = email.toLowerCase().trim();
-      const cacheKey = `failed_attempts:${normalizedEmail}`;
-      
-      // Get current attempts from cache (only if cache is enabled)
-      let attempts = 0;
-      if (this.useCache) {
-        attempts = globalCache.get(cacheKey) || 0;
-      }
-      attempts += 1;
+function sameAccount(email) {
+  const clean = String(email || '').trim().toLowerCase();
+  const at = clean.lastIndexOf('@');
+  return clean.slice(at) === '@gmail.com' ? `${clean.slice(0, at).replace(/\./g, '')}@gmail.com` : clean;
+}
+const accountKey = (email) => hashed('account', sameAccount(email));
+const addressKey = (address) => hashed('address', String(address || 'unknown'));
 
-      // Store in cache (only if cache is enabled)
-      if (this.useCache) {
-        globalCache.set(cacheKey, attempts, this.lockoutDuration);
-      }
-
-      // Store in database for persistence
-      if (this.useDatabase) {
-        try {
-          // Check if account is already locked
-          const { data: existingLock } = await supabaseAdmin
-            .from('account_lockouts')
-            .select('*')
-            .eq('email', normalizedEmail)
-            .gt('locked_until', new Date().toISOString())
-            .maybeSingle();
-
-          if (existingLock) {
-            // Already locked
-            const lockedUntil = new Date(existingLock.locked_until);
-            return {
-              locked: true,
-              attemptsRemaining: 0,
-              lockoutUntil: lockedUntil
-            };
-          }
-
-          // Use atomic RPC function for increment (replaces read-then-upsert TOCTOU race)
-          const { data: rpcResult, error: rpcError } = await supabaseAdmin.rpc('increment_failed_attempts', {
-            p_email: normalizedEmail,
-            p_ip: ip,
-            p_max_attempts: this.maxAttempts,
-            p_lockout_duration_ms: this.lockoutDuration
-          });
-
-          if (rpcError) {
-            const functionNotFound = rpcError.code === '42883' || rpcError.code === 'PGRST202';
-            if (functionNotFound) {
-              // RPC function or table not in schema - use fallback or cache-only (no log spam)
-              try {
-                const { data: existingLockout } = await supabaseAdmin
-                  .from('account_lockouts')
-                  .select('failed_attempts')
-                  .eq('email', normalizedEmail)
-                  .maybeSingle();
-
-                const currentFailedAttempts = existingLockout?.failed_attempts || 0;
-                const newFailedAttempts = currentFailedAttempts + 1;
-                const shouldLock = newFailedAttempts >= this.maxAttempts;
-
-                const { error: dbError } = await supabaseAdmin
-                  .from('account_lockouts')
-                  .upsert({
-                    email: normalizedEmail,
-                    failed_attempts: newFailedAttempts,
-                    locked_until: shouldLock
-                      ? new Date(Date.now() + this.lockoutDuration).toISOString()
-                      : null,
-                    last_attempt_ip: ip,
-                    last_attempt_at: new Date().toISOString()
-                  }, {
-                    onConflict: 'email'
-                  });
-
-                if (dbError && dbError.code !== '42P01' && dbError.code !== 'PGRST204') {
-                  console.warn('⚠️ account_lockouts table missing or error. Using cache-only for lockout.');
-                }
-                attempts = newFailedAttempts;
-              } catch (fallbackErr) {
-                // Table may not exist (42P01) - rely on cache only
-                attempts = globalCache.get(cacheKey) || attempts;
-              }
-            } else {
-              // Other RPC error
-              console.error('❌ Error calling increment_failed_attempts RPC:', {
-                code: rpcError.code,
-                message: rpcError.message
-              });
-            }
-          } else if (rpcResult && rpcResult.length > 0) {
-            // RPC succeeded - extract values
-            attempts = rpcResult[0].failed_attempts || 0;
-          }
-        } catch (dbError) {
-          // Sanitize error logging to avoid PII leakage
-          console.error('❌ Database error recording failed attempt:', {
-            code: dbError?.code,
-            message: dbError?.message,
-            hint: dbError?.hint,
-            details: dbError?.details
-          });
-          // Continue with cache-only tracking
-        }
-      }
-
-      // Check if account should be locked
-      if (attempts >= this.maxAttempts) {
-        const lockoutUntil = new Date(Date.now() + this.lockoutDuration);
-        return {
-          locked: true,
-          attemptsRemaining: 0,
-          lockoutUntil: lockoutUntil
-        };
-      }
-
-      return {
-        locked: false,
-        attemptsRemaining: this.maxAttempts - attempts,
-        lockoutUntil: null
-      };
-    } catch (error) {
-      console.error('❌ Error recording failed attempt:', error?.code || error?.name || 'unknown');
-      // Fail-closed: deny login on DB/cache errors
-      return { locked: true, attemptsRemaining: 0 };
-    }
-  }
-
-  /**
-   * Check if account is locked
-   * @param {string} email - User email
-   * @returns {Promise<{locked: boolean, lockoutUntil: Date|null}>}
-   */
-  async isAccountLocked(email) {
-    try {
-      if (!email) {
-        return { locked: false, lockoutUntil: null };
-      }
-
-      const normalizedEmail = email.toLowerCase().trim();
-      const cacheKey = `failed_attempts:${normalizedEmail}`;
-      
-      // Check cache first (only if cache is enabled)
-      let attempts = 0;
-      if (this.useCache) {
-        attempts = globalCache.get(cacheKey) || 0;
-      }
-
-      if (attempts >= this.maxAttempts) {
-        // Check database for lockout expiry
-        if (this.useDatabase) {
-          try {
-            const { data: lockout } = await supabaseAdmin
-              .from('account_lockouts')
-              .select('locked_until')
-              .eq('email', normalizedEmail)
-              .gt('locked_until', new Date().toISOString())
-              .maybeSingle();
-
-            if (lockout) {
-              return {
-                locked: true,
-                lockoutUntil: new Date(lockout.locked_until)
-              };
-            } else {
-              // Database has no active lockout - return unlocked and reset cache
-              if (this.useCache) {
-                globalCache.delete(cacheKey);
-              }
-              return {
-                locked: false,
-                lockoutUntil: null
-              };
-            }
-          } catch (dbError) {
-            if (dbError.code !== '42P01') {
-              console.error('❌ Error checking account lockout:', { code: dbError?.code, message: dbError?.message });
-            }
-          }
-        }
-        // If no database or expired, but cache shows locked - return unlocked (cache is stale)
-        if (this.useCache) {
-          globalCache.delete(cacheKey);
-        }
-        return {
-          locked: false,
-          lockoutUntil: null
-        };
-      }
-
-      // Check database
-      if (this.useDatabase) {
-        try {
-          const { data: lockout } = await supabaseAdmin
-            .from('account_lockouts')
-            .select('locked_until')
-            .eq('email', normalizedEmail)
-            .gt('locked_until', new Date().toISOString())
-            .maybeSingle();
-
-          if (lockout) {
-            return {
-              locked: true,
-              lockoutUntil: new Date(lockout.locked_until)
-            };
-          }
-        } catch (dbError) {
-          if (dbError.code !== '42P01') {
-            console.error('❌ Error checking account lockout:', { code: dbError?.code, message: dbError?.message });
-          }
-        }
-      }
-
-      return { locked: false, lockoutUntil: null };
-    } catch (error) {
-      console.error('❌ Error checking account lockout:', error?.code || error?.name || 'unknown');
-      // Fail-closed: consistent with recordFailedAttempt — deny access when check fails so we do not fail-open on errors
-      return { locked: true, lockoutUntil: null };
-    }
-  }
-
-  /**
-   * Clear failed attempts on successful login
-   * @param {string} email - User email
-   */
-  async clearFailedAttempts(email) {
-    try {
-      if (!email) {
-        return;
-      }
-
-      const normalizedEmail = email.toLowerCase().trim();
-      const cacheKey = `failed_attempts:${normalizedEmail}`;
-
-      // Clear cache
-      if (this.useCache) {
-        globalCache.delete(cacheKey);
-      }
-
-      // Clear database
-      if (this.useDatabase) {
-        try {
-          const { error: deleteError } = await supabaseAdmin
-            .from('account_lockouts')
-            .delete()
-            .eq('email', normalizedEmail);
-          if (deleteError && deleteError.code !== '42P01') {
-            console.error('❌ Error clearing failed attempts:', { code: deleteError.code, message: deleteError.message });
-          }
-        } catch (dbError) {
-          if (dbError.code !== '42P01') {
-            console.error('❌ Error clearing failed attempts:', { code: dbError?.code, message: dbError?.message });
-          }
-        }
-      }
-    } catch (error) {
-      console.error('❌ Error clearing failed attempts:', error);
-    }
-  }
+/**
+ * Count one try. Answers { blocked: null | 'account' | 'address', until: Date | null }. Throws when
+ * it could not be counted: no password is checked then.
+ */
+async function begin(key, address = null) {
+  const { data, error } = await supabaseAdmin.rpc('sign_in_try', {
+    p_account: key,
+    p_account_max: PER_ACCOUNT.max,
+    p_account_ms: PER_ACCOUNT.ms,
+    ...(address && { p_address: addressKey(address), p_address_max: PER_ADDRESS.max, p_address_ms: PER_ADDRESS.ms }),
+  });
+  if (error || !data) throw Object.assign(new Error('The sign-in limit could not be read (is migration 0065 applied?)'), { code: error && error.code });
+  return { blocked: data.blocked || null, until: data.until ? new Date(data.until) : null };
 }
 
-// Singleton instance
-const accountLockoutService = new AccountLockoutService();
+/** The password was right, or a new one was set. Never throws: only the count stays. */
+async function succeeded(key, address = null) {
+  const { error } = await supabaseAdmin.rpc('sign_in_ok', { p_account: key, ...(address && { p_address: addressKey(address) }) });
+  if (error) logger.warn({ event: 'auth.limit-not-cleared', code: error.code }, 'Sign-in limit not cleared');
+}
 
-module.exports = accountLockoutService;
+const minutesUntil = (until) => Math.max(1, Math.ceil((until.getTime() - Date.now()) / 60000));
 
+module.exports = { PER_ACCOUNT, PER_ADDRESS, accountKey, changeKey: (id) => hashed('change', String(id)), begin, succeeded, minutesUntil };

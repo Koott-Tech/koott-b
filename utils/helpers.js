@@ -156,16 +156,6 @@ const canAccessResource = (userRole, resourceOwnerId, userId) => {
   return resourceOwnerId === userId;
 };
 
-// Generate random string
-const generateRandomString = (length = 8) => {
-  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-  let result = '';
-  for (let i = 0; i < length; i++) {
-    result += chars.charAt(Math.floor(Math.random() * chars.length));
-  }
-  return result;
-};
-
 // Pagination helper
 const getPaginationParams = (page = 1, limit = 10) => {
   const offset = (page - 1) * limit;
@@ -270,7 +260,6 @@ module.exports = {
   formatCurrency,
   getTimeSlots,
   canAccessResource,
-  generateRandomString,
   getPaginationParams,
   successResponse,
   errorResponse,

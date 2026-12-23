@@ -23,7 +23,7 @@ const { loadServer, listen, close } = require('./support/serverApp.cjs');
 const { runningFiles, ROOT } = require('./support/slowPatterns.cjs');
 const { PLACES, seed, ask } = require('./support/passwordPlaces.cjs');
 const passwords = require('../utils/passwordHash');
-const otp = require('../utils/emailVerificationService');
+const accounts = require('../services/accountPasswords');
 
 let srv;
 beforeAll(async () => {
@@ -176,19 +176,16 @@ describe('a place', () => {
   it('120 sign-ins at once with the right password: a full line is no try, says the same about every address, and locks nobody', async () => {
     fake.reset(seed());
     const lockout = require('../utils/accountLockout');
-    const looked = jest.spyOn(lockout, 'isAccountLocked');
-    const counted = jest.spyOn(lockout, 'recordFailedAttempt');
+    const counted = jest.spyOn(lockout, 'begin'); // every try, before its password is looked at (story 5.10)
     const place = PLACES['sign-in of a client'];
     const unknown = { ...place, body: () => ({ email: 'nobody@password.test', password: 'Not-the-1-password' }) };
-    const out = await Promise.all(Array.from({ length: 120 }, (_, i) => ask(request, srv, i % 4 === 3 ? unknown : place).then((r) => [i % 4 === 3, r.status, r.body.code])));
+    const out = await Promise.all(Array.from({ length: 120 }, (_, i) => ask(request, srv, i % 4 === 3 ? unknown : place, i % 30).then((r) => [i % 4 === 3, r.status, r.body.code])));
     const of = (who, status) => out.filter(([u, s]) => u === who && s === status).length;
-    expect(of(false, 200) + of(false, 503)).toBe(90);
+    expect(of(false, 200) + of(false, 503)).toBe(90); // of 30 people: five passwords at once are the most for one account
     expect(of(true, 401) + of(true, 429) + of(true, 503)).toBe(30); // 429: five wrong tries lock an address, as before
     expect(of(false, 503)).toBeGreaterThan(0);
     expect(of(true, 503)).toBeGreaterThan(0);
-    expect(looked.mock.calls.length).toBe(out.filter(([, s]) => s !== 503).length); // who found no place was not even looked up
-    expect(counted.mock.calls.length).toBe(of(true, 401));
-    looked.mockRestore();
+    expect(counted.mock.calls.length).toBe(out.filter(([, s]) => s !== 503).length); // who found no place was not even counted
     counted.mockRestore();
     expect((await ask(request, srv, place)).status).toBe(200);
     expect(free()).toBe(32);
@@ -201,12 +198,11 @@ describe('a full line', () => {
     const stored = bcrypt.hashSync('a', 4);
     [busy] = (await settled(Array.from({ length: 40 }, () => passwords.compare('a', stored)))).filter((o) => o.error).map((o) => o.error);
   });
-  afterEach(() => ['hash', 'compare', 'verifyOTP'].forEach((m) => [passwords, otp].forEach((o) => o[m]?.mockRestore?.())));
+  afterEach(() => ['hash', 'compare', 'check'].forEach((m) => passwords[m].mockRestore?.()));
 
   it.each(Object.entries(PLACES))('%s: 503, to try again, and nothing is stored', async (_, place) => {
     fake.reset(seed(place));
-    jest.spyOn(otp, 'verifyOTP').mockResolvedValue({ success: true });
-    const work = jest.spyOn(passwords, place.checks ? 'compare' : 'hash').mockRejectedValue(busy);
+    const work = jest.spyOn(passwords, place.checks || 'hash').mockRejectedValue(busy);
     const before = fake.rows('users').concat(fake.rows('psychologists')).map((r) => [r.id, r.password_hash, r.private_note_password_hash]);
     const res = await ask(request, srv, place);
     expect(work).toHaveBeenCalled();
@@ -215,24 +211,61 @@ describe('a full line', () => {
     expect(fake.rows('users').concat(fake.rows('psychologists')).map((r) => [r.id, r.password_hash, r.private_note_password_hash])).toEqual(before);
   });
 
+  /** Asks while the line is really full: each password that is done is followed by another. */
+  async function whileFull(...places) {
+    let full = true;
+    const stored = bcrypt.hashSync('a', 9);
+    const one = () => passwords.compare('a', stored).then(() => (full ? one() : null));
+    const line = Array.from({ length: passwords.AT_ONCE + passwords.WAITING }, one);
+    const all = [];
+    for (const place of places) all.push(await ask(request, srv, place)); // eslint-disable-line no-await-in-loop
+    full = false;
+    await Promise.all(line);
+    return places.length > 1 ? all : all[0];
+  }
+
+  it('the answer has the three fields that the pages of koott-f look for', () => {
+    // Made here in full: the server adds `success` to an error that lacks it, and pages are not to depend on that.
+    const res = { set: jest.fn(() => res), status: jest.fn(() => res), json: jest.fn() };
+    expect(passwords.answeredBusy(busy, res)).toBe(true);
+    expect(res.json).toHaveBeenCalledWith({ success: false, message: expect.stringMatching(/./), code: 'PASSWORDS_BUSY' });
+    expect(passwords.answeredBusy(new Error('x'), res)).toBe(false);
+  });
+
   it('a reset does not use up the code that came by email', async () => {
     fake.reset(seed());
-    const verify = jest.spyOn(otp, 'verifyOTP').mockResolvedValue({ success: true });
-    const taken = Array.from({ length: 32 }, () => passwords.takePlace());
-    const res = await ask(request, srv, PLACES['password reset with a code']);
-    expect(res.status).toBe(503);
-    expect(verify).not.toHaveBeenCalled();
-    taken.forEach((p) => p.give());
+    expect((await whileFull(PLACES['password reset with a code'])).status).toBe(503);
+    expect(fake.rows('email_verifications').map((r) => r.attempts || 0).filter(Boolean)).toEqual([]);
+  });
+
+  it.each(['sign-in of a client', 'sign-in with a wrong password', 'password change', 'notes password: reset'])('%s: is not counted as a try', async (name) => {
+    fake.reset(seed());
+    expect((await whileFull(PLACES[name])).status).toBe(503);
+    expect(fake.rows('sign_in_limits')).toEqual([]);
+  });
+
+  it('a sign-in and a reset get the same 503 whether there is an account or not, and none gets another answer', async () => {
+    fake.reset(seed());
+    const as = (place, more) => ({ ...place, body: (i) => ({ ...place.body(i), ...more }) });
+    const signIn = PLACES['sign-in of a client'];
+    const reset = PLACES['password reset with a code'];
+    const answers = await whileFull(signIn, PLACES['sign-in of a therapist'], as(signIn, { password: 'Not-the-1-password' }), as(signIn, { email: 'nobody@password.test' }),
+      reset, as(reset, { otp: '000000' }), as(reset, { email: 'nobody@password.test' }));
+    const seen = answers.map((r) => [r.status, r.headers['retry-after'], r.text]);
+    expect(seen[0].slice(0, 2)).toEqual([503, '5']);
+    seen.forEach((one) => expect(one).toEqual(seen[0]));
   });
 
   it.each(['password change', 'password reset with a code', 'notes password: change', 'notes password: reset', 'sign-in of a therapist'])('%s: once it has its place, a line that fills up does not stop it', async (name) => {
     fake.reset(seed(PLACES[name]));
     const others = [];
-    const real = { takePlace: passwords.takePlace, compare: passwords.compare };
+    const real = { takePlace: passwords.takePlace, compare: passwords.compare, check: passwords.check };
     const fill = () => { try { for (;;) others.push(real.takePlace()); } catch (_) { /* full */ } };
-    jest.spyOn(otp, 'verifyOTP').mockImplementation(async () => { fill(); return { success: true }; });
-    jest.spyOn(passwords, 'compare').mockImplementation((...a) => { fill(); return real.compare(...a); });
+    const realCode = accounts.rightCode;
+    const rightCode = jest.spyOn(accounts, 'rightCode').mockImplementation(async (...a) => { fill(); return realCode(...a); });
+    for (const work of ['compare', 'check']) jest.spyOn(passwords, work).mockImplementation((...a) => { fill(); return real[work](...a); });
     const res = await ask(request, srv, PLACES[name]);
+    rightCode.mockRestore();
     others.forEach((p) => p.give());
     expect([res.status, others.length]).toEqual([200, 31]);
   });
@@ -244,7 +277,7 @@ describe('one place', () => {
   const direct = (file, lines) => lines.flatMap((l, i) => (/(?:require|import)\b.*['"]bcrypt(?:js)?['"]/.test(l) && file !== 'utils/passwordWorker.js' ? [`${file}:${i + 1}`] : []));
   /** Calls in a request's handler whose own catch does not answer a full line. */
   const unanswered = (file, lines) => lines.flatMap((l, i) => {
-    if (!/\b(?:hashPassword|comparePassword|passwordHash\.(?:hash|compare))\(/.test(l) || !/^(?:controllers|routes)\//.test(file)) return [];
+    if (!/\b(?:hashPassword|comparePassword|passwordHash\.(?:hash|compare)|passwords\.(?:checkPassword|setPassword)|await setByStaff)\(/.test(l) || !/^(?:controllers|routes)\//.test(file)) return [];
     const end = lines.findIndex((x, at) => at > i && /^ {2}\} catch \(/.test(x));
     return end !== -1 && /answeredBusy\(/.test(lines[end + 1]) ? [] : [`${file}:${i + 1}`];
   });

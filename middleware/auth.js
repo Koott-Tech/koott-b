@@ -176,6 +176,18 @@ const verifyToken = async (req, res, next) => {
 
     debugAuth({ userId, found: !!user }, 'User lookup');
 
+    // A client from before, with a client row and no login row: signs in with that row's own id
+    // (controllers/authController login). A row that has a login is reached through the login.
+    if (!user && decoded.role === 'client') {
+      const { data: clientOnly } = await authLookup('clients', (cols) =>
+        supabaseAdmin.from('clients').select(cols).eq('id', userId).is('user_id', null).maybeSingle());
+      if (clientOnly) {
+        req.user = withoutPasswordHash({ ...clientOnly, role: 'client', client_id: clientOnly.id });
+        globalCache.set(cacheKey, req.user, AUTH_USER_TTL_MS);
+        return next();
+      }
+    }
+
     if (userError || !user) {
       logger.warn({ event: 'auth.user-not-found', userId, code: userError && userError.code }, 'Session user not found');
       return res.status(401).json({ 
@@ -302,7 +314,7 @@ const rememberSignedIn = (token, reqUser) => {
     if (!token || !reqUser?.id || reqUser.role === 'client') return;
     const tokenHash = tokenRevocationService.hashToken(token);
     globalCache.set(`token_ok:${tokenHash}`, true, AUTH_USER_TTL_MS);
-    globalCache.set(`user_ok:${reqUser.id}`, true, AUTH_USER_TTL_MS);
+    globalCache.set(`user_ok:${reqUser.id}`, true, tokenRevocationService.CUTOFF_CHECK_TTL_MS);
     globalCache.set(`auth_user:${reqUser.id}`, withoutPasswordHash(reqUser), AUTH_USER_TTL_MS);
   } catch (_) { /* a cache miss just means the normal first-request lookup */ }
 };

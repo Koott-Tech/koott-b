@@ -228,24 +228,18 @@ async function createAccount({
 
   // Random password: they sign in with their number (or "Forgot password") later.
   const password = makePassword();
-  const { data: user, error: userError } = await supabaseAdmin
-    .from('users')
-    .insert({
-      email: cleanEmail,
-      password_hash: await hashPassword(password),
-      role: 'client',
-      name: cleanName,
-      phone_number: phone
-    })
-    .select()
-    .single();
-  if (userError) {
-    if (userError.code === '23505') {
-      saveLead(phone, { ...leadDetails, status: 'details' });
-      return { conflict: 'email' };
-    }
-    throw new Error(`Failed to create user: ${userError.message}`);
+  const { row: user, taken, error: userError } = await require('../services/accountPasswords').makeLogin('users', {
+    email: cleanEmail,
+    password_hash: await hashPassword(password),
+    role: 'client',
+    name: cleanName,
+    phone_number: phone
+  }, { ownWay: true });
+  if (taken) {
+    saveLead(phone, { ...leadDetails, status: 'details' });
+    return { conflict: 'email' };
   }
+  if (userError) throw new Error(`Failed to create user: ${userError.message}`);
 
   const row = {
     user_id: user.id,

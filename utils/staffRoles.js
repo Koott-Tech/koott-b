@@ -31,6 +31,13 @@ const personOf = (user) => (user?.role === 'psychologist'
   ? { type: 'psychologist', id: user.id }
   : { type: 'user', id: user?.id });
 
+/**
+ * Whose login may this person change (new password, new email)? The superadmin's only the
+ * superadmin, an admin's only Admin, a therapist's only HR and Admin (story 5.10).
+ */
+const rolesInReach = (user) => ['client', 'psychologist', ...STAFF_USER_ROLES].filter((role) => user?.role === 'superadmin'
+  || (role !== 'superadmin' && (user?.role === 'admin' || (role !== 'admin' && (role !== 'psychologist' || user?.role === 'hr')))));
+
 /** Express middleware: only these roles (admins always pass). */
 const allowRoles = (...roles) => (req, res, next) => {
   const role = req.user?.role;
@@ -170,6 +177,6 @@ async function clientsOnly(req, res, next) {
 module.exports = {
   clientsOnly,
   ADMINS, STAFF_USER_ROLES, ONBOARDABLE_ROLES, ROLE_LABEL, DASHBOARD_BY_ROLE,
-  isAdmin, isStaff, personOf, allowRoles, requireStaffMember, adminRouteGate, UUID_RE,
+  isAdmin, rolesInReach, isStaff, personOf, allowRoles, requireStaffMember, adminRouteGate, UUID_RE,
   ADMIN_ROUTE_RULES, adminAreas, roleAccess,
 };

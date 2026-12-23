@@ -89,6 +89,10 @@ const LIST = [
   // user (scope 'all': logout everywhere, password change, password reset); details name the
   // reason and scope, never a token
   ['SESSIONS_REVOKED', 'SESSIONS_REVOKED', C.SIGN_IN],
+  // staff gave an account a new password, or changed the email it signs in with (story 5.10);
+  // details name the kind of account, never the password or the address
+  ['ACCOUNT_PASSWORD_SET_BY_STAFF', 'ACCOUNT_PASSWORD_SET_BY_STAFF', C.SIGN_IN],
+  ['ACCOUNT_EMAIL_CHANGED_BY_STAFF', 'ACCOUNT_EMAIL_CHANGED_BY_STAFF', C.SIGN_IN],
   // the company Google (Meet) account connected or changed: an admin connected the company
   // Meet or calendar account (routes/oauth.js, story 10.1); details name the account, never a token
   ['COMPANY_GOOGLE_ACCOUNT_CONNECTED', 'COMPANY_GOOGLE_ACCOUNT_CONNECTED', C.SIGN_IN],

@@ -158,6 +158,7 @@ temp_key.txt
 !supabase/migrations/*.sql
 !deploy/local-aws/compare/schema.sql
 !scripts/finance-check/amounts-too-high.sql
+!scripts/known-passwords/tied-logins.sql
 
 # Scraped Wix content used once by scripts/importWixContent.js (~2.3 MB) — local only
 scripts/wix-import-data/*.json

@@ -27,11 +27,6 @@ jest.mock('../utils/leads', () => stub());
 jest.mock('../analytics/analytics.service', () => stub());
 const mockSendOtp = jest.fn(async () => ({ success: true }));
 jest.mock('../utils/interaktService', () => ({ sendOtp: (...a) => mockSendOtp(...a) }));
-jest.mock('../utils/emailVerificationService', () => ({
-  sendOTP: async () => ({ success: true }),
-  verifyOTP: async () => ({ success: true }),
-}));
-
 const request = require('supertest');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
@@ -372,6 +367,10 @@ describe('requirement 4: logout, password change and reset revoke on the server'
     const b = journey.sessionFrom(await login());
     expect((await profileByCookie(a)).status).toBe(200);
 
+    fake.reset({
+      ...Object.fromEntries(['users', 'clients', 'psychologists', 'revoked_users'].map((t) => [t, fake.rows(t)])),
+      email_verifications: [{ id: '1', email: EMAIL, verification_type: 'password_reset', is_verified: false, attempts: 0, otp_hash: require('../utils/emailVerificationService').hashOTP(EMAIL, '123456'), expires_at: new Date(Date.now() + 600000).toISOString() }],
+    });
     const res = await request(app).post('/api/auth/reset-password').send({ email: EMAIL, otp: '123456', newPassword: NEW_PASSWORD });
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ success: true, message: 'Password reset successfully' });

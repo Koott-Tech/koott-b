@@ -2065,6 +2065,15 @@ const getClientSessionHistory = async (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────────
 const passwordHash = require('../utils/passwordHash');
 const { answeredBusy } = passwordHash;
+const passwords = require('../services/accountPasswords');
+const limits = require('../utils/accountLockout');
+
+/** A password on the list of those koott-b does not accept is no new one, also not for the private notes (story 5.10). */
+async function tooCommon(psychologistId, password) {
+  const account = await passwords.accountById('psychologists', psychologistId);
+  return Boolean(account) && passwords.madeByRule(account, password);
+}
+const TOO_COMMON = (res) => res.status(400).json(errorResponse('Password is too common. Please choose a more unique password'));
 
 // Column may not exist yet — wrap reads so we return a clear message.
 async function fetchPsychologistPasswordRow(psychologistId) {
@@ -2111,6 +2120,7 @@ const setupPrivateNotePassword = async (req, res) => {
     if (row.private_note_password_hash) {
       return res.status(400).json(errorResponse('Password already set. Use change endpoint.'));
     }
+    if (await tooCommon(psychologistId, password)) return TOO_COMMON(res);
     const hash = await passwordHash.hash(password);
     const { error: updErr } = await supabaseAdmin
       .from('psychologists')
@@ -2146,6 +2156,7 @@ const changePrivateNotePassword = async (req, res) => {
     if (!ok) {
       return res.status(400).json(errorResponse('Current password is incorrect'));
     }
+    if (await tooCommon(psychologistId, newPassword)) return TOO_COMMON(res);
     const hash = await passwordHash.hash(newPassword, place);
     const { error: updErr } = await supabaseAdmin
       .from('psychologists')
@@ -2241,19 +2252,24 @@ const resetPrivateNotePassword = async (req, res) => {
     if (newPassword.length < 6) {
       return res.status(400).json(errorResponse('New password must be at least 6 characters'));
     }
-    const { data: row, error } = await supabaseAdmin
-      .from('psychologists')
-      .select('id, password_hash')
-      .eq('id', psychologistId)
-      .single();
-    if (error || !row) {
+    const account = await passwords.accountById('psychologists', psychologistId);
+    if (!account) {
       return res.status(404).json(errorResponse('Therapist not found'));
     }
-    const place = passwordHash.takePlace(res); // for both passwords
-    const ok = await passwordHash.compare(loginPassword, row.password_hash || '', place);
-    if (!ok) {
+    // The login password, so its limits and its refusal of a known password (story 5.10).
+    const place = passwordHash.takePlace(res); // first: a full line is no wrong password, and not counted
+    const limitKey = limits.changeKey(psychologistId);
+    const limit = await limits.begin(limitKey);
+    if (limit.blocked) {
+      return res.status(429).json(errorResponse(`Too many wrong passwords. Please try again in ${limits.minutesUntil(limit.until)} minute(s).`, null, 429));
+    }
+    const check = await passwords.checkPassword(account, loginPassword, place);
+    if (check.known) passwords.afterAnswer(res, () => passwords.refusedKnownPassword(account));
+    if (!check.ok) {
       return res.status(400).json(errorResponse('Login password is incorrect'));
     }
+    limits.succeeded(limitKey);
+    if (await passwords.madeByRule(account, newPassword)) return TOO_COMMON(res);
     const hash = await passwordHash.hash(newPassword, place);
     const { error: updErr } = await supabaseAdmin
       .from('psychologists')

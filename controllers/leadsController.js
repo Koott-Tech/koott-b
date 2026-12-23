@@ -258,11 +258,12 @@ async function convertLead(req, res) {
     if (!clientId) {
       if (!lead.email) return fail(res, 400, 'Add the lead\'s email first — a client login needs one.');
       const password = makePassword();
-      const { data: user, error: uErr } = await supabaseAdmin.from('users').insert({
+      const { row: user, taken, error: uErr } = await require('../services/accountPasswords').makeLogin('users', {
         email: lead.email.toLowerCase(), password_hash: await hashPassword(password), role: 'client',
         name: lead.name || lead.email, phone_number: lead.phone || null,
-      }).select('id').single();
-      if (uErr) return uErr.code === '23505' ? fail(res, 409, 'That email already has a login.') : handle(res, uErr, 'create the client');
+      }, { ownWay: true });
+      if (taken) return fail(res, 409, 'That email already has a login.');
+      if (uErr) return handle(res, uErr, 'create the client');
       const { data: client, error: cErr } = await supabaseAdmin.from('clients').insert({
         user_id: user.id, first_name: lead.name || '', last_name: '', email: lead.email.toLowerCase(),
         phone_number: lead.phone || null, child_name: 'Pending', child_age: 1,

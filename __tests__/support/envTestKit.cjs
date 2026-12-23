@@ -29,6 +29,7 @@ function runtimeFiles(dir = ROOT, out = []) {
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
 const REQUIRED_OK = Object.freeze({
+  KNOWN_PASSWORD_RULES: '["example:{email}"]', // required on staging and production (story 5.10)
   NODE_ENV: 'test',
   SUPABASE_URL: 'http://127.0.0.1:54321',
   SUPABASE_ANON_KEY: 'anon-fake-value-1',

@@ -211,10 +211,17 @@ class EmailVerificationService {
         };
       }
 
-      await supabaseAdmin
+      // The try is counted before the code is looked at, and only by the one who read this count:
+      // many tries at the same moment must not pass as one (story 5.10).
+      const { data: counted } = await supabaseAdmin
         .from('email_verifications')
         .update({ attempts: attempts + 1 })
-        .eq('id', verification.id);
+        .eq('id', verification.id)
+        .eq('attempts', attempts)
+        .select('id');
+      if (!counted || !counted.length) {
+        return { success: false, message: 'Invalid or expired OTP', error: 'INVALID_OTP' };
+      }
 
       if (!sameHash(verification.otp_hash, this.hashOTP(email, String(otp || '').trim()))) {
         return {

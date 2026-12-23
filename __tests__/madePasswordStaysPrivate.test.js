@@ -96,16 +96,16 @@ it('a lead that becomes a client', async () => {
 });
 
 it.each([
-  ['therapist, not saved', 'psychologists', () => asAdmin('/api/admin/psychologists', THERAPIST)],
+  ['therapist, not saved', 'rpc:make_login', () => asAdmin('/api/admin/psychologists', THERAPIST)],
   ['therapist, the price not saved', 'packages', () => asAdmin('/api/admin/psychologists', THERAPIST)],
-  ['colleague, not saved', 'users', () => asAdmin('/api/people/onboard', COLLEAGUE)],
+  ['colleague, not saved', 'rpc:make_login', () => asAdmin('/api/people/onboard', COLLEAGUE)],
   ['colleague, the task not saved', 'tasks', () => asAdmin('/api/people/onboard', COLLEAGUE)],
-  ['lead, the login not saved', 'users', () => asAdmin(`/api/leads/${LEAD}/convert`, {})],
+  ['lead, the login not saved', 'rpc:make_login', () => asAdmin(`/api/leads/${LEAD}/convert`, {})],
   ['lead, the client not saved', 'clients', () => asAdmin(`/api/leads/${LEAD}/convert`, {})],
-  ['booking, the login not saved', 'users', () => account().catch((e) => ({ status: 500, text: util.inspect(e) }))],
+  ['booking, the login not saved', 'rpc:make_login', () => account().catch((e) => ({ status: 500, text: util.inspect(e) }))],
   ['booking, the client not saved', 'clients', () => account().catch((e) => ({ status: 500, text: util.inspect(e) }))],
 ])('%s: the error shows no password', async (_, table, run) => {
-  fake.failNext(table, 'insert', boom);
+  fake.failNext(table, table.startsWith('rpc:') ? 'rpc' : 'insert', boom);
   const res = await run();
   const password = await expectPrivate();
   expect(res.status).toBe(500);

@@ -6,7 +6,7 @@
  * uses: select / insert / update / upsert / delete, the eq / neq / in / is / gt / gte / lt /
  * lte / not / match filters, order, limit, range, single, maybeSingle and count. Embedded
  * selects ("user:users(email)") are resolved by the <alias>_id or <table>_id column.
- * Anything it does not model (or, ilike, contains) is accepted and ignored; rpc runs the SQL
+ * Anything it does not model (or, contains) is accepted and ignored; rpc runs the SQL
  * functions in RPC below and ignores any other.
  *
  * Kept as .cjs so jest's testMatch (**\/__tests__/**\/*.js) does not run it as a suite.
@@ -178,19 +178,22 @@ const TESTS = {
   lt: (v, x) => cmp(v, x) < 0,
   lte: (v, x) => cmp(v, x) <= 0,
   like: (v, x) => v != null && String(v).startsWith(String(x).slice(0, -1)),
+  // As PostgREST: % and * are anything, _ is one character, a backslash takes the next one as it is.
+  ilike: (v, x) => v != null && new RegExp(`^${String(x).replace(/\\(.)|[\s\S]/g, (c, plain) => (
+    plain === undefined && '%*'.includes(c) ? '[\\s\\S]*' : plain === undefined && c === '_' ? '[\\s\\S]' : (plain || c).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))}$`, 'i').test(String(v)),
 };
 
 function builder(name) {
   const st = { op: 'select', filters: [], select: null, returning: false, payload: null, mode: null, order: null, limit: null, count: null, onConflict: null };
   const q = {};
   const filter = (kind) => (col, val) => { st.filters.push({ kind, col, val }); return q; };
-  ['eq', 'neq', 'in', 'is', 'gt', 'gte', 'lt', 'lte'].forEach((k) => { q[k] = filter(k); });
+  ['eq', 'neq', 'in', 'is', 'gt', 'gte', 'lt', 'lte', 'ilike'].forEach((k) => { q[k] = filter(k); });
   q.not = (col, op, val) => { st.filters.push({ kind: 'not', col, op, val }); return q; };
   q.match = (obj) => { Object.entries(obj).forEach(([c, v]) => st.filters.push({ kind: 'eq', col: c, val: v })); return q; };
   q.filter = (col, op, val) => { if (TESTS[op]) st.filters.push({ kind: op, col, val }); return q; };
   // Of `like` only 'the start%', which is what the code asks for (the email task, story 5.9).
   q.like = (col, val) => (/^[^%_]*(_[^%_]*)*%$/.test(val) ? filter('like')(col, val) : q);
-  ['or', 'ilike', 'contains', 'overlaps', 'textSearch', 'abortSignal', 'returns'].forEach((k) => { q[k] = () => q; });
+  ['or', 'contains', 'overlaps', 'textSearch', 'abortSignal', 'returns'].forEach((k) => { q[k] = () => q; });
   q.select = (cols, opts) => {
     if (st.op === 'select') st.select = cols; else { st.returning = true; st.select = cols; }
     if (opts?.count) st.count = opts.count;
@@ -318,6 +321,157 @@ const RPC = {
     return true;
   },
 };
+
+// 0065_known_passwords_and_sign_in_limits.sql. These say the same as the
+// SQL for the plain cases; locks and rollback are Postgres's own and are not modelled.
+const sameEmail = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+const dropRows = (name, gone) => { tables[name] = table(name).filter((r) => !gone(r)); };
+const endSignIns = (ids, reason, cutoff) => {
+  dropRows('revoked_users', (r) => ids.includes(r.user_id) && r.created_at <= cutoff);
+  ids.forEach((id) => table('revoked_users').push({
+    id: crypto.randomUUID(), user_id: id, reason, created_at: cutoff, expires_at: new Date(Date.parse(cutoff) + 30 * 86400000).toISOString(),
+  }));
+};
+const endCodes = (emails) => dropRows('email_verifications', (r) => r.verification_type === 'password_reset' && !r.is_verified && emails.some((e) => e && sameEmail(e, r.email)));
+const resetCodes = (email) => table('email_verifications').filter((r) => r.verification_type === 'password_reset' && !r.is_verified && sameEmail(r.email, email));
+const laterOf = (cutoff) => Math.max(Date.parse(cutoff), Date.now());
+const rowOfKind = (r) => table(r.kind).find((x) => x.id === r.row_id);
+const signInRows = (name, id, everyLinked) => {
+  const plain = (email) => String(email || '').trim().toLowerCase();
+  const of = (kind) => (r) => ({ kind, row_id: r.id, email: plain(r.email), role: kind === 'users' ? r.role || '' : kind === 'clients' ? 'client' : 'psychologist', user_id: r.user_id });
+  const logins = [...table('users').map(of('users')), ...table('psychologists').map(of('psychologists'))];
+  const own = [...logins, ...(name === 'clients' ? table('clients').map(of('clients')) : [])].find((r) => r.kind === name && r.row_id === id);
+  if (!own) return [];
+  const linked = logins.filter((l) => (own.kind === 'psychologists' && l.kind === 'users' && l.row_id === own.user_id) || (own.kind === 'users' && l.kind === 'psychologists' && l.user_id === own.row_id))
+    .filter((l) => everyLinked || l.email === own.email || (l.kind === 'users' ? l : own).role === 'psychologist');
+  const alike = logins.filter((l) => own.email && l.email === own.email && l !== own && !linked.includes(l));
+  return [...[own, ...linked].map((r) => ({ ...r, gets: true })), ...alike.map((r) => ({ ...r, gets: false }))];
+};
+const emailHolder = (email, but = [], sameTherapist = true) => {
+  const key = (e) => { const plain = String(e || '').trim().toLowerCase(); return plain.endsWith('@gmail.com') ? `${plain.slice(0, -10).replace(/\./g, '')}@gmail.com` : plain; };
+  return ['psychologists', 'users', 'clients'].find((n) => table(n).some((r) => key(r.email) === key(email) && !but.includes(r.id)
+    && (sameTherapist || n !== 'psychologists' || !sameEmail(r.email, email))
+    && (n !== 'clients' || (!r.user_id && r.password_hash)))) || null;
+};
+const takeTry = (key, max, ms, slide) => {
+  const now = Date.now();
+  let row = table('sign_in_limits').find((r) => r.key === key);
+  if (!row) table('sign_in_limits').push(row = { key, tries: 0, until: 0 });
+  const over = Date.parse(row.until) <= now || !row.until;
+  if (over || (slide && row.tries < max)) row.until = new Date(now + ms).toISOString();
+  row.tries = over ? 1 : Math.min(row.tries + 1, max + 1);
+  return row.tries > max ? row.until : null;
+};
+Object.assign(RPC, {
+  sign_in_try: (a) => {
+    const address = a.p_address ? takeTry(a.p_address, a.p_address_max, a.p_address_ms, false) : null;
+    if (address) return { blocked: 'address', until: address };
+    const until = takeTry(a.p_account, a.p_account_max, a.p_account_ms, true);
+    return until ? { blocked: 'account', until } : { blocked: null };
+  },
+  sign_in_ok: (a) => {
+    dropRows('sign_in_limits', (r) => r.key === a.p_account);
+    const row = table('sign_in_limits').find((r) => r.key === a.p_address);
+    if (row) row.tries = Math.max(row.tries - 1, 0);
+    return null;
+  },
+  close_known_password: (a) => {
+    const row = table(a.p_table).find((r) => TESTS.eq(r.id, a.p_id) && r.password_hash && r.password_hash === a.p_expected);
+    if (!row) return false;
+    row.password_hash = a.p_closed;
+    endSignIns([row.id], 'known_password', a.p_cutoff);
+    endCodes([row.email]);
+    dropRows('password_links', (r) => r.account_id === row.id);
+    return true;
+  },
+  claim_password_help: (a) => {
+    const account = `${a.p_table}:${a.p_id}`;
+    const sent = table('password_help_sent').find((r) => r.account === account);
+    if (sent && Date.parse(sent.sent_at) > Date.now() - 86400000) return false;
+    dropRows('password_help_sent', (r) => r.account === account);
+    table('password_help_sent').push({ account, sent_at: new Date().toISOString() });
+    table('password_links').push({ token_hash: a.p_link, account_table: a.p_table, account_id: a.p_id, expires_at: a.p_expires });
+    return true;
+  },
+  sign_in_rows: (a) => signInRows(a.p_table, a.p_id, a.p_all),
+  password_unchanged: (a) => {
+    const row = table(a.p_table).find((r) => TESTS.eq(r.id, a.p_id));
+    return Boolean(row && a.p_hash && row.password_hash === a.p_hash);
+  },
+  set_account_password: (a) => {
+    let [name, id] = [a.p_table, a.p_id];
+    if (a.p_link) {
+      const link = table('password_links').find((r) => r.token_hash === a.p_link && Date.parse(r.expires_at) > Date.now());
+      if (!link) return { ok: false, reason: 'link' };
+      [name, id] = [link.account_table, link.account_id];
+    }
+    const row = table(name).find((r) => TESTS.eq(r.id, id));
+    if (!row) return { ok: false, reason: 'not_found' };
+    if (a.p_check && (row.password_hash || null) !== (a.p_expected || null)) return { ok: false, reason: 'changed' };
+    if (a.p_code && !resetCodes(row.email).some((c) => c.otp_hash === a.p_code && Date.parse(c.expires_at) > Date.now())) return { ok: false, reason: 'code' };
+    const found = signInRows(name, id, Boolean(a.p_roles)).filter((r) => r.kind !== 'clients');
+    if (a.p_roles && found.some((r) => !a.p_roles.includes(r.role))) return { ok: false, reason: 'role' };
+    const old = table('clients').filter((r) => r !== row && r.password_hash && (found.some((u) => u.row_id === r.user_id) || (!r.user_id && sameEmail(r.email, row.email))));
+    found.forEach((f) => { rowOfKind(f).password_hash = f.gets ? a.p_hash : null; });
+    if (name === 'clients') row.password_hash = a.p_hash;
+    old.forEach((r) => { r.password_hash = null; });
+    const ids = [...found.map((f) => f.row_id), ...(name === 'clients' ? [row.id] : []), ...old.map((r) => r.id)];
+    const cutoff = laterOf(a.p_cutoff);
+    endSignIns(ids, a.p_reason, new Date(cutoff).toISOString());
+    endCodes([row.email, ...found.map((f) => f.email)]);
+    dropRows('password_links', (r) => ids.includes(r.account_id));
+    return { ok: true, ids, cutoff };
+  },
+  make_login: (a) => {
+    const taken = emailHolder(a.p_row.email, [], !a.p_own_way);
+    if (taken) return { ok: false, taken };
+    const row = { id: crypto.randomUUID(), created_at: new Date().toISOString(), ...(DEFAULTS[a.p_table] || {}), ...clone(a.p_row) };
+    table(a.p_table).push(row);
+    return { ok: true, row };
+  },
+  set_account_email: (a) => {
+    const all = signInRows(a.p_table, a.p_id, true);
+    const own = all.find((r) => r.kind === a.p_table && r.row_id === a.p_id);
+    if (!own) return { ok: false, reason: 'not_found' };
+    if (all.some((r) => !a.p_roles.includes(r.role))) return { ok: false, reason: 'role' };
+    const email = a.p_email.trim().toLowerCase();
+    if (emailHolder(email, all.map((x) => x.row_id))) return { ok: false, reason: 'taken' };
+    const mine = signInRows(a.p_table, a.p_id, false).filter((r) => r.gets);
+    const login = mine.find((r) => r.kind === 'users');
+    mine.filter((r) => r === own || r.row_id === own.row_id || (login && login.role === 'psychologist' && r.email === own.email)).forEach((r) => { rowOfKind(r).email = email; });
+    const ids = mine.map((r) => r.row_id);
+    const cutoff = laterOf(a.p_cutoff);
+    endSignIns(ids, 'email_changed_by_staff', new Date(cutoff).toISOString());
+    endCodes([own.email]);
+    dropRows('password_links', (r) => ids.includes(r.account_id));
+    return { ok: true, ids, cutoff };
+  },
+  claim_reset_email: (a) => {
+    const account = `${a.p_table}:${a.p_id}`;
+    const hourAgo = Date.now() - 3600000;
+    dropRows('password_reset_sent', (r) => Date.parse(r.sent_at) <= hourAgo);
+    const sent = table('password_reset_sent').filter((r) => r.account === account).length;
+    if (sent >= a.p_max_emails) return null;
+    table('password_reset_sent').push({ account, sent_at: new Date().toISOString() });
+    const tries = Math.max(0, ...resetCodes(a.p_email).filter((r) => Date.parse(r.expires_at) > hourAgo).map((r) => r.attempts || 0));
+    if (tries >= a.p_max_tries || sent === a.p_max_emails - 1) {
+      table('password_links').push({ token_hash: a.p_link, account_table: a.p_table, account_id: a.p_id, expires_at: a.p_link_expires });
+      return 'link';
+    }
+    endCodes([a.p_email]);
+    table('email_verifications').push({
+      id: crypto.randomUUID(), email: a.p_email, otp_hash: a.p_code, verification_type: 'password_reset', user_role: a.p_role, is_verified: false,
+      attempts: tries, expires_at: new Date(Date.now() + a.p_code_ms).toISOString(), created_at: new Date().toISOString(),
+    });
+    return 'code';
+  },
+  use_reset_code: (a) => {
+    const row = resetCodes(a.p_email).filter((r) => Date.parse(r.expires_at) > Date.now()).pop();
+    if (!row || (row.attempts || 0) >= a.p_max_tries) return false;
+    row.attempts = (row.attempts || 0) + 1;
+    return row.otp_hash === a.p_code;
+  },
+});
 
 async function rpc(fn, args = {}) {
   log.push({ table: `rpc:${fn}`, op: 'rpc', filters: [], payload: clone(args), select: null });

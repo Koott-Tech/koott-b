@@ -1,16 +1,16 @@
 // Removed unused supabase import - using supabaseAdmin inline where needed
 const { 
   hashPassword, 
-  comparePassword,
   successResponse,
   errorResponse
 } = require('../utils/helpers');
 const AUDIT = require('../utils/auditActions').A; // every audit action, one list (AD-20)
 const env = require('../config/env');
 const emailVerificationService = require('../utils/emailVerificationService');
-const accountLockoutService = require('../utils/accountLockout');
-const { validatePassword } = require('../utils/passwordPolicy');
 const { answeredBusy, takePlace } = require('../utils/passwordHash');
+const limits = require('../utils/accountLockout');
+const passwords = require('../services/accountPasswords');
+const { clientIp } = require('../utils/clientIp');
 const auditLogger = require('../utils/auditLogger');
 const sessionManager = require('../utils/sessionManager');
 // Every login sets the koott_session cookie; no answer body carries the token (story 10.2, AD-12).
@@ -119,10 +119,10 @@ const register = async (req, res) => {
     }
 
     // Validate password against policy
-    const passwordValidation = validatePassword(password);
-    if (!passwordValidation.valid) {
+    const passwordErrors = passwords.newPasswordErrors(password, [email]);
+    if (passwordErrors.length) {
       return res.status(400).json(
-        errorResponse('Password does not meet requirements', passwordValidation.errors)
+        errorResponse('Password does not meet requirements', passwordErrors)
       );
     }
 
@@ -139,27 +139,20 @@ const register = async (req, res) => {
       // Normalize email to lowercase and trim
       const normalizedEmail = email.toLowerCase().trim();
       
-      const { data: newUser, error: userError } = await supabaseAdmin
-        .from('users')
-        .insert({
-          email: normalizedEmail,
-          password_hash: hashedPassword,
-          role: 'client',
-          created_at: new Date().toISOString()
-        })
-        .select()
-        .single();
+      const { row: newUser, taken, error: userError } = await passwords.makeLogin('users', {
+        email: normalizedEmail,
+        password_hash: hashedPassword,
+        role: 'client',
+        created_at: new Date().toISOString()
+      }, { ownWay: true });
+      if (taken) {
+        return res.status(400).json(
+          errorResponse('An account with this email already exists. Please login instead.')
+        );
+      }
 
       if (userError) {
         console.error('Error creating user:', userError);
-        
-        // Check if it's a unique constraint violation (duplicate email)
-        if (userError.code === '23505' || userError.message?.includes('duplicate') || userError.message?.includes('unique')) {
-          return res.status(400).json(
-            errorResponse('An account with this email already exists. Please login instead.')
-          );
-        }
-        
         return res.status(500).json(
           errorResponse(`Failed to create user account`)
         );
@@ -543,436 +536,119 @@ const googleLogin = async (req, res) => {
 /** The one answer to a token that does not verify (story 10.1, requirement 3). */
 const GOOGLE_SIGN_IN_REFUSED = 'Google sign-in could not be verified. Please try again.';
 
-// Helper function to find user with flexible Gmail dot handling
-const findUserWithFlexibleEmail = async (table, email) => {
-  // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
-  const { supabaseAdmin } = require('../config/supabase');
-  
-  // First try exact match (case-insensitive)
-  let { data, error } = await supabaseAdmin
-    .from(table)
-    .select('*')
-    .ilike('email', email)
-    .single();
-  
-  if (data && !error) {
-    return { data, error };
-  }
-  
-  // If Gmail and no exact match, try without dots
-  if (email.includes('@gmail.com')) {
-    const [localPart, domain] = email.split('@');
-    const emailWithoutDots = localPart.replace(/\./g, '') + '@' + domain;
-    
-    const { data: dataWithoutDots, error: errorWithoutDots } = await supabaseAdmin
-      .from(table)
-      .select('*')
-      .ilike('email', emailWithoutDots)
-      .single();
-    
-    if (dataWithoutDots && !errorWithoutDots) {
-      return { data: dataWithoutDots, error: errorWithoutDots };
-    }
-  }
-  
-  // If Gmail and no match without dots, try with dots added
-  if (email.includes('@gmail.com')) {
-    const [localPart, domain] = email.split('@');
-    // Try common dot patterns
-    const dotPatterns = [
-      localPart.charAt(0) + '.' + localPart.slice(1), // first char + dot + rest
-      localPart.slice(0, -1) + '.' + localPart.slice(-1), // rest + dot + last char
-    ];
-    
-    for (const dotPattern of dotPatterns) {
-      const emailWithDots = dotPattern + '@' + domain;
-      const { data: dataWithDots, error: errorWithDots } = await supabaseAdmin
-        .from(table)
-        .select('*')
-        .ilike('email', emailWithDots)
-        .single();
-      
-      if (dataWithDots && !errorWithDots) {
-        return { data: dataWithDots, error: errorWithDots };
-      }
-    }
-  }
-  
-  return { data: null, error: { message: 'User not found' } };
-};
+const TOO_MANY_WRONG = (until) => `Account temporarily locked due to too many failed login attempts. Please try again in ${limits.minutesUntil(until)} minute(s).`;
 
-// User login
+/**
+ * POST /api/auth/login. One path for every refusal (story 5.10): a wrong password, one koott-b
+ * does not accept, an account whose password was closed, one without a password and no account all do
+ * the same work and get the same answer. What only some of them need (closing the account, the help
+ * email) is done after the answer has gone out.
+ */
 const login = async (req, res) => {
   try {
-    let { email, password } = req.body;
-    if (typeof email === 'string') {
-      email = email.trim().toLowerCase();
-    }
-
-    // Before anything is looked up or counted: a full line is no try, and says nothing about the account.
-    const place = takePlace(res);
-
-    // Lockout status and the account lookups run together: one database round trip instead
-    // of three in a row (each ~0.3 s from far-off regions, so login took 2-5 s).
-    const [lockoutStatus, psychologistLookup, usersLookup] = await Promise.all([
-      accountLockoutService.isAccountLocked(email),
-      findUserWithFlexibleEmail('psychologists', email),
-      findUserWithFlexibleEmail('users', email),
-    ]);
-    // Check if account is locked (before attempting login)
-    if (lockoutStatus.locked) {
-      const minutesRemaining = Math.ceil((lockoutStatus.lockoutUntil.getTime() - Date.now()) / 60000);
-      return res.status(429).json(
-        errorResponse(
-          `Account temporarily locked due to too many failed login attempts. Please try again in ${minutesRemaining} minute(s).`,
-          null,
-          429
-        )
-      );
-    }
-
-    // First check if it's a psychologist with flexible email matching
-    const { data: psychologist, error: psychologistError } = psychologistLookup;
-
-    if (psychologist && !psychologistError) {
-      // Verify password for psychologist
-      const isValidPassword = await comparePassword(password, psychologist.password_hash, place);
-      if (!isValidPassword) {
-        // Record failed attempt
-        const ip = req.ip || req.connection.remoteAddress;
-        await accountLockoutService.recordFailedAttempt(email, ip);
-        
-        // Log failed login attempt
-        await auditLogger.logAction({
-          userId: null,
-          userEmail: email,
-          userRole: 'psychologist',
-          action: AUDIT.LOGIN_FAILED,
-          resource: 'authentication',
-          resourceId: psychologist.id,
-          endpoint: '/api/auth/login',
-          method: 'POST',
-          details: { reason: 'Invalid password', role: 'psychologist' },
-          ip: ip,
-          userAgent: req.headers['user-agent'] || 'Unknown'
-        }).catch(err => console.error('Error logging failed login:', err));
-        
-        return res.status(401).json(
-          errorResponse('Invalid email or password')
-        );
-      }
-
-      // Offboarded (HR → Offboard): the login is switched off.
-      if (psychologist.is_active === false) {
-        return res.status(401).json(errorResponse('This login has been switched off. Please contact Koott HR.'));
-      }
-
-      // Log successful login
-      const ip = req.ip || req.headers['x-forwarded-for'] || req.connection.remoteAddress;
-      auditLogger.logAction({
-        userId: psychologist.id,
-        userEmail: email,
-        userRole: 'psychologist',
-        action: AUDIT.LOGIN_SUCCESS,
-        resource: 'authentication',
-        resourceId: psychologist.id,
-        endpoint: '/api/auth/login',
-        method: 'POST',
-        details: { role: 'psychologist' },
-        ip: ip,
-        userAgent: req.headers['user-agent'] || 'Unknown'
-      }).catch(err => console.error('Error logging successful login:', err));
-
-      // Clear failed attempts on successful login
-      accountLockoutService.clearFailedAttempts(email).catch((err) => console.error('Error clearing failed attempts:', err)); // not awaited: bookkeeping
-
-      // Generate JWT token for psychologist
-      const token = issueSession(req, res, { userId: psychologist.id, role: 'psychologist' });
-      // Same req.user shape authenticateToken builds for a therapist.
-      require('../middleware/auth').rememberSignedIn(token, {
-        id: psychologist.id, email: psychologist.email, role: 'psychologist',
-        created_at: psychologist.created_at, updated_at: psychologist.updated_at,
-      });
-
-      // Create session (reuse ip variable from above)
-      // Session record in the background: no request needs it to exist (the auth middleware
-    // checks token revocation), so the reply doesn't wait for it.
-    sessionManager.createSession(psychologist.id, token, ip, req.headers['user-agent'] || 'Unknown').catch((sessionError) => {
-        auditLogger.logAction({
-          userId: psychologist.id,
-          userEmail: email,
-          userRole: 'psychologist',
-          action: AUDIT.SESSION_CREATION_FAILED,
-          resource: 'authentication',
-          resourceId: psychologist.id,
-          endpoint: '/api/auth/login',
-          method: 'POST',
-          details: { 
-            error: sessionError.message,
-            psychologistId: psychologist.id
-          },
-          ip: ip,
-          userAgent: req.headers['user-agent'] || 'Unknown'
-        }).catch(err => console.error('Error logging session creation failure:', err));
-    });
-
-      res.json(
-        successResponse({
-          user: {
-            id: psychologist.id,
-            email: psychologist.email,
-            role: 'psychologist',
-            profile_picture_url: null,
-            profile: require('../utils/helpers').withoutSecrets(psychologist)
-          }
-        }, 'Login successful')
-      );
-      return;
-    }
-
-    // If not a psychologist, check for clients or admin users
-    let user = null;
-    let userRole = null;
-    
-    // First check users table for new system clients (with user_id reference)
-    // This handles clients created via email/password or Google sign-in
-    let clientData = null;
-    const { data: userFromUsers, error: userFromUsersError } = usersLookup;
-
-    if (userFromUsers && !userFromUsersError && userFromUsers.role === 'client') {
-      // Found a client in users table (new system)
-      // Verify password
-      const isValidPassword = await comparePassword(password, userFromUsers.password_hash, place);
-      
-      if (isValidPassword) {
-        // Clear failed attempts on successful login
-        accountLockoutService.clearFailedAttempts(email).catch((err) => console.error('Error clearing failed attempts:', err)); // not awaited: bookkeeping
-        
-        // Now fetch the client profile
-        // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
-        const { supabaseAdmin } = require('../config/supabase');
-        const { data: clientProfile, error: clientProfileError } = await supabaseAdmin
-          .from('clients')
-          .select('*')
-          .eq('user_id', userFromUsers.id)
-          .single();
-
-        if (clientProfile && !clientProfileError) {
-          user = userFromUsers;
-          userRole = 'client';
-          clientData = clientProfile;
-        } else {
-          // User exists but client profile not found - might be a data inconsistency
-          user = userFromUsers;
-          userRole = 'client';
-        }
-      } else {
-        // Record failed attempt
-        const ip = req.ip || req.connection.remoteAddress;
-        await accountLockoutService.recordFailedAttempt(email, ip);
-        
-        // Log failed login attempt
-        await auditLogger.logAction({
-          userId: null,
-          userEmail: email,
-          userRole: 'client',
-          action: AUDIT.LOGIN_FAILED,
-          resource: 'authentication',
-          resourceId: userFromUsers?.id || null,
-          endpoint: '/api/auth/login',
-          method: 'POST',
-          details: { reason: 'Invalid password', role: 'client' },
-          ip: ip,
-          userAgent: req.headers['user-agent'] || 'Unknown'
-        }).catch(err => console.error('Error logging failed login:', err));
-        
-        return res.status(401).json(
-          errorResponse('Invalid email or password')
-        );
-      }
-    } else {
-      // Check old system: clients table with direct email (backward compatibility)
-      const { data: oldClient, error: oldClientError } = await findUserWithFlexibleEmail('clients', email);
-
-      if (oldClient && !oldClientError && oldClient.password_hash) {
-        // Old system client - password is in clients table
-        const isValidPassword = await comparePassword(password, oldClient.password_hash, place);
-        
-        if (isValidPassword) {
-          // Clear failed attempts on successful login
-          accountLockoutService.clearFailedAttempts(email).catch((err) => console.error('Error clearing failed attempts:', err)); // not awaited: bookkeeping
-          
-          user = oldClient;
-          userRole = 'client';
-          clientData = oldClient;
-        } else {
-          // Record failed attempt
-          const ip = req.ip || req.connection.remoteAddress;
-          await accountLockoutService.recordFailedAttempt(email, ip);
-          
-          // Log failed login attempt
-          await auditLogger.logAction({
-            userId: null,
-            userEmail: email,
-            userRole: 'client',
-            action: AUDIT.LOGIN_FAILED,
-            resource: 'authentication',
-            resourceId: oldClient?.id || null,
-            endpoint: '/api/auth/login',
-            method: 'POST',
-            details: { reason: 'Invalid password', role: 'client' },
-            ip: ip,
-            userAgent: req.headers['user-agent'] || 'Unknown'
-          }).catch(err => console.error('Error logging failed login:', err));
-          
-          return res.status(401).json(
-            errorResponse('Invalid email or password')
-          );
-        }
-      } else {
-        // Check users table for admin roles with flexible email matching
-        const { data: adminUser, error: userError } = usersLookup;
-
-        if (adminUser && !userError) {
-          const isValidPassword = await comparePassword(password, adminUser.password_hash, place);
-          
-          if (isValidPassword) {
-            // Clear failed attempts on successful login
-            accountLockoutService.clearFailedAttempts(email).catch((err) => console.error('Error clearing failed attempts:', err)); // not awaited: bookkeeping
-            
-            user = adminUser;
-            userRole = adminUser.role;
-          } else {
-            // Record failed attempt
-            const ip = req.ip || req.connection.remoteAddress;
-            await accountLockoutService.recordFailedAttempt(email, ip);
-            
-            // Log failed login attempt
-            await auditLogger.logAction({
-              userId: null,
-              userEmail: email,
-              userRole: adminUser?.role || 'unknown',
-              action: AUDIT.LOGIN_FAILED,
-              resource: 'authentication',
-              resourceId: adminUser?.id || null,
-              endpoint: '/api/auth/login',
-              method: 'POST',
-              details: { reason: 'Invalid password', role: adminUser?.role || 'unknown' },
-              ip: ip,
-              userAgent: req.headers['user-agent'] || 'Unknown'
-            }).catch(err => console.error('Error logging failed login:', err));
-            
-            return res.status(401).json(
-              errorResponse('Invalid email or password')
-            );
-          }
-        } else {
-          // User not found - record failed attempt (don't reveal user doesn't exist)
-          const ip = req.ip || req.connection.remoteAddress;
-          await accountLockoutService.recordFailedAttempt(email, ip);
-          
-          // Log failed login attempt (user not found)
-          await auditLogger.logAction({
-            userId: null,
-            userEmail: email,
-            userRole: 'unknown',
-            action: AUDIT.LOGIN_FAILED,
-            resource: 'authentication',
-            resourceId: null,
-            endpoint: '/api/auth/login',
-            method: 'POST',
-            details: { reason: 'User not found' },
-            ip: ip,
-            userAgent: req.headers['user-agent'] || 'Unknown'
-          }).catch(err => console.error('Error logging failed login:', err));
-          
-          return res.status(401).json(
-            errorResponse('Invalid email or password')
-          );
-        }
-      }
-    }
-
-    // Log successful login
-    const ip = req.ip || req.headers['x-forwarded-for'] || req.connection.remoteAddress;
-    auditLogger.logAction({
-      userId: user.id,
+    // A session counts from here, before the account is read: one made with the old password while
+    // a new one is being stored is then older than that password's cutoff, and ends with it.
+    const startedAtMs = Date.now();
+    const { password } = req.body;
+    const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const ip = req.ip || req.connection.remoteAddress;
+    const address = clientIp(req);
+    const forAudit = {
       userEmail: email,
-      userRole: userRole,
-      action: AUDIT.LOGIN_SUCCESS,
       resource: 'authentication',
-      resourceId: user.id,
       endpoint: '/api/auth/login',
       method: 'POST',
-      details: { role: userRole },
-      ip: ip,
-      userAgent: req.headers['user-agent'] || 'Unknown'
-    }).catch(err => console.error('Error logging successful login:', err));
+      ip,
+      userAgent: req.headers['user-agent'] || 'Unknown',
+    };
 
-    // Get role-specific profile
-    let profile = null;
-    if (userRole === 'client') {
-      // Combine user and client data if available
-      if (clientData) {
-        // Remove the nested users object if it exists and merge client data
-        const { users, ...clientFields } = clientData;
-        profile = { ...user, ...clientFields };
-      } else {
-        profile = user;
+    // The try is counted before the password is looked at, so many at the same moment are not one.
+    const limitKey = limits.accountKey(email);
+    const place = takePlace(res); // first: a full line is no wrong password, and not counted
+    const [limit, account] = await Promise.all([limits.begin(limitKey, address), passwords.findSignInAccount(email)]);
+    if (limit.blocked === 'address') {
+      return res.status(429).json({
+        error: 'Too many authentication attempts',
+        message: 'Too many login attempts. Please try again in 15 minutes.',
+        retryAfter: '15 minutes'
+      });
+    }
+    if (limit.blocked) {
+      return res.status(429).json(errorResponse(TOO_MANY_WRONG(limit.until), null, 429));
+    }
+
+    const row = account && account.row;
+    const role = !account ? 'unknown' : account.table === 'psychologists' ? 'psychologist' : account.table === 'clients' ? 'client' : row.role;
+    const check = await passwords.checkPassword(account, password, place, [email]);
+    if (check.known) passwords.afterAnswer(res, () => passwords.refusedKnownPassword(account));
+    if (!check.ok || !(await passwords.stillHolds(account))) {
+      await auditLogger.logAction({
+        ...forAudit,
+        action: AUDIT.LOGIN_FAILED,
+        userId: null,
+        userRole: role,
+        resourceId: row ? row.id : null,
+        details: account ? { reason: 'Invalid password', role } : { reason: 'User not found' },
+      }).catch((err) => console.error('Error logging failed login:', err));
+      return res.status(401).json(errorResponse('Invalid email or password'));
+    }
+
+    // The right password: the count ends. Bookkeeping, not awaited.
+    limits.succeeded(limitKey, address);
+
+    // Offboarded or deactivated: the login is switched off.
+    if (row.is_active === false) {
+      return res.status(401).json(errorResponse(`This login has been switched off. Please contact Koott${role === 'psychologist' ? ' HR' : ''}.`));
+    }
+
+    auditLogger.logAction({ ...forAudit, action: AUDIT.LOGIN_SUCCESS, userId: row.id, userRole: role, resourceId: row.id, details: { role } })
+      .catch((err) => console.error('Error logging successful login:', err));
+
+    let profile = row;
+    if (account.table === 'users' && role === 'client') {
+      const { supabaseAdmin } = require('../config/supabase');
+      const { data: client } = await supabaseAdmin.from('clients').select('*').eq('user_id', row.id).single();
+      if (client) {
+        const { users: _nested, ...clientFields } = client;
+        profile = { ...row, ...clientFields };
       }
-    } else {
-      // Admin users don't have separate profile tables
-      profile = user;
     }
 
-    // A switched-off login (HR → Offboard, or Admin deactivate) gets no token.
-    if (user.is_active === false) {
-      return res.status(401).json(errorResponse('This login has been switched off. Please contact Koott.'));
+    const token = issueSession(req, res, { userId: row.id, role, issuedAtMs: startedAtMs });
+    // The same req.user authenticateToken builds: a therapist's few fields, a staff member's row.
+    if (role === 'psychologist' && account.table === 'psychologists') {
+      require('../middleware/auth').rememberSignedIn(token, {
+        id: row.id, email: row.email, role, created_at: row.created_at, updated_at: row.updated_at,
+      });
+    } else if (role !== 'client') {
+      require('../middleware/auth').rememberSignedIn(token, row);
     }
 
-    // Generate JWT token - use user.id (from users table for new clients, or client.id for old clients)
-    const token = issueSession(req, res, { userId: user.id, role: userRole });
-    // Staff: authenticateToken's req.user is the users row itself.
-    if (userRole !== 'client') require('../middleware/auth').rememberSignedIn(token, user);
-
-    // Create session (reuse ip variable from above)
     // Session record in the background: no request needs it to exist (the auth middleware
     // checks token revocation), so the reply doesn't wait for it.
-    sessionManager.createSession(user.id, token, ip, req.headers['user-agent'] || 'Unknown').catch((sessionError) => {
+    sessionManager.createSession(row.id, token, ip, req.headers['user-agent'] || 'Unknown').catch((sessionError) => {
       auditLogger.logAction({
-        userId: user.id,
-        userEmail: email,
-        userRole: userRole,
+        ...forAudit,
         action: AUDIT.SESSION_CREATION_FAILED,
-        resource: 'authentication',
-        resourceId: user.id,
-        endpoint: '/api/auth/login',
-        method: 'POST',
-        details: { 
-          error: sessionError.message,
-          userId: user.id
-        },
-        ip: ip,
-        userAgent: req.headers['user-agent'] || 'Unknown'
-      }).catch(err => console.error('Error logging session creation failure:', err));
+        userId: row.id, userRole: role, resourceId: row.id, details: { error: sessionError.message, userId: row.id },
+      }).catch((err) => console.error('Error logging session creation failure:', err));
     });
 
-    res.json(
+    return res.json(
       successResponse({
         user: {
-          id: user.id,
-          email: user.email,
-          role: userRole,
-          profile_picture_url: user.profile_picture_url,
+          id: row.id,
+          email: row.email,
+          role,
+          profile_picture_url: account.table === 'psychologists' ? null : row.profile_picture_url,
           profile: require('../utils/helpers').withoutSecrets(profile)
         }
       }, 'Login successful')
     );
-
   } catch (error) {
     if (answeredBusy(error, res)) return undefined;
     console.error('Login error:', error);
-    res.status(500).json(
+    return res.status(500).json(
       errorResponse('Internal server error during login')
     );
   }
@@ -1107,57 +783,43 @@ const changePassword = async (req, res) => {
       );
     }
 
-    // Validate password against policy
-    const passwordValidation = validatePassword(newPassword);
-    if (!passwordValidation.valid) {
+    // The row this person signs in with: a therapist's own, a login, or a client row from before.
+    const account = await passwords.accountOf(req.user.role, userId);
+    if (!account) return res.status(404).json(errorResponse('User not found'));
+
+    const passwordErrors = await passwords.newPasswordErrorsFor(account, newPassword);
+    if (passwordErrors.length) {
       return res.status(400).json(
-        errorResponse('Password does not meet requirements', passwordValidation.errors)
+        errorResponse('Password does not meet requirements', passwordErrors)
       );
     }
 
-    const place = takePlace(res); // for both passwords
+    // A count of its own: strangers who lock the sign-in do not lock this, and the other way round.
+    const place = takePlace(res); // first: a full line is no wrong password, and not counted
+    const limitKey = limits.changeKey(userId);
+    const limit = await limits.begin(limitKey);
+    if (limit.blocked) return res.status(429).json(errorResponse(TOO_MANY_WRONG(limit.until), null, 429));
 
-    // Get current user to verify current password
-    // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
-    const { supabaseAdmin } = require('../config/supabase');
-    const { data: user } = await supabaseAdmin
-      .from('users')
-      .select('password_hash')
-      .eq('id', userId)
-      .single();
-
-    // Verify current password
-    const isValidPassword = await comparePassword(currentPassword, user.password_hash, place);
-    if (!isValidPassword) {
+    const check = await passwords.checkPassword(account, currentPassword, place);
+    if (check.known) passwords.afterAnswer(res, () => passwords.refusedKnownPassword(account));
+    if (!check.ok) {
       return res.status(400).json(
         errorResponse('Current password is incorrect')
       );
     }
+    limits.succeeded(limitKey);
 
-    // Hash new password
-    const hashedNewPassword = await hashPassword(newPassword, place);
-
-    // Update password
-    // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
-    const { error } = await supabaseAdmin
-      .from('users')
-      .update({ 
-        password_hash: hashedNewPassword,
-        updated_at: new Date().toISOString()
-      })
-      .eq('id', userId);
-
-    if (error) {
-      console.error('Password change error:', error);
-      return res.status(500).json(
-        errorResponse('Failed to change password')
-      );
+    // Every table at once, or none; every other session of this person ends with it.
+    const set = await passwords.setPassword({ account, password: newPassword, reason: 'password_change', checked: true, place });
+    if (!set.ok) {
+      return set.reason === 'changed'
+        ? res.status(400).json(errorResponse('Current password is incorrect'))
+        : res.status(500).json(errorResponse('Failed to change password'));
     }
-
-    // Every other session of this user ends now; this browser gets a new cookie issued
-    // after the cutoff, so it stays signed in (story 10.2, requirement 4).
-    const { cutoffMs } = await revokeAllSessions(req, userId, req.user.role, 'password_change');
-    issueSession(req, res, { userId, role: req.user.role, issuedAtMs: (cutoffMs || Date.now()) + 1 });
+    auditSessionsRevoked(req, userId, req.user.role, 'password_change');
+    // This browser gets a new cookie issued after the cutoff, so it stays signed in
+    // (story 10.2, requirement 4).
+    issueSession(req, res, { userId, role: req.user.role, issuedAtMs: set.cutoffMs + 1 });
 
     res.json(
       successResponse(null, 'Password changed successfully')
@@ -1175,40 +837,29 @@ const changePassword = async (req, res) => {
 /**
  * POST /api/auth/forgot-password answers the same for every email (story 10.3, requirement 6;
  * SB-21): the same status and message for a client, a staff member, a therapist and an
- * unknown address, so it no longer tells which emails belong to staff. Only a client account
- * (users.role = client) gets a code. The code is sent after the answer, so the time taken
- * does not tell either; a failure to send is logged (no email, no code), never answered.
+ * unknown address, so it does not tell which emails have an account. Everyone who can sign in with
+ * a password gets a code (story 5.10), at the address Koott has. The code is sent after the answer,
+ * so the time taken does not tell either; a failure to send is logged (no email, no code), never
+ * answered. The words wait for the review of the site's copy.
  */
 const FORGOT_PASSWORD_MESSAGE = 'If this email belongs to a Koott client account, we have sent it a code to reset the password.';
+
+const roleOf = ({ table, row }) => (table === 'psychologists' ? 'psychologist' : row.role || 'client');
 
 const sendPasswordResetOTP = async (req, res) => {
   const logger = require('../utils/logger');
   try {
     const { email } = req.body;
 
-    if (!email) {
+    if (!email || typeof email !== 'string') {
       return res.status(400).json(
         errorResponse('Email is required')
       );
     }
 
-    // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
-    const { supabaseAdmin } = require('../config/supabase');
-    const { data: user } = await supabaseAdmin
-      .from('users')
-      .select('id, role')
-      .eq('email', email)
-      .maybeSingle();
-
-    if (user && user.role === 'client') {
-      Promise.resolve()
-        .then(() => emailVerificationService.sendOTP(email, 'password_reset', 'client'))
-        .then((result) => {
-          if (!result || !result.success) {
-            logger.warn({ event: 'auth.forgot-password.not-sent', userId: user.id, code: result && result.error }, 'Password reset code not sent');
-          }
-        })
-        .catch((err) => logger.error({ event: 'auth.forgot-password.send-failed', userId: user.id, err }, 'Password reset code could not be sent'));
+    const account = await passwords.findSignInAccount(email);
+    if (account && account.row.is_active !== false) {
+      passwords.afterAnswer(res, () => passwords.sendReset(account));
     }
 
     res.json(
@@ -1223,88 +874,59 @@ const sendPasswordResetOTP = async (req, res) => {
   }
 };
 
-// Reset password with OTP
+const RESET_LINK_INVALID = 'This reset link is no longer valid. Please use "Forgot password" to get a new code.';
+
+/**
+ * POST /api/auth/reset-password: { email, otp, newPassword } with the code of "Forgot password", or
+ * { token, newPassword } with the link of the help email (story 5.10; the token is what stands after
+ * #reset= in it). For every role. The new password replaces the old one in every table at once,
+ * earlier sign-ins and other codes and links end, and so does a lock from wrong passwords.
+ */
 const resetPassword = async (req, res) => {
   try {
-    const { email, otp, newPassword } = req.body;
+    const { email, otp, token, newPassword } = req.body;
 
-    if (!email || !otp || !newPassword) {
+    if (!newPassword || (!token && (!email || !otp)) || (!token && typeof email !== 'string')) {
       return res.status(400).json(
         errorResponse('Email, OTP, and new password are required')
       );
     }
 
-    // Validate password against policy
-    const passwordValidation = validatePassword(newPassword);
-    if (!passwordValidation.valid) {
-      return res.status(400).json(
-        errorResponse('Password does not meet requirements', passwordValidation.errors)
-      );
+    const refused = (errors) => {
+      if (!errors.length) return false;
+      res.status(400).json(errorResponse('Password does not meet requirements', errors));
+      return true;
+    };
+    // Before the code is used up, and by what was typed: this says nothing about the account.
+    if (refused(passwords.newPasswordErrors(newPassword, token ? [] : [email]))) return undefined;
+
+    const account = token ? await passwords.accountOfLink(token) : await passwords.findSignInAccount(email);
+    const invalid = () => res.status(400).json(token
+      ? errorResponse(RESET_LINK_INVALID, 'RESET_LINK_INVALID')
+      // One answer, whatever is wrong with the code or the email: it says nothing about the account.
+      : errorResponse('Invalid or expired OTP', 'INVALID_OTP'));
+    const place = takePlace(res); // first: a full line costs no try of a code
+    // Codes are kept under the address Koott has, which the typed one may write differently.
+    const code = token ? null : await passwords.rightCode(account ? account.row.email : email.trim().toLowerCase(), otp);
+    if (!account || (!token && !code)) return invalid();
+    if (refused(await passwords.newPasswordErrorsFor(account, newPassword))) return undefined;
+
+    const set = await passwords.setPassword({ account, link: token || null, code, password: newPassword, reason: 'password_reset', place });
+    if (!set.ok) {
+      return ['link', 'code'].includes(set.reason)
+        ? invalid()
+        : res.status(500).json(errorResponse('Failed to reset password'));
     }
+    auditSessionsRevoked(req, account.row.id, roleOf(account), 'password_reset');
 
-    const place = takePlace(res); // the code works once: not used up when the new password would have to wait
-
-    // Verify OTP
-    const verificationResult = await emailVerificationService.verifyOTP(email, otp, 'password_reset');
-    if (!verificationResult.success) {
-      return res.status(400).json(
-        errorResponse(verificationResult.message, verificationResult.error)
-      );
-    }
-
-    // Check if user exists
-    // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
-    const { supabaseAdmin } = require('../config/supabase');
-    const { data: user } = await supabaseAdmin
-      .from('users')
-      .select('id, email, role')
-      .eq('email', email)
-      .single();
-
-    if (!user) {
-      return res.status(404).json(
-        errorResponse('User not found')
-      );
-    }
-
-    // Only allow password reset for clients
-    if (user.role !== 'client') {
-      return res.status(403).json(
-        errorResponse('Password reset is only available for client accounts')
-      );
-    }
-
-    // Hash new password
-    const hashedPassword = await hashPassword(newPassword, place);
-
-    // Update password
-    // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
-    const { error: updateError } = await supabaseAdmin
-      .from('users')
-      .update({ 
-        password_hash: hashedPassword,
-        updated_at: new Date().toISOString()
-      })
-      .eq('id', user.id);
-
-    if (updateError) {
-      console.error('Password reset update error:', updateError);
-      return res.status(500).json(
-        errorResponse('Failed to reset password')
-      );
-    }
-
-    // Every session of this user ends: whoever held one signs in again (story 10.2).
-    await revokeAllSessions(req, user.id, user.role, 'password_reset');
-
-    res.json(
+    return res.json(
       successResponse(null, 'Password reset successfully')
     );
 
   } catch (error) {
     if (answeredBusy(error, res)) return undefined;
     console.error('Reset password error:', error);
-    res.status(500).json(
+    return res.status(500).json(
       errorResponse('Internal server error while resetting password')
     );
   }
@@ -1318,6 +940,11 @@ const resetPassword = async (req, res) => {
 async function revokeAllSessions(req, userId, role, reason) {
   const tokenRevocationService = require('../utils/tokenRevocation');
   const result = await tokenRevocationService.revokeUserTokens(userId, reason);
+  auditSessionsRevoked(req, userId, role, reason);
+  return result || {};
+}
+
+function auditSessionsRevoked(req, userId, role, reason) {
   Promise.resolve(auditLogger.logAction({
     userId,
     userRole: role,
@@ -1330,7 +957,6 @@ async function revokeAllSessions(req, userId, role, reason) {
     ip: require('../utils/clientIp').clientIp(req),
     userAgent: req.headers['user-agent'] || 'Unknown'
   })).catch(() => {});
-  return result || {};
 }
 
 /**
