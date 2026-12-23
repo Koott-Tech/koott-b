@@ -5,7 +5,7 @@
  * Postgres 17; a checker can load it anywhere to work a payout out by hand.
  *
  *   node scripts/finance-check/seed.js [parts] > finance-seed.sql
- *   parts, comma separated: months (default), noshow, couple, package, clients, wix
+ *   parts, comma separated: months (default), noshow, couple, package, clients, wix, salary
  *
  *   months    1,200 / 1,400 / 1,100 completed single sessions in September / October / November
  *             2026, each booked and held in that month. Many share one date and creation time.
@@ -18,6 +18,8 @@
  *   month     one therapist's December with one of each kind of session, and a second therapist with
  *             one session. month.js compares it with the figures worked out by hand
  *   clients   2,500 more clients, the last of them by name Zoya Thomas
+ *   salary    the people of a salary certificate (story 5.11): two active, one not. For trying the
+ *             Receipts page on a database on this machine
  *
  * What each therapist is paid is on their rate sheet (doctor_commissions). No total is written
  * down here: working them out is the point of the check.
@@ -177,6 +179,11 @@ const PARTS = {
     }
     db.users.push(login('zoya', 'zoya.thomas@pick.example.test'));
     db.clients.push(client('zoya', 'Zoya', 'Thomas'));
+  },
+
+  salary(db) {
+    const person = (employee_id, name, email, is_active = true) => ({ id: id(`salary ${employee_id}`), employee_id, name, email, designation: 'Tester', location: 'Calicut, India', is_active });
+    db.finance_salary_employees = [person('T-001', 'Asha Varma', 'asha@example.com'), person('T-002', 'Biju Nair', null), person('T-003', 'Chitra Das', null, false)];
   },
 };
 
