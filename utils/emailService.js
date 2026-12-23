@@ -1,6 +1,6 @@
 const env = require('../config/env');
 const { openMail, deliver, checkAtStart, oneByOne } = require('./mailServer');
-const { resolveSessionDurationMinutes } = require('./sessionMeetDuration');
+const { bookedMinutes, getMeetEventDurationMinutes, resolveSessionDurationMinutes } = require('./sessionMeetDuration');
 // Every value a person supplied goes into the HTML through these (story 12.2, requirement 5;
 // SB-18): escapeHtml for text, safeHref for a link (https: or Koott's own, else empty).
 const { escapeHtml, safeHref } = require('./escapeHtml');
@@ -188,7 +188,7 @@ class EmailService {
       }
       
       // Format date (without year) - for display in email
-      const sessionDateObj = new Date(`${finalSessionDate}T00:00:00`);
+      const sessionDateObj = new Date(`${finalSessionDate}T00:00:00+05:30`);
       const formattedDate = sessionDateObj.toLocaleDateString('en-IN', {
         weekday: 'long',
         month: 'long',
@@ -378,7 +378,7 @@ class EmailService {
       receiptPdfBuffer,
       receiptFileName,
       packageInfo,
-      durationMinutes = 50,
+      durationMinutes = getMeetEventDurationMinutes(),
       tempPassword = null,
       clientTime = null // set when the client is outside IST: { timeLabel, istLabel, ... }
     } = emailData;
@@ -573,7 +573,7 @@ class EmailService {
       outlookCalendarLink,
       calendarFromGoogleApi = false,
       packageInfo,
-      durationMinutes = 50
+      durationMinutes = getMeetEventDurationMinutes()
     } = emailData;
 
     const firstName = psychologistName ? psychologistName.replace(/^Dr\.?\s*/i, '').split(' ')[0] : 'there';
@@ -1314,13 +1314,8 @@ class EmailService {
       // Generate calendar links for the new session
       let googleCalendarLink = null;
       let outlookCalendarLink = null;
-      const rescheduleCalendarMinutes = isFreeAssessment
-        ? 20
-        : typeof rescheduleDurationFromPayload === 'number' &&
-            Number.isFinite(rescheduleDurationFromPayload) &&
-            rescheduleDurationFromPayload > 0
-          ? Math.round(rescheduleDurationFromPayload)
-          : 50;
+      const rescheduleCalendarMinutes = bookedMinutes(isFreeAssessment
+        ? { sessionType: 'free_assessment' } : { durationMinutes: rescheduleDurationFromPayload });
 
       if (meetLink && scheduledDate && scheduledTime) {
         try {
@@ -1606,7 +1601,7 @@ class EmailService {
 
       // Parse date and time in IST (UTC+5:30)
       // Format date (without year)
-      const assessmentDateObj = new Date(`${assessmentDate}T00:00:00`);
+      const assessmentDateObj = new Date(`${assessmentDate}T00:00:00+05:30`);
       const formattedDate = assessmentDateObj.toLocaleDateString('en-IN', {
         weekday: 'long',
         month: 'long',
@@ -2080,7 +2075,7 @@ The Koott Team
   }) {
     try {
       // Format date (without year)
-      const sessionDateObj = new Date(`${sessionDate}T00:00:00`);
+      const sessionDateObj = new Date(`${sessionDate}T00:00:00+05:30`);
       const formattedDate = sessionDateObj.toLocaleDateString('en-IN', {
         weekday: 'long',
         month: 'long',
@@ -2398,7 +2393,7 @@ The Koott Team
   }) {
     try {
       // Format date (without year)
-      const sessionDateObj = new Date(`${sessionDate}T00:00:00`);
+      const sessionDateObj = new Date(`${sessionDate}T00:00:00+05:30`);
       const formattedDate = sessionDateObj.toLocaleDateString('en-IN', {
         weekday: 'long',
         month: 'long',

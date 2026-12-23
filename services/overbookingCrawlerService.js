@@ -16,7 +16,8 @@ const emailService = require('../utils/emailService');
 const dayjs = require('dayjs');
 const utc = require('dayjs/plugin/utc');
 const timezone = require('dayjs/plugin/timezone');
-const { toMinutes, sessionMinutesForPackageType } = require('../utils/sessionSlots');
+const { toMinutes } = require('../utils/sessionSlots');
+const { bookedMinutes } = require('../utils/sessionMeetDuration');
 // Names and addresses in the alert go through the one HTML escaper (story 12.2, requirement 5).
 const { escapeHtml } = require('../utils/escapeHtml');
 
@@ -40,7 +41,7 @@ class OverbookingCrawlerService {
 
     const { data: sessions, error } = await supabaseAdmin
       .from('sessions')
-      .select('id, client_id, psychologist_id, package_id, scheduled_date, scheduled_time, status, source')
+      .select('id, client_id, psychologist_id, package_id, scheduled_date, scheduled_time, status, source, session_type, duration_minutes')
       .gte('scheduled_date', today)
       .in('status', ACTIVE_STATUSES)
       .not('psychologist_id', 'is', null)
@@ -64,7 +65,7 @@ class OverbookingCrawlerService {
       if (start == null) continue;
       const key = `${s.psychologist_id}|${s.scheduled_date}`;
       if (!byDay.has(key)) byDay.set(key, []);
-      byDay.get(key).push({ s, start, end: start + sessionMinutesForPackageType(typeOf.get(s.package_id)) });
+      byDay.get(key).push({ s, start, end: start + bookedMinutes({ packageType: typeOf.get(s.package_id), sessionType: s.session_type, durationMinutes: s.duration_minutes }) });
     }
 
     const clashes = [];

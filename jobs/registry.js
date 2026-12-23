@@ -72,6 +72,10 @@ const JOBS = Object.freeze([
     () => require('./recoveryJob').runRecoveryJob(),
     { doc: 'Creates the session of a paid booking that has none (every 5 minutes)' }),
 
+  job('refund-check', '*/3 * * * *',
+    () => require('../utils/razorpayRefunds').checkOpenRefunds(),
+    { reportAfter: 3, doc: "Settles refunds Razorpay gave no answer about from its own list, and finishes ones that were cut off (every 3 minutes)" }),
+
   job('security-logs-cleanup', '0 3 * * 0',
     () => require('./securityLogsCleanupJob').runSecurityLogsCleanup(),
     { doc: 'Deletes security logs past SECURITY_LOG_RETENTION_DAYS (Sunday 03:00 IST)' }),

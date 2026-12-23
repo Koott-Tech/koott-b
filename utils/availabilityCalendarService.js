@@ -1,5 +1,12 @@
 const { calendar } = require('./googleOAuthClient');
 const { supabaseAdmin } = require('../config/supabase');
+const { istWallTime, istParts } = require('./istDate');
+
+/** 'HH:MM:00' of an instant, in India time (therapists' hours and sessions are stored so). */
+const istTimeOf = (value) => {
+  const { hour, minute } = istParts(value);
+  return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:00`;
+};
 const { early, late } = require('./queryOverlap');
 const googleCalendarService = require('./googleCalendarService');
 const {
@@ -73,7 +80,7 @@ class AvailabilityCalendarService {
         .select('scheduled_time, status, id')
         .eq('psychologist_id', psychologistId)
         .eq('scheduled_date', date)
-        .in('status', ['booked', 'reserved']); // Include reserved as they're also blocked
+        .in('status', ['booked', 'reserved', 'rescheduled', 'reschedule_requested']); // Include reserved as they're also blocked
 
       if (assessmentSessionsError) {
         console.error('Error fetching existing assessment sessions:', assessmentSessionsError);
@@ -88,8 +95,8 @@ class AvailabilityCalendarService {
       console.log(`📊 Found ${existingSessions?.length || 0} regular sessions and ${existingAssessmentSessions?.length || 0} assessment sessions for ${date}`);
 
       // Get Google Calendar events for this date
-      const startOfDay = new Date(`${date}T00:00:00`);
-      const endOfDay = new Date(`${date}T23:59:59`);
+      const startOfDay = istWallTime(date, '00:00:00');
+      const endOfDay = istWallTime(date, '23:59:59');
       
       const { data: calendarEvents, error: calendarError } = await this.calendar.events.list({
         calendarId: 'primary',
@@ -122,8 +129,7 @@ class AvailabilityCalendarService {
           const isBlockedSlot = event.summary && event.summary.includes('🚫 BLOCKED');
           
           if (event.start && event.start.dateTime) {
-            const eventTime = new Date(event.start.dateTime);
-            const timeSlot = eventTime.toTimeString().split(' ')[0]; // HH:MM:SS
+            const timeSlot = istTimeOf(event.start.dateTime); // HH:MM:SS
             
             if (isBlockedSlot) {
               blockedSlots.add(timeSlot);
@@ -332,7 +338,7 @@ class AvailabilityCalendarService {
           .eq('psychologist_id', psychologistId)
           .gte('scheduled_date', startDate)
           .lte('scheduled_date', endDate)
-          .in('status', ['booked', 'reserved']) // Include reserved as they're also blocked
+          .in('status', ['booked', 'reserved', 'rescheduled', 'reschedule_requested']) // Include reserved as they're also blocked
       ]);
       const recurringBlocksP = early(getRecurringBlocksForPsychologist(psychologistId));
 
@@ -452,18 +458,14 @@ class AvailabilityCalendarService {
       // Create a map of Google Calendar events by date
       const googleCalendarSlotsByDate = {};
       googleCalendarEvents.forEach(event => {
-        const eventDate = new Date(event.start);
-        const year = eventDate.getFullYear();
-        const month = String(eventDate.getMonth() + 1).padStart(2, '0');
-        const day = String(eventDate.getDate()).padStart(2, '0');
-        const dateStr = `${year}-${month}-${day}`;
+        const { dateStr } = istParts(event.start);
         
         if (!googleCalendarSlotsByDate[dateStr]) {
           googleCalendarSlotsByDate[dateStr] = new Set();
         }
         
         // Convert Google Calendar event time to 12-hour format
-        const eventTime = eventDate.toTimeString().split(' ')[0]; // HH:MM:SS
+        const eventTime = istTimeOf(event.start); // HH:MM:SS
         const time12Hour = convertTo12Hour(eventTime);
         googleCalendarSlotsByDate[dateStr].add(time12Hour);
         console.log(`   📅 Google Calendar Blocked: ${dateStr} at ${time12Hour} (${event.title})`);
@@ -606,213 +608,54 @@ class AvailabilityCalendarService {
   }
 
   /**
-   * Update availability when a session is booked
-   */
-  async updateAvailabilityOnBooking(psychologistId, date, time) {
-    try {
-      console.log(`🔄 Updating availability for psychologist ${psychologistId} on ${date} at ${time}`);
-      
-      // Convert 24-hour format to 12-hour format for comparison
-      // Handle both "08:00:00" (24-hour) and "6:00 PM" (12-hour) formats
-      let timeToMatch = time;
-      let timeToMatchAlt = null; // Alternative format (e.g., "8:00 AM" vs "08:00 AM")
-      
-      // Check if time is already in 12-hour format (contains AM/PM)
-      const is12Hour = /AM|PM/i.test(time);
-      
-      if (is12Hour) {
-        // Already in 12-hour format, normalize spacing and create alternative format
-        timeToMatch = time.trim().replace(/\s+/g, ' ');
-        // Create alternative format with padded hour (e.g., "6:00 PM" -> "06:00 PM")
-        const timeMatch = timeToMatch.match(/(\d{1,2}):(\d{2})\s*(AM|PM)/i);
-        if (timeMatch) {
-          const hour = parseInt(timeMatch[1]);
-          const minute = timeMatch[2];
-          const period = timeMatch[3].toUpperCase();
-          timeToMatchAlt = `${String(hour).padStart(2, '0')}:${minute} ${period}`;
-        }
-      } else if (time.includes(':')) {
-        // Convert 24-hour format to 12-hour format
-        const timeParts = time.split(':');
-        const hour = parseInt(timeParts[0]);
-        const minute = timeParts[1] || '00';
-        const minuteOnly = minute.split(' ')[0]; // Remove any suffix
-        
-        const hourNum = parseInt(hour);
-        
-        // Create both formats: "8:00 AM" and "08:00 AM" to handle variations
-        if (hourNum === 0) {
-          timeToMatch = `12:${minuteOnly} AM`;
-          timeToMatchAlt = `12:${minuteOnly.padStart(2, '0')} AM`;
-        } else if (hourNum === 12) {
-          timeToMatch = `12:${minuteOnly} PM`;
-          timeToMatchAlt = `12:${minuteOnly.padStart(2, '0')} PM`;
-        } else if (hourNum > 12) {
-          timeToMatch = `${hourNum - 12}:${minuteOnly} PM`;
-          timeToMatchAlt = `${String(hourNum - 12).padStart(2, '0')}:${minuteOnly.padStart(2, '0')} PM`;
-        } else {
-          timeToMatch = `${hourNum}:${minuteOnly} AM`;
-          timeToMatchAlt = `${String(hourNum).padStart(2, '0')}:${minuteOnly.padStart(2, '0')} AM`;
-        }
-      }
-      
-      console.log(`🔄 Converting ${time} to ${timeToMatch} (alt: ${timeToMatchAlt}) for availability update`);
-      
-      // Get current availability for this date
-      // Use limit(1) instead of single() to handle cases where multiple records exist
-      // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
-      const { data: availabilityRecords, error: availabilityError } = await supabaseAdmin
-        .from('availability')
-        .select('*')
-        .eq('psychologist_id', psychologistId)
-        .eq('date', date)
-        .limit(1);
-      
-      if (availabilityError) {
-        console.error('Error fetching availability for update:', availabilityError);
-        return false;
-      }
-      
-      // Get first record if multiple exist (shouldn't happen, but handle gracefully)
-      const availabilityData = availabilityRecords && availabilityRecords.length > 0 ? availabilityRecords[0] : null;
-      
-      if (availabilityRecords && availabilityRecords.length > 1) {
-        console.warn(`⚠️ Multiple availability records found for psychologist ${psychologistId} on ${date}, using first one`);
-      }
-      
-      if (!availabilityData) {
-        console.log('No availability record found for this date');
-        return false;
-      }
-      
-      // Remove the booked time slot from time_slots array
-      // Try to match both formats to handle variations in slot format
-      const currentTimeSlots = availabilityData.time_slots || [];
-      let slotRemoved = false;
-      const updatedTimeSlots = currentTimeSlots.filter(slot => {
-        const slotStr = typeof slot === 'string' ? slot.trim() : String(slot).trim();
-        const normalizedSlot = slotStr.toLowerCase().replace(/\s+/g, ' ');
-        
-        // Normalize both time formats for comparison
-        const normalizedMatch = timeToMatch.toLowerCase().replace(/\s+/g, ' ');
-        const normalizedMatchAlt = timeToMatchAlt ? timeToMatchAlt.toLowerCase().replace(/\s+/g, ' ') : null;
-        
-        // Also try matching by extracting just the time part (e.g., "8:00" from "8:00 AM")
-        // But we need to also check AM/PM to avoid matching "8:00 PM" with "8:00 AM"
-        const slotTimeOnly = slotStr.match(/(\d{1,2}):(\d{2})/)?.[0];
-        const matchTimeOnly = timeToMatch.match(/(\d{1,2}):(\d{2})/)?.[0];
-        const slotPeriod = slotStr.match(/(AM|PM)/i)?.[1]?.toUpperCase();
-        const matchPeriod = timeToMatch.match(/(AM|PM)/i)?.[1]?.toUpperCase();
-        
-        // Match if:
-        // 1. Exact normalized match (handles format variations)
-        // 2. Time matches AND period matches (to avoid matching 8:00 PM with 8:00 AM)
-        const timeMatches = slotTimeOnly && matchTimeOnly && slotTimeOnly === matchTimeOnly;
-        const periodMatches = slotPeriod && matchPeriod && slotPeriod === matchPeriod;
-        
-        const matches = normalizedSlot === normalizedMatch || 
-                       (normalizedMatchAlt && normalizedSlot === normalizedMatchAlt) ||
-                       (timeMatches && periodMatches);
-        
-        if (matches) {
-          slotRemoved = true;
-          console.log(`   🗑️  Removing slot: "${slotStr}" (matched with ${timeToMatch})`);
-        }
-        
-        return !matches;
-      });
-      
-      console.log(`📅 Current slots: ${currentTimeSlots.length}, After booking: ${updatedTimeSlots.length}`);
-      if (!slotRemoved && currentTimeSlots.length > 0) {
-        console.warn(`⚠️  Warning: Could not find matching slot format. Looking for "${timeToMatch}" in slots:`, currentTimeSlots);
-      }
-      
-      // Update the availability record
-      // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
-      const { error: updateError } = await supabaseAdmin
-        .from('availability')
-        .update({
-          time_slots: updatedTimeSlots,
-          is_available: updatedTimeSlots.length > 0,
-          updated_at: new Date().toISOString()
-        })
-        .eq('id', availabilityData.id);
-      
-      if (updateError) {
-        console.error('Error updating availability:', updateError);
-        return false;
-      }
-      
-      console.log('✅ Availability updated successfully - time slot blocked');
-      return true;
-    } catch (error) {
-      console.error('Error updating availability:', error);
-      throw error;
-    }
-  }
-
-  /**
-   * Restore a time slot to psychologist's availability (e.g. when a session is reassigned to another psychologist).
-   * Adds the slot back to the availability record for that date so the slot shows as available again.
+   * Give an hour back to a therapist's day after its session was cancelled or moved away, but only
+   * one that an older booking took out of it (koott-b before story 5.8 did that; now a booking
+   * leaves the hours alone). It took it out when the hour belongs to the therapist's week and
+   *   · the last thing written about it is that it was opened (slot_events), not closed; or
+   *   · nothing was written about it, and it is a lone gap: the hours beside it are there. A lunch
+   *     break or a closed afternoon stays as it is.
+   * A day off, a day without hours and is_available are never touched.
+   * @returns {Promise<boolean>} true when the hour is in the day
    */
   async restoreAvailabilitySlot(psychologistId, date, time) {
     try {
-      console.log(`🔄 Restoring availability slot for psychologist ${psychologistId} on ${date} at ${time}`);
+      const { toMinutes, toLabel, toTimeString } = require('./sessionSlots');
+      const start = toMinutes(time);
+      const ymd = String(date).slice(0, 10);
+      if (start == null || ymd < require('./istDate').todayIst()) return false;
+      for (let i = 0; i < 3; i += 1) {
+        const { data, error } = await supabaseAdmin
+          .from('availability').select('id, time_slots, is_available, updated_at')
+          .eq('psychologist_id', psychologistId).eq('date', ymd).limit(1);
+        if (error) throw error;
+        const day = (data || [])[0];
+        if (!day || day.is_available === false) return false;
+        const hours = (day.time_slots || []).map(toMinutes).filter((m) => m != null).sort((a, b) => a - b);
+        if (hours.includes(start)) return true;
+        if (!hours.length) return false;
 
-      const { data: availabilityRecords, error: availabilityError } = await supabaseAdmin
-        .from('availability')
-        .select('*')
-        .eq('psychologist_id', psychologistId)
-        .eq('date', date)
-        .limit(1);
+        const { loadPsychologistsForAvailability, slotsForDate } = require('./workingHours');
+        const { getRecurringBlocksForPsychologist, filterSlotsByRecurringBlocks } = require('./recurringBlocksHelper');
+        const [therapist] = await loadPsychologistsForAvailability(psychologistId);
+        if (!therapist) return false;
+        const week = filterSlotsByRecurringBlocks(slotsForDate(therapist, ymd), ymd, await getRecurringBlocksForPsychologist(psychologistId)).map(toMinutes);
+        if (!week.includes(start)) return false;
+        const { data: events, error: eventsError } = await supabaseAdmin
+          .from('slot_events').select('event').eq('psychologist_id', psychologistId).eq('slot_date', ymd).eq('slot_time', toTimeString(start))
+          .in('event', ['created', 'opened', 'closed']).order('occurred_at', { ascending: false }).limit(1);
+        if (eventsError && !require('./schemaReady').isMissing(eventsError)) throw eventsError;
+        const last = (events || [])[0]?.event;
+        const step = hours.some((m, n) => n > 0 && m - hours[n - 1] === 15) ? 15 : 60;
+        if (last ? last === 'closed' : !(hours.includes(start - step) && hours.includes(start + step))) return false;
 
-      if (availabilityError) {
-        console.error('Error fetching availability for restore:', availabilityError);
-        return false;
+        const same = supabaseAdmin.from('availability')
+          .update({ time_slots: [...day.time_slots, toLabel(start)], updated_at: new Date().toISOString() }).eq('id', day.id);
+        const { data: saved, error: updateError } = await (day.updated_at ? same.eq('updated_at', day.updated_at) : same).select('id');
+        if (updateError) throw updateError;
+        if (saved?.length) return true;
+        // The day was changed in between: read it again.
       }
-
-      const availabilityData = availabilityRecords && availabilityRecords.length > 0 ? availabilityRecords[0] : null;
-      if (!availabilityData) {
-        console.log('No availability record found for this date - nothing to restore');
-        return false;
-      }
-
-      const currentTimeSlots = availabilityData.time_slots || [];
-      const timeStr = typeof time === 'string' ? time.trim() : String(time).trim();
-      const timeNorm = timeStr.substring(0, 5); // "18:00" from "18:00:00"
-
-      const slotAlreadyPresent = currentTimeSlots.some(slot => {
-        const s = (typeof slot === 'string' ? slot : String(slot)).trim();
-        const sNorm = s.substring(0, 5);
-        if (sNorm === timeNorm) return true;
-        const [h, m] = timeNorm.split(':').map(Number);
-        const [sh, sm] = s.includes(':') ? s.split(':').map(Number) : [null, null];
-        if (sh != null && sm != null && sh === h && sm === m) return true;
-        return false;
-      });
-
-      if (slotAlreadyPresent) {
-        console.log('Slot already in availability, no change needed');
-        return true;
-      }
-
-      const updatedTimeSlots = [...currentTimeSlots, timeStr].sort();
-      const { error: updateError } = await supabaseAdmin
-        .from('availability')
-        .update({
-          time_slots: updatedTimeSlots,
-          is_available: true,
-          updated_at: new Date().toISOString()
-        })
-        .eq('id', availabilityData.id);
-
-      if (updateError) {
-        console.error('Error restoring availability slot:', updateError);
-        return false;
-      }
-
-      console.log(`✅ Availability slot restored for psychologist ${psychologistId} on ${date} at ${time}`);
-      return true;
+      return false;
     } catch (error) {
       console.error('Error restoring availability slot:', error);
       return false;

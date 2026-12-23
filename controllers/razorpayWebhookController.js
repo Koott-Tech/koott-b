@@ -19,7 +19,9 @@ const { recordRazorpayFee } = require('../utils/paymentChannel');
 const { getRazorpayConfig, verifyWebhookSignature } = require('../config/razorpay');
 const { getSlotLockByOrderId, updateSlotLockStatus } = require('../services/slotLockService');
 const { classifyFailedAttempt } = require('../utils/paymentAttempts');
-const { createSessionFromSlotLock, insertSessionRow } = require('../services/sessionCreationService');
+const { createSessionFromSlotLock, insertSessionRow, sessionOfPayment, recordPurchase, purchasedPackage } = require('../services/sessionCreationService');
+const { unpaidSessionOf, paidAtOf, reasonNotToBook, financeHasIt, FINANCE_DECIDES, forSession, leaveToStaff, isAssessmentPayment } = require('../utils/paidForStaff');
+const { getMeetEventDurationMinutes } = require('../utils/sessionMeetDuration');
 const { readPaymentWith0049 } = require('../utils/paidSessionFields');
 const userInteractionLogger = require('../utils/userInteractionLogger');
 // Values in the emails below go through the one HTML escaper (story 12.2, requirement 5).
@@ -119,19 +121,15 @@ const handleRazorpayWebhook = async (req, res) => {
       return await handlePaymentCaptured(payload, eventId, res);
     } else if (event === 'payment.failed') {
       return await handlePaymentFailed(payload, eventId, res);
-    } else if (event === 'payment.refunded') {
+    } else if (event === 'payment.refunded' && !payload?.refund?.entity) {
       return await handleRefundProcessed(payload, eventId, res);
-    } else if (['refund.processed', 'refund.failed', 'refund.created'].includes(event)) {
+    } else if (['refund.processed', 'refund.failed', 'refund.created', 'payment.refunded'].includes(event)) {
       // Operations' refund requests (controllers/refundsController.js)
-      const outcome = await require('./refundsController').refundWebhook(event, payload?.refund?.entity);
+      const outcome = await require('./refundsController').refundWebhook(event === 'payment.refunded' ? 'refund.processed' : event, payload?.refund?.entity, payload?.payment?.entity);
       // Razorpay has no "payment.refunded" event: a refund made in the Razorpay dashboard
       // (not through Koott's Refund button) arrives here. When it refunds the whole payment,
       // mark the payment and its session refunded, as the old payment.refunded handler did.
-      if (outcome === 'unmatched' && event === 'refund.processed') {
-        const p = payload?.payment?.entity;
-        const full = p && Number(p.amount_refunded || 0) >= Number(p.amount || 0) && Number(p.amount || 0) > 0;
-        if (full) return handleRefundProcessed(payload, eventId, res);
-      }
+      if (outcome === 'whole') return handleRefundProcessed(payload, eventId, res);
       return res.status(200).json({ success: true, message: `${event} applied` });
     } else {
       console.log('ℹ️ Unhandled webhook event:', event);
@@ -157,65 +155,121 @@ const handleRazorpayWebhook = async (req, res) => {
  * The client paid, but only after their hold lapsed, and the time (or one overlapping
  * it) was booked by someone else meanwhile. No session is created: the money goes back
  * through Razorpay, the client is told by email and on the success page, and ops get
- * an alert — with "refund it by hand" when Razorpay refused the refund.
+ * an alert.
+ *
+ * The refund is a request like any other (story 5.8): opened once per payment in the database
+ * (0063, open_payment_refund), so it is made once however often this runs, a lost answer stays
+ * "unknown" until Razorpay's list says what became of it, and staff see it in their list. From
+ * then on this payment never becomes a booking.
+ *
+ * Not when the client has that time already, with a session no Razorpay payment paid for: perhaps
+ * this payment was for it, and only staff can tell (utils/paidForStaff.js).
  */
-const refundTakenSlot = async ({ paymentRecord, slotLock, paymentId, amount, clashes }) => {
+const refundTakenSlot = async ({ paymentRecord, slotLock, paymentId, amount, clashes, paidAt = null }) => {
   const orderId = paymentRecord.razorpay_order_id;
   const notes = paymentRecord.razorpay_params?.notes || {};
   const whenIst = `${slotLock.scheduled_date} ${String(slotLock.scheduled_time || '').slice(0, 5)} IST`;
+  const amountInr = (Number(amount) || 0) / 100;
 
   if (paymentRecord.status === 'refunded') {
     return { success: false, error: 'SLOT_ALREADY_BOOKED', refunded: true, message: 'This payment was already refunded.' };
   }
 
-  let refund = null;
-  let refundError = null;
-  try {
-    const { getRazorpayInstance } = require('../config/razorpay');
-    refund = await getRazorpayInstance().payments.refund(paymentId, {
-      amount,
-      speed: 'normal',
-      notes: { reason: 'slot_taken_during_payment', order_id: orderId },
-    });
-  } catch (e) {
-    refundError = e?.error?.description || e?.message || String(e);
-    console.error('❌ Automatic refund failed:', refundError);
-  }
+  const own = await unpaidSessionOf(paymentRecord, (clashes || []).filter((c) => c.source === 'session' && c.id).map((c) => c.id));
+  if (own) return leaveToStaff({ payment: paymentRecord, razorpayPaymentId: paymentId, amountInr, details: forSession(own), paidAt });
 
-  await supabaseAdmin
+  const { data: opened, error: openError } = await supabaseAdmin.rpc('open_payment_refund', {
+    p_payment_id: paymentRecord.id,
+    p_request: {
+      client_id: paymentRecord.client_id || slotLock.client_id || null,
+      psychologist_id: slotLock.psychologist_id || null,
+      razorpay_payment_id: paymentId,
+      amount_paid: amountInr,
+      amount_suggested: amountInr,
+      reason: `Paid after the time was taken (${whenIst}): no session was booked for it.`,
+    },
+  });
+  if (openError) throw openError;
+  // Only now: a payment that is not finished is what the sweeper looks for, should this stop before.
+  const { error: paymentError } = await supabaseAdmin
     .from('payments')
-    .update(refund
-      ? { status: 'refunded', razorpay_payment_id: paymentId, completed_at: new Date().toISOString() }
-      : { status: 'success', razorpay_payment_id: paymentId, completed_at: new Date().toISOString() })
-    .eq('id', paymentRecord.id);
+    .update({ status: 'success', razorpay_payment_id: paymentId, completed_at: new Date().toISOString() })
+    .eq('id', paymentRecord.id)
+    .neq('status', 'refunded'); // the other process may have sent it back a moment ago
+  if (paymentError) throw paymentError;
+  if (opened?.reason === 'booked') {
+    // It is a booking after all: the other process wrote it a moment ago.
+    await supabaseAdmin.from('payments').update({ session_id: opened.session_id }).eq('id', paymentRecord.id).is('session_id', null);
+    return { success: true, message: 'Payment already processed', sessionId: opened.session_id };
+  }
+  // Staff closed this request, or the payment had its session once: both are theirs to decide.
+  // Nothing is sent, asked again or booked, however often Razorpay tells it.
+  if (['closed', 'was_booked'].includes(opened?.reason)) {
+    await updateSlotLockStatus(orderId, 'FAILED', { paymentId }).catch(() => {});
+    return { success: false, error: 'SLOT_ALREADY_BOOKED', refunded: false, closed: true, message: 'The time you picked was booked by someone else before your payment came through.' };
+  }
+  if (!opened?.ok) throw new Error('open_payment_refund gave no answer (migration 0063)');
   await updateSlotLockStatus(orderId, 'FAILED', { paymentId }).catch(() => {});
 
+  const request = opened.request;
+  const taken = (r) => r.status === 'refunded' || (r.status === 'processing' && Boolean(r.razorpay_refund_id));
+  let refundId = taken(request) ? request.razorpay_refund_id : null;
+  let refundError = null;
+  let notReached = false;
+  let unknown = request.status === 'processing' && !refundId;
+  // Less is left of it than was paid: staff decide, with what is left (refundsController, lessLeft).
+  const forStaff = request.status === 'failed' && Number(request.amount_suggested) < Number(request.amount_paid);
+  const now = !refundId && !forStaff && ['pending', 'failed'].includes(request.status);
+  let leftToStaff = forStaff;
+  if (now) {
+    try {
+      const out = await require('./refundsController').executeRefund(request, {
+        amount: request.amount_suggested, note: 'Automatic: the time was booked by someone else before the payment came through',
+      });
+      refundId = out.ok ? out.refund.id : null;
+      unknown = Boolean(out.unknown) || out.status === 409; // 409: another process is sending it
+      notReached = out.code === 'RAZORPAY_NOT_REACHED'; // it stays open, and refund-check sends it
+      leftToStaff = out.code === 'LESS_LEFT';
+      if (out.code === 'ALL_BACK') return { success: false, error: 'SLOT_ALREADY_BOOKED', refunded: true, message: 'This payment was already refunded.' };
+      refundError = out.ok ? null : out.message;
+    } catch (e) {
+      refundError = e?.message || String(e);
+    }
+    if (refundError) console.error('❌ Automatic refund failed:', refundError);
+  }
+  const refunded = Boolean(refundId) || request.status === 'refunded';
+
+  // Told once: when this run opened or sent it. A retry of a refused refund that is refused
+  // again, or while Razorpay cannot be reached, tells nobody a second time.
+  const tell = now && (opened.created || refunded || (request.status === 'pending' && !notReached));
   const emailService = require('../utils/emailService');
   const alertTo = env.PAYMENT_ALERT_EMAIL || env.COMPANY_ADMIN_EMAIL;
-  const amountInr = (Number(amount) || 0) / 100;
-  if (alertTo) {
+  if (tell && alertTo) {
+    const byHand = !refunded && !unknown;
     emailService.sendEmail({
       about: { kind: 'Paid after the slot was taken, to staff', id: paymentRecord.id },
       to: alertTo,
-      subject: refund
+      subject: refunded
         ? '⚠️ Paid after the slot was taken — refunded automatically'
-        : '🚨 Paid after the slot was taken — REFUND FAILED, refund by hand',
+        : unknown ? '⚠️ Paid after the slot was taken — waiting for Razorpay, do not refund by hand'
+          : '🚨 Paid after the slot was taken — REFUND FAILED, open Refunds',
       html: `
-        <h2>${refund ? 'Refunded automatically' : 'Automatic refund failed — please refund in Razorpay'}</h2>
+        <h2>${refunded ? 'Refunded automatically' : byHand ? 'Automatic refund failed — press Refund in the Refunds list' : 'Razorpay has not answered yet — please do not refund it in Razorpay'}</h2>
         <p>The client paid after their 15-minute hold ran out, and the time had been booked meanwhile, so no session was created.</p>
+        ${unknown ? '<p>Koott checks every few minutes whether the refund went through. The Refunds list shows it until then.</p>' : ''}
         <ul>
           <li>Client: ${escapeHtml(notes.clientName || '-')} (${escapeHtml(notes.clientEmail || '-')})</li>
           <li>Therapist id: ${escapeHtml(slotLock.psychologist_id)}</li>
           <li>Time: ${escapeHtml(whenIst)}</li>
           <li>Amount: ₹${escapeHtml(amountInr)}</li>
           <li>Razorpay order: ${escapeHtml(orderId)} · payment: ${escapeHtml(paymentId)}</li>
-          <li>${refund ? `Refund id: ${escapeHtml(refund.id)}` : `Refund error: ${escapeHtml(refundError)}`}</li>
+          <li>${refundId ? `Refund id: ${escapeHtml(refundId)}` : `Refund: ${escapeHtml(refundError || 'waiting')}`}</li>
           <li>Clashes with: ${escapeHtml(clashes.map((c) => `${c.source} ${c.id}`).join(', '))}</li>
         </ul>
         <p>Please contact the client to offer another time.</p>`,
     }).catch((e) => console.error('❌ Could not send the refund alert email:', e?.message));
   }
-  if (notes.clientEmail) {
+  if (tell && notes.clientEmail) {
     emailService.sendEmail({
       about: { kind: 'Paid after the slot was taken, to the client', id: paymentRecord.id },
       to: notes.clientEmail,
@@ -223,7 +277,7 @@ const refundTakenSlot = async ({ paymentRecord, slotLock, paymentId, amount, cla
       html: `
         <p>Hi ${escapeHtml(notes.clientName || 'there')},</p>
         <p>Your payment of ₹${escapeHtml(amountInr)} came through after the time you picked (${escapeHtml(whenIst)}) had been booked by someone else, so we could not book it for you.</p>
-        <p>${refund
+        <p>${refunded
           ? 'We have refunded the full amount. Refunds usually reach your account in 5–7 working days.'
           : 'We will refund the full amount. Our team has been told and will be in touch.'}</p>
         <p>Our team will contact you to find another time. You can also book a new time on koott.in.</p>
@@ -234,11 +288,66 @@ const refundTakenSlot = async ({ paymentRecord, slotLock, paymentId, amount, cla
   return {
     success: false,
     error: 'SLOT_ALREADY_BOOKED',
-    refunded: Boolean(refund),
-    message: refund
+    refunded,
+    ...(unknown ? { refundUnknown: true } : {}),
+    ...(leftToStaff ? { closed: true } : {}),
+    message: refunded
       ? 'The time you picked was booked by someone else before your payment came through. Your payment has been refunded.'
       : 'The time you picked was booked by someone else before your payment came through. Our team will refund you.',
   };
+};
+
+/** The request of a payment whose time was taken, closed by staff or not, or null. With one, the payment is never booked. */
+const takenSlotRequest = async (paymentRowId) => {
+  const { data, error } = await supabaseAdmin.from('refund_requests').select('*')
+    .eq('payment_id', paymentRowId).eq('slot_taken', true).limit(1);
+  if (error) throw error;
+  return (data || [])[0] || null;
+};
+
+/**
+ * What a payment for an assessment leads to, whoever tells koott-b of it: the browser, Razorpay's
+ * notice or a job (story 5.8). Its reserved time is booked once. When it was paid for online already
+ * (two tabs), this payment goes back like any second payment; when it is not there any more, or was
+ * settled in another way, Finance gets one task.
+ * @returns the same answers as processPaymentCaptured; booked: `session`, and `first` when this call booked it
+ */
+const settleAssessment = async ({ paymentRecord, paymentId, slotLock, paidAt = null }) => {
+  const notes = paymentRecord.razorpay_params?.notes || {};
+  const amountInr = Number(paymentRecord.amount);
+  const sendBack = (clashes) => refundTakenSlot({
+    paymentRecord, paymentId, amount: Math.round(amountInr * 100), clashes, paidAt,
+    slotLock: slotLock || { psychologist_id: paymentRecord.psychologist_id, scheduled_date: notes.scheduledDate, scheduled_time: notes.scheduledTime },
+  });
+  if (paymentRecord.status === 'refunded' || await takenSlotRequest(paymentRecord.id)) return sendBack([]);
+  const toStaff = (details) => leaveToStaff({ payment: paymentRecord, razorpayPaymentId: paymentId, amountInr, details, paidAt });
+  if (await financeHasIt(paymentRecord)) return toStaff(FINANCE_DECIDES);
+  const held = Boolean(slotLock) && ['SLOT_HELD', 'PAYMENT_PENDING', 'PAYMENT_SUCCESS'].includes(slotLock.status) && new Date(slotLock.slot_expires_at) > new Date();
+  const out = await require('../services/assessmentSessionService').bookPaidAssessment({ payment: paymentRecord, razorpayPaymentId: paymentId, held });
+  if (out.paidAlready) return sendBack([{ source: 'assessment', id: out.paidAlready.id }]);
+  if (out.details) return toStaff(out.details);
+  await updateSlotLockStatus(paymentRecord.razorpay_order_id, 'SESSION_CREATED').catch(() => {});
+  return { success: true, message: out.first ? 'Payment processed and assessment booked' : 'Payment already processed', assessmentSessionId: out.session.id, session: out.session, first: out.first };
+};
+
+/** The meeting link and the messages of an assessment that was just booked. Never throws. */
+const announceAssessment = (id) => Promise.resolve()
+  .then(() => require('../services/assessmentSessionService').finalizeAssessmentSessionBooking(id))
+  .catch((e) => { console.error('⚠️ Failed to finalize assessment session notifications:', e?.message || e); return {}; });
+
+/** Finish a refund that was opened and never sent (the process stopped in between): jobs/registry.js, refund-check. */
+const finishTakenSlot = async (request) => {
+  const { data: paymentRecord, error } = await supabaseAdmin.from('payments')
+    .select('id, status, client_id, psychologist_id, razorpay_order_id, razorpay_payment_id, razorpay_params').eq('id', request.payment_id).maybeSingle();
+  if (error) throw error;
+  if (!paymentRecord) return false;
+  const lock = await getSlotLockByOrderId(paymentRecord.razorpay_order_id);
+  const notes = paymentRecord.razorpay_params?.notes || {};
+  const out = await refundTakenSlot({
+    paymentRecord, paymentId: request.razorpay_payment_id, amount: Math.round(Number(request.amount_paid) * 100), clashes: [],
+    slotLock: (lock?.success && lock.data) || { psychologist_id: request.psychologist_id, scheduled_date: notes.scheduledDate, scheduled_time: notes.scheduledTime },
+  });
+  return out.refunded === true;
 };
 
 /**
@@ -303,7 +412,7 @@ const processPaymentCapturedUnlocked = async (payload, eventId, skipSignatureChe
     // The payment record and slot lock lookups below start now, alongside this one.
     // With the 0049 columns (GST, booking_for: story 3.14), or without them before 0049.
     // With 0053's plan_id (story 8.2) too; on a database before 0053, without it.
-    const paymentColumns = ['id', 'amount', 'razorpay_order_id', 'razorpay_payment_id', 'psychologist_id', 'client_id', 'package_id', 'session_id', 'razorpay_params', 'status'];
+    const paymentColumns = ['id', 'amount', 'razorpay_order_id', 'razorpay_payment_id', 'psychologist_id', 'client_id', 'package_id', 'session_id', 'razorpay_params', 'status', 'created_at'];
     const readPayment = (columns) => readPaymentWith0049((select) => supabaseAdmin
       .from('payments')
       .select(select)
@@ -333,6 +442,8 @@ const processPaymentCapturedUnlocked = async (payload, eventId, skipSignatureChe
 
         if (existingSession) {
           console.log('✅ Payment already processed (idempotent webhook):', existingSession.id);
+          // The browser's call came first and knows neither the fee nor how it was paid.
+          await recordRazorpayFee(existingPaymentByPaymentId.id, payment);
           return {
             success: true,
             message: 'Payment already processed',
@@ -381,6 +492,7 @@ const processPaymentCapturedUnlocked = async (payload, eventId, skipSignatureChe
 
       if (existingSession) {
         console.log('✅ Session already exists:', existingSession.id);
+        await recordRazorpayFee(paymentRecord.id, payment);
         return {
           success: true,
           message: 'Payment already processed',
@@ -392,12 +504,44 @@ const processPaymentCapturedUnlocked = async (payload, eventId, skipSignatureChe
     // Get slot lock by order ID (may not exist for legacy payments)
     const slotLockResult = await slotLockLookup;
 
+    // Its time was taken and its money is going back: it never becomes a booking after that.
+    if (paymentRecord.status === 'refunded' || await takenSlotRequest(paymentRecord.id)) {
+      const noted = paymentRecord.razorpay_params?.notes || {};
+      return await refundTakenSlot({
+        paymentRecord, paymentId, amount, clashes: [],
+        slotLock: slotLockResult.data || { psychologist_id: paymentRecord.psychologist_id, scheduled_date: noted.scheduledDate, scheduled_time: noted.scheduledTime },
+      });
+    }
+
+    const paidAt = paidAtOf(paymentRecord, payment);
+
+    // An assessment has a booking of its own (assessment_sessions), never a session, with or without a hold.
+    if (isAssessmentPayment(paymentRecord)) {
+      if (amount !== Math.round(paymentRecord.amount * 100)) {
+        console.error('❌ Payment amount mismatch (assessment):', { expected: Math.round(paymentRecord.amount * 100), received: amount });
+        return { success: false, message: 'Payment amount mismatch' };
+      }
+      const { session, first, ...settled } = await settleAssessment({ paymentRecord, paymentId, slotLock: slotLockResult.data, paidAt });
+      if (first) announceAssessment(session.id); // not awaited: Razorpay is waiting
+      if (settled.success) await recordRazorpayFee(paymentRecord.id, payment);
+      return settled;
+    }
+
+    // Its session is already written, but not yet on the payment (the process stopped in between):
+    // the session is not a clash with itself, and is finished below.
+    const { data: ownRows, error: ownError } = await supabaseAdmin
+      .from('sessions').select('id').eq('payment_id', paymentRecord.id).limit(1);
+    if (ownError) throw ownError;
+    const ownSession = (ownRows || [])[0] || null;
+
     if (!slotLockResult.success || !slotLockResult.data) {
       console.log('⚠️ Slot lock not found - using legacy payment flow');
       
       // LEGACY MODE: Create session directly from payment record
       // This handles payments created before slot locking was implemented
-      return await handleLegacyPaymentDirect(paymentRecord, paymentId, amount);
+      const legacy = await handleLegacyPaymentDirect(paymentRecord, paymentId, amount, paidAt);
+      if (legacy.success) await recordRazorpayFee(paymentRecord.id, payment);
+      return legacy;
     }
 
     const slotLock = slotLockResult.data;
@@ -408,6 +552,7 @@ const processPaymentCapturedUnlocked = async (payload, eventId, skipSignatureChe
       
       // paymentRecord already fetched above, check session_id
       if (paymentRecord && paymentRecord.session_id) {
+        await recordRazorpayFee(paymentRecord.id, payment);
         return {
           success: true,
           message: 'Payment already processed',
@@ -425,8 +570,12 @@ const processPaymentCapturedUnlocked = async (payload, eventId, skipSignatureChe
     const holdLapsed = slotLock.status === 'FAILED' || slotLock.status === 'EXPIRED'
       || (slotLock.slot_expires_at && new Date(slotLock.slot_expires_at) < new Date()
         && ['SLOT_HELD', 'PAYMENT_PENDING'].includes(slotLock.status));
-    if (holdLapsed) {
+    if (holdLapsed && !ownSession) {
       console.log('⚠️ Payment arrived after the slot hold lapsed - checking the time is still free');
+
+      // Finance has it, staff booked by hand meanwhile, or its time has passed: nothing by itself.
+      const details = await reasonNotToBook(paymentRecord, { date: slotLock.scheduled_date, time: slotLock.scheduled_time, paidAt, razorpayPaymentId: paymentId, held: false });
+      if (details) return await leaveToStaff({ payment: paymentRecord, razorpayPaymentId: paymentId, amountInr: amount / 100, details, paidAt });
 
       // Any overlap counts (a couple session crossing an individual one, the 10-min
       // break), not just the same start time.
@@ -436,17 +585,20 @@ const processPaymentCapturedUnlocked = async (payload, eventId, skipSignatureChe
           .from('packages').select('package_type').eq('id', paymentRecord.package_id).maybeSingle();
         packageType = pkg?.package_type || null;
       }
-      const { findOverlaps, sessionMinutesForPackageType } = require('../utils/sessionSlots');
-      const clashes = await findOverlaps({
+      const { findOverlaps } = require('../utils/sessionSlots');
+      const overlaps = await findOverlaps({
         psychologistId: slotLock.psychologist_id,
         date: slotLock.scheduled_date,
         time: slotLock.scheduled_time,
-        minutes: sessionMinutesForPackageType(packageType),
+        minutes: slotLock.session_minutes || getMeetEventDurationMinutes(packageType),
       });
+      // Nor does the client's own second tab stand in the way: whichever is paid first gets the time,
+      // as when the session is written (insertSessionRow's ignoreClientId).
+      const clashes = overlaps.filter((c) => !(c.source === 'checkout_hold' && c.clientId === slotLock.client_id));
 
       if (clashes.length > 0) {
         console.error('❌ Paid time was taken while the client was paying - refunding');
-        return await refundTakenSlot({ paymentRecord, slotLock, paymentId, amount, clashes });
+        return await refundTakenSlot({ paymentRecord, slotLock, paymentId, amount, clashes, paidAt });
       }
       
       console.log('✅ Slot is still available - proceeding with session creation');
@@ -517,9 +669,9 @@ const processPaymentCapturedUnlocked = async (payload, eventId, skipSignatureChe
         signature: payment.signature || null
       }),
       paymentUpdate,
+      // Channel + Razorpay's real fee (the captured payment entity carries fee/tax in paise).
+      recordRazorpayFee(paymentRecord.id, payment),
     ]);
-    // Channel + Razorpay's real fee (the captured payment entity carries fee/tax in paise).
-    if (paymentRecord) recordRazorpayFee(paymentRecord.id, payment);
     if (lockUpdateResult && !lockUpdateResult.success) {
       console.error('❌ Failed to update slot lock status');
       // Don't return error - try to proceed with session creation anyway
@@ -529,10 +681,19 @@ const processPaymentCapturedUnlocked = async (payload, eventId, skipSignatureChe
 
     // Create session (idempotent)
     console.log('📅 Creating session from slot lock...');
-    const sessionResult = await createSessionFromSlotLock(slotLock);
+    const sessionResult = await createSessionFromSlotLock(slotLock, { paidAt, razorpayPaymentId: paymentId });
 
     if (!sessionResult.success) {
       console.error('❌ Failed to create session:', sessionResult.error);
+
+      // Somebody else got the time in the moment before this session was written: the same
+      // refund as when it is seen above (story 5.8).
+      if (['DOUBLE_BOOKING', 'PAYMENT_REFUNDING'].includes(sessionResult.code)) {
+        return await refundTakenSlot({ paymentRecord, slotLock, paymentId, amount, clashes: sessionResult.conflicts || [], paidAt });
+      }
+      if (sessionResult.code === 'LEAVE_TO_STAFF') {
+        return await leaveToStaff({ payment: paymentRecord, razorpayPaymentId: paymentId, amountInr: amount / 100, details: sessionResult.details, paidAt });
+      }
       
       // Mark as failed but don't return error (webhook will retry)
       // The recovery job will handle this
@@ -605,8 +766,10 @@ const processPaymentCapturedUnlocked = async (payload, eventId, skipSignatureChe
 const handlePaymentCaptured = async (payload, eventId, res) => {
   const result = await processPaymentCaptured(payload, eventId, false);
 
-  // A refunded "paid after the time was taken" is finished; a 500 would make Razorpay retry.
-  if (result.success || (result.error === 'SLOT_ALREADY_BOOKED' && result.refunded)) {
+  // A refunded "paid after the time was taken" is finished, one without an answer yet is settled
+  // by the refund-check job, and one that staff closed or have a task for is theirs; a 500 would
+  // make Razorpay retry.
+  if (result.success || result.closed || (result.error === 'SLOT_ALREADY_BOOKED' && (result.refunded || result.refundUnknown))) {
     return res.status(200).json(result);
   } else {
     return res.status(500).json(result);
@@ -634,6 +797,11 @@ const handleRefundProcessed = async (payload, eventId, res) => {
       amount: refund?.amount
     });
 
+    // Part of the payment went back: neither it nor its session is "refunded" (story 5.8).
+    if (payment && Number(payment.amount) > 0 && Number(payment.amount_refunded ?? refund?.amount ?? payment.amount) < Number(payment.amount)) {
+      return res.status(200).json({ success: true, message: 'Part refund noted' });
+    }
+
     if (paymentId) {
       // 1. Update payment status
       const { data: updatedPayment, error: paymentError } = await supabaseAdmin
@@ -646,7 +814,9 @@ const handleRefundProcessed = async (payload, eventId, res) => {
         .select('id, session_id')
         .maybeSingle();
 
-      if (!paymentError && updatedPayment) {
+      if (paymentError) throw paymentError;
+      // A package: its sessions stay as they are, and staff get a task (story 5.8).
+      if (updatedPayment && !(await require('./refundsController').packageSentBack(updatedPayment))) {
         // 2. Update session status to refunded
         if (updatedPayment.session_id) {
           await supabaseAdmin
@@ -672,10 +842,10 @@ const handleRefundProcessed = async (payload, eventId, res) => {
         .from('payments')
         .update({ status: 'refunded' })
         .eq('razorpay_order_id', orderId)
-        .select('session_id')
+        .select('id, session_id')
         .maybeSingle();
       
-      if (updatedPayment?.session_id) {
+      if (updatedPayment?.session_id && !(await require('./refundsController').packageSentBack(updatedPayment))) {
         await supabaseAdmin
           .from('sessions')
           .update({ status: 'refunded' })
@@ -758,7 +928,7 @@ const handlePaymentFailed = async (payload, eventId, res) => {
  * @param {number} amount - Payment amount in paise
  * @returns {Promise<Object>} { success: boolean, sessionId?: string, message: string }
  */
-const handleLegacyPaymentDirect = async (paymentRecord, paymentId, amount) => {
+const handleLegacyPaymentDirect = async (paymentRecord, paymentId, amount, paidAt = null) => {
   try {
     console.log('🔄 Processing legacy payment (no slot lock)');
 
@@ -775,16 +945,6 @@ const handleLegacyPaymentDirect = async (paymentRecord, paymentId, amount) => {
       };
     }
 
-    // Update payment record
-    await supabaseAdmin
-      .from('payments')
-      .update({
-        status: 'success',
-        razorpay_payment_id: paymentId,
-        completed_at: new Date().toISOString()
-      })
-      .eq('id', paymentRecord.id);
-
     // Get booking details from payment notes
     const notes = paymentRecord.razorpay_params?.notes || {};
     const scheduledDate = notes.scheduledDate;
@@ -792,7 +952,15 @@ const handleLegacyPaymentDirect = async (paymentRecord, paymentId, amount) => {
     const psychologistId = paymentRecord.psychologist_id || notes.psychologistId;
     const clientId = paymentRecord.client_id || notes.clientId;
 
+    const written = () => supabaseAdmin
+      .from('payments')
+      .update({ status: 'success', razorpay_payment_id: paymentId, completed_at: new Date().toISOString() })
+      .eq('id', paymentRecord.id)
+      .neq('status', 'refunded')
+      .then(({ error }) => { if (error) throw error; });
+
     if (!scheduledDate || !scheduledTime || !psychologistId || !clientId) {
+      await written(); // found by jobs/paidWithNothing.js
       console.error('❌ Missing booking details in payment record');
       return {
         success: false,
@@ -800,30 +968,23 @@ const handleLegacyPaymentDirect = async (paymentRecord, paymentId, amount) => {
       };
     }
 
-    // Check if session already exists
-    const { data: existingSession } = await supabaseAdmin
-      .from('sessions')
-      .select('id')
-      .eq('psychologist_id', psychologistId)
-      .eq('client_id', clientId)
-      .eq('scheduled_date', scheduledDate)
-      .eq('scheduled_time', scheduledTime)
-      .eq('status', 'booked')
-      .maybeSingle();
+    // This payment's own session, wherever it is now
+    const purchase = purchasedPackage(paymentRecord);
+    // The purchase of a package first, then its payment: without it the job finds the payment again.
+    const finish = async (sessionId, message) => {
+      await written();
+      if (!purchase || await recordPurchase({ clientId, psychologistId, packageId: purchase, sessionId })) {
+        await supabaseAdmin.from('payments').update({ session_id: sessionId }).eq('id', paymentRecord.id).is('session_id', null);
+      }
+      return { success: true, message, sessionId };
+    };
+    const own = await sessionOfPayment(paymentRecord.id);
+    if (own) return await finish(own.id, 'Session already exists');
 
-    if (existingSession) {
-      console.log('✅ Session already exists (legacy):', existingSession.id);
-      await supabaseAdmin
-        .from('payments')
-        .update({ session_id: existingSession.id })
-        .eq('id', paymentRecord.id);
-
-      return {
-        success: true,
-        message: 'Session already exists',
-        sessionId: existingSession.id
-      };
-    }
+    // Nobody held this time: one that has passed is not booked any more, and what staff know better is theirs.
+    const details = await reasonNotToBook(paymentRecord, { date: scheduledDate, time: scheduledTime, paidAt, razorpayPaymentId: paymentId, held: false });
+    if (details) return await leaveToStaff({ payment: paymentRecord, razorpayPaymentId: paymentId, amountInr: amount / 100, details, paidAt });
+    await written();
 
     // Create session
     const sessionData = {
@@ -844,34 +1005,21 @@ const handleLegacyPaymentDirect = async (paymentRecord, paymentId, amount) => {
     const { data: session, error: sessionError } = await insertSessionRow(sessionData, {
       paidBy: paymentRecord,
       source: 'handleLegacyPaymentDirect',
+      ignoreClientId: clientId,
     });
 
     if (sessionError) {
-      // Check if it's a duplicate (race condition)
-      if (sessionError.code === '23505' || sessionError.message?.includes('unique')) {
-        // Try to get the existing session
-        const { data: existing } = await supabaseAdmin
-          .from('sessions')
-          .select('id')
-          .eq('psychologist_id', psychologistId)
-          .eq('client_id', clientId)
-          .eq('scheduled_date', scheduledDate)
-          .eq('scheduled_time', scheduledTime)
-          .eq('status', 'booked')
-          .maybeSingle();
+      if (sessionError.code !== 'PAYMENT_REFUNDING') {
+        // Another request booked with this payment a moment ago
+        const now = await sessionOfPayment(paymentRecord.id);
+        if (now) return await finish(now.id, 'Session created by concurrent request');
+      }
 
-        if (existing) {
-          await supabaseAdmin
-            .from('payments')
-            .update({ session_id: existing.id })
-            .eq('id', paymentRecord.id);
-
-          return {
-            success: true,
-            message: 'Session created by concurrent request',
-            sessionId: existing.id
-          };
-        }
+      if (sessionError.conflicts || sessionError.code === 'PAYMENT_REFUNDING') {
+        return await refundTakenSlot({
+          paymentRecord, paymentId, amount, clashes: sessionError.conflicts || [], paidAt,
+          slotLock: { psychologist_id: psychologistId, scheduled_date: scheduledDate, scheduled_time: scheduledTime },
+        });
       }
 
       console.error('❌ Error creating session (legacy):', sessionError);
@@ -884,17 +1032,7 @@ const handleLegacyPaymentDirect = async (paymentRecord, paymentId, amount) => {
 
     console.log('✅ Session created (legacy):', session.id);
 
-    // Update payment with session_id
-    await supabaseAdmin
-      .from('payments')
-      .update({ session_id: session.id })
-      .eq('id', paymentRecord.id);
-
-    return {
-      success: true,
-      message: 'Payment processed and session created (legacy)',
-      sessionId: session.id
-    };
+    return await finish(session.id, 'Payment processed and session created (legacy)');
   } catch (error) {
     console.error('❌ Exception in handleLegacyPaymentDirect:', error);
     return {
@@ -925,6 +1063,11 @@ const handleLegacyPayment = async (paymentRecord, paymentId, amount, res) => {
 
 module.exports = {
   handleRazorpayWebhook,
-  processPaymentCaptured // Export for manual triggers
+  processPaymentCaptured, // Export for manual triggers
+  refundTakenSlot,
+  finishTakenSlot,
+  takenSlotRequest,
+  settleAssessment,
+  announceAssessment,
 };
 

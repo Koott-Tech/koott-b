@@ -288,6 +288,17 @@ function run(name, st) {
 const cents = (v) => Math.round(Number(v) * 100);
 const same = (a, b) => (a == null || b == null ? a == b : Math.abs(Number(a) - Number(b)) < 0.005);
 const FUNCTIONS = {
+  // 0063_refund_and_booking_guards.sql
+  ...require('./guardsModel.cjs').guards({
+    table,
+    insert: (name, row) => {
+      const out = { id: crypto.randomUUID(), created_at: new Date().toISOString(), ...row };
+      table(name).push(out);
+      return out;
+    },
+    stamp: () => (trigger ? stampNow() : new Date().toISOString()),
+    keep: () => trigger,
+  }),
   settle_therapist_payout(a) {
     const wanted = a.p_sessions || [];
     if (!wanted.length) return { ok: false, reason: 'nothing_to_pay' };
@@ -324,10 +335,17 @@ async function rpc(fn, args = {}) {
   const request = { table: `rpc:${fn}`, op: 'rpc', payload: clone(args), filters: [] };
   requests.push(request);
   await new Promise(setImmediate);
-  const failed = failure(request);
+  // Writing a session is one of these two (0063), so a test that fails the write fails them.
+  const writes = fn === 'change_session' || (fn === 'claim_therapist_time' && args.p_write?.table === 'sessions' && args.p_write.id);
+  const failed = failure(request) || (writes && failure({ table: 'sessions', op: 'update', payload: request.payload, filters: [] }));
   if (failed) return { data: null, error: failed };
   if (missingFunctions.has(fn) || !FUNCTIONS[fn]) return { data: null, error: { code: 'PGRST202', message: `Could not find the function public.${fn}` } };
-  return { data: FUNCTIONS[fn](args), error: null };
+  try {
+    return { data: FUNCTIONS[fn](args), error: null };
+  } catch (error) {
+    if (error instanceof Error) throw error;
+    return { data: null, error }; // a unique rule refused it
+  }
 }
 
 const client = { from: builder, rpc };

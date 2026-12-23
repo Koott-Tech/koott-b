@@ -131,11 +131,10 @@ class CalendarSyncService {
     // Date range only needed for full sync (when no sync token)
     // Sync for 3 weeks (21 days) to match availability window - daily availability service maintains 3 weeks
     const syncDays = env.CALENDAR_SYNC_DAYS;
-    const startDate = new Date();
-    startDate.setHours(0, 0, 0, 0);
-    const endDate = new Date();
-    endDate.setDate(endDate.getDate() + syncDays);
-    endDate.setHours(23, 59, 59, 999);
+    // Whole days in India, whatever zone the server runs in
+    const { addDaysYmd, istWallTime, todayIst } = require('../utils/istDate');
+    const startDate = istWallTime(todayIst(), '00:00');
+    const endDate = istWallTime(addDaysYmd(todayIst(), syncDays), '23:59:59');
 
     // Sync calendar events (incremental if sync token exists, full sync otherwise)
     const syncResult = await googleCalendarService.syncCalendarEvents(

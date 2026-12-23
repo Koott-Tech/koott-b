@@ -16,7 +16,12 @@ function sessionStart(s) {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
-async function cancelSessionCore(sessionId, { status = 'canceled', notify = true } = {}) {
+/**
+ * `write` replaces the plain status update: a package session is cancelled together with its
+ * refund request (utils/packageRefunds.cancelPackageSession), and a client's cancel request with
+ * its refund by hand (refundsController.manual). It answers { ok, message? }.
+ */
+async function cancelSessionCore(sessionId, { status = 'canceled', notify = true, write = null } = {}) {
   const { data: session, error } = await supabaseAdmin.from('sessions').select(`
       id, status, psychologist_id, client_id, scheduled_date, scheduled_time, google_calendar_event_id,
       client:clients(id, first_name, last_name, child_name, email, user:users(email)),
@@ -27,10 +32,14 @@ async function cancelSessionCore(sessionId, { status = 'canceled', notify = true
   if (!LIVE.includes(session.status)) return { ok: false, message: `This session is already ${session.status}.` };
 
   // Only a live session is cancelled (two cancels at once → one)
-  const { data: rows, error: upErr } = await supabaseAdmin.from('sessions')
-    .update({ status, updated_at: new Date().toISOString() }).eq('id', sessionId).in('status', LIVE).select('id');
-  if (upErr) throw upErr;
-  if (!rows || !rows.length) return { ok: false, message: 'This session was just changed by someone else.' };
+  if (write) {
+    const done = await write(session);
+    if (!done.ok) return { ok: false, message: 'This session was just changed by someone else.' };
+  } else {
+    const { changeSession } = require('./bookingGuard');
+    const done = await changeSession(session, { status, updated_at: new Date().toISOString() }, { was: { status_in: LIVE } });
+    if (!done.ok) return { ok: false, message: 'This session was just changed by someone else.' };
+  }
 
   const one = (x) => (Array.isArray(x) ? x[0] : x);
   const psych = one(session.psychologist);

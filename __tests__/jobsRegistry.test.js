@@ -12,7 +12,7 @@ const { JOBS, TIMEZONE, LOCK_SPACE, lockKeyOf, byName } = require('../jobs/regis
 const EXPECTED = [
   'calendar-sync', 'session-reminders', 'daily-availability', 'calendar-conflict-alert',
   'overbooking-crawler', 'monthly-finance-snapshot', 'booking-recovery', 'security-logs-cleanup',
-  'audit-logs-cleanup', 'missing-links-crawler', 'auto-tasks', 'booking-sweeper',
+  'audit-logs-cleanup', 'missing-links-crawler', 'auto-tasks', 'booking-sweeper', 'refund-check',
   'analytics-outbox', 'analytics-purge', 'slot-lock-cleanup', 'listing-refresh',
   'assessment-reports', // story 5.1
 ];

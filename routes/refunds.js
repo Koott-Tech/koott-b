@@ -23,5 +23,6 @@ router.post('/:id/refund', moneyLimiter, c.refund);
 router.post('/:id/cancel-only', c.cancelOnly);
 router.post('/:id/reject', c.reject);
 router.post('/:id/manual', c.manual);
+router.post('/:id/check', moneyLimiter, c.check);
 
 module.exports = router;

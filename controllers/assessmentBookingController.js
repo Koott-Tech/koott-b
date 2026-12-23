@@ -115,7 +115,7 @@ const reserveAssessmentSlot = async (req, res) => {
       .eq('psychologist_id', psychologist_id)
       .eq('scheduled_date', scheduled_date)
       .eq('scheduled_time', scheduled_time)
-      .in('status', ['reserved', 'booked']);
+      .in('status', ['reserved', 'booked', 'rescheduled', 'reschedule_requested']);
 
     // Also check regular therapy sessions for the same psychologist, date, and time
     const { data: existingRegularSessions } = await supabaseAdmin
@@ -186,22 +186,39 @@ const reserveAssessmentSlot = async (req, res) => {
 
     // If no existing reservation, create a new one
     if (!assessmentSession) {
-      const { data: newSession, error: sessionError } = await supabaseAdmin
-        .from('assessment_sessions')
-        .insert({
-          user_id: actualUserId, // Use the actual user_id from client record
-          client_id: clientId,
-          assessment_id: assessmentData.id,
-          assessment_slug: assessmentData.slug,
-          psychologist_id,
-          scheduled_date,
-          scheduled_time,
-          amount: assessmentPrice,
-          currency: 'INR',
-          status: 'reserved'
-        })
-        .select('*')
-        .single();
+      // Only while the time is free (sessions, assessments and checkout holds), decided with
+      // the database (utils/bookingGuard.js)
+      const { claimTime, refuseChange } = require('../utils/bookingGuard');
+      const { getMeetEventDurationMinutes } = require('../utils/sessionMeetDuration');
+      const { formatDate, formatTime } = require('../utils/helpers');
+      let sessionError = null;
+      let reserved = null;
+      try {
+        reserved = await claimTime({
+          psychologistId: psychologist_id,
+          date: formatDate(scheduled_date),
+          time: formatTime(scheduled_time),
+          minutes: getMeetEventDurationMinutes(),
+          write: {
+            table: 'assessment_sessions',
+            row: {
+              user_id: actualUserId, // Use the actual user_id from client record
+              client_id: clientId,
+              assessment_id: assessmentData.id,
+              assessment_slug: assessmentData.slug,
+              psychologist_id,
+              scheduled_date: formatDate(scheduled_date),
+              scheduled_time: formatTime(scheduled_time),
+              amount: assessmentPrice,
+              currency: 'INR',
+              status: 'reserved'
+            }
+          }
+        });
+      } catch (error) {
+        sessionError = error;
+      }
+      if (reserved && !reserved.ok) return refuseChange(res, reserved, { taken: 'This time slot is already booked' });
 
       if (sessionError) {
         console.error('Assessment session creation error:', sessionError);
@@ -214,7 +231,7 @@ const reserveAssessmentSlot = async (req, res) => {
         return res.status(500).json(errorResponse('Failed to reserve assessment slot'));
       }
       
-      assessmentSession = newSession;
+      assessmentSession = reserved.row;
     }
 
     res.json(successResponse({
@@ -496,10 +513,10 @@ const rescheduleAssessmentSession = async (req, res) => {
     }
 
     // Check 24-hour rule
-    const sessionDateTime = new Date(`${assessmentSession.scheduled_date}T${assessmentSession.scheduled_time}`);
+    const sessionDateTime = require('../utils/sessionCancel').sessionStart(assessmentSession); // stored in IST
     const now = new Date();
     const hoursUntilSession = (sessionDateTime - now) / (1000 * 60 * 60);
-    const requiresApproval = hoursUntilSession <= 24;
+    const requiresApproval = hoursUntilSession < 24; // exactly 24 hours ahead is "at least 24 hours before"
 
     // Determine target psychologist (use provided one or keep existing)
     const targetPsychologistId = psychologist_id || assessmentSession.psychologist_id;
@@ -586,96 +603,21 @@ const rescheduleAssessmentSession = async (req, res) => {
     // Beyond 24 hours or admin - proceed with direct reschedule
     console.log('✅ Assessment session is beyond 24 hours or admin, proceeding with direct reschedule');
 
-    // Check if new time slot is available
-    const { data: conflictingAssessmentSessions } = await supabaseAdmin
-      .from('assessment_sessions')
-      .select('id')
-      .eq('psychologist_id', targetPsychologistId)
-      .eq('scheduled_date', new_date)
-      .eq('scheduled_time', new_time)
-      .in('status', ['reserved', 'booked', 'rescheduled'])
-      .neq('id', assessmentSessionId);
-
-    const { data: conflictingRegularSessions } = await supabaseAdmin
-      .from('sessions')
-      .select('id')
-      .eq('psychologist_id', targetPsychologistId)
-      .eq('scheduled_date', new_date)
-      .eq('scheduled_time', new_time)
-      .in('status', ['booked', 'rescheduled', 'confirmed']);
-
-    if ((conflictingAssessmentSessions && conflictingAssessmentSessions.length > 0) ||
-        (conflictingRegularSessions && conflictingRegularSessions.length > 0)) {
-      return res.status(400).json(errorResponse('Selected time slot is already booked'));
-    }
-
+    const { formatDate, formatTime } = require('../utils/helpers');
     // Update assessment session
     const updateData = {
-      scheduled_date: new_date,
-      scheduled_time: new_time,
+      scheduled_date: formatDate(new_date),
+      scheduled_time: formatTime(new_time),
       status: 'rescheduled',
       reschedule_count: rescheduleCount + 1,
       psychologist_id: targetPsychologistId, // Allow reassignment if different psychologist selected
       updated_at: new Date().toISOString()
     };
 
-    const { data: updatedSession, error: updateError } = await supabaseAdmin
-      .from('assessment_sessions')
-      .update(updateData)
-      .eq('id', assessmentSessionId)
-      .select('*')
-      .single();
-
-    if (updateError) {
-      console.error('Error updating assessment session:', updateError);
-      return res.status(500).json(errorResponse('Failed to reschedule assessment session'));
-    }
-
-    // Block the old slot from availability (unblock it)
-    try {
-      if (assessmentSession.scheduled_date && assessmentSession.scheduled_time) {
-        const oldHhmm = (assessmentSession.scheduled_time || '').substring(0,5);
-        const { data: oldAvail } = await supabaseAdmin
-          .from('availability')
-          .select('id, time_slots')
-          .eq('psychologist_id', assessmentSession.psychologist_id)
-          .eq('date', assessmentSession.scheduled_date)
-          .single();
-        
-        if (oldAvail && Array.isArray(oldAvail.time_slots) && !oldAvail.time_slots.includes(oldHhmm)) {
-          const updatedSlots = [...oldAvail.time_slots, oldHhmm].sort();
-          await supabaseAdmin
-            .from('availability')
-            .update({ time_slots: updatedSlots, updated_at: new Date().toISOString() })
-            .eq('id', oldAvail.id);
-        }
-      }
-    } catch (unblockErr) {
-      console.warn('⚠️ Failed to unblock old slot:', unblockErr?.message);
-    }
-
-    // Block the new slot from availability
-    try {
-      const newHhmm = (new_time || '').substring(0,5);
-      const { data: newAvail } = await supabaseAdmin
-        .from('availability')
-        .select('id, time_slots')
-        .eq('psychologist_id', targetPsychologistId)
-        .eq('date', new_date)
-        .single();
-      
-      if (newAvail && Array.isArray(newAvail.time_slots)) {
-        const filtered = newAvail.time_slots.filter(t => (typeof t === 'string' ? t.substring(0,5) : String(t).substring(0,5)) !== newHhmm);
-        if (filtered.length !== newAvail.time_slots.length) {
-          await supabaseAdmin
-            .from('availability')
-            .update({ time_slots: filtered, updated_at: new Date().toISOString() })
-            .eq('id', newAvail.id);
-        }
-      }
-    } catch (blockErr) {
-      console.warn('⚠️ Failed to block new slot:', blockErr?.message);
-    }
+    const { moveAssessment, refuseChange } = require('../utils/bookingGuard');
+    const moved = await moveAssessment(assessmentSession, updateData);
+    if (!moved.ok) return refuseChange(res, moved, { taken: 'Selected time slot is already booked' });
+    const updatedSession = moved.row;
 
     console.log('✅ Assessment session rescheduled successfully:', updatedSession.id);
 

@@ -178,7 +178,7 @@ const bookSession = async (req, res) => {
         }),
         startDate: scheduled_date,
         startTime: scheduled_time,
-        endTime: addMinutesToTime(scheduled_time, 50), // 50-minute session
+        endTime: addMinutesToTime(scheduled_time, getMeetEventDurationMinutes()),
         clientEmail: clientUserEmail,
         psychologistEmail: psychologistDetails.email
       };
@@ -254,7 +254,7 @@ const bookSession = async (req, res) => {
           createError.message?.includes('duplicate')) {
         console.log('⚠️ Double booking detected - slot was just booked by another user');
         return res.status(409).json(
-          errorResponse('This time slot was just booked by another user. Please select another time.')
+          Object.assign(errorResponse('This time slot was just booked by another user. Please select another time.'), { code: 'SLOT_TAKEN' })
         );
       }
       
@@ -279,19 +279,6 @@ const bookSession = async (req, res) => {
       } catch (tokenPersistErr) {
         console.error('⚠️ Failed to persist refreshed OAuth tokens:', tokenPersistErr.message);
       }
-    }
-
-    // Update availability to block this time slot
-    try {
-      await availabilityService.updateAvailabilityOnBooking(
-        psychologist_id, 
-        scheduled_date, 
-        scheduled_time
-      );
-      console.log('✅ Availability updated for booked time slot');
-    } catch (availabilityError) {
-      console.error('Error updating availability:', availabilityError);
-      // Continue even if availability update fails
     }
 
     // TEMPORARY: Auto booking notifications are disabled.
@@ -967,6 +954,7 @@ const getAllSessions = async (req, res) => {
 
     // Razorpay or Bank per booking (staff-only routes: admin, operations, finance).
     await attachPaymentChannel(paginatedSessions);
+    await require('../utils/attachSessionMinutes').attachSessionMinutes(paginatedSessions);
 
     res.json(
       successResponse({
@@ -1199,6 +1187,7 @@ const getSessionById = async (req, res) => {
         type: 'assessment',
         booking_created_at: assessSession.created_at || null,
       };
+      await require('../utils/attachSessionMinutes').attachSessionMinutes(normalized);
       return res.json(successResponse({ session: normalized }));
     }
 
@@ -1293,6 +1282,9 @@ const getSessionById = async (req, res) => {
 
     session.booking_created_at = getSessionBookingCreatedAtIso(session);
     await attachPaymentChannel(session);
+    await require('../utils/attachSessionMinutes').attachSessionMinutes(session);
+    // What Book next would make the next one, which is not always as long as this one.
+    session.next_session_minutes = await require('../services/packageService').nextMinutesFor(session);
 
     res.json(
       successResponse({ session })
@@ -1336,13 +1328,12 @@ const updateSessionStatus = async (req, res) => {
       updateData.session_notes = notes;
     }
 
+    const { saveSession, refuseChange } = require('../utils/bookingGuard');
+    const saved = await saveSession(session, { ...updateData, updated_at: new Date().toISOString() });
+    if (!saved.ok) return refuseChange(res, saved);
+
     const { data: updatedSession, error } = await supabaseAdmin
       .from('sessions')
-      .update({
-        ...updateData,
-        updated_at: new Date().toISOString()
-      })
-      .eq('id', sessionId)
       .select(`
         *,
         client:clients(
@@ -1361,6 +1352,7 @@ const updateSessionStatus = async (req, res) => {
           email
         )
       `)
+      .eq('id', sessionId)
       .single();
 
     if (error) {
@@ -1410,11 +1402,7 @@ const rescheduleSession = async (req, res) => {
     }
 
     // Check if new date is in the future
-    const sessionDate = new Date(new_date);
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    
-    if (sessionDate <= today) {
+    if (!(String(new_date).slice(0, 10) >= require('../utils/istDate').todayIst())) {
       return res.status(400).json(
         errorResponse('New session date must be in the future')
       );
@@ -1435,33 +1423,26 @@ const rescheduleSession = async (req, res) => {
       );
     }
 
-    // Check if new time slot is already booked.
-    // scheduled_time is TEXT: the stored value is 'HH:MM:SS' while new_time arrives as 'HH:MM',
-    // so comparing the raw value matched nothing and the guard never fired. Match both shapes,
-    // and don't use .single() — it reports "2+ rows" as an error with data=null, i.e. as though
-    // the slot were free.
-    const normalizedNewTime = formatTime(new_time);
-    const { data: existingSessions, error: conflictError } = await supabaseAdmin
-      .from('sessions')
-      .select('id')
-      .eq('psychologist_id', session.psychologist_id)
-      .eq('scheduled_date', formatDate(new_date))
-      .in('scheduled_time', [normalizedNewTime, normalizedNewTime.slice(0, 5)])
-      .in('status', ['booked', 'scheduled', 'confirmed', 'reschedule_requested', 'rescheduled'])
-      .neq('id', sessionId);
-
-    if (conflictError) {
-      console.error('Reschedule slot conflict lookup failed:', conflictError.message);
+    // Take the new time (at the session's booked length, break included) or refuse, in one step
+    // with the database (utils/bookingGuard.js), before anyone is told.
+    const { minutesOf, moveSession, refuseChange } = require('../utils/bookingGuard');
+    let moved;
+    try {
+      moved = await moveSession(session, {
+        scheduled_date: formatDate(new_date),
+        scheduled_time: formatTime(new_time),
+        status: 'rescheduled',
+        reminder_sent: false, // Reset reminder flag when rescheduled
+        updated_at: new Date().toISOString()
+      });
+    } catch (moveError) {
+      console.error('Reschedule slot conflict lookup failed:', moveError.message);
       return res.status(500).json(
         errorResponse('Could not verify slot availability. Please try again.')
       );
     }
-
-    if (existingSessions && existingSessions.length) {
-      return res.status(400).json(
-        errorResponse('This time slot is already booked')
-      );
-    }
+    if (!moved.ok) return refuseChange(res, moved, { taken: 'This time slot is already booked' });
+    const updatedSession = moved.row;
 
     // COMMENTED OUT: Google Calendar sync (Update Google Calendar event if it exists)
     /* 
@@ -1490,15 +1471,7 @@ const rescheduleSession = async (req, res) => {
         }
     */
     
-    let sessionRescheduleNotifyMinutes = session.session_type === 'free_assessment' ? 20 : 50;
-    if (session.session_type !== 'free_assessment' && session.package_id) {
-      const { data: sessionReschedulePkg } = await supabaseAdmin
-        .from('packages')
-        .select('package_type')
-        .eq('id', session.package_id)
-        .maybeSingle();
-      sessionRescheduleNotifyMinutes = getMeetEventDurationMinutes(sessionReschedulePkg?.package_type);
-    }
+    const sessionRescheduleNotifyMinutes = await minutesOf(session);
 
     // Get client and psychologist details for email and WhatsApp notifications
     if (true) { // Always fetch for email notifications
@@ -1569,27 +1542,6 @@ const rescheduleSession = async (req, res) => {
         console.error('Error updating Google Calendar event:', googleError);
         // Continue with session update even if Google Calendar fails
       }
-    }
-
-    // Update session (reset reminder_sent since it's rescheduled)
-    const { data: updatedSession, error } = await supabaseAdmin
-      .from('sessions')
-      .update({
-        scheduled_date: formatDate(new_date),
-        scheduled_time: formatTime(new_time),
-        status: 'rescheduled',
-        reminder_sent: false, // Reset reminder flag when rescheduled
-        updated_at: new Date().toISOString()
-      })
-      .eq('id', sessionId)
-      .select('*')
-      .single();
-
-    if (error) {
-      console.error('Reschedule session error:', error);
-      return res.status(500).json(
-        errorResponse('Failed to reschedule session')
-      );
     }
 
     res.json(
@@ -1862,7 +1814,7 @@ const deleteSession = async (req, res) => {
     // Check if session exists
     const { data: session, error: sessionError } = await supabaseAdmin
       .from('sessions')
-      .select('id, status')
+      .select('id, status, psychologist_id, scheduled_date, scheduled_time')
       .eq('id', sessionId)
       .single();
 
@@ -1886,41 +1838,13 @@ const deleteSession = async (req, res) => {
     */
     console.log('ℹ️  Google Calendar sync disabled - skipping calendar event deletion');
 
-    // Clear client_packages.first_session_id if this session is referenced (avoids FK violation on delete)
-    const { data: refs } = await supabaseAdmin
-      .from('client_packages')
-      .select('id, client_id, package_id')
-      .eq('first_session_id', sessionId);
-
-    if (refs && refs.length > 0) {
-      for (const cp of refs) {
-        // Try setting to another session in the same package (if any), else null
-        const { data: otherSession } = await supabaseAdmin
-          .from('sessions')
-          .select('id')
-          .eq('client_id', cp.client_id)
-          .eq('package_id', cp.package_id)
-          .neq('id', sessionId)
-          .limit(1)
-          .maybeSingle();
-
-        const { error: unlinkError } = await supabaseAdmin
-          .from('client_packages')
-          .update({ first_session_id: otherSession?.id ?? null })
-          .eq('id', cp.id);
-
-        if (unlinkError) {
-          console.warn('Unlink client_packages first_session_id:', unlinkError?.message);
-        }
-      }
-    }
-
-    const { error: deleteError } = await supabaseAdmin
-      .from('sessions')
-      .delete()
-      .eq('id', sessionId);
-
-    if (deleteError) {
+    // Refused while a refund request of it is open, or its money went back: its place in the
+    // package and the refund stay with it. A purchase that names it as its first session gets another.
+    const { removeSession, refuseChange } = require('../utils/bookingGuard');
+    let removed;
+    try {
+      removed = await removeSession(session, { was: {} });
+    } catch (deleteError) {
       console.error('Delete session error:', deleteError);
       if (deleteError.code === '23503') {
         return res.status(400).json(
@@ -1929,6 +1853,7 @@ const deleteSession = async (req, res) => {
       }
       return res.status(500).json(errorResponse('Failed to delete session'));
     }
+    if (!removed.ok) return refuseChange(res, removed);
 
     res.json(
       successResponse(null, 'Session deleted successfully')
@@ -2027,44 +1952,26 @@ const handleRescheduleRequest = async (req, res) => {
     }
 
     if (action === 'approve') {
-      // Check if new time slot is still available
-      const { data: conflictingSessions } = await supabaseAdmin
-        .from('sessions')
-        .select('id')
-        .eq('psychologist_id', psychologistId)
-        .eq('scheduled_date', newDate)
-        .eq('scheduled_time', newTime)
-        .in('status', ['booked', 'rescheduled', 'confirmed'])
-        .neq('id', session.id);
-
-      if (conflictingSessions && conflictingSessions.length > 0) {
-        return res.status(400).json(
-          errorResponse('Selected time slot is no longer available')
-        );
-      }
-
-      // Update session with new date/time
+      // Move it if the new time is still free (utils/bookingGuard.js)
       const { formatDate, formatTime } = require('../utils/helpers');
-      const { data: updatedSession, error: updateError } = await supabaseAdmin
-        .from('sessions')
-        .update({
+      let moved;
+      try {
+        moved = await require('../utils/bookingGuard').moveSession(session, {
           scheduled_date: formatDate(newDate),
           scheduled_time: formatTime(newTime),
           status: 'rescheduled',
           reschedule_count: (session.reschedule_count || 0) + 1,
           reminder_sent: false, // Reset reminder flag when rescheduled
           updated_at: new Date().toISOString()
-        })
-        .eq('id', session.id)
-        .select('*')
-        .single();
-
-      if (updateError) {
+        });
+      } catch (updateError) {
         console.error('Error updating session:', updateError);
         return res.status(500).json(
           errorResponse('Failed to reschedule session')
         );
       }
+      if (!moved.ok) return require('../utils/bookingGuard').refuseChange(res, moved, { taken: 'Selected time slot is no longer available' });
+      const updatedSession = moved.row;
 
       // Update receipt with new session date and time
       try {
@@ -2274,10 +2181,12 @@ const completeSession = async (req, res) => {
     }
 
     // Update session with completion data
+    // Not one whose money went back or that has no place left in its package (utils/bookingGuard.js).
+    const { changeSession, refuseChange } = require('../utils/bookingGuard');
+    const done = await changeSession(session, updateData);
+    if (!done.ok) return refuseChange(res, done);
     const { data: updatedSession, error: updateError } = await supabaseAdmin
       .from('sessions')
-      .update(updateData)
-      .eq('id', sessionId)
       .select(`
         *,
         client:clients(
@@ -2290,6 +2199,7 @@ const completeSession = async (req, res) => {
           user:users(email)
         )
       `)
+      .eq('id', sessionId)
       .single();
 
     if (updateError) {
@@ -2544,10 +2454,11 @@ const markSessionAsNoShow = async (req, res) => {
         delete noShowPatch.no_show_by;
       }
     }
+    const { changeSession, refuseChange } = require('../utils/bookingGuard');
+    const marked = await changeSession(session, noShowPatch);
+    if (!marked.ok) return refuseChange(res, marked);
     const { data: updatedSession, error: updateError } = await supabaseAdmin
       .from('sessions')
-      .update(noShowPatch)
-      .eq('id', sessionId)
       .select(`
         *,
         client:clients(
@@ -2567,6 +2478,7 @@ const markSessionAsNoShow = async (req, res) => {
           phone
         )
       `)
+      .eq('id', sessionId)
       .single();
 
     if (updateError) {
@@ -2703,7 +2615,7 @@ async function transferSession(req, res) {
       .from('sessions')
       .select(`
         id, status, psychologist_id, client_id, session_type, package_id, therapist_commission,
-        scheduled_date, scheduled_time, original_scheduled_date,
+        scheduled_date, scheduled_time, original_scheduled_date, duration_minutes,
         google_calendar_event_id, google_meet_link, google_meet_join_url,
         google_meet_start_url, google_calendar_link${hasOrigPsychCol ? ', original_psychologist_id' : ''},
         client:clients(id, first_name, last_name, child_name, phone_number, user:users(email)),
@@ -2736,36 +2648,54 @@ async function transferSession(req, res) {
     const finalDate = new_date || session.scheduled_date;
     const finalTime = new_time || session.scheduled_time;
 
-    // ── 3b. The new therapist must be free then (overlap + 10-min break), like every
-    //        other admin booking. Transfers never checked, so one could land on top of the
-    //        new therapist's own client. Runs before anything is changed.
-    {
-      const { findOverlaps, sessionLengthMinutes } = require('../utils/sessionSlots');
-      let packageType = null;
-      if (session.package_id) {
-        const { data: pkg } = await supabaseAdmin
-          .from('packages').select('package_type').eq('id', session.package_id).maybeSingle();
-        packageType = pkg?.package_type || null;
-      }
-      const clashes = await findOverlaps({
-        psychologistId: new_psychologist_id,
-        date: finalDate,
-        time: formatTime(finalTime),
-        minutes: sessionLengthMinutes({ packageType, sessionType: session.session_type }),
-        excludeSessionId: session.id,
-      });
-      if (clashes.length) {
-        const at = clashes.map((c) => String(c.start != null
-          ? `${String(Math.floor(c.start / 60)).padStart(2, '0')}:${String(c.start % 60).padStart(2, '0')}` : '')).join(', ');
-        return res.status(409).json(errorResponse(
-          `The new therapist is not free then — it overlaps another booking at ${at} IST. Pick another time.`
-        ));
-      }
+    // ── 3b. The whole move is one write in the database (utils/bookingGuard.js), before any
+    //        calendar changes: the new therapist must be free then (overlap + 10-min break), the
+    //        session must still be as it was read, and one whose money went back stays put.
+    const typedMinutes = parseInt(req.body.new_duration, 10);
+    const { minutesOf, saveSession, refuseChange } = require('../utils/bookingGuard');
+    const newTherapist = String(new_psychologist_id) !== String(session.psychologist_id);
+    const patch = {
+      psychologist_id: new_psychologist_id,
+      scheduled_date: formatDate(finalDate),
+      scheduled_time: formatTime(finalTime),
+      ...(typedMinutes > 0 ? { duration_minutes: typedMinutes } : {}),
+      updated_at: new Date().toISOString(),
+    };
+    // The amount set by hand was for the last therapist; the new one gets their own rate.
+    if (newTherapist && Number(session.therapist_commission)) patch.therapist_commission = null;
+    // Preserve the ORIGINAL (pre-transfer) therapist so View Details can show
+    // "Transferred From Dr. X To Dr. Y" — never overwrite once already set.
+    if (hasOrigPsychCol && !session.original_psychologist_id) patch.original_psychologist_id = session.psychologist_id;
+    // A transfer that also moves the slot is a reschedule — and
+    // adminController.updateSession, so the admin list doesn't keep showing "booked".
+    if (
+      (new_date || new_time) &&
+      (patch.scheduled_date !== session.scheduled_date ||
+        patch.scheduled_time.slice(0, 5) !== String(session.scheduled_time || '').slice(0, 5)) &&
+      !['completed', 'cancelled', 'canceled', 'refund_request', 'refunded', 'no_show', 'noshow'].includes(String(session.status || '').toLowerCase())
+    ) {
+      patch.status = 'rescheduled';
+      patch.reminder_sent = false;
     }
+    const firstDate = require('../utils/originalDate').originalDateOf(session, patch.scheduled_date, patch.status || session.status);
+    if (firstDate) patch.original_scheduled_date = firstDate;
+    // Mark as paid may settle it at this very moment (utils/settledSession.js).
+    const move = newTherapist ? await prepareMove(session, new_psychologist_id) : null;
+    if (move?.paid) return refusePaidOut(res, move.paid);
+    if (move) patch.updated_at = move.stamp;
+    const moved = await saveSession(session, patch, { was: { status: session.status, ...(move ? move.was : {}) } });
+    if (!moved.ok) {
+      const at = (moved.conflicts || []).map((c) => String(c.start != null
+        ? `${String(Math.floor(c.start / 60)).padStart(2, '0')}:${String(c.start % 60).padStart(2, '0')}` : '')).join(', ');
+      return refuseChange(res, moved, { taken: `The new therapist is not free then — it overlaps another booking at ${at} IST. Pick another time.` });
+    }
+    if (move) await move.finish();
 
     // ── 4. Create new GMeet / calendar event under new therapist ─────────────
     let newMeetData = { meetLink: null, eventId: null, calendarLink: null };
     let newUserAuth = null;
+    // Cancelled, and still so: no new meeting and no messages, as with the staff edit (story 5.5).
+    const off = ['cancelled', 'canceled', 'refund_request', 'refunded'].includes(String(session.status || '').toLowerCase());
     try {
       const client = Array.isArray(session.client) ? session.client[0] : session.client;
       const clientName = getClientDisplayName(client, 'Client');
@@ -2773,17 +2703,7 @@ async function transferSession(req, res) {
       const clientEmail = Array.isArray(client?.user) ? client.user[0]?.email : client?.user?.email;
 
       // Resolve duration
-      let durationMinutes = 50;
-      if (req.body.new_duration) {
-        durationMinutes = parseInt(req.body.new_duration, 10);
-      } else if (session.package_id) {
-        const { data: pkg } = await supabaseAdmin
-          .from('packages')
-          .select('package_type')
-          .eq('id', session.package_id)
-          .maybeSingle();
-        durationMinutes = getMeetEventDurationMinutes(pkg?.package_type);
-      }
+      const durationMinutes = await minutesOf({ ...session, ...patch });
 
       const meetSessionData = {
         summary: buildKoottSessionTitle({ clientName, psychologistName: newPsychName }),
@@ -2805,7 +2725,7 @@ async function transferSession(req, res) {
         };
       }
 
-      const meetResult = await meetLinkService.generateSessionMeetLink(meetSessionData, newUserAuth);
+      const meetResult = off ? null : await meetLinkService.generateSessionMeetLink(meetSessionData, newUserAuth);
       if (meetResult?.eventId) {
         newMeetData.eventId = meetResult.eventId;
         newMeetData.calendarLink = meetResult.eventLink || meetResult.calendarLink || null;
@@ -2813,79 +2733,38 @@ async function transferSession(req, res) {
       if (meetResult?.meetLink && !meetResult.meetLink.includes('meet.google.com/new')) {
         newMeetData.meetLink = meetResult.meetLink;
         console.log('✅ [transferSession] New Meet link created:', meetResult.method);
-      } else {
+      } else if (!off) {
         console.warn('[transferSession] Meet link fallback or OAuth required');
       }
     } catch (meetErr) {
       console.error('❌ [transferSession] Meet link creation failed (non-fatal):', meetErr.message || meetErr);
     }
 
-    // ── 5. Update session row ─────────────────────────────────────────────────
+    // ── 5. The new meeting, only while the session is still as it was moved above ─
     const updates = {
-      psychologist_id: new_psychologist_id,
-      scheduled_date: formatDate(finalDate),
-      scheduled_time: formatTime(finalTime),
       google_calendar_event_id: newMeetData.eventId || null,
       google_meet_link: newMeetData.meetLink || null,
       google_meet_join_url: newMeetData.meetLink || null,
       google_meet_start_url: newMeetData.meetLink || null,
       google_calendar_link: newMeetData.calendarLink || null,
-      updated_at: new Date().toISOString(),
     };
-    // The amount set by hand was for the last therapist; the new one gets their own rate.
-    const newTherapist = String(new_psychologist_id) !== String(session.psychologist_id);
-    if (newTherapist && Number(session.therapist_commission)) updates.therapist_commission = null;
-    // Only update date/time fields when explicitly requested
-    if (!new_date && !new_time) {
-      updates.scheduled_date = formatDate(session.scheduled_date);
-      updates.scheduled_time = formatTime(session.scheduled_time);
-    }
-    // Preserve the ORIGINAL (pre-transfer) therapist so View Details can show
-    // "Transferred From Dr. X To Dr. Y" — never overwrite once already set.
-    if (hasOrigPsychCol && !session.original_psychologist_id) {
-      updates.original_psychologist_id = session.psychologist_id;
-    }
-    // A transfer that also moves the slot is a reschedule — and
-    // adminController.updateSession, so the admin list doesn't keep showing "booked".
-    if (
-      (new_date || new_time) &&
-      (formatDate(finalDate) !== session.scheduled_date ||
-        formatTime(finalTime).slice(0, 5) !== String(session.scheduled_time || '').slice(0, 5)) &&
-      !['completed', 'cancelled', 'refunded', 'no_show', 'noshow'].includes(String(session.status || '').toLowerCase())
-    ) {
-      updates.status = 'rescheduled';
-      updates.reminder_sent = false;
-    }
-    const firstDate = require('../utils/originalDate').originalDateOf(session, updates.scheduled_date, updates.status || session.status);
-    if (firstDate) updates.original_scheduled_date = firstDate;
-
-    // Refused from here on: the old meeting is still there, and the new one goes.
-    const dropNewMeeting = async () => {
-      if (!newMeetData.eventId) return;
-      await Promise.resolve(meetLinkService.deleteCalendarEvent(newMeetData.eventId, newUserAuth))
-        .catch((e) => console.warn('[transferSession] new calendar event not removed (non-fatal):', e.message || e));
-    };
-
-    // Mark as paid may settle it at this very moment (utils/settledSession.js).
-    let move = null;
-    if (newTherapist) {
-      try { move = await prepareMove(session, new_psychologist_id); } catch (error) { await dropNewMeeting(); throw error; }
-      if (move.paid) { await dropNewMeeting(); return refusePaidOut(res, move.paid); }
-      updates.updated_at = move.stamp;
-    }
-    const saving = supabaseAdmin.from('sessions').update(updates).eq('id', sessionId);
-    const { data: updatedSession, error: updateErr } = await (move ? move.onlyIfUnchanged(saving) : saving)
+    const status = patch.status || session.status;
+    const saving = supabaseAdmin.from('sessions').update(updates).eq('id', sessionId)
+      .eq('psychologist_id', new_psychologist_id).eq('scheduled_date', patch.scheduled_date).eq('scheduled_time', patch.scheduled_time);
+    const { data: updatedSession, error: updateErr } = await (status == null ? saving.is('status', null) : saving.eq('status', status))
       .select('*')
       .maybeSingle();
-    if (move && !updatedSession) await dropNewMeeting();
-    if (!updateErr && !updatedSession) return refuseChanged(res);
-
-    if (updateErr) {
+    if (!updatedSession) {
+      // Refused: the new meeting goes. (Cancelled or moved while it was being made.)
+      if (newMeetData.eventId) {
+        await Promise.resolve(meetLinkService.deleteCalendarEvent(newMeetData.eventId, newUserAuth))
+          .catch((e) => console.warn('[transferSession] new calendar event not removed (non-fatal):', e.message || e));
+      }
+      if (!updateErr) return refuseChanged(res);
       console.error('❌ [transferSession] Update failed:', updateErr.message);
       return res.status(500).json(errorResponse(publicMessage(updateErr)));
     }
 
-    if (move) await move.finish();
     console.log('✅ [transferSession] Session transferred to psychologist:', new_psychologist_id);
 
     // Record optional differential payment (transfer fee) if provided
@@ -2936,7 +2815,7 @@ async function transferSession(req, res) {
     }
 
     // ── 8. Send Notifications ────────────────────────────────────────────────
-    (async () => {
+    if (!off) (async () => {
       try {
         const emailService = require('../utils/emailService');
         const interaktService = require('../utils/interaktService');
@@ -2948,11 +2827,13 @@ async function transferSession(req, res) {
         const meetLink = newMeetData.meetLink;
 
         // Fetch payment info for email receipt/pricing details
-        const { data: paymentRow } = await supabaseAdmin
+        const { data: paymentRows } = await supabaseAdmin
           .from('payments')
-          .select('amount, package_id')
+          .select('amount, package_id, notes')
           .eq('session_id', sessionId)
-          .maybeSingle();
+          .order('created_at', { ascending: true });
+
+        const paymentRow = (paymentRows || []).find((p) => !require('../utils/refunds').isNoShowFee(p));
 
         let packageInfo = null;
         if (paymentRow?.package_id) {
@@ -3117,20 +2998,48 @@ async function cancelRefundSession(req, res) {
       return res.status(404).json(errorResponse('Session not found'));
     }
 
+    // A session of a package: its refund follows PACKAGE_SESSION_REFUND (story 5.8, utils/packageRefunds).
+    const { packageOf, ruleFor, cancelPackageSession } = require('../utils/packageRefunds');
+    const { sessionStart } = require('../utils/sessionCancel');
+    const { data: whole, error: wholeErr } = await supabaseAdmin.from('sessions').select('*').eq('id', sessionId).maybeSingle();
+    if (wholeErr || !whole) return res.status(wholeErr ? 500 : 404).json(errorResponse(wholeErr ? publicMessage(wholeErr) : 'Session not found'));
+    const pkg = await packageOf(whole);
+    const { personOf } = require('../utils/staffRoles');
+    const refundDetails = { source: 'staff', requestedBy: personOf(req.user), reason: req.body?.reason || 'Cancelled by staff with Cancel & refund' };
+
     // Cancelled now; it becomes "refunded" only when the money really goes back — Operations
     // gets a refund request (header icon → Refund → Razorpay). This used to mark the session
     // "refunded" without any money moving.
-    const { error: updateErr } = await supabaseAdmin
-      .from('sessions')
-      .update({ status: 'cancelled', updated_at: new Date().toISOString() })
-      .eq('id', sessionId);
-    if (updateErr) return res.status(500).json(errorResponse(publicMessage(updateErr)));
+    let pack = null;
+    if (pkg) {
+      const start = sessionStart(whole);
+      pack = await cancelPackageSession({
+        session: whole, pkg, status: 'cancelled', rule: ruleFor(start ? (start.getTime() - Date.now()) / 3600000 : 0), ...refundDetails,
+      });
+      if (!pack.ok) return res.status(pack.reason === 'refunded' ? 409 : 404).json(errorResponse(pack.reason === 'refunded' ? 'This was already refunded.' : 'Session not found'));
+    } else {
+      if (whole.status === 'refunded') return res.status(409).json(errorResponse('This was already refunded.'));
+      const { changeSession, refuseChange } = require('../utils/bookingGuard');
+      const off = await changeSession(whole, { status: 'cancelled', updated_at: new Date().toISOString() });
+      if (!off.ok) return refuseChange(res, off);
+    }
     // Not undoable: emails go out and a refund request is raised (typed confirm instead, S2.6).
     await logChanges(req, res, 'session', sessionId, [change('status', session.status, 'cancelled', { via: 'cancel-refund' })]);
-    const { personOf } = require('../utils/staffRoles');
-    const refundRequest = await require('../utils/refunds').createRefundRequest({
-      sessionId, source: 'staff', requestedBy: personOf(req.user), reason: req.body?.reason || 'Cancelled by staff with Cancel & refund',
-    });
+    const refundRequest = pkg ? pack.request : await require('../utils/refunds').createRefundRequest({ sessionId, ...refundDetails });
+    // `share`: the equal part goes back at once, and stays a request for staff if Razorpay refuses.
+    let sent = null;
+    let unknown = false;
+    if (pack?.rule === 'share' && pack.created && refundRequest.razorpay_payment_id && Number(refundRequest.amount_suggested) > 0) {
+      try {
+        const out = await require('./refundsController').executeRefund(refundRequest, {
+          amount: refundRequest.amount_suggested, note: 'Automatic: cancelled by staff 24 h or more before the session',
+        });
+        if (out.ok) sent = out.refund;
+        unknown = Boolean(out.unknown);
+      } catch (e) {
+        console.warn('[cancelRefundSession] automatic refund failed, left for Operations:', e.message);
+      }
+    }
 
     // Remove Google Calendar event from therapist's calendar
     let calendarEventRemoved = false;
@@ -3207,7 +3116,10 @@ async function cancelRefundSession(req, res) {
 
     return res.json({
       success: true,
-      message: refundRequest
+      message: sent ? `Session cancelled. ₹${Number(sent.amount).toLocaleString('en-IN')} is refunded.`
+        : unknown ? 'Session cancelled. Razorpay has not said yet whether the refund went through: it is checked by itself every few minutes (Refunds shows it).'
+        : pack?.rule === 'give_back' ? 'Session cancelled. It is back in the package and can be booked again.'
+        : refundRequest
         ? 'Session cancelled. The refund is waiting for Operations to approve (refund icon in the Operations dashboard).'
         : 'Session cancelled. Nothing was paid through Razorpay for it, so there is no refund to send.',
       data: { sessionId, calendarEventRemoved, refundRequestId: refundRequest?.id || null },
@@ -3246,7 +3158,23 @@ async function cancelOnlySession(req, res) {
       return res.status(404).json(errorResponse('Session not found'));
     }
 
-    // 1. Remove the calendar event(s) from the therapist's calendar so the slot reopens.
+    // 1. Session → on_hold; clear the calendar/meet fields but keep the row so it stays
+    //    reschedulable. Not one whose money went back (utils/bookingGuard.js).
+    const { changeSession, refuseChange } = require('../utils/bookingGuard');
+    const held = await changeSession(session, {
+      status: 'on_hold',
+      locally_modified: true,
+      google_calendar_event_id: null,
+      google_meet_link: null,
+      google_meet_join_url: null,
+      google_meet_start_url: null,
+      google_calendar_link: null,
+      reminder_sent: false,
+      updated_at: new Date().toISOString(),
+    });
+    if (!held.ok) return refuseChange(res, held);
+
+    // 2. Remove the calendar event(s) from the therapist's calendar so the slot reopens.
     let calendarEventRemoved = false;
     if (session.google_calendar_event_id) {
       try {
@@ -3269,24 +3197,6 @@ async function cancelOnlySession(req, res) {
         console.warn('[cancelOnlySession] calendar delete failed (non-fatal):', calErr.message || calErr);
       }
     }
-
-    // 2. Session → on_hold; clear the now-dead calendar/meet fields but keep the row so it
-    //    stays reschedulable.
-    const { error: updateErr } = await supabaseAdmin
-      .from('sessions')
-      .update({
-        status: 'on_hold',
-        locally_modified: true,
-        google_calendar_event_id: null,
-        google_meet_link: null,
-        google_meet_join_url: null,
-        google_meet_start_url: null,
-        google_calendar_link: null,
-        reminder_sent: false,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', sessionId);
-    if (updateErr) return res.status(500).json(errorResponse(publicMessage(updateErr)));
 
     // Audit trail (S2.7). Undoable (S2.6): the revert puts the status back and makes a new
     // Meet link, since the calendar event was removed above.

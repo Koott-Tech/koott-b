@@ -1,5 +1,5 @@
 const { supabaseAdmin } = require('../config/supabase');
-const { recordSlotChange } = require('../utils/slotEvents');
+const { recordSlotChange, recordSlotChanges } = require('../utils/slotEvents');
 
 /**
  * Who opened the slot. Most come from the nightly job, so counting therapist
@@ -13,6 +13,7 @@ const actorOf = (req) => {
 };
 const { successResponse, errorResponse } = require('../utils/helpers');
 const googleCalendarService = require('../utils/googleCalendarService');
+const { istWallTime, todayIst } = require('../utils/istDate');
 const dayjs = require('dayjs');
 const utc = require('dayjs/plugin/utc');
 const timezone = require('dayjs/plugin/timezone');
@@ -85,11 +86,7 @@ const setAvailability = async (req, res) => {
     }
 
     // Check if date is in the future
-    const availabilityDate = new Date(date);
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    
-    if (availabilityDate <= today) {
+    if (!(String(date).slice(0, 10) >= todayIst())) {
       return res.status(400).json(
         errorResponse('Availability date must be in the future')
       );
@@ -128,12 +125,8 @@ const setAvailability = async (req, res) => {
         const googleConflicts = [];
         
         for (const timeSlot of time_slots) {
-          const [hours, minutes] = timeSlot.split(':');
-          const slotStart = new Date(date);
-          slotStart.setHours(parseInt(hours), parseInt(minutes), 0, 0);
-          
-          const slotEnd = new Date(slotStart);
-          slotEnd.setMinutes(slotEnd.getMinutes() + 60); // Assuming 1-hour sessions
+          const slotStart = istWallTime(String(date).slice(0, 10), convertSlotTimeTo24Hour(timeSlot) || timeSlot);
+          const slotEnd = new Date(slotStart.getTime() + 60 * 60000); // Assuming 1-hour sessions
           
           const hasConflict = await googleCalendarService.hasTimeConflict(
             psychologist.google_calendar_credentials,
@@ -323,7 +316,7 @@ const getAvailability = async (req, res) => {
       .from('assessment_sessions')
       .select('scheduled_date, scheduled_time, status, id')
       .eq('psychologist_id', psychologist_id)
-      .in('status', ['booked', 'reserved']); // Include reserved as they're also blocked
+      .in('status', ['booked', 'reserved', 'rescheduled', 'reschedule_requested']); // Include reserved as they're also blocked
 
     if (start_date) {
       assessmentSessionsQuery = assessmentSessionsQuery.gte('scheduled_date', start_date);
@@ -357,8 +350,9 @@ const getAvailability = async (req, res) => {
         .single();
 
       if (psychologist && psychologist.google_calendar_credentials) {
-        const calendarStartDate = start_date ? new Date(start_date) : new Date();
-        const calendarEndDate = end_date ? new Date(end_date) : new Date();
+        // Whole days in India, whatever zone the server runs in
+        const calendarStartDate = start_date ? istWallTime(String(start_date).slice(0, 10), '00:00') : new Date();
+        const calendarEndDate = istWallTime(String(end_date || todayIst()).slice(0, 10), '23:59:59');
         
         // Get all Google Calendar events
         const result = await googleCalendarService.getBusyTimeSlots(
@@ -447,13 +441,14 @@ const getAvailability = async (req, res) => {
         // For each time slot in availability, check if it overlaps with this event
         (avail.time_slots || []).forEach(slot => {
           // Convert slot time to 24-hour format (handles both "5:00 PM" and "17:00" formats)
+          // As the filter below compares it
+          const slotTime = String(slot).substring(0, 5);
           const time24Hour = convertSlotTimeTo24Hour(slot);
           if (!time24Hour) return; // Skip invalid times
           
-          const [slotHour, slotMinute] = time24Hour.split(':').map(Number);
           
           // Create slot start and end times using timezone-aware dayjs (Asia/Kolkata)
-          const slotStart = dayjs(`${avail.date} ${String(slotHour).padStart(2, '0')}:${String(slotMinute).padStart(2, '0')}:00`).tz('Asia/Kolkata');
+          const slotStart = dayjs(istWallTime(avail.date, time24Hour)).tz('Asia/Kolkata');
           const slotEnd = slotStart.add(60, 'minutes'); // 1-hour slot
           
           // Parse event times with timezone support (already parsed above, reuse)
@@ -466,11 +461,11 @@ const getAvailability = async (req, res) => {
             // Multi-day event: check if this date is the start date or end date
             if (avail.date === eventStartDate) {
               // On start date: block from event start time until end of day
-              const endOfDay = dayjs(`${avail.date} 23:59:59`).tz('Asia/Kolkata');
+              const endOfDay = dayjs(istWallTime(avail.date, '23:59:59'));
               overlaps = slotStart.isBefore(eventEndTz) && slotEnd.isAfter(eventStartTz) && slotStart.isBefore(endOfDay);
             } else if (avail.date === eventEndDate) {
               // On end date: block from start of day until event end time
-              const startOfDay = dayjs(`${avail.date} 00:00:00`).tz('Asia/Kolkata');
+              const startOfDay = dayjs(istWallTime(avail.date, '00:00:00'));
               overlaps = slotStart.isBefore(eventEndTz) && slotEnd.isAfter(startOfDay);
             }
           } else {
@@ -563,7 +558,7 @@ const getAvailableTimeSlots = async (req, res) => {
       .select('scheduled_time')
       .eq('psychologist_id', psychologist_id)
       .eq('scheduled_date', date)
-      .in('status', ['booked', 'reserved']);
+      .in('status', ['booked', 'reserved', 'rescheduled', 'reschedule_requested']);
 
     // Combine booked times from both sources
     const bookedTimes = [
@@ -713,6 +708,13 @@ const setBulkAvailability = async (req, res) => {
       if (!bookedError) conflictDates = new Set((booked || []).map((s) => String(s.scheduled_date).slice(0, 10)));
     }
 
+    // What those days held, so the change is written down (utils/slotEvents.js)
+    const { data: daysBefore } = await supabaseAdmin
+      .from('availability')
+      .select('date, time_slots, is_available')
+      .eq('psychologist_id', psychologist_id)
+      .in('date', dates);
+
     const rowFor = (entry, stamp) => ({
       psychologist_id,
       date: entry.date,
@@ -792,6 +794,21 @@ const setBulkAvailability = async (req, res) => {
         });
       }
     }
+
+    const before = new Map((daysBefore || []).map((d) => [String(d.date).slice(0, 10), d]));
+    await recordSlotChanges(results.filter(Boolean).map((day) => {
+      const old = before.get(String(day.date).slice(0, 10));
+      return {
+        psychologistId: psychologist_id,
+        date: day.date,
+        before: old && old.is_available !== false ? old.time_slots || [] : [],
+        after: day.time_slots || [],
+        actor: actorOf(req),
+        actorId: req.user?.id || null,
+        source: 'availabilityController.setBulkAvailability',
+        isNewDay: !old,
+      };
+    }));
 
     res.json(
       successResponse({

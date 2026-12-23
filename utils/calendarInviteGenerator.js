@@ -4,6 +4,7 @@
  */
 
 const crypto = require('crypto');
+const { getMeetEventDurationMinutes } = require('./sessionMeetDuration');
 const { buildKoottSessionTitle } = require('./sessionTitleFormatter');
 
 /**
@@ -32,7 +33,7 @@ function generateCalendarInvite(sessionData) {
     clientEmail,
     psychologistEmail,
     price,
-    duration = 50 // Paid session: 50 minutes
+    duration = getMeetEventDurationMinutes()
   } = sessionData;
 
   // Parse date and time in IST (UTC+5:30)
@@ -135,7 +136,7 @@ function generateGoogleCalendarLink(sessionData) {
     sessionDate,
     sessionTime,
     meetLink,
-    duration = 50
+    duration = getMeetEventDurationMinutes()
   } = sessionData;
 
   // Parse date and time in IST (UTC+5:30)
@@ -169,7 +170,7 @@ function generateOutlookCalendarLink(sessionData) {
     sessionDate,
     sessionTime,
     meetLink,
-    duration = 50
+    duration = getMeetEventDurationMinutes()
   } = sessionData;
 
   // Parse date and time in IST (UTC+5:30)

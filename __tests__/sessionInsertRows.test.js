@@ -49,7 +49,6 @@ jest.mock('../utils/auditLogger', () => stub());
 jest.mock('../utils/availabilityCalendarService', () => ({
   ...jest.requireActual('../utils/availabilityCalendarService'),
   isTimeSlotAvailable: jest.fn(async () => true),
-  updateAvailabilityOnBooking: jest.fn(async () => true),
 }));
 
 const path = require('path');
@@ -207,6 +206,45 @@ describe('paid online bookings', () => {
     expect(res.status).toBe(200);
     expect(insertedRows()).toMatchSnapshot();
   });
+
+  /* Story 5.8: one payment, one session. */
+  const PAID = '0e2e1213-0000-4000-8000-0000000000d1';
+  const credit = (more = {}, tables = {}) => {
+    seed({ payments: [{ id: PAID, transaction_id: 'TXN_ROWS_CREDIT', client_id: IDS.client, psychologist_id: IDS.therapist, status: 'pending', razorpay_order_id: 'order_rows_credit', razorpay_payment_id: 'pay_rows_credit', session_id: null, amount: 1500, ...more }], ...tables });
+    return () => request(app).post('/api/clients/book-session-with-credit').set('Authorization', `Bearer ${clientToken()}`)
+      .send({ psychologist_id: IDS.therapist, scheduled_date: DATE, scheduled_time: TIME, transaction_id: 'TXN_ROWS_CREDIT' });
+  };
+  const used = (more) => ({ id: '0e2e1213-0000-4000-8000-0000000000d2', client_id: IDS.client, psychologist_id: IDS.therapist, payment_id: PAID, scheduled_date: '2031-01-02', scheduled_time: '09:00:00', status: 'booked', ...more });
+
+  it.each(['booked', 'canceled'])('a payment that has its session, %s: 409 PAYMENT_USED, nothing booked', async (status) => {
+    const res = await credit({}, { sessions: [used({ status })] })();
+    expect([res.status, res.body.code]).toEqual([409, 'PAYMENT_USED']);
+    expect(insertedRows()).toEqual([]);
+  });
+  it('a payment whose money goes back: 409 PAYMENT_REFUNDING, nothing booked', async () => {
+    const res = await credit({}, { refund_requests: [{ id: '0e2e1213-0000-4000-8000-0000000000d3', payment_id: PAID, slot_taken: true, status: 'processing' }] })();
+    expect([res.status, res.body.code]).toEqual([409, 'PAYMENT_REFUNDING']);
+    expect(insertedRows()).toEqual([]);
+  });
+  it('the same booking asked for twice gets the same answer', async () => {
+    const ask = credit();
+    const first = await ask();
+    Object.assign(fake.table('payments')[0], { status: 'pending', session_id: null }); // stopped before its payment
+    const again = await ask();
+    expect([first.status, again.status, again.body.data.sessionId]).toEqual([200, 200, first.body.data.sessionId]);
+    expect(fake.rows('sessions')).toHaveLength(1);
+  });
+  it('a package: its purchase is recorded; when it cannot be, the payment waits for the job', async () => {
+    const pack = { packages: [{ id: PKG, psychologist_id: IDS.therapist, package_type: 'package_3', session_count: 3, price: 1500 }], client_packages: [] };
+    expect((await credit({ package_id: PKG }, pack)()).status).toBe(200);
+    const [s] = fake.rows('sessions');
+    expect([fake.rows('client_packages').map((c) => c.first_session_id), s.package_id, s.package_group_id, fake.rows('payments')[0].session_id]).toEqual([[s.id], PKG, fake.rows('client_packages')[0].id, s.id]);
+
+    const ask = credit({ package_id: PKG }, pack);
+    fake.failNext('client_packages', 'insert', { message: 'connection lost' });
+    expect((await ask()).status).toBe(200);
+    expect(fake.rows('payments')[0]).toMatchObject({ status: 'success', session_id: null });
+  });
 });
 
 describe('a client books a remaining package session', () => {
@@ -293,8 +331,8 @@ describe('insertSessionRow: what the one function owns', () => {
   it('paidBy writes the payment\'s price over the row\'s, and booking_for when set (story 3.14)', async () => {
     await insertSessionRow(row(), { paidBy: { amount: 1500 } });
     expect(inserts()[0]).toEqual(row({ price: 1500 }));
-    await insertSessionRow(row(), { paidBy: { amount: 1770, tax_amount: 270, tax_mode: 'added', booking_for: FOR } });
-    expect(inserts()[1]).toEqual(row({ price: 1500, booking_for: FOR }));
+    await insertSessionRow(row({ scheduled_time: '15:00:00' }), { paidBy: { amount: 1770, tax_amount: 270, tax_mode: 'added', booking_for: FOR } });
+    expect(inserts()[1]).toEqual(row({ scheduled_time: '15:00:00', price: 1500, booking_for: FOR }));
   });
 
   it('does not change the caller\'s row object', async () => {

@@ -39,7 +39,8 @@
 const { supabaseAdmin } = require('../config/supabase');
 const { fetchAll } = require('../utils/fetchAll');
 const { todayIst } = require('../utils/istDate');
-const { workingWindows, sessionLengthMinutes, BREAK_MINUTES } = require('../utils/sessionSlots');
+const { workingWindows, BREAK_MINUTES } = require('../utils/sessionSlots');
+const { bookedMinutes } = require('../utils/sessionMeetDuration');
 const { getSessionBookingCreatedAtIso } = require('../utils/sessionBookingCreatedAt');
 
 const ok = (res, data) => res.status(200).json({ success: true, data });
@@ -161,7 +162,7 @@ async function utilisationFor(range) {
   const [avail, sessions] = await Promise.all([
     fetchAll(() => supabaseAdmin.from('availability').select('psychologist_id, date, time_slots, is_available')
       .gte('date', range.from).lte('date', range.to).order('id')),
-    fetchAll(() => supabaseAdmin.from('sessions').select('id, psychologist_id, session_type, status')
+    fetchAll(() => supabaseAdmin.from('sessions').select('id, psychologist_id, session_type, status, duration_minutes, package:packages(package_type)')
       .gte('scheduled_date', range.from).lte('scheduled_date', range.to)
       .not('psychologist_id', 'is', null).not('status', 'in', `(${CANCELLED.join(',')})`).order('id')),
   ]);
@@ -173,7 +174,7 @@ async function utilisationFor(range) {
     row(a.psychologist_id).open += minutes;
   });
   sessions.forEach((s) => {
-    row(s.psychologist_id).booked += sessionLengthMinutes({ sessionType: s.session_type }) + BREAK_MINUTES;
+    row(s.psychologist_id).booked += bookedMinutes({ packageType: s.package?.package_type, sessionType: s.session_type, durationMinutes: s.duration_minutes }) + BREAK_MINUTES;
   });
 
   const ids = [...per.keys()];

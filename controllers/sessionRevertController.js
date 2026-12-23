@@ -78,7 +78,7 @@ const same = (a, b) => String(a ?? '') === String(b ?? '');
 async function recreateMeet(session) {
   const meetLinkService = require('../utils/meetLinkService');
   const { addMinutesToTime } = require('../utils/helpers');
-  const { getMeetEventDurationMinutes } = require('../utils/sessionMeetDuration');
+  const { bookedMinutes } = require('../utils/sessionMeetDuration');
   const { buildKoottSessionTitle, buildKoottSessionDescription, getClientDisplayName, getPsychologistDisplayName } = require('../utils/sessionTitleFormatter');
 
   const [{ data: psych }, { data: client }, pkg] = await Promise.all([
@@ -87,7 +87,7 @@ async function recreateMeet(session) {
     session.package_id ? supabaseAdmin.from('packages').select('package_type').eq('id', session.package_id).maybeSingle() : Promise.resolve({ data: null }),
   ]);
   if (!psych || !client) return false;
-  const minutes = session.session_type === 'free_assessment' ? 20 : getMeetEventDurationMinutes(pkg?.data?.package_type);
+  const minutes = bookedMinutes({ packageType: pkg?.data?.package_type, sessionType: session.session_type, durationMinutes: session.duration_minutes });
   const clientName = getClientDisplayName(client, 'Client');
   const psychologistName = getPsychologistDisplayName(psych);
   const clientEmail = Array.isArray(client.user) ? client.user[0]?.email : client.user?.email;
@@ -103,13 +103,17 @@ async function recreateMeet(session) {
     psychologistEmail: psych.email || null,
   }, userAuth);
   if (!result?.success || !result.meetLink) return false;
-  await supabaseAdmin.from('sessions').update({
+  // Cancelled again while the meeting was being made: the meeting goes too.
+  const { data: kept, error } = await require('../utils/bookingGuard').stillAs(supabaseAdmin.from('sessions').update({
     google_meet_link: result.meetLink,
     google_meet_join_url: result.meetLink,
     google_meet_start_url: result.meetLink,
     google_calendar_event_id: result.eventId || null,
-  }).eq('id', session.id);
-  return true;
+  }), session).select('id');
+  if (error) throw error;
+  if (kept?.length) return true;
+  if (result.eventId) await meetLinkService.deleteCalendarEvent(result.eventId, userAuth);
+  return false;
 }
 
 /** Statuses that hold a therapist's slot (completed, cancelled, no-show and on_hold do not). */
@@ -123,9 +127,20 @@ async function slotTakenMessage(session) {
     psychologistId: session.psychologist_id,
     date: formatDate(session.scheduled_date),
     time: formatTime(String(session.scheduled_time)),
+    minutes: await require('../utils/bookingGuard').minutesOf(session),
     excludeSessionId: session.id,
   });
   return conflicts.length ? `The slot was taken (${busyLabel(conflicts[0])} IST), so this cannot be undone.` : null;
+}
+
+/** Why the guard refused an undo, in this route's words and codes. */
+function refuseUndo(res, out) {
+  const { busyLabel } = require('../utils/sessionSlots');
+  if (out.conflicts) return fail(res, 409, `The slot was taken (${busyLabel(out.conflicts[0])} IST), so this cannot be undone.`, 'slot_taken');
+  if (out.reason === 'refunded') return fail(res, 409, 'The money for this session was refunded, so it cannot be booked again.', 'changed_since');
+  if (out.reason === 'purchase_refunded') return fail(res, 409, 'The payment for this package was refunded, so this cannot be undone.', 'changed_since');
+  if (out.reason === 'no_place') return fail(res, 409, 'Every session of this package is booked or used by now, so this cannot be undone.', 'changed_since');
+  return fail(res, 409, 'The session has changed since, so this cannot be undone.', 'changed_since');
 }
 
 const isSettled = (ch) => String(ch?.payment_status || '').toLowerCase() === 'paid' || !!ch?.payment_id;
@@ -167,9 +182,10 @@ async function revertCompletion(req, res, session, row) {
 
   // 4. Status and completion date back, only while the session is still completed.
   const patch = { status: to, completion_date: d.prev_completion_date ?? null, updated_at: new Date().toISOString() };
-  const { data: flipped, error: upErr } = await supabaseAdmin.from('sessions')
-    .update(patch).eq('id', session.id).eq('status', 'completed').select('id');
-  if (upErr || !flipped || !flipped.length) {
+  let flipped = null;
+  let upErr = null;
+  try { flipped = await require('../utils/bookingGuard').saveSession(session, patch, { was: { status: 'completed' } }); } catch (e) { upErr = e; }
+  if (!flipped?.ok) {
     if (commissionRemoved) {
       // Put the commission back so the session is not left completed without it.
       try {
@@ -179,7 +195,7 @@ async function revertCompletion(req, res, session, row) {
       }
     }
     if (upErr) throw upErr;
-    return fail(res, 409, 'The session has changed since, so this cannot be undone.', 'changed_since');
+    return refuseUndo(res, flipped);
   }
 
   // 5. Best effort: the free-assessment record and the client's in-app notification.
@@ -226,14 +242,12 @@ async function revertStatus(req, res, session, row) {
   }
 
   const patch = { status: to, updated_at: new Date().toISOString() };
-  if (from === 'no_show') patch.no_show_by = row.details.prev_no_show_by ?? null;
+  if (from === 'no_show') patch.no_show_by = row.details.prev_no_show_by ?? null; // before SQL 0025 the column does not exist: left out
   if (from === 'on_hold') patch.locally_modified = true;
-  let { error } = await supabaseAdmin.from('sessions').update(patch).eq('id', session.id).eq('status', from);
-  if (error && patch.no_show_by !== undefined && (error.code === '42703' || error.code === 'PGRST204')) {
-    delete patch.no_show_by; // before SQL 0025 the column does not exist
-    ({ error } = await supabaseAdmin.from('sessions').update(patch).eq('id', session.id).eq('status', from));
-  }
-  if (error) throw error;
+  // Through the one guard (utils/bookingGuard.js): not when its money went back, its package has
+  // no place left or, before the session starts, its time was taken.
+  const back = await require('../utils/bookingGuard').saveSession(session, patch);
+  if (!back.ok) return refuseUndo(res, back);
 
   if (from === 'on_hold' && MEET_STATUSES.includes(String(to))) {
     const { recordSlotBooking } = require('../utils/slotEvents');
@@ -242,7 +256,7 @@ async function revertStatus(req, res, session, row) {
       event: 'booked', actor: 'admin', actorId: req.user?.id || null, source: 'sessionRevertController.revertStatus',
     });
     try {
-      meetLinkRecreated = await recreateMeet(session);
+      meetLinkRecreated = await recreateMeet({ ...session, status: to });
     } catch (e) {
       console.warn('[sessionRevert] Meet link not recreated:', e?.message);
       meetLinkRecreated = false;
@@ -289,7 +303,7 @@ async function revertSession(req, res) {
     const [row, { data: session, error: sErr }] = await Promise.all([
       latestChange(sessionId, field),
       supabaseAdmin.from('sessions')
-        .select('id, status, psychologist_id, client_id, package_id, session_type, scheduled_date, scheduled_time')
+        .select('id, status, psychologist_id, client_id, package_id, package_group_id, session_type, scheduled_date, scheduled_time, duration_minutes')
         .eq('id', sessionId).maybeSingle(),
     ]);
     if (sErr) throw sErr;

@@ -19,6 +19,12 @@ const { processPaymentCaptured } = require('./razorpayWebhookController');
 
 const SLOT_TAKEN_REFUNDED = 'The time you picked was booked by someone else before your payment came through. We have refunded the full amount; it usually reaches your account in 5–7 working days. Our team will contact you to find another time.';
 
+/** Why the last attempt failed ("payment_risk_check_failed"): this one word or sentence, never Razorpay's whole answer. */
+const failureReasonOf = (payment) => {
+  const { reason, description } = payment?.razorpay_response?.error || {};
+  return [reason, description].find((x) => typeof x === 'string' && x) || null;
+};
+
 /**
  * Get booking status by order ID
  * 
@@ -60,7 +66,7 @@ const getBookingStatusByOrderId = async (req, res) => {
     const slotLockLookup = getSlotLockByOrderId(orderId); // runs alongside the payment lookup
     const { data: paymentRecord, error: paymentError } = await supabaseAdmin
       .from('payments')
-      .select('id, status, amount, session_id, created_at, completed_at, psychologist_id, client_id, razorpay_params')
+      .select('id, status, amount, session_id, created_at, completed_at, psychologist_id, client_id, razorpay_params, razorpay_response')
       .eq('razorpay_order_id', orderId)
       .maybeSingle();
 
@@ -125,11 +131,6 @@ const getBookingStatusByOrderId = async (req, res) => {
         message = 'Processing...';
       }
 
-      const failureReason =
-        paymentRecord?.razorpay_response?.error?.reason ||
-        paymentRecord?.razorpay_response?.error?.description ||
-        null;
-
       return res.status(200).json({
         success: true,
         data: {
@@ -137,7 +138,7 @@ const getBookingStatusByOrderId = async (req, res) => {
           status: overallStatus,
           slotLockStatus: null, // No slot lock
           message,
-          failureReason: overallStatus === 'FAILED' ? failureReason : null,
+          failureReason: overallStatus === 'FAILED' ? failureReasonOf(paymentRecord) : null,
           payment: {
             id: paymentRecord.id,
             status: paymentRecord.status,
@@ -269,13 +270,7 @@ const getBookingStatusByOrderId = async (req, res) => {
                 // Use payment.id as idempotency key (processPaymentCaptured checks by razorpay_payment_id)
                 await processPaymentCaptured({
                   payment: {
-                    entity: {
-                      id: razorpayPayment.id,
-                      order_id: orderId,
-                      amount: razorpayPayment.amount,
-                      currency: razorpayPayment.currency,
-                      status: razorpayPayment.status
-                    }
+                    entity: { ...razorpayPayment, order_id: orderId } // whole, so its fee and method are kept
                   }
                 }, razorpayPayment.id, true);
               } else {
@@ -365,11 +360,6 @@ const getBookingStatusByOrderId = async (req, res) => {
         }
       : null;
 
-    const failureReasonFromPayment =
-      paymentRecord?.razorpay_response?.error?.reason ||
-      paymentRecord?.razorpay_response?.error?.description ||
-      null;
-
     return res.status(200).json({
       success: true,
       data: {
@@ -379,7 +369,7 @@ const getBookingStatusByOrderId = async (req, res) => {
         message,
         failureReason:
           overallStatus === 'FAILED' || overallStatus === 'EXPIRED'
-            ? failureReasonFromPayment
+            ? failureReasonOf(paymentRecord)
             : null,
         payment: paymentRecord ? {
           id: paymentRecord.id,

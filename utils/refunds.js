@@ -6,13 +6,21 @@
  * request for Operations. Nothing is refunded here: Operations checks it and presses
  * Refund (controllers/refundsController.js), which asks Razorpay.
  *
+ * A session of a package goes through utils/packageRefunds.js (story 5.8): its request suggests
+ * that session's equal share of what was paid, never the whole price.
+ *
  * createRefundRequest never throws: a request that cannot be saved must never break the
  * cancellation itself (it is logged, and the automatic-task runner tries again).
  */
+const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 
 const OPEN = ['pending', 'processing', 'failed'];
+const LIVE = ['booked', 'rescheduled', 'confirmed', 'scheduled', 'upcoming'];
 const rupees = (v) => Math.round((Number(v) || 0) * 100) / 100;
+
+/** The extra payment for moving a no-show (utils/noShowRescheduleFee.js): never the session's own. */
+const { isFee: isNoShowFee } = require('./noShowRescheduleFee');
 
 /** The payment behind a session: sessions.payment_id, else a payment row pointing at the session. */
 async function paymentForSession(session) {
@@ -21,25 +29,26 @@ async function paymentForSession(session) {
     if (data) return data;
   }
   const { data } = await supabaseAdmin.from('payments').select('*').eq('session_id', session.id)
-    .in('status', ['success', 'completed', 'captured', 'paid', 'refunded']).order('created_at', { ascending: false }).limit(1);
-  return (data || [])[0] || null;
+    .in('status', ['success', 'completed', 'captured', 'paid', 'refunded']).order('created_at', { ascending: false }).limit(20);
+  return (data || []).find((p) => !isNoShowFee(p)) || null;
 }
 
-/**
- * What this one session cost the client. A package payment covers several sessions, so
- * one cancelled session suggests its share of the package.
- */
+/** What a single session cost the client (a session of a package: utils/packageRefunds.js). */
 function sessionAmount(session, payment) {
   const own = Number(session.amount) || Number(session.price) || 0;
   if (!payment) return rupees(own);
   const paid = Number(payment.amount) || 0;
-  const count = Number(payment.session_count) || 0;
-  if (count > 1 || session.package_id || payment.package_id) {
-    const share = count > 1 ? paid / count : own;
-    return rupees(Math.min(paid, share || own || paid));
-  }
   return rupees(Math.min(paid || own, own || paid));
 }
+
+/**
+ * May the client see this request? One for a package session cancelled under `staff` promises
+ * nothing: it shows once staff have started the refund, and never when they refuse it. (A refund
+ * that Razorpay took and then could not finish stays in view.)
+ */
+const clientMaySee = (r) => r.package_rule !== 'staff'
+  || ['processing', 'refunded'].includes(r.status)
+  || (r.status === 'failed' && Boolean(r.razorpay_refund_id));
 
 /**
  * Open a refund request for a cancelled session (or return the open one).
@@ -53,13 +62,23 @@ function sessionAmount(session, payment) {
 async function createRefundRequest({ sessionId, source = 'staff', requestedBy = null, reason = null }) {
   try {
     const { data: session } = await supabaseAdmin.from('sessions')
-      .select('id, client_id, psychologist_id, payment_id, package_id, package_group_id, amount, price, status').eq('id', sessionId).maybeSingle();
+      .select('*').eq('id', sessionId).maybeSingle();
     if (!session) return null;
     // A plan session (story 8.2) is given back to its plan when cancelled, as a package session
     // is; it is never refunded on its own (plan refunds are held).
     if (await require('../services/planPurchaseService').isPlanSession(session)) return null;
     const { data: open } = await supabaseAdmin.from('refund_requests').select('*').eq('session_id', session.id).in('status', OPEN).maybeSingle();
     if (open) return open;
+
+    const { packageOf, cancelPackageSession } = require('./packageRefunds');
+    const pkg = await packageOf(session);
+    if (pkg) {
+      // Already cancelled some other way. No money moves by itself from here, whatever the setting.
+      if (LIVE.includes(session.status)) return null;
+      const rule = session.package_cancel_rule || (env.PACKAGE_SESSION_REFUND === 'give_back' ? 'give_back' : 'staff');
+      const out = await cancelPackageSession({ session, pkg, status: session.status, rule, source, requestedBy, reason });
+      return out.ok ? out.request : null;
+    }
 
     const payment = await paymentForSession(session);
     if (payment && payment.status === 'refunded') return null; // already refunded in full
@@ -95,4 +114,15 @@ async function createRefundRequest({ sessionId, source = 'staff', requestedBy = 
   }
 }
 
-module.exports = { createRefundRequest, paymentForSession, sessionAmount, OPEN, rupees };
+/** Is a refund of this client open or on its way? Their account stays until it is decided. */
+async function hasOpenRefund(clientId) {
+  const { data, error } = await supabaseAdmin.from('refund_requests').select('id').eq('client_id', clientId)
+    .in('status', ['pending', 'failed', 'processing']).limit(1);
+  if (error) {
+    if (require('./schemaReady').isMissing(error)) return false;
+    throw error;
+  }
+  return Boolean(data?.length);
+}
+
+module.exports = { hasOpenRefund, createRefundRequest, paymentForSession, sessionAmount, isNoShowFee, clientMaySee, OPEN, rupees };

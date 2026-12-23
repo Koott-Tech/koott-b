@@ -1,11 +1,17 @@
 /**
- * Google Calendar / Meet event length in minutes from `packages.package_type`.
- * Child specialist `cs_*` types follow the product sheet; default remains 50 (therapy slots).
+ * How long a session is: the one table of lengths (story 5.8). Free times, clashes, calendars,
+ * emails and receipts all read it; __tests__/sessionLengths.test.js refuses a second one.
+ */
+const FREE_ASSESSMENT_MINUTES = 20;
+
+/**
+ * Minutes from `packages.package_type`. Child specialist `cs_*` types follow the product sheet;
+ * default remains 50 (therapy slots).
  */
 function getMeetEventDurationMinutes(packageType) {
   if (!packageType || typeof packageType !== 'string') return 50;
 
-  const pt = packageType.trim();
+  const pt = packageType.trim().toLowerCase();
 
   // Psychiatry consults: psychiatry_15 / psychiatry_15_package_N = 15 min, psychiatry_30 = 30 min.
   const psychiatry = /^psychiatry_(15|30)(?:_package_\d+)?$/.exec(pt);
@@ -30,6 +36,42 @@ function getMeetEventDurationMinutes(packageType) {
 
   return 50;
 }
+
+const COUPLE_WORDS = /couple|cpl|marital|relationship/i;
+
+/**
+ * The kind a session was booked as, as a package_type. A psychiatry or child specialist's package
+ * says it; otherwise it is a couple's when either the package or the session says so: an older
+ * couple package is typed `package` or `grouped`, and one bought online has session_type
+ * "Individual Session".
+ */
+function bookedType({ packageType, sessionType } = {}) {
+  const type = String(packageType || '').trim().toLowerCase();
+  if (/^(psychiatry_|cs_|couple)/.test(type)) return type;
+  if (COUPLE_WORDS.test(String(sessionType || ''))) return 'couple';
+  return type || 'individual';
+}
+
+/** The length one session was booked with: what staff typed for it (sessions.duration_minutes), else by its kind. */
+function bookedMinutes({ packageType, sessionType, durationMinutes } = {}) {
+  const typed = Number(durationMinutes);
+  if (Number.isFinite(typed) && typed > 0) return Math.round(typed);
+  if (sessionType === 'free_assessment') return FREE_ASSESSMENT_MINUTES;
+  return getMeetEventDurationMinutes(bookedType({ packageType, sessionType }));
+}
+
+/**
+ * The kind the next session of a package gets: a couple's when its sessions are (an older couple
+ * package is typed `package`, `package_3` or `grouped`), else its package's.
+ * @param {object[]} sessions  the purchase's own sessions (services/packageService.sessionsOf)
+ */
+function nextSessionType(packageType, sessions = []) {
+  const couple = (sessions || []).some((s) => COUPLE_WORDS.test(String(s?.session_type || '')));
+  return bookedType({ packageType, sessionType: couple ? 'couple' : null });
+}
+
+/** How long the next session of a package is: typed by staff, else by its kind. Everything that shows, offers or books it asks here. */
+const nextSessionMinutes = (packageType, sessions, durationMinutes = null) => bookedMinutes({ packageType: nextSessionType(packageType, sessions), durationMinutes });
 
 /** Human-readable length for receipts / UI (matches frontend booking copy). */
 function formatDurationHuman(minutes) {
@@ -73,4 +115,4 @@ function resolveSessionDurationMinutes(payload = {}) {
   return 50;
 }
 
-module.exports = { getMeetEventDurationMinutes, resolveSessionDurationMinutes, formatDurationHuman };
+module.exports = { bookedMinutes, bookedType, nextSessionType, nextSessionMinutes, getMeetEventDurationMinutes, resolveSessionDurationMinutes, formatDurationHuman };

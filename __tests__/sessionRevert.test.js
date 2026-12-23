@@ -19,11 +19,11 @@ const chain = (table) => {
   q.then = (resolve, reject) => Promise.resolve(answer()).then(resolve, reject);
   return q;
 };
-jest.mock('../config/supabase', () => ({ supabaseAdmin: { from: (t) => chain(t) }, supabase: {} }));
+jest.mock('../config/supabase', () => ({ supabaseAdmin: { from: (t) => chain(t), rpc: (...a) => require('./support/rpcAsWrites.cjs')(chain)(...a) }, supabase: {} }));
 jest.mock('../utils/auditLogger', () => ({ logAction: jest.fn(async () => ({ success: true })) }));
-jest.mock('../utils/sessionSlots', () => ({ findOverlaps: jest.fn(async () => []), busyLabel: () => '10:00 AM' }));
+jest.mock('../utils/sessionSlots', () => ({ ...jest.requireActual('../utils/sessionSlots'), findOverlaps: jest.fn(async () => []), busyLabel: () => '10:00 AM' }));
 jest.mock('../utils/slotEvents', () => ({ recordSlotBooking: jest.fn(async () => ({ recorded: 1 })) }));
-jest.mock('../utils/meetLinkService', () => ({ generateSessionMeetLink: jest.fn(async () => ({ success: true, meetLink: 'https://meet.example/abc', eventId: 'ev1' })) }));
+jest.mock('../utils/meetLinkService', () => ({ generateSessionMeetLink: jest.fn(async () => ({ success: true, meetLink: 'https://meet.example/abc', eventId: 'ev1' })), deleteCalendarEvent: jest.fn(async () => ({ success: true })) }));
 jest.mock('../controllers/adminController', () => ({ updateSession: jest.fn() }));
 jest.mock('../services/commissionCalculationService', () => ({ calculateAndRecordCommission: jest.fn(async () => ({ id: 'ch-new' })) }));
 
@@ -60,7 +60,7 @@ beforeEach(() => { queries = []; respond = {}; jest.clearAllMocks(); });
 
 const setup = (row, s = session()) => {
   respond.audit_logs = { data: row ? [row] : [] };
-  respond.sessions = (rec) => (rec.calls.some((x) => x[0] === 'update') ? {} : { data: s });
+  respond.sessions = (rec) => ({ data: rec.calls.some((x) => x[0] === 'update') ? [s] : s });
 };
 
 describe('POST /admin/sessions/:id/revert', () => {
@@ -139,6 +139,19 @@ describe('POST /admin/sessions/:id/revert', () => {
     const ups = updatesOf('sessions').map((q) => q.calls.find((x) => x[0] === 'update')[1]);
     expect(ups[0]).toEqual(expect.objectContaining({ status: 'booked' }));
     expect(ups[1]).toEqual(expect.objectContaining({ google_meet_link: 'https://meet.example/abc', google_calendar_event_id: 'ev1' }));
+  });
+
+  it('a cancel-only session cancelled while its Meet link is made: the new meeting is taken away', async () => {
+    const meet = require('../utils/meetLinkService');
+    setup(logRow({ field: 'status', from: 'booked', to: 'on_hold', undoable: true, via: 'cancel-only' }), session({ status: 'on_hold' }));
+    const answer = respond.sessions;
+    respond.sessions = (rec) => (rec.calls.some((x) => x[0] === 'update' && x[1].google_meet_link) ? { data: [] } : answer(rec)); // no longer as it was
+    respond.psychologists = { data: { id: T1, first_name: 'A', last_name: 'B', email: 't@x.test' } };
+    respond.clients = { data: { id: 'c1', first_name: 'C', user: { email: 'c@x.test' } } };
+    const r = await call(ADMIN, { field: 'status', to: 'booked' });
+    expect(r.body.data.meetLinkRecreated).toBe(false);
+    expect(meet.deleteCalendarEvent.mock.calls.map(([event]) => event)).toEqual(['ev1']);
+    expect(updatesOf('sessions').at(-1).calls).toContainEqual(['eq', 'status', 'booked']);
   });
 
   it('will not put a cancel-only session back onto a slot taken since', async () => {

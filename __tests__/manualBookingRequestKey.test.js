@@ -37,7 +37,6 @@ jest.mock('../services/sessionReminderService', () => stub());
 jest.mock('../utils/auditLogger', () => stub());
 jest.mock('../utils/availabilityCalendarService', () => ({
   ...jest.requireActual('../utils/availabilityCalendarService'),
-  updateAvailabilityOnBooking: jest.fn(async () => true),
 }));
 
 const journey = require('./support/journeyApp.cjs');

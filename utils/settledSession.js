@@ -76,8 +76,8 @@ const UNPAID = 'payment_status.is.null,payment_status.neq.paid';
  *
  *   const move = await prepareMove(session, newTherapistId);
  *   if (move.paid) return refusePaidOut(res, move.paid);
- *   … move.onlyIfUnchanged(update query) …        saves nothing when the session changed since
- *   nothing saved: return refuseChanged(res);        409 SESSION_CHANGED
+ *   … saveSession(session, { …, updated_at: move.stamp }, { was: move.was }) …
+ *   nothing saved: return refuseChange(res, …);        409 SESSION_CHANGED
  *   saved: await move.finish();
  *
  * The session is saved first, and only then does the row go that says what the last therapist was
@@ -90,7 +90,8 @@ const UNPAID = 'payment_status.is.null,payment_status.neq.paid';
  * (from an earlier move that could not finish) is deleted, as it would count again.
  *
  * Paying a session changes its updated_at (migration 0061 and the commission edit), so a move
- * prepared before that is not saved after it. updated_at is passed on as the text the database
+ * prepared before that is not saved after it: move.was is compared in the database in the same
+ * step as the move (0063, change_session). updated_at is passed on as the text the database
  * gave: a JavaScript date would lose its microseconds. Save move.stamp as the new updated_at: two
  * moves at once then notice each other too. Any failed step throws, before the session has moved.
  */
@@ -99,7 +100,7 @@ async function prepareMove(session, newTherapistId) {
   if (error) throw error;
   const stamp = now?.updated_at ?? null;
   const from = session.psychologist_id || null;
-  const onlyIfUnchanged = (query) => ofTherapist(unchangedSince(query, stamp), from);
+  const was = { updated_at: stamp, psychologist_id: from };
   const paid = await paidOutElsewhere(session, newTherapistId);
   if (paid) return { paid };
 
@@ -127,7 +128,7 @@ async function prepareMove(session, newTherapistId) {
     const { error: goneError } = await ofTherapist(supabaseAdmin.from('commission_history').delete().in('id', ids(theirs)).or(UNPAID), from);
     if (goneError) console.error(`[settledSession] the last therapist's commission row of session ${session.id} was left behind; it counts for nothing:`, goneError.message);
   };
-  return { paid: null, onlyIfUnchanged, finish, stamp: nextStamp(stamp) };
+  return { paid: null, was, finish, stamp: nextStamp(stamp) };
 }
 
 const refuseChanged = (res) => fail(res, 409, 'This session was changed by someone else just now, so nothing was saved. Please try again.', CHANGED);

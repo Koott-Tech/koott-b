@@ -1,6 +1,8 @@
+const crypto = require('crypto');
 const { supabaseAdmin } = require('../config/supabase');
 const meetLinkService = require('../utils/meetLinkService');
 const emailService = require('../utils/emailService');
+const { getMeetEventDurationMinutes } = require('../utils/sessionMeetDuration');
 const interaktService = require('../utils/interaktService');
 const { getClientDisplayName } = require('../utils/sessionTitleFormatter');
 const {
@@ -183,7 +185,7 @@ async function finalizeAssessmentSessionBooking(sessionId, options = {}) {
   const scheduledTime = formatTime(session.scheduled_time);
   const endTime = addMinutesToTime(
     scheduledTime,
-    typeof options.durationMinutes === 'number' ? options.durationMinutes : 50
+    typeof options.durationMinutes === 'number' ? options.durationMinutes : getMeetEventDurationMinutes()
   );
 
   const clientName = getClientDisplayName(session.client, 'Client');
@@ -228,7 +230,90 @@ async function finalizeAssessmentSessionBooking(sessionId, options = {}) {
   return result;
 }
 
+/** The same id every time for the 2nd and 3rd session of a payment, so that they are written once. */
+const sessionIdOf = (paymentRowId, number) => {
+  const h = crypto.createHash('sha256').update(`assessment:${paymentRowId}:${number}`).digest('hex');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
+};
+
+/** Two more sessions, without a therapist or a time: any psychologist schedules them. A failure is logged, as before. */
+async function addSessionsToSchedule(session, paymentRowId) {
+  try {
+    const { data: there, error: readError } = await supabaseAdmin.from('assessment_sessions').select('id').eq('payment_id', paymentRowId).neq('id', session.id);
+    if (readError) throw readError;
+    if (there.length >= 2) return;
+    const [{ data: assessment }, { data: client }] = await Promise.all([
+      supabaseAdmin.from('assessments').select('assessment_price').eq('id', session.assessment_id).maybeSingle(),
+      supabaseAdmin.from('clients').select('user_id, id').eq('id', session.client_id).maybeSingle(),
+    ]);
+    await supabaseAdmin.from('assessment_sessions').update({ session_number: 1 }).eq('id', session.id);
+    const { error } = await supabaseAdmin.from('assessment_sessions').upsert([2, 3].map((number) => ({
+      id: sessionIdOf(paymentRowId, number),
+      user_id: client?.user_id || session.user_id,
+      client_id: session.client_id,
+      assessment_id: session.assessment_id,
+      assessment_slug: session.assessment_slug,
+      psychologist_id: null,
+      scheduled_date: null,
+      scheduled_time: null,
+      amount: assessment?.assessment_price || 5000,
+      currency: 'INR',
+      status: 'pending',
+      payment_id: paymentRowId,
+      created_at: new Date().toISOString()
+    })), { onConflict: 'id', ignoreDuplicates: true });
+    if (error) throw error;
+  } catch (error) {
+    console.error('❌ Error creating additional assessment sessions:', error?.message || error);
+  }
+}
+
+/**
+ * Books the reserved time an online payment is for (createPaymentOrder's notes), adds the two sessions
+ * to be scheduled, and marks the payment as paid. Safe to run again and at the same moment in two
+ * programs: only one of them turns `reserved` into `booked`, and it is `first`.
+ *
+ * @returns {Promise<{ session, first } | { paidAlready: object } | { details: string }>}
+ *   paidAlready: booked with another online payment of this client; details: nothing was booked, and
+ *   why, for the task
+ */
+async function bookPaidAssessment({ payment, razorpayPaymentId, held }) {
+  const { withoutOnlinePayment, hasPassed } = require('../utils/paidForStaff');
+  const id = payment.razorpay_params?.notes?.assessmentSessionId || payment.assessment_session_id || null;
+  const read = async () => {
+    const all = supabaseAdmin.from('assessment_sessions').select('*');
+    const { data, error } = await (id ? all.eq('id', id) : all.eq('payment_id', payment.id).not('scheduled_date', 'is', null)).limit(1);
+    if (error) throw error;
+    return (data || [])[0] || null;
+  };
+
+  let session = await read();
+  let first = false;
+  if (session?.status === 'reserved') {
+    const late = held ? null : hasPassed(session.scheduled_date, session.scheduled_time);
+    if (late) return { details: late };
+    const { data, error } = await supabaseAdmin.from('assessment_sessions')
+      .update({ status: 'booked', payment_id: payment.id, updated_at: new Date().toISOString() })
+      .eq('id', session.id).eq('status', 'reserved').select('*');
+    if (error) throw error;
+    first = data.length > 0;
+    session = first ? data[0] : await read();
+  }
+  if (session?.payment_id !== payment.id) {
+    if (session?.payment_id && !['cancelled', 'canceled'].includes(session.status) && !(await withoutOnlinePayment([session])).length) return { paidAlready: session };
+    return { details: `It was paid for an assessment${id ? ` (${id})` : ''} that ${session ? `koott-b has as "${session.status}", without this payment` : 'is not there any more'}. Nothing was booked for it. Please check with the client: book a time, or send the money back.` };
+  }
+
+  await addSessionsToSchedule(session, payment.id);
+  const { error } = await supabaseAdmin.from('payments')
+    .update({ status: 'success', razorpay_payment_id: razorpayPaymentId, completed_at: payment.completed_at || new Date().toISOString() })
+    .eq('id', payment.id).neq('status', 'refunded');
+  if (error) throw error;
+  return { session, first };
+}
+
 module.exports = {
-  finalizeAssessmentSessionBooking
+  finalizeAssessmentSessionBooking,
+  bookPaidAssessment
 };
 

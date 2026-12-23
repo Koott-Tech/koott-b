@@ -50,6 +50,7 @@ describe('schedules in IST, whatever TZ the server has', () => {
       'calendar-conflict-alert': '2026-12-11T19:30:00.000Z', // 01:00 IST
       'analytics-purge': '2026-12-11T21:50:00.000Z', // 03:20 IST
       'overbooking-crawler': '2026-12-12T00:00:00.000Z', // 05:30 IST
+      'refund-check': '2026-12-11T10:03:00.000Z', // every 3 minutes
       'security-logs-cleanup': '2026-12-12T21:30:00.000Z', // Sunday 13 Dec, 03:00 IST
       'audit-logs-cleanup': '2026-12-12T21:30:00.000Z', // Sunday 13 Dec, 03:00 IST
       'session-reminders': '2026-12-11T10:30:00.000Z', // 16:00 IST, on the IST hour

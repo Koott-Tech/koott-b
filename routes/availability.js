@@ -3,7 +3,7 @@ const express = require('express');
 const crypto = require('crypto');
 const rateLimit = require('express-rate-limit');
 const availabilityService = require('../utils/availabilityCalendarService');
-const { getBookableSlots, sessionMinutes, BREAK_MINUTES } = require('../utils/sessionSlots');
+const { getBookableSlots, sessionKind, sessionMinutes, BREAK_MINUTES } = require('../utils/sessionSlots');
 const calendarSyncService = require('../services/calendarSyncService');
 const { successResponse, errorResponse } = require('../utils/helpers');
 const { globalCache } = require('../utils/cache');
@@ -268,14 +268,15 @@ router.get('/psychologist/:id/working-hours', async (req, res, next) => {
 
 /**
  * GET /api/availability/public/psychologist/:id/slots?startDate=&endDate=
- *     &type=individual|couple|psychiatry_15|psychiatry_30
+ *     &type=individual|couple|psychiatry_15|psychiatry_30|cs_init_<who>|cs_fu_<tier>_<who>
+ * `type` is any package's package_type, as it is stored (<who>: parent, child or family); no or
+ * an unknown type is `individual`. The same for booking, moving and changing therapist.
  * Bookable session starts, cut from the therapist's working hours by session
- * length — individual 50 min, couple 80 min, psychiatry 15 or 30 min, 10-min
- * break after each (see utils/sessionSlots.js). Dates and times are IST; each
+ * length — individual 50 min, couple 80 min, psychiatry 15 or 30 min, child
+ * specialists 60, 90 or 120 min, 10-min break after each (see utils/sessionSlots.js). Dates and times are IST; each
  * slot also carries `startsAt`, the absolute instant, so the booking UI can show
  * it in the visitor's own time zone. Never cached: it must reflect the latest bookings.
  */
-const SLOT_KINDS = ['individual', 'couple', 'psychiatry_15', 'psychiatry_30'];
 // A signed-in client's own checkout hold (a payment window they closed, or a page they
 // reloaded mid-payment) must not hide that time from them, or the booking page says
 // "someone else booked it". Their client id comes from the session (cookie or Bearer); a
@@ -303,7 +304,7 @@ router.get('/public/psychologist/:id/slots', (req, res, next) => (
   try {
     const { id: psychologistId } = req.params;
     const { startDate, endDate } = req.query;
-    const kind = SLOT_KINDS.includes(req.query.type) ? req.query.type : 'individual';
+    const kind = sessionKind(req.query.type);
     const isYmd = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ''));
 
     if (!isYmd(startDate) || !isYmd(endDate) || startDate > endDate) {

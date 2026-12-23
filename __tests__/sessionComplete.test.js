@@ -19,7 +19,7 @@ const chain = (table) => {
   q.then = (resolve, reject) => Promise.resolve(answer()).then(resolve, reject);
   return q;
 };
-jest.mock('../config/supabase', () => ({ supabaseAdmin: { from: (t) => chain(t) }, supabase: {} }));
+jest.mock('../config/supabase', () => ({ supabaseAdmin: { from: (t) => chain(t), rpc: (...a) => require('./support/rpcAsWrites.cjs')(chain)(...a) }, supabase: {} }));
 jest.mock('../utils/auditLogger', () => ({ logAction: jest.fn(async () => ({ success: true })) }));
 jest.mock('../services/commissionCalculationService', () => ({ calculateAndRecordCommission: jest.fn(async () => ({ id: 'ch-new' })) }));
 
@@ -41,7 +41,11 @@ const before = (extra = {}) => ({
 });
 const isUpdate = (rec) => rec.calls.some((x) => x[0] === 'update');
 const setup = ({ s = before(), paid = true, existingCommission = [], faStatus = 'booked' } = {}) => {
-  respond.sessions = (rec) => (isUpdate(rec) ? { data: { ...s, status: 'completed', payment_status: paid ? 'paid' : 'pending' } } : { data: s });
+  let stored = s;
+  respond.sessions = (rec) => {
+    if (isUpdate(rec)) stored = { ...s, status: 'completed', payment_status: paid ? 'paid' : 'pending' };
+    return { data: stored };
+  };
   respond.commission_history = { data: existingCommission };
   respond.notifications = { data: [{ id: 'n-1' }] };
   respond.free_assessments = (rec) => (isUpdate(rec) ? {} : { data: [{ status: faStatus }] });

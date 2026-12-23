@@ -4,6 +4,7 @@
  *   individual session   50 min
  *   couple session       80 min (1 h 20 min)
  *   psychiatry consult   15 min or 30 min (psychiatrists only; no couple)
+ *   child specialist     60, 90 or 120 min, by its cs_* package type
  *   break                10 min after every session
  *
  * `availability.time_slots` holds a therapist's WORKING HOURS as hour blocks
@@ -27,6 +28,7 @@
  */
 
 const { supabaseAdmin } = require('../config/supabase');
+const { addDaysYmd } = require('./istDate');
 const {
   getRecurringBlocksForPsychologist,
   getRecurringBlocksForPsychologists,
@@ -34,9 +36,10 @@ const {
   normalizeSlotTime,
 } = require('./recurringBlocksHelper');
 
-const SESSION_MINUTES = { individual: 50, couple: 80, psychiatry_15: 15, psychiatry_30: 30 };
+const { getMeetEventDurationMinutes, bookedMinutes } = require('./sessionMeetDuration');
+
 const BREAK_MINUTES = 10;
-const FREE_ASSESSMENT_MINUTES = 20;
+const DAY_MINUTES = 1440;
 const WORK_BLOCK_MINUTES = 60;          // one stored time_slots entry
 const IST_OFFSET_MINUTES = 330;
 
@@ -44,6 +47,7 @@ const IST_OFFSET_MINUTES = 330;
 const ACTIVE_SESSION_STATUSES = [
   'booked', 'rescheduled', 'reschedule_requested', 'confirmed', 'scheduled', 'upcoming', 'pending',
 ];
+const ACTIVE_ASSESSMENT_STATUSES = ['booked', 'reserved', 'rescheduled', 'reschedule_requested']; // as in 0063, claim_therapist_time
 const ACTIVE_LOCK_STATUSES = ['SLOT_HELD', 'PAYMENT_PENDING', 'PAYMENT_SUCCESS'];
 
 const isCoupleType = (packageType) => String(packageType || '').toLowerCase().startsWith('couple');
@@ -59,29 +63,20 @@ const psychiatryKind = (packageType) => {
 };
 const isPsychiatryType = (packageType) => Boolean(psychiatryKind(packageType));
 
-/** 'couple_package_6' -> 'couple'; 'psychiatry_15_package_3' -> 'psychiatry_15'; else 'individual' */
-const sessionKind = (packageType) => psychiatryKind(packageType) || (isCoupleType(packageType) ? 'couple' : 'individual');
-
-const sessionMinutes = (kind) => SESSION_MINUTES[kind] || SESSION_MINUTES.individual;
-
-const sessionMinutesForPackageType = (packageType) => sessionMinutes(sessionKind(packageType));
+const CHILD_TYPE = /^cs_(init|fu_[^_]+)_(parent|child|family)$/;
 
 /**
- * Length of one session: an explicit admin override wins, then the package
- * type, then the session's own type ('couple' on manual bookings).
+ * 'couple_package_6' -> 'couple'; 'psychiatry_15_package_3' -> 'psychiatry_15'; a child
+ * specialist's type ('cs_init_family', 'cs_fu_basic_parent') -> itself; else 'individual'
  */
-function sessionLengthMinutes({ packageType, sessionType, durationMinutes } = {}) {
-  const override = Number(durationMinutes);
-  if (Number.isFinite(override) && override > 0) return Math.round(override);
-  if (sessionType === 'free_assessment') return FREE_ASSESSMENT_MINUTES;
-  return sessionMinutesForPackageType(packageType || sessionType);
-}
+const sessionKind = (packageType) => {
+  const type = String(packageType || '').trim().toLowerCase();
+  return psychiatryKind(type) || (CHILD_TYPE.test(type) ? type : null) || (isCoupleType(type) ? 'couple' : 'individual');
+};
 
-/**
- * The packages these rules govern: therapy (individual / couple / package_N) and
- * psychiatry (psychiatry_15 / psychiatry_30 / psychiatry_15_package_N).
- * Child-specialist (`cs_*`) sessions have their own lengths and keep their own flow.
- */
+const sessionMinutes = (kind) => getMeetEventDurationMinutes(kind);
+
+/** Therapy and psychiatry: offered and booked on the grid cut from the working hours. */
 const isStandardTherapyType = (packageType) => !packageType
   || /^(individual|couple)(_package_\d+)?$/.test(packageType)
   || /^package_\d+$/.test(packageType)
@@ -158,24 +153,38 @@ const clashes = (start, duration, busy) => busy.some(
   (b) => start < b.start + b.minutes + BREAK_MINUTES && b.start < start + duration + BREAK_MINUTES,
 );
 
+const SESSION_COLUMNS = 'id, scheduled_date, scheduled_time, package_id, session_type, duration_minutes';
+const LOCK_COLUMNS = 'id, scheduled_date, scheduled_time, order_id, client_id, status, session_minutes';
+
 async function packageTypesById(ids) {
   if (!ids.length) return new Map();
-  const { data } = await supabaseAdmin.from('packages').select('id, package_type').in('id', ids);
+  const { data, error } = await supabaseAdmin.from('packages').select('id, package_type').in('id', ids);
+  if (error) throw error;
   return new Map((data || []).map((p) => [p.id, p.package_type]));
 }
 
+const hhmm = (time) => { const m = toMinutes(time); return m == null ? '' : `${pad(Math.floor(m / 60))}:${pad(m % 60)}`; };
+const byDate = (entries) => {
+  const busy = {};
+  entries.forEach((e) => { (busy[e.date] = busy[e.date] || []).push(e); });
+  return busy;
+};
+
+/** What is there on `date`, with the days beside it: a 23:50 session runs past midnight. */
+const around = (busy, date) => [[-1, -DAY_MINUTES], [0, 0], [1, DAY_MINUTES]]
+  .flatMap(([days, shift]) => (busy[addDaysYmd(date, days)] || []).map((b) => (shift ? { ...b, start: b.start + shift } : b)));
+
 /**
- * Everything already occupying the therapist, by IST date:
- * { 'YYYY-MM-DD': [{ start, minutes, source, id }] }.
- *   ignoreClientId    skip that client's own checkout holds, so retrying a
- *                     payment does not collide with the first attempt's hold
- *   excludeSessionId  skip the session being moved (reschedule)
+ * Everything already occupying the therapist from startDate to endDate, as a list of
+ * { date, start, minutes, source, id, key, clientId, status }. `key` is how the database names
+ * the same row (0063, claim_therapist_time). Throws when any of it cannot be read: offering or
+ * booking a time without knowing what is there invites double-booking.
  */
-async function loadBusy(psychologistId, startDate, endDate, { ignoreClientId, excludeSessionId } = {}) {
+async function readBusy(psychologistId, startDate, endDate) {
   const [sessionsRes, assessmentsRes, locksRes] = await Promise.all([
     supabaseAdmin
       .from('sessions')
-      .select('id, scheduled_date, scheduled_time, package_id, session_type')
+      .select(SESSION_COLUMNS)
       .eq('psychologist_id', psychologistId)
       .gte('scheduled_date', startDate)
       .lte('scheduled_date', endDate)
@@ -186,33 +195,30 @@ async function loadBusy(psychologistId, startDate, endDate, { ignoreClientId, ex
       .eq('psychologist_id', psychologistId)
       .gte('scheduled_date', startDate)
       .lte('scheduled_date', endDate)
-      .in('status', ['booked', 'reserved']),
+      .in('status', ACTIVE_ASSESSMENT_STATUSES),
     supabaseAdmin
       .from('slot_locks')
-      .select('id, scheduled_date, scheduled_time, order_id, client_id')
+      .select(LOCK_COLUMNS)
       .eq('psychologist_id', psychologistId)
       .gte('scheduled_date', startDate)
       .lte('scheduled_date', endDate)
       .in('status', ACTIVE_LOCK_STATUSES)
       .gt('slot_expires_at', new Date().toISOString()),
   ]);
+  const failed = sessionsRes.error || assessmentsRes.error || locksRes.error;
+  if (failed) throw failed;
+  const sessions = sessionsRes.data || [];
+  const locks = locksRes.data || [];
 
-  // Offering slots without knowing the bookings would invite double-booking.
-  if (sessionsRes.error) throw sessionsRes.error;
-  if (assessmentsRes.error) console.error('sessionSlots: assessment sessions unavailable:', assessmentsRes.error.message);
-  if (locksRes.error) console.error('sessionSlots: slot locks unavailable:', locksRes.error.message);
-
-  const sessions = (sessionsRes.data || []).filter((s) => !excludeSessionId || s.id !== excludeSessionId);
-  const locks = (locksRes.data || []).filter((l) => !ignoreClientId || l.client_id !== ignoreClientId);
-
-  // A hold only knows its order; the order's payment row knows the package.
-  const orderIds = locks.map((l) => l.order_id).filter(Boolean);
+  // A hold made before 0063 only knows its order; the order's payment row knows the package.
+  const orderIds = locks.filter((l) => !l.session_minutes).map((l) => l.order_id).filter(Boolean);
   let packageByOrder = new Map();
   if (orderIds.length) {
-    const { data } = await supabaseAdmin
+    const { data, error } = await supabaseAdmin
       .from('payments')
       .select('razorpay_order_id, package_id')
       .in('razorpay_order_id', orderIds);
+    if (error) throw error;
     packageByOrder = new Map((data || []).map((p) => [p.razorpay_order_id, p.package_id]));
   }
 
@@ -223,26 +229,34 @@ async function loadBusy(psychologistId, startDate, endDate, { ignoreClientId, ex
   return buildBusy(sessions, assessmentsRes.data || [], locks, packageByOrder, types);
 }
 
-/** The busy map from rows already read (shared by loadBusy and getBookableSlotsMany). */
+/**
+ * readBusy by IST date, for free times:
+ *   ignoreClientId    skip that client's own checkout holds, so retrying a
+ *                     payment does not collide with the first attempt's hold
+ *   excludeSessionId  skip the session being moved (reschedule)
+ */
+async function loadBusy(psychologistId, startDate, endDate, { ignoreClientId, excludeSessionId } = {}) {
+  const entries = await readBusy(psychologistId, addDaysYmd(startDate, -1), addDaysYmd(endDate, 1));
+  return byDate(entries.filter((e) => !(ignoreClientId && e.source === 'checkout_hold' && e.clientId === ignoreClientId)
+    && !(excludeSessionId && e.id === excludeSessionId)));
+}
+
+/** The busy list from rows already read (shared by readBusy and getBookableSlotsMany). */
 function buildBusy(sessions, assessments, locks, packageByOrder, types) {
-  const busy = {};
-  const add = (date, time, minutes, source, id) => {
-    const start = toMinutes(time);
-    if (!date || start == null) return;
-    (busy[date] = busy[date] || []).push({ start, minutes, source, id });
+  const entries = [];
+  const add = (row, minutes, source, key, more = {}) => {
+    const start = toMinutes(row.scheduled_time);
+    if (!row.scheduled_date || start == null) return;
+    entries.push({
+      date: row.scheduled_date, start, minutes, source, id: row.id, ...more,
+      key: [key, row.id, row.scheduled_date, hhmm(row.scheduled_time)].concat(key === 's' ? [row.package_id || '', row.session_type || '', row.duration_minutes ?? ''] : []).join('|'),
+    });
   };
-  sessions.forEach((s) => add(
-    s.scheduled_date, s.scheduled_time,
-    sessionLengthMinutes({ packageType: types.get(s.package_id), sessionType: s.session_type }),
-    'session', s.id,
-  ));
-  (assessments || []).forEach((a) => add(a.scheduled_date, a.scheduled_time, SESSION_MINUTES.individual, 'assessment', a.id));
-  locks.forEach((l) => add(
-    l.scheduled_date, l.scheduled_time,
-    sessionMinutesForPackageType(types.get(packageByOrder.get(l.order_id))),
-    'checkout_hold', l.id,
-  ));
-  return busy;
+  sessions.forEach((s) => add(s, bookedMinutes({ packageType: types.get(s.package_id), sessionType: s.session_type, durationMinutes: s.duration_minutes }), 'session', 's'));
+  (assessments || []).forEach((a) => add(a, getMeetEventDurationMinutes(), 'assessment', 'a'));
+  locks.forEach((l) => add(l, l.session_minutes || getMeetEventDurationMinutes(types.get(packageByOrder.get(l.order_id))), 'checkout_hold', 'l',
+    { clientId: l.client_id, status: l.status }));
+  return entries;
 }
 
 /**
@@ -277,7 +291,7 @@ function daysFromRows(availabilityRows, recurringBlocks, busy, duration, now) {
     const hours = filterSlotsByRecurringBlocks(row.time_slots || [], row.date, recurringBlocks);
     const starts = cutSessions(workingWindows(hours), duration)
       .filter((s) => row.date > now.date || s >= now.minutes)
-      .filter((s) => !clashes(s, duration, busy[row.date] || []));
+      .filter((s) => !clashes(s, duration, around(busy, row.date)));
     if (!starts.length) return;
     days.push({
       date: row.date,
@@ -316,6 +330,7 @@ async function getBookableSlotsMany(psychologistIds, startDate, endDate, kindByI
   const result = new Map();
   if (!ids.length) return result;
   const nowIso = new Date().toISOString();
+  const [dayBefore, dayAfter] = [addDaysYmd(startDate, -1), addDaysYmd(endDate, 1)];
   const [availabilityRes, blocksById, sessionsRes, assessmentsRes, locksRes] = await Promise.all([
     readAllRows(() => supabaseAdmin
       .from('availability')
@@ -328,26 +343,26 @@ async function getBookableSlotsMany(psychologistIds, startDate, endDate, kindByI
     getRecurringBlocksForPsychologists(ids),
     readAllRows(() => supabaseAdmin
       .from('sessions')
-      .select('id, psychologist_id, scheduled_date, scheduled_time, package_id, session_type')
+      .select(`psychologist_id, ${SESSION_COLUMNS}`)
       .in('psychologist_id', ids)
-      .gte('scheduled_date', startDate)
-      .lte('scheduled_date', endDate)
+      .gte('scheduled_date', dayBefore)
+      .lte('scheduled_date', dayAfter)
       .in('status', ACTIVE_SESSION_STATUSES)
       .order('id', { ascending: true })),
     readAllRows(() => supabaseAdmin
       .from('assessment_sessions')
       .select('id, psychologist_id, scheduled_date, scheduled_time')
       .in('psychologist_id', ids)
-      .gte('scheduled_date', startDate)
-      .lte('scheduled_date', endDate)
-      .in('status', ['booked', 'reserved'])
+      .gte('scheduled_date', dayBefore)
+      .lte('scheduled_date', dayAfter)
+      .in('status', ACTIVE_ASSESSMENT_STATUSES)
       .order('id', { ascending: true })),
     readAllRows(() => supabaseAdmin
       .from('slot_locks')
-      .select('id, psychologist_id, scheduled_date, scheduled_time, order_id, client_id')
+      .select(`psychologist_id, ${LOCK_COLUMNS}`)
       .in('psychologist_id', ids)
-      .gte('scheduled_date', startDate)
-      .lte('scheduled_date', endDate)
+      .gte('scheduled_date', dayBefore)
+      .lte('scheduled_date', dayAfter)
       .in('status', ACTIVE_LOCK_STATUSES)
       .gt('slot_expires_at', nowIso)
       .order('id', { ascending: true })),
@@ -385,7 +400,7 @@ async function getBookableSlotsMany(psychologistIds, startDate, endDate, kindByI
     const myLocks = locksBy.get(id) || [];
     const packageByOrder = new Map();
     myLocks.forEach((l) => { if (l.order_id && allPackageByOrder.has(l.order_id)) packageByOrder.set(l.order_id, allPackageByOrder.get(l.order_id)); });
-    const busy = buildBusy(mySessions, assessmentsBy.get(id) || [], myLocks, packageByOrder, allTypes);
+    const busy = byDate(buildBusy(mySessions, assessmentsBy.get(id) || [], myLocks, packageByOrder, allTypes));
     const duration = sessionMinutes(kindById.get(id) || 'individual');
     result.set(id, daysFromRows(availabilityBy.get(id) || [], blocksById.get(id) || [], busy, duration, now));
   });
@@ -395,31 +410,46 @@ async function getBookableSlotsMany(psychologistIds, startDate, endDate, kindByI
 /**
  * Client-side guard (reserve-slot, create-order, client reschedule): is this
  * exact start still one of the bookable starts for this package's length?
+ *
+ * Therapy and psychiatry start on their own grid. A child specialist's session may start at any
+ * time that fits the working hours whole: the site still offers those on the 50-minute grid.
+ * So may one whose length staff typed (`durationMinutes`), and a change of therapist (`anyStart`),
+ * for which the site offers 50-minute starts whatever was booked.
  */
-async function checkSlotBookable({ psychologistId, date, time, packageType, ignoreClientId, excludeSessionId }) {
-  if (!isStandardTherapyType(packageType)) return { ok: true, skipped: true };
-
-  // Psychiatry packages are checked on their own 15/30-min grid. A psychiatrist
-  // booked on an old therapy package (legacy data) keeps the old unchecked path.
-  if (!isPsychiatryType(packageType)) {
-    const { data: psych } = await supabaseAdmin
-      .from('psychologists')
-      .select('designation')
-      .eq('id', psychologistId)
-      .maybeSingle();
-    if ((psych?.designation || '').toLowerCase().includes('psychiatrist')) return { ok: true, skipped: true };
-  }
-
+async function checkSlotBookable({ psychologistId, date, time, packageType, durationMinutes, anyStart = false, ignoreClientId, excludeSessionId }) {
   const target = toMinutes(time);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date || '')) || target == null) {
     return { ok: false, message: 'Please pick a valid date and time.' };
   }
 
-  const [day] = await getBookableSlots(
-    psychologistId, date, date, sessionKind(packageType), { ignoreClientId, excludeSessionId },
-  );
-  if (day && day.slots.some((s) => toMinutes(s.time) === target)) return { ok: true };
+  const kind = sessionKind(packageType);
+  const options = { ignoreClientId, excludeSessionId };
+  const free = isStandardTherapyType(packageType) && !durationMinutes && !anyStart
+    ? (await getBookableSlots(psychologistId, date, date, kind, options)).some((d) => d.slots.some((s) => toMinutes(s.time) === target))
+    : await fitsWorkingHours(psychologistId, date, target, bookedMinutes({ packageType: kind, durationMinutes }), options);
+  if (free) return { ok: true };
   return { ok: false, code: 'SLOT_TAKEN', message: 'That time is no longer available for this session. Please pick another slot.' };
+}
+
+async function fitsWorkingHours(psychologistId, date, start, minutes, options) {
+  const [{ data, error }, recurringBlocks, busy] = await Promise.all([
+    supabaseAdmin.from('availability').select('date, time_slots, is_available').eq('psychologist_id', psychologistId).eq('date', date),
+    getRecurringBlocksForPsychologist(psychologistId),
+    loadBusy(psychologistId, date, date, options),
+  ]);
+  if (error) throw error;
+  const now = nowInIst();
+  if (date < now.date || (date === now.date && start < now.minutes) || clashes(start, minutes, around(busy, date))) return false;
+  return (data || []).some((row) => row.is_available
+    && workingWindows(filterSlotsByRecurringBlocks(row.time_slots || [], date, recurringBlocks))
+      .some((w) => start >= w.start && start + minutes <= w.end));
+}
+
+/** The entries of a busy list that a `minutes`-long session at date/time would overlap (break included). */
+function overlapsIn(entries, { date, time, minutes }) {
+  const start = toMinutes(time);
+  const near = around(byDate(entries), date).filter((b) => clashes(start, minutes, [b]));
+  return entries.filter((e) => near.some((b) => b.source === e.source && b.id === e.id));
 }
 
 /**
@@ -429,28 +459,26 @@ async function checkSlotBookable({ psychologistId, date, time, packageType, igno
  * @returns {Promise<Array<{start, minutes, source, id}>>} empty when clear
  */
 async function findOverlaps({ psychologistId, date, time, minutes, excludeSessionId }) {
-  const start = toMinutes(time);
-  if (!psychologistId || !/^\d{4}-\d{2}-\d{2}$/.test(String(date || '')) || start == null) return [];
-  const length = Number(minutes) > 0 ? Number(minutes) : SESSION_MINUTES.individual;
-  const busy = (await loadBusy(psychologistId, date, date, { excludeSessionId }))[date] || [];
-  return busy.filter((b) => clashes(start, length, [b]));
+  if (!psychologistId || !/^\d{4}-\d{2}-\d{2}$/.test(String(date || '')) || toMinutes(time) == null) return [];
+  const length = Number(minutes) > 0 ? Number(minutes) : getMeetEventDurationMinutes();
+  const busy = await loadBusy(psychologistId, date, date, { excludeSessionId });
+  return overlapsIn(Object.values(busy).flat(), { date, time, minutes: length });
 }
 
 /** "HH:MM" of a busy entry, for error messages. */
 const busyLabel = (b) => toLabel(b.start);
 
 module.exports = {
-  SESSION_MINUTES,
   MIN_LEAD_MINUTES,
   BREAK_MINUTES,
   ACTIVE_SESSION_STATUSES,
+  ACTIVE_LOCK_STATUSES,
   isPsychiatryType,
   sessionKind,
   sessionMinutes,
-  sessionMinutesForPackageType,
-  sessionLengthMinutes,
   isStandardTherapyType,
   toMinutes,
+  toLabel,
   toTimeString,
   workingWindows,
   cutSessions,
@@ -458,5 +486,8 @@ module.exports = {
   getBookableSlotsMany,
   checkSlotBookable,
   findOverlaps,
+  readBusy,
+  overlapsIn,
+  hhmm,
   busyLabel,
 };

@@ -15,6 +15,7 @@ jest.mock('../jobs/dailyCrawlerJob', () => ({ runDailyCrawler: jest.fn() }));
 jest.mock('../services/autoTasksService', () => ({ runAutoTasks: jest.fn() }));
 jest.mock('../services/sessionCreationService', () => ({ sweepUnfinishedBookings: jest.fn() }));
 jest.mock('../analytics/analyticsWorker', () => ({ processBatch: jest.fn(), purge: jest.fn() }));
+jest.mock('../utils/razorpayRefunds', () => ({ checkOpenRefunds: jest.fn() }));
 jest.mock('../services/assessmentReportService', () => ({ sendWaitingReports: jest.fn() }));
 jest.mock('../services/slotLockService', () => ({ releaseExpiredSlots: jest.fn(async () => {}), cleanupAbandonedPendingPayments: jest.fn(async () => {}) }));
 jest.mock('../utils/defaultAvailabilityService', () => ({
@@ -39,6 +40,7 @@ const WIRING = {
   'analytics-outbox': ['../analytics/analyticsWorker', 'processBatch'],
   'analytics-purge': ['../analytics/analyticsWorker', 'purge'],
   'listing-refresh': ['../jobs/listingRefreshJob', 'runListingRefresh'],
+  'refund-check': ['../utils/razorpayRefunds', 'checkOpenRefunds'],
   'assessment-reports': ['../services/assessmentReportService', 'sendWaitingReports'],
 };
 

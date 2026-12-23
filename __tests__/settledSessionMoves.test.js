@@ -127,13 +127,35 @@ describe('a session already paid out is not moved', () => {
   });
 
   test.each([['transfer', () => transfer(LATER)], ['edit', () => edit(LATER, { psychologist_id: FARAH })]])('%s: paid out while the move was under way: also refused', async (_name, move) => {
-    meet.generateSessionMeetLink.mockImplementationOnce(async () => {
-      db.table('commission_history').push({ id: id('meanwhile'), session_id: LATER, psychologist_id: GAURI, session_amount: 1000, commission_amount: 400, payment_status: 'paid', notes: null });
-      return { success: true, meetLink: 'https://meet.google.com/abc-defg-hij', eventId: 'evt_new' };
+    // Paid after the first look, found at the second: no calendar was touched for it.
+    const { supabaseAdmin } = require('../config/supabase');
+    const from = supabaseAdmin.from;
+    let looks = 0;
+    const spy = jest.spyOn(supabaseAdmin, 'from').mockImplementation((name) => {
+      if (name === 'commission_history' && (looks += 1) === 2) {
+        db.table('commission_history').push({ id: id('meanwhile'), session_id: LATER, psychologist_id: GAURI, session_amount: 1000, commission_amount: 400, payment_status: 'paid', notes: null });
+      }
+      return from(name);
     });
     expect(await move()).toMatchObject(refusal);
+    spy.mockRestore();
     expect(row(LATER).psychologist_id).toBe(GAURI);
+    expect(meet.generateSessionMeetLink).not.toHaveBeenCalled();
   });
+});
+
+test('a cancelled session handed to another therapist stays cancelled: no meeting, and nobody is told', async () => {
+  const { notifySessionTransfer } = require('../utils/sessionTransferNotifier');
+  await transfer(LATER);
+  await new Promise((r) => { setTimeout(r, 30); });
+  expect(notifySessionTransfer).toHaveBeenCalledTimes(1); // a booked one: they are
+  Object.assign(row(LATER), { psychologist_id: GAURI, status: 'cancelled' });
+  notifySessionTransfer.mockClear(); meet.generateSessionMeetLink.mockClear();
+  expect((await transfer(LATER)).status).toBe(200);
+  await new Promise((r) => { setTimeout(r, 30); });
+  expect(row(LATER)).toMatchObject({ psychologist_id: FARAH, status: 'cancelled' });
+  expect(meet.generateSessionMeetLink).not.toHaveBeenCalled();
+  expect(notifySessionTransfer).not.toHaveBeenCalled();
 });
 
 describe('paid at the very moment it is moved', () => {
@@ -151,6 +173,12 @@ describe('paid at the very moment it is moved', () => {
       ['update', 'delete'].forEach((op) => { const real = q[op]; q[op] = (...a) => { q.op = op; return real(...a); }; });
       q.then = (ok, no) => (async () => { if (!done && when(name, q.op)) { done = true; await what(); } })().then(() => then(ok, no));
       return q;
+    });
+    // A session is saved in the database's own function (0063): that is "just before the save" now.
+    const rpc = supabaseAdmin.rpc;
+    jest.spyOn(supabaseAdmin, 'rpc').mockImplementation(async (fn, args) => {
+      if (!done && ['change_session', 'claim_therapist_time'].includes(fn) && when('sessions', 'update')) { done = true; await what(); }
+      return rpc(fn, args);
     });
   };
   const saving = (name, op) => name === 'sessions' && op === 'update';
@@ -283,15 +311,16 @@ describe('paid at the very moment it is moved', () => {
     expect(await due(FARAH)).toBe(700);
   });
 
-  test('a move of a booked session that is refused keeps the old meeting and drops the new one', async () => {
+  test('a move of a booked session that is refused keeps the old meeting, and makes no new one', async () => {
     Object.assign(row(LATER), { google_calendar_event_id: 'evt_old' });
     db.table('psychologists').find((p) => p.id === GAURI).google_calendar_credentials = { access_token: 'made-up' };
     for (const move of [() => transfer(LATER), () => edit(LATER, { psychologist_id: FARAH })]) {
-      jest.restoreAllMocks(); quiet(); meet.deleteCalendarEvent.mockClear();
+      jest.restoreAllMocks(); quiet(); meet.deleteCalendarEvent.mockClear(); meet.generateSessionMeetLink.mockClear();
       meet.generateSessionMeetLink.mockResolvedValue({ success: true, meetLink: 'https://meet.google.com/abc-defg-hij', eventId: 'evt_new' });
       between(saving, () => { row(LATER).updated_at = new Date(Date.now() + Math.random() * 1e6).toISOString(); });
       expect(await move()).toMatchObject(changedAnswer);
-      expect(meet.deleteCalendarEvent.mock.calls.map(([event]) => event)).toEqual(['evt_new']);
+      expect(meet.deleteCalendarEvent).not.toHaveBeenCalled();
+      expect(meet.generateSessionMeetLink).not.toHaveBeenCalled();
       expect(row(LATER).google_calendar_event_id).toBe('evt_old');
     }
   });

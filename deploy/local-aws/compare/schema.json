@@ -11350,6 +11350,33 @@
      "generated": null,
      "identity": null,
      "collation": null
+    },
+    {
+     "name": "package_rule",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "refund_key",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "slot_taken",
+     "type": "boolean",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
     }
    ],
    "constraints": [
@@ -12412,6 +12439,24 @@
      "generated": null,
      "identity": null,
      "collation": null
+    },
+    {
+     "name": "package_cancel_rule",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "duration_minutes",
+     "type": "integer",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
     }
    ],
    "constraints": [
@@ -12702,6 +12747,15 @@
     {
      "name": "signature",
      "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "session_minutes",
+     "type": "integer",
      "notNull": false,
      "default": null,
      "generated": null,
@@ -14762,6 +14816,46 @@
    "volatile": "v"
   },
   {
+   "name": "cancel_package_session",
+   "args": "p_session_id uuid, p_group uuid, p_total integer, p_status text, p_rule text, p_live text[], p_request jsonb",
+   "returns": "jsonb",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "v"
+  },
+  {
+   "name": "change_session",
+   "args": "p_id uuid, p_patch jsonb, p_was jsonb, p_delete boolean DEFAULT false",
+   "returns": "jsonb",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "v"
+  },
+  {
+   "name": "claim_refund",
+   "args": "p_request_id uuid, p_amount numeric, p_by_hand boolean, p_outside jsonb, p_decided_by uuid, p_note text",
+   "returns": "jsonb",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "v"
+  },
+  {
+   "name": "claim_therapist_time",
+   "args": "p_therapist uuid, p_from date, p_to date, p_session_statuses text[], p_lock_statuses text[], p_now timestamp with time zone, p_seen text[], p_write jsonb",
+   "returns": "jsonb",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "v"
+  },
+  {
    "name": "mkt_bookings",
    "args": "p_from date, p_to date, p_group text DEFAULT 'total'::text",
    "returns": "TABLE(key text, bookings bigint)",
@@ -14901,6 +14995,36 @@
    "volatile": "v"
   },
   {
+   "name": "open_payment_refund",
+   "args": "p_payment_id uuid, p_request jsonb",
+   "returns": "jsonb",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "v"
+  },
+  {
+   "name": "package_places_used",
+   "args": "p_group uuid, p_except uuid DEFAULT NULL::uuid",
+   "returns": "integer",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "s"
+  },
+  {
+   "name": "purchase_refunded",
+   "args": "p_group uuid",
+   "returns": "boolean",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "s"
+  },
+  {
    "name": "redeem_coupon",
    "args": "p_coupon_id uuid, p_client_id uuid, p_original_amount numeric, p_discount_amount numeric, p_final_amount numeric",
    "returns": "jsonb",
@@ -14921,6 +15045,16 @@
    "volatile": "v"
   },
   {
+   "name": "session_refund_state",
+   "args": "p_session uuid, p_payments boolean",
+   "returns": "text",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "s"
+  },
+  {
    "name": "set_updated_at",
    "args": "",
    "returns": "trigger",
@@ -14934,6 +15068,16 @@
    "returns": "trigger",
    "definer": false,
    "config": null,
+   "volatile": "v"
+  },
+  {
+   "name": "settle_refund",
+   "args": "p_request_id uuid, p_refund_id text, p_amount numeric, p_status text, p_key text DEFAULT NULL::text",
+   "returns": "jsonb",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
    "volatile": "v"
   },
   {

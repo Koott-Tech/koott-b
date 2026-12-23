@@ -2,7 +2,7 @@ const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 const { publicMessage } = require('../utils/envelope');
 const { recordRazorpayFee } = require('../utils/paymentChannel');
-const { ensureClientPackageRecord, assertClientPackageHasAvailableSlot } = require('../services/packageService');
+const { assertClientPackageHasAvailableSlot } = require('../services/packageService');
 const { 
   getRazorpayConfig, 
   getRazorpayInstance,
@@ -10,15 +10,15 @@ const {
   verifyPaymentSignature 
 } = require('../config/razorpay');
 const meetLinkService = require('../utils/meetLinkService');
-const assessmentSessionService = require('../services/assessmentSessionService');
 const { addMinutesToTime, errorResponse, formatTimeForDisplay } = require('../utils/helpers');
-const { getMeetEventDurationMinutes } = require('../utils/sessionMeetDuration');
+const { minutesOf } = require('../utils/bookingGuard');
 const emailService = require('../utils/emailService');
 // Values in the alert emails below go through the one HTML escaper (story 12.2, requirement 5).
 const { escapeHtml } = require('../utils/escapeHtml');
 const userInteractionLogger = require('../utils/userInteractionLogger');
 const { generateAndStoreReceipt } = require('../services/receiptService');
-const { processPaymentCaptured } = require('./razorpayWebhookController');
+const { processPaymentCaptured, takenSlotRequest, settleAssessment, announceAssessment } = require('./razorpayWebhookController');
+const { isAssessmentPayment } = require('../utils/paidForStaff');
 const { recordBookingAttribution } = require('../analytics/analytics.service');
 const couponService = require('../services/couponService');
 const { isValidZone, saveClientTimeZone } = require('../utils/clientTimeZone');
@@ -27,7 +27,7 @@ const { classifyFailedAttempt } = require('../utils/paymentAttempts');
 const { ensureBookableTherapist } = require('../utils/bookableTherapist');
 const { taxFor, paymentTaxColumns } = require('../utils/tax');
 const { parseBookingFor, INVALID_CODE: BOOKING_FOR_INVALID, INVALID_MESSAGE: BOOKING_FOR_MESSAGE } = require('../utils/bookingFor');
-const { insertSessionRow } = require('../services/sessionCreationService');
+const { insertSessionRow, sessionOfPayment, recordPurchase, purchasedPackage } = require('../services/sessionCreationService');
 const planService = require('../services/planService');
 const planPurchaseService = require('../services/planPurchaseService'); // story 8.2
 const { orderPrice } = require('../utils/orderPrice');
@@ -739,6 +739,23 @@ const generateNextShortReceiptNumber = async (retryCount = 0) => {
 };
 
 // Create Razorpay payment order
+/**
+ * True when the client's last try to pay for this package, within the hour, did not go through:
+ * "Try again" on the site opens a new order. Past that they choose again from what is on sale.
+ */
+const startedToPay = async (clientId, packageId) => {
+  const { data, error } = await supabaseAdmin
+    .from('payments')
+    .select('status')
+    .eq('client_id', clientId)
+    .eq('package_id', packageId)
+    .gte('created_at', new Date(Date.now() - 60 * 60000).toISOString())
+    .order('created_at', { ascending: false })
+    .limit(1);
+  if (error) throw error;
+  return ['pending', 'failed'].includes(data[0]?.status);
+};
+
 const createPaymentOrder = async (req, res) => {
   // Declared out here because the catch block releases the slot lock with them; declared
   // inside the try they were out of scope, so any failure (e.g. missing Razorpay keys)
@@ -814,7 +831,9 @@ const createPaymentOrder = async (req, res) => {
     if (plan) return await createPlanOrder(req, res, { clientId: actualClientId, ref: plan });
 
     // Validate required fields
-    if (!scheduledDate || !scheduledTime || !psychologistId || !amount || !clientName || !clientEmail) {
+    // An assessment is ordered with its reservation, as the site does: without it nobody could tell
+    // what was paid for (story 5.8).
+    if (!scheduledDate || !scheduledTime || !psychologistId || !amount || !clientName || !clientEmail || (assessmentType && !assessmentSessionId)) {
       console.log('❌ Missing fields:', {
         scheduledDate: !!scheduledDate,
         scheduledTime: !!scheduledTime,
@@ -873,13 +892,16 @@ const createPaymentOrder = async (req, res) => {
       // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
       const { data: packageData, error: packageError } = await supabaseAdmin
         .from('packages')
-        .select('price, psychologist_id, package_type')
+        .select('price, psychologist_id, package_type, is_active')
         .eq('id', packageId)
         .eq('psychologist_id', psychologistId)
         .single();
       
-      if (packageError || !packageData) {
-        console.error('❌ Package validation failed:', packageError);
+      // Switched off by staff: only `false` counts, and a payment this client already started for it
+      // may still be tried again (story 5.8). Booking the sessions left of one already bought does
+      // not come through here.
+      if (packageError || !packageData || (packageData.is_active === false && !(await startedToPay(actualClientId, packageId)))) {
+        console.error('❌ Package validation failed:', packageError || 'switched off');
         return res.status(400).json({
           success: false,
           message: 'Invalid package selected'
@@ -980,6 +1002,7 @@ const createPaymentOrder = async (req, res) => {
       if (!slotCheck.ok) {
         return res.status(409).json({
           success: false,
+          code: slotCheck.code,
           message: slotCheck.message,
           conflict: true
         });
@@ -1168,79 +1191,28 @@ const createPaymentOrder = async (req, res) => {
       });
     }
 
-    // CRITICAL: Hold slot BEFORE creating payment record
-    // This prevents double booking during payment process
-    // If slot_locks table doesn't exist, this will fail gracefully and we'll use legacy mode
-    slotLockResult = null;
-    try {
-      const { holdSlot } = require('../services/slotLockService');
-      console.log('🔒 Holding slot before payment...');
-      slotLockResult = await holdSlot({
-        psychologistId: psychologistId,
-        clientId: actualClientId, // Use actual clientId from JWT
-        scheduledDate: scheduledDate,
-        scheduledTime: scheduledTime,
-        orderId: razorpayOrder.id
-      });
-
-      if (!slotLockResult.success) {
-        // Check if it's a table not found error (migration not run)
-        if (slotLockResult.error?.includes('relation') || slotLockResult.error?.includes('does not exist')) {
-          console.warn('⚠️ slot_locks table not found - using legacy mode (run migration)');
-          slotLockResult = null; // Will proceed without slot lock
-        } else if (slotLockResult.notBookable) {
-          // Therapist switched off between the check above and the hold: no order, no lock.
-          try {
-            await razorpay.orders.cancel(razorpayOrder.id);
-          } catch (cancelError) {
-            console.warn('⚠️ Failed to cancel Razorpay order:', cancelError);
-          }
-          return res.status(404).json({
-            success: false,
-            code: slotLockResult.code,
-            message: slotLockResult.error
-          });
-        } else if (slotLockResult.conflict) {
-          // Real conflict - slot already booked
-          console.error('❌ Failed to hold slot (conflict):', slotLockResult.error);
-          
-          // Cancel Razorpay order if slot hold failed
-          try {
-            await razorpay.orders.cancel(razorpayOrder.id);
-          } catch (cancelError) {
-            console.warn('⚠️ Failed to cancel Razorpay order:', cancelError);
-          }
-
-          return res.status(409).json({
-            success: false,
-            message: slotLockResult.error || 'This time slot is already booked. Please select another time.',
-            conflict: true
-          });
-        } else {
-          // Other error - release any partial lock if created, then continue in legacy mode
-          if (slotLockResult.data?.id) {
-            try {
-              const { releaseSlotLock } = require('../services/slotLockService');
-              await releaseSlotLock(razorpayOrder.id);
-              console.log('🔓 Released partial slot lock due to error');
-            } catch (releaseError) {
-              console.warn('⚠️ Failed to release partial slot lock:', releaseError);
-            }
-          }
-          // Other error - log but continue (legacy mode)
-          console.warn('⚠️ Slot lock failed, continuing in legacy mode:', slotLockResult.error);
-          slotLockResult = null;
-        }
-      } else {
-        console.log('✅ Slot held successfully:', {
-          lockId: slotLockResult.data.id,
-          expiresAt: slotLockResult.data.slot_expires_at
-        });
-      }
-    } catch (slotError) {
-      // Table doesn't exist or other error - continue in legacy mode
-      console.warn('⚠️ Slot lock service error, using legacy mode:', slotError.message);
+    // CRITICAL: Hold slot BEFORE creating payment record. Whatever stops the hold stops the
+    // payment too: nobody pays for a time that is not held for them (story 5.8). The Razorpay
+    // order made above stays unused and unpaid; Razorpay has no way to cancel one.
+    const { holdSlot } = require('../services/slotLockService');
+    slotLockResult = await holdSlot({
+      psychologistId: psychologistId,
+      clientId: actualClientId, // Use actual clientId from JWT
+      scheduledDate: scheduledDate,
+      scheduledTime: scheduledTime,
+      orderId: razorpayOrder.id,
+      packageType,
+      sessionType,
+      assessmentSessionId
+    });
+    if (!slotLockResult.success) {
+      const { notBookable, conflict, code, error: holdError } = slotLockResult;
       slotLockResult = null;
+      // Therapist switched off between the check above and the hold
+      if (notBookable) return res.status(404).json({ success: false, code, message: holdError });
+      console.error('❌ Failed to hold slot:', holdError);
+      if (conflict) return res.status(409).json({ success: false, message: holdError, conflict: true });
+      return res.status(500).json({ success: false, message: 'Failed to reserve slot after multiple attempts. Please try again.' });
     }
 
     // Store pending payment record
@@ -1812,11 +1784,11 @@ const handlePaymentSuccess = async (req, res) => {
     const actualScheduledDate = paymentRecord.razorpay_params?.notes?.scheduledDate;
     const actualScheduledTime = paymentRecord.razorpay_params?.notes?.scheduledTime;
     const actualPackageId = paymentRecord.package_id;
-    const isAssessment = paymentRecord.assessment_session_id || paymentRecord.razorpay_params?.notes?.assessmentType === 'assessment';
-    const actualAssessmentSessionId = paymentRecord.assessment_session_id || paymentRecord.razorpay_params?.notes?.assessmentSessionId;
+    const isAssessment = Boolean(paymentRecord.assessment_session_id) || isAssessmentPayment(paymentRecord);
 
     // Check if already processed (early return for already completed payments)
-    if (paymentRecord.status === 'success') {
+    // Not one whose time was taken: it has no booking, and the answer below says so.
+    if (paymentRecord.status === 'success' && (paymentRecord.session_id || !(await takenSlotRequest(paymentRecord.id)))) {
       console.log('ℹ️ Payment already processed, returning early');
       console.log('   Payment ID:', paymentRecord.id);
       console.log('   Payment status:', paymentRecord.status);
@@ -1935,6 +1907,13 @@ const handlePaymentSuccess = async (req, res) => {
             message: captureResult.message
           });
         }
+        // Only staff can tell what this payment was for (utils/paidForStaff.js): they have a task.
+        if (captureResult.error === 'LEFT_TO_STAFF') {
+          return res.status(500).json({
+            success: false,
+            message: 'Failed to create session after payment. Our team has been notified and will resolve this shortly.'
+          });
+        }
         if (!captureResult.success) {
           console.warn(
             '⚠️ processPaymentCaptured did not complete; continuing with legacy session insert:',
@@ -1951,180 +1930,24 @@ const handlePaymentSuccess = async (req, res) => {
       }
     }
 
-    // Check if this is an assessment booking
-    if (isAssessment && actualAssessmentSessionId) {
-      // Update assessment session status to booked
-      const { data: assessmentSession, error: assessError } = await supabaseAdmin
-        .from('assessment_sessions')
-        .update({
-          status: 'booked',
-          payment_id: paymentRecord.id,
-          updated_at: new Date().toISOString()
-        })
-        .eq('id', actualAssessmentSessionId)
-        .eq('status', 'reserved')
-        .select('*')
-        .single();
-
-      if (assessError || !assessmentSession) {
-        console.error('❌ Assessment session update failed:', assessError);
+    // An assessment: the same step as for Razorpay's notice and the jobs (settleAssessment)
+    if (isAssessment) {
+      const { data: slotLock } = await require('../services/slotLockService').getSlotLockByOrderId(razorpay_order_id);
+      const result = await settleAssessment({ paymentRecord, paymentId: razorpay_payment_id, slotLock });
+      if (result.error === 'SLOT_ALREADY_BOOKED') {
+        return res.status(409).json({ success: false, code: 'SLOT_ALREADY_BOOKED', refunded: Boolean(result.refunded), message: result.message });
+      }
+      if (!result.success) {
         return res.status(500).json({
           success: false,
           message: 'Failed to update assessment session after payment'
         });
       }
-
-      console.log('✅ Assessment session booked successfully:', assessmentSession.id);
-
-      let sessionWithMeet = assessmentSession;
-      try {
-        const { session: enrichedSession } = await assessmentSessionService.finalizeAssessmentSessionBooking(assessmentSession.id, {
-          durationMinutes: 50
-        });
-        if (enrichedSession) {
-          sessionWithMeet = enrichedSession;
-        }
-      } catch (notifyError) {
-        console.error('⚠️ Failed to finalize assessment session notifications:', notifyError?.message || notifyError);
-      }
-
-      // Block the booked slot from availability (best-effort)
-      try {
-        const hhmm = (assessmentSession.scheduled_time || '').substring(0,5);
-        const { data: avail } = await supabaseAdmin
-          .from('availability')
-          .select('id, time_slots')
-          .eq('psychologist_id', assessmentSession.psychologist_id)
-          .eq('date', assessmentSession.scheduled_date)
-          .single();
-        if (avail && Array.isArray(avail.time_slots)) {
-          const filtered = avail.time_slots.filter(t => (typeof t === 'string' ? t.substring(0,5) : String(t).substring(0,5)) !== hhmm);
-          if (filtered.length !== avail.time_slots.length) {
-            await supabaseAdmin
-              .from('availability')
-              .update({ time_slots: filtered, updated_at: new Date().toISOString() })
-              .eq('id', avail.id);
-            console.log('✅ Availability updated to block booked assessment slot', { date: assessmentSession.scheduled_date, time: hhmm });
-          }
-        }
-      } catch (blockErr) {
-        console.warn('⚠️ Failed to update availability after assessment booking:', blockErr?.message);
-      }
-
-      // After first session is booked, create 2 additional sessions for psychologists to schedule
-      try {
-        // Get assessment details for pricing
-        const { data: assessmentData } = await supabaseAdmin
-          .from('assessments')
-          .select('assessment_price')
-          .eq('id', assessmentSession.assessment_id)
-          .single();
-
-        // Get client details for the new sessions
-        const { data: clientData } = await supabaseAdmin
-          .from('clients')
-          .select('user_id, id')
-          .eq('id', assessmentSession.client_id)
-          .single();
-
-        const assessmentPrice = assessmentData?.assessment_price || 5000;
-
-        // Get the actual user_id from the client record
-        // If client has user_id, use it; otherwise try to get it from the assessment session
-        const actualUserId = clientData?.user_id || assessmentSession.user_id;
-        
-        // If still no user_id, we need to find it from the users table using client email or other means
-        if (!actualUserId) {
-          console.warn('⚠️ No user_id found in client or assessment session, attempting to find user by client email');
-          // Try to get user_id from users table if client has email
-          // This is a fallback for old clients that might not have user_id set
-        }
-
-        // Create 2 additional sessions with status 'pending' - unassigned (psychologist_id = null)
-        // Any psychologist can schedule these sessions and assign them to any psychologist
-        const additionalSessions = [];
-
-        console.log('🔍 Creating pending sessions - unassigned (any psychologist can schedule):', {
-          assessment_id: assessmentSession.assessment_id,
-          user_id: actualUserId,
-          client_id: assessmentSession.client_id,
-          note: 'Pending sessions are unassigned - any psychologist can schedule them with any psychologist'
-        });
-
-        additionalSessions.push({
-          user_id: actualUserId, // Use the actual user_id from client record
-          client_id: assessmentSession.client_id,
-          assessment_id: assessmentSession.assessment_id,
-          assessment_slug: assessmentSession.assessment_slug,
-          psychologist_id: null, // Unassigned - can be assigned to any psychologist when scheduled
-          scheduled_date: null, // To be set by psychologist
-          scheduled_time: null, // To be set by psychologist
-          amount: assessmentPrice,
-          currency: 'INR',
-          status: 'pending', // Status for psychologist to schedule
-          payment_id: paymentRecord.id, // Link to the same payment
-          created_at: new Date().toISOString()
-        });
-
-        additionalSessions.push({
-          user_id: actualUserId, // Use the actual user_id from client record
-          client_id: assessmentSession.client_id,
-          assessment_id: assessmentSession.assessment_id,
-          assessment_slug: assessmentSession.assessment_slug,
-          psychologist_id: null, // Unassigned - can be assigned to any psychologist when scheduled
-          scheduled_date: null, // To be set by psychologist
-          scheduled_time: null, // To be set by psychologist
-          amount: assessmentPrice,
-          currency: 'INR',
-          status: 'pending', // Status for psychologist to schedule
-          payment_id: paymentRecord.id, // Link to the same payment
-          created_at: new Date().toISOString()
-        });
-
-        // Also update the first session to mark it as session 1 (if column exists)
-        try {
-          await supabaseAdmin
-            .from('assessment_sessions')
-            .update({ session_number: 1 })
-            .eq('id', assessmentSession.id);
-        } catch (updateError) {
-          // Ignore if session_number column doesn't exist yet
-          console.log('Note: session_number column may not exist yet:', updateError.message);
-        }
-
-        // Insert the 2 additional sessions
-        const { data: newSessions, error: insertError } = await supabaseAdmin
-          .from('assessment_sessions')
-          .insert(additionalSessions)
-          .select('*');
-
-        if (insertError) {
-          console.error('❌ Error creating additional assessment sessions:', insertError);
-          console.error('❌ Insert data attempted:', JSON.stringify(additionalSessions, null, 2));
-          // Don't fail the payment, just log the error
-        } else {
-          console.log('✅ Created 2 additional unassigned assessment sessions (any psychologist can schedule):', newSessions.map(s => ({
-            id: s.id,
-            psychologist_id: s.psychologist_id,
-            status: s.status,
-            scheduled_date: s.scheduled_date
-          })));
-        }
-      } catch (error) {
-        console.error('❌ Error creating additional assessment sessions:', error);
-        // Don't fail the payment, just log the error
-      }
-
-      // Update payment record
-      await supabaseAdmin
-        .from('payments')
-        .update({ status: 'success', completed_at: new Date().toISOString() })
-        .eq('id', paymentRecord.id);
-
+      const { session } = result.first ? await announceAssessment(result.session.id) : {};
       return res.json({
         success: true,
         message: 'Assessment session booked successfully. 2 additional sessions have been created for psychologists to schedule.',
-        data: { assessmentSessionId: assessmentSession.id, session: sessionWithMeet }
+        data: { assessmentSessionId: result.session.id, session: session || result.session }
       });
     }
 
@@ -2295,10 +2118,27 @@ const handlePaymentSuccess = async (req, res) => {
     const { data: session, error: sessionError } = await insertSessionRow(sessionData, {
       paidBy: paymentRecord,
       source: 'handlePaymentSuccess',
+      ignoreClientId: clientId,
     });
 
     if (sessionError) {
       console.error('❌ Session creation failed:', sessionError);
+
+      // This payment has its session already: another request wrote it, and that request or
+      // booking-recovery finishes it.
+      if (sessionError.code === 'PAYMENT_USED') {
+        const own = await sessionOfPayment(paymentRecord.id);
+        return res.json({
+          success: true,
+          message: 'Payment already processed by another concurrent request',
+          data: {
+            sessionId: own?.id,
+            transactionId: paymentRecord.transaction_id,
+            razorpayPaymentId: razorpay_payment_id,
+            amount: paymentRecord.amount
+          }
+        });
+      }
 
       // Check if it's a unique constraint violation (double booking or concurrent request)
       if (
@@ -2457,33 +2297,6 @@ const handlePaymentSuccess = async (req, res) => {
 
     console.log('✅ Session created successfully:', session.id);
 
-    // Block the booked slot from availability IMMEDIATELY
-    try {
-      const availabilityService = require('../utils/availabilityCalendarService');
-      await availabilityService.updateAvailabilityOnBooking(
-        actualPsychologistId,
-        actualScheduledDate,
-        actualScheduledTime
-      );
-      console.log('✅ Availability updated to block booked slot');
-    } catch (blockErr) {
-      console.warn('⚠️ Failed to update availability after booking:', blockErr?.message);
-      // Log availability update failure
-      await userInteractionLogger.logInteraction({
-        userId: clientId,
-        userRole: 'client',
-        action: 'availability_update',
-        status: 'failure',
-        details: {
-          sessionId: session.id,
-          psychologistId: actualPsychologistId,
-          scheduledDate: actualScheduledDate,
-          scheduledTime: actualScheduledTime
-        },
-        error: blockErr
-      });
-    }
-
     // Log comprehensive booking flow with all details
     await userInteractionLogger.logBooking({
       userId: clientId,
@@ -2532,30 +2345,20 @@ const handlePaymentSuccess = async (req, res) => {
       }
     });
 
-    // Extract payment method from Razorpay response
-    // Razorpay sends method in the payment entity or directly in params
-    let paymentMethod = null;
-    if (params.payment?.entity?.method) {
-      paymentMethod = params.payment.entity.method;
-    } else if (params.method) {
-      paymentMethod = params.method;
-    }
-    
     // Atomically update payment status to completed and set session_id
     // Only update if status is still 'pending' (prevents race conditions)
     // This ensures only one request can successfully update the payment
+    // The purchase of a package comes first: when it cannot be written, the payment stays without its
+    // session, and booking-recovery finishes both (jobs/paidWithNothing.js).
+    const purchase = purchasedPackage(paymentRecord);
+    const recorded = !purchase || await recordPurchase({ clientId, psychologistId: actualPsychologistId, packageId: purchase, sessionId: session.id });
     const updateData = {
         status: 'success',
         razorpay_payment_id: razorpay_payment_id,
         razorpay_response: params,
-        session_id: session.id,
+        ...(recorded ? { session_id: session.id } : {}),
         completed_at: new Date().toISOString()
     };
-    
-    // Add payment_method if available
-    if (paymentMethod) {
-      updateData.payment_method = paymentMethod;
-    }
     
     const { data: updatedPayment, error: paymentStatusUpdateError } = await supabaseAdmin
       .from('payments')
@@ -2564,8 +2367,8 @@ const handlePaymentSuccess = async (req, res) => {
       .eq('status', 'pending') // Only update if still pending (atomic check-and-set)
       .select('*')
       .single();
-    // Mark it as a Razorpay payment (fee comes with the webhook's captured entity, else estimated).
-    if (updatedPayment) recordRazorpayFee(paymentRecord.id, params.payment?.entity);
+    // Mark it as a Razorpay payment. The fee and how it was paid come from Razorpay, not the browser.
+    if (updatedPayment) await recordRazorpayFee(paymentRecord.id);
 
     if (paymentStatusUpdateError || !updatedPayment) {
       // If update failed or no rows updated, another request already processed this payment
@@ -2713,15 +2516,7 @@ const handlePaymentSuccess = async (req, res) => {
         
         // Create Google Meet link asynchronously
         let meetData = null;
-        let meetDurationMinutes = 50;
-        if (session.package_id) {
-          const { data: pkgForMeetDur } = await supabaseAdmin
-            .from('packages')
-            .select('package_type')
-            .eq('id', session.package_id)
-            .maybeSingle();
-          meetDurationMinutes = getMeetEventDurationMinutes(pkgForMeetDur?.package_type);
-        }
+        const meetDurationMinutes = await minutesOf(session);
         try {
           const { data: existingForMeet } = await supabaseAdmin
             .from('sessions')
@@ -3192,43 +2987,6 @@ const handlePaymentSuccess = async (req, res) => {
         }
     }
     })(); // Immediately invoked async function - runs in background
-
-    // Continue with async processes (don't block response)
-    // If package booking, create client package record (async)
-    if (actualPackageId && actualPackageId !== 'individual') {
-      (async () => {
-      try {
-          console.log('📦 Creating client package record (async)...');
-        const { data: packageData } = await supabaseAdmin
-          .from('packages')
-          .select('*')
-          .eq('id', actualPackageId)
-          .single();
-
-        if (packageData) {
-          const { created, error: clientPackageError } = await ensureClientPackageRecord({
-            clientId,
-            psychologistId: actualPsychologistId,
-            packageId: actualPackageId,
-            sessionId: session.id,
-            purchasedAt: new Date().toISOString(),
-            packageData,
-            consumedSessions: 1
-          });
-
-          if (clientPackageError) {
-            console.error('❌ Client package creation failed:', clientPackageError);
-          } else if (created) {
-              console.log('✅ Client package record created successfully (async)');
-          } else {
-            console.log('ℹ️ Client package record already existed for this session');
-          }
-        }
-      } catch (packageError) {
-          console.error('❌ Exception while creating client package (async):', packageError);
-      }
-      })();
-    }
 
     // PRIORITY: Check and send reminder immediately if session is in next 1 hour (async)
     try {
@@ -3721,29 +3479,6 @@ const createCashPayment = async (req, res) => {
     }
 
     console.log('✅ Assessment session booked successfully with cash payment:', assessmentSession.id);
-
-    // Block the booked slot from availability
-    try {
-      const hhmm = (assessmentSession.scheduled_time || '').substring(0,5);
-      const { data: avail } = await supabaseAdmin
-        .from('availability')
-        .select('id, time_slots')
-        .eq('psychologist_id', assessmentSession.psychologist_id)
-        .eq('date', assessmentSession.scheduled_date)
-        .single();
-      if (avail && Array.isArray(avail.time_slots)) {
-        const filtered = avail.time_slots.filter(t => (typeof t === 'string' ? t.substring(0,5) : String(t).substring(0,5)) !== hhmm);
-        if (filtered.length !== avail.time_slots.length) {
-          await supabaseAdmin
-            .from('availability')
-            .update({ time_slots: filtered, updated_at: new Date().toISOString() })
-            .eq('id', avail.id);
-          console.log('✅ Availability updated to block booked assessment slot', { date: assessmentSession.scheduled_date, time: hhmm });
-        }
-      }
-    } catch (blockErr) {
-      console.warn('⚠️ Failed to update availability after assessment booking:', blockErr?.message);
-    }
 
     // Create 2 additional pending sessions (same logic as handlePaymentSuccess)
     try {

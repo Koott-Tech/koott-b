@@ -76,10 +76,7 @@ const formatTimeForDisplay = (timeStr) => {
 
 // Check if date is in the future
 const isFutureDate = (date) => {
-  const inputDate = new Date(date);
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  return inputDate > today;
+  return formatDate(date) >= require('./istDate').todayIst(); // today in India counts
 };
 
 // Check if time slot is available

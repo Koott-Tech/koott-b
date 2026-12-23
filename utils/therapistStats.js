@@ -16,8 +16,9 @@
 
 const { supabaseAdmin } = require('../config/supabase');
 
-/** A couple's session runs 80 minutes, everything else 50 — the same rule the UI uses. */
-const minutesOf = (type) => (/couple|marital|relationship/i.test(String(type || '')) ? 80 : 50);
+const { bookedMinutes } = require('./sessionMeetDuration');
+
+const minutesOf = (s) => bookedMinutes({ packageType: s.package?.package_type, sessionType: s.session_type, durationMinutes: s.duration_minutes });
 
 /** "Felt heard, Non-judgmental" → ['Felt heard', 'Non-judgmental'] */
 const parseTags = (text) => String(text || '')
@@ -41,13 +42,13 @@ const firstNameOf = (client) => {
 async function workDone(psychologistId) {
   const { data, error } = await supabaseAdmin
     .from('sessions')
-    .select('client_id, session_type')
+    .select('client_id, session_type, duration_minutes, package:packages(package_type)')
     .eq('psychologist_id', psychologistId)
     .eq('status', 'completed');
   if (error) throw error;
 
   const rows = data || [];
-  const minutes = rows.reduce((sum, s) => sum + minutesOf(s.session_type), 0);
+  const minutes = rows.reduce((sum, s) => sum + minutesOf(s), 0);
   return {
     sessions: rows.length,
     hours: Math.floor(minutes / 60),

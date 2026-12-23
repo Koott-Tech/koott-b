@@ -149,7 +149,6 @@ describe('POST /api/payment/create-order', () => {
     const res = await createOrder();
     expect(res.status).toBe(409);
     expect(res.body.conflict).toBe(true);
-    expect(mockRzp.orders.cancel).toHaveBeenCalledWith(ORDER);
     expect(fake.rows('payments')).toHaveLength(0);
   });
 });

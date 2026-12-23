@@ -24,6 +24,7 @@ const {
 } = require('../utils/recurringBlocksHelper');
 const timeBlockingService = require('../utils/timeBlockingService');
 const { syncFutureAvailabilityForRecurringBlockDay } = require('../utils/defaultAvailabilityService');
+const { istMonth, istWallTime, lastDayOfMonthYmd } = require('../utils/istDate');
 const dayjs = require('dayjs');
 const utc = require('dayjs/plugin/utc');
 const timezone = require('dayjs/plugin/timezone');
@@ -380,6 +381,7 @@ const getSessions = async (req, res) => {
         });
 
 
+      await require('../utils/attachSessionMinutes').attachSessionMinutes(allSessions);
       res.json(
         successResponse({
           sessions: allSessions,
@@ -476,22 +478,12 @@ const updateSession = async (req, res) => {
       allowedUpdates.completion_date = istNow();
     }
 
-    const { data: updatedSession, error } = await supabaseAdmin
-      .from('sessions')
-      .update({
-        ...allowedUpdates,
-        updated_at: new Date().toISOString()
-      })
-      .eq('id', sessionId)
-      .select('*')
-      .single();
-
-    if (error) {
-      console.error('Update session error:', error);
-      return res.status(500).json(
-        errorResponse('Failed to update session')
-      );
-    }
+    const { saveSession, refuseChange } = require('../utils/bookingGuard');
+    const saved = await saveSession(session, { ...allowedUpdates, updated_at: new Date().toISOString() }, {
+      was: { psychologist_id: psychologistId, ...(allowedUpdates.status ? { status: session.status } : {}) },
+    });
+    if (!saved.ok) return refuseChange(res, saved);
+    const updatedSession = saved.row;
 
     res.json(
       successResponse(updatedSession, 'Session updated successfully')
@@ -559,7 +551,7 @@ const getAvailability = async (req, res) => {
         .from('assessment_sessions')
         .select('scheduled_date, scheduled_time')
         .eq('psychologist_id', psychologistId)
-        .in('status', ['booked', 'reserved']);
+        .in('status', ['booked', 'reserved', 'rescheduled', 'reschedule_requested']);
       if (date) {
         bookedSessionsQuery = bookedSessionsQuery.eq('scheduled_date', date);
         bookedAssessmentSessionsQuery = bookedAssessmentSessionsQuery.eq('scheduled_date', date);
@@ -756,19 +748,12 @@ const getAvailability = async (req, res) => {
           const googleCalendarService = require('../utils/googleCalendarService');
           
           // Determine date range for Google Calendar check
-          let calendarStartDate, calendarEndDate;
-          if (date) {
-            calendarStartDate = new Date(date);
-            calendarEndDate = new Date(date);
-          } else if (start_date && end_date) {
-            calendarStartDate = new Date(start_date);
-            calendarEndDate = new Date(end_date);
-          } else {
-            // Default to current month if no date range specified
-            const now = new Date();
-            calendarStartDate = new Date(now.getFullYear(), now.getMonth(), 1);
-            calendarEndDate = new Date(now.getFullYear(), now.getMonth() + 1, 0);
-          }
+          // (whole days in India, whatever zone the server runs in; this month by default)
+          const { year, month } = istMonth();
+          const firstDay = date || (start_date && end_date ? start_date : `${year}-${String(month).padStart(2, '0')}-01`);
+          const lastDay = date || (start_date && end_date ? end_date : lastDayOfMonthYmd(year, month));
+          const calendarStartDate = istWallTime(String(firstDay).slice(0, 10), '00:00');
+          const calendarEndDate = istWallTime(String(lastDay).slice(0, 10), '23:59:59');
 
           // Get Google Calendar busy slots (all events including external Google Meet sessions)
           const result = await googleCalendarService.getBusyTimeSlots(
@@ -846,10 +831,9 @@ const getAvailability = async (req, res) => {
                 const time24Hour = convertSlotTimeTo24Hour(slot);
                 if (!time24Hour) return; // Skip invalid times
                 
-                const [slotHour, slotMinute] = time24Hour.split(':').map(Number);
                 
                 // Create slot start and end times using timezone-aware dayjs (Asia/Kolkata)
-                const slotStart = dayjs(`${dayAvailability.date} ${String(slotHour).padStart(2, '0')}:${String(slotMinute).padStart(2, '0')}:00`).tz('Asia/Kolkata');
+                const slotStart = dayjs(istWallTime(dayAvailability.date, time24Hour)).tz('Asia/Kolkata');
                 const slotEnd = slotStart.add(60, 'minutes'); // 1-hour slot
                 
                 // Parse event times with timezone support (already parsed above, reuse)
@@ -862,11 +846,11 @@ const getAvailability = async (req, res) => {
                   // Multi-day event: check if this date is the start date or end date
                   if (dayAvailability.date === eventStartDate) {
                     // On start date: block from event start time until end of day
-                    const endOfDay = dayjs(`${dayAvailability.date} 23:59:59`).tz('Asia/Kolkata');
+                    const endOfDay = dayjs(istWallTime(dayAvailability.date, '23:59:59'));
                     overlaps = slotStart.isBefore(eventEndTz) && slotEnd.isAfter(eventStartTz) && slotStart.isBefore(endOfDay);
                   } else if (dayAvailability.date === eventEndDate) {
                     // On end date: block from start of day until event end time
-                    const startOfDay = dayjs(`${dayAvailability.date} 00:00:00`).tz('Asia/Kolkata');
+                    const startOfDay = dayjs(istWallTime(dayAvailability.date, '00:00:00'));
                     overlaps = slotStart.isBefore(eventEndTz) && slotEnd.isAfter(startOfDay);
                   }
                 } else {
@@ -990,12 +974,8 @@ const updateAvailability = async (req, res) => {
         const conflictingSlots = [];
         
         for (const timeSlot of time_slots) {
-          const [hours, minutes] = timeSlot.split(':');
-          const slotStart = new Date(date);
-          slotStart.setHours(parseInt(hours), parseInt(minutes), 0, 0);
-          
-          const slotEnd = new Date(slotStart);
-          slotEnd.setHours(slotEnd.getHours() + 1); // Assuming 1-hour sessions
+          const slotStart = istWallTime(String(date).slice(0, 10), convertSlotTimeTo24Hour(timeSlot) || timeSlot);
+          const slotEnd = new Date(slotStart.getTime() + 60 * 60000); // Assuming 1-hour sessions
           
           const hasConflict = await googleCalendarService.hasTimeConflict(
             psychologist.google_calendar_credentials,
@@ -1024,7 +1004,7 @@ const updateAvailability = async (req, res) => {
     // Check if availability already exists for this date
     const { data: existingAvailability } = await supabaseAdmin
       .from('availability')
-      .select('id')
+      .select('id, time_slots, is_available')
       .eq('psychologist_id', psychologistId)
       .eq('date', date)
       .single();
@@ -1069,6 +1049,18 @@ const updateAvailability = async (req, res) => {
       }
       result = newAvailability;
     }
+
+    // Written down, so an hour the therapist closed is not given back when a session is cancelled
+    await require('../utils/slotEvents').recordSlotChange({
+      psychologistId,
+      date,
+      before: existingAvailability && existingAvailability.is_available !== false ? existingAvailability.time_slots || [] : [],
+      after: result?.is_available === false ? [] : filteredTimeSlots,
+      actor: 'therapist',
+      actorId: psychologistId,
+      source: 'psychologistController.updateAvailability',
+      isNewDay: !existingAvailability,
+    });
 
     const message = blockedSlots.length > 0 
       ? `Availability updated. ${blockedSlots.length} slot(s) blocked due to Google Calendar conflicts: ${blockedSlots.join(', ')}`
@@ -1133,12 +1125,8 @@ const addAvailability = async (req, res) => {
         const conflictingSlots = [];
         
         for (const timeSlot of time_slots) {
-          const [hours, minutes] = timeSlot.split(':');
-          const slotStart = new Date(date);
-          slotStart.setHours(parseInt(hours), parseInt(minutes), 0, 0);
-          
-          const slotEnd = new Date(slotStart);
-          slotEnd.setHours(slotEnd.getHours() + 1); // Assuming 1-hour sessions
+          const slotStart = istWallTime(String(date).slice(0, 10), convertSlotTimeTo24Hour(timeSlot) || timeSlot);
+          const slotEnd = new Date(slotStart.getTime() + 60 * 60000); // Assuming 1-hour sessions
           
           const hasConflict = await googleCalendarService.hasTimeConflict(
             psychologist.google_calendar_credentials,
@@ -1184,6 +1172,11 @@ const addAvailability = async (req, res) => {
         errorResponse('Failed to create availability')
       );
     }
+
+    await require('../utils/slotEvents').recordSlotChange({
+      psychologistId, date, before: [], after: is_available === false ? [] : filteredTimeSlots,
+      actor: 'therapist', actorId: psychologistId, source: 'psychologistController.addAvailability', isNewDay: true,
+    });
 
     const message = blockedSlots.length > 0 
       ? `Availability created. ${blockedSlots.length} slot(s) blocked due to Google Calendar conflicts: ${blockedSlots.join(', ')}`
@@ -1487,47 +1480,12 @@ const completeSession = async (req, res) => {
       }
 
       // Update regular session
-      let { data: updatedSession, error } = await supabaseAdmin
-        .from('sessions')
-        .update(updateData)
-        .eq('id', sessionId)
-        .eq('psychologist_id', psychologistId)
-        .select('*')
-        .single();
-
-      // Backward-compatible fallback for older schemas that may not have notes/summary columns.
-      if (error && String(error.message || '').includes("session_notes")) {
-        const retryPayload = { ...updateData };
-        delete retryPayload.session_notes;
-
-        ({ data: updatedSession, error } = await supabaseAdmin
-          .from('sessions')
-          .update(retryPayload)
-          .eq('id', sessionId)
-          .eq('psychologist_id', psychologistId)
-          .select('*')
-          .single());
-      }
-
-      if (error && String(error.message || '').includes("session_summary")) {
-        const retryPayload = { ...updateData };
-        delete retryPayload.session_summary;
-
-        ({ data: updatedSession, error } = await supabaseAdmin
-          .from('sessions')
-          .update(retryPayload)
-          .eq('id', sessionId)
-          .eq('psychologist_id', psychologistId)
-          .select('*')
-          .single());
-      }
-
-      if (error) {
-        console.error('Complete session error:', error);
-        return res.status(500).json(
-          errorResponse('Failed to complete session')
-        );
-      }
+      // (without the notes or summary columns on an older database that lacks them)
+      const { saveSession, refuseChange } = require('../utils/bookingGuard');
+      const { client: _client, psychologist: _psychologist, ...plain } = regularSession;
+      const saved = await saveSession(plain, updateData, { was: { status: regularSession.status, psychologist_id: psychologistId } });
+      if (!saved.ok) return refuseChange(res, saved);
+      const updatedSession = saved.row;
 
       console.log(`📋 Session ${sessionId} updated successfully, proceeding to send notifications...`);
       console.log(`📋 Session client data available:`, {
@@ -1698,86 +1656,24 @@ const scheduleAssessmentSession = async (req, res) => {
     // Psychologists can only schedule sessions for themselves
     const targetPsychologistId = psychologistId;
 
-    // Check conflicts for TARGET psychologist
-    const { data: conflictingAssessmentSessions } = await supabaseAdmin
-      .from('assessment_sessions')
-      .select('id')
-      .eq('psychologist_id', targetPsychologistId)
-      .eq('scheduled_date', scheduled_date)
-      .eq('scheduled_time', scheduled_time)
-      .in('status', ['reserved', 'booked']);
-
-    // Also check regular therapy sessions for target psychologist
-    const { data: conflictingRegularSessions } = await supabaseAdmin
-      .from('sessions')
-      .select('id')
-      .eq('psychologist_id', targetPsychologistId)
-      .eq('scheduled_date', scheduled_date)
-      .eq('scheduled_time', scheduled_time)
-      .in('status', ['booked', 'rescheduled', 'confirmed']);
-
-    const hasConflict = (conflictingAssessmentSessions && conflictingAssessmentSessions.length > 0) ||
-                       (conflictingRegularSessions && conflictingRegularSessions.length > 0);
-
-    if (hasConflict) {
-      return res.status(400).json(
-        errorResponse('This time slot is already booked for you. Please select another time.')
-      );
-    }
-
-    // Update the assessment session with scheduled date/time and change status to booked
-    const { data: updatedSession, error: updateError } = await supabaseAdmin
-      .from('assessment_sessions')
-      .update({
-        scheduled_date,
-        scheduled_time,
-        status: 'booked',
-        psychologist_id: targetPsychologistId,
-        updated_at: new Date().toISOString()
-      })
-      .eq('id', assessmentSessionId)
-      .eq('status', 'pending')
-      .select('*')
-      .single();
-
-    if (updateError || !updatedSession) {
-      console.error('Error scheduling assessment session:', updateError);
-      return res.status(500).json(
-        errorResponse('Failed to schedule assessment session')
-      );
-    }
+    // Only while the time is free, decided with the database (utils/bookingGuard.js)
+    const { moveAssessment, refuseChange } = require('../utils/bookingGuard');
+    const { formatTime } = require('../utils/helpers');
+    const booked = await moveAssessment(assessmentSession, {
+      scheduled_date: formatDate(scheduled_date),
+      scheduled_time: formatTime(scheduled_time),
+      status: 'booked',
+      psychologist_id: targetPsychologistId,
+      updated_at: new Date().toISOString()
+    });
+    if (!booked.ok) return refuseChange(res, booked, { taken: 'This time slot is already booked for you. Please select another time.' });
+    const updatedSession = booked.row;
 
     console.log('✅ Assessment session scheduled successfully by psychologist:', updatedSession.id);
 
-    // Block the booked slot from availability (best-effort)
-    // Use targetPsychologistId (the psychologist the session is assigned to), not the logged-in psychologist
-    try {
-      const hhmm = (scheduled_time || '').substring(0,5);
-      const { data: avail } = await supabaseAdmin
-        .from('availability')
-        .select('id, time_slots')
-        .eq('psychologist_id', targetPsychologistId)
-        .eq('date', scheduled_date)
-        .single();
-      if (avail && Array.isArray(avail.time_slots)) {
-        const filtered = avail.time_slots.filter(t => (typeof t === 'string' ? t.substring(0,5) : String(t).substring(0,5)) !== hhmm);
-        if (filtered.length !== avail.time_slots.length) {
-          await supabaseAdmin
-            .from('availability')
-            .update({ time_slots: filtered, updated_at: new Date().toISOString() })
-            .eq('id', avail.id);
-          console.log('✅ Availability updated to block scheduled assessment slot', { date: scheduled_date, time: hhmm });
-        }
-      }
-    } catch (blockErr) {
-      console.warn('⚠️ Failed to update availability after scheduling:', blockErr?.message);
-    }
-
     let sessionWithMeet = updatedSession;
     try {
-      const { session: enrichedSession } = await assessmentSessionService.finalizeAssessmentSessionBooking(updatedSession.id, {
-        durationMinutes: 50
-      });
+      const { session: enrichedSession } = await assessmentSessionService.finalizeAssessmentSessionBooking(updatedSession.id);
       if (enrichedSession) {
         sessionWithMeet = enrichedSession;
       }
@@ -1805,7 +1701,7 @@ const deleteSession = async (req, res) => {
 
     const { data: existing, error: fetchError } = await supabaseAdmin
       .from('sessions')
-      .select('id, payment_id')
+      .select('id, status, psychologist_id, scheduled_date, scheduled_time')
       .eq('id', sessionId)
       .eq('psychologist_id', psychologistId)
       .single();
@@ -1816,27 +1712,11 @@ const deleteSession = async (req, res) => {
       );
     }
 
-    // Delete related payment records (if any)
-    try {
-      await supabaseAdmin
-        .from('payments')
-        .delete()
-        .eq('session_id', sessionId);
-    } catch (payErr) {
-      console.warn('⚠️  Failed to delete related payments for session:', sessionId, payErr?.message);
-    }
-
-    const { error: delError } = await supabaseAdmin
-      .from('sessions')
-      .delete()
-      .eq('id', sessionId);
-
-    if (delError) {
-      console.error('Delete session error:', delError);
-      return res.status(500).json(
-        errorResponse('Failed to delete session')
-      );
-    }
+    // Its payment stays: the money was received whatever becomes of the session. Refused while a
+    // refund request of it is open, or its money went back (utils/bookingGuard.js).
+    const { removeSession, refuseChange } = require('../utils/bookingGuard');
+    const removed = await removeSession(existing, { was: { psychologist_id: psychologistId } });
+    if (!removed.ok) return refuseChange(res, removed);
 
     res.json(successResponse(null, 'Session deleted successfully'));
   } catch (error) {
@@ -1880,15 +1760,15 @@ const deleteAssessmentSession = async (req, res) => {
       );
     }
 
-    // Delete related payment records (if any)
-    try {
-      await supabaseAdmin
-        .from('payments')
-        .delete()
-        .eq('assessment_session_id', assessmentSessionId);
-    } catch (payErr) {
-      console.warn('⚠️  Failed to delete related payments for assessment session:', assessmentSessionId, payErr?.message);
-    }
+    // Its payments stay, as with a session: the money was received whatever becomes of the assessment,
+    // and an open online order may still be paid. Only an unpaid entry without an order goes too.
+    const { error: payError } = await supabaseAdmin
+      .from('payments')
+      .delete()
+      .eq('assessment_session_id', assessmentSessionId)
+      .eq('status', 'pending')
+      .is('razorpay_order_id', null);
+    if (payError) throw payError;
 
     const { error: delError } = await supabaseAdmin
       .from('assessment_sessions')
@@ -2051,6 +1931,7 @@ const getClientSessionHistory = async (req, res) => {
       };
     });
 
+    await require('../utils/attachSessionMinutes').attachSessionMinutes(list);
     await logClinicalRead(req, AUDIT.CLIENT_SESSION_HISTORY_READ, 'client', clientId, { sessions: list.length });
     res.json(successResponse({ sessions: list }, 'Session history retrieved'));
   } catch (err) {

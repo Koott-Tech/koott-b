@@ -160,6 +160,7 @@ const SETTINGS = Object.freeze([
   S('Payments', 'REQUIRE_PHONE_OTP', 'flag', { default: false, doc: 'on: every booking needs a verified phone code' }),
   S('Payments', 'PAYMENT_ALERT_EMAIL', 'string', { doc: 'Gets payment problem alerts; unset: COMPANY_ADMIN_EMAIL' }),
   S('Payments', 'RECEIPT_TEMPLATE_PATH', 'string', { doc: 'Another receipt PDF template than templates/template.pdf' }),
+  S('Payments', 'PACKAGE_SESSION_REFUND', 'enum', { default: 'staff', values: ['staff', 'share', 'give_back'], doc: 'One session of a package cancelled 24 hours or more ahead. staff: a refund request for staff with its equal share suggested, no money moves by itself; share: that share is refunded at once; give_back: no refund, the session can be booked again. Counts for later cancellations only' }),
   S('Payments', 'REFUND_EMAILS', 'flag', { default: true, doc: 'off: no refund emails to clients' }),
   S('Payments', 'GST_MODE', 'enum', { default: 'off', values: ['off', 'included', 'added'], doc: 'GST on session orders (utils/tax.js): off = no GST, every amount as before; included = the price holds GST at GST_RATE_PERCENT; added = GST added on top of the price (after any coupon). Stays off until the go-live GST check' }),
   S('Payments', 'GST_RATE_PERCENT', 'number', { default: 18, min: 0, max: 28, doc: 'GST rate in percent (0 to 28) used when GST_MODE is included or added' }),

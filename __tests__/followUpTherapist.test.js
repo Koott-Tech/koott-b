@@ -80,6 +80,9 @@ test('the times are for the length of the package', async () => {
   const couple = (await followUp()).slots.map((s) => s.time);
   expect(couple.length).toBeGreaterThan(0);
   expect(couple).not.toEqual(individual);
+  // An older couple's package is typed as any other: only its sessions say it (story 5.8).
+  setUp({ therapist: HIDDEN, purchases: [purchase()], sessions: used(1).map((x) => ({ ...x, session_type: 'Couple Session' })) });
+  expect((await followUp()).slots.map((s) => s.time)).toEqual(couple);
 });
 
 test.each([

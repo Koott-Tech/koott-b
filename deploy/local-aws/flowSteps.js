@@ -312,9 +312,10 @@ async function run(ctx) {
   now = await one('select * from sessions where id = $1', [gone]);
   check(['canceled', 'refunded'].includes(now.status) && (await payment(second)).status === 'refunded' && request9?.status === 'processing' && Number(request9.amount_refunded) === PRICE, 'rows: session cancelled, payment refunded, one refund request in progress', [now.status, (await payment(second)).status, request9]);
   Object.assign(refund[0], { status: 'processed' });
+  const requests9 = await count('refund_requests'); // step 7 left one: a payment whose time was taken
   await webhook('refund.processed', { refund: refund[0], payment: pay.payments.get(paid2.id) });
   await webhook('refund.processed', { refund: refund[0], payment: pay.payments.get(paid2.id) }, { name: 'refund.processed again' });
-  check((await one('select status from refund_requests where session_id = $1', [gone])).status === 'refunded' && (await count('refund_requests')) === 1, "Razorpay's refund.processed, twice, finishes it");
+  check((await one('select status from refund_requests where session_id = $1', [gone])).status === 'refunded' && (await count('refund_requests')) === requests9 && (await count('refund_requests where session_id = $1', [gone])) === 1, "Razorpay's refund.processed, twice, finishes it");
   const cancelAgain = await asha.ask('PUT', `/api/clients/sessions/${gone}/cancel`, {}, { name: 'cancel again' });
   check(cancelAgain.status === 400 && pay.refundsOf(paid2.id).length === 1, 'cancelling again: 400, no second refund', cancelAgain.body);
 
@@ -442,7 +443,7 @@ async function run(ctx) {
   for (const [h, when, edge] of [[14, 'before the session is written', 'before'], [15, 'just after the session is written', 'after']]) {
     const o = (await book(asha, slot(h))).body.data.orderId;
     const money = pay.pay(o);
-    await killAt(() => world.holdAt('POST', 'sessions', edge), (port) => captured(money, { port, name: '~' }), 'SIGKILL', () => until('the fee', async () => (await payment(o)).gateway_fee !== null));
+    await killAt(() => world.holdAt('POST', 'rpc/claim_therapist_time', edge), (port) => captured(money, { port, name: '~' }), 'SIGKILL', () => until('the fee', async () => (await payment(o)).gateway_fee !== null));
     const stuck = await tally(o);
     const recovery = await job('booking-recovery');
     const mended = await tally(o);
@@ -458,6 +459,46 @@ async function run(ctx) {
   const undone = await count('sessions where notified_at is null and payment_id is not null');
   check(lost.length > 0 && onceSweep.code === 0 && undone === 0, `\`worker.js --run booking-sweeper\` finishes ${lost.length} booking(s) whose Meet link, receipt and messages were lost, before it exits`, onceSweep && onceSweep.text.slice(-400));
   await job('analytics-outbox');
+
+  // ── Session lengths (story 5.8, criterion 14) ───────────────────────────────────────────────
+  say('lengths');
+  const day = (from, n) => new Date(Date.parse(`${from}T00:00:00Z`) + n * 864e5).toISOString().slice(0, 10);
+  /** As the site asks (its lib/sessionSlots fetchSlots): a day more on each side, and the kind. */
+  const freeFor = async (b, id, type) => {
+    const r = await b.ask('GET', `/api/availability/public/psychologist/${id}/slots?startDate=${day(days.two, -1)}&endDate=${day(days.two, 1)}&type=${type}`, undefined, { name: `free times ${type}` });
+    return { minutes: r.body.data?.sessionMinutes, times: (r.body.data?.days || []).filter((d) => d.date === days.two).flatMap((d) => d.slots.map((s) => s.time)) };
+  };
+  const [dev, divya, chaya] = [await therapist('Dev', PRICE), await therapist('Divya', PRICE), await therapist('Chaya', PRICE)];
+  for (const id of [dev, divya, chaya]) await open(id, days.two, hours(8, 22));
+  await q('delete from listing_changes'); // the workers that send these on plain Postgres are stopped by now
+  const sells = async (id, type, price) => (await one('insert into packages (psychologist_id, name, package_type, session_count, price) values ($1, $2, $2, 1, $3) returning id', [id, type, price])).id;
+  const KINDS = [[dev, 'psychiatry_15', 15, 800], [dev, 'psychiatry_30', 30, 1400], [dev, 'couple', 80, 2500], [dev, 'individual', 50, PRICE],
+    [chaya, 'cs_init_parent', 60, 2100], [chaya, 'cs_init_child', 90, 2600], [chaya, 'cs_init_family', 120, 3100], [chaya, 'cs_fu_basic_parent', 60, 1900], [chaya, 'cs_fu_basic_family', 90, 2300]];
+  await sells(divya, 'psychiatry_15', 800);
+  const length = [];
+  let consultation;
+  for (const [id, type, mins, price] of KINDS) {
+    const pack = type === 'individual' ? 'individual' : await sells(id, type, price);
+    const free = await freeFor(chitra, id, type);
+    const time = free.times[1];
+    const res = await book(chitra, { therapist: id, date: days.two, time, amount: price, packageId: pack }, { name: `book ${type}` });
+    const o = res.body.data?.orderId;
+    if (o) { await captured(pay.pay(o)); await settled(o); }
+    const [booked] = o ? await at_(days.two, time, id) : [];
+    // To the last free time of its own kind, asked for again.
+    const to = (await freeFor(chitra, id, type)).times.pop();
+    const moved = booked ? await chitra.ask('PUT', `/api/clients/sessions/${booked.id}/reschedule`, { new_date: days.two, new_time: to, psychologist_id: id }, { name: `move ${type}` }) : { status: 0 };
+    const [there] = await at_(days.two, to, id);
+    length.push([type, free.minutes, free.times.length, time, res.status, to, moved.status, there?.id === booked?.id]);
+    if (type === 'psychiatry_15') consultation = booked;
+    check(free.minutes === mins && res.status === 200 && moved.status === 200 && Boolean(there) && there.id === booked.id, `${type}: ${free.times.length} free times of ${mins} minutes; ${time} is booked, then moved to ${to}`, [res.body, moved.body]);
+  }
+  for (const type of ['psychiatry_15', 'individual']) {
+    const { times } = await freeFor(chitra, type === 'individual' ? dev : divya, type);
+    const [id, to] = [type === 'individual' ? dev : divya, times[2]];
+    const r = consultation ? await chitra.ask('POST', `/api/clients/sessions/${consultation.id}/switch-therapist`, { psychologist_id: id, new_date: days.two, new_time: to }, { name: `switch, asked as ${type}` }) : { status: 0 };
+    check(r.status === 200 && (await at_(days.two, to, id)).length === 1, `the 15-minute consultation goes to another therapist at ${to}, a free time asked for as ${type}`, r.body);
+  }
 
   // ── What must hold over the whole run ──────────────────────────────────────────────────────
   say('end');

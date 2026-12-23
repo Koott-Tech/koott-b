@@ -96,14 +96,25 @@ async function withChannelFields(row, fields) {
   return (await channelColumnsReady()) ? { ...row, ...fields } : row;
 }
 
-/** After Razorpay captures a payment: store channel + Razorpay's real fee. Never throws. */
+/**
+ * After Razorpay captures a payment: the channel, Razorpay's real fee and the way it was paid.
+ * Each is written only where the row has none yet, so it may run at every notice of the payment, in
+ * any order, twice or together (story 5.8): nothing known, or typed by staff, is ever replaced.
+ * `entity` must come from Razorpay (its signed webhook, or asked for with our key), never from the
+ * browser. Never throws.
+ */
 async function recordRazorpayFee(paymentRowId, entity) {
   try {
-    if (!paymentRowId || !(await channelColumnsReady())) return;
-    const patch = { payment_channel: 'razorpay' };
-    const fee = Number(entity?.fee);
-    if (Number.isFinite(fee) && fee > 0) patch.gateway_fee = fee / 100;
-    await supabaseAdmin.from('payments').update(patch).eq('id', paymentRowId);
+    if (!paymentRowId) return;
+    const known = {};
+    if (await channelColumnsReady()) {
+      known.payment_channel = 'razorpay';
+      const fee = Number(entity?.fee);
+      if (Number.isFinite(fee) && fee > 0) known.gateway_fee = fee / 100;
+    }
+    if (entity?.method) known.payment_method = entity.method;
+    await Promise.all(Object.entries(known).map(([column, value]) => supabaseAdmin
+      .from('payments').update({ [column]: value }).eq('id', paymentRowId).is(column, null)));
   } catch (e) {
     console.warn('recordRazorpayFee (non-blocking):', e?.message || e);
   }

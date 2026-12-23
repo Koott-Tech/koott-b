@@ -20,14 +20,15 @@ const chain = (table) => {
   q.then = (resolve, reject) => Promise.resolve(answer()).then(resolve, reject);
   return q;
 };
-jest.mock('../config/supabase', () => ({ supabaseAdmin: { from: (t) => chain(t) }, supabase: {} }));
+jest.mock('../config/supabase', () => ({ supabaseAdmin: { from: (t) => chain(t), rpc: (...a) => require('./support/rpcAsWrites.cjs')(chain)(...a) }, supabase: {} }));
 jest.mock('../utils/auditLogger', () => ({ logAction: jest.fn(async () => ({ success: true })) }));
-jest.mock('../utils/sessionSlots', () => ({ findOverlaps: jest.fn(async () => []), busyLabel: () => '10:00 AM' }));
+jest.mock('../utils/sessionSlots', () => ({ ...jest.requireActual('../utils/sessionSlots'), readBusy: jest.fn(async () => []), busyLabel: () => '10:00 AM' }));
+jest.mock('../utils/availabilityCalendarService', () => ({ restoreAvailabilitySlot: jest.fn(async () => true) }));
 jest.mock('../utils/emailService', () => ({ sendEmail: jest.fn(async () => ({ success: true })) }));
 jest.mock('../controllers/adminController', () => ({ updateSession: jest.fn() }));
 
 const auditLogger = require('../utils/auditLogger');
-const { findOverlaps } = require('../utils/sessionSlots');
+const { readBusy } = require('../utils/sessionSlots');
 const emailService = require('../utils/emailService');
 const adminController = require('../controllers/adminController');
 const c = require('../controllers/rescheduleRequestsController');
@@ -212,7 +213,7 @@ describe('PUT /admin/reschedule-requests/assessment/:id/approve', () => {
     setupA();
     const r = await callA();
     expect(r.statusCode).toBe(200);
-    expect(findOverlaps).toHaveBeenCalledWith({ psychologistId: T1, date: '2026-12-10', time: '11:00:00' });
+    expect(readBusy).toHaveBeenCalledWith(T1, '2026-12-09', '2026-12-11');
     expect(arg(updatesOf('assessment_sessions')[0], 'update')).toEqual(expect.objectContaining({
       scheduled_date: '2026-12-10', scheduled_time: '11:00:00', status: 'rescheduled', reschedule_count: 1,
     }));
@@ -230,9 +231,10 @@ describe('PUT /admin/reschedule-requests/assessment/:id/approve', () => {
 
   it('refuses a taken slot', async () => {
     setupA();
-    findOverlaps.mockResolvedValueOnce([{ start: 660, minutes: 50, source: 'session', id: 's9' }]);
+    readBusy.mockResolvedValueOnce([{ date: '2026-12-10', start: 660, minutes: 50, source: 'session', id: 's9', key: 's|s9' }]);
     const r = await callA();
     expect(r.statusCode).toBe(409);
+    expect(r.body).toMatchObject({ code: 'SLOT_TAKEN', conflicting_session_ids: ['s9'] });
     expect(updatesOf('assessment_sessions')).toHaveLength(0);
     expect(updatesOf('notifications')).toHaveLength(0);
   });

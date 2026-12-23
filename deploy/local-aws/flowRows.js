@@ -17,6 +17,7 @@ const RANDOM = new Set(['devCode', 'password_hash', 'code_hash', 'secret', 'toke
 const plainText = (text) => text
   .replace(MOMENT, '<moment>')
   .replace(/\b\d{13}\b/g, '<ms>')
+  .replace(/-\d{20}\b/g, '-<moment>') // refund_requests.refund_key
   .replace(/\bTXN_[0-9a-f<>ms_]+/g, '<transaction>')
   .replace(/\bRCP-\d+/g, '<receipt>')
   .replace(/\bey[\w-]+\.ey[\w-]+\.[\w-]+/g, '<token>')
@@ -51,6 +52,7 @@ async function rowsOf(client, raced = []) {
     const { rows } = await client.query(`select to_jsonb(t) as row from public."${t.name}" t`);
     if (!rows.length) continue;
     if (t.name === 'payments') for (const { row } of rows.filter((r) => raced.includes(r.row.razorpay_order_id))) for (const c of FIRST_TOLD) row[c] = '<raced>';
+    if (t.name === 'receipts') for (const { row } of rows) if (racedPayments.has(row.payment_id)) row.receipt_details.payment_method = '<raced>';
     read[t.name] = rows.map((r) => r.row);
     for (const { row } of rows) {
       const { [t.key]: own, ...rest } = row;
@@ -62,7 +64,6 @@ async function rowsOf(client, raced = []) {
     const { key } = tables.find((t) => t.name === table);
     out[table] = rows.map((row) => {
       const shown = walk(row, (s) => plainText(s.replace(UUID, (id) => names.get(id) || '<id>')));
-      if (table === 'receipts' && names.get(row.payment_id) && racedPayments.has(row.payment_id)) shown.receipt_details.payment_method = '<raced>';
       if (typeof row[key] === 'number') shown[key] = '<number>';
       return JSON.stringify(shown);
     }).sort();

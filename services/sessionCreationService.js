@@ -17,7 +17,10 @@ const { assertClientPackageHasAvailableSlot, ensureClientPackageRecord } = requi
 const { updateSlotLockStatus } = require('./slotLockService');
 const { paidSessionFields, readPaymentWith0049 } = require('../utils/paidSessionFields');
 const meetLinkService = require('../utils/meetLinkService');
-const { getMeetEventDurationMinutes } = require('../utils/sessionMeetDuration');
+const { bookedMinutes } = require('../utils/sessionMeetDuration');
+const { claimTime, minutesOf, PACKAGE_REFUNDED } = require('../utils/bookingGuard');
+const { ACTIVE_SESSION_STATUSES } = require('../utils/sessionSlots');
+const { istWallTime } = require('../utils/istDate');
 const emailService = require('../utils/emailService');
 const userInteractionLogger = require('../utils/userInteractionLogger');
 const {
@@ -39,6 +42,12 @@ const {
  *     utils/paidSessionFields is written over the row: `price` is the payment's amount, or
  *     without the GST under GST_MODE=added, and `booking_for` when the client booked for
  *     someone else;
+ *   - the guard (story 5.8): a live session is written only when the therapist has that time free
+ *     at its booked length, decided together with the database (utils/bookingGuard.js). A taken
+ *     time comes back like the unique index's own refusal (uniqueViolation, code 23505), with
+ *     `conflicts`. `ignoreClientId`: the paying client's own holds do not stand in their way.
+ *     `place` { group, total }: also only while that purchase has a session left (code
+ *     NO_PLACE) and its payment did not go back (code PACKAGE_REFUNDED). `record`: a session that already happened is noted without the guard;
  *   - the retry without session_mode / session_place: a database before migration 0033 answers
  *     42703 for those columns, and the row is written again without them (only when the row has
  *     one of them), so a booking never fails over the answer to one screen;
@@ -54,15 +63,44 @@ const {
  * @param {Object} [options]
  * @param {Object} [options.paidBy]       payments row of a paid booking (amount, tax_mode, tax_amount, booking_for)
  * @param {string} [options.select='*']   columns to read back
+ * @param {string} [options.ignoreClientId]  whose checkout holds do not count
+ * @param {{group:string,total:number}} [options.place]  the purchase it takes a session of
+ * @param {boolean} [options.record]      staff noting something that already happened
  * @param {string} [options.source]       which path is writing (for the log line only)
  * @returns {Promise<{ data: Object|null, error: Object|null, uniqueViolation: boolean }>}
  */
-async function insertSessionRow(row, { paidBy = null, select = '*', source = 'session insert' } = {}) {
-  const write = async (values) => supabaseAdmin
-    .from('sessions')
-    .insert([values])
-    .select(select)
-    .single();
+async function insertSessionRow(row, { paidBy = null, select = '*', source = 'session insert', ignoreClientId = null, place = null, record = false } = {}) {
+  const past = () => istWallTime(row.scheduled_date, row.scheduled_time) < new Date();
+  const guarded = row.psychologist_id && row.scheduled_date && row.scheduled_time
+    && ACTIVE_SESSION_STATUSES.includes(row.status) && !(record && past());
+  const write = async (values) => {
+    if (!guarded) return supabaseAdmin.from('sessions').insert([values]).select(select).single();
+    try {
+      const claim = await claimTime({
+        psychologistId: values.psychologist_id,
+        date: values.scheduled_date,
+        time: values.scheduled_time,
+        minutes: await minutesOf(values),
+        ignore: (b) => Boolean(ignoreClientId) && b.source === 'checkout_hold' && b.clientId === ignoreClientId,
+        write: { table: 'sessions', row: values, ...(place || {}) },
+      });
+      if (claim.ok) return { data: claim.row, error: null };
+      return {
+        data: null,
+        error: claim.reason === 'no_place'
+          ? { code: 'NO_PLACE', message: 'This package has no remaining sessions.' }
+          : claim.reason === 'purchase_refunded'
+            ? { code: 'PACKAGE_REFUNDED', message: PACKAGE_REFUNDED }
+          : claim.reason === 'payment_used'
+            ? { code: 'PAYMENT_USED', message: 'This payment already has its session.' }
+          : claim.reason === 'payment_refunding'
+            ? { code: 'PAYMENT_REFUNDING', message: 'This payment is being refunded, so no session is booked with it.' }
+          : { code: '23505', message: 'This time slot was just booked by another user. Please select another time.', conflicts: claim.conflicts || [] },
+      };
+    } catch (error) {
+      return { data: null, error };
+    }
+  };
 
   const values = paidBy ? { ...row, ...paidSessionFields(paidBy) } : { ...row };
   let { data, error } = await write(values);
@@ -82,13 +120,81 @@ async function insertSessionRow(row, { paidBy = null, select = '*', source = 'se
   return { data: error ? null : (data || null), error: error || null, uniqueViolation };
 }
 
+/** The package a payment bought, or null for a single session. */
+const purchasedPackage = (payment) => (payment.package_id && !['null', 'undefined', 'individual'].includes(payment.package_id) ? payment.package_id : null);
+
+/** The session a payment was used for, wherever it is now, or null. */
+async function sessionOfPayment(paymentId) {
+  const { data, error } = await supabaseAdmin.from('sessions').select('id, status, payment_id, scheduled_date, scheduled_time')
+    .eq('payment_id', paymentId).order('created_at', { ascending: true }).limit(1);
+  if (error) throw error;
+  return (data || [])[0] || null;
+}
+
+/**
+ * The purchase of a paid package, with this as its first session (its group id is the purchase id).
+ * Safe to run again. False when it could not be written: the payment then stays without its session,
+ * which is how booking-recovery knows that it is not finished (story 5.8).
+ */
+async function recordPurchase({ clientId, psychologistId, packageId, sessionId }) {
+  try {
+    const { data: pkgRow, error } = await supabaseAdmin.from('packages').select('*').eq('id', packageId).maybeSingle();
+    if (error) throw error;
+    if (!pkgRow) throw new Error(`Package ${packageId} not found`);
+    if (!(Number(pkgRow.session_count) > 1)) return true;
+    const { error: cpErr } = await ensureClientPackageRecord({ clientId, psychologistId, packageId, sessionId, packageData: pkgRow, consumedSessions: 1 });
+    if (cpErr) throw cpErr;
+    return true;
+  } catch (e) {
+    console.error('❌ Package purchase record not created, booking-recovery tries again:', e.message || e, 'sessionId:', sessionId);
+    return false;
+  }
+}
+
+/**
+ * What follows the session row of a paid booking. Safe to run again. One after the other, the slot
+ * lock last: until it says SESSION_CREATED, booking-recovery finishes what a program that stopped in
+ * between left out (story 5.8). A purchase that could not be written stops it, so that the job does.
+ */
+async function finishPaidBooking({ slotLock, session, paymentRecord, packageId }) {
+  // A paid package booking is a new purchase: record it. The browser's /payment/success call does the
+  // same; this covers the webhook / recovery path when the browser never came back.
+  if (packageId && !(await recordPurchase({ clientId: slotLock.client_id, psychologistId: slotLock.psychologist_id, packageId, sessionId: session.id }))) return;
+
+  const { error: paymentUpdateError } = await supabaseAdmin
+    .from('payments')
+    .update({ session_id: session.id })
+    .eq('id', paymentRecord.id);
+
+  if (paymentUpdateError) {
+    console.error('❌ Error updating payment record with session_id:', paymentUpdateError, 'paymentId:', paymentRecord.id, 'sessionId:', session.id);
+    // Remediation: enqueue retry or set flag for manual reconciliation (if enqueueRetryJob exists, use it)
+    try {
+      const { enqueueRetryJob } = require('../jobs/recoveryJob');
+      if (typeof enqueueRetryJob === 'function') {
+        enqueueRetryJob('payment_session_update', { payment_id: paymentRecord.id, session_id: session.id }).catch(err =>
+          console.error('Failed to enqueue payment session update retry:', err)
+        );
+      }
+    } catch (_) {
+      // No retry job available; log for manual review
+    }
+  } else {
+    console.log('✅ Payment record updated with session_id:', session.id);
+    await updateSlotLockStatus(slotLock.order_id, 'SESSION_CREATED');
+  }
+}
+
 /**
  * Create session from slot lock (idempotent)
  * 
  * @param {Object} slotLock - Slot lock record
+ * @param {{paidAt?: number, razorpayPaymentId?: string}} [options] - when the client paid, and the payment to ask Razorpay about when that is not known (utils/paidForStaff.js)
  * @returns {Promise<Object>} { success: boolean, session?: session, error?: string, alreadyExists?: boolean }
+ *   code DOUBLE_BOOKING, with the `conflicts`: the time is taken, perhaps by a session of this client
+ *   that is not this payment's; code LEAVE_TO_STAFF, with the `details`: staff decide
  */
-const createSessionFromSlotLock = async (slotLock) => {
+const createSessionFromSlotLock = async (slotLock, { paidAt = null, razorpayPaymentId = null } = {}) => {
   try {
     console.log('📅 Creating session from slot lock:', {
       lockId: slotLock.id,
@@ -104,7 +210,7 @@ const createSessionFromSlotLock = async (slotLock) => {
       .from('payments')
       .select(columns)
       .eq('razorpay_order_id', slotLock.order_id)
-      .maybeSingle(), ['id', 'amount', 'package_id', 'session_type', 'razorpay_params']);
+      .maybeSingle(), ['id', 'amount', 'package_id', 'session_type', 'razorpay_params', 'session_id', 'client_id', 'psychologist_id', 'razorpay_payment_id', 'created_at']);
     paymentLookup.catch(() => {}); // awaited below
     const { data: existingSession, error: checkError } = await supabaseAdmin
       .from('sessions')
@@ -123,24 +229,6 @@ const createSessionFromSlotLock = async (slotLock) => {
         error: 'Failed to check existing session',
         code: 'DB_ERROR',
         isPermanent: false
-      };
-    }
-
-    if (existingSession) {
-      console.log('✅ Session already exists:', {
-        sessionId: existingSession.id,
-        paymentId: existingSession.payment_id
-      });
-
-      // Update slot lock to SESSION_CREATED if not already
-      if (slotLock.status !== 'SESSION_CREATED') {
-        await updateSlotLockStatus(slotLock.order_id, 'SESSION_CREATED');
-      }
-
-      return {
-        success: true,
-        session: existingSession,
-        alreadyExists: true
       };
     }
 
@@ -166,6 +254,37 @@ const createSessionFromSlotLock = async (slotLock) => {
         isPermanent: true
       };
     }
+
+    // This payment's session, wherever it is now: moved or cancelled since, a retry must not
+    // book the old time a second time (story 5.8).
+    let paidSession;
+    try {
+      paidSession = await sessionOfPayment(paymentRecord.id);
+    } catch (paidSessionError) {
+      console.error('❌ Error checking the payment\'s session:', paidSessionError);
+      return { success: false, error: 'Failed to check existing session', code: 'DB_ERROR', isPermanent: false };
+    }
+    const finishOwn = async (session) => {
+      if (!paymentRecord.session_id) await finishPaidBooking({ slotLock, session, paymentRecord, packageId: purchasedPackage(paymentRecord) });
+      else if (slotLock.status !== 'SESSION_CREATED') await updateSlotLockStatus(slotLock.order_id, 'SESSION_CREATED');
+      return { success: true, session, alreadyExists: true };
+    };
+    if (paidSession) return await finishOwn(paidSession);
+    // Any other session of this client at this time is a clash like somebody else's: the caller decides
+    // whether this payment goes back or to staff.
+    if (existingSession && existingSession.id !== paymentRecord.session_id) {
+      return {
+        success: false, error: 'The client already has another session at this time', conflict: true,
+        conflicts: [{ source: 'session', id: existingSession.id }], code: 'DOUBLE_BOOKING', isPermanent: true
+      };
+    }
+    if (existingSession) return await finishOwn(existingSession);
+
+    const { reasonNotToBook } = require('../utils/paidForStaff');
+    const forStaff = await reasonNotToBook(paymentRecord, {
+      date: slotLock.scheduled_date, time: slotLock.scheduled_time, paidAt, razorpayPaymentId, held: true,
+    });
+    if (forStaff) return { success: false, error: 'Left to staff', details: forStaff, code: 'LEAVE_TO_STAFF', isPermanent: true };
 
     // Prepare session data
     const sessionData = {
@@ -244,6 +363,7 @@ const createSessionFromSlotLock = async (slotLock) => {
     const { data: session, error: sessionError } = await insertSessionRow(sessionData, {
       paidBy: paymentRecord,
       source: 'createSessionFromSlotLock',
+      ignoreClientId: slotLock.client_id,
     });
 
     if (!sessionError && session) {
@@ -262,14 +382,20 @@ const createSessionFromSlotLock = async (slotLock) => {
     }
 
     if (sessionError) {
+      if (sessionError.code === 'PAYMENT_REFUNDING') {
+        return { success: false, error: sessionError.message, code: 'PAYMENT_REFUNDING', isPermanent: true };
+      }
+      // Another request booked with this payment a moment ago, at this time or at another one: that is
+      // its session, and nothing goes back.
+      const own = await sessionOfPayment(paymentRecord.id);
+      if (own) return await finishOwn(own);
       // Check if it's a unique constraint violation (double booking)
       if (sessionError.code === '23505' || sessionError.message?.includes('unique') || sessionError.message?.includes('duplicate')) {
-        console.log('⚠️ Double booking detected - slot was just booked by another user');
-        
-        // Try to fetch the session that was just created
+        console.log('⚠️ Double booking detected - the time was just booked');
+
         const { data: conflictingSession, error: conflictError } = await supabaseAdmin
           .from('sessions')
-          .select('id, client_id, payment_id')
+          .select('id')
           .eq('psychologist_id', slotLock.psychologist_id)
           .eq('scheduled_date', slotLock.scheduled_date)
           .eq('scheduled_time', slotLock.scheduled_time)
@@ -291,30 +417,26 @@ const createSessionFromSlotLock = async (slotLock) => {
         }
 
         if (conflictingSession) {
-          // Check if it's our session (same client)
-          if (conflictingSession.client_id === slotLock.client_id) {
-            // It's our session, just created by another request (idempotent)
-            console.log('✅ Session created by concurrent request (idempotent)');
-            await updateSlotLockStatus(slotLock.order_id, 'SESSION_CREATED');
-            return {
-              success: true,
-              session: conflictingSession,
-              alreadyExists: true
-            };
-          } else {
-            // Different client - real double booking
-            console.error('❌ Real double booking - different client');
-            await updateSlotLockStatus(slotLock.order_id, 'FAILED', {
-              reason: 'Double booking - slot taken by another user'
-            });
-            return {
-              success: false,
-              error: 'This time slot was just booked by another user',
-              conflict: true,
-              code: 'DOUBLE_BOOKING',
-              isPermanent: true
-            };
-          }
+          console.error('❌ Real double booking');
+          await updateSlotLockStatus(slotLock.order_id, 'FAILED', {
+            reason: 'Double booking - slot taken by another booking'
+          });
+          return {
+            success: false,
+            error: 'This time slot was just booked by another user',
+            conflict: true,
+            conflicts: sessionError.conflicts || [{ source: 'session', id: conflictingSession.id }],
+            code: 'DOUBLE_BOOKING',
+            isPermanent: true
+          };
+        }
+        // Not the same start, but another booking runs into this time
+        if (sessionError.conflicts?.length) {
+          await updateSlotLockStatus(slotLock.order_id, 'FAILED', { reason: 'Double booking - slot taken by another user' });
+          return {
+            success: false, error: 'This time slot was just booked by another user', conflict: true,
+            conflicts: sessionError.conflicts, code: 'DOUBLE_BOOKING', isPermanent: true
+          };
         }
       }
 
@@ -339,54 +461,7 @@ const createSessionFromSlotLock = async (slotLock) => {
       psychologistId: session.psychologist_id
     });
 
-    // Update payment record with session_id, and the slot lock, together
-    const [{ error: paymentUpdateError }] = await Promise.all([
-      supabaseAdmin
-        .from('payments')
-        .update({ session_id: session.id })
-        .eq('id', paymentRecord.id),
-      updateSlotLockStatus(slotLock.order_id, 'SESSION_CREATED'),
-    ]);
-    
-    if (paymentUpdateError) {
-      console.error('❌ Error updating payment record with session_id:', paymentUpdateError, 'paymentId:', paymentRecord.id, 'sessionId:', session.id);
-      // Remediation: enqueue retry or set flag for manual reconciliation (if enqueueRetryJob exists, use it)
-      try {
-        const { enqueueRetryJob } = require('../jobs/recoveryJob');
-        if (typeof enqueueRetryJob === 'function') {
-          enqueueRetryJob('payment_session_update', { payment_id: paymentRecord.id, session_id: session.id }).catch(err =>
-            console.error('Failed to enqueue payment session update retry:', err)
-          );
-        }
-      } catch (_) {
-        // No retry job available; log for manual review
-      }
-    } else {
-      console.log('✅ Payment record updated with session_id:', session.id);
-    }
-
-    // A paid package booking is a new purchase: record it, with this as its first session
-    // (its group id is the purchase id). The browser's /payment/success call does the same;
-    // this covers the webhook / recovery path when the browser never came back. Duplicate-safe
-    // (keyed on the first session).
-    if (sessionData.package_id) {
-      try {
-        const { data: pkgRow } = await supabaseAdmin.from('packages').select('*').eq('id', sessionData.package_id).maybeSingle();
-        if (pkgRow && Number(pkgRow.session_count) > 1) {
-          const { error: cpErr } = await ensureClientPackageRecord({
-            clientId: slotLock.client_id,
-            psychologistId: slotLock.psychologist_id,
-            packageId: sessionData.package_id,
-            sessionId: session.id,
-            packageData: pkgRow,
-            consumedSessions: 1,
-          });
-          if (cpErr) console.error('⚠️ Package purchase record not created:', cpErr.message || cpErr);
-        }
-      } catch (cpEx) {
-        console.error('⚠️ Package purchase record failed:', cpEx.message);
-      }
-    }
+    await finishPaidBooking({ slotLock, session, paymentRecord, packageId: sessionData.package_id });
 
     // Their booking-flow lead (if any) is now a booking
     require('../utils/bookingAccounts').markLeadBooked(slotLock.client_id).catch(() => {});
@@ -567,7 +642,7 @@ class MeetLinkCreationQueue {
 
     // Fetch package details if this is a package session
     let packageInfo = null;
-    let meetDurationMinutes = 50;
+    let meetDurationMinutes = bookedMinutes({ sessionType: session.session_type, durationMinutes: session.duration_minutes });
     if (paymentRecord.package_id && paymentRecord.package_id !== 'null' && paymentRecord.package_id !== 'undefined' && paymentRecord.package_id !== 'individual') {
       try {
         const { data: packageData, error: packageError } = await supabaseAdmin
@@ -577,7 +652,7 @@ class MeetLinkCreationQueue {
           .single();
         
         if (!packageError && packageData) {
-          meetDurationMinutes = getMeetEventDurationMinutes(packageData.package_type);
+          meetDurationMinutes = bookedMinutes({ packageType: packageData.package_type, sessionType: session.session_type, durationMinutes: session.duration_minutes });
           // Calculate package progress: count completed sessions for this package
           // This purchase only (group id = purchase id); every purchase of the plan otherwise.
           const { data: grp } = await supabaseAdmin.from('sessions').select('package_group_id').eq('id', session.id).maybeSingle();
@@ -958,5 +1033,8 @@ module.exports = {
   insertSessionRow,
   sweepUnfinishedBookings,
   createSessionFromSlotLock,
+  sessionOfPayment,
+  recordPurchase,
+  purchasedPackage,
   enqueueMeetLinkCreation
 };

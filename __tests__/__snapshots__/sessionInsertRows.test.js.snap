@@ -9,6 +9,7 @@ exports[`a client books a remaining package session bookRemainingSession 1`] = `
     "google_calendar_link": null,
     "google_meet_link": "https://meet.google.com/new?hs=122&authuser=0",
     "original_scheduled_date": "2031-03-11",
+    "package_group_id": "<client-package>",
     "package_id": "<package>",
     "price": 0,
     "psychologist_id": "<therapist>",

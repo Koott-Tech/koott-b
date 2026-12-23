@@ -19,9 +19,11 @@ const {
 const { answeredBusy, takePlace } = require('../utils/passwordHash');
 const { newPasswordErrors, newPasswordErrorsFor, findSignInAccount, makeLogin } = require('../services/accountPasswords');
 const { setByStaff, setEmailByStaff, higherRole, HIGHER_ROLE } = require('./staffPasswordController');
-const { deriveSessionCount, assignSessionToPurchase, findOpenPurchase, purchaseHasRoom, packageLabel, comparePurchases } = require('../services/packageService');
+const { deriveSessionCount, assignSessionToPurchase, findOpenPurchase, packageLabel, comparePurchases, COUNTS_TOWARD_PACKAGE, sessionsOf, purchaseToBookNext, assertClientPackageHasAvailableSlot } = require('../services/packageService');
+const { withPlaces, freeNumber, PLACE_COLUMNS } = require('../utils/packageRefunds');
 const availabilityService = require('../utils/availabilityCalendarService');
-const { getMeetEventDurationMinutes } = require('../utils/sessionMeetDuration');
+const { bookedMinutes, nextSessionType, nextSessionMinutes } = require('../utils/sessionMeetDuration');
+const { minutesOf } = require('../utils/bookingGuard');
 const { getBookingTimeColumnKey } = require('../utils/sessionsBookingTimeColumn');
 const { getCalendarYmdInTimeZone, getSessionBookingCreatedAtIso } = require('../utils/sessionBookingCreatedAt');
 const {
@@ -140,8 +142,7 @@ function getManualSessionLabel(sessionType, sessionStage, packageData, sessionCo
  * booking paths but never defined, so a booking without an explicit duration threw.
  */
 function getManualSessionDurationMinutes(sessionType, packageData) {
-  const { sessionLengthMinutes } = require('../utils/sessionSlots');
-  return sessionLengthMinutes({ packageType: packageData?.package_type, sessionType });
+  return bookedMinutes({ packageType: packageData?.package_type, sessionType });
 }
 
 /** Human message for a findSlotConflicts result. */
@@ -196,7 +197,7 @@ const escapeLike = (str) => {
 async function createOneManualPackageSession({
   client, psychologist, paymentId, packageGroupId,
   sessionType, sessionCount, sessionNumber,
-  scheduledDate, scheduledTime, durationMinutes,
+  scheduledDate, scheduledTime, durationMinutes, typedMinutes = null,
   price, therapistCommission, notes,
   packageId
 }) {
@@ -240,6 +241,7 @@ async function createOneManualPackageSession({
     status: 'booked',
     payment_id: paymentId,
     price: price,
+    ...(typedMinutes ? { duration_minutes: typedMinutes } : {}),
     therapist_commission: therapistCommission || 0,
     session_notes: notes || null,
     created_at: new Date().toISOString(),
@@ -253,10 +255,6 @@ async function createOneManualPackageSession({
 
   const { data: session, error: sessionError } = await insertSessionRow(sessionRow, { source: 'createOneManualPackageSession' });
   if (sessionError) throw new Error(`Session ${sessionNumber} creation failed: ${sessionError.message}`);
-
-  // 3. Block the slot in availability
-  try { await availabilityService.updateAvailabilityOnBooking(psychologist.id, scheduledDate, scheduledTime); }
-  catch (e) { console.warn('[manualPackage] availability update failed (non-fatal):', e.message); }
 
   // 5. Notifications (email + WhatsApp + immediate-reminder check) — fire-and-forget
   (async () => {
@@ -360,7 +358,7 @@ const createManualPackageBooking = async (req, res) => {
           return res.status(500).json(errorResponse('Could not verify slot availability. Please try again.'));
         }
         if (conflicts.length) {
-          return res.status(409).json(errorResponse(`${p.date}: ${slotConflictMessage(conflicts)}`));
+          return res.status(409).json(Object.assign(errorResponse(`${p.date}: ${slotConflictMessage(conflicts)}`), { code: 'SLOT_TAKEN' }));
         }
       }
     }
@@ -424,6 +422,7 @@ const createManualPackageBooking = async (req, res) => {
           sessionType: selection.sessionType, sessionCount, sessionNumber: i + 1,
           scheduledDate: schedules[i].date, scheduledTime: normTime(schedules[i].time),
           durationMinutes,
+          typedMinutes: reqDur > 0 ? reqDur : null,
           // Full package amount lives on session #1; others 0. Finance dedupes by payment_id
           // so revenue is still counted exactly once for the whole package.
           price: i === 0 ? amount : 0,
@@ -623,7 +622,7 @@ const createRecordOnlyPackage = async (req, res) => {
       };
       // Completed records need completion_date so finance counts them.
       if (status === 'completed') row.completion_date = r.scheduled_date;
-      const { data: sess, error: sErr } = await insertSessionRow(row, { select: 'id, package_session_number, scheduled_date, status', source: 'createRecordOnlyPackage' });
+      const { data: sess, error: sErr } = await insertSessionRow(row, { select: 'id, package_session_number, scheduled_date, status', source: 'createRecordOnlyPackage', record: true });
       if (sErr) {
         console.error('[createRecordOnlyPackage] session insert failed:', sErr.message);
         return res.status(500).json(errorResponse(`Failed to create record ${num}`));
@@ -927,9 +926,9 @@ const createManualBooking = async (req, res) => {
       }
       if (manualConflicts.length) {
         return res.status(409).json(
-          errorResponse(slotConflictMessage(manualConflicts), {
+          Object.assign(errorResponse(slotConflictMessage(manualConflicts), {
             conflicting_session_ids: manualConflicts.map((s) => s.id).filter(Boolean)
-          })
+          }), { code: 'SLOT_TAKEN' })
         );
       }
     }
@@ -1177,6 +1176,7 @@ const createManualBooking = async (req, res) => {
       status: 'booked',
       payment_id: payment.id,
       price: amount,
+      ...(overrideDurationMin ? { duration_minutes: overrideDurationMin } : {}),
       therapist_commission: therapist_commission ? parseFloat(therapist_commission) : 0,
       session_notes: notes || null,
       created_at: new Date().toISOString(),
@@ -1217,7 +1217,7 @@ const createManualBooking = async (req, res) => {
           await supabaseAdmin.from('payments').delete().eq('id', paymentRecord.id);
         }
           return res.status(409).json(
-            errorResponse('This time slot was just booked by another user. Please select another time.')
+            Object.assign(errorResponse('This time slot was just booked by another user. Please select another time.'), { code: 'SLOT_TAKEN' })
           );
         }
         
@@ -1232,21 +1232,6 @@ const createManualBooking = async (req, res) => {
 
     session = createdSession;
     console.log('✅ [MANUAL BOOKING] Session created:', session.id);
-
-    // ============================================
-    // STEP 9: UPDATE AVAILABILITY
-    // ============================================
-    try {
-      await availabilityService.updateAvailabilityOnBooking(
-        psychologist_id,
-        scheduled_date,
-        scheduled_time
-      );
-      console.log('✅ [MANUAL BOOKING] Availability updated');
-    } catch (blockErr) {
-      console.warn('⚠️ [MANUAL BOOKING] Failed to update availability:', blockErr?.message);
-      // Continue - availability update failure is not critical
-    }
 
     // ============================================
     // STEP 10: UPDATE PAYMENT WITH SESSION ID
@@ -1273,7 +1258,7 @@ const createManualBooking = async (req, res) => {
           // booking made at the same moment took the last slot, roll this one back.
           const grouped = await assignSessionToPurchase(session.id, existingClientPackage);
           const total = deriveSessionCount(existingClientPackage);
-          if (!grouped.ok || grouped.number > total) {
+          if (!grouped.ok || grouped.used > total) {
             if (session) await supabaseAdmin.from('sessions').delete().eq('id', session.id);
             if (paymentRecord) await supabaseAdmin.from('payments').delete().eq('id', paymentRecord.id);
             return res.status(400).json(
@@ -1282,9 +1267,9 @@ const createManualBooking = async (req, res) => {
           }
           await supabaseAdmin
             .from('client_packages')
-            .update({ remaining_sessions: Math.max(total - grouped.number, 0), updated_at: new Date().toISOString() })
+            .update({ remaining_sessions: Math.max(total - grouped.used, 0), updated_at: new Date().toISOString() })
             .eq('id', existingClientPackage.id);
-          console.log('✅ [MANUAL BOOKING] Added to existing client package', existingClientPackage.id, `(session ${grouped.number} of ${total})`);
+          console.log('✅ [MANUAL BOOKING] Added to existing client package', existingClientPackage.id, `(session ${grouped.used} of ${total})`);
         } else {
           // No active package, or existing package exhausted: create new client_packages (new purchase)
           if (existingClientPackage && !hasRemaining) {
@@ -1717,7 +1702,7 @@ const createRecordOnlyBooking = async (req, res) => {
       sessionData.google_meet_start_url = meetLinkTrimmed;
     }
 
-    const { data: createdSession, error: sessionError } = await insertSessionRow(sessionData, { source: 'createRecordOnlyBooking' });
+    const { data: createdSession, error: sessionError } = await insertSessionRow(sessionData, { source: 'createRecordOnlyBooking', record: true });
 
     if (sessionError) {
       if (paymentRecord) {
@@ -1729,7 +1714,7 @@ const createRecordOnlyBooking = async (req, res) => {
         sessionError.message?.toLowerCase().includes('duplicate');
       if (isUniqueViolation) {
         return res.status(409).json(
-          errorResponse('This time slot was just booked. Please select another time.')
+          Object.assign(errorResponse('This time slot was just booked. Please select another time.'), { code: 'SLOT_TAKEN' })
         );
       }
       return res.status(500).json(
@@ -1753,7 +1738,7 @@ const createRecordOnlyBooking = async (req, res) => {
         const total = deriveSessionCount(existingClientPackage);
         await supabaseAdmin
           .from('client_packages')
-          .update({ remaining_sessions: Math.max(total - (grouped.number || 0), 0), updated_at: new Date().toISOString() })
+          .update({ remaining_sessions: Math.max(total - (grouped.used || 0), 0), updated_at: new Date().toISOString() })
           .eq('id', existingClientPackage.id);
       } else {
         const clientPackageData = {
@@ -2420,6 +2405,7 @@ const getRecentBookings = async (req, res) => {
       .order('created_at', { ascending: false })
       .limit(limit);
     if (error) throw error;
+    await require('../utils/attachSessionMinutes').attachSessionMinutes(data || []);
     return res.json(successResponse(data || []));
   } catch (error) {
     return res.status(500).json(errorResponse('Internal server error'));
@@ -2606,6 +2592,7 @@ const getPsychologistBookingDetails = async (req, res) => {
     });
 
     const doctorName = `${psychologist.first_name || ''} ${psychologist.last_name || ''}`.trim() || psychologist.email;
+    await require('../utils/attachSessionMinutes').attachSessionMinutes(sessions || []);
 
     return res.json(successResponse({
       psychologist: {
@@ -3226,7 +3213,7 @@ const updatePsychologist = async (req, res) => {
         if (dates.length) {
           const { data: existingRows } = await supabaseAdmin
             .from('availability')
-            .select('id, date')
+            .select('id, date, time_slots, is_available')
             .eq('psychologist_id', psychologistId)
             .in('date', dates);
           // .single() per date treated two rows for a date as none: kept.
@@ -3268,6 +3255,15 @@ const updatePsychologist = async (req, res) => {
               for (const row of inserts) await supabaseAdmin.from('availability').insert(row);
             }
           }
+          // Written down, so an hour closed here is not given back when a session is cancelled
+          const before = new Map((existingRows || []).map((r) => [r.date, r]));
+          await require('../utils/slotEvents').recordSlotChanges([...slotsByDate].map(([date, after]) => {
+            const old = before.get(date);
+            return {
+              psychologistId, date, after, before: old && old.is_available !== false ? old.time_slots || [] : [],
+              actor: 'admin', actorId: req.user?.id || null, source: 'adminController.updatePsychologist', isNewDay: !old,
+            };
+          }));
         }
         console.log(`✅ [ADMIN] Updated availability for ${updateData.availability.length} dates`);
       } catch (availabilityError) {
@@ -3305,7 +3301,8 @@ const deletePsychologist = async (req, res) => {
 
     // Check for upcoming or active bookings before deletion
     const now = new Date();
-    const today = now.toISOString().split('T')[0]; // YYYY-MM-DD
+    const { sessionStart } = require('../utils/sessionCancel');
+    const today = require('../utils/istDate').todayIst(); // YYYY-MM-DD
     
     const { data: upcomingSessions, error: sessionsError } = await supabaseAdmin
       .from('sessions')
@@ -3325,15 +3322,13 @@ const deletePsychologist = async (req, res) => {
       // Filter to only include sessions that are actually in the future
       const futureSessions = upcomingSessions.filter(session => {
         if (!session.scheduled_date || !session.scheduled_time) return false;
-        const sessionDateTime = new Date(`${session.scheduled_date}T${session.scheduled_time}`);
+        const sessionDateTime = sessionStart(session);
         return sessionDateTime >= now;
       });
 
       if (futureSessions.length > 0) {
         const earliestSession = futureSessions.sort((a, b) => {
-          const dateA = new Date(`${a.scheduled_date}T${a.scheduled_time}`);
-          const dateB = new Date(`${b.scheduled_date}T${b.scheduled_time}`);
-          return dateA - dateB;
+          return sessionStart(a) - sessionStart(b);
         })[0];
         return res.status(409).json(
           errorResponse(`Cannot delete psychologist: ${futureSessions.length} upcoming session(s) found. Earliest session: ${earliestSession.scheduled_date} ${earliestSession.scheduled_time}`)
@@ -3713,6 +3708,9 @@ const deleteUser = async (req, res) => {
     }
 
     if (clientId) {
+      if (await require('../utils/refunds').hasOpenRefund(clientId)) {
+        return require('../utils/envelope').fail(res, 409, 'A refund of this client is still open. Decide it first (Refunds), then delete the account.', 'REFUND_OPEN');
+      }
       console.log(`🗑️  Deleting all related data for client_id: ${clientId}`);
 
       // 1. Delete messages (via conversations)
@@ -4015,6 +4013,12 @@ const AT_REST_STATUSES = ['no_show', 'noshow', 'cancelled', 'canceled', 'refund_
 const holdsTherapistNotes = (session) => Boolean(session) && (session.status === 'completed'
   || require('../utils/privateNotes').splitSessionNotes(session.session_notes).hasSeparator);
 
+/** The payment of a session, not the fee for moving a no-show: { data, error }. */
+async function ownPayment(sessionId, columns) {
+  const { data, error } = await supabaseAdmin.from('payments').select(columns).eq('session_id', sessionId).order('created_at', { ascending: true }).limit(20);
+  return { data: (data || []).find((p) => !require('../utils/noShowRescheduleFee').isFee(p)) || null, error };
+}
+
 const updateSession = async (req, res) => {
   try {
     const { sessionId } = req.params;
@@ -4073,6 +4077,7 @@ const updateSession = async (req, res) => {
     }
 
     const { paidOutElsewhere, refusePaidOut, prepareMove, refuseChanged } = require('../utils/settledSession');
+    const { saveSession, refuseChange } = require('../utils/bookingGuard');
     // The status the form was loaded with: a form left open does not bring back a session that
     // was cancelled meanwhile (story 5.5). Looked at again by the save itself.
     const statusSeen = status_was !== undefined && status_was !== null;
@@ -4137,13 +4142,14 @@ const updateSession = async (req, res) => {
     // what the admin bookings page uses to reschedule, and it had no conflict check at all —
     // so a session could be dropped on top of an existing one, leaving the therapist with two
     // sessions (and therefore two calendar events) in the same slot.
+    // (A change of type or package that makes it longer is checked when it is saved: saveSession.)
     if ((scheduleChanged || doctorChanged) && isSessionWithMeet && effectiveDate && effectiveTime) {
       let slotConflicts;
+      let placedMinutes;
       try {
         // Measure the moved session at its real length (individual 50 min, couple 80 min)
         // so an overlap with a neighbouring session is caught, not only an identical start.
-        const { sessionLengthMinutes } = require('../utils/sessionSlots');
-        const placedPackageId = package_id || currentSession.package_id;
+        const placedPackageId = package_id !== undefined ? package_id : currentSession.package_id;
         let placedPackageType = null;
         if (placedPackageId) {
           const { data: placedPkg } = await supabaseAdmin
@@ -4153,16 +4159,18 @@ const updateSession = async (req, res) => {
             .maybeSingle();
           placedPackageType = placedPkg?.package_type || null;
         }
+        placedMinutes = bookedMinutes({
+          packageType: placedPackageType,
+          sessionType: session_type !== undefined ? session_type : currentSession.session_type,
+          durationMinutes: currentSession.duration_minutes
+        });
         slotConflicts = await findSlotConflicts(
           psychologist_id || originalPsychId,
           effectiveDate,
           effectiveTime,
           {
             excludeSessionId: sessionId,
-            minutes: sessionLengthMinutes({
-              packageType: placedPackageType,
-              sessionType: session_type || currentSession.session_type
-            })
+            minutes: placedMinutes
           }
         );
       } catch (conflictErr) {
@@ -4171,28 +4179,134 @@ const updateSession = async (req, res) => {
       }
       if (slotConflicts.length) {
         return res.status(409).json(
-          errorResponse(slotConflictMessage(slotConflicts), {
+          Object.assign(errorResponse(slotConflictMessage(slotConflicts), {
             conflicting_session_ids: slotConflicts.map((s) => s.id).filter(Boolean),
-          })
+          }), { code: 'SLOT_TAKEN' })
         );
       }
     }
 
-    let adminRescheduleMeetMinutes = 50;
-    if (currentSession.session_type === 'free_assessment') {
-      adminRescheduleMeetMinutes = 20;
-    } else if (currentSession.package_id) {
-      const { data: pkgDurRow } = await supabaseAdmin
-        .from('packages')
-        .select('package_type')
-        .eq('id', currentSession.package_id)
-        .maybeSingle();
-      adminRescheduleMeetMinutes = getMeetEventDurationMinutes(pkgDurRow?.package_type);
+    const updateData = {};
+    if (psychologist_id) updateData.psychologist_id = psychologist_id;
+    if (client_id) updateData.client_id = client_id;
+    if (scheduled_date) updateData.scheduled_date = formatDate(scheduled_date);
+    // Normalise to HH:MM:SS. scheduled_time is a TEXT column, so writing the raw 'HH:MM' the UI
+    // sends left the table holding two different spellings of the same time — and every slot
+    // lookup that compares the column by equality then missed half the rows.
+    if (scheduled_time) updateData.scheduled_time = formatTime(scheduled_time);
+    if (session_type !== undefined) updateData.session_type = session_type || null;
+    if (session_count !== undefined) {
+      updateData.session_count = (session_count === null || session_count === '') ? null : parseInt(session_count, 10);
+    }
+    if (package_session_number !== undefined) {
+      updateData.package_session_number = (package_session_number === null || package_session_number === '') ? null : parseInt(package_session_number, 10);
+    }
+    if (package_group_id !== undefined) {
+      updateData.package_group_id = package_group_id || null;
+    }
+    if (package_id !== undefined) {
+      updateData.package_id = package_id || null;
+    }
+    if (notes !== undefined) updateData.notes = notes || null;
+    if (summary !== undefined) updateData.summary = summary || null;
+    // A therapist's notes are never overwritten from a staff form (story 11.1, requirement 3):
+    // once the session is completed, or its session_notes hold the therapist's notes and
+    // report, staff answers carry only the report part as session_notes, and a staff edit
+    // replaces only that part (stored = private notes + separator + new text); an empty
+    // session_notes keeps what is stored.
+    if (session_notes !== undefined) {
+      if (!holdsTherapistNotes(currentSession)) updateData.session_notes = session_notes || null;
+      else {
+        const edited = require('../utils/privateNotes').staffEditedSessionNotes(currentSession, session_notes);
+        if (edited !== undefined && edited !== currentSession.session_notes) updateData.session_notes = edited;
+      }
+    }
+    if (session_summary !== undefined) updateData.session_summary = session_summary || null;
+    if (report !== undefined) updateData.report = report || null;
+    // A no-show, a cancelled or a refunded session keeps its status when only its date is put
+    // right: it is not brought back, and stays due or not due as it was.
+    if (scheduleChanged && isSessionWithMeet) updateData.status = 'rescheduled';
+    if (scheduleChanged && tellsPeople) updateData.reminder_sent = false;
+    if (original_scheduled_date !== undefined) {
+      // Allow setting original_scheduled_date explicitly (for finance calculations)
+      // Empty: the date that is sent, else the stored one. Never nothing: the session would drop
+      // out of its month.
+      updateData.original_scheduled_date = original_scheduled_date || (scheduled_date ? formatDate(scheduled_date) : currentSession.scheduled_date);
+    }
+    const firstDate = originalDateOf(currentSession, updateData.scheduled_date, statusAfter);
+    if (original_scheduled_date === undefined && firstDate) updateData.original_scheduled_date = firstDate;
+    if (status) updateData.status = status;
+    if (price !== undefined) {
+      const parsed = price === null ? null : parseFloat(price);
+      if (parsed !== null && !Number.isFinite(parsed)) {
+        return res.status(400).json(
+          errorResponse('Invalid price: must be a valid number')
+        );
+      }
+      updateData.price = parsed;
+      if (await isShownPrice(req, currentSession, parsed)) delete updateData.price;
+    }
+    if (therapist_commission !== undefined) {
+      const parsedComm = therapist_commission === null ? null : parseFloat(therapist_commission);
+      if (parsedComm !== null && !Number.isFinite(parsedComm)) {
+        return res.status(400).json(
+          errorResponse('Invalid commission: must be a valid number')
+        );
+      }
+      updateData.therapist_commission = parsedComm;
+    }
+    if (doctorChanged) {
+      // The amount set by hand was for the last therapist, also when the form sends it back as it
+      // was; the new one gets their own rate.
+      const before = Number(currentSession.therapist_commission) || 0;
+      if (before && (updateData.therapist_commission === undefined || Number(updateData.therapist_commission) === before)) {
+        updateData.therapist_commission = null;
+      }
+    }
+    // Into a package that has no group (the group's places are counted in the database, 0063).
+    const intoPackage = package_id && package_id !== currentSession.package_id
+      && !(updateData.package_group_id !== undefined ? updateData.package_group_id : currentSession.package_group_id);
+    if (intoPackage && COUNTS_TOWARD_PACKAGE(statusAfter)) {
+      const { data: into, error: intoError } = await supabaseAdmin.from('packages').select('id, package_type, session_count').eq('id', package_id).maybeSingle();
+      if (intoError) return res.status(500).json(errorResponse('Failed to verify package session quota'));
+      if (into && deriveSessionCount(into) > 1) {
+        const room = await assertClientPackageHasAvailableSlot(supabaseAdmin, client_id || currentSession.client_id, into);
+        if (!room.ok) return room.httpStatus === 500 ? res.status(500).json(errorResponse(room.message)) : refuseChange(res, { ok: false, reason: 'no_place' });
+      }
+    }
+    const adminRescheduleMeetMinutes = await minutesOf({ ...currentSession, ...updateData });
+
+    // Mark as paid may settle it at this very moment (utils/settledSession.js).
+    const move = doctorChanged ? await prepareMove(currentSession, psychologist_id) : null;
+    if (move?.paid) return refusePaidOut(res, move.paid);
+
+    // Everything is checked by now. The whole edit is one write in the database, before any calendar
+    // changes (utils/bookingGuard.js): of two moves at once one gets the time, a session whose
+    // money went back stays as it is, and a refused edit changed nothing.
+    // A status that goes by the stored one is saved only while that is still the stored one.
+    const goesByStatus = statusSeen || (!status && updateData.status !== undefined);
+    if (Object.keys(updateData).length) {
+      let saved;
+      try {
+        saved = await saveSession(currentSession, { ...updateData, ...(move ? { updated_at: move.stamp } : {}) }, {
+          was: { ...(goesByStatus ? { status: currentSession.status } : {}), ...(move ? move.was : {}) },
+          minutes: adminRescheduleMeetMinutes,
+        });
+      } catch (saveError) {
+        console.error('Error updating session:', saveError);
+        return res.status(500).json(errorResponse('Failed to update session'));
+      }
+      if (!saved.ok) {
+        return refuseChange(res, saved, saved.conflicts ? {
+          taken: slotConflictMessage(saved.conflicts), extra: { conflicting_session_ids: saved.conflicts.map((s) => s.id).filter(Boolean) },
+        } : {});
+      }
+      if (move) await move.finish();
     }
 
-    const updateData = {};
-    // Once a change of therapist is saved: the last therapist's meeting goes and their slot is
-    // free again. When the save is refused: the new meeting goes, or the moved one goes back.
+    // The move is saved. Its calendar work: the last therapist's meeting goes, a new one is made or
+    // the event is moved. When the session was cancelled meanwhile, what was made here goes again.
+    const calendarData = {};
     let freeOldTherapist = async () => {};
     let dropNewMeeting = async () => {};
 
@@ -4232,17 +4346,6 @@ const updateSession = async (req, res) => {
           }
         }
 
-        // 1b) Restore the time slot in the old psychologist's availability so it shows again on their frontend
-        if (originalPsychId && effectiveDate && effectiveTime) {
-          try {
-            const restored = await availabilityService.restoreAvailabilitySlot(originalPsychId, effectiveDate, effectiveTime);
-            if (restored) {
-              console.log('✅ [Admin] Restored availability slot for previous psychologist:', effectiveDate, effectiveTime);
-            }
-          } catch (err) {
-            console.warn('⚠️ [Admin] Error restoring availability slot for previous psychologist:', err.message);
-          }
-        }
       };
 
       // 2) Fetch new psychologist and client (with user email) for new Meet
@@ -4302,16 +4405,16 @@ const updateSession = async (req, res) => {
           };
         }
         if (meetResult.success && meetResult.meetLink) {
-          updateData.google_meet_link = meetResult.meetLink;
-          updateData.google_meet_join_url = meetResult.meetLink;
-          updateData.google_meet_start_url = meetResult.meetLink;
-          updateData.google_calendar_event_id = meetResult.eventId || null;
+          calendarData.google_meet_link = meetResult.meetLink;
+          calendarData.google_meet_join_url = meetResult.meetLink;
+          calendarData.google_meet_start_url = meetResult.meetLink;
+          calendarData.google_calendar_event_id = meetResult.eventId || null;
           console.log('✅ [Admin] New Meet link created for reassigned psychologist, session:', sessionId);
         } else {
-          updateData.google_meet_link = null;
-          updateData.google_meet_join_url = null;
-          updateData.google_meet_start_url = null;
-          updateData.google_calendar_event_id = null;
+          calendarData.google_meet_link = null;
+          calendarData.google_meet_join_url = null;
+          calendarData.google_meet_start_url = null;
+          calendarData.google_calendar_event_id = null;
           console.warn('⚠️ [Admin] New Meet link generation failed for reassigned session:', meetResult?.error);
         }
       }
@@ -4390,12 +4493,9 @@ const updateSession = async (req, res) => {
           const updateResult = await meetLinkService.updateCalendarEvent(primaryEventId, meetSessionData, userAuth);
           if (updateResult.success && updateResult.meetLink) {
             meetResult = { success: true, meetLink: updateResult.meetLink, eventId: updateResult.eventId };
-            const [oldDate, oldTime] = [currentSession.scheduled_date, currentSession.scheduled_time];
             dropNewMeeting = async () => {
-              if (!oldDate || !oldTime) return;
-              await Promise.resolve(meetLinkService.updateCalendarEvent(primaryEventId, {
-                ...meetSessionData, startDate: oldDate, startTime: oldTime, endTime: addMinutesToTime(oldTime, adminRescheduleMeetMinutes),
-              }, userAuth)).catch((err) => console.warn('⚠️ [Admin] Calendar event not moved back (non-fatal):', err.message));
+              await Promise.resolve(meetLinkService.deleteCalendarEvent(primaryEventId, userAuth))
+                .catch((err) => console.warn('⚠️ [Admin] Calendar event not removed (non-fatal):', err.message));
             };
             console.log('✅ [Admin] Calendar event moved to new time; Meet link preserved:', updateResult.meetLink);
           } else {
@@ -4428,151 +4528,51 @@ const updateSession = async (req, res) => {
         }
 
         if (meetResult?.success && meetResult.meetLink) {
-          updateData.google_meet_link = meetResult.meetLink;
-          updateData.google_meet_join_url = meetResult.meetLink;
-          updateData.google_meet_start_url = meetResult.meetLink;
-          updateData.google_calendar_event_id = meetResult.eventId || null;
+          calendarData.google_meet_link = meetResult.meetLink;
+          calendarData.google_meet_join_url = meetResult.meetLink;
+          calendarData.google_meet_start_url = meetResult.meetLink;
+          calendarData.google_calendar_event_id = meetResult.eventId || null;
         } else {
           console.warn('⚠️ [Admin] Meet preserve/regenerate both failed during reschedule, keeping previous links:', meetResult?.error);
         }
       }
     }
 
-    if (psychologist_id) updateData.psychologist_id = psychologist_id;
-    if (client_id) updateData.client_id = client_id;
-    if (scheduled_date) updateData.scheduled_date = formatDate(scheduled_date);
-    // Normalise to HH:MM:SS. scheduled_time is a TEXT column, so writing the raw 'HH:MM' the UI
-    // sends left the table holding two different spellings of the same time — and every slot
-    // lookup that compares the column by equality then missed half the rows.
-    if (scheduled_time) updateData.scheduled_time = formatTime(scheduled_time);
-    if (session_type !== undefined) updateData.session_type = session_type || null;
-    if (session_count !== undefined) {
-      updateData.session_count = (session_count === null || session_count === '') ? null : parseInt(session_count, 10);
-    }
-    if (package_session_number !== undefined) {
-      updateData.package_session_number = (package_session_number === null || package_session_number === '') ? null : parseInt(package_session_number, 10);
-    }
-    if (package_group_id !== undefined) {
-      updateData.package_group_id = package_group_id || null;
-    }
-    if (package_id !== undefined) {
-      updateData.package_id = package_id || null;
-    }
-    if (notes !== undefined) updateData.notes = notes || null;
-    if (summary !== undefined) updateData.summary = summary || null;
-    // A therapist's notes are never overwritten from a staff form (story 11.1, requirement 3):
-    // once the session is completed, or its session_notes hold the therapist's notes and
-    // report, staff answers carry only the report part as session_notes, and a staff edit
-    // replaces only that part (stored = private notes + separator + new text); an empty
-    // session_notes keeps what is stored.
-    if (session_notes !== undefined) {
-      if (!holdsTherapistNotes(currentSession)) updateData.session_notes = session_notes || null;
-      else {
-        const edited = require('../utils/privateNotes').staffEditedSessionNotes(currentSession, session_notes);
-        if (edited !== undefined && edited !== currentSession.session_notes) updateData.session_notes = edited;
-      }
-    }
-    if (session_summary !== undefined) updateData.session_summary = session_summary || null;
-    if (report !== undefined) updateData.report = report || null;
-    // A no-show, a cancelled or a refunded session keeps its status when only its date is put
-    // right: it is not brought back, and stays due or not due as it was.
-    if (scheduleChanged && isSessionWithMeet) updateData.status = 'rescheduled';
-    if (scheduleChanged && tellsPeople) updateData.reminder_sent = false;
-    if (original_scheduled_date !== undefined) {
-      // Allow setting original_scheduled_date explicitly (for finance calculations)
-      // Empty: the date that is sent, else the stored one. Never nothing: the session would drop
-      // out of its month.
-      updateData.original_scheduled_date = original_scheduled_date || (scheduled_date ? formatDate(scheduled_date) : currentSession.scheduled_date);
-    }
-    const firstDate = originalDateOf(currentSession, updateData.scheduled_date, statusAfter);
-    if (original_scheduled_date === undefined && firstDate) updateData.original_scheduled_date = firstDate;
-    if (status) updateData.status = status;
-    if (price !== undefined) {
-      const parsed = price === null ? null : parseFloat(price);
-      if (parsed !== null && !Number.isFinite(parsed)) {
-        return res.status(400).json(
-          errorResponse('Invalid price: must be a valid number')
-        );
-      }
-      updateData.price = parsed;
-      if (await isShownPrice(req, currentSession, parsed)) delete updateData.price;
-    }
-    if (therapist_commission !== undefined) {
-      const parsedComm = therapist_commission === null ? null : parseFloat(therapist_commission);
-      if (parsedComm !== null && !Number.isFinite(parsedComm)) {
-        return res.status(400).json(
-          errorResponse('Invalid commission: must be a valid number')
-        );
-      }
-      updateData.therapist_commission = parsedComm;
-    }
-    let move = null;
-    if (doctorChanged) {
-      // The amount set by hand was for the last therapist, also when the form sends it back as it
-      // was; the new one gets their own rate.
-      const before = Number(currentSession.therapist_commission) || 0;
-      if (before && (updateData.therapist_commission === undefined || Number(updateData.therapist_commission) === before)) {
-        updateData.therapist_commission = null;
-      }
-      // Mark as paid may settle it at this very moment (utils/settledSession.js).
-      try { move = await prepareMove(currentSession, psychologist_id); } catch (error) { await dropNewMeeting(); throw error; }
-      if (move.paid) { await dropNewMeeting(); return refusePaidOut(res, move.paid); }
-    }
-
-    // Update session. Some environments may not yet have optional Google Calendar
-    // columns in the sessions schema cache, so retry without them instead of failing
-    // the whole reschedule/update flow.
+    // Only the calendar fields, and only while the session is still as it was saved above: a client
+    // who cancelled during the calendar work is not booked again by it.
+    await freeOldTherapist();
     const sessionSelect = `
       *,
       psychologist:psychologists!sessions_psychologist_id_fkey(id, first_name, last_name, email, phone),
       client:clients(id, first_name, last_name, child_name, phone_number)
     `;
-    let updatedSession = null;
-    let updateError = null;
-
-    let retryData = { ...updateData };
-    // A status that goes by the stored one is saved only while that is still the stored one.
-    const goesByStatus = statusSeen || (!status && updateData.status !== undefined);
-    const whileStatusHolds = (query) => {
-      if (!goesByStatus) return query;
-      return currentSession.status == null ? query.is('status', null) : query.eq('status', currentSession.status);
-    };
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const table = supabaseAdmin.from('sessions');
-      const values = move ? { ...retryData, updated_at: move.stamp } : retryData;
-      // An update without a value changes nothing and answers no row, as if there were none: when
-      // only payment details were sent, the session is just read.
-      const saving = whileStatusHolds((Object.keys(values).length ? table.update(values) : table.select(sessionSelect)).eq('id', sessionId));
-      ({ data: updatedSession, error: updateError } = await (move ? move.onlyIfUnchanged(saving) : saving)
-        .select(sessionSelect)
-        .maybeSingle());
-
-      const isMissingSchemaColumn =
-        updateError &&
-        String(updateError.code || '') === 'PGRST204';
-
-      if (!isMissingSchemaColumn) break;
-
-      const msg = String(updateError.message || '');
-      const missingMatch = msg.match(/Could not find the '([^']+)' column/);
-      const missingColumn = missingMatch?.[1] || null;
-
-      if (!missingColumn || !Object.prototype.hasOwnProperty.call(retryData, missingColumn)) {
-        break;
+    const nowIs = { ...currentSession, ...updateData };
+    let overtaken = false;
+    const retryData = { ...calendarData };
+    while (Object.keys(retryData).length) {
+      // Some databases lack optional Google Calendar columns: written without them.
+      const { data: kept, error: calendarError } = await require('../utils/bookingGuard').stillAs(supabaseAdmin.from('sessions').update(retryData), nowIs).select('id');
+      const missing = String(calendarError?.code || '') === 'PGRST204'
+        && String(calendarError.message || '').match(/Could not find the '([^']+)' column/)?.[1];
+      if (missing && missing in retryData) {
+        console.warn(`[admin.updateSession] sessions schema missing optional column '${missing}'; retrying without it`);
+        delete retryData[missing];
+        continue;
       }
-
-      console.warn(`[admin.updateSession] sessions schema missing optional column '${missingColumn}'; retrying without it`);
-      delete retryData[missingColumn];
+      if (calendarError) console.error('Error saving the meeting of the session:', calendarError);
+      overtaken = !calendarError && !kept?.length;
+      break;
     }
-
-    if (!updatedSession) await dropNewMeeting();
-    if (updateError) {
-      console.error('Error updating session:', updateError);
-      return res.status(500).json(errorResponse('Failed to update session'));
+    const { data: updatedSession, error: readError } = await supabaseAdmin.from('sessions').select(sessionSelect).eq('id', sessionId).maybeSingle();
+    if (readError) {
+      console.error('Error reading the updated session:', readError);
+      return res.status(500).json(errorResponse('The session was saved, but could not be read again. Please refresh.'));
+    }
+    if (overtaken) {
+      if (!updatedSession || !LIVE_STATUSES.includes(String(updatedSession.status || '').toLowerCase())) await dropNewMeeting();
+      return fail(res, 409, 'This session was changed by someone else just after it was saved. Please refresh and look at it again.', 'SESSION_CHANGED');
     }
     if (!updatedSession) return refuseChanged(res);
-    if (move) await move.finish();
-    await freeOldTherapist();
 
     // One SESSION_UPDATED entry per admin session edit (story 12.1, requirement 6; AD-20):
     // the session, who (the request's user), and the fields changed. Notes, summaries and
@@ -4647,11 +4647,7 @@ const updateSession = async (req, res) => {
           const clientEmail = clientWithUser?.user && (Array.isArray(clientWithUser.user) ? clientWithUser.user?.[0]?.email : clientWithUser.user?.email);
 
           // Payment amount and package info for email
-          const { data: paymentRow } = await supabaseAdmin
-            .from('payments')
-            .select('id, amount, package_id')
-            .eq('session_id', sessionId)
-            .maybeSingle();
+          const { data: paymentRow } = await ownPayment(sessionId, 'id, amount, package_id, notes, created_at');
           let packageInfo = null;
           if (paymentRow?.package_id) {
             const { data: pkg } = await supabaseAdmin.from('packages').select('id, package_type, session_count').eq('id', paymentRow.package_id).single();
@@ -4861,7 +4857,8 @@ const getPsychologistAvailabilityForReschedule = async (req, res) => {
     // ?type=individual|couple cuts the free starts by session length (individual 50 min,
     // couple 80 min, 10-min break after each — utils/sessionSlots.js); ?excludeSessionId frees
     // the slot of the session being rescheduled. Times are IST.
-    const kind = ['couple', 'psychiatry_15', 'psychiatry_30'].includes(req.query.type) ? req.query.type : 'individual';
+    const { sessionKind, sessionMinutes } = require('../utils/sessionSlots');
+    const kind = sessionKind(req.query.type);
     const excludeSessionId = req.query.excludeSessionId || null;
 
     console.log(`📅 [ADMIN] Getting ${kind} availability for psychologist ${psychologistId} from ${startDate} to ${endDate}`);
@@ -4906,6 +4903,8 @@ const getPsychologistAvailabilityForReschedule = async (req, res) => {
 
       return res.json(
       successResponse({
+        type: kind,
+        sessionMinutes: sessionMinutes(kind),
         availability: formattedAvailability
       })
     );
@@ -4989,6 +4988,7 @@ const getRescheduleRequests = async (req, res) => {
           errorResponse('Failed to fetch session details for reschedule requests')
         );
       }
+      await require('../utils/attachSessionMinutes').attachSessionMinutes(sessions || []);
       (sessions || []).forEach(s => { sessionMap[s.id] = s; });
     }
 
@@ -5044,6 +5044,8 @@ const getPsychologistCalendarEvents = async (req, res) => {
         scheduled_time,
         status,
         session_type,
+        duration_minutes,
+        package:packages(package_type),
         client:clients(
           first_name,
           last_name,
@@ -5111,28 +5113,20 @@ const getPsychologistCalendarEvents = async (req, res) => {
       }
     }
 
-    // Format internal sessions as events
+    // Format internal sessions as events: India time with its offset, at the length that was booked
+    const { sessionStart } = require('../utils/sessionCancel');
+    const istStamp = (d) => new Date(d.getTime() + 330 * 60000).toISOString().replace(/\.\d{3}Z$/, '+05:30');
+    const lengthOf = (s) => bookedMinutes({ packageType: s.package?.package_type, sessionType: s.session_type, durationMinutes: s.duration_minutes });
     const internalEvents = internalSessions?.map(session => ({
       id: `internal-${session.scheduled_date}-${session.scheduled_time}`,
       summary: session.client ? 
         `Session with ${session.client.first_name} ${session.client.last_name}${session.client.child_name ? ` (${session.client.child_name})` : ''}` :
         'Session',
       start: {
-        dateTime: `${session.scheduled_date}T${session.scheduled_time}:00`
+        dateTime: istStamp(sessionStart(session))
       },
       end: {
-        dateTime: (() => {
-          // Calculate end time by adding 50 minutes to start time
-          const startDateTime = new Date(`${session.scheduled_date}T${session.scheduled_time}:00`);
-          const endDateTime = new Date(startDateTime.getTime() + 50 * 60 * 1000); // Add 50 minutes
-          // Format back to ISO string format (YYYY-MM-DDTHH:MM:SS)
-          const year = endDateTime.getFullYear();
-          const month = String(endDateTime.getMonth() + 1).padStart(2, '0');
-          const day = String(endDateTime.getDate()).padStart(2, '0');
-          const hours = String(endDateTime.getHours()).padStart(2, '0');
-          const minutes = String(endDateTime.getMinutes()).padStart(2, '0');
-          return `${year}-${month}-${day}T${hours}:${minutes}:00`;
-        })()
+        dateTime: istStamp(new Date(sessionStart(session).getTime() + lengthOf(session) * 60000))
       },
       status: session.status,
       session_type: session.session_type,
@@ -5181,40 +5175,7 @@ const bookPackageNextSession = async (req, res) => {
     // Which purchase? The one the clicked session belongs to (package_group_id = purchase id);
     // otherwise the client's oldest purchase of this plan that still has a free slot. (A
     // .maybeSingle() on client + plan errored as soon as a client bought the plan twice.)
-    const PURCHASE_FIELDS = `
-        id,
-        client_id,
-        package_id,
-        remaining_sessions,
-        purchased_at,
-        created_at,
-        package:packages(id, package_type, session_count, psychologist_id)
-      `;
-    let clientPackage = null;
-    if (package_group_id) {
-      const { data } = await supabaseAdmin.from('client_packages').select(PURCHASE_FIELDS)
-        .eq('id', package_group_id).eq('client_id', client_id).maybeSingle();
-      clientPackage = data || null;
-    }
-    if (!clientPackage) {
-      const { purchase } = await findOpenPurchase(client_id, package_id);
-      if (purchase) {
-        const { data } = await supabaseAdmin.from('client_packages').select(PURCHASE_FIELDS).eq('id', purchase.id).maybeSingle();
-        clientPackage = data || null;
-      }
-    }
-
-    // Fallback: a purchase not marked active (legacy/inconsistent data) — oldest first.
-    if (!clientPackage) {
-      const { data: fallback } = await supabaseAdmin
-        .from('client_packages')
-        .select(PURCHASE_FIELDS)
-        .eq('client_id', client_id)
-        .eq('package_id', package_id)
-        .order('created_at', { ascending: true })
-        .limit(1);
-      if (fallback && fallback[0]) clientPackage = fallback[0];
-    }
+    let clientPackage = await purchaseToBookNext({ clientId: client_id, packageId: package_id, groupId: package_group_id });
 
     // Fallback: if still no client_packages, derive from packages + sessions and create record
     if (!clientPackage) {
@@ -5232,15 +5193,16 @@ const bookPackageNextSession = async (req, res) => {
 
       const { data: packageSessionsCheck } = await supabaseAdmin
         .from('sessions')
-        .select('id, status')
+        .select(PLACE_COLUMNS)
         .eq('package_id', package_id)
         .eq('client_id', client_id);
 
+      // A cancelled one with a refund open or sent uses its place too (story 5.8).
       let completedCheck = 0;
       let bookedCheck = 0;
-      (packageSessionsCheck || []).forEach(s => {
+      (await withPlaces(packageSessionsCheck)).forEach(s => {
         if (s.status === 'completed') completedCheck++;
-        else if (s.status !== 'cancelled' && s.status !== 'no_show' && s.status !== 'noshow') bookedCheck++;
+        else if (s.uses_place) bookedCheck++;
       });
       const totalCheck = deriveSessionCount(pkgRow);
       const remainingCheck = Math.max(totalCheck - completedCheck - bookedCheck, 0);
@@ -5311,12 +5273,12 @@ const bookPackageNextSession = async (req, res) => {
     const purchaseGroupId = clientPackage.id;
     let { data: packageSessions } = await supabaseAdmin
       .from('sessions')
-      .select('id, status, package_group_id, scheduled_date, scheduled_time, session_type')
+      .select(`${PLACE_COLUMNS}, package_group_id, package_session_number, scheduled_date, scheduled_time, session_type`)
       .eq('package_group_id', purchaseGroupId);
     if (!packageSessions || packageSessions.length === 0) {
       const { data: ungrouped } = await supabaseAdmin
         .from('sessions')
-        .select('id, status, package_group_id, scheduled_date, scheduled_time, session_type')
+        .select(`${PLACE_COLUMNS}, package_group_id, package_session_number, scheduled_date, scheduled_time, session_type`)
         .eq('package_id', clientPackage.package.id)
         .eq('client_id', client_id)
         .is('package_group_id', null)
@@ -5333,12 +5295,11 @@ const bookPackageNextSession = async (req, res) => {
 
     let completedCount = 0;
     let bookedCount = 0;
-    if (Array.isArray(packageSessions)) {
-      packageSessions.forEach(s => {
-        if (s.status === 'completed') completedCount++;
-        else if (!['cancelled', 'canceled', 'no_show', 'noshow'].includes(s.status)) bookedCount++;
-      });
-    }
+    packageSessions = await withPlaces(packageSessions);
+    packageSessions.forEach(s => {
+      if (s.status === 'completed') completedCount++;
+      else if (s.uses_place) bookedCount++;
+    });
     const remainingToBook = Math.max(totalSessionsCount - completedCount - bookedCount, 0);
     if (remainingToBook <= 0) {
       return res.status(400).json(
@@ -5351,16 +5312,13 @@ const bookPackageNextSession = async (req, res) => {
 
     const formattedDate = formatDate(scheduled_date);
     const formattedTime = formatTime(scheduled_time);
+    const nextDuration = parseInt(req.body.duration_minutes, 10);
     let existingSlotSessions;
     try {
       // Measured at the real length: the admin's chosen duration, else the package's
       // (individual 50 min, couple 80 min), plus the 10-min break.
-      const { sessionLengthMinutes } = require('../utils/sessionSlots');
       existingSlotSessions = await findSlotConflicts(psychologistId, formattedDate, formattedTime, {
-        minutes: sessionLengthMinutes({
-          packageType: clientPackage.package?.package_type,
-          durationMinutes: req.body.duration_minutes
-        })
+        minutes: nextSessionMinutes(clientPackage.package?.package_type, packageSessions, nextDuration)
       });
     } catch (conflictErr) {
       console.error('[bookPackageNextSession] Slot conflict lookup failed:', conflictErr.message);
@@ -5371,21 +5329,19 @@ const bookPackageNextSession = async (req, res) => {
 
     if (existingSlotSessions.length) {
       return res.status(409).json(
-        errorResponse(slotConflictMessage(existingSlotSessions))
+        Object.assign(errorResponse(slotConflictMessage(existingSlotSessions)), { code: 'SLOT_TAKEN' })
       );
     }
 
-    // Next session number = all existing non-cancelled sessions in this package + 1.
-    // (completedCount + bookedCount were computed above from packageSessions.)
-    const nextSessionNumber = completedCount + bookedCount + 1;
+    // The place it takes in the package: the lowest one no other session uses.
+    const nextSessionNumber = freeNumber(packageSessions, totalSessionsCount);
     const packageType = String(clientPackage.package?.package_type || '').toLowerCase();
     // A package's follow-up takes the type of the sessions already in it (story 12.1,
     // requirement 5; production 3735dd5). Typing it from packages.package_type alone made the
     // follow-ups of a Wix-era couple package typed `package` individual package sessions, and
     // the commission (computeSessionDoctorWallet reads session_type) paid the package rate.
     // No stored row is changed (the data fix for old rows is held, H2).
-    const siblingIsCouple = (packageSessions || []).some((row) => /couple|cpl/i.test(String(row?.session_type || '')));
-    const isCouplePackage = packageType.includes('couple') || siblingIsCouple;
+    const isCouplePackage = packageType.includes('couple') || nextSessionType(packageType, packageSessions) === 'couple';
     const sessionTypeForPackage = isCouplePackage ? 'couple' : 'package';
 
     const fallbackMeetLink = 'https://meet.google.com/new?hs=122&authuser=0';
@@ -5409,17 +5365,23 @@ const bookPackageNextSession = async (req, res) => {
       google_calendar_link: null,
       price: 0,
       original_scheduled_date: formattedDate,
+      ...(nextDuration > 0 ? { duration_minutes: nextDuration } : {}),
       // booking_created_at MUST be set — the admin sessions list filters the "All" tab by this
       // column, and a NULL value would silently hide the row from the bookings page.
       booking_created_at: nowIso,
     };
 
-    const { data: session, error: sessionError } = await insertSessionRow(sessionData, { source: 'bookPackageNextSession' });
+    const { data: session, error: sessionError } = await insertSessionRow(sessionData, {
+      source: 'bookPackageNextSession',
+      place: { group: purchaseGroupId, total: totalSessionsCount },
+    });
 
     if (sessionError) {
+      if (sessionError.code === 'PACKAGE_REFUNDED') return fail(res, 409, require('../utils/bookingGuard').PACKAGE_REFUNDED, 'PACKAGE_REFUNDED');
+      if (sessionError.code === 'NO_PLACE') return res.status(400).json(errorResponse('No remaining sessions in this package'));
       if (sessionError.code === '23505' || sessionError.message?.includes('unique') || sessionError.message?.includes('duplicate')) {
         return res.status(409).json(
-          errorResponse('This time slot was just booked by another user. Please select another time.')
+          Object.assign(errorResponse('This time slot was just booked by another user. Please select another time.'), { code: 'SLOT_TAKEN' })
         );
       }
       return res.status(500).json(
@@ -5429,7 +5391,7 @@ const bookPackageNextSession = async (req, res) => {
 
     const totalSessions = deriveSessionCount(clientPackage);
     // Remaining = package size − this purchase's live sessions (now including the new one).
-    const updatedRemaining = Math.max(totalSessions - nextSessionNumber, 0);
+    const updatedRemaining = Math.max(totalSessions - completedCount - bookedCount - 1, 0);
 
     await supabaseAdmin
       .from('client_packages')
@@ -5468,7 +5430,7 @@ const bookPackageNextSession = async (req, res) => {
           .single();
 
         const clientEmail = Array.isArray(clientDetails?.user) ? clientDetails?.user?.[0]?.email : clientDetails?.user?.email;
-        const nextPkgMeetMinutes = getMeetEventDurationMinutes(clientPackage.package?.package_type);
+        const nextPkgMeetMinutes = await minutesOf(session);
         const clientName = getClientDisplayName(clientDetails, 'Client');
         const psychologistName = getPsychologistDisplayName(psychologistDetails);
         const meetSessionData = {
@@ -5582,11 +5544,14 @@ const getPackagesWithRemainingSessions = async (req, res) => {
     //  • Linked to a real packages-table entry (package_id IS NOT NULL), or
     //  • Grouped package sessions with no packages-table row (admin manual packages),
     //    identified by session_type='package' with session_count > 1
-    const { data: sessions } = await supabaseAdmin
+    // All of them, and never a part: a missing one would show a wrong length and a wrong count.
+    const { fetchAll, fetchAllByIds } = require('../utils/fetchAll');
+    const sessions = await fetchAll(() => supabaseAdmin
       .from('sessions')
-      .select('id, client_id, psychologist_id, package_id, package_group_id, session_type, session_count, status, scheduled_date, scheduled_time, price')
+      .select('id, client_id, psychologist_id, package_id, package_group_id, session_type, session_count, status, package_cancel_rule, scheduled_date, scheduled_time, price')
       .or('package_id.not.is.null,session_type.eq.package')
-      .neq('session_type', 'free_assessment');
+      .neq('session_type', 'free_assessment')
+      .order('id'));
 
     if (!sessions || sessions.length === 0) {
       return res.json(successResponse({ packages: [] }));
@@ -5626,31 +5591,44 @@ const getPackagesWithRemainingSessions = async (req, res) => {
     const packageIds = [...new Set(Object.values(byKey).filter(p => p.kind === 'real').map(p => p.package_id))];
     let packagesMap = {};
     if (packageIds.length > 0) {
-      const { data: packages } = await supabaseAdmin
+      const packages = await fetchAllByIds(packageIds, (part) => supabaseAdmin
         .from('packages')
         .select('id, name, package_type, session_count, psychologist_id, price')
-        .in('id', packageIds);
-      packagesMap = (packages || []).reduce((acc, p) => { acc[p.id] = p; return acc; }, {});
+        .in('id', part).order('id'));
+      packagesMap = packages.reduce((acc, p) => { acc[p.id] = p; return acc; }, {});
     }
     // Reference for later — also used in psychIds collection below
     const packages = Object.values(packagesMap);
 
     const clientIds = [...new Set(Object.values(byKey).map(p => p.client_id))];
-    const { data: clients } = await supabaseAdmin
+    const clients = await fetchAllByIds(clientIds, (part) => supabaseAdmin
       .from('clients')
       .select('id, first_name, last_name, child_name')
-      .in('id', clientIds);
-    const clientsMap = (clients || []).reduce((acc, c) => { acc[c.id] = c; return acc; }, {});
+      .in('id', part).order('id'));
+    const clientsMap = clients.reduce((acc, c) => { acc[c.id] = c; return acc; }, {});
 
     const psychIds = [...new Set([...Object.values(byKey).map(p => p.psychologist_id), ...(packages || []).map(p => p.psychologist_id)].filter(Boolean))];
-    const { data: psychologists } = await supabaseAdmin
+    const psychologists = await fetchAllByIds(psychIds, (part) => supabaseAdmin
       .from('psychologists')
       .select('id, first_name, last_name')
-      .in('id', psychIds);
-    const psychologistsMap = (psychologists || []).reduce((acc, p) => { acc[p.id] = p; return acc; }, {});
+      .in('id', part).order('id'));
+    const psychologistsMap = psychologists.reduce((acc, p) => { acc[p.id] = p; return acc; }, {});
 
     const bookedStatuses = ['booked', 'scheduled', 'reschedule_requested', 'rescheduled'];
 
+    // The length of each row's next session, by the sessions of the purchase that Book next adds to.
+    // The client bought this plan twice, and not the same: the one with a session left decides.
+    for (const entry of Object.values(byKey)) {
+      const type = entry.kind === 'real' ? packagesMap[entry.package_id]?.package_type : null;
+      entry.minutes = nextSessionMinutes(type, entry.sessions);
+      if (entry.kind !== 'real' || !packagesMap[entry.package_id]) continue;
+      const groups = [...new Set(entry.sessions.map((s) => s.package_group_id || null))];
+      if (groups.length < 2 || new Set(groups.map((g) => nextSessionMinutes(type, entry.sessions.filter((s) => (s.package_group_id || null) === g)))).size < 2) continue;
+      const purchase = await purchaseToBookNext({ clientId: entry.client_id, packageId: entry.package_id });
+      if (purchase) entry.minutes = nextSessionMinutes(type, sessionsOf(purchase, entry.sessions));
+    }
+
+    const placed = new Map((await withPlaces(sessions)).map((s) => [s.id, s.uses_place])); // a refunded place is not free
     const result = [];
     Object.values(byKey).forEach(entry => {
       // Resolve package metadata — a real package looks it up; grouped entries synthesize one
@@ -5666,7 +5644,7 @@ const getPackagesWithRemainingSessions = async (req, res) => {
       const upcomingSessions = [];
       entry.sessions.forEach(s => {
         if (s.status === 'completed') completed++;
-        else if (s.status !== 'cancelled' && s.status !== 'no_show' && s.status !== 'noshow') booked++;
+        else if (placed.get(s.id)) booked++;
         if (bookedStatuses.includes(s.status) && s.scheduled_date && s.scheduled_time) {
           upcomingSessions.push({
             id: s.id,
@@ -5708,6 +5686,7 @@ const getPackagesWithRemainingSessions = async (req, res) => {
             remaining_sessions: remaining,
             can_book_next: canBookNext
           },
+          session_minutes: entry.minutes, // of the next session, unless staff type one
           upcoming_sessions: upcomingSessions
         });
       } else {
@@ -5731,6 +5710,7 @@ const getPackagesWithRemainingSessions = async (req, res) => {
             can_book_next: canBookNext,
             source: 'grouped'
           },
+          session_minutes: entry.minutes, // of the next session, unless staff type one
           upcoming_sessions: upcomingSessions
         });
       }

@@ -9,6 +9,7 @@ jest.mock('../config/supabase', () => require('./support/pagedDatabase.cjs').moc
 jest.mock('razorpay', () => jest.fn(() => ({ orders: { create: jest.fn() }, payments: { fetch: jest.fn() } })));
 jest.mock('../utils/sessionSlots', () => ({ ...jest.requireActual('../utils/sessionSlots'), findOverlaps: jest.fn(async () => []) }));
 const mockTold = [];
+const mockWhile = {}; // { name, what }: something that happens during that call
 jest.mock('../utils/emailService', () => mockListen('email'));
 jest.mock('../utils/interaktService', () => mockListen('whatsapp'));
 jest.mock('../utils/availabilityCalendarService', () => mockListen('availability'));
@@ -20,7 +21,7 @@ jest.mock('../utils/auditLogger', () => ({ logAction: jest.fn(async () => {}), l
 /** A module whose every function notes that it was called. */
 function mockListen(who, answers = {}) {
   return new Proxy({}, {
-    get: (_, name) => (name === 'then' || name === '__esModule' || typeof name === 'symbol' ? undefined : async (...args) => { mockTold.push([`${who} ${name}`, ...args]); return answers[name] || { success: true }; }),
+    get: (_, name) => (name === 'then' || name === '__esModule' || typeof name === 'symbol' ? undefined : async (...args) => { mockTold.push([`${who} ${name}`, ...args]); if (mockWhile.name === name) mockWhile.what(); return answers[name] || { success: true }; }),
   });
 }
 const journey = require('./support/journeyApp.cjs');
@@ -113,7 +114,7 @@ describe.each(ADDRESSES)('PUT %s/sessions/:id, a date or time without a status',
   test('cancelled in the same save as its date: no message that it was moved', async () => {
     expect((await edit(at, LATER, { status: 'cancelled', scheduled_date: '2026-12-29' })).status).toBe(200);
     expect(row(LATER)).toMatchObject({ status: 'cancelled', reminder_sent: true });
-    expect(told()).toEqual([]);
+    expect(told()).toEqual(['availability restoreAvailabilitySlot']); // only the therapist's hours
   });
 
   test.each(['booked', 'scheduled', 'confirmed', 'reschedule_requested', 'rescheduled'])('%s: becomes rescheduled and everyone hears of it, as before', async (status) => {
@@ -245,13 +246,11 @@ describe.each(ADDRESSES)('PUT %s/sessions/:id, status_was', (at) => {
   /** Do `what` just before the session is saved. */
   const justBeforeTheSave = (what) => {
     const { supabaseAdmin } = require('../config/supabase');
-    const from = supabaseAdmin.from;
+    const rpc = supabaseAdmin.rpc;
     let done = false;
-    const spy = jest.spyOn(supabaseAdmin, 'from').mockImplementation((name) => {
-      const q = from(name);
-      const update = q.update;
-      q.update = (...a) => { if (name === 'sessions' && !done) { done = true; what(); } return update(...a); };
-      return q;
+    const spy = jest.spyOn(supabaseAdmin, 'rpc').mockImplementation(async (fn, args) => {
+      if (!done && ['change_session', 'claim_therapist_time'].includes(fn)) { done = true; what(); }
+      return rpc(fn, args);
     });
     return () => spy.mockRestore();
   };
@@ -275,23 +274,21 @@ describe.each(ADDRESSES)('PUT %s/sessions/:id, status_was', (at) => {
     ['with status_was', { status: 'rescheduled', status_was: 'booked', scheduled_date: '2026-12-29' }],
     ['with a status that koott-b made itself', { scheduled_date: '2026-12-29' }],
     ['with another therapist', { status: 'booked', status_was: 'booked', psychologist_id: INDU }],
-  ])('cancelled at the moment of saving, %s: 409, and the calendar is put back', async (_name, body) => {
+  ])('cancelled at the moment of saving, %s: 409, and the calendar was never touched', async (_name, body) => {
     const restore = justBeforeTheSave(() => { row(LATER).status = 'cancelled'; });
     expect(await edit(at, LATER, body)).toMatchObject(CHANGED);
     restore();
     expect(row(LATER)).toMatchObject({ status: 'cancelled', scheduled_date: '2026-12-28', psychologist_id: GAURI, price: 1000 });
-    const calendar = mockTold.filter(([what]) => what.startsWith('meet ')).map(([what, event, more]) => [what, event?.startDate || event, more?.startDate, more?.startTime]);
-    if (body.psychologist_id) expect(calendar).toEqual([['meet generateSessionMeetLink', '2026-12-28', undefined, undefined], ['meet deleteCalendarEvent', 'evt_new', undefined, undefined]]);
-    else expect(calendar.map((c) => c.slice(0, 3))).toEqual([['meet updateCalendarEvent', 'evt_old', '2026-12-29'], ['meet updateCalendarEvent', 'evt_old', '2026-12-28']]);
-    expect(told().filter((t) => /email|whatsapp/.test(t))).toEqual([]);
+    expect(told()).toEqual([]);
   });
 
-  test('a meeting that had to be made anew is taken away again', async () => {
+  test('cancelled while its calendar is being changed: 409, it stays cancelled, and a meeting made anew is taken away', async () => {
     row(LATER).google_calendar_event_id = null;
-    const restore = justBeforeTheSave(() => { row(LATER).status = 'cancelled'; });
+    Object.assign(mockWhile, { name: 'generateSessionMeetLink', what: () => { row(LATER).status = 'cancelled'; } });
     expect(await edit(at, LATER, { scheduled_date: '2026-12-29' })).toMatchObject(CHANGED);
-    restore();
-    expect(told()).toEqual(['meet generateSessionMeetLink', 'meet deleteCalendarEvent']);
+    delete mockWhile.name;
+    expect(row(LATER)).toMatchObject({ status: 'cancelled', google_calendar_event_id: null });
+    expect(told().filter((t) => !t.startsWith('availability'))).toEqual(['meet generateSessionMeetLink', 'meet deleteCalendarEvent']);
   });
 });
 

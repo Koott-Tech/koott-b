@@ -4,7 +4,7 @@ const { supabaseAdmin } = require('../config/supabase');
 const { istWallTime } = require('../utils/istDate');
 const meetLinkService = require('../utils/meetLinkService');
 const { addMinutesToTime } = require('../utils/helpers');
-const { resolveSessionDurationMinutes } = require('../utils/sessionMeetDuration');
+const { minutesOf } = require('../utils/bookingGuard');
 const {
   buildKoottSessionDescription,
   buildKoottSessionTitle,
@@ -92,10 +92,7 @@ async function regenerateSessionMeet(sessionId) {
   const clientEmail = cu?.email || clientDetails.email || null;
   const clientPhone = clientDetails.phone_number || null;
 
-  const typeDefaults = { couple: 80, assessment: 30, discovery: 30, individual: 50 };
-  const meetDurationMinutes = typeDefaults[session.session_type]
-    || resolveSessionDurationMinutes({ packageInfo: session.package_id ? { packageType: session.session_type } : null })
-    || 50;
+  const meetDurationMinutes = await minutesOf(session);
   const endTime = addMinutesToTime(session.scheduled_time || '00:00', meetDurationMinutes);
   const oauthEmail = psychologistDetails.google_calendar_credentials?.oauth_email || null;
 

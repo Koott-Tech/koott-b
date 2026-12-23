@@ -5,7 +5,7 @@
 
 const { supabaseAdmin } = require('../config/supabase');
 const userInteractionLogger = require('../utils/userInteractionLogger');
-const { getMeetEventDurationMinutes, formatDurationHuman } = require('../utils/sessionMeetDuration');
+const { bookedMinutes, formatDurationHuman } = require('../utils/sessionMeetDuration');
 
 /**
  * Generate receipt PDF and store receipt details in database (without storing PDF file)
@@ -69,7 +69,7 @@ const generateAndStoreReceipt = async (sessionData, paymentData, clientData, psy
           }
           packageName = packageData.name || null;
           packageType = packageData.package_type || null;
-          durationMinutes = getMeetEventDurationMinutes(packageType);
+          durationMinutes = bookedMinutes({ packageType, sessionType: sessionData?.session_type, durationMinutes: sessionData?.duration_minutes });
           const dur = formatDurationHuman(durationMinutes);
           if (dur) {
             sessionDurationLabel = `${dur} per session`;
@@ -106,7 +106,7 @@ const generateAndStoreReceipt = async (sessionData, paymentData, clientData, psy
       }
     } else {
       console.log('ℹ️ Not a package, using default session count: 1');
-      durationMinutes = getMeetEventDurationMinutes(null);
+      durationMinutes = bookedMinutes({ sessionType: sessionData?.session_type, durationMinutes: sessionData?.duration_minutes });
       const dur = formatDurationHuman(durationMinutes);
       if (dur) {
         sessionDurationLabel = dur;

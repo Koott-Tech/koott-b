@@ -130,7 +130,7 @@ describe('client refund request: PUT /api/clients/sessions/:id/cancel', () => {
   it('when Razorpay refuses, the request is left for Operations and still listed for the client', async () => {
     seedPaidSession({ days: 5 });
     capturedAtRazorpay();
-    mockRzp.payments.refund.mockRejectedValue({ error: { description: 'Refund failed (test)' } });
+    mockRzp.payments.refund.mockRejectedValue({ statusCode: 400, error: { description: 'Refund failed (test)' } });
 
     const res = await asClient(request(app).put(`/api/clients/sessions/${SESSION}/cancel`)).send({});
 
@@ -177,7 +177,7 @@ describe('a cancelled session leaves "upcoming": GET /api/clients/sessions?statu
   it('refund left for Operations: the session says "canceled" and is gone too', async () => {
     seedPaidSession({ days: 5 });
     capturedAtRazorpay();
-    mockRzp.payments.refund.mockRejectedValue({ error: { description: 'Refund failed (test)' } });
+    mockRzp.payments.refund.mockRejectedValue({ statusCode: 400, error: { description: 'Refund failed (test)' } });
     expect(await upcomingIds()).toContain(SESSION);
 
     await asClient(request(app).put(`/api/clients/sessions/${SESSION}/cancel`)).send({});
@@ -205,7 +205,7 @@ describe('refund approve: POST /api/refunds/:id/refund (Operations)', () => {
     expect(res.body.data.refund).toEqual({ id: 'rfnd_E2E000001', status: 'processed', amount: 1500 });
     const call = mockRzp.payments.refund.mock.calls[0];
     expect(call[0]).toBe(RZP_PAY);
-    expect(call[1]).toMatchObject({ amount: 150000, notes: { refund_request_id: REQUEST, session_id: SESSION, approved_by: `user:${IDS.ops}` } });
+    expect(call[1]).toMatchObject({ amount: 150000, notes: { refund_request_id: REQUEST, session_id: SESSION } });
     expect(fake.rows('refund_requests')[0]).toMatchObject({ status: 'refunded', decided_by: IDS.ops, decision_note: 'Approved (test)' });
     expect(fake.rows('payments')[0].status).toBe('refunded');
     expect(fake.rows('sessions')[0].status).toBe('refunded');

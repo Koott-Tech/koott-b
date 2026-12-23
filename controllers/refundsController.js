@@ -16,8 +16,17 @@
  *   POST /api/refunds/:id/cancel-only { note }   (cancel requests only)
  *   POST /api/refunds/:id/reject    { note }     (refund: no refund · cancel request: keep the session)
  *   POST /api/refunds/:id/manual    { amount, note } refunded outside Razorpay
+ *   POST /api/refunds/:id/check     { notSent, note } a refund Razorpay gave no answer about
+ *                                   (`unclear` in the list): looks again; see check() below
  *
  * executeRefund is also used for the automatic refund when a client cancels 24 h+ ahead.
+ *
+ * All refunds of one payment together never pass what was paid (story 5.8, criterion 3). Every
+ * refund here, by hand too, is claimed in the database first (0063, claim_refund): it takes the
+ * payments one at a time and adds up what was sent, is on its way, was given by hand, and what
+ * Razorpay itself lists (refunds made in its dashboard). A refund that failed does not count.
+ * A refund that Razorpay gave no answer about counts, and is settled from its list
+ * (utils/razorpayRefunds.js): code REFUND_UNKNOWN until then.
  */
 const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
@@ -25,6 +34,7 @@ const { personOf, UUID_RE } = require('../utils/staffRoles');
 const { key, namesFor, isMissingTable } = require('../utils/people');
 const { rupees } = require('../utils/refunds');
 const { cancelSessionCore, LIVE } = require('../utils/sessionCancel');
+const { refundsAtRazorpay, isClearNo, sendRefund, settle, settleFromList, isUnclear, isSlotRefund, mayGoByItself, notReached, financeTask, seen, NOT_SENT_HOURS } = require('../utils/razorpayRefunds');
 
 const NOT_READY = 'Refund requests need backend/supabase/RUN_PENDING_0023.sql to be run in Supabase.';
 const ok = (res, data, status = 200) => res.status(status).json({ success: true, data });
@@ -36,6 +46,9 @@ const handle = (res, e, what) => {
   return fail(res, 500, `Could not ${what}.`);
 };
 const ATTENTION = ['pending', 'failed'];
+const NOT_SENT_MS = NOT_SENT_HOURS * 3600 * 1000;
+const UNKNOWN = 'REFUND_UNKNOWN';
+const UNKNOWN_TEXT = 'Razorpay has not said whether this refund went through. It is checked by itself every few minutes, and is not sent again until that is known.';
 const clientRef = (id) => (id ? `K-${String(id).replace(/-/g, '').slice(0, 6).toUpperCase()}` : null);
 // The one HTML escaper (story 12.2, requirement 5).
 const { escapeHtml: esc } = require('../utils/escapeHtml');
@@ -57,7 +70,10 @@ async function count(req, res) {
     // Not a HEAD request: on a missing table HEAD answers 204 with no error (the badge would say 0).
     const { count: n, error } = await supabaseAdmin.from('refund_requests').select('id', { count: 'exact' }).in('status', ATTENTION).limit(1);
     if (error) return handle(res, error, 'count refund requests');
-    return ok(res, { open: n || 0 });
+    const { count: unclear, error: unclearError } = await supabaseAdmin.from('refund_requests').select('id', { count: 'exact' })
+      .eq('status', 'processing').eq('razorpay_status', 'unknown').limit(1);
+    if (unclearError) return handle(res, unclearError, 'count refund requests');
+    return ok(res, { open: (n || 0) + (unclear || 0) });
   } catch (e) {
     return handle(res, e, 'count refund requests');
   }
@@ -100,6 +116,13 @@ async function list(req, res) {
           therapistName: nm(P.get(r.psychologist_id)),
           session: s ? { date: s.scheduled_date, time: String(s.scheduled_time || '').slice(0, 5), type: s.session_type, status: s.status, cancelledAt: s.updated_at } : null,
           payment: pay ? { amount: Number(pay.amount) || 0, status: pay.status, method: pay.payment_method, paidAt: pay.created_at, orderId: pay.razorpay_order_id } : null,
+          // Razorpay gave no answer: it is looked up by itself, or with Check.
+          unclear: isUnclear(r),
+          razorpay_refund_id: r.razorpay_refund_id ?? null, // null while it is being sent, and without one
+          // From when a person may say that Razorpay does not have it (check, notSent).
+          notSentFrom: isUnclear(r) && r.decided_at ? new Date(new Date(r.decided_at).getTime() + NOT_SENT_MS).toISOString() : null,
+          // After that, the only amount it can be sent again with.
+          fixedAmount: r.razorpay_status === 'not_sent' && ATTENTION.includes(r.status) && Number(r.amount_refunded) > 0 ? Number(r.amount_refunded) : null,
           requestedBy: ['client', 'client_request'].includes(r.source) ? 'The client' : r.source === 'system' ? 'Found automatically'
             : people[key(r.requested_by_type, r.requested_by_id)]?.name || 'Staff',
           decidedBy: r.decided_by ? people[key('user', r.decided_by)]?.name || null : (r.decision_note && r.status === 'refunded' ? 'Automatic (24 h+ before the session)' : null),
@@ -112,69 +135,153 @@ async function list(req, res) {
   }
 }
 
-/** Mark the payment and the session refunded once Razorpay has the money going back. */
-async function markRefunded(reqRow, full) {
+const NEEDS_STAFF = { ok: false, status: 409, message: 'Staff decide about this refund; it is not sent by itself.' };
+
+/**
+ * Take the right to refund `amount` for this request (0063, claim_refund). Two at the same
+ * moment, in the API or the worker, take turns on the payment.
+ * @returns {{ ok: true, request: object } | { ok: false, status: number, message: string }}
+ */
+async function claimRefund(r, { amount, byHand, outside, decidedBy, note }) {
+  const { data, error } = await supabaseAdmin.rpc('claim_refund', {
+    p_request_id: r.id, p_amount: amount, p_by_hand: byHand, p_outside: outside, p_decided_by: decidedBy, p_note: note,
+  });
+  if (error) throw error;
+  if (data?.ok) return data;
+  if (data?.reason === 'too_much') return { ok: false, status: 400, message: `Only ${inr(data.left)} of this payment is left to refund.` };
+  if (data?.reason === 'session_live') return { ok: false, status: 409, message: 'This session is booked again or has taken place, so it is not refunded here. Cancel it first, or close this request.' };
+  if (data?.reason === 'needs_staff') return NEEDS_STAFF;
+  if (data?.reason === 'status') {
+    return { ok: false, status: 409, message: data.status === 'refunded' ? 'This was already refunded.' : 'Someone else is refunding this right now.' };
+  }
+  throw new Error('claim_refund gave no answer (migration 0063)');
+}
+
+/**
+ * The payment reads "refunded" from when Razorpay has taken the refund of all of it, as before
+ * story 5.8 (its notice that the money arrived can take days), and not while a part is still here.
+ */
+const taken = (x) => x.status === 'refunded' || (x.status === 'processing' && Boolean(x.razorpay_refund_id));
+async function markPaymentIfAllBack(reqRow, outside = [], allBackAtRazorpay = false) {
+  if (!reqRow.payment_id) return;
+  const [{ data: payment, error }, { data: sent, error: sentError }] = await Promise.all([
+    supabaseAdmin.from('payments').select('id, amount, status').eq('id', reqRow.payment_id).maybeSingle(),
+    supabaseAdmin.from('refund_requests').select('id, status, amount_refunded, razorpay_refund_id').eq('payment_id', reqRow.payment_id),
+  ]);
+  if (error || sentError || !payment || payment.status === 'refunded') return;
+  const rows = (sent || []).filter(taken);
+  // Refunds Razorpay lists that no finished request stands for: made in its dashboard.
+  const extra = outside.filter((x) => x.status !== 'failed'
+    && !(sent || []).some((y) => y.razorpay_refund_id === x.id || y.id === x.request_id));
+  const back = [...rows.map((x) => Number(x.amount_refunded) || 0), ...extra.map((x) => x.amount)].reduce((a, b) => a + b, 0);
+  const allBack = back >= Number(payment.amount) - 0.001
+    || (allBackAtRazorpay && !(sent || []).some((x) => x.status === 'processing' && !taken(x)));
+  if (!(Number(payment.amount) > 0) || !allBack) return;
+  await supabaseAdmin.from('payments').update({ status: 'refunded', updated_at: new Date().toISOString() }).eq('id', payment.id);
+}
+
+/**
+ * The time was taken, and some of the money already went back in Razorpay's own dashboard: nothing
+ * more is sent by itself. Staff see the request as failed, with what is left; when nothing is left,
+ * it is closed and the payment is refunded.
+ */
+async function lessLeft(r, left) {
   const now = new Date().toISOString();
-  if (reqRow.payment_id && full) {
-    await supabaseAdmin.from('payments').update({ status: 'refunded', updated_at: now }).eq('id', reqRow.payment_id).then(() => {}, () => {});
+  const all = !(left > 0);
+  const { error } = await supabaseAdmin.from('refund_requests').update(all
+    ? { status: 'rejected', decided_at: now, updated_at: now, decision_note: 'The whole payment was already sent back in Razorpay.' }
+    : { status: 'failed', amount_suggested: rupees(left), updated_at: now, failure_reason: `${inr(rupees(Number(r.amount_paid) - left))} of this payment was already sent back in Razorpay, so ${inr(left)} is left. Please check it, then press Refund.` })
+    .eq('id', r.id).in('status', ATTENTION);
+  if (error) throw error;
+  if (all && r.payment_id) {
+    const { error: paymentError } = await supabaseAdmin.from('payments').update({ status: 'refunded', updated_at: now }).eq('id', r.payment_id);
+    if (paymentError) throw paymentError;
   }
-  if (reqRow.session_id) {
-    await supabaseAdmin.from('sessions').update({ status: 'refunded', updated_at: now }).eq('id', reqRow.session_id).then(() => {}, () => {});
-    await supabaseAdmin.from('tasks').update({ status: 'done', completed_at: now, updated_at: now })
-      .eq('auto_key', `refund:${reqRow.session_id}`).not('status', 'in', '(done,cancelled)').then(() => {}, () => {});
-  }
+  return { ok: false, status: 400, code: all ? 'ALL_BACK' : 'LESS_LEFT', message: `Only ${inr(left)} of this payment is left to refund.` };
 }
 
 /**
  * Send the refund through Razorpay for one request. Shared by Operations' Refund button and
- * the automatic refund. Never refunds twice: the request is claimed first, Razorpay's own
- * remaining amount is checked, and a refund already made for this request is reused.
- * @returns {{ ok: boolean, status: number, message?: string, request?: object, refund?: object }}
+ * the automatic refunds. Never refunds twice: a refund Razorpay already made for this request is
+ * reused, Razorpay's own remaining amount is checked, and the request is claimed before it is
+ * sent. Without a clear answer it stays claimed (`unknown: true`).
+ * @returns {{ ok: boolean, status: number, message?: string, unknown?: boolean, request?: object, refund?: object }}
  */
-async function executeRefund(r, { amount, note = null, decidedBy = null, approvedBy = 'system' }) {
-  if (!['pending', 'failed'].includes(r.status)) return { ok: false, status: 409, message: r.status === 'refunded' ? 'This was already refunded.' : `This request is ${r.status}.` };
+async function executeRefund(r, { amount, note = null, decidedBy = null }) {
+  if (!ATTENTION.includes(r.status)) return { ok: false, status: 409, message: r.status === 'refunded' ? 'This was already refunded.' : `This request is ${r.status}.` };
+  if (!decidedBy && !(await mayGoByItself(r))) return NEEDS_STAFF;
   if (!r.razorpay_payment_id) return { ok: false, status: 400, message: 'This booking was not paid through Razorpay. Refund it by hand (or as credit), then use "Refunded by hand".' };
   amount = rupees(amount ?? r.amount_suggested);
   if (!(amount > 0)) return { ok: false, status: 400, message: 'Enter an amount above ₹0.' };
   if (amount > Number(r.amount_paid)) return { ok: false, status: 400, message: `That is more than was paid (${inr(r.amount_paid)}).` };
+  // The first try may have been taken after all: the same refund again, so Razorpay knows it by its key.
+  const again = r.razorpay_status === 'not_sent';
+  if (again && Number(r.amount_refunded) > 0 && amount !== Number(r.amount_refunded)) {
+    return { ok: false, status: 400, code: 'SAME_AMOUNT', message: `The first try was for ${inr(r.amount_refunded)}. Send the same amount again.` };
+  }
 
   const { getRazorpayInstance } = require('../config/razorpay');
   const rzp = getRazorpayInstance();
   // Razorpay refusing before any refund is made: the request shows "Failed — try again" with why.
-  const refused = async (status, message) => {
+  const refused = async (status, message, code) => {
     await supabaseAdmin.from('refund_requests').update({ status: 'failed', failure_reason: String(message).slice(0, 500), updated_at: new Date().toISOString() })
-      .eq('id', r.id).in('status', ['pending', 'failed']);
-    return { ok: false, status, message };
+      .eq('id', r.id).in('status', ATTENTION);
+    return { ok: false, status, message, ...(code ? { code } : {}) };
   };
+  // Its payment or refunds could not be read. No answer says nothing about this refund, so the
+  // request stays as it is; "not known there" is written on it.
+  const unread = (e) => {
+    const { message, code } = notReached(e);
+    return code ? { ok: false, status: 502, message, code } : refused(502, message);
+  };
+  const answer = async (out) => {
+    const mine = out.request;
+    if (mine.id !== r.id) return { ok: false, status: 409, message: `Razorpay already sent ${inr(mine.amount_refunded)} back for this request.` };
+    if (!['processing', 'refunded'].includes(mine.status)) return { ok: false, status: 502, message: mine.failure_reason || 'Razorpay did not refund.' };
+    return { ok: true, status: 200, request: mine, refund: { id: mine.razorpay_refund_id, status: mine.razorpay_status, amount: Number(mine.amount_refunded) } };
+  };
+
   let rzpPayment;
   try { rzpPayment = await rzp.payments.fetch(r.razorpay_payment_id); } catch (e) {
-    return refused(502, `Razorpay could not find this payment: ${e?.error?.description || e?.message || 'unknown error'}`);
+    return unread(e);
   }
   if (rzpPayment.status !== 'captured' && rzpPayment.status !== 'refunded') return refused(400, `Razorpay shows this payment as "${rzpPayment.status}", so it cannot be refunded.`);
+  // Without the list it is not known whether this one was already sent, so nothing is.
+  let outside;
+  let before;
+  try {
+    before = await settleFromList(r, rzp);
+    outside = await refundsAtRazorpay(rzp, r.razorpay_payment_id);
+  } catch (e) {
+    return unread(e);
+  }
+  if (before) {
+    await payment(r, outside);
+    return answer(before);
+  }
   const left = (Number(rzpPayment.amount) - Number(rzpPayment.amount_refunded || 0)) / 100;
+  if (amount > left + 0.001 && !decidedBy && isSlotRefund(r)) return lessLeft(r, left);
   if (amount > left + 0.001) return { ok: false, status: 400, message: `Only ${inr(left)} of this payment is left to refund.` };
 
-  const now = new Date().toISOString();
-  const { data: claimed, error: claimErr } = await supabaseAdmin.from('refund_requests')
-    .update({ status: 'processing', decided_by: decidedBy, decided_at: now, decision_note: note, failure_reason: null, updated_at: now })
-    .eq('id', r.id).in('status', ['pending', 'failed']).select('id');
-  if (claimErr) throw claimErr;
-  if (!claimed || !claimed.length) return { ok: false, status: 409, message: 'Someone else is refunding this right now.' };
+  const claim = await claimRefund(r, { amount, byHand: false, outside, decidedBy, note });
+  if (!claim.ok) return claim;
 
-  let made = null;
+  const claimed = claim.request;
+  const mine = (q) => q.eq('id', r.id).eq('status', 'processing').is('razorpay_refund_id', null).eq('refund_key', claimed.refund_key);
   try {
-    const existing = await rzp.payments.fetchMultipleRefund(r.razorpay_payment_id);
-    made = (existing?.items || []).find((x) => x?.notes?.refund_request_id === r.id && x.status !== 'failed') || null;
-  } catch (_) { /* listing is a safety net only */ }
-  if (!made) {
-    try {
-      made = await rzp.payments.refund(r.razorpay_payment_id, {
-        amount: Math.round(amount * 100), // paise
-        speed: 'normal',
-        receipt: `rr_${r.id.replace(/-/g, '').slice(0, 30)}`,
-        notes: { refund_request_id: r.id, session_id: r.session_id || '', approved_by: approvedBy },
-      });
-    } catch (e) {
+    // Only what stays the same when it is sent again with the same key.
+    const made = await sendRefund(rzp, r.razorpay_payment_id, {
+      amount: Math.round(amount * 100), // paise
+      speed: 'normal',
+      receipt: `rr_${r.id.replace(/-/g, '').slice(0, 30)}`,
+      notes: { refund_request_id: r.id, session_id: r.session_id || '', refund_key: claimed.refund_key, ...(isSlotRefund(r) ? { reason: 'slot_taken_during_payment' } : {}) },
+    }, claimed.refund_key);
+    if (!made.id) throw new Error('Razorpay answered without a refund id');
+    const done = await answer(await settle({ ...made, key: claimed.refund_key }, r.id));
+    await payment(r, outside);
+    return done;
+  } catch (e) {
+    if (isClearNo(e)) {
       let why = e?.error?.description || e?.message || 'Razorpay refused the refund.';
       // Razorpay pays refunds out of the account's Razorpay balance (payments minus its fees, until they
       // are settled to the bank). A refund larger than that balance comes back as this vague error.
@@ -183,21 +290,27 @@ async function executeRefund(r, { amount, note = null, decidedBy = null, approve
           + '(refunds are paid from the balance; Razorpay keeps ~2% of each payment and settles the rest to the bank). '
           + 'Add funds or turn on Refund Credits in the Razorpay dashboard, then press Refund again — or refund a smaller amount.';
       }
-      await supabaseAdmin.from('refund_requests').update({ status: 'failed', failure_reason: String(why).slice(0, 500), updated_at: new Date().toISOString() }).eq('id', r.id);
+      // Sent again after "not sent": a no says nothing about the first try, so its key and amount stay.
+      await mine(supabaseAdmin.from('refund_requests').update({ status: 'failed', ...(again ? { razorpay_status: 'not_sent' } : { razorpay_status: 'refused', amount_refunded: null }), failure_reason: String(why).slice(0, 500), updated_at: new Date().toISOString() }));
       return { ok: false, status: 502, message: `Razorpay did not refund: ${why}` };
     }
+    console.error('refunds: no answer from Razorpay for', r.id, e?.statusCode || '', e?.error?.description || e?.message);
   }
-  const processed = made.status === 'processed';
-  const full = Math.abs(amount - left) < 0.01;
-  const { data: updated } = await supabaseAdmin.from('refund_requests').update({
-    status: processed ? 'refunded' : 'processing', razorpay_refund_id: made.id, razorpay_status: made.status,
-    amount_refunded: rupees(Number(made.amount) / 100), refunded_at: processed ? new Date().toISOString() : null, updated_at: new Date().toISOString(),
-  }).eq('id', r.id).select('*').single();
-  await markRefunded(r, full);
-  await tellClient(r.client_id, 'Your Koott refund is on its way',
-    `<p>We have refunded ${inr(amount)} for your cancelled session. It usually reaches your account in 5–7 working days.</p><p>Refund reference: ${esc(made.id)}</p>`);
-  return { ok: true, status: 200, request: updated, refund: { id: made.id, status: made.status, amount } };
+  // No answer, so not known: often it is in Razorpay's list already.
+  try {
+    await mine(supabaseAdmin.from('refund_requests').update({ razorpay_status: 'unknown', updated_at: new Date().toISOString() }));
+    const found = await settleFromList(claimed, rzp);
+    if (found) {
+      await payment(r, outside);
+      return answer(found);
+    }
+  } catch (e) {
+    console.warn('refunds: still not known', r.id, e?.error?.description || e?.message);
+  }
+  return { ok: false, status: 502, unknown: true, message: UNKNOWN_TEXT };
 }
+/** The payment, with what Razorpay's dashboard sent back as well. */
+const payment = (r, outside, allBack) => markPaymentIfAllBack(r, outside, allBack).catch((e) => console.warn('refunds: payment status not updated:', e?.message || e));
 
 async function loadRequest(req, res) {
   if (!UUID_RE.test(String(req.params.id || ''))) { fail(res, 404, 'Refund request not found.'); return null; }
@@ -207,11 +320,17 @@ async function loadRequest(req, res) {
   return r;
 }
 
-/** A cancellation request whose session is still booked: cancel it now (Operations approved). */
+/** A client's cancellation request whose session is still booked. */
+async function stillBooked(r) {
+  if (r.source !== 'client_request' || !r.session_id) return false;
+  const { data: s, error } = await supabaseAdmin.from('sessions').select('status').eq('id', r.session_id).maybeSingle();
+  if (error) throw error;
+  return LIVE.includes(s?.status);
+}
+
+/** Cancel it now (Operations approved). */
 async function cancelIfStillBooked(r) {
-  if (r.source !== 'client_request' || !r.session_id) return { ok: true };
-  const { data: s } = await supabaseAdmin.from('sessions').select('status').eq('id', r.session_id).maybeSingle();
-  if (!s || !LIVE.includes(s.status)) return { ok: true }; // already cancelled
+  if (!(await stillBooked(r))) return { ok: true };
   const out = await cancelSessionCore(r.session_id, { status: 'canceled' });
   return out.ok ? { ok: true } : { ok: false, message: out.message };
 }
@@ -221,6 +340,7 @@ async function refund(req, res) {
   try {
     const r = await loadRequest(req, res);
     if (!r) return undefined;
+    if (isUnclear(r)) return fail(res, 409, UNKNOWN_TEXT, UNKNOWN);
     if (!['pending', 'failed'].includes(r.status)) return fail(res, 409, r.status === 'refunded' ? 'This was already refunded.' : `This request is ${r.status}.`);
     if (!r.razorpay_payment_id) return fail(res, 400, 'This booking was not paid through Razorpay. Refund it by hand (or as credit), then use "Refunded by hand".');
     const amount = rupees(req.body?.amount ?? r.amount_suggested);
@@ -229,9 +349,9 @@ async function refund(req, res) {
     // Approving a client's cancellation request: the session is cancelled first.
     const c = await cancelIfStillBooked(r);
     if (!c.ok) return fail(res, 409, c.message);
-    const out = await executeRefund(r, { amount, note: req.body?.note ? String(req.body.note).slice(0, 500) : null, decidedBy: req.user.id, approvedBy: key(me.type, me.id) });
-    require('../utils/accessLog').logAccess(req, { action: 'changed', resource: 'session', resourceId: r.session_id, details: { refund: out.refund?.id || 'failed', amount } });
-    if (!out.ok) return fail(res, out.status, out.message);
+    const out = await executeRefund(r, { amount, note: req.body?.note ? String(req.body.note).slice(0, 500) : null, decidedBy: req.user.id });
+    require('../utils/accessLog').logAccess(req, { action: 'changed', resource: 'session', resourceId: r.session_id, details: { refund: out.refund?.id || (out.unknown ? 'unknown' : 'failed'), amount, by: key(me.type, me.id) } });
+    if (!out.ok) return fail(res, out.status, out.message, out.unknown ? UNKNOWN : out.code);
     return ok(res, { request: out.request, refund: out.refund });
   } catch (e) {
     return handle(res, e, 'refund');
@@ -247,14 +367,15 @@ async function cancelOnly(req, res) {
     if (!['pending', 'failed'].includes(r.status)) return fail(res, 409, 'This request was already handled.');
     const note = String(req.body?.note || '').trim().slice(0, 500);
     if (!note) return fail(res, 400, 'Say why there is no refund (the client will be told).');
+    // The session first: a request is only closed once the change it asked for is made.
+    const c = await cancelIfStillBooked(r);
+    if (!c.ok) return fail(res, 409, c.message);
     const now = new Date().toISOString();
     const { data, error } = await supabaseAdmin.from('refund_requests')
       .update({ status: 'rejected', decided_by: req.user.id, decided_at: now, decision_note: `Cancelled without refund: ${note}`, updated_at: now })
       .eq('id', r.id).in('status', ['pending', 'failed']).select('*');
     if (error) return handle(res, error, 'update the request');
     if (!data || !data.length) return fail(res, 409, 'This request was already handled.');
-    const c = await cancelIfStillBooked(r);
-    if (!c.ok) return fail(res, 409, c.message);
     await tellClient(r.client_id, 'Your Koott session is cancelled',
       `<p>Your session has been cancelled as you asked. As it was within 24 hours of the session, it is not refunded.</p><p>${esc(note)}</p>`);
     return ok(res, { request: data[0] });
@@ -296,48 +417,148 @@ async function manual(req, res) {
     if (!note) return fail(res, 400, 'Say how it was refunded (e.g. bank transfer, ref no.).');
     const amount = rupees(req.body?.amount ?? r.amount_suggested);
     if (!(amount > 0) || amount > Number(r.amount_paid)) return fail(res, 400, 'Enter the amount that was refunded.');
+    if (isUnclear(r)) return fail(res, 409, UNKNOWN_TEXT, UNKNOWN);
     if (!['pending', 'failed'].includes(r.status)) return fail(res, 409, 'This request was already handled.');
-    const c = await cancelIfStillBooked(r);
-    if (!c.ok) return fail(res, 409, c.message);
-    const now = new Date().toISOString();
-    const { data, error } = await supabaseAdmin.from('refund_requests')
-      .update({ status: 'refunded', amount_refunded: amount, refunded_at: now, decided_by: req.user.id, decided_at: now, decision_note: `By hand: ${note}`, updated_at: now })
-      .eq('id', r.id).in('status', ['pending', 'failed']).select('*');
-    if (error) return handle(res, error, 'update the request');
-    if (!data || !data.length) return fail(res, 409, 'This request was already handled.');
-    await markRefunded(r, amount >= Number(r.amount_paid));
-    return ok(res, { request: data[0] });
+    // What went back through Razorpay counts too (its dashboard included), so it is asked first.
+    let outside = [];
+    if (r.razorpay_payment_id) {
+      const rzp = require('../config/razorpay').getRazorpayInstance();
+      try {
+        // Razorpay made this very refund already: that is written down, not a second one by hand.
+        if (await settleFromList(r, rzp)) return fail(res, 409, 'Razorpay already sent the refund of this request back, so it was not recorded by hand.', 'REFUND_ALREADY_SENT');
+        outside = await refundsAtRazorpay(rzp, r.razorpay_payment_id);
+      } catch (e) {
+        console.error('refunds: Razorpay not read before a refund by hand:', e?.error?.description || e?.message);
+        const { message, code } = notReached(e);
+        return fail(res, 502, message, code);
+      }
+    }
+    // A client's cancel request: the refund and its session, one step in the database; then the
+    // calendar and the emails.
+    let claim;
+    const claimIt = async (session = null) => {
+      claim = await claimRefund(r, { amount, byHand: true, outside, decidedBy: req.user.id, note: `By hand: ${note}` });
+      if (claim.ok && session) await require('../utils/bookingGuard').freed(session, { ...session, status: 'refunded' });
+      return claim;
+    };
+    if (await stillBooked(r)) await cancelSessionCore(r.session_id, { status: 'refunded', write: claimIt });
+    if (!claim) await claimIt();
+    if (!claim.ok) return fail(res, claim.status, claim.status === 409 ? 'This request was already handled.' : claim.message);
+    await payment(r, outside);
+    if (r.session_id) {
+      const now = new Date().toISOString();
+      await supabaseAdmin.from('tasks').update({ status: 'done', completed_at: now, updated_at: now })
+        .eq('auto_key', `refund:${r.session_id}`).not('status', 'in', '(done,cancelled)').then(() => {}, () => {});
+    }
+    return ok(res, { request: claim.request });
   } catch (e) {
     return handle(res, e, 'update the request');
   }
 }
 
-/** Razorpay webhook: refund.processed / refund.failed (and refund.created). Never throws. */
-async function refundWebhook(event, refundEntity) {
+/**
+ * A refund Razorpay gave no answer about. Looks in its list: found, it is settled. Not found, it
+ * stays as it is, unless a person who looked in Razorpay's dashboard says it was never sent
+ * (`notSent: true` with a note), at the earliest a day after it was tried. Then it can be sent
+ * again, for the same amount and with the same key, or be recorded by hand.
+ */
+async function check(req, res) {
   try {
-    if (!refundEntity?.id) return;
-    const now = new Date().toISOString();
-    const byId = await supabaseAdmin.from('refund_requests').select('*').eq('razorpay_refund_id', refundEntity.id).maybeSingle();
-    let row = byId.data;
-    if (!row && refundEntity.notes?.refund_request_id && UUID_RE.test(refundEntity.notes.refund_request_id)) {
-      row = (await supabaseAdmin.from('refund_requests').select('*').eq('id', refundEntity.notes.refund_request_id).maybeSingle()).data;
+    const r = await loadRequest(req, res);
+    if (!r) return undefined;
+    if (r.status !== 'processing' || r.razorpay_refund_id) return fail(res, 409, 'This request is not waiting for an answer from Razorpay.');
+    if (!isUnclear(r)) return fail(res, 409, 'This refund is being sent right now.');
+    let found;
+    try { found = await settleFromList(r); } catch (e) {
+      const { message, code } = notReached(e);
+      return fail(res, 502, message, code);
     }
-    if (!row) return 'unmatched'; // a refund made in the Razorpay dashboard (handled by the caller)
-    if (event === 'refund.processed') {
-      await supabaseAdmin.from('refund_requests').update({
-        status: 'refunded', razorpay_refund_id: refundEntity.id, razorpay_status: 'processed',
-        amount_refunded: rupees(Number(refundEntity.amount) / 100), refunded_at: row.refunded_at || now, updated_at: now,
-      }).eq('id', row.id);
-    } else if (event === 'refund.failed') {
-      await supabaseAdmin.from('refund_requests').update({
-        status: 'failed', razorpay_status: 'failed', failure_reason: 'Razorpay could not complete the refund (refund.failed). Try again, or refund by hand.', updated_at: now,
-      }).eq('id', row.id);
-    } else if (event === 'refund.created' && row.status === 'pending') {
-      await supabaseAdmin.from('refund_requests').update({ status: 'processing', razorpay_refund_id: refundEntity.id, razorpay_status: refundEntity.status, updated_at: now }).eq('id', row.id);
+    if (found) {
+      await payment(r, []);
+      return ok(res, { request: found.request, found: true });
     }
+    if (req.body?.notSent !== true) return ok(res, { request: r, found: false });
+    const note = String(req.body?.note || '').trim().slice(0, 500);
+    if (!note) return fail(res, 400, 'Say who looked in Razorpay\'s dashboard, and when.');
+    if (Date.now() - new Date(r.decided_at).getTime() < NOT_SENT_MS) {
+      return fail(res, 409, `Razorpay can show a refund late. This is possible ${NOT_SENT_HOURS} hours after it was tried.`, 'TOO_EARLY');
+    }
+    const { data, error } = await supabaseAdmin.from('refund_requests').update({
+      status: 'failed', razorpay_status: 'not_sent', failure_reason: `Not in Razorpay: ${note}`, decided_by: req.user.id, updated_at: new Date().toISOString(),
+    }).eq('id', r.id).eq('status', 'processing').is('razorpay_refund_id', null).select('*');
+    if (error) return handle(res, error, 'update the request');
+    if (!data || !data.length) return fail(res, 409, 'This request was already handled.');
+    require('../utils/accessLog').logAccess(req, { action: 'changed', resource: 'session', resourceId: r.session_id, details: { refund: 'not sent', note } });
+    return ok(res, { request: data[0], found: false });
   } catch (e) {
-    console.warn('refund webhook not applied:', e.message);
+    return handle(res, e, 'check the refund');
   }
 }
 
-module.exports = { count, list, refund, cancelOnly, reject, manual, refundWebhook, executeRefund };
+/** Did Razorpay send back the whole payment (what it counts includes refunds still on their way)? */
+const wholePaymentBack = (p) => Boolean(p) && Number(p.amount || 0) > 0 && Number(p.amount_refunded || 0) >= Number(p.amount || 0);
+
+/**
+ * Razorpay webhook: refund.processed / refund.failed (and refund.created). Throws when it cannot
+ * be written down, so Razorpay tells it again.
+ * 'unmatched': a refund made in the Razorpay dashboard. 'whole': such a one, and now all of the
+ * payment has gone back (the caller marks the payment and its session).
+ */
+async function refundWebhook(event, refundEntity, paymentEntity = null) {
+  if (!refundEntity?.id) return undefined;
+  const told = seen(refundEntity);
+  if (event === 'refund.processed') told.status = 'processed';
+  if (event === 'refund.failed') told.status = 'failed';
+  if (!UUID_RE.test(String(told.request_id || ''))) told.request_id = null;
+  const out = await settle(told);
+  if (out) {
+    if (event !== 'refund.failed' && out.what !== 'extra') await payment(out.request, [], wholePaymentBack(paymentEntity));
+    return undefined;
+  }
+  if (event !== 'refund.processed' || !refundEntity.payment_id) return 'unmatched';
+  const { data: ours, error } = await supabaseAdmin.from('refund_requests').select('id, status, razorpay_refund_id').eq('razorpay_payment_id', refundEntity.payment_id);
+  if (error) throw error;
+  if (wholePaymentBack(paymentEntity) && !(ours || []).some((x) => x.status === 'processing' && !taken(x))) return 'whole';
+  // Part of it: with refunds by hand it may still be all of the payment.
+  const { data: paid } = await supabaseAdmin.from('payments').select('id, session_id, amount').eq('razorpay_payment_id', refundEntity.payment_id).maybeSingle();
+  if (!paid) return 'unmatched';
+  if ((ours || []).length) {
+    const outside = await refundsAtRazorpay(require('../config/razorpay').getRazorpayInstance(), refundEntity.payment_id);
+    await markPaymentIfAllBack({ payment_id: paid.id }, outside);
+  }
+  await financeTask({
+    title: `Check a refund made in Razorpay's dashboard: ${inr(told.amount)} of ${inr(paid.amount)}`, auto_key: `refund-dashboard:${refundEntity.id}`,
+    details: `Payment ${refundEntity.payment_id}${paid.session_id ? `, session ${paid.session_id}` : ''}. Koott changed nothing: its sessions stay as they are, and this amount can no longer be refunded here.`,
+  });
+  const { data: now } = await supabaseAdmin.from('payments').select('status').eq('id', paid.id).maybeSingle();
+  if (now?.status === 'refunded') await packageSentBack(paid);
+  return 'unmatched';
+}
+
+/**
+ * All of a payment went back outside Koott's own requests. Did it buy a package? Then no further
+ * session is booked with it (0063, purchase_refunded), and the sessions still booked are not
+ * cancelled here: one task names them.
+ * @returns {Promise<boolean>} true for a package (or a plan): its sessions are left alone
+ */
+async function packageSentBack(paid) {
+  const { data: own, error } = paid.session_id
+    ? await supabaseAdmin.from('sessions').select('*').eq('id', paid.session_id).maybeSingle()
+    : await supabaseAdmin.from('sessions').select('*').eq('payment_id', paid.id).order('created_at', { ascending: true }).limit(1).maybeSingle();
+  if (error) throw error;
+  const pkg = own ? await require('../utils/packageRefunds').packageOf(own) : null;
+  if (!pkg) return false;
+  if (!pkg.group) return true;
+  const { data: rows, error: liveError } = await supabaseAdmin.from('sessions').select('id, scheduled_date, scheduled_time')
+    .eq('package_group_id', pkg.group).in('status', LIVE).order('scheduled_date', { ascending: true });
+  if (liveError) throw liveError;
+  if (rows?.length) {
+    await financeTask({
+      title: `A refunded package still has ${rows.length} booked session${rows.length === 1 ? '' : 's'}`, auto_key: `refund-package:${paid.id}`,
+      details: `The whole payment was sent back in Razorpay's dashboard. These sessions are still booked. Cancel them if they should not take place:\n${rows.map((s) => `${s.scheduled_date} ${String(s.scheduled_time || '').slice(0, 5)} (${s.id})`).join('\n')}`,
+    });
+  }
+  return true;
+}
+
+module.exports = { count, list, refund, cancelOnly, reject, manual, check, refundWebhook, packageSentBack, executeRefund, tellClient, esc };

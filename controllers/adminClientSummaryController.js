@@ -27,7 +27,8 @@
 const { supabaseAdmin } = require('../config/supabase');
 const { UUID_RE } = require('../utils/staffRoles');
 const { ACTIVE_SESSION_STATUSES } = require('../utils/sessionSlots');
-const { deriveSessionCount, COUNTS_TOWARD_PACKAGE } = require('../services/packageService');
+const { deriveSessionCount } = require('../services/packageService');
+const { withPlaces } = require('../utils/packageRefunds');
 const { logAccess } = require('../utils/accessLog');
 const { findClientByAnyId, clientTimelineData } = require('./leadsController');
 
@@ -54,7 +55,7 @@ const packageName = (cp) => cp.package?.name
   || String(cp.package?.package_type || cp.package_type || 'Package').replace(/_/g, ' ');
 
 /** The client's package purchases with how many sessions each has used. */
-async function packagesOf(clientId, sessions) {
+async function packagesOf(clientId, all) {
   const { data, error } = await supabaseAdmin.from('client_packages')
     .select('id, package_id, package_type, session_count, total_sessions, status, purchased_at, created_at, package:packages(name, package_type, session_count), psychologist:psychologists(first_name, last_name)')
     .eq('client_id', clientId)
@@ -62,6 +63,7 @@ async function packagesOf(clientId, sessions) {
     .limit(50);
   if (error) throw error;
   const rows = data || [];
+  const sessions = rows.length ? await withPlaces(all) : [];
   return rows.map((cp) => {
     // A purchase's sessions carry its id as package_group_id (services/packageService.js).
     // Older sessions without a group fall back to the catalog plan, when it is the only purchase of it.
@@ -72,7 +74,7 @@ async function packagesOf(clientId, sessions) {
     return {
       id: cp.id,
       name: packageName(cp),
-      used: mine.filter((s) => COUNTS_TOWARD_PACKAGE(s.status)).length,
+      used: mine.filter((s) => s.uses_place).length,
       total: deriveSessionCount(cp, 0) || null,
       therapistName: fullName(cp.psychologist),
       status: cp.status || null,

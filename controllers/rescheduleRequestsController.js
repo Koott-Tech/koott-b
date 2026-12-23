@@ -192,17 +192,13 @@ async function rejectSession(req, res, notification, session, reason) {
   }
   let updated = session;
   if (session.status === 'reschedule_requested') {
-    const { data, error } = await supabaseAdmin.from('sessions')
-      .update({ status: 'booked', updated_at: new Date().toISOString() })
-      .eq('id', session.id).eq('status', 'reschedule_requested')
-      .select('*').maybeSingle();
-    if (error) {
-      console.error('[rescheduleRequests] decline update failed:', session.id, error.code || error.message);
-      return fail(res, 500, 'Failed to reject reschedule request');
-    }
-    if (data) {
-      updated = data;
+    const { changeSession, refuseChange } = require('../utils/bookingGuard');
+    const kept = await changeSession(session, { status: 'booked', updated_at: new Date().toISOString() });
+    if (kept.ok) {
+      updated = kept.row;
       await logChanges(req, res, 'session', session.id, [change('status', 'reschedule_requested', 'booked', { via: `${VIA}-declined` })]);
+    } else if (kept.reason !== 'session_changed') {
+      return refuseChange(res, kept);
     }
   }
   await markHandled(notification.id, 'rejected');
@@ -319,15 +315,6 @@ async function approveAssessmentRescheduleRequest(req, res) {
 
     const psychologistId = notification.psychologist_id || a.psychologist_id;
     return await withTherapistLock([psychologistId, a.psychologist_id], async () => {
-      const { findOverlaps, busyLabel } = require('../utils/sessionSlots');
-      const clashes = (await findOverlaps({ psychologistId, date, time }))
-        .filter((b) => !(b.source === 'assessment' && b.id === a.id));
-      if (clashes.length) {
-        return res.status(409).json(errorResponse(`Selected time slot is already booked (${busyLabel(clashes[0])} IST)`, {
-          conflicting_session_ids: clashes.map((b) => b.id).filter(Boolean),
-        }));
-      }
-
       const patch = {
         scheduled_date: date,
         scheduled_time: formatTime(time),
@@ -336,12 +323,16 @@ async function approveAssessmentRescheduleRequest(req, res) {
         psychologist_id: psychologistId,
         updated_at: new Date().toISOString(),
       };
-      const { data: updated, error: uErr } = await supabaseAdmin.from('assessment_sessions')
-        .update(patch).eq('id', a.id).select('*').single();
-      if (uErr) {
-        console.error('[rescheduleRequests] assessment update failed:', a.id, uErr.code || uErr.message);
-        return fail(res, 500, 'Failed to reschedule assessment session');
+      const { moveAssessment, refuseChange } = require('../utils/bookingGuard');
+      const { busyLabel } = require('../utils/sessionSlots');
+      const moved = await moveAssessment(a, patch);
+      if (!moved.ok) {
+        return refuseChange(res, moved, moved.conflicts ? {
+          taken: `Selected time slot is already booked (${busyLabel(moved.conflicts[0])} IST)`,
+          extra: { conflicting_session_ids: moved.conflicts.map((b) => b.id).filter(Boolean) },
+        } : {});
       }
+      const updated = moved.row;
 
       await markHandled(notification.id, 'approved');
       await logChanges(req, res, 'assessment_session', a.id, ['scheduled_date', 'scheduled_time', 'status', 'psychologist_id']

@@ -539,7 +539,7 @@ async function findClientByAnyId(id) {
 async function clientTimelineData(client) {
   const [leads, sessions, payments] = await Promise.all([
     supabaseAdmin.from('leads').select('id, source, source_detail, stage, notes, created_at, updated_at, contacted_at, converted_at, lost_reason').eq('client_id', client.id),
-    supabaseAdmin.from('sessions').select('id, scheduled_date, scheduled_time, status, session_type, created_at, booking_created_at, psychologist_id, package_id, package_group_id, psychologist:psychologists!sessions_psychologist_id_fkey(first_name, last_name)').eq('client_id', client.id).order('scheduled_date', { ascending: false }).limit(200),
+    supabaseAdmin.from('sessions').select('id, scheduled_date, scheduled_time, status, session_type, created_at, booking_created_at, psychologist_id, package_id, package_group_id, package_cancel_rule, psychologist:psychologists!sessions_psychologist_id_fkey(first_name, last_name)').eq('client_id', client.id).order('scheduled_date', { ascending: false }).limit(200),
     supabaseAdmin.from('payments').select('id, amount, status, created_at, session_type').eq('client_id', client.id).order('created_at', { ascending: false }).limit(200),
   ]);
   const sessionIds = (sessions.data || []).map((s) => s.id);

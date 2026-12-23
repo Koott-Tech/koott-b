@@ -14,7 +14,8 @@
  *   jest.mock('../config/supabase', () => require('./support/fakeSupabase.cjs').mockModule());
  *   const fake = require('./support/fakeSupabase.cjs');
  *   fake.reset({ payments: [...], clients: [...] });
- *   fake.rows('sessions')        // what the code wrote
+ *   fake.rows('sessions')        // what the code wrote (a copy)
+ *   fake.table('sessions')[0].status = 'booked' // changes the stored row
  *   fake.failNext('payments', 'insert', { message: 'boom' })
  */
 const crypto = require('crypto');
@@ -217,7 +218,9 @@ function builder(name) {
 
 function matches(row, filters) {
   return filters.every((f) => {
-    const v = row[f.col];
+    const [col, key] = String(f.col).split('->>'); // a field of a json column
+    const [parent, field] = col.split('.'); // a field of the row it points to ("session.status")
+    const v = field ? table(`${parent}s`).find((r) => r.id === row[`${parent}_id`])?.[field] : key ? row[col]?.[key] : row[col];
     if (f.kind === 'not') return !(TESTS[f.op] || TESTS.eq)(v, f.val);
     return TESTS[f.kind](v, f.val);
   });
@@ -320,6 +323,15 @@ const RPC = {
     if (coupon) coupon.redemption_count = Math.max((coupon.redemption_count || 0) - 1, 0);
     return true;
   },
+  // 0063_refund_and_booking_guards.sql
+  ...require('./guardsModel.cjs').guards({
+    table,
+    insert: (name, row) => {
+      const out = run(name, { op: 'insert', filters: [], payload: [row], select: '*', returning: true });
+      if (out.error) throw out.error;
+      return table(name).at(-1);
+    },
+  }),
 };
 
 // 0065_known_passwords_and_sign_in_limits.sql. These say the same as the
@@ -480,7 +492,12 @@ async function rpc(fn, args = {}) {
     const [f] = failures.splice(fi, 1);
     return { data: null, error: f.error };
   }
-  return { data: RPC[fn] ? RPC[fn](args) : null, error: null };
+  try {
+    return { data: RPC[fn] ? RPC[fn](args) : null, error: null };
+  } catch (error) {
+    if (error instanceof Error) throw error;
+    return { data: null, error }; // a write the function made was refused (a unique rule, or failNext)
+  }
 }
 
 const client = {
@@ -510,4 +527,4 @@ function stubModule(overrides = {}) {
   });
 }
 
-module.exports = { reset, rows, failNext, log, mockModule, stubModule, seedStorage, bucket };
+module.exports = { reset, rows, table, failNext, log, mockModule, stubModule, seedStorage, bucket };

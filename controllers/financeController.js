@@ -500,6 +500,7 @@ const getSessions = async (req, res) => {
       userAgent: req.headers['user-agent']
     }).catch(err => console.error('Audit log error:', err));
 
+    await require('../utils/attachSessionMinutes').attachSessionMinutes(paginatedSessions, { strict: true });
     res.json(successResponse({
       sessions: paginatedSessions,
       filters: {
@@ -788,6 +789,7 @@ const getDoctorBookings = async (req, res) => {
       };
     });
 
+    await require('../utils/attachSessionMinutes').attachSessionMinutes(bookings, { strict: true });
     return res.json(
       successResponse(
         {
@@ -989,6 +991,7 @@ const getSessionDetails = async (req, res) => {
     }).catch(err => console.error('Audit log error:', err));
 
     const bookedInstant = getSessionBookingCreatedAtIso(session);
+    await require('../utils/attachSessionMinutes').attachSessionMinutes(session, { strict: true });
 
     res.json(successResponse({
       session: {
@@ -1001,6 +1004,7 @@ const getSessionDetails = async (req, res) => {
         session_time: session.scheduled_time,   // legacy alias
         status: session.status,
         session_type: session.session_type,
+        session_minutes: session.session_minutes,
         is_couple: isCoupleSession(session),
         price: session.price,
         therapist_commission: session.therapist_commission ?? null,

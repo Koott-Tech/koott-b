@@ -155,7 +155,10 @@ describe('a different amount: 400 PRICE_MISMATCH as before', () => {
 });
 
 describe('Razorpay is charged from the server price, never the body', () => {
+  // The reservation is at another time: these are orders for the therapist's own hours.
+  const therapyOnly = () => seed({ hold: { scheduled_time: '16:00:00' } });
   it('a body amount within the 1-paisa tolerance is compared, not charged', async () => {
+    therapyOnly();
     const res = await createOrder(orderBody({ amount: 1500.009 }));
     expect(res.status).toBe(200);
     expect(mockRzp.orders.create.mock.calls[0][0].amount).toBe(150000);
@@ -164,6 +167,7 @@ describe('Razorpay is charged from the server price, never the body', () => {
   });
 
   it('the coupon is taken off the server price', async () => {
+    therapyOnly();
     const res = await createOrder(orderBody({ amount: 1500.009, couponCode: 'TENOFF' }));
     expect(res.status).toBe(200);
     expect(mockRzp.orders.create.mock.calls[0][0].amount).toBe(135000);
@@ -171,6 +175,7 @@ describe('Razorpay is charged from the server price, never the body', () => {
   });
 
   it('a correctly priced order is unchanged (₹1500 → 150000 paise)', async () => {
+    therapyOnly();
     const res = await createOrder(orderBody());
     expect(res.status).toBe(200);
     expect(mockRzp.orders.create.mock.calls[0][0].amount).toBe(150000);
@@ -197,6 +202,12 @@ describe('an assessment order is priced from its own reservation', () => {
     const res = await createOrder(assessmentBody());
     expect(res.status).toBe(404);
     expect(res.body).toMatchObject({ success: false, code: 'ASSESSMENT_NOT_FOUND' });
+    expectNothingMade();
+  });
+
+  it('an assessment that names no reservation is refused before anything is made: nobody could tell what was paid for', async () => {
+    const res = await createOrder(orderBody({ assessmentType: 'assessment' }));
+    expect([res.status, res.body.message]).toEqual([400, 'Missing required fields for payment']);
     expectNothingMade();
   });
 

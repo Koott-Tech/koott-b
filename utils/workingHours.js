@@ -15,6 +15,7 @@
 const { supabaseAdmin } = require('../config/supabase');
 const { getRecurringBlocksForPsychologist, filterSlotsByRecurringBlocks } = require('./recurringBlocksHelper');
 const sessionSlots = require('./sessionSlots');
+const { bookedMinutes } = require('./sessionMeetDuration');
 
 const { recordSlotChanges } = require('./slotEvents');
 const DAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
@@ -129,7 +130,7 @@ async function getWorkingHours(psychologistId) {
 async function bookingsOutsideHours(psych, fromDate, toDate) {
   const { data, error } = await supabaseAdmin
     .from('sessions')
-    .select('id, scheduled_date, scheduled_time, session_type, status, client_id')
+    .select('id, scheduled_date, scheduled_time, session_type, status, client_id, duration_minutes, package:packages(package_type)')
     .eq('psychologist_id', psych.id)
     .gte('scheduled_date', fromDate)
     .lte('scheduled_date', toDate)
@@ -140,7 +141,7 @@ async function bookingsOutsideHours(psych, fromDate, toDate) {
   for (const s of data) {
     const start = sessionSlots.toMinutes(s.scheduled_time);
     if (start == null) continue;
-    const minutes = /couple/i.test(s.session_type || '') ? 80 : 50;
+    const minutes = bookedMinutes({ packageType: s.package?.package_type, sessionType: s.session_type, durationMinutes: s.duration_minutes });
     const windows = sessionSlots.workingWindows(slotsForDate(psych, s.scheduled_date));
     if (!windows.some((w) => start >= w.start && start + minutes <= w.end)) {
       out.push({

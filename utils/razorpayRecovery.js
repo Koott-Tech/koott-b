@@ -34,7 +34,7 @@ async function recoverIfPaid(orderId) {
   const p = found.payment;
   console.log('💡 Cleanup found a paid order with no booking — creating it now:', orderId);
   const result = await processPaymentCaptured({
-    payment: { entity: { id: p.id, order_id: orderId, amount: p.amount, currency: p.currency, status: p.status } },
+    payment: { entity: { ...p, order_id: orderId } }, // whole, so its fee and method are kept
   }, `cleanup_${p.id}`, true);
   return { state: 'captured', result };
 }

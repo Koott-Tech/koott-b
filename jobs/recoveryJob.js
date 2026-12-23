@@ -6,6 +6,7 @@
  * This job:
  * - Finds payments that succeeded but sessions weren't created
  * - Retries session creation idempotently
+ * - Then looks for payments that led to nothing at all (./paidWithNothing.js, story 5.8)
  * - Runs every 5 minutes: `booking-recovery` in jobs/registry.js, in `node worker.js`
  *   (story 13.4b); never at boot
  * - Logs all recovery attempts
@@ -29,7 +30,7 @@ let slotLockSchemaWarned = false;
  * 
  * @returns {Promise<Object>} { success: boolean, processed: number, errors: number }
  */
-const runRecoveryJob = async () => {
+const recoverHeldBookings = async () => {
   // One run at a time across workers: the worker holds this job's advisory lock on its own
   // Postgres connection for the whole run (jobs/lock.js, story 13.4b). The old
   // lock through a Supabase rpc called a function production never had, so this job never ran
@@ -48,7 +49,7 @@ const runRecoveryJob = async () => {
 
     const { data: slotLocks, error: findError } = await supabaseAdmin
       .from('slot_locks')
-      .select('id, order_id, psychologist_id, client_id, scheduled_date, scheduled_time, status, updated_at, recovery_attempts')
+      .select('id, order_id, psychologist_id, client_id, scheduled_date, scheduled_time, status, updated_at, slot_expires_at, recovery_attempts')
       .eq('status', 'PAYMENT_SUCCESS')
       .gte('updated_at', twentyFourHoursAgo.toISOString())
       .order('updated_at', { ascending: true })
@@ -101,7 +102,7 @@ const runRecoveryJob = async () => {
         // Verify payment record exists and is successful
         const { data: paymentRecord, error: paymentError } = await supabaseAdmin
           .from('payments')
-          .select('id, status, session_id')
+          .select('id, status, session_id, client_id, psychologist_id, amount, razorpay_order_id, razorpay_payment_id, razorpay_params, completed_at')
           .eq('razorpay_order_id', slotLock.order_id)
           .maybeSingle();
 
@@ -188,6 +189,18 @@ const runRecoveryJob = async () => {
           }
         }
 
+        // An assessment is booked in its own table (settleAssessment), never as a session.
+        const { isAssessmentPayment } = require('../utils/paidForStaff');
+        if (isAssessmentPayment(paymentRecord)) {
+          const settled = await require('../controllers/razorpayWebhookController').settleAssessment({
+            paymentRecord, paymentId: paymentRecord.razorpay_payment_id, slotLock,
+          });
+          if (settled.success) processed++;
+          results.push({ slotLockId: slotLock.id, orderId: slotLock.order_id, status: settled.success ? 'assessment_booked' : 'assessment_not_booked' });
+          if (settled.first) require('../controllers/razorpayWebhookController').announceAssessment(settled.session.id);
+          continue;
+        }
+
         // Attempt to create session
         const sessionResult = await createSessionFromSlotLock(slotLock);
 
@@ -229,6 +242,26 @@ const runRecoveryJob = async () => {
             sessionResult.code === 'PERMANENT_FAILURE' ||
             sessionResult.code === 'PAYMENT_NOT_FOUND' ||
             sessionResult.code === 'DOUBLE_BOOKING';
+
+          // Only staff can tell what this payment was for (utils/paidForStaff.js).
+          if (sessionResult.code === 'LEAVE_TO_STAFF') {
+            await require('../utils/paidForStaff').leaveToStaff({
+              payment: paymentRecord, razorpayPaymentId: paymentRecord.razorpay_payment_id, amountInr: paymentRecord.amount, details: sessionResult.details,
+            });
+            results.push({ slotLockId: slotLock.id, orderId: slotLock.order_id, status: 'left_to_staff' });
+            continue;
+          }
+
+          // The time was taken meanwhile: the money goes back, as when the webhook sees it (story 5.8).
+          if (['DOUBLE_BOOKING', 'PAYMENT_REFUNDING'].includes(sessionResult.code) && paymentRecord.razorpay_payment_id) {
+            const { refundTakenSlot } = require('../controllers/razorpayWebhookController');
+            const back = await refundTakenSlot({
+              paymentRecord, slotLock, paymentId: paymentRecord.razorpay_payment_id,
+              amount: Math.round(Number(paymentRecord.amount) * 100), clashes: sessionResult.conflicts || [],
+            });
+            results.push({ slotLockId: slotLock.id, orderId: slotLock.order_id, status: back.error === 'LEFT_TO_STAFF' ? 'left_to_staff' : back.refunded ? 'slot_taken_refunded' : back.refundUnknown ? 'slot_taken_refund_unknown' : 'slot_taken_refund_by_hand' });
+            continue;
+          }
 
           // Increment retry counter
           const currentAttempts = (slotLock.recovery_attempts || 0) + 1;
@@ -337,6 +370,18 @@ const runRecoveryJob = async () => {
       error: error.message
     };
   }
+};
+
+/** The job: held bookings first, then payments that led to nothing (jobs/paidWithNothing.js). */
+const runRecoveryJob = async () => {
+  const result = await recoverHeldBookings();
+  try {
+    await require('./paidWithNothing').settlePaidWithNothing();
+  } catch (error) {
+    logger.error({ job: 'booking-recovery', code: error?.code, message: error?.message }, 'Payments that led to nothing could not be read');
+    return { ...result, success: false, errors: (result.errors || 0) + 1, error: result.error || error?.message };
+  }
+  return result;
 };
 
 module.exports = {

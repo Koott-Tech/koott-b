@@ -188,9 +188,7 @@ async function grantPlanPurchase({ paymentRecord, payment }) {
   if (payment?.method) update.payment_method = payment.method;
   const { error: payError } = await supabaseAdmin.from('payments').update(update).eq('id', paymentRecord.id).in('status', ['pending', 'failed']);
   if (payError) throw payError;
-  if (!alreadyProcessed) {
-    try { require('../utils/paymentChannel').recordRazorpayFee(paymentRecord.id, payment); } catch (_) { /* fee is best-effort */ }
-  }
+  await require('../utils/paymentChannel').recordRazorpayFee(paymentRecord.id, payment); // never throws
 
   await makePlanReceipt({ paymentRecord, cp, paidAt: cp.purchased_at, method: payment?.method }).catch((e) => {
     console.error('❌ Plan receipt not stored:', e?.code || e?.message);

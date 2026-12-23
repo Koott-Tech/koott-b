@@ -10,14 +10,15 @@
  * client is, which is the whole point for someone booking from the Gulf.
  */
 
-const { getMeetEventDurationMinutes } = require('./sessionMeetDuration');
+const { bookedMinutes } = require('./sessionMeetDuration');
 
 /**
  * How long a session runs, by the type of its package (`session.package.package_type`). With no
  * package type, its session_type says whether it is a couple's.
  */
-const minutesOf = (session) => getMeetEventDurationMinutes(session.package?.package_type
-  || (/couple|marital|relationship/i.test(String(session.session_type || '')) ? 'couple' : null));
+const minutesOf = (session) => bookedMinutes({
+  packageType: session.package?.package_type, sessionType: session.session_type, durationMinutes: session.duration_minutes,
+});
 
 /** Session row → the moment it starts, as a real Date (its stored time is IST). */
 function startOf(session) {

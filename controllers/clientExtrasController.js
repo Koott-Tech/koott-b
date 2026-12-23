@@ -12,6 +12,7 @@
  */
 
 const { supabaseAdmin } = require('../config/supabase');
+const { clientMaySee } = require('../utils/refunds');
 const { successResponse, errorResponse } = require('../utils/helpers');
 const { sessionIcs, googleCalendarLink } = require('../utils/sessionCalendar');
 
@@ -117,8 +118,8 @@ function planLabelOf(p, pkg) {
  * requests, `pkg` its package row and `therapist` its psychologist row (either may be null).
  */
 function shapePayment(p, refunds = [], pkg = null, therapist = null) {
-  const back = refunds.reduce((sum, r) => sum + (Number(r.amount_refunded) || 0), 0);
-  const pending = refunds.some((r) => !['completed', 'processed', 'failed', 'rejected'].includes(String(r.status || '').toLowerCase()));
+  const back = refunds.filter((r) => r.status !== 'failed').reduce((sum, r) => sum + (Number(r.amount_refunded) || 0), 0);
+  const pending = refunds.some((r) => !['completed', 'processed', 'refunded', 'failed', 'rejected'].includes(String(r.status || '').toLowerCase()));
   const method = String(p.payment_method || p.method || '').toLowerCase();
   const amount = Number(p.amount) || 0;
   const markedRefunded = String(p.status || '').toLowerCase() === 'refunded';
@@ -182,13 +183,13 @@ const getPayments = async (req, res) => {
       ids.length
         ? supabaseAdmin
           .from('refund_requests')
-          .select('id, payment_id, session_id, status, amount_refunded, amount_suggested, amount_paid, created_at, refunded_at')
+          .select('*')
           .in('payment_id', ids)
         : { data: [] },
       rowsById('packages', 'id, session_count, package_type, name', rows.map((p) => p.package_id)),
       rowsById('psychologists', 'id, first_name, last_name', rows.map((p) => p.psychologist_id)),
     ]);
-    refundsBy = (refundsRes?.data || []).reduce((m, r) => {
+    refundsBy = (refundsRes?.data || []).filter(clientMaySee).reduce((m, r) => {
       const list = m.get(r.payment_id) || [];
       list.push(r);
       m.set(r.payment_id, list);
@@ -281,7 +282,8 @@ const getFollowUp = async (req, res) => {
     const clientId = await clientIdOf(req);
     if (!clientId) return res.status(404).json(errorResponse('Client profile not found'));
 
-    const today = new Date().toISOString().slice(0, 10);
+    const { addDaysYmd, todayIst } = require('../utils/istDate');
+    const today = todayIst();
 
     // Already booked? Then there is nothing to suggest.
     const { data: upcoming } = await supabaseAdmin
@@ -315,8 +317,9 @@ const getFollowUp = async (req, res) => {
     let slots = [];
     try {
       const { getBookableSlots, sessionKind } = require('../utils/sessionSlots');
-      const until = new Date(Date.now() + 13 * 864e5).toISOString().slice(0, 10);
-      const days = await getBookableSlots(last.psychologist.id, today, until, purchase ? sessionKind(purchase.package?.package_type) : 'individual', {});
+      const until = addDaysYmd(today, 13);
+      const type = purchase && require('../utils/sessionMeetDuration').nextSessionType(purchase.package?.package_type, await require('../services/packageService').readSessionsOf(purchase));
+      const days = await getBookableSlots(last.psychologist.id, today, until, purchase ? sessionKind(type) : 'individual', {});
       slots = (days || []).flatMap((d) => (d.slots || []).map((s) => ({ date: d.date, ...s }))).slice(0, 4);
     } catch (e) {
       console.warn('⚠️ follow-up slots not read:', e.message);

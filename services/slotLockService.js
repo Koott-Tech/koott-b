@@ -13,44 +13,44 @@
 const { supabaseAdmin } = require('../config/supabase');
 const { errorResponse } = require('../utils/helpers');
 const { recoverIfPaid } = require('../utils/razorpayRecovery');
+const { claimTime } = require('../utils/bookingGuard');
+const { overlapsIn } = require('../utils/sessionSlots');
+const { bookedMinutes } = require('../utils/sessionMeetDuration');
 
 // Time to finish paying. 5 minutes was too short for UPI apps and card OTP pages: the
 // hold lapsed mid-payment, another client could take the time, and the first payment
 // then landed on a booked slot. extendSlotLock was meant to stretch it but is never called.
 const SLOT_HOLD_DURATION_MINUTES = 15;
 const SLOT_EXTENDED_DURATION_MINUTES = 15; // Extended duration after payment initiation (total 15 min)
-const MAX_RETRIES = 3; // Maximum retries to prevent infinite loops
+
+const TAKEN = 'This time slot is already booked by another user. Please select another time.';
+const UNPAID = ['SLOT_HELD', 'PAYMENT_PENDING'];
 
 /**
- * Hold a slot for booking (called before payment initiation)
- * 
+ * Hold a slot for booking (called before payment initiation).
+ *
+ * Only while nothing else takes the therapist's time then: a live session, an assessment, or
+ * somebody's live hold, each at its own length with the 10-minute break. It is decided together
+ * with the database (utils/bookingGuard.js), so of two clients at once one gets it. The hold of a
+ * finished booking (SESSION_CREATED) blocks nothing by itself: its session does, while it is live.
+ *
+ * The same client trying again (closed the payment window, reloaded, another time, or a retry
+ * after a failed payment) gets a new order: their earlier, unpaid holds on this time are replaced
+ * instead of refusing them. Holds whose payment already went through are kept.
+ *
  * @param {Object} params
  * @param {string} params.psychologistId - Psychologist ID
  * @param {string} params.clientId - Client ID
  * @param {string} params.scheduledDate - Date in YYYY-MM-DD format
  * @param {string} params.scheduledTime - Time in HH:MM:SS format
  * @param {string} params.orderId - Razorpay order_id
+ * @param {string} [params.packageType] - what is being paid for (its length)
+ * @param {string} [params.sessionType] - the session it becomes (an older package says `package` for a couple's too)
+ * @param {string} [params.assessmentSessionId] - the reservation an assessment order pays for
  * @returns {Promise<Object>} { success: boolean, data?: slotLock, error?: string }
  */
-const holdSlot = async ({ psychologistId, clientId, scheduledDate, scheduledTime, orderId }, retryCount = 0) => {
+const holdSlot = async ({ psychologistId, clientId, scheduledDate, scheduledTime, orderId, packageType, sessionType, assessmentSessionId }) => {
   try {
-    // Prevent infinite retry loops
-    if (retryCount > MAX_RETRIES) {
-      console.error('❌ Max retries exceeded for slot lock - aborting to prevent infinite loop');
-      return {
-        success: false,
-        error: 'Failed to reserve slot after multiple attempts. Please try again.'
-      };
-    }
-
-    console.log('🔒 Attempting to hold slot:', {
-      psychologistId,
-      scheduledDate,
-      scheduledTime,
-      orderId: orderId?.substring(0, 10) + '...',
-      retryCount
-    });
-
     // An inactive (or unknown) therapist can't be held, whoever calls this.
     const { checkBookableTherapist, THERAPIST_NOT_BOOKABLE, NOT_BOOKABLE_MESSAGE } = require('../utils/bookableTherapist');
     const bookable = await checkBookableTherapist(psychologistId);
@@ -63,187 +63,55 @@ const holdSlot = async ({ psychologistId, clientId, scheduledDate, scheduledTime
       };
     }
 
-    // Calculate expiry time (5 minutes from now)
-    const slotExpiresAt = new Date();
-    slotExpiresAt.setMinutes(slotExpiresAt.getMinutes() + SLOT_HOLD_DURATION_MINUTES);
-
-    // Check if slot is already locked by another active booking
-    // Only check active statuses - exclude FAILED and EXPIRED locks
-    const { data: existingLocks, error: checkError } = await supabaseAdmin
+    // The same order asking again keeps its hold.
+    const now = new Date();
+    const { data: sameOrder, error: checkError } = await supabaseAdmin
       .from('slot_locks')
       .select('id, status, order_id, slot_expires_at, client_id')
-      .eq('psychologist_id', psychologistId)
-      .eq('scheduled_date', scheduledDate)
-      .eq('scheduled_time', scheduledTime)
-      .in('status', ['SLOT_HELD', 'PAYMENT_PENDING', 'PAYMENT_SUCCESS', 'SESSION_CREATED']);
-
+      .eq('order_id', orderId)
+      .eq('client_id', clientId)
+      .in('status', [...UNPAID, 'PAYMENT_SUCCESS']);
     if (checkError) {
       console.error('❌ Error checking existing locks:', checkError);
-      return {
-        success: false,
-        error: 'Failed to check slot availability'
-      };
+      return { success: false, error: 'Failed to check slot availability' };
     }
+    const mine = (sameOrder || []).find((lock) => new Date(lock.slot_expires_at) > now);
+    if (mine) return { success: true, data: mine, isExisting: true };
 
-    // Filter out expired locks and failed locks (they should be cleaned up, but check anyway)
-    const now = new Date();
-    const activeLocks = (existingLocks || []).filter(lock => {
-      // Exclude FAILED and EXPIRED locks
-      if (lock.status === 'FAILED' || lock.status === 'EXPIRED') {
-        return false;
+    const minutes = bookedMinutes({ packageType, sessionType });
+    const replaced = new Map(); // the client's own unpaid holds this one takes over
+    const ownUnpaid = (b) => b.source === 'checkout_hold' && b.clientId === clientId && UNPAID.includes(b.status);
+    const claim = await claimTime({
+      psychologistId,
+      date: scheduledDate,
+      time: scheduledTime,
+      minutes,
+      ignore: (b) => {
+        if (ownUnpaid(b)) replaced.set(b.id, b);
+        return ownUnpaid(b) || (Boolean(assessmentSessionId) && b.id === assessmentSessionId);
+      },
+      write: {
+        table: 'slot_locks',
+        row: {
+          psychologist_id: psychologistId,
+          client_id: clientId,
+          scheduled_date: scheduledDate,
+          scheduled_time: scheduledTime,
+          order_id: orderId,
+          status: 'SLOT_HELD',
+          session_minutes: minutes,
+          slot_expires_at: new Date(now.getTime() + SLOT_HOLD_DURATION_MINUTES * 60000).toISOString()
+        }
       }
-      // Check expiry time
-      const expiresAt = new Date(lock.slot_expires_at);
-      return expiresAt > now;
     });
-
-    // The same client trying again (closed the payment window, reloaded, or a retry after
-    // a failed payment) gets a new order: their earlier, unpaid hold on this time is
-    // replaced instead of refusing them as "booked by another user". Holds whose payment
-    // already went through are kept.
-    const ownStaleLocks = activeLocks.filter(
-      (lock) => lock.client_id === clientId && lock.order_id !== orderId
-        && ['SLOT_HELD', 'PAYMENT_PENDING'].includes(lock.status)
-    );
-    if (ownStaleLocks.length > 0) {
-      const { error: replaceError } = await supabaseAdmin
-        .from('slot_locks')
-        .update({ status: 'EXPIRED', updated_at: new Date().toISOString() })
-        .in('id', ownStaleLocks.map((lock) => lock.id));
-      if (replaceError) {
-        console.warn('⚠️ Could not replace the client\'s earlier hold:', replaceError.message);
-      } else {
-        // Their unpaid orders are now abandoned: close the payments still pending on
-        // them (a failed attempt leaves its payment pending — utils/paymentAttempts.js).
-        const staleOrderIds = ownStaleLocks.map((lock) => lock.order_id).filter(Boolean);
-        if (staleOrderIds.length > 0) {
-          const { error: stalePayError } = await supabaseAdmin
-            .from('payments')
-            .update({ status: 'failed', completed_at: new Date().toISOString() })
-            .in('razorpay_order_id', staleOrderIds)
-            .eq('status', 'pending');
-          if (stalePayError) console.warn('⚠️ Could not close the replaced order\'s payment:', stalePayError.message);
-        }
-        const replaced = new Set(ownStaleLocks.map((lock) => lock.id));
-        for (let i = activeLocks.length - 1; i >= 0; i -= 1) {
-          if (replaced.has(activeLocks[i].id)) activeLocks.splice(i, 1);
-        }
-      }
+    if (!claim.ok) {
+      console.log('⚠️ Slot already taken:', (claim.conflicts || []).map((c) => `${c.source} ${c.id}`).join(', ') || claim.reason);
+      return { success: false, error: TAKEN, conflict: true };
     }
 
-    if (activeLocks.length > 0) {
-      const activeLock = activeLocks[0];
-      console.log('⚠️ Slot already locked:', {
-        lockId: activeLock.id,
-        status: activeLock.status,
-        orderId: activeLock.order_id?.substring(0, 10) + '...',
-        expiresAt: activeLock.slot_expires_at,
-        isExpired: new Date(activeLock.slot_expires_at) <= now
-      });
-
-      // If it's the same client and order, allow (idempotent retry)
-      if (activeLock.client_id === clientId && activeLock.order_id === orderId) {
-        console.log('✅ Same client and order - allowing idempotent retry');
-        return {
-          success: true,
-          data: activeLock,
-          isExisting: true
-        };
-      }
-
-      return {
-        success: false,
-        error: 'This time slot is already booked by another user. Please select another time.',
-        conflict: true
-      };
-    }
-
-    // Create new slot lock
-    const { data: slotLock, error: insertError } = await supabaseAdmin
-      .from('slot_locks')
-      .insert([{
-        psychologist_id: psychologistId,
-        client_id: clientId,
-        scheduled_date: scheduledDate,
-        scheduled_time: scheduledTime,
-        order_id: orderId,
-        status: 'SLOT_HELD',
-        slot_expires_at: slotExpiresAt.toISOString()
-      }])
-      .select()
-      .single();
-
-    if (insertError) {
-      // Check if it's a unique constraint violation (race condition)
-      if (insertError.code === '23505' || insertError.message?.includes('unique')) {
-        console.log('⚠️ Race condition detected - slot was just locked by another request');
-        
-        // Re-check existing locks to see if it's a different order or same order (idempotent)
-        const { data: raceConditionLocks, error: recheckError } = await supabaseAdmin
-          .from('slot_locks')
-          .select('id, status, order_id, slot_expires_at, client_id')
-          .eq('psychologist_id', psychologistId)
-          .eq('scheduled_date', scheduledDate)
-          .eq('scheduled_time', scheduledTime)
-          .in('status', ['SLOT_HELD', 'PAYMENT_PENDING', 'PAYMENT_SUCCESS', 'SESSION_CREATED']);
-
-        if (!recheckError && raceConditionLocks && raceConditionLocks.length > 0) {
-          const raceLock = raceConditionLocks[0];
-          const raceLockExpiresAt = new Date(raceLock.slot_expires_at);
-          
-          // Check if lock is still active
-          if (raceLockExpiresAt > now) {
-            // If it's the same client and order, allow (idempotent retry)
-            if (raceLock.client_id === clientId && raceLock.order_id === orderId) {
-              console.log('✅ Same client and order after race condition - allowing idempotent retry');
-              return {
-                success: true,
-                data: raceLock,
-                isExisting: true
-              };
-            } else {
-              // Different order - real conflict
-              console.log('❌ Slot locked by different order after race condition');
-              return {
-                success: false,
-                error: 'This time slot is already booked by another user. Please select another time.',
-                conflict: true
-              };
-            }
-          }
-        }
-        
-        // If no active lock found, retry with backoff (with retry limit)
-        if (retryCount < MAX_RETRIES) {
-          // Small delay before retry to allow transaction to commit
-          await new Promise(resolve => setTimeout(resolve, 50 * (retryCount + 1)));
-          return holdSlot({ psychologistId, clientId, scheduledDate, scheduledTime, orderId }, retryCount + 1);
-        } else {
-          console.error('❌ Max retries reached after race condition');
-          return {
-            success: false,
-            error: 'Failed to reserve slot after multiple attempts. Please try again.',
-            conflict: true
-          };
-        }
-      }
-
-      console.error('❌ Error creating slot lock:', insertError);
-      return {
-        success: false,
-        error: 'Failed to reserve slot'
-      };
-    }
-
-    console.log('✅ Slot held successfully:', {
-      lockId: slotLock.id,
-      expiresAt: slotLock.slot_expires_at
-    });
-
-    return {
-      success: true,
-      data: slotLock
-    };
+    await replaceOwnHolds(overlapsIn([...replaced.values()], { date: scheduledDate, time: scheduledTime, minutes }));
+    console.log('✅ Slot held successfully:', { lockId: claim.row.id, expiresAt: claim.row.slot_expires_at });
+    return { success: true, data: claim.row };
   } catch (error) {
     console.error('❌ Exception in holdSlot:', error);
     return {
@@ -252,6 +120,33 @@ const holdSlot = async ({ psychologistId, clientId, scheduledDate, scheduledTime
     };
   }
 };
+
+/** The client's earlier unpaid holds on this time are over, and so are their orders' payments. */
+async function replaceOwnHolds(holds) {
+  if (!holds.length) return;
+  const now = new Date().toISOString();
+  // Still unpaid at this moment: one that was paid meanwhile is left alone.
+  const { data, error } = await supabaseAdmin
+    .from('slot_locks')
+    .update({ status: 'EXPIRED', updated_at: now })
+    .in('id', holds.map((h) => h.id))
+    .in('status', UNPAID)
+    .select('id, order_id');
+  if (error) {
+    console.warn('⚠️ Could not replace the client\'s earlier hold:', error.message);
+    return;
+  }
+  // Their unpaid orders are now abandoned: close the payments still pending on them (a failed
+  // attempt leaves its payment pending — utils/paymentAttempts.js).
+  const orders = (data || []).map((lock) => lock.order_id).filter(Boolean);
+  if (!orders.length) return;
+  const { error: payError } = await supabaseAdmin
+    .from('payments')
+    .update({ status: 'failed', completed_at: now })
+    .in('razorpay_order_id', orders)
+    .eq('status', 'pending');
+  if (payError) console.warn('⚠️ Could not close the replaced order\'s payment:', payError.message);
+}
 
 /**
  * Extend slot lock expiry (called when payment is initiated to prevent expiry during payment)

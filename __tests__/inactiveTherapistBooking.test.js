@@ -147,7 +147,7 @@ describe('POST /api/payment/create-order', () => {
     expect(fake.rows('payments')).toHaveLength(1);
   });
 
-  it('cancels the Razorpay order if the therapist is switched off before the hold', async () => {
+  it('makes no hold and no payment if the therapist is switched off before the hold', async () => {
     // The controller's check passes; the therapist is switched off before holdSlot checks.
     const { supabaseAdmin } = require('../config/supabase');
     mockRzp.orders.create.mockImplementation(async (opts) => {
@@ -156,7 +156,6 @@ describe('POST /api/payment/create-order', () => {
     });
     const res = await createOrder(orderBody());
     expectRefused(res);
-    expect(mockRzp.orders.cancel).toHaveBeenCalledWith(ORDER);
     expect(fake.rows('slot_locks')).toHaveLength(0);
     expect(fake.rows('payments')).toHaveLength(0);
   });

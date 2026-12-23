@@ -144,6 +144,9 @@ const deleteUser = async (req, res) => {
 
       const clientId = clientRecord.id;
 
+      if (await require('../utils/refunds').hasOpenRefund(clientId)) {
+        return require('../utils/envelope').fail(res, 409, 'A refund of this client is still open. Decide it first (Refunds), then delete the account.', 'REFUND_OPEN');
+      }
       console.log(`🗑️  Deleting all related data for client_id: ${clientId}`);
 
       // Validate clientId format before proceeding
@@ -616,14 +619,28 @@ const systemMaintenance = async (req, res) => {
         const oneYearAgo = new Date();
         oneYearAgo.setFullYear(oneYearAgo.getFullYear() - 1);
         
-        // SECURITY FIX: Use supabaseAdmin for delete operations (bypasses RLS)
-        const { error: cleanupError } = await supabaseAdmin
-          .from('sessions')
-          .delete()
-          .lt('scheduled_date', oneYearAgo.toISOString().split('T')[0])
-          .in('status', ['completed', 'canceled', 'noshow']);
-
-        if (cleanupError) {
+        // Not a session of a package (its place would be free again and could be booked once
+        // more), nor one with a refund (utils/bookingGuard.js, removeSession).
+        try {
+          const { removeSession } = require('../utils/bookingGuard');
+          for (let last = ''; ;) {
+            let page = supabaseAdmin
+              .from('sessions')
+              .select('id, status, psychologist_id, scheduled_date, scheduled_time, package_group_id, session_count')
+              .lt('scheduled_date', oneYearAgo.toISOString().split('T')[0])
+              .in('status', ['completed', 'canceled', 'noshow'])
+              .order('id', { ascending: true })
+              .limit(500);
+            if (last) page = page.gt('id', last);
+            const { data: old, error: readError } = await page;
+            if (readError) throw readError;
+            if (!old?.length) break;
+            last = old[old.length - 1].id;
+            for (const row of old) {
+              if (!row.package_group_id && !(Number(row.session_count) > 1)) await removeSession(row);
+            }
+          }
+        } catch (cleanupError) {
           console.error('Cleanup error:', cleanupError);
           return res.status(500).json(
             errorResponse('Failed to cleanup old sessions')

@@ -25,6 +25,7 @@
  */
 const { supabaseAdmin } = require('../config/supabase');
 const { teamByName, teamMembers, isMissingTable } = require('../utils/people');
+const { bookedMinutes } = require('../utils/sessionMeetDuration');
 
 const IST_OFFSET_MS = 330 * 60 * 1000;
 const istNow = () => new Date(Date.now() + IST_OFFSET_MS);
@@ -282,8 +283,8 @@ async function monthEnd(finance) {
 
 /** A client cancelled a paid session → Process the refund (Finance). Admin's "cancel & refund" refunds itself. */
 async function refundRequests(finance) {
-  const { data } = await supabaseAdmin.from('sessions').select('id, client_id, scheduled_date, scheduled_time, payment_id, price, amount')
-    .eq('status', 'canceled').gte('updated_at', new Date(Date.now() - 3 * 864e5).toISOString()).limit(100);
+  const { data } = await supabaseAdmin.from('sessions').select('*')
+    .eq('status', 'canceled').gte('updated_at', new Date(Date.now() - 3 * 864e5).toISOString()).order('updated_at', { ascending: false }).limit(100);
   let n = 0;
   // Refunds are Operations' refund requests now (header icon → Refund → Razorpay). This
   // rule is the safety net: a cancelled paid session without a request gets one.
@@ -292,8 +293,10 @@ async function refundRequests(finance) {
     .in('session_id', (data || []).map((s) => s.id).concat(['00000000-0000-0000-0000-000000000000']));
   const has = new Set((existing || []).map((r) => r.session_id));
   for (const s of data || []) {
-    const paid = s.payment_id || Number(s.price) > 0 || Number(s.amount) > 0;
-    if (!paid || has.has(s.id)) continue;
+    // Sessions 2 and on of a package have no payment or price of their own: their group has (story 5.8).
+    const paid = s.payment_id || Number(s.price) > 0 || Number(s.amount) > 0 || s.package_group_id;
+    // package_cancel_rule: this one was already decided when it was cancelled (request or give_back).
+    if (!paid || has.has(s.id) || s.package_cancel_rule) continue;
     if (await createRefundRequest({ sessionId: s.id, source: 'system', reason: 'Cancelled by the client (found automatically)' })) n += 1;
   }
   return n;
@@ -316,7 +319,7 @@ async function unavailableOverBookings(ops) {
   const days = [...new Set(list.map((b) => b.date).filter(Boolean))];
   for (let from = 0; psychIds.length && days.length; from += 1000) {
     const { data: rows, error } = await supabaseAdmin.from('sessions')
-      .select('id, psychologist_id, client_id, scheduled_date, scheduled_time, session_type')
+      .select('id, psychologist_id, client_id, scheduled_date, scheduled_time, session_type, duration_minutes, package:packages(package_type)')
       .in('psychologist_id', psychIds).in('scheduled_date', days)
       .in('status', ['booked', 'rescheduled', 'confirmed', 'scheduled', 'upcoming'])
       .order('id', { ascending: true }).range(from, from + 999);
@@ -334,7 +337,7 @@ async function unavailableOverBookings(ops) {
     const hours = (b.time_slots || []).map(toMin).filter((x) => x !== null);
     for (const s of sessions || []) {
       const start = toMin(s.scheduled_time);
-      const len = /couple/i.test(s.session_type || '') ? 80 : 50;
+      const len = bookedMinutes({ packageType: s.package?.package_type, sessionType: s.session_type, durationMinutes: s.duration_minutes });
       const hit = b.block_entire_day || hours.some((h) => start !== null && start < h + 60 && h < start + len);
       if (!hit) continue;
       if (await make({
@@ -502,4 +505,4 @@ async function runAutoTasks({ daily = null } = {}) {
 
 // Scheduled as `auto-tasks` in jobs/registry.js (every 15 minutes, `node worker.js`; story
 // 13.4b). AUTO_TASKS=off keeps it off.
-module.exports = { runAutoTasks, eventDayOf, monthEnd, leadsThatBooked, isRunning: () => running };
+module.exports = { runAutoTasks, eventDayOf, monthEnd, refundRequests, leadsThatBooked, isRunning: () => running };
