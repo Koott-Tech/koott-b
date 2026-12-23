@@ -96,6 +96,9 @@ function limiterKey(req) {
   return visitor ? `relay:${visitor}` : clientIp(req);
 }
 
+/** Whose request it was, for the security log and its mails: never the site's own address for a visitor of the site. */
+const visitorOf = (req) => relayedVisitorIp(req) || req.ip;
+
 const isSiteItself = (req) => relaySecretOk(req) && addressChain(req).length <= ownHops(req) + 1;
 
 const SECRET_MIN = 32;
@@ -108,4 +111,4 @@ function reportSetup() {
     : '❌ CONTACT_RELAY_SECRET is not set. koott-b counts every call of the site\'s server as one visitor, so one person with enough wrong addresses closes the whole site. Set the same value here and in koott-f.');
 }
 
-module.exports = { IPV6_SUBNET, trustProxyHops, ipKey, clientIp, relayedVisitorIp, limiterKey, isSiteItself, isRelayed: (req) => Boolean(relayedVisitorIp(req)), reportSetup, addressChain };
+module.exports = { IPV6_SUBNET, trustProxyHops, ipKey, clientIp, relayedVisitorIp, limiterKey, visitorOf, isSiteItself, isRelayed: (req) => Boolean(relayedVisitorIp(req)), reportSetup, addressChain };

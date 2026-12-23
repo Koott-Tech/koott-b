@@ -1,5 +1,6 @@
 const env = require('../config/env');
 const { webAddress, browserName } = require('./redact');
+const { visitorOf } = require('./clientIp');
 // Lazy load supabaseAdmin to avoid requiring it before dotenv is loaded
 let _supabaseAdmin = null;
 function getSupabaseAdmin() {
@@ -24,14 +25,15 @@ class SecurityMonitor {
     // loadMetrics() will be called after server starts
   }
 
-  // Track blocked requests
-  trackBlockedRequest(req, reason) {
+  // Track blocked requests: all are counted, `log: false` writes no row for this one
+  trackBlockedRequest(req, reason, { log = true } = {}) {
     this.metrics.requestsBlocked++;
-    this.metrics.suspiciousIPs.add(req.ip);
+    if (!log) return;
+    this.metrics.suspiciousIPs.add(visitorOf(req));
     
     this.logSecurityEvent({
       type: 'BLOCKED_REQUEST',
-      ip: req.ip,
+      ip: visitorOf(req),
       userAgent: req.headers['user-agent'],
       reason: reason,
       timestamp: new Date().toISOString(),
@@ -46,7 +48,7 @@ class SecurityMonitor {
     
     this.logSecurityEvent({
       type: 'BOT_DETECTED',
-      ip: req.ip,
+      ip: visitorOf(req),
       userAgent: userAgent,
       timestamp: new Date().toISOString(),
       url: req.url
@@ -70,7 +72,7 @@ class SecurityMonitor {
     
     this.logSecurityEvent({
       type: 'AUTH_FAILURE',
-      ip: req.ip,
+      ip: visitorOf(req),
       email: email,
       reason: reason,
       timestamp: new Date().toISOString()

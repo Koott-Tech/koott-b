@@ -6,7 +6,7 @@ const slowDown = require('express-slow-down');
 const securityMonitor = require('../utils/securityMonitor');
 const securityNotifications = require('../utils/securityNotifications');
 // Every limiter's IP comes from one helper: IPv4 as is, IPv6 per /64 (story 13.3).
-const { clientIp, limiterKey, isSiteItself, isRelayed } = require('../utils/clientIp');
+const { clientIp, limiterKey, isSiteItself, isRelayed, visitorOf } = require('../utils/clientIp');
 
 // The email-code limits' window and body (story 10.5: today's body, unchanged).
 const EMAIL_CODE_WINDOW_MS = 15 * 60 * 1000;
@@ -195,11 +195,14 @@ const createRateLimiters = () => {
     },
     // Track blocked requests using the new handler approach
     handler: (req, res, next, options) => {
-      securityMonitor.trackBlockedRequest(req, 'RATE_LIMIT_EXCEEDED');
+      // Counted each time; one row in the log and one alert when the limit is reached, not one more
+      // for every request that is refused after it.
+      const first = req.rateLimit.used === req.rateLimit.limit + 1;
+      securityMonitor.trackBlockedRequest(req, 'RATE_LIMIT_EXCEEDED', { log: first });
       
       // Create security alert for rate limit exceeded
-      securityNotifications.createAlert('rate_limit_exceeded', 'high', {
-        ip: req.ip,
+      if (first) securityNotifications.createAlert('rate_limit_exceeded', 'high', {
+        ip: visitorOf(req),
         userAgent: req.headers['user-agent'] || '',
         url: req.url,
         method: req.method,

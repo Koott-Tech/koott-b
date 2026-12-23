@@ -1,12 +1,20 @@
 const env = require('../config/env');
 const EventEmitter = require('events');
 const { openMail, deliver } = require('./mailServer');
+const { webAddress, browserName } = require('./redact');
+const { escapeHtml: esc } = require('./escapeHtml'); // a stranger wrote the address and the browser name
+
+// Mails to the admins: one per kind and address in an hour, and five in all. Strangers cause these
+// alerts, and the same mail account sends the clients' emails. Every alert is still in the log.
+const MAIL_WINDOW_MS = 60 * 60 * 1000;
+const MAILS_PER_WINDOW = 5;
 
 class SecurityNotificationSystem extends EventEmitter {
   constructor() {
     super();
     this.alerts = [];
     this.adminSubscribers = new Set();
+    this.mailed = []; // { key, at } of the last hour's mails
     this.notificationSettings = {
       email: {
         enabled: true,
@@ -122,8 +130,19 @@ class SecurityNotificationSystem extends EventEmitter {
     this.emit('realTimeAlert', notification);
   }
 
+  /** May this alert be mailed now? A yes counts as a mail. 'last': the hour's last one. */
+  mailDue(alert, now = Date.now()) {
+    this.mailed = this.mailed.filter((m) => now - m.at < MAIL_WINDOW_MS);
+    const key = `${alert.type} ${alert.data?.ip || ''}`;
+    if (this.mailed.length >= MAILS_PER_WINDOW || this.mailed.some((m) => m.key === key)) return false;
+    this.mailed.push({ key, at: now });
+    return this.mailed.length === MAILS_PER_WINDOW ? 'last' : 'yes';
+  }
+
   // Send email notification
   async sendEmailNotification(alert) {
+    const due = this.mailDue(alert);
+    if (!due) return;
     try {
       if (!this.emailTransporter) throw new Error('no login for the mail server is set');
       const adminEmails = await this.getAdminEmails();
@@ -132,7 +151,7 @@ class SecurityNotificationSystem extends EventEmitter {
         from: env.SMTP_USER,
         to: adminEmails.join(', '),
         subject: `🚨 Security Alert: ${alert.type} - ${alert.severity.toUpperCase()}`,
-        html: this.generateEmailTemplate(alert)
+        html: this.generateEmailTemplate(alert, due === 'last')
       };
 
       await deliver(this.emailTransporter, mailOptions, { kind: `Security alert email (${alert.type})` });
@@ -157,7 +176,7 @@ class SecurityNotificationSystem extends EventEmitter {
   }
 
   // Generate email template
-  generateEmailTemplate(alert) {
+  generateEmailTemplate(alert, last = false) {
     return `
       <!DOCTYPE html>
       <html>
@@ -209,7 +228,7 @@ class SecurityNotificationSystem extends EventEmitter {
             <div class="alert-details">
               <h3>Attack Details</h3>
               ${this.generateAttackDetails(alert.data)}
-            </div>
+            </div>${last ? '<p>This is the last of these mails for up to an hour. Further alerts are only in the log.</p>' : ''}
 
             <div class="actions">
               <a href="${env.SITE_URL || env.CLIENT_SITE_URL || env.FRONTEND_URL}/admin/security" class="btn">View Dashboard</a>
@@ -232,11 +251,11 @@ class SecurityNotificationSystem extends EventEmitter {
     let html = '';
     
     if (data.ip) {
-      html += `<div class="detail-row"><span class="detail-label">IP Address:</span><span class="detail-value">${data.ip}</span></div>`;
+      html += `<div class="detail-row"><span class="detail-label">IP Address:</span><span class="detail-value">${esc(data.ip)}</span></div>`;
     }
     
     if (data.userAgent) {
-      html += `<div class="detail-row"><span class="detail-label">User Agent:</span><span class="detail-value">${data.userAgent}</span></div>`;
+      html += `<div class="detail-row"><span class="detail-label">User Agent:</span><span class="detail-value">${esc(browserName(data.userAgent))}</span></div>`;
     }
     
     if (data.confidence) {
@@ -244,15 +263,15 @@ class SecurityNotificationSystem extends EventEmitter {
     }
     
     if (data.reasons && data.reasons.length > 0) {
-      html += `<div class="detail-row"><span class="detail-label">Detection Reasons:</span><span class="detail-value">${data.reasons.join(', ')}</span></div>`;
+      html += `<div class="detail-row"><span class="detail-label">Detection Reasons:</span><span class="detail-value">${esc(data.reasons.join(', '))}</span></div>`;
     }
     
     if (data.url) {
-      html += `<div class="detail-row"><span class="detail-label">Target URL:</span><span class="detail-value">${data.url}</span></div>`;
+      html += `<div class="detail-row"><span class="detail-label">Target URL:</span><span class="detail-value">${esc(webAddress(data.url))}</span></div>`;
     }
     
     if (data.method) {
-      html += `<div class="detail-row"><span class="detail-label">Method:</span><span class="detail-value">${data.method}</span></div>`;
+      html += `<div class="detail-row"><span class="detail-label">Method:</span><span class="detail-value">${esc(data.method)}</span></div>`;
     }
 
     return html || '<p>No additional details available.</p>';
