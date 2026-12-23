@@ -9,9 +9,9 @@
  */
 
 require('dotenv').config();
-const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const { supabaseAdmin } = require('../config/supabase');
+const { makePassword } = require('../utils/makePassword');
 const { isValidEmail } = require('../utils/emailAddress');
 
 (async () => {
@@ -21,8 +21,7 @@ const { isValidEmail } = require('../utils/emailAddress');
     console.error('Usage: node scripts/createMarketingUser.js <email> ["Full name"]');
     process.exit(1);
   }
-  const password = process.env.MARKETING_USER_PASSWORD
-    || `${crypto.randomBytes(9).toString('base64url')}#${crypto.randomInt(10, 99)}Kt`;
+  const password = process.env.MARKETING_USER_PASSWORD || makePassword();
 
   const { data: existing, error: findError } = await supabaseAdmin.from('users').select('id, role').eq('email', email).maybeSingle();
   if (findError) { console.error('❌', findError.message); process.exit(1); }

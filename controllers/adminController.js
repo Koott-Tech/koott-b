@@ -2682,10 +2682,7 @@ const createPsychologist = async (req, res) => {
     // A random one-time password per new therapist, shown once to whoever created the
     // login (it used to be one fixed password, written in this file, for every therapist).
     // They change it with "Forgot password".
-    {
-      const c = require('crypto');
-      password = `Koott-${c.randomBytes(5).toString('hex')}-${c.randomInt(10, 99)}!`;
-    }
+    password = require('../utils/makePassword').makePassword();
 
     // Check if psychologist already exists with this email
     const { data: existingPsychologist } = await supabaseAdmin
@@ -2697,14 +2694,6 @@ const createPsychologist = async (req, res) => {
     if (existingPsychologist) {
       return res.status(400).json(
         errorResponse('Psychologist with this email already exists')
-      );
-    }
-
-    // Validate password before hashing
-    const passwordValidation = validatePassword(password);
-    if (!passwordValidation.valid) {
-      return res.status(400).json(
-        errorResponse('Password does not meet requirements', passwordValidation.errors)
       );
     }
 

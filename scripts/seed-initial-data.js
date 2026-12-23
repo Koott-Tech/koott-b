@@ -14,11 +14,9 @@ const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 
 const bcrypt = require('bcryptjs');
-const crypto = require('crypto');
 require('./footer/footerData').stopOnProduction(); // never production; before any client
 const { supabaseAdmin } = require('../config/supabase');
-
-const randomPassword = () => crypto.randomBytes(12).toString('base64url');
+const { makePassword } = require('../utils/makePassword');
 
 async function upsertUser({ email, name, role, password }) {
   const password_hash = await bcrypt.hash(password, 12);
@@ -46,7 +44,7 @@ async function upsertUser({ email, name, role, password }) {
 
   // ── 1. Superadmin ─────────────────────────────────────────────────────────
   const adminEmail = process.env.SEED_ADMIN_EMAIL || 'admin@koott.in';
-  const adminPassword = process.env.SEED_ADMIN_PASSWORD || randomPassword();
+  const adminPassword = process.env.SEED_ADMIN_PASSWORD || makePassword();
   const admin = await upsertUser({
     email: adminEmail, name: 'Koott Admin', role: 'superadmin', password: adminPassword,
   });
@@ -54,7 +52,7 @@ async function upsertUser({ email, name, role, password }) {
 
   // ── 2. A therapist, with a users row and a psychologists profile ──────────
   const psychEmail = process.env.SEED_PSYCHOLOGIST_EMAIL || 'therapist@koott.in';
-  const psychPassword = process.env.SEED_PSYCHOLOGIST_PASSWORD || randomPassword();
+  const psychPassword = process.env.SEED_PSYCHOLOGIST_PASSWORD || makePassword();
   const psychUser = await upsertUser({
     email: psychEmail, name: 'Test Therapist', role: 'psychologist', password: psychPassword,
   });
@@ -124,7 +122,7 @@ async function upsertUser({ email, name, role, password }) {
 
   // ── 3. A client ───────────────────────────────────────────────────────────
   const clientEmail = process.env.SEED_CLIENT_EMAIL || 'client@koott.in';
-  const clientPassword = process.env.SEED_CLIENT_PASSWORD || randomPassword();
+  const clientPassword = process.env.SEED_CLIENT_PASSWORD || makePassword();
   const clientUser = await upsertUser({
     email: clientEmail, name: 'Test Client', role: 'client', password: clientPassword,
   });

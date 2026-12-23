@@ -12,7 +12,7 @@
  */
 
 const env = require('../config/env');
-const crypto = require('crypto');
+const { makePassword } = require('./makePassword');
 const { parsePhoneNumberFromString } = require('libphonenumber-js');
 const { supabaseAdmin } = require('../config/supabase');
 const { generateToken, hashPassword } = require('./helpers');
@@ -227,7 +227,7 @@ async function createAccount({
   }
 
   // Random password: they sign in with their number (or "Forgot password") later.
-  const password = `${crypto.randomBytes(18).toString('base64url')}Aa1!`;
+  const password = makePassword();
   const { data: user, error: userError } = await supabaseAdmin
     .from('users')
     .insert({

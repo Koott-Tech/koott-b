@@ -4,7 +4,7 @@
  * ends the same day, history stays, open tasks move to the team lead), teams with a lead.
  * Finance reads the list and sets salaries.
  */
-const crypto = require('crypto');
+const { makePassword } = require('../utils/makePassword');
 const { supabaseAdmin } = require('../config/supabase');
 const { hashPassword } = require('../utils/helpers');
 const { isAdmin, personOf, ONBOARDABLE_ROLES, ROLE_LABEL, STAFF_USER_ROLES, UUID_RE } = require('../utils/staffRoles');
@@ -97,7 +97,7 @@ async function onboard(req, res) {
     if (takenUser || takenPsych) return fail(res, 409, 'That email already has a Koott login. One email, one role.');
 
     // A temporary password HR passes on once; they change it with "Forgot password".
-    const tempPassword = `Koott-${crypto.randomBytes(5).toString('hex')}-${crypto.randomInt(10, 99)}!`;
+    const tempPassword = makePassword();
     const { data: user, error: uErr } = await supabaseAdmin.from('users').insert({
       email, name, role, password_hash: await hashPassword(tempPassword),
       phone_number: b.phone ? String(b.phone).slice(0, 30) : null, is_active: true,

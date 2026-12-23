@@ -7,6 +7,7 @@
  * or email) or creates one, and keeps the lead's notes and source on the lead row.
  */
 const crypto = require('crypto');
+const { makePassword } = require('../utils/makePassword');
 const { supabaseAdmin } = require('../config/supabase');
 const { hashPassword } = require('../utils/helpers');
 const { personOf, UUID_RE } = require('../utils/staffRoles');
@@ -255,7 +256,7 @@ async function convertLead(req, res) {
     }
     if (!clientId) {
       if (!lead.email) return fail(res, 400, 'Add the lead\'s email first — a client login needs one.');
-      const password = `${crypto.randomBytes(18).toString('base64url')}Aa1!`;
+      const password = makePassword();
       const { data: user, error: uErr } = await supabaseAdmin.from('users').insert({
         email: lead.email.toLowerCase(), password_hash: await hashPassword(password), role: 'client',
         name: lead.name || lead.email, phone_number: lead.phone || null,
