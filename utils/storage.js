@@ -302,14 +302,15 @@ function filesElsewhere(mode) {
   if (problems.length) throw new Error(env.describe(problems));
   const { createS3Client } = require('./s3Client');
   const { createS3Files } = require('./s3Files');
+  const plain = (value) => value && value.trim(); // the start check looks at them without spaces around
   const s3 = createS3Files({
     s3: createS3Client({
-      region: env.S3_REGION,
-      endpoint: env.S3_ENDPOINT,
-      credentials: env.S3_ACCESS_KEY_ID ? { accessKeyId: env.S3_ACCESS_KEY_ID, secretAccessKey: env.S3_SECRET_ACCESS_KEY } : undefined,
+      region: plain(env.S3_REGION),
+      endpoint: plain(env.S3_ENDPOINT),
+      credentials: env.S3_ACCESS_KEY_ID ? { accessKeyId: plain(env.S3_ACCESS_KEY_ID), secretAccessKey: plain(env.S3_SECRET_ACCESS_KEY) } : undefined,
     }),
-    privateBucket: env.S3_PRIVATE_BUCKET,
-    publicBucket: env.S3_PUBLIC_BUCKET,
+    privateBucket: plain(env.S3_PRIVATE_BUCKET),
+    publicBucket: plain(env.S3_PUBLIC_BUCKET),
     mediaUrl: env.MEDIA_URL,
     isPrivate: isPrivateBucket,
     limitsOf,

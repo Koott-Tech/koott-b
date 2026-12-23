@@ -75,6 +75,7 @@ function frontOf({ port, isSave, path: pathOf = (u) => u, refusal, keepsLate }) 
     const { expect, ...headers } = req.headers; // answered by this server already
     const on = http.request({ host: '127.0.0.1', port, method: req.method, path: pathOf(req.url), headers }, (r) => {
       if (save && r.statusCode === 200) front.saves += 1;
+      if (save && front.mode === 'cut') { r.resume().on('end', () => req.socket.destroy()); return; }
       if (noAnswer) { r.resume(); return; }
       res.writeHead(r.statusCode, r.headers);
       r.pipe(res);

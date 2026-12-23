@@ -3,7 +3,7 @@
  * library, here with a stand-in for it).
  */
 const { createFakeS3, awsError } = require('./support/fakeS3.cjs');
-const { createS3Files } = require('../utils/s3Files');
+const { createS3Files, LIMITS_MS, ASK_MS } = require('../utils/s3Files');
 const { createS3Client } = require('../utils/s3Client');
 const storage = require('../utils/storage');
 
@@ -173,8 +173,8 @@ describe('utils/s3Client.js', () => {
     test('a save is signed with the given keys, carries its checksum and refuses to replace', async () => {
       const { files } = setUp(s3);
       expect((await put(files, 'manual-bookings', '2027/a b+1.png')).error).toBeNull();
-      expect(asked.map((r) => `${r.method} ${new URL(r.url, 'http://x').pathname}`)).toEqual(['PUT /private/manual-bookings/2027/a%20b%2B1.png']);
-      expect(asked[0].headers).toMatchObject({
+      expect(asked.map((r) => `${r.method} ${new URL(r.url, 'http://x').pathname}`)).toEqual(['HEAD', 'PUT'].map((m) => `${m} /private/manual-bookings/2027/a%20b%2B1.png`));
+      expect(asked[1].headers).toMatchObject({
         authorization: expect.stringMatching(/^AWS4-HMAC-SHA256 Credential=made-up-key\/\d{8}\/ap-south-1\/s3\//),
         'if-none-match': '*', 'content-type': 'image/png', 'cache-control': 'private, no-store',
         'x-amz-checksum-sha256': require('crypto').createHash('sha256').update('x').digest('base64'),
@@ -193,6 +193,30 @@ describe('utils/s3Client.js', () => {
       expect((await files.look('manual-bookings', 'a')).error.statusCode).toBe('403');
     });
 
+    // The library has 50 connections. 60 calls that nobody waits for any more must leave them free.
+    test.each([
+      ['an answer that never begins', () => {}],
+      ['a content that stops half-way', (req, res) => { res.writeHead(200, { 'content-length': '100' }).write('half'); }],
+    ])('%s: given up, it holds no connection, and the next calls are answered at once', async (what, stall) => {
+      const { files } = setUp(s3);
+      const [usual] = server.listeners('request');
+      server.removeAllListeners('request').on('request', stall);
+      try {
+        const giveUp = new AbortController();
+        const all = Promise.all(Array.from({ length: 60 }, () => files.download('manual-bookings', 'a', { signal: giveUp.signal })));
+        await new Promise((x) => { setTimeout(x, 300); });
+        giveUp.abort();
+        const answers = await all;
+        expect(answers.map((res) => [res.data, res.error.statusCode])).toEqual(answers.map(() => [null, undefined]));
+      } finally {
+        server.removeAllListeners('request').on('request', usual);
+      }
+      const from = Date.now();
+      const next = await Promise.all(Array.from({ length: 60 }, () => files.download('manual-bookings', 'a')));
+      expect(next.filter((res) => res.error)).toEqual([]);
+      expect(Date.now() - from).toBeLessThan(2000);
+    });
+
     test('a link is for this server, this file and at most the time asked for', async () => {
       const { files } = setUp(s3);
       const url = new URL((await files.signedUrl('manual-bookings', 'a b.png', 300)).url);
@@ -206,5 +230,46 @@ describe('utils/s3Client.js', () => {
   test('no other file names the library', () => {
     const { runtimeFiles, read } = require('./support/envTestKit.cjs');
     expect(runtimeFiles().filter((f) => read(f).includes('@aws-sdk/'))).toEqual([require('path').join('utils', 's3Client.js')]);
+  });
+});
+
+test('a silent S3 refuses an upload within a few seconds, and is sent no file', async () => {
+  const { s3, files } = setUp();
+  s3.state.mode = 'hang';
+  const from = Date.now();
+  const { error } = await put(files, 'task-files', 'a');
+  expect(Date.now() - from).toBeLessThan(ASK_MS + 1000);
+  expect(error).toMatchObject({ message: expect.stringMatching(/try again/) });
+  expect(error.statusCode).toBeUndefined();
+  expect(s3.state.calls.map(([name]) => name)).toEqual(['HeadObject']);
+  // Ten files of one person go one after the other; each may wait 60 seconds for its turn (middleware/bodyLimits.js).
+  expect(9 * ASK_MS).toBeLessThan(60000);
+  expect(Math.max(...Object.values(LIMITS_MS))).toBeLessThanOrEqual(30000);
+}, 10000);
+
+describe('how long a file may take to open', () => {
+  /** An S3 whose answer begins after `begins` ms and whose content is there `lasts` ms later (null: never). */
+  const slowS3 = (begins, lasts) => {
+    const after = (ms, value) => new Promise((resolve) => { if (ms !== null) setTimeout(() => resolve(value), ms); });
+    const seen = {};
+    const s3 = { send: (name, input, { signal }) => { seen.signal = signal; return after(begins, { ContentType: 'image/png', Body: { transformToByteArray: () => after(lasts, Buffer.from('x')) } }); } };
+    return { seen, files: createS3Files({ s3, privateBucket: 'p', publicBucket: 'q', mediaUrl: 'https://media.example.test', isPrivate: () => true, limitsOf: () => ({}), maxLinkSeconds: 300 }) };
+  };
+  beforeEach(() => { jest.useFakeTimers(); });
+  afterEach(() => { jest.useRealTimers(); });
+
+  test.each([
+    ['a large file on a slow line opens', 4000, 25000, 30000, true],
+    ['an answer that never begins is given up', null, 0, LIMITS_MS.GetObject, false],
+    ['a content that stops half-way is given up', 100, null, 30200, false],
+  ])('%s', async (what, begins, lasts, ms, opens) => {
+    const { seen, files } = slowS3(begins, lasts);
+    const asked = files.download('manual-bookings', 'a.png');
+    await jest.advanceTimersByTimeAsync(ms);
+    const { data, error } = await asked;
+    expect(Boolean(data)).toBe(opens);
+    expect(Boolean(error)).toBe(!opens);
+    expect(seen.signal.aborted).toBe(!opens); // given up: the call itself is ended too
+    expect(jest.getTimerCount()).toBe(0);
   });
 });

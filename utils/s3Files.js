@@ -8,13 +8,18 @@
  *
  * Errors are { message, statusCode } like Supabase's, never with a file's name:
  *   404 not there · 409 exists · 413 / 415 too big / wrong type · 403 and others refused
- *   no statusCode: S3 did not answer
+ *   no statusCode: S3 did not answer, and nobody knows whether a save or a delete took hold
  */
 const crypto = require('crypto');
 const { withoutEndSlashes } = require('./linearText');
 
-/** As long as config/supabase.js gives Supabase's files. */
-const LIMIT_MS = 120000;
+/**
+ * How long each question may take, tries again included. A silent S3 must not keep a person waiting, nor
+ * keep the library's 50 connections: whoever gives up earlier passes a `signal`, and that ends the call.
+ */
+const LIMITS_MS = Object.freeze({ HeadObject: 5000, ListObjectsV2: 10000, DeleteObject: 10000, GetObject: 5000, PutObject: 30000 });
+const BODY_MS = 30000; // for a file's content, once S3 has begun to answer
+const ASK_MS = 3000; // is S3 there at all, before a file is sent
 const PAGE = 1000;
 const HEADS_AT_ONCE = 10;
 /** What Supabase gives a file saved without them. */
@@ -46,7 +51,7 @@ function plainError(err) {
   if (status === 404 || name === 'NoSuchKey' || name === 'NotFound') return notFound();
   if (status >= 400 && status < 500) return problem('File storage refused the request', '403');
   if (status >= 500) return problem('File storage failed', String(status));
-  return problem('File storage did not answer', undefined);
+  return problem('File storage did not answer. Please try again in a few minutes', undefined);
 }
 
 async function inTurns(items, atOnce, fn) {
@@ -75,9 +80,10 @@ function pageOf(entries, { limit = 100, offset = 0, sortBy } = {}) {
  */
 function createS3Files({ s3, privateBucket, publicBucket, mediaUrl, isPrivate, limitsOf, maxLinkSeconds }) {
   const place = (folder, key) => ({ Bucket: isPrivate(folder) ? privateBucket : publicBucket, Key: `${folder}/${cleanKey(key)}` });
-  const send = async (name, input) => {
+  const endsAt = (ms, signal) => (signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms));
+  const send = async (name, input, signal) => {
     try {
-      return await s3.send(name, input, { signal: AbortSignal.timeout(LIMIT_MS) });
+      return await s3.send(name, input, { signal: endsAt(LIMITS_MS[name], signal) });
     } catch (err) {
       throw plainError(err);
     }
@@ -88,19 +94,19 @@ function createS3Files({ s3, privateBucket, publicBucket, mediaUrl, isPrivate, l
   };
 
   /** Size, type and dates of one file; throws 404 only when the bucket itself says it is not there. */
-  async function head(at) {
+  async function head(at, signal) {
     try {
-      return await send('HeadObject', at);
+      return await send('HeadObject', at, signal);
     } catch (err) {
       // HEAD says 404 for a missing bucket too: this asks the bucket, which names that fault.
-      if (err.statusCode === '404') await send('ListObjectsV2', { Bucket: at.Bucket, Prefix: at.Key, MaxKeys: 1 });
+      if (err.statusCode === '404') await send('ListObjectsV2', { Bucket: at.Bucket, Prefix: at.Key, MaxKeys: 1 }, signal);
       throw err;
     }
   }
   const facts = (h) => ({ size: h.ContentLength ?? 0, type: h.ContentType || null, cacheControl: h.CacheControl || null, createdAt: h.Metadata?.created || new Date(h.LastModified || 0).toISOString() });
 
   /** { size, type, cacheControl, createdAt } of one file, without its content. */
-  const look = (folder, key) => answered(async () => facts(await head(place(folder, key))));
+  const look = (folder, key, { signal } = {}) => answered(async () => facts(await head(place(folder, key), signal)));
 
   /** What Supabase's folder settings refuse, or null: S3 has none, so koott-b asks itself. */
   function overLimits(folder, size, contentType, create) {
@@ -112,12 +118,14 @@ function createS3Files({ s3, privateBucket, publicBucket, mediaUrl, isPrivate, l
     return null;
   }
 
-  function put(folder, key, body, { contentType, upsert = false, cacheControl, create, createdAt } = {}) {
+  /** `asked`: the caller has just had an answer from S3. Without it S3 is asked first, so that a silent one refuses soon. */
+  function put(folder, key, body, { contentType, upsert = false, cacheControl, create, createdAt, signal, asked = false } = {}) {
     return answered(async () => {
       const buffer = await toBuffer(body);
       const over = overLimits(folder, buffer.length, contentType, create);
       if (over) throw over;
       const at = place(folder, key);
+      if (!asked) await head(at, endsAt(ASK_MS, signal)).catch((err) => { if (!err.statusCode) throw err; });
       const save = crypto.randomUUID();
       try {
         await send('PutObject', {
@@ -128,25 +136,25 @@ function createS3Files({ s3, privateBucket, publicBucket, mediaUrl, isPrivate, l
           ChecksumSHA256: crypto.createHash('sha256').update(buffer).digest('base64'), // S3 refuses anything else
           Metadata: { save, created: createdAt || new Date().toISOString() },
           ...(!upsert && { IfNoneMatch: '*' }),
-        });
+        }, signal);
       } catch (err) {
         // The library tries again after a lost answer, and then finds its own first try.
-        const own = err.statusCode === '409' && (await head(at).catch(() => null))?.Metadata?.save === save;
+        const own = err.statusCode === '409' && (await head(at, signal).catch(() => null))?.Metadata?.save === save;
         if (!own) throw err;
       }
       return { path: cleanKey(key), fullPath: `${folder}/${cleanKey(key)}` };
     });
   }
 
-  function remove(folder, keys) {
+  function remove(folder, keys, { signal } = {}) {
     return answered(async () => {
       const gone = [];
       for (const key of Array.isArray(keys) ? keys : [keys]) {
         const at = place(folder, key);
         // Supabase names the files it removed, and is content when one is not there.
-        const there = await head(at).catch((err) => { if (err.statusCode === '404') return null; throw err; }); // eslint-disable-line no-await-in-loop
+        const there = await head(at, signal).catch((err) => { if (err.statusCode === '404') return null; throw err; }); // eslint-disable-line no-await-in-loop
         if (there) {
-          await send('DeleteObject', at); // eslint-disable-line no-await-in-loop
+          await send('DeleteObject', at, signal); // eslint-disable-line no-await-in-loop
           gone.push({ name: cleanKey(key), bucket_id: folder });
         }
       }
@@ -154,17 +162,28 @@ function createS3Files({ s3, privateBucket, publicBucket, mediaUrl, isPrivate, l
     });
   }
 
-  function download(folder, key) {
+  /** One limit until S3 begins to answer, then a longer one for the content: a large file on a slow line is no fault. */
+  function download(folder, key, { signal } = {}) {
     return answered(async () => {
-      const res = await send('GetObject', place(folder, key));
-      let bytes;
-      try { bytes = await res.Body.transformToByteArray(); } catch (err) { throw plainError(err); }
-      return new Blob([bytes], { type: res.ContentType || '' });
+      const slow = new AbortController();
+      const end = signal ? AbortSignal.any([signal, slow.signal]) : slow.signal;
+      // The library closes the connection when `end` comes; the content alone would not always notice.
+      const ended = new Promise((_, reject) => { end.addEventListener('abort', () => reject(new Error('given up')), { once: true }); });
+      ended.catch(() => {}); // it may come when nobody waits any more
+      let timer = setTimeout(() => slow.abort(), LIMITS_MS.GetObject);
+      try {
+        const res = await Promise.race([s3.send('GetObject', place(folder, key), { signal: end }), ended]);
+        clearTimeout(timer);
+        timer = setTimeout(() => slow.abort(), BODY_MS);
+        return new Blob([await Promise.race([res.Body.transformToByteArray(), ended])], { type: res.ContentType || '' });
+      } finally {
+        clearTimeout(timer);
+      }
     });
   }
 
   /** Files and inner folders directly under a prefix, as Supabase lists them. */
-  function list(folder, prefix = '', opts = {}) {
+  function list(folder, prefix = '', { signal, ...opts } = {}) {
     return answered(async () => {
       const at = place(folder, prefix || '');
       const under = at.Key.endsWith('/') ? at.Key : `${at.Key}/`;
@@ -172,7 +191,7 @@ function createS3Files({ s3, privateBucket, publicBucket, mediaUrl, isPrivate, l
       const folders = [];
       let next;
       do {
-        const page = await send('ListObjectsV2', { Bucket: at.Bucket, Prefix: under, Delimiter: '/', MaxKeys: PAGE, ...(next && { ContinuationToken: next }) }); // eslint-disable-line no-await-in-loop
+        const page = await send('ListObjectsV2', { Bucket: at.Bucket, Prefix: under, Delimiter: '/', MaxKeys: PAGE, ...(next && { ContinuationToken: next }) }, signal); // eslint-disable-line no-await-in-loop
         (page.Contents || []).filter((o) => o.Key !== under).forEach((o) => files.push(o));
         (page.CommonPrefixes || []).forEach((p) => folders.push({ name: p.Prefix.slice(under.length, -1), id: null, updated_at: null, created_at: null, last_accessed_at: null, metadata: null }));
         next = page.IsTruncated ? page.NextContinuationToken : null;
@@ -181,7 +200,7 @@ function createS3Files({ s3, privateBucket, publicBucket, mediaUrl, isPrivate, l
       const rough = files.map((o) => ({ name: o.Key.slice(under.length), id: o.Key, at: { Bucket: at.Bucket, Key: o.Key } }));
       const full = async (f) => {
         if (!f.at) return f;
-        const h = await head(f.at).catch((err) => { if (err.statusCode === '404') return null; throw err; });
+        const h = await head(f.at, signal).catch((err) => { if (err.statusCode === '404') return null; throw err; });
         if (!h) return null; // deleted meanwhile
         const { size, type, cacheControl, createdAt } = facts(h);
         const updated = new Date(h.LastModified || createdAt).toISOString();
@@ -223,4 +242,4 @@ function createS3Files({ s3, privateBucket, publicBucket, mediaUrl, isPrivate, l
   return { put, remove, download, list, look, signedUrl, publicUrl, ensureBucket, getBucket, setBucketPrivate, overLimits };
 }
 
-module.exports = { createS3Files, pageOf, cleanKey, toBuffer, problem, LIMIT_MS };
+module.exports = { createS3Files, pageOf, cleanKey, toBuffer, problem, LIMITS_MS, BODY_MS, ASK_MS };

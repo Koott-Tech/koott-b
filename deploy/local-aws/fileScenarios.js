@@ -5,7 +5,8 @@
  *
  *   on.files(mode)                utils/storage.js's calls in that mode ('supabase' | 'both' | 's3')
  *   on.fault(store, how)          's3' | 'supabase'; how: 'refuse' | 'hang' | 'dead' | 'late' (only a save gets
- *                                 no answer; S3 has kept it all the same) | null (works again)
+ *                                 no answer; S3 has kept it all the same) | 'cut' (S3 only: a save is kept, then the
+ *                                 line is cut) | null (works again)
  *   on.stored(store, folder, key) straight from the store, whatever the fault: { text, type } or null
  *   on.place(store, folder, key, text, type)   straight into the store; text null takes it away
  *   on.rows                       utils/fileRepairs.js
@@ -210,7 +211,26 @@ scenario('both stores down while replacing or deleting: the old file is as it wa
   assert.ok((await files.remove('counselling-images', [key])).error);
   STORES.forEach((s) => on.fault(s, null));
   assert.equal(await textOf(files, 'counselling-images', key), 'old');
+  await on.skip(200); // a delete with a cut line may have worked: the repair looks again
+  await repair(on);
   await bothHold(on, 'counselling-images', key, 'old');
+});
+
+scenario('told "failed" after a cut line, though S3 took it: it does not open, and goes away', async (on) => {
+  const files = on.files('both');
+  const [fresh, kept] = [`page-${on.id()}.png`, `page-${on.id()}.png`];
+  await on.place('supabase', 'counselling-images', kept, 'old', PNG); // from the old system, not copied yet
+  on.fault('supabase', 'dead');
+  on.fault('s3', 'cut');
+  for (const key of [fresh, kept]) assert.ok((await save(files, 'counselling-images', key, 'new', { upsert: true })).error);
+  STORES.forEach((s) => on.fault(s, null));
+  assert.equal((await on.stored('s3', 'counselling-images', fresh)).text, 'new');
+  assert.equal(await textOf(files, 'counselling-images', fresh), null);
+  assert.equal(await textOf(files, 'counselling-images', kept), 'old');
+  await on.skip(200);
+  await repair(on);
+  await bothHold(on, 'counselling-images', fresh, null);
+  await bothHold(on, 'counselling-images', kept, 'old');
 });
 
 for (const store of STORES) {

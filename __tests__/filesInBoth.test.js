@@ -3,16 +3,18 @@
  * file_repairs. The steps are in deploy/local-aws/fileScenarios.js; filesFlow.js runs the same ones on
  * a real Postgres and a real Supabase storage.
  */
+jest.mock('../config/supabase', () => ({ supabaseAdmin: {} })); // for utils/fileRepairs.js, of which only a number is read
 const crypto = require('crypto');
 const { createFakeS3 } = require('./support/fakeS3.cjs');
 const { createFakeRepairs } = require('./support/fakeFileRepairs.cjs');
 const { createFakeSupabaseStorage } = require('./support/fakeSupabaseStorage.cjs');
 const storage = require('../utils/storage');
 const { createS3Files } = require('../utils/s3Files');
-const { createFilesInBoth, kindOf, TIMES, PAUSES, MAX_FAILURES, LATE_SECONDS } = require('../utils/filesInBoth');
+const { createFilesInBoth, readable, kindOf, TIMES, PAUSES, MAX_FAILURES, LATE_SECONDS } = require('../utils/filesInBoth');
 const { SCENARIOS } = require('../deploy/local-aws/fileScenarios');
 
 const FAST = { look: 60, grace: 80, save: 1000, remove: 200, repair: 300, busy: 600, busyStep: 10, again: 5 };
+const SUPABASE_FILE_MS = 120000; // config/supabase.js, for file storage
 const quiet = () => ({ warn: () => {}, error: () => {} });
 
 function setUp() {
@@ -27,7 +29,7 @@ function setUp() {
     files: (mode) => ({ supabase: () => supabase, s3: () => s3, both: () => createFilesInBoth({ s3, supabase, rows, mirrored: (b) => storage.OLD_SYSTEM_BUCKETS.includes(b), mayCreate: () => true, log: quiet, times: FAST }) })[mode](),
     isPrivate: storage.isPrivateBucket,
     fault: (store, how) => {
-      if (store === 's3') Object.assign(s3Fake.state, { mode: how === 'late' ? null : how, afterSave: how === 'late' ? 'hang' : null }); else supabaseFake.state.mode = how;
+      if (store === 's3') Object.assign(s3Fake.state, { mode: ['late', 'cut'].includes(how) ? null : how, afterSave: { late: 'hang', cut: 'cut' }[how] || null }); else supabaseFake.state.mode = how;
     },
     stored: async (store, folder, key) => {
       const f = store === 's3' ? at(folder).get(`${folder}/${key}`) : supabaseFake.file(folder, key);
@@ -56,13 +58,14 @@ test.each(SCENARIOS.map((s) => [s.name, s.run]))('%s', async (name, run) => {
 
 test('a person waits at most 5 seconds more for a store that is down', () => {
   expect(TIMES.look + TIMES.grace).toBeLessThan(5000);
-  expect(TIMES.look + TIMES.save).toBeLessThan(require('../utils/s3Files').LIMIT_MS);
+  expect(TIMES.look + TIMES.save).toBeLessThan(SUPABASE_FILE_MS);
 });
 
 test('a file is held for longer than a change or a repair can write to it', () => {
-  const HOLD_MS = 180 * 1000;
+  const HOLD_MS = require('../utils/fileRepairs').HOLD_SECONDS * 1000;
+  expect(createFakeRepairs().HOLD_SECONDS * 1000).toBe(HOLD_MS);
   expect(TIMES.look + TIMES.save + TIMES.grace).toBeLessThan(HOLD_MS);
-  expect(LATE_SECONDS * 1000).toBeGreaterThan(require('../utils/s3Files').LIMIT_MS);
+  expect(LATE_SECONDS * 1000).toBeGreaterThan(Math.max(SUPABASE_FILE_MS, ...Object.values(require('../utils/s3Files').LIMITS_MS)));
   expect(PAUSES).toHaveLength(MAX_FAILURES - 1);
 });
 
@@ -123,4 +126,151 @@ test('no folder is made in Supabase when it is production; the file waits for on
   expect(on.rows.all()[0]).toMatchObject({ s3: 'done', supabase: 'waiting' });
   expect((await files.ensureBucket('manual-bookings', {})).error).toBeTruthy();
   expect(on.supabaseFake.made).toEqual([]);
+});
+
+describe('what the review of story 3.1 found', () => {
+  const PNG = { contentType: 'image/png' };
+  const save = (files, key, text, more) => files.put('counselling-images', key, Buffer.from(text), { ...PNG, ...more });
+  const open = async (files, key) => { const { data } = await files.download('counselling-images', key); return data && Buffer.from(await data.arrayBuffer()).toString(); };
+
+  test('what is given up is cancelled: no call to S3 goes on behind it', async () => {
+    const on = setUp();
+    const signals = [];
+    const { send } = on.s3Fake;
+    on.s3Fake.send = (name, input, o) => { signals.push([name, o.signal]); return send(name, input, o); };
+    on.fault('s3', 'hang');
+    const files = on.files('both');
+    await save(files, 'a.png', 'x');
+    await open(files, 'a.png');
+    await files.remove('counselling-images', ['b.png']);
+    on.fault('s3', 'late');
+    await save(files, 'c.png', 'x');
+    expect(signals.length).toBeGreaterThan(3);
+    // Only the last look was answered (not there: S3 then asks the bucket too).
+    expect(signals.map(([name, s]) => `${name}${s.aborted ? '' : ' answered'}`)).toEqual(['HeadObject', 'HeadObject', 'HeadObject answered', 'ListObjectsV2 answered', 'PutObject']);
+  });
+
+  test('a new file that was taken back does not open and is not listed', async () => {
+    const on = setUp();
+    const files = on.files('both');
+    on.fault('s3', 'late');
+    on.fault('supabase', 'late');
+    expect((await save(files, 'a.png', 'new')).error).toBeTruthy();
+    on.fault('s3', null);
+    on.fault('supabase', null);
+    expect((await on.stored('s3', 'counselling-images', 'a.png')).text).toBe('new');
+    expect(readable(on.rows.all()[0])).toEqual({ gone: true, stores: [] });
+    expect(await open(files, 'a.png')).toBeNull();
+    expect((await files.list('counselling-images', '')).data).toEqual([]);
+  });
+
+  test.each(['s3', 'supabase'])('a write to %s without an answer holds the repair back until it can no longer land', async (store) => {
+    const on = setUp();
+    const files = on.files('both');
+    const lateOf = (key) => (on.rows.all().find((r) => r.key === key)[`${store}_late_until`] - Date.now()) / 1000;
+    await save(files, 'deleted.png', 'x');
+    on.fault(store, 'hang');
+    await files.remove('counselling-images', ['deleted.png']); // a late delete
+    expect(lateOf('deleted.png')).toBeGreaterThan(LATE_SECONDS - 5);
+    on.fault(store, 'late');
+    on.fault(store === 's3' ? 'supabase' : 's3', 'dead');
+    expect((await save(files, 'undone.png', 'x')).error).toBeTruthy(); // an undo
+    expect(on.rows.all().find((r) => r.key === 'undone.png').undo).toBe(true);
+    expect(lateOf('undone.png')).toBeGreaterThan(LATE_SECONDS - 5);
+  });
+
+  test.each(['s3', 'supabase'])('a 5xx from %s says nothing about the file: it may have been saved all the same', async (store) => {
+    const on = setUp();
+    const two = { s3: on.files('s3'), supabase: on.files('supabase') };
+    const { put } = two[store];
+    two[store] = { ...two[store], put: async (...a) => { await put(...a); return { data: null, error: Object.assign(new Error('gateway timeout'), { statusCode: '504' }) }; } };
+    const files = createFilesInBoth({ ...two, rows: on.rows, mirrored: () => true, mayCreate: () => true, log: quiet, times: FAST });
+    on.fault(store === 's3' ? 'supabase' : 's3', 'dead');
+    expect((await save(files, 'a.png', 'x')).error).toBeTruthy();
+    expect((await on.stored(store, 'counselling-images', 'a.png')).text).toBe('x');
+    expect((on.rows.all()[0][`${store}_late_until`] - Date.now()) / 1000).toBeGreaterThan(LATE_SECONDS - 5);
+    on.fault(store === 's3' ? 'supabase' : 's3', null);
+    expect(await open(files, 'a.png')).toBeNull();
+    await on.skip(200);
+    expect(await files.repairDue(500)).toEqual({ repaired: 1, failed: 0 });
+    expect(await on.stored(store, 'counselling-images', 'a.png')).toBeNull();
+  });
+
+  test('the repair looks whether its delete worked', async () => {
+    const on = setUp();
+    const files = on.files('both');
+    await save(files, 'a.png', 'x');
+    on.fault('supabase', 'refuse');
+    await files.remove('counselling-images', ['a.png']);
+    on.fault('supabase', null);
+    on.supabaseFake.state.keeps = true;
+    await on.skip(200);
+    expect(await files.repairDue(500)).toEqual({ repaired: 0, failed: 1 });
+    expect(on.rows.all()[0]).toMatchObject({ action: 'delete', reason: 'supabase: still there after the delete' });
+    on.supabaseFake.state.keeps = false;
+    await on.skip(4000);
+    expect(await files.repairDue(500)).toEqual({ repaired: 1, failed: 0 });
+    expect(await on.stored('supabase', 'counselling-images', 'a.png')).toBeNull();
+  });
+
+  test('what happened is written three times if need be', async () => {
+    const on = setUp();
+    let fails = 2;
+    on.rows.state.dead = (name) => { if (name !== 'finish' || !fails) return false; fails -= 1; return true; };
+    on.fault('supabase', 'refuse');
+    expect((await save(on.files('both'), 'a.png', 'x')).error).toBeNull();
+    expect(on.rows.all()[0]).toMatchObject({ s3: 'done', supabase: 'waiting' });
+  });
+
+  test('a lost answer of the database is not somebody else’s change: the upload stands, and the repair ends it', async () => {
+    const on = setUp();
+    const rows = { ...on.rows };
+    const lose = { times: 0 };
+    rows.finish = async (...a) => { const res = await on.rows.finish(...a); if (lose.times) { lose.times -= 1; throw new Error('fetch failed'); } return res; };
+    const files = createFilesInBoth({ s3: on.files('s3'), supabase: on.files('supabase'), rows, mirrored: () => true, mayCreate: () => true, log: quiet, times: FAST });
+    lose.times = 1;
+    on.fault('supabase', 'dead');
+    expect((await save(files, 'a.png', 'x')).error).toBeNull();
+    expect((await on.stored('s3', 'counselling-images', 'a.png')).text).toBe('x');
+    on.fault('supabase', null);
+    await on.skip(200);
+    lose.times = 1;
+    expect(await files.repairDue(500)).toEqual({ repaired: 1, failed: 0 });
+    expect(on.rows.all()).toEqual([]);
+    expect((await on.stored('supabase', 'counselling-images', 'a.png')).text).toBe('x');
+  });
+
+  test('a file that is no longer ours is still not finished by us', async () => {
+    const on = setUp();
+    const rows = { ...on.rows, HOLD_SECONDS: 0, finish: async () => { if (rows.finish.lost) return false; rows.finish.lost = true; throw new Error('fetch failed'); } };
+    const files = createFilesInBoth({ s3: on.files('s3'), supabase: on.files('supabase'), rows, mirrored: () => true, mayCreate: () => true, log: quiet, times: FAST });
+    on.fault('supabase', 'refuse');
+    expect((await save(files, 'a.png', 'x')).error).toMatchObject({ statusCode: '503' });
+    expect(await on.stored('s3', 'counselling-images', 'a.png')).toBeNull();
+  });
+
+  test.each(['save', 'delete'])('a repair whose time is over writes nothing more (%s)', async (what) => {
+    const on = setUp();
+    if (what === 'delete') await save(on.files('both'), 'a.png', 'x');
+    on.fault('supabase', 'refuse');
+    await (what === 'save' ? save(on.files('both'), 'a.png', 'x') : on.files('both').remove('counselling-images', ['a.png']));
+    on.fault('supabase', null);
+    const was = await on.stored('supabase', 'counselling-images', 'a.png');
+    await on.skip(200);
+    // As if reading had taken the whole time the row was held.
+    const files = createFilesInBoth({ s3: on.files('s3'), supabase: on.files('supabase'), rows: { ...on.rows, HOLD_SECONDS: 5 }, mirrored: () => true, mayCreate: () => true, log: quiet, times: FAST });
+    expect(await files.repairDue(500)).toEqual({ repaired: 0, failed: 1 });
+    expect(on.rows.all()[0].reason).toBe('took too long');
+    expect(await on.stored('supabase', 'counselling-images', 'a.png')).toEqual(was);
+  });
+
+  test('size and type are checked before the row and before either store', async () => {
+    const on = setUp();
+    on.fault('supabase', 'dead'); // else its own refusal would hide a missing check
+    const files = on.files('both');
+    expect((await files.put('manual-bookings', 'a.pdf', Buffer.from('x'), { contentType: 'application/pdf' })).error).toMatchObject({ statusCode: '415' });
+    expect((await files.put('manual-bookings', 'a.png', Buffer.alloc(15 * 1024 * 1024 + 1), PNG)).error).toMatchObject({ statusCode: '413' });
+    expect(on.rows.state.calls).toEqual([]);
+    expect(on.s3Fake.state.calls).toEqual([]);
+  });
 });

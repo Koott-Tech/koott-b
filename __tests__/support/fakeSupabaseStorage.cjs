@@ -4,7 +4,8 @@
  * fakeSupabase.cjs, which has no faults and no limits.
  *
  *   state.mode: 'refuse' | 'hang' | 'dead' | 'late' (only saves hang) | null
- *   state.damage: a save loses its first byte; state.notAccepted: every file is too big
+ *   state.damage: a save loses its first byte; state.notAccepted: every file is too big; state.keeps: a delete
+ *   says it worked and the file stays
  */
 const error = (statusCode, message, code) => ({ data: null, error: { name: 'StorageApiError', message, status: Number(statusCode) || 400, statusCode: String(statusCode), code } });
 const LIMITS = { 'manual-bookings': { types: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'], size: 15 * 1024 * 1024 } };
@@ -39,7 +40,7 @@ function createFakeSupabaseStorage() {
       return f ? { data: { name: key, size: f.body.length, contentType: f.type, cacheControl: f.cacheControl, createdAt: f.at.toISOString() }, error: null } : missing();
     }),
     download: answers((key) => { const f = at(folder).get(key); return f ? { data: new Blob([f.body], { type: f.type }), error: null } : missing(); }),
-    remove: answers((keys) => ({ data: keys.filter((k) => at(folder).delete(k)).map((name) => ({ name, bucket_id: folder })), error: null })),
+    remove: answers((keys) => ({ data: keys.filter((k) => !state.keeps && at(folder).delete(k)).map((name) => ({ name, bucket_id: folder })), error: null })),
     createSignedUrl: answers((key, seconds) => (at(folder).has(key) ? { data: { signedUrl: `http://127.0.0.1:55998/${folder}/${encodeURIComponent(key)}?end=${Date.now() + seconds * 1000}` }, error: null } : missing())),
     list: answers((prefix = '', { limit = 100, offset = 0 } = {}) => {
       const under = prefix ? `${prefix}/` : '';

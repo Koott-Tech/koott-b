@@ -4,7 +4,7 @@
  *
  *   const s3 = createFakeS3(['private', 'public']);
  *   s3.state.mode = 'refuse' | 'hang' | 'dead' | null     every call from now on (null: works)
- *   s3.state.afterSave = 'hang'                            the file is saved, the answer never comes
+ *   s3.state.afterSave = 'hang' | 'cut'                     the file is saved, the answer never comes
  *   s3.files('private')                                    Map(key → { body, type, cacheControl, metadata, at })
  *   s3.open(url, now)                                      what a visitor gets at a link: status and body
  */
@@ -27,6 +27,7 @@ function createFakeS3(bucketNames) {
       if (i.ChecksumSHA256 !== crypto.createHash('sha256').update(body).digest('base64')) throw awsError('BadDigest', 400);
       files.set(i.Key, { body, type: i.ContentType, cacheControl: i.CacheControl, metadata: i.Metadata, at: new Date() });
       if (state.afterSave === 'hang') return hang(signal);
+      if (state.afterSave === 'cut') throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
       return {};
     },
     HeadObject: async (i) => {
