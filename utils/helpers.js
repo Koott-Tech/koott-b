@@ -238,8 +238,15 @@ const stripSecretsFromResponses = (req, res, next) => {
   next();
 };
 
+/**
+ * A client's row for an answer about the signed-in client. Sign-ups store the email on the login
+ * only, so an empty one is filled from there; one on the client's row stays.
+ */
+const withLoginEmail = (client, loginEmail) => (client ? { ...client, email: client.email || loginEmail || null } : client);
+
 module.exports = {
   withoutSecrets,
+  withLoginEmail,
   deepWithoutSecrets,
   stripSecretsFromResponses,
   generateToken,

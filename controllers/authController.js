@@ -2,7 +2,8 @@
 const { 
   hashPassword, 
   successResponse,
-  errorResponse
+  errorResponse,
+  withLoginEmail
 } = require('../utils/helpers');
 const AUDIT = require('../utils/auditActions').A; // every audit action, one list (AD-20)
 const env = require('../config/env');
@@ -195,7 +196,8 @@ const register = async (req, res) => {
       // Combine user and client data
       // IMPORTANT: Preserve newUser.id (from users table) as the primary ID for token generation
       // Extract client.id separately to avoid overwriting user.id
-      const { id: clientId, ...clientDataWithoutId } = client;
+      const clientData = withLoginEmail(client, newUser.email);
+      const { id: clientId, ...clientDataWithoutId } = clientData;
       user = {
         ...newUser, // Start with user data
         ...clientDataWithoutId, // Add client data (without client.id)
@@ -204,7 +206,7 @@ const register = async (req, res) => {
       };
       profileData = {
         ...newUser,
-        ...client
+        ...clientData
       };
 
       console.log('✅ Registration complete, token will be generated for user.id:', user.id);
@@ -466,7 +468,7 @@ const signInGoogleIdentity = async (req, res, identity, { refuse, direct = null,
       userRole = account.role || 'client';
       profile = account;
       if (userRole === 'client' && linked.clientRow) {
-        const { users: _nested, ...clientFields } = linked.clientRow;
+        const { users: _nested, ...clientFields } = withLoginEmail(linked.clientRow, account.email);
         profile = { ...account, ...clientFields };
       }
     }
@@ -645,7 +647,7 @@ const login = async (req, res) => {
       const { supabaseAdmin } = require('../config/supabase');
       const { data: client } = await supabaseAdmin.from('clients').select('*').eq('user_id', row.id).single();
       if (client) {
-        const { users: _nested, ...clientFields } = client;
+        const { users: _nested, ...clientFields } = withLoginEmail(client, row.email);
         profile = { ...row, ...clientFields };
       }
     }
@@ -723,7 +725,7 @@ const getProfile = async (req, res) => {
       if (!client && req.user.first_name) {
         profile = req.user;
       } else {
-        profile = client;
+        profile = withLoginEmail(client, req.user.email);
       }
     } else if (userRole === 'psychologist') {
       // For psychologists, the profile is the user data itself

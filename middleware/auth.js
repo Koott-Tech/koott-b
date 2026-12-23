@@ -7,6 +7,7 @@ const { noteActivity } = require('../utils/lastActive');
 const { setUser } = require('../utils/observability');
 const logger = require('../utils/logger');
 const { saysInOrder } = require('../utils/linearText');
+const { withLoginEmail } = require('../utils/helpers');
 const { readCookie, bearerToken, issuedAtMs } = require('../utils/sessionCookie');
 
 // The signed-in user behind a backend JWT, remembered briefly. Resolving it was a chain
@@ -214,7 +215,7 @@ const verifyToken = async (req, res, next) => {
         // Preserve both user.id (for token validation) and client.id (for client operations)
         req.user = withoutPasswordHash({
           ...user,
-          ...client,
+          ...withLoginEmail(client, user.email),
           // Keep the users.id as the primary id for token validation
           id: user.id,
           // Store client.id separately so we can use it for client operations

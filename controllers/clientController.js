@@ -15,7 +15,8 @@ const {
   formatDate,
   formatTime,
   addMinutesToTime,
-  maskPhoneNumber
+  maskPhoneNumber,
+  withLoginEmail
 } = require('../utils/helpers');
 const availabilityService = require('../utils/availabilityCalendarService');
 const meetLinkService = require('../utils/meetLinkService');
@@ -94,7 +95,7 @@ const getProfile = async (req, res) => {
     };
 
     res.json(
-      successResponse({ ...userData, ...client })
+      successResponse({ ...userData, ...withLoginEmail(client, req.user.email) })
     );
 
   } catch (error) {
