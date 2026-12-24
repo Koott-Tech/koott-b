@@ -5095,8 +5095,8 @@ const switchTherapist = async (req, res) => {
  * Refunds screen without handing a client anyone else's rows. It returns the few
  * fields those screens draw, not the whole record.
  */
-/** Without what only decides whether it is shown; a package request's reason is for staff. */
-const clientRefund = ({ package_rule: rule, razorpay_refund_id: _refundId, razorpay_payment_id: _paymentId, source: _source, ...r }) => ({ ...r, reason: rule ? null : r.reason });
+/** Without what only decides whether it is shown. The reasons (typed by staff, or Razorpay's words) are for staff and never read here. */
+const clientRefund = ({ package_rule: _rule, razorpay_refund_id: _refundId, razorpay_payment_id: _paymentId, source: _source, ...r }) => r;
 
 const getClientRefunds = async (req, res) => {
   try {
@@ -5107,7 +5107,7 @@ const getClientRefunds = async (req, res) => {
       .from('refund_requests')
       .select(`
         id, session_id, payment_id, status, currency, amount_paid, amount_suggested, amount_refunded,
-        reason, failure_reason, created_at, updated_at, decided_at, refunded_at, package_rule, razorpay_refund_id, razorpay_payment_id, source,
+        created_at, updated_at, decided_at, refunded_at, package_rule, razorpay_refund_id, razorpay_payment_id, source,
         session:sessions(
           id, scheduled_date, scheduled_time, session_type, status, amount, price,
           coupon_code, discount_amount, booking_created_at,

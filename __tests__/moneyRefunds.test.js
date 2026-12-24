@@ -156,6 +156,14 @@ describe('client refund request: PUT /api/clients/sessions/:id/cancel', () => {
   });
 });
 
+it('what staff typed, and Razorpay\'s words, never go to the client', async () => {
+  const fs = require('fs');
+  const code = fs.readFileSync(require.resolve('../controllers/clientController'), 'utf8');
+  const read = /const getClientRefunds = [\s\S]*?\.select\(`([\s\S]*?)`\)/.exec(code)[1];
+  expect(read).toContain('amount_refunded');
+  expect(read).not.toMatch(/reason|decision_note|decided_by|requested_by/);
+});
+
 describe('a cancelled session leaves "upcoming": GET /api/clients/sessions?status=upcoming', () => {
   const upcomingIds = async () => {
     const res = await asClient(request(app).get('/api/clients/sessions?status=upcoming'));
