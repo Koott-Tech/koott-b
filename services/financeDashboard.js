@@ -30,7 +30,7 @@ const { paymentsForSessions, sessionFeeShare, FEE_PERCENT, isRazorpayExpense } =
 const { assetAdjustments } = require('../utils/financialStatements');
 const { todayIst, lastDayOfMonthYmd, istMonth, previousIstMonth } = require('../utils/istDate');
 const { isPaidCommission, NOT_ASSESSMENT } = require('../utils/sessionCommission');
-const { loadSessionMoney, r2, num } = require('./financeMoney');
+const { loadSessionMoney, loadHistory, rowCounts, koottShare: shareOf, r2, num } = require('./financeMoney');
 
 const STATUSES = ['completed', 'booked', 'pending', 'rescheduled', 'reschedule_requested', 'no_show', 'noshow', 'refunded', 'cancelled'];
 /** Counted in "total sessions"; not cancelled, refunded, or a session waiting on a transfer. */
@@ -54,7 +54,7 @@ async function loadSessions() {
   const column = await getBookingTimeColumnKey(supabaseAdmin, { strict: true });
   const rows = await fetchAll(() => supabaseAdmin
     .from('sessions')
-    .select(`id, psychologist_id, client_id, session_type, status, price, therapist_commission, payment_id, package_id, package_group_id, package_session_number, session_count, scheduled_date, original_scheduled_date, completion_date, ${appendBookingTimeSelectFragment(column)} created_at, updated_at, source`)
+    .select(`id, psychologist_id, client_id, session_type, status, price, therapist_commission, payment_id, package_id, package_group_id, package_session_number, session_count, scheduled_date, scheduled_time, original_scheduled_date, completion_date, ${appendBookingTimeSelectFragment(column)} created_at, updated_at, source`)
     .in('status', STATUSES)
     .or(NOT_ASSESSMENT)
     .order('id'));
@@ -180,7 +180,8 @@ async function computeDashboard({ from = null, to = null, charts = false, now = 
   const recent = recentRows.slice(0, 3);
   const waiting = sessions.filter((s) => s.status === 'booked' && bookedIn(s));
 
-  const [money, payments, recentClients, recentPlans] = await Promise.all([
+  const [recentLedger, money, payments, recentClients, recentPlans] = await Promise.all([
+    loadHistory(recent),
     loadSessionMoney([...needMoney, ...waiting.filter((s) => !therapists.has(s.psychologist_id))]),
     paymentsForSessions(paidIn),
     fetchAllByIds(recent.map((s) => s.client_id), (ids) => supabaseAdmin.from('clients').select('id, first_name, last_name').in('id', ids).order('id')),
@@ -307,6 +308,7 @@ async function computeDashboard({ from = null, to = null, charts = false, now = 
   const clientById = new Map(recentClients.map((c) => [c.id, c]));
   const planById = new Map(recentPlans.map((p) => [p.id, p]));
   const recentSessions = recent.map((s) => {
+    const ledger = recentLedger.get(s.id);
     const p = nameOf(s.psychologist_id);
     const c = clientById.get(s.client_id);
     const plan = s.package_id ? planById.get(s.package_id) : null;
@@ -317,7 +319,10 @@ async function computeDashboard({ from = null, to = null, charts = false, now = 
     return {
       id: s.id,
       session_date: s.scheduled_date,
+      scheduled_time: s.scheduled_time || null,
       amount: s.price,
+      // What Koott keeps, as in finance's session list; null when nothing says so, never 0.
+      commission_amount: rowCounts(s, ledger) ? shareOf(ledger) : null,
       status: s.status,
       session_type: s.session_type || 'individual',
       package_id: s.package_id || null,

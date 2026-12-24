@@ -49,6 +49,19 @@ describe('criterion 1: the dashboard counts every session', () => {
     expect(all.summary).toMatchObject({ total_sessions: 3700, total_revenue: 3700000, total_doctor_wallet: 2220000, total_company_commission: 1480000 });
   });
 
+  test('recent bookings: the time and what Koott keeps, and null when nothing says it', async () => {
+    const rows = seed.build(['months']);
+    const newest = rows.sessions.slice(-3);
+    newest.forEach((s, i) => Object.assign(s, { booking_created_at: `2026-12-0${i + 1}T05:00:00+00:00`, scheduled_time: '16:30:00', price: 1000 }));
+    const row = (s, over) => ({ id: s.id, session_id: s.id, psychologist_id: s.psychologist_id, session_amount: 1000, commission_amount: 400, payment_status: 'pending', ...over });
+    rows.commission_history = (rows.commission_history || []).filter((h) => !newest.some((s) => s.id === h.session_id));
+    rows.commission_history.push(row(newest[1], { commission_amount: 0 }), row(newest[2], { commission_amount: 1500 }));
+    db.load(rows);
+    const { recent_sessions: recent } = await dashboard({ allTime: 'true' });
+    expect(recent.map((s) => [s.id, s.scheduled_time, s.commission_amount]))
+      .toEqual([[newest[2].id, '16:30:00', 1000], [newest[1].id, '16:30:00', 0], [newest[0].id, '16:30:00', null]]);
+  });
+
   test('on 5 January, November is still November', async () => {
     clockAt(JANUARY);
     const { summary } = await dashboard(NOV);
