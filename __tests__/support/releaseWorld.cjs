@@ -15,7 +15,7 @@ const LATER = { api: image('api-later', C), site: image('site-later', C) };
 const SETTINGS = { NODE_ENV: 'test', SUPABASE_URL: 'http://127.0.0.1:1', SUPABASE_ANON_KEY: 'x', SUPABASE_SERVICE_ROLE_KEY: 'x', JWT_SECRET: 'x', FRONTEND_URL: 'http://localhost:3000', ALLOWED_ORIGINS: 'http://localhost:3000' };
 
 function createWorld({ behave = {}, first = false, stopMs = 4000 } = {}) {
-  const w = { time: Date.parse('2026-12-24T12:00:00Z'), log: [], broken: [], calls: 0, dead: false, killAt: null, killAfter: false, procs: [], files: new Map(), behave, database: 'ok', stopMs };
+  const w = { time: Date.parse('2026-12-24T12:00:00Z'), log: [], broken: [], calls: 0, dead: false, killAt: null, killAfter: false, procs: [], files: new Map(), behave, database: 'ok', stopMs, stored: Object.keys(SETTINGS).map((name) => ({ app: 'koott-b', name, version: '1' })) };
   const commits = Object.fromEntries([OLD, NEW, LATER].flatMap((p) => Object.values(p)).map((i) => [i.id, i]));
   const present = (app) => w.procs.filter((p) => p.app === app && !(p.stopAt !== null && w.time >= p.stopAt + w.stopMs));
   const does = (p) => w.behave[p.id] || {};
@@ -44,7 +44,7 @@ function createWorld({ behave = {}, first = false, stopMs = 4000 } = {}) {
   };
   w.target = {
     environment: 'local', branch: 'work', indexed: true, overlaps: false, store, limits: {},
-    ready: async () => [], checks: async () => ({ ok: null, said: 'not asked' }), settings: async () => SETTINGS, runningSettings: async () => SETTINGS, copyRuns: async () => false,
+    ready: async () => [], checks: async () => ({ ok: null, said: 'not asked' }), settings: async () => SETTINGS, settingVersions: async () => structuredClone(w.stored), runningSettings: async () => SETTINGS, copyRuns: async () => false,
     build: async (app) => NEW[app], imageId: async (ref) => Object.values(commits).find((i) => i.ref === ref)?.id || null,
     running: effect(null, async (app) => { const p = present(app).at(-1); return p ? { id: p.id, release: p.release, alive: alive(p), said: alive(p) ? '' : 'exit 1' } : null; }),
     start: effect((app, i) => `start ${app} ${i.id.slice(7)}`, async (app, i, release) => {
@@ -75,7 +75,7 @@ function createWorld({ behave = {}, first = false, stopMs = 4000 } = {}) {
   w.ctx = () => ({ target: w.target, records: records(store, { now: () => w.time, every: () => () => {} }), say: (l) => w.lines.push(l), now: () => w.time, sleep: w.sleep, siteRepo: '/none' });
   w.plan = (more = {}) => ({
     problems: [], environment: 'local', commits: { api: B, site: B }, images: NEW, previous: first ? null : { release: 'r0', images: OLD }, turn: 0, migrations: ['0099_x'], ask: 'x', order: 'api first', pause: false,
-    back: { safe: true }, said: {}, notes: [], ...more,
+    back: { safe: true }, said: {}, notes: [], stored: structuredClone(w.stored), ...more,
   });
   return w;
 }

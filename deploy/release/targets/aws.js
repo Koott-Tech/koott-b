@@ -257,6 +257,11 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
     },
     checks: (app, commit) => github.checks(names.repositories[app], commit),
     async settings(app) { return Object.fromEntries((await stored(settingsApp(app))).map((p) => [p.name, readable(p)])); },
+    /** AWS counts from 1 again when one is removed and stored anew, so the time belongs to it. */
+    async settingVersions() {
+      const of = async (where, app) => (await stored(where)).map((p) => ({ app, name: p.name, version: `${p.Version}, ${p.LastModifiedDate}` }));
+      return [...await of('api', 'koott-b'), ...await of('site', 'the site'), ...await of('release', 'the release')];
+    },
 
     /** As they were when the task that runs now was started: it read them then, and only then. */
     async runningSettings(app) {

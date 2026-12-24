@@ -6,6 +6,8 @@
  *   ready()                 what is missing or not right, in words: []. Asks for the sign-in too
  *   checks(app, commit)     { ok: true | false | null, said }; null: nobody was asked
  *   settings(app)           { NAME: value } as stored, for 'api' (the jobs read the same) and 'site'
+ *   settingVersions()       [{ app, name, version }] for every stored setting, secrets too. `version` is any
+ *                           text that is another one after every change, and never tells the value
  *   runningSettings(app)    the same as the running version has them, or null
  *   copyRuns()              whether the database copy runs, in either direction
  *   build(app, commit)      { ref, id }: the image and its fingerprint. An image that is there is taken.
@@ -30,7 +32,7 @@
  *   databaseFromRecords     true when the plan may not ask the database, but takes from the records what it has
  *   overlaps                true for a way of releasing that lets old and new run together. None does
  */
-const METHODS = ['ready', 'checks', 'settings', 'runningSettings', 'copyRuns', 'build', 'imageId', 'running', 'start', 'stop', 'healthy', 'ask', 'task', 'logs'];
+const METHODS = ['ready', 'checks', 'settings', 'settingVersions', 'runningSettings', 'copyRuns', 'build', 'imageId', 'running', 'start', 'stop', 'healthy', 'ask', 'task', 'logs'];
 const TARGETS = { local: './local', staging: './aws', production: './aws' };
 
 const { Refused } = require('../record');

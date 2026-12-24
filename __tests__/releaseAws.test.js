@@ -184,6 +184,8 @@ describe('an approved release', () => {
     ['nobody approved on GitHub', (w) => { w.approvedBy = null; }, 'GitHub does not say that asha approved'],
     ['somebody else approved', (w) => { w.approvedBy = 'other'; }, 'GitHub does not say that asha approved'],
     ['a secret is too short', (w) => { w.param('api', 'JWT_SECRET', 'x', 'SecureString'); }, 'JWT_SECRET of koott-b: needs 32'],
+    ['settings changed after the page', (w) => { w.param('api', 'LIVE_JOBS', 'off', 'String', w.time); w.param('api', 'RAZORPAY_TEST_KEY_SECRET', 'z'.repeat(40), 'SecureString', w.time); }, /LIVE_JOBS of koott-b was changed.*\n.*RAZORPAY_TEST_KEY_SECRET of koott-b was changed/],
+    ['a setting was removed and stored anew', (w) => { w.params.delete('/koott/staging/api/JWT_SECRET'); w.param('api', 'JWT_SECRET', 'z'.repeat(40), 'SecureString', w.time); }, 'JWT_SECRET of koott-b was changed'],
     ['the database lacks more than the page said', (w) => { w.oneOff = () => ({ code: 0, out: '0 recorded, 2 pending.' }); }, 'not on the page: 0001_a'],
   ])('changes nothing when %s', async (_, change, words) => {
     const { w, ctx, planned } = setUp();

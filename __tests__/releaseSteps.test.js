@@ -233,6 +233,14 @@ describe('only one at a time', () => {
     await finish(w.ctx(), { approvedBy: 'Ravi' });
     await expect(run(w.ctx(), w.plan(), 'Ravi')).rejects.toThrow(/another release after this plan/);
   });
+  it('refuses when a setting was added, removed or changed after the page, and names them', async () => {
+    world();
+    const p = w.plan();
+    w.stored = w.stored.filter((s) => s.name !== 'NODE_ENV').map((s) => (s.name === 'JWT_SECRET' ? { ...s, version: '2' } : s)).concat({ app: 'the site', name: 'CONTACT_TO', version: '1' });
+    await expect(run(w.ctx(), p, 'Maya')).rejects.toThrow(/- Setting CONTACT_TO of the site was added.*\n- Setting JWT_SECRET of koott-b was changed.*\n- Setting NODE_ENV of koott-b was removed/);
+    await expect(run(w.ctx(), w.plan({ stored: undefined }), 'Maya')).rejects.toThrow(/was added after the page/);
+    expect(w.log).toEqual([]);
+  });
   it('refuses other images, and a plan with problems', async () => {
     world();
     await expect(run(w.ctx(), w.plan({ images: { ...NEW, api: { ...NEW.api, id: 'sha256:other' } } }), 'Maya')).rejects.toThrow(/not there any more/);
@@ -299,6 +307,11 @@ describe('a target', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'koott-target-'));
     fs.writeFileSync(path.join(dir, 's.json'), JSON.stringify({ name: 'x', network: 'x', folder: dir, ports: {}, env: { api: {}, site: {}, jobs: {} } }));
     const local = openTarget('local', { stack: path.join(dir, 's.json') });
+    // Its marks: the same for the same value, another for another one, and nothing that tells the value.
+    const marks = async (LIVE_JOBS) => { fs.writeFileSync(path.join(dir, 's.json'), JSON.stringify({ name: 'x', network: 'x', folder: dir, ports: {}, env: { api: { LIVE_JOBS }, site: {}, jobs: {} } })); return local.settingVersions(); };
+    const [on, again, off] = [await marks('on'), await marks('on'), await marks('off')];
+    expect(on).toEqual([{ app: 'koott-b', name: 'LIVE_JOBS', version: expect.stringMatching(/^[0-9a-f]{16}$/) }]);
+    expect([again, off[0].version === on[0].version]).toEqual([on, false]);
     fs.rmSync(dir, { recursive: true });
     expect(METHODS.filter((m) => typeof local[m] !== 'function')).toEqual([]);
     const looks = lookOnly(w.target);

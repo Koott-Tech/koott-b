@@ -76,11 +76,21 @@ async function nobodyElse(records) {
     : `The release ${open.id} stopped half way. First end it: release.js finish, or finish --undo.`);
 }
 
+/** The settings whose stored version is another than on the page, in words. */
+function changedSince(then, now) {
+  const key = (s) => `${s.name} of ${s.app}`;
+  const [a, b] = [then, now].map((list) => new Map(list.map((s) => [key(s), s.version])));
+  return [...new Set([...a.keys(), ...b.keys()])].sort().filter((k) => a.get(k) !== b.get(k))
+    .map((k) => `Setting ${k} was ${!a.has(k) ? 'added' : !b.has(k) ? 'removed' : 'changed'} after the page was made.`);
+}
+
 /** Names that are missing or wrong, in words, for both apps. Never a value. */
 async function settingProblems(target, siteRepo) {
+  // Before the values: one that changes in between is then seen as changed later, never as approved.
+  const stored = (await target.settingVersions()).map(({ app, name, version }) => ({ app, name, version }));
   const [api, site] = [await target.settings('api'), await target.settings('site')];
   const say = (app, found) => found.map((p) => `Setting ${p.name} of ${app}: ${p.problem}.`);
-  if (target.environment === 'local') return { api, site, problems: say('koott-b', env.check(api)), notices: [] };
+  if (target.environment === 'local') return { api, site, stored, problems: say('koott-b', env.check(api)), notices: [] };
   // A secret that may not be read yet counts as there. Its value is checked after the approval, before any change.
   const read = (values) => (p) => !target.hides?.(values[p.name]);
   const hidden = [api, site].some((values) => Object.values(values).some((v) => target.hides?.(v)));
@@ -88,7 +98,7 @@ async function settingProblems(target, siteRepo) {
   const built = target.buildSettings?.();
   const known = built && Object.fromEntries(list.SETTINGS.filter((s) => s.when === 'build').map((s) => [s.name, built[s.name] || '']));
   return {
-    api, site, siteBuild: known || null,
+    api, site, stored, siteBuild: known || null,
     notices: [
       ...settingsOf.notices(target.environment, api).map((n) => `${n.name}: ${n.notice}`),
       ...(hidden ? ['Before the approval nobody can read the secrets, also not this page. It only knows that they are there. After the approval their values are checked first, and if one is wrong, nothing is changed.'] : []),
@@ -215,6 +225,7 @@ async function plan({ target, records, apiRepo, siteRepo, api, site, notOnStagin
     notes: inForce.map((n) => n.note),
     differ,
     siteBuild: settings.siteBuild || null,
+    stored: settings.stored,
     notices: settings.notices,
   };
 }
@@ -283,13 +294,16 @@ async function run(ctx, p, approvedBy) {
   const { target, records, now, apiRepo, siteRepo } = ctx;
   if (p.environment !== target.environment) throw new Refused(`This plan is for ${p.environment}, not for ${target.environment}.`);
   if (p.problems.length || !p.images) throw new Refused('This plan is not ready to run: it has problems, or its images were not built.');
+  const missing = await target.ready();
+  if (missing.length) throw new Refused(missing.join('\n'));
   await nobodyElse(records);
   if ((await records.lastTurn()).n !== p.turn) throw new Refused('There was another release after this plan was made. Make a new plan, so that what you approve is what happens.');
   for (const app of ['api', 'site']) if (p.images[app].commit !== p.commits[app]) throw new Refused('The images are not of the commits of this plan.');
   await hasImages(target, p.images);
   if (p.previous) await hasImages(target, p.previous.images);
-  const wrong = [...(await target.ready()), ...((await whatRuns(target, records)).problems || []), ...(await settingProblems(target, siteRepo)).problems];
-  if (wrong.length) throw new Refused(`Something changed since the plan:\n${wrong.map((w) => `- ${w}`).join('\n')}`);
+  const settings = await settingProblems(target, siteRepo);
+  const wrong = [...((await whatRuns(target, records)).problems || []), ...changedSince(p.stored || [], settings.stored), ...settings.problems];
+  if (wrong.length) throw new Refused(`Something changed since the plan. Make a new one:\n${wrong.map((w) => `- ${w}`).join('\n')}`);
   // What was approved is what goes in: the database itself is asked, now that it may be.
   if (target.databaseFromRecords && p.previous) {
     const applied = await appliedNow(target, p.previous.images.api);

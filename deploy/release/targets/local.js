@@ -15,6 +15,7 @@
  * Two API containers cannot exist: Docker refuses a second one with the same name.
  * A setting's value never stands in a command line or an error: docker reads it from the environment.
  */
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
@@ -82,6 +83,15 @@ module.exports = function local(environment, { stack: file, apiRepo, siteRepo } 
     },
     async checks() { return { ok: null, said: 'on this Mac nobody asks GitHub for the checks' }; },
     async settings(app) { return envOf(app); },
+    /** No numbers here: a mark made with a key that stays beside the records, so that nobody can guess a value from it. */
+    async settingVersions() {
+      const keyFile = path.join(stack.folder, 'settings-key');
+      if (!fs.existsSync(keyFile)) { fs.mkdirSync(stack.folder, { recursive: true }); fs.writeFileSync(keyFile, crypto.randomBytes(32), { mode: 0o600 }); }
+      const mark = (text) => crypto.createHmac('sha256', fs.readFileSync(keyFile)).update(String(text)).digest('hex').slice(0, 16);
+      const { env } = read();
+      return [['koott-b', env.api], ['the site', env.site], ["the jobs' own", env.jobs], ["the site's build", env.siteBuild]]
+        .flatMap(([app, values]) => Object.entries(values || {}).map(([name, value]) => ({ app, name, version: mark(value) })));
+    },
     async runningSettings(app) {
       const c = await inspect(app);
       if (!c) return null;
