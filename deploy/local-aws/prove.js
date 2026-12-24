@@ -19,22 +19,22 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
-const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const { Client } = require('pg');
 const stack = require('./stack');
 const supabaseCopy = require('./supabaseCopy');
+const { ownRun, inDocker, OWN_NAME } = require('./ownRun');
 const { shapeOf, differences } = require('./databaseShape');
 const { readTables, rowFor } = require('./sampleRows');
 const migrate = require('../../scripts/migrate');
 const bootstrap = require('../../scripts/bootstrap-database');
 
 const ROOT = path.join(__dirname, '..', '..');
-const CHECK = { project: 'koott-local-aws-check', envFile: path.join(__dirname, '.env.check'), dbPort: 55442, restPort: 55440 };
-const SUPA = { name: 'koott-local-aws-check-supabase', dbPort: 55443, restPort: 55441 };
+const thisRun = ownRun('koott-local-aws-check', { plain: [55442, 55440], supabase: [55443, 55441], ports: { receiver: 55449 } });
+const { plain: CHECK, supabase: SUPA } = thisRun;
 const { docker } = supabaseCopy;
-const RECEIVER_PORT = 55449;
+const RECEIVER_PORT = thisRun.ports.receiver;
 
 /** What differs between the two databases on purpose, or cannot be the same; all else must match. */
 const EXPECTED = [
@@ -61,11 +61,21 @@ async function until(what, fn, ms = 60000) {
   }
 }
 const pg = async (connectionString) => { const c = new Client({ connectionString }); c.on('error', () => {}); await c.connect(); return c; };
-const dockerLists = () => ({
-  containers: docker(['ps', '-a', '--no-trunc', '--format', '{{.ID}} {{.Names}} {{.State}}']).trim().split('\n').filter((l) => !l.includes(CHECK.project)).sort(),
-  networks: docker(['network', 'ls', '--no-trunc', '--format', '{{.ID}} {{.Name}}']).trim().split('\n').sort(),
-  volumes: docker(['volume', 'ls', '--format', '{{.Name}}']).trim().split('\n').sort(),
-});
+/**
+ * What Docker has, this run aside and other proofs beside it (ownRun.js names them all): those come
+ * and go. A volume without a name of its own belongs to the container it is in.
+ */
+const notOfAProof = (l) => !l.includes(CHECK.project) && !OWN_NAME.test(l);
+function dockerLists() {
+  const lines = (args) => docker(args).trim().split('\n').filter(Boolean).sort();
+  const containers = lines(['ps', '-a', '--no-trunc', '--format', '{{.ID}} {{.Names}} {{.State}}|{{.Mounts}}']);
+  const theirs = new Set(containers.filter((l) => !notOfAProof(l.split('|')[0])).flatMap((l) => l.split('|')[1].split(',')));
+  return {
+    containers: containers.map((l) => l.split('|')[0]).filter(notOfAProof),
+    networks: lines(['network', 'ls', '--no-trunc', '--format', '{{.ID}} {{.Name}}']).filter(notOfAProof),
+    volumes: lines(['volume', 'ls', '--format', '{{.Name}}']).filter((l) => notOfAProof(l) && !theirs.has(l)),
+  };
+}
 
 // ── The two servers ──────────────────────────────────────────────────────────────────────────
 function clear() {
@@ -158,6 +168,7 @@ const NO_DOTENV = ['-r', path.join(ROOT, '__tests__', 'support', 'noDotenv.cjs')
 /** A koott-b process, awaited: the receiver above answers it meanwhile. */
 const node = (db, args, more = {}) => new Promise((resolve) => {
   const child = spawn(process.execPath, [...NO_DOTENV, ...args], { cwd: ROOT, env: { ...koottEnv(db), ...more }, timeout: 30000 });
+  thisRun.atEnd(() => child.kill('SIGKILL'));
   let text = '';
   child.stdout.on('data', (d) => { text += d; });
   child.stderr.on('data', (d) => { text += d; });
@@ -336,7 +347,7 @@ async function copyChecks(superUrl) {
 // ── The replaced-by list, on a table shaped like production's ────────────────────────────────
 async function replacedChecks(superUrl) {
   const admin = await pg(superUrl('postgres'));
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'koott-replaced-'));
+  const dir = fs.mkdtempSync(path.join(thisRun.folder, 'replaced-'));
   const write = (name, sql) => fs.writeFileSync(path.join(dir, name), sql);
   write('0002_old.sql', 'create table if not exists answers (id int, test_slug text);\ncreate index if not exists answers_idx on answers (test_slug);\n');
   const replaced = [{ file: '0002_old.sql', by: '0003_fix.sql', when: 'answers has other columns',
@@ -397,7 +408,7 @@ async function runnerChecks(superUrl) {
   await admin.query('create database runners');
   await admin.end();
   const url = superUrl('runners');
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'koott-runners-'));
+  const dir = fs.mkdtempSync(path.join(thisRun.folder, 'runners-'));
   const write = (name, sql) => fs.writeFileSync(path.join(dir, name), sql);
   const go = (argv = []) => runMigrate(url, argv, { dir, replaced: [] });
   write('0001_table.sql', 'create table numbers (id int, n int);\ninsert into numbers select g, g from generate_series(1, 1000) g;\nselect pg_sleep(1.5);\n');
@@ -480,7 +491,7 @@ insert into slow_rows values (1);\n`);
 
 /** PostgREST on plain Postgres sees a table from a file that does not tell it. */
 async function reloadCheck(db) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'koott-reload-'));
+  const dir = fs.mkdtempSync(path.join(thisRun.folder, 'reload-'));
   fs.cpSync(migrate.MIGRATIONS_DIR, dir, { recursive: true });
   fs.writeFileSync(path.join(dir, '9999_new_table.sql'), 'create table public.reload_check (id int primary key);\nalter table public.reload_check enable row level security;\n');
   const call = api(db, 'service_role');
@@ -533,6 +544,7 @@ async function policyChecks(plain, supabase) {
 /** remove() takes away only what start() made, whatever a container is called. */
 function removeCheck() {
   const theirs = docker(['create', '--name', `${SUPA.name}-db`, supabaseCopy.REST_IMAGE]).trim();
+  thisRun.atEnd(() => docker(['rm', '-f', theirs])); // when stopped before the last line below
   supabaseCopy.remove(SUPA);
   check(docker(['ps', '-aq', '--no-trunc', '--filter', `id=${theirs}`]).trim() === theirs, "supabaseCopy.js remove leaves a container it did not make, even one with its copy's name");
   docker(['rm', theirs]);
@@ -644,8 +656,7 @@ async function main() {
   // session's, and is shown so a person can tell.
   const after = dockerLists();
   const moved = Object.keys(lists).flatMap((k) => [...lists[k].filter((l) => !after[k].includes(l)).map((l) => `gone: ${l}`), ...after[k].filter((l) => !lists[k].includes(l)).map((l) => `new: ${l}`)]);
-  const left = docker(['ps', '-a', '--format', '{{.Names}}']) + docker(['network', 'ls', '--format', '{{.Name}}']) + docker(['volume', 'ls', '--format', '{{.Name}}']);
-  check(!left.includes(CHECK.project), 'nothing of this proof is left in Docker');
+  check(!inDocker(thisRun.name).length, 'nothing of this proof is left in Docker');
   if (moved.length) console.log(`     Docker's lists changed while this ran, not by names used here:\n       ${moved.join('\n       ')}`);
   else console.log(`ok   Docker's lists are as before: ${after.containers.length} containers, ${after.networks.length} networks, ${after.volumes.length} volumes`);
   console.log(`${failed ? `${failed} FAILED` : 'All passed'} in ${Math.round((Date.now() - started) / 1000)} s`);

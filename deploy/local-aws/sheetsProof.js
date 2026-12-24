@@ -81,10 +81,11 @@ async function prove(which) {
   const stack = require('./stack');
   const supabaseCopy = require('./supabaseCopy');
   const { fakeGoogle } = require('../../__tests__/support/fakeGoogleSheets.cjs');
-  const OWN = { project: 'koott-sheets-proof', envFile: path.join(__dirname, '.env.sheets'), dbPort: 55650, restPort: 55651, production: which === 'upgraded' };
-  const SUPA = { name: 'koott-sheets-proof-supabase', dbPort: OWN.dbPort, restPort: OWN.restPort };
+  const run = require('./ownRun').ownRun('koott-sheets-proof', { [which === 'supabase' ? 'supabase' : 'plain']: [55650, 55651], ports: { nowhere: 55658, site: 55659 } });
+  const SUPA = run.supabase;
+  const OWN = SUPA || Object.assign(run.plain, { production: which === 'upgraded' });
   const remove = () => (which === 'supabase' ? supabaseCopy.remove(SUPA) : stack.remove(OWN, { stdio: 'ignore' }));
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'koott-sheets-'));
+  const dir = run.folder;
   const outside = path.join(dir, 'outside.log');
   let failed = 0;
   const say = (ok, what, detail) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${which}: ${what}${ok || detail === undefined ? '' : `\n       ${JSON.stringify(detail)}`}`); };
@@ -96,7 +97,7 @@ async function prove(which) {
     remove();
     fs.rmSync(dir, { recursive: true, force: true });
   };
-  ['SIGTERM', 'SIGINT'].forEach((s) => process.once(s, () => stop().then(() => process.exit(1))));
+  run.atEnd(() => programs.forEach((p) => p.kill('SIGKILL')));
   try {
     remove();
     let db;
@@ -132,7 +133,7 @@ async function prove(which) {
         env: {
           PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: os.tmpdir(), TZ: 'UTC', NODE_ENV: 'development', KOOTT_ENV: 'local', EMAILS_OFF: 'on', JWT_SECRET: 'proof-only',
           DATABASE_URL: db.DATABASE_URL, DATABASE_API_URL: db.DATABASE_API_URL, DATABASE_API_KEY: db.DATABASE_API_KEY,
-          STORAGE_URL: 'http://127.0.0.1:55658', STORAGE_KEY: 'proof-only', AUTH_URL: 'http://127.0.0.1:55658', AUTH_KEY: 'proof-only', FRONTEND_URL: 'http://localhost:55659', GOOGLE_REFRESH_TOKEN: 'made-up',
+          STORAGE_URL: `http://127.0.0.1:${run.ports.nowhere}`, STORAGE_KEY: 'proof-only', AUTH_URL: `http://127.0.0.1:${run.ports.nowhere}`, AUTH_KEY: 'proof-only', FRONTEND_URL: `http://localhost:${run.ports.site}`, GOOGLE_REFRESH_TOKEN: 'made-up',
           FLOW_PORTS: `${OWN.dbPort},${OWN.restPort}`, FLOW_LOG: outside, ...(process.env.SHOW && { SHOW: '1' }),
         },
       });

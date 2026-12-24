@@ -17,6 +17,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const { Client } = require('pg');
 const { roleToken } = require('./stack');
+const { onFreePorts } = require('./ownRun');
 const { scramVerifier } = require('../../scripts/bootstrap-database');
 const migrate = require('../../scripts/migrate');
 
@@ -50,10 +51,15 @@ async function start(copy = COPY) {
   const env = (more) => ({ env: { ...process.env, ...more } });
   const label = ['--label', `${LABEL}=${copy.name}`];
   docker(['network', 'create', ...label, copy.name]);
-  docker(['run', '-d', ...label, '--name', `${copy.name}-db`, '--network', copy.name, '--memory', '768m', '-p', `127.0.0.1:${copy.dbPort}:5432`,
+  /** A container that could not get its port is there all the same: found by our label, and removed. */
+  const onPort = (port, part, go) => onFreePorts(copy, [port], go, () => {
+    const made = docker(['ps', '-aq', '--filter', `label=${LABEL}=${copy.name}`, '--filter', `name=^/${copy.name}-${part}$`]).trim();
+    if (made) docker(['rm', '-f', '-v', made]);
+  });
+  onPort('dbPort', 'db', () => docker(['run', '-d', ...label, '--name', `${copy.name}-db`, '--network', copy.name, '--memory', '768m', '-p', `127.0.0.1:${copy.dbPort}:5432`,
     '-e', 'POSTGRES_PASSWORD', '-e', 'POSTGRES_HOST=/var/run/postgresql',
     '-e', 'POSTGRES_INITDB_ARGS=--allow-group-access --locale-provider=icu --encoding=UTF-8 --icu-locale=en_US.UTF-8',
-    IMAGE], env({ POSTGRES_PASSWORD: password }));
+    IMAGE], env({ POSTGRES_PASSWORD: password })));
   const url = `postgresql://postgres:${password}@127.0.0.1:${copy.dbPort}/postgres`;
   await until(async () => {
     const c = new Client({ connectionString: url });
@@ -62,10 +68,10 @@ async function start(copy = COPY) {
   });
   docker(['exec', '-i', '-e', 'PGPASSWORD', `${copy.name}-db`, 'psql', '-q', '-v', 'ON_ERROR_STOP=1', '-h', '127.0.0.1', '-U', 'supabase_admin', '-d', 'postgres'],
     { ...env({ PGPASSWORD: password }), input: `alter user authenticator with password '${scramVerifier(password)}';` });
-  docker(['run', '-d', ...label, '--name', `${copy.name}-rest`, '--network', copy.name, '--memory', '256m', '-p', `127.0.0.1:${copy.restPort}:3000`,
+  onPort('restPort', 'rest', () => docker(['run', '-d', ...label, '--name', `${copy.name}-rest`, '--network', copy.name, '--memory', '256m', '-p', `127.0.0.1:${copy.restPort}:3000`,
     '-e', 'PGRST_DB_URI', '-e', 'PGRST_JWT_SECRET', '-e', 'PGRST_DB_SCHEMAS=public', '-e', 'PGRST_DB_EXTRA_SEARCH_PATH=public,extensions',
     '-e', 'PGRST_DB_MAX_ROWS=1000', '-e', 'PGRST_DB_ANON_ROLE=anon', REST_IMAGE],
-  env({ PGRST_DB_URI: `postgresql://authenticator:${password}@${copy.name}-db:5432/postgres`, PGRST_JWT_SECRET: secret }));
+  env({ PGRST_DB_URI: `postgresql://authenticator:${password}@${copy.name}-db:5432/postgres`, PGRST_JWT_SECRET: secret })));
   const settings = {
     PGRST_JWT_SECRET: secret,
     DATABASE_URL: url,

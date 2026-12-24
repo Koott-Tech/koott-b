@@ -11,7 +11,7 @@
  *   node deploy/local-aws/passwordsFlow.js times      200 sign-ins of each kind at the real cost
  *   node deploy/local-aws/passwordsFlow.js codeTimes  200 refused reset codes of each kind
  *
- * It starts a stack of its own (project koott-pass, ports 55670 to 55673) and removes it at the end.
+ * It starts a stack of its own, with a name and ports of this run (ownRun.js), and removes it at the end.
  */
 const crypto = require('crypto');
 const fs = require('fs');
@@ -22,9 +22,11 @@ const { Client } = require('pg');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const stack = require('./stack');
+const { ownRun } = require('./ownRun');
 
 const ROOT = path.join(__dirname, '..', '..');
-const API = [55672, 55673];
+const run = ownRun('koott-pass', { plain: [55670, 55671], ports: { api: 55672, secondApi: 55673, nowhere: 55679 } });
+const API = [run.ports.api, run.ports.secondApi];
 // Invented for this proof.
 const RULES = { therapists: ['Example-word', 'example/first/{email}'], clients: ['Example-word-2', 'example:{email}'], staff: ['Example-word-3', 'example/staff/{email}'] };
 const KNOWN = { client: (e) => `example:${e}`, old: (e) => `example:${e}`, therapist: () => 'Example-word', staff: (e) => `example/staff/${e}` };
@@ -44,8 +46,8 @@ const check = (ok, what, detail) => {
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${ok || detail === undefined ? '' : `\n       ${JSON.stringify(detail).slice(0, 700)}`}`);
 };
 
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'koott-pass-'));
-const STACK = { project: 'koott-pass', envFile: path.join(dir, 'stack.env'), dbPort: 55670, restPort: 55671 };
+const dir = run.folder;
+const STACK = run.plain;
 const mailFile = path.join(dir, 'mail');
 const guardLog = path.join(dir, 'outside');
 const jwtSecret = secret();
@@ -56,7 +58,7 @@ const mails = () => (fs.existsSync(mailFile) ? fs.readFileSync(mailFile, 'utf8')
 const helpMails = (to) => mails().filter((m) => /choose a new password/i.test(m.subject) && m.to === to);
 
 function koottSettings() {
-  const nowhere = 'http://127.0.0.1:55679';
+  const nowhere = `http://127.0.0.1:${run.ports.nowhere}`;
   return {
     PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: os.tmpdir(), TZ: 'UTC',
     NODE_ENV: 'production', KOOTT_ENV: 'local', LOG_LEVEL: 'info', LIVE_JOBS: 'off',
@@ -768,10 +770,6 @@ async function main(which = 'signin') {
 }
 
 if (require.main === module) {
-  ['SIGINT', 'SIGTERM'].forEach((s) => process.on(s, () => {
-    [...running].forEach((p) => p.child.kill('SIGKILL'));
-    stack.remove(STACK, { stdio: 'ignore' });
-    process.exit(1);
-  }));
+  run.atEnd(() => [...running].forEach((p) => p.child.kill('SIGKILL')));
   main(process.argv[2]).then((code) => process.exit(code));
 }

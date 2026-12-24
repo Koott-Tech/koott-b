@@ -13,7 +13,7 @@
  * Two processes run koott-b's own controllers against PostgREST. Everything that would leave them
  * (email, WhatsApp, Google) is caught and counted here. The same moment is made: a third connection
  * holds the table both must write, until the database shows both waiting. It makes its own database
- * (koott-daily-tools, or koott-daily-tools-supabase) and removes it at the end, pass or fail; no other container is touched and no
+ * (koott-daily-tools-…, ownRun.js) and removes it at the end, pass or fail; no other container is touched and no
  * .env is read. Everybody is made up. Exit 0 when all went as it should.
  */
 const crypto = require('crypto');
@@ -24,9 +24,6 @@ const { fork } = require('child_process');
 
 const ROOT = process.env.PROOF_ROOT || path.join(__dirname, '..', '..');
 const ROUNDS = Number(process.env.ROUNDS) || 10;
-const PLAIN = { project: 'koott-daily-tools', envFile: path.join(__dirname, '.env.dailytools'), dbPort: 55616, restPort: 55617 };
-const OLD = { project: 'koott-daily-tools-before', envFile: path.join(__dirname, '.env.dailytoolsbefore'), dbPort: 55624, restPort: 55625 };
-const SUPA = { name: 'koott-daily-tools-supabase', dbPort: 55620, restPort: 55621 };
 const REQUEST_MS = 60 * 1000; // one call of a program
 
 // ── One of the two programs ──────────────────────────────────────────────────────────────────
@@ -103,10 +100,13 @@ async function prove(which, before = null) {
   const stack = require('./stack');
   const supabaseCopy = require('./supabaseCopy');
   const migrate = require('../../scripts/migrate');
-  const PLAINLY = before ? OLD : PLAIN;
-  const PORTS = which === 'plain' ? PLAINLY : SUPA;
+  const run = require('./ownRun').ownRun(before ? 'koott-daily-tools-before' : 'koott-daily-tools', {
+    ...(which === 'plain' ? { plain: before ? [55624, 55625] : [55616, 55617] } : { supabase: [55620, 55621] }), ports: { nowhere: 55628, site: 55629 },
+  });
+  const { plain: PLAINLY, supabase: SUPA } = run;
+  const PORTS = PLAINLY || SUPA;
   const remove = () => (which === 'plain' ? stack.remove(PLAINLY, { stdio: 'ignore' }) : supabaseCopy.remove(SUPA));
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'koott-daily-tools-'));
+  const dir = run.folder;
   let failed = 0;
   const say = (ok, what, detail) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${which}: ${what}${ok || detail === undefined ? '' : `\n       ${JSON.stringify(detail).slice(0, 1200)}`}`); };
   const programs = [];
@@ -117,7 +117,7 @@ async function prove(which, before = null) {
     remove();
     fs.rmSync(dir, { recursive: true, force: true });
   };
-  ['SIGTERM', 'SIGINT'].forEach((s) => process.once(s, () => stop().then(() => process.exit(1))));
+  run.atEnd(() => programs.forEach((p) => p.kill('SIGKILL')));
   try {
     remove();
     let db;
@@ -149,7 +149,7 @@ async function prove(which, before = null) {
         env: {
           PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: os.tmpdir(), TZ: 'UTC', NODE_ENV: 'development', KOOTT_ENV: 'local', LIVE_JOBS: 'off', EMAILS_OFF: 'on', PROOF_ROOT: root,
           DATABASE_URL: db.DATABASE_URL, DATABASE_API_URL: db.DATABASE_API_URL, DATABASE_API_KEY: db.DATABASE_API_KEY, ...(process.env.SHOW && { SHOW: '1' }),
-          STORAGE_URL: 'http://127.0.0.1:55628', STORAGE_KEY: 'proof-only', AUTH_URL: 'http://127.0.0.1:55628', AUTH_KEY: 'proof-only', JWT_SECRET: 'proof-only', FRONTEND_URL: 'http://localhost:55629',
+          STORAGE_URL: `http://127.0.0.1:${run.ports.nowhere}`, STORAGE_KEY: 'proof-only', AUTH_URL: `http://127.0.0.1:${run.ports.nowhere}`, AUTH_KEY: 'proof-only', JWT_SECRET: 'proof-only', FRONTEND_URL: `http://localhost:${run.ports.site}`,
           RAZORPAY_TEST_KEY_ID: 'rzp_test_proof', RAZORPAY_TEST_KEY_SECRET: 'proof-only', RAZORPAY_TEST_WEBHOOK_SECRET: 'proof-only',
           DAILY_REPORT_RECIPIENTS: 'report@example.invalid', DAILY_REPORT_ALERT_RECIPIENTS: 'alert@example.invalid',
           FLOW_PORTS: `${PORTS.dbPort},${PORTS.restPort}`, FLOW_LOG: outside,

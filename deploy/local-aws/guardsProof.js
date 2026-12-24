@@ -25,7 +25,7 @@
  * first in the queue in half of the rounds, so each case is proved both ways round. In
  * the cases marked "free run" nothing is held and both simply start together.
  *
- * It makes its own databases (koott-refund-guards*) and removes them at the end, pass or fail. No
+ * It makes its own databases (koott-refund-guards-…, ownRun.js) and removes them at the end, pass or fail. No
  * other container is touched, no .env is read, and the two processes can reach only the proof's own
  * ports (flowGuard.cjs). Everybody is made up. Exit 0 when every round went as it should.
  */
@@ -36,7 +36,6 @@ const path = require('path');
 const { fork } = require('child_process');
 
 const ROOT = path.join(__dirname, '..', '..');
-const NAME = 'koott-refund-guards';
 const ROUNDS = Number(process.env.ROUNDS) || 50;
 const BEFORE = process.env.BEFORE && path.resolve(process.env.BEFORE);
 
@@ -181,11 +180,13 @@ async function prove(which, only) {
   const stack = require('./stack');
   const supabaseCopy = require('./supabaseCopy');
   const migrate = require('../../scripts/migrate');
-  const PLAIN = { project: NAME, envFile: path.join(__dirname, '.env.guards'), dbPort: 55610, restPort: 55611 };
-  const SUPA = { name: `${NAME}-supabase`, dbPort: 55612, restPort: 55613 };
+  const run = require('./ownRun').ownRun('koott-refund-guards', {
+    ...(which === 'plain' ? { plain: [55610, 55611] } : { supabase: [55612, 55613] }), ports: { api: 55620, secondApi: 55621, nowhere: 55628, site: 55629 },
+  });
+  const { plain: PLAIN, supabase: SUPA } = run;
   const remove = () => (which === 'plain' ? stack.remove(PLAIN, { stdio: 'ignore' }) : supabaseCopy.remove(SUPA));
-  const ports = which === 'plain' ? PLAIN : SUPA;
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'koott-guards-'));
+  const ports = PLAIN || SUPA;
+  const dir = run.folder;
   const started = Date.now();
   let failed = 0;
   const say = (ok, what) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${which}: ${what}`); };
@@ -197,8 +198,7 @@ async function prove(which, only) {
     remove();
     fs.rmSync(dir, { recursive: true, force: true });
   };
-  process.once('SIGTERM', () => stop().then(() => process.exit(1)));
-  process.once('SIGINT', () => stop().then(() => process.exit(1)));
+  run.atEnd(() => programs.forEach((p) => p.kill('SIGKILL')));
   try {
     remove();
     let db;
@@ -250,7 +250,7 @@ async function prove(which, only) {
       PROOF_CODE: code,
       PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: os.tmpdir(), TZ: 'UTC', NODE_ENV: 'development', KOOTT_ENV: 'local', LIVE_JOBS: 'off', EMAILS_OFF: 'on', REFUND_EMAILS: 'on',
       DATABASE_URL: db.DATABASE_URL, DATABASE_API_URL: db.DATABASE_API_URL, DATABASE_API_KEY: db.DATABASE_API_KEY,
-      ...(process.env.SHOW && { SHOW: '1' }), STORAGE_URL: 'http://127.0.0.1:55628', STORAGE_KEY: 'proof-only', AUTH_URL: 'http://127.0.0.1:55628', AUTH_KEY: 'proof-only', JWT_SECRET: 'proof-only', FRONTEND_URL: 'http://localhost:55629',
+      ...(process.env.SHOW && { SHOW: '1' }), STORAGE_URL: `http://127.0.0.1:${run.ports.nowhere}`, STORAGE_KEY: 'proof-only', AUTH_URL: `http://127.0.0.1:${run.ports.nowhere}`, AUTH_KEY: 'proof-only', JWT_SECRET: 'proof-only', FRONTEND_URL: `http://localhost:${run.ports.site}`,
       RAZORPAY_TEST_KEY_ID: 'rzp_test_proof', RAZORPAY_TEST_KEY_SECRET: 'proof-only', RAZORPAY_TEST_WEBHOOK_SECRET: 'proof-only',
       FLOW_PORTS: `${ports.dbPort},${ports.restPort}`, FLOW_LOG: path.join(dir, 'outside.log'), ...more,
     });
@@ -490,7 +490,7 @@ async function prove(which, only) {
       }), require('./guardsCredit').cases({
         q, one, two, both, program, therapist, pack, session, order, paid, count, ledger, razorpay, ravi, meera, staff, uuid, writes, press, DAY,
       }), require('./guardsOrders').cases({
-        q, insert, program, therapist, pack, count, ledger, razorpay, person, staff, uuid, sleep, DAY,
+        q, ownPorts: run.ports, insert, program, therapist, pack, count, ledger, razorpay, person, staff, uuid, sleep, DAY,
       }));
     }
     for (const [name, round] of Object.entries(BEFORE ? {} : CASES).filter(([n]) => !only || only.split('|').some((part) => n.includes(part)))) {

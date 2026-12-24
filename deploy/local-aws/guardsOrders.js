@@ -29,12 +29,11 @@
  */
 const crypto = require('crypto');
 
-const PORTS = [55620, 55621];
 const SECRET = 'proof-only'; // guardsProof.js, env()
 const sign = (text) => crypto.createHmac('sha256', SECRET).update(text).digest('hex');
 
 exports.cases = (c) => {
-  const { q, insert, program, therapist, pack, count, ledger, razorpay, person, staff, uuid, sleep, DAY } = c;
+  const { q, ownPorts, insert, program, therapist, pack, count, ledger, razorpay, person, staff, uuid, sleep, DAY } = c;
   const real = razorpay.refund;
   const orders = new Map(); // Razorpay's: order → the payment made for it
   let apis;
@@ -42,8 +41,8 @@ exports.cases = (c) => {
     razorpay.refund = real;
     razorpay.orderPayments = (o) => { const p = orders.get(o); return { items: p?.paid ? [entity(p)] : [] }; };
     if (apis) return;
-    apis = await Promise.all(PORTS.map(async (port) => {
-      const p = await program({ PORT: String(port), ALLOWED_ORIGINS: 'http://localhost:55629' });
+    apis = await Promise.all([ownPorts.api, ownPorts.secondApi].map(async (port) => {
+      const p = await program({ PORT: String(port), ALLOWED_ORIGINS: `http://localhost:${ownPorts.site}` });
       const gone = new Promise((_, no) => { p.on('exit', (code) => no(new Error(`the API stopped (${code})`))); });
       gone.catch(() => {});
       await Promise.race([p.run('serve'), gone]);
@@ -62,7 +61,7 @@ exports.cases = (c) => {
     const token = who && require('jsonwebtoken').sign({ userId: who.id, role: who.role, iat_ms: Date.now() }, SECRET, { expiresIn: 600 });
     const r = await fetch(`http://127.0.0.1:${apis[turn % 2]}/api${path}`, {
       method, body: raw,
-      headers: { 'content-type': 'application/json', origin: 'http://localhost:55629', 'x-forwarded-for': `203.0.${turn % 250}.${Math.floor(turn / 250) + 1}`, ...(token && { authorization: `Bearer ${token}` }), ...headers },
+      headers: { 'content-type': 'application/json', origin: `http://localhost:${ownPorts.site}`, 'x-forwarded-for': `203.0.${turn % 250}.${Math.floor(turn / 250) + 1}`, ...(token && { authorization: `Bearer ${token}` }), ...headers },
     });
     const text = await r.text();
     let json; try { json = JSON.parse(text); } catch { json = { message: text.slice(0, 200) }; }

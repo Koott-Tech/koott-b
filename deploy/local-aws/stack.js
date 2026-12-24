@@ -25,6 +25,7 @@ const ROOT = path.join(HERE, '..', '..');
 const STACK = Object.freeze({ project: 'koott-local-aws', envFile: path.join(HERE, '.env'), dbPort: 55432, restPort: 55430 });
 
 const { scramVerifier } = require(path.join(ROOT, 'scripts', 'bootstrap-database.js'));
+const { onFreePorts } = require('./ownRun');
 
 /** A PostgREST token for one role, as Supabase's anon and service_role keys are. */
 function roleToken(role, secret, now = Math.floor(Date.now() / 1000)) {
@@ -70,9 +71,11 @@ function settings(stack) {
   return readSettings(stack.envFile);
 }
 
+/** With `stdio: 'ignore'` nothing is shown, and what the command said against it is in the error. */
 function sh(command, args, opts = {}) {
-  const r = spawnSync(command, args, { cwd: ROOT, stdio: ['pipe', 'inherit', 'inherit'], timeout: 5 * 60 * 1000, ...opts });
-  if (r.status !== 0) throw new Error(`${path.basename(command)} ${args.slice(0, 3).join(' ')} failed${r.error ? `: ${r.error.message}` : ''}`);
+  const quiet = opts.stdio === 'ignore' && { stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 };
+  const r = spawnSync(command, args, { cwd: ROOT, stdio: ['pipe', 'inherit', 'inherit'], timeout: 5 * 60 * 1000, ...opts, ...quiet });
+  if (r.status !== 0) throw new Error(`${path.basename(command)} ${args.slice(0, 3).join(' ')} failed${r.error ? `: ${r.error.message}` : ''}${r.stderr ? `: ${r.stderr.trim().slice(-1500)}` : ''}`);
 }
 const compose = (stack, args, opts) => sh('docker', ['compose', '--project-name', stack.project, '--project-directory', HERE, '-f', path.join(HERE, 'compose.yaml'), ...args], opts);
 
@@ -88,6 +91,10 @@ alter role koott_admin login createdb createrole password '${scramVerifier(passw
 
 /** `stack.production`: a database that starts as production's structure (scripts/production-upgrade). */
 function start(stack = STACK, opts = {}) {
+  return onFreePorts(stack, ['dbPort', 'restPort'], () => startOnce(stack, opts), () => remove(stack, opts));
+}
+
+function startOnce(stack, opts) {
   const s = settings(stack);
   // KOOTT_ENV=local: both scripts below then refuse any database that is not on this machine.
   const env = { PATH: process.env.PATH, HOME: process.env.HOME, NODE_ENV: 'development', KOOTT_ENV: 'local', ...s };
@@ -108,7 +115,8 @@ function report(s) {
 function remove(stack = STACK, opts = {}) {
   // The file is only needed for compose to read its own names; made-up values do.
   const env = { PATH: process.env.PATH, HOME: process.env.HOME, DB_SUPERUSER_PASSWORD: 'x', DB_AUTHENTICATOR_PASSWORD: 'x', PGRST_JWT_SECRET: 'x' };
-  compose(stack, ['down', '--volumes'], { env, ...opts });
+  // A proof's data is thrown away: no need to wait for a slow stop.
+  compose(stack, ['down', '--volumes', ...(stack.newPorts ? ['--timeout', '2'] : [])], { env, ...opts });
   fs.rmSync(stack.envFile, { force: true });
 }
 

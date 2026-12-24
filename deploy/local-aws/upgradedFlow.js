@@ -2,7 +2,7 @@
 /**
  * Proves that koott-b works on production's structure after the upgrade, with made-up rows in
  * every shape production has (story 2.4, criterion 7): the real API over HTTP, on a stack of its
- * own (project koott-struct-flow), removed at the end. About a minute:
+ * own, with a name and ports of this run (ownRun.js), removed at the end. About a minute:
  *
  *   node deploy/local-aws/upgradedFlow.js
  *   FLOW_LOGS=<folder> node ...     also keeps koott-b's own output there
@@ -17,19 +17,20 @@
  */
 const crypto = require('crypto');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const jwt = require('jsonwebtoken');
 const { Client } = require('pg');
 const stack = require('./stack');
+const { ownRun } = require('./ownRun');
 const standIns = require('./flowStandIns');
 const { processes, running, koottSettings, until } = require('./bookingFlow');
 const { productionRows, insertRows, id } = require('./productionRows');
 const { loadProduction } = require('../../scripts/production-upgrade/structure');
 const rules = require('../../scripts/production-upgrade/rules');
 
-const AT = { project: 'koott-struct-flow', envFile: path.join(__dirname, '.env.upgraded'), dbPort: 55453, restPort: 55454, production: true };
-const PORTS = { api: 55455, outside: 55456, nearby: 55457, tap: 55458 };
+const run = ownRun('koott-struct-flow', { plain: [55453, 55454], ports: { api: 55455, outside: 55456, nearby: 55457, tap: 55458, site: 55459 } });
+const AT = Object.assign(run.plain, { production: true });
+const PORTS = run.ports;
 
 let passed = 0;
 let failed = 0;
@@ -54,7 +55,7 @@ async function prove(open, folder) {
   const world = await standIns.start({ dir: folder, ports: PORTS, databaseApi: db.DATABASE_API_URL });
   const secret = () => crypto.randomBytes(18).toString('hex');
   const made = { storage: secret(), auth: secret(), jwt: secret(), listing: secret(), revalidate: secret(), google: secret(), code: '482915' };
-  const ports = [AT.dbPort, AT.restPort, ...Object.values(PORTS)];
+  const ports = [AT.dbPort, AT.restPort, PORTS.api, PORTS.outside, PORTS.nearby, PORTS.tap];
   const koott = processes({ settings: koottSettings({ db, razorpay: world.razorpay, certFile: world.certFile, ports: PORTS, guardPorts: ports, made }), ports, dir: folder, guardLog: path.join(folder, 'outside.log'), name: 'upgraded' });
   try {
     await (await koott.api(PORTS.api)).ready;
@@ -63,7 +64,7 @@ async function prove(open, folder) {
     const ask = async (who, method, target, body) => {
       const res = await fetch(`http://127.0.0.1:${PORTS.api}${target}`, {
         method, body: body && JSON.stringify(body),
-        headers: { 'x-forwarded-for': '203.0.113.9', origin: 'http://localhost:55489', ...(body && { 'content-type': 'application/json' }), ...(tokens[who] && { authorization: `Bearer ${tokens[who]}` }) },
+        headers: { 'x-forwarded-for': '203.0.113.9', origin: `http://localhost:${PORTS.site}`, ...(body && { 'content-type': 'application/json' }), ...(tokens[who] && { authorization: `Bearer ${tokens[who]}` }) },
       });
       return { status: res.status, body: await res.json().catch(() => null) };
     };
@@ -133,11 +134,9 @@ async function main() {
   const started = Date.now();
   const clients = [];
   const open = async (connectionString) => { const c = new Client({ connectionString }); c.on('error', () => {}); await c.connect(); clients.push(c); return c; };
-  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'koott-upgraded-'));
+  const { folder } = run;
   const remove = () => stack.remove(AT, { stdio: 'ignore' });
-  for (const signal of ['SIGINT', 'SIGTERM']) {
-    process.once(signal, () => { for (const child of running) child.kill('SIGKILL'); remove(); fs.rmSync(folder, { recursive: true, force: true }); process.exit(1); });
-  }
+  run.atEnd(() => { for (const child of running) child.kill('SIGKILL'); });
   try {
     remove(); // what a stopped run left
     await prove(open, folder);

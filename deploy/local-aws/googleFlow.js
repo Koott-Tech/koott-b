@@ -9,7 +9,7 @@
  *   node deploy/local-aws/googleFlow.js supabase          Supabase's own image, every migration from empty
  *   node deploy/local-aws/googleFlow.js plain newPeople   only this part (or several: shapes,newPeople)
  *
- * It starts a database of its own (koott-gsign, ports 55680 to 55684) and removes it at the end.
+ * It starts a database of its own, with a name and ports of this run (ownRun.js), and removes it at the end.
  */
 const crypto = require('crypto');
 const fs = require('fs');
@@ -22,6 +22,7 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const stack = require('./stack');
 const supabaseCopy = require('./supabaseCopy');
+const { ownRun } = require('./ownRun');
 const { run: migrate } = require('../../scripts/migrate');
 const bootstrap = require('../../scripts/bootstrap-database');
 const rebuild = require('../../scripts/production-upgrade/rebuild');
@@ -30,9 +31,10 @@ const { standIn } = require('./googleStandIn');
 const { PASSWORD_COST } = require('../../utils/passwordCost'); // another cost would be renewed at the sign-in, and change the row
 
 const ROOT = path.join(__dirname, '..', '..');
-const API = [55682, 55683];
-const GOOGLE_PORT = 55684;
-const NOWHERE = 'http://127.0.0.1:55689';
+const run = ownRun('koott-gsign', { plain: [55680, 55681], supabase: [55680, 55681], ports: { api: 55682, secondApi: 55683, google: 55684, nowhere: 55689 } });
+const API = [run.ports.api, run.ports.secondApi];
+const GOOGLE_PORT = run.ports.google;
+const NOWHERE = `http://127.0.0.1:${run.ports.nowhere}`;
 const SITE = 'https://site.example.invalid';
 const PAGE = `${SITE}/auth/callback`;
 const phoneNo = (n) => `+9199999${String(n).padStart(5, '0')}`;
@@ -51,9 +53,9 @@ const check = (ok, what, detail) => {
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${ok || detail === undefined ? '' : `\n       ${JSON.stringify(detail).slice(0, 700)}`}`);
 };
 
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'koott-gsign-'));
-const STACK = { project: 'koott-gsign', envFile: path.join(dir, 'stack.env'), dbPort: 55680, restPort: 55681, production: true };
-const SUPA = { name: 'koott-gsign-supabase', dbPort: 55680, restPort: 55681 };
+const dir = run.folder;
+const STACK = Object.assign(run.plain, { production: true });
+const SUPA = run.supabase;
 const guardLog = path.join(dir, 'outside');
 const client = { clientId: 'sign-in.apps.example.invalid', clientSecret: secret(), returnUrls: [PAGE] };
 const google = standIn(client);
@@ -789,7 +791,6 @@ async function main(which = 'plain', only = '') {
   let stand;
   try {
     if (supabase) {
-      supabaseCopy.remove(SUPA); // what a stopped run left
       db = await supabaseCopy.start(SUPA);
       const lines = [];
       if (await migrate({ argv: [], connectionString: db.DATABASE_URL, out: (l) => lines.push(l) })) throw new Error(lines.slice(-3).join(' '));
@@ -804,7 +805,7 @@ async function main(which = 'plain', only = '') {
       GOOGLE_CLIENT_ID: 'calendars.apps.example.invalid', GOOGLE_CLIENT_SECRET: secret(),
       RAZORPAY_TEST_KEY_ID: 'rzp_test_none', RAZORPAY_TEST_KEY_SECRET: secret(), RAZORPAY_TEST_WEBHOOK_SECRET: secret(),
       EMAILS_OFF: 'on', EMAIL_USER: 'koott@example.invalid', EMAIL_PASSWORD: 'none', PHONE_OTP_TEST_NUMBERS: Array.from({ length: 200 }, (_, n) => phoneNo(n)).join(),
-      FLOW_PORTS: [STACK.dbPort, STACK.restPort, ...API, GOOGLE_PORT].join(','), FLOW_LOG: guardLog, PROOF_GOOGLE: String(GOOGLE_PORT),
+      FLOW_PORTS: [(supabase ? SUPA : STACK).dbPort, (supabase ? SUPA : STACK).restPort, ...API, GOOGLE_PORT].join(','), FLOW_LOG: guardLog, PROOF_GOOGLE: String(GOOGLE_PORT),
     };
     sql = new Client({ connectionString: db.DATABASE_URL });
     sql.on('error', () => {});
@@ -847,10 +848,6 @@ async function main(which = 'plain', only = '') {
 }
 
 if (require.main === module) {
-  ['SIGINT', 'SIGTERM'].forEach((s) => process.on(s, () => {
-    running.forEach((p) => p.child.kill('SIGKILL'));
-    removeDatabase();
-    process.exit(1);
-  }));
+  run.atEnd(() => running.forEach((p) => p.child.kill('SIGKILL')));
   main(process.argv[2], process.argv[3]).then((code) => process.exit(code));
 }

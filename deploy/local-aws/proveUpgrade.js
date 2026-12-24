@@ -7,7 +7,7 @@
  *   STRUCTURES=<folder> node ...      also writes there the structures it read
  *   MIGRATIONS=<folder> node ...      with these migrations in place of supabase/migrations/
  *
- * One server of its own (project koott-struct-proof, Postgres only), removed at the end, pass or
+ * One server of its own (ownRun.js; Postgres only), removed at the end, pass or
  * fail. In it: `old`, production's structure and the copy's source; `new`, the same upgraded and
  * migrated; `fresh`, made by the migrations alone; and a few to refuse. The copy is Postgres's own,
  * a publication and a subscription. koott-b on such a database is upgradedFlow.js.
@@ -15,11 +15,11 @@
  * Exit 0 when all pass.
  */
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const { Client } = require('pg');
 const stack = require('./stack');
 const { docker } = require('./supabaseCopy');
+const { ownRun, onFreePorts, inDocker } = require('./ownRun');
 const { productionRows, insertRows, id, TIMES } = require('./productionRows');
 const bootstrap = require('../../scripts/bootstrap-database');
 const migrate = require('../../scripts/migrate');
@@ -27,7 +27,8 @@ const { readStructure, loadProduction, unlike, withAssumedDefaults } = require('
 const { check: checkAnswers, copiedTables } = require('../../scripts/production-upgrade/check');
 const commands = Object.fromEntries(['rebuild', 'upgrade', 'rules', 'check', 'times'].map((c) => [c, require(`../../scripts/production-upgrade/${c}`)]));
 
-const PROOF = { project: 'koott-struct-proof', envFile: path.join(__dirname, '.env.struct'), dbPort: 55462, restPort: 55463 };
+const run = ownRun('koott-struct-proof', { plain: [55462, 55463] });
+const PROOF = run.plain;
 const DIR = process.env.MIGRATIONS || migrate.MIGRATIONS_DIR;
 
 let failed = 0;
@@ -115,7 +116,7 @@ async function prove(s, clients) {
     for (const t of ['expense_categories', 'expenses', 'psychologists']) all.push((await c.query(`select * from public.${t} order by id`)).rows);
     return JSON.stringify(all);
   };
-  const early = fs.mkdtempSync(path.join(os.tmpdir(), 'koott-early-'));
+  const early = fs.mkdtempSync(path.join(run.folder, 'early-'));
   try {
     const [ready] = fs.readdirSync(DIR).filter((f) => f.startsWith('0067_'));
     fs.readdirSync(DIR).filter((f) => f < ready).forEach((f) => fs.copyFileSync(path.join(DIR, f), path.join(early, f)));
@@ -344,12 +345,14 @@ async function main() {
   const started = Date.now();
   const clients = [];
   const remove = () => stack.remove(PROOF, { stdio: 'ignore' });
-  for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => { remove(); process.exit(1); });
   try {
     remove(); // what a stopped run left
-    const s = stack.newSettings(PROOF);
-    const env = { PATH: process.env.PATH, HOME: process.env.HOME, ...Object.fromEntries(Object.entries(s).map(([k, v]) => [k, String(v)])) };
-    stack.compose(PROOF, ['up', '-d', '--wait', 'db'], { env, stdio: 'ignore' });
+    const [s, env] = onFreePorts(PROOF, ['dbPort'], () => {
+      const made = stack.newSettings(PROOF);
+      const its = { PATH: process.env.PATH, HOME: process.env.HOME, ...Object.fromEntries(Object.entries(made).map(([k, v]) => [k, String(v)])) };
+      stack.compose(PROOF, ['up', '-d', '--wait', 'db'], { env: its, stdio: 'ignore' });
+      return [made, its];
+    }, remove);
     stack.compose(PROOF, ['exec', '-T', 'db', 'psql', '-q', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-d', 'postgres'], { env, input: stack.adminSql(s.DB_ADMIN_PASSWORD), stdio: ['pipe', 'ignore', 'inherit'] });
     await prove(s, clients);
   } catch (err) {
@@ -358,7 +361,7 @@ async function main() {
     await Promise.all(clients.map((c) => c.end().catch(() => {})));
     remove();
   }
-  const rest = (docker(['ps', '-a', '--format', '{{.Names}}']) + docker(['volume', 'ls', '--format', '{{.Name}}'])).split('\n').filter((n) => n.startsWith(PROOF.project));
+  const rest = inDocker(run.name);
   check(!rest.length, 'nothing of this proof is left in Docker', rest.join(', '));
   console.log(`${failed ? `${failed} FAILED, ` : 'All passed: '}${passed} checks in ${Math.round((Date.now() - started) / 1000)} s`);
   process.exit(failed ? 1 : 0);

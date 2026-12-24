@@ -7,7 +7,7 @@
  *
  * Two koott-b processes at a time send through utils/whatsapp; some are killed in the middle.
  * Interakt is a socket on this machine and AWS a stand-in for its library, and both count what they
- * get: no message can reach anybody. The servers are its own (project koott-whatsapp-proof), removed
+ * get: no message can reach anybody. The servers are its own (ownRun.js), removed
  * at the end, pass or fail.
  *
  * Exit 0 when all pass.
@@ -18,7 +18,6 @@ const path = require('path');
 const { fork } = require('child_process');
 
 const ROOT = path.join(__dirname, '..', '..');
-const STACK = { project: 'koott-whatsapp-proof', envFile: path.join(__dirname, '.env.whatsapp'), dbPort: 55870, restPort: 55871 };
 const SEEN = '2026-12-20T10:00:00.000001+00:00'; // a session's updated_at
 const PHONE = '+919000000001';
 // Random ids and clock times can hold "90000" by chance.
@@ -74,6 +73,7 @@ if (process.argv[2] === 'koott-b') {
 
 const { Client } = require('pg');
 const stack = require('./stack');
+const { ownRun } = require('./ownRun');
 const { readTables, rowFor } = require('./sampleRows');
 
 let failed = 0;
@@ -105,6 +105,9 @@ const listen = (server) => new Promise((r) => { server.listen(0, '127.0.0.1', ()
 
 const logs = [];
 const running = new Set();
+const run = ownRun('koott-whatsapp-proof', { plain: [55870, 55871] });
+const STACK = run.plain;
+run.atEnd(() => running.forEach((child) => child.kill('SIGKILL')));
 async function startProcess(s, more = {}) {
   const child = fork(__filename, ['koott-b'], {
     cwd: ROOT, silent: true, execArgv: ['-r', path.join(ROOT, '__tests__', 'support', 'noDotenv.cjs')],

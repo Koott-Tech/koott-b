@@ -9,7 +9,7 @@ const path = require('path');
 jest.mock('child_process', () => ({ spawnSync: jest.fn() }));
 const { spawnSync } = require('child_process');
 const { remove, LABEL } = require('../deploy/local-aws/supabaseCopy');
-const { adminSql, newSettings, STACK } = require('../deploy/local-aws/stack');
+const { adminSql, newSettings, STACK, remove: removeStack } = require('../deploy/local-aws/stack');
 
 const compose = fs.readFileSync(path.join(__dirname, '..', 'deploy', 'local-aws', 'compose.yaml'), 'utf8');
 
@@ -30,6 +30,14 @@ describe('supabaseCopy.js remove', () => {
   it('removes nothing when nothing has the label', () => {
     expect(go({ containers: '', networks: '' }).map((c) => c[1] === 'ps' || c[2] === 'ls')).toEqual([true, true]);
   });
+});
+
+it('stack.js and supabaseCopy.js run by hand keep their name and ports, and are never started on others', () => {
+  expect([STACK.project, STACK.dbPort, STACK.restPort, STACK.newPorts]).toEqual(['koott-local-aws', 55432, 55430, undefined]);
+  // One like it, with a settings file nobody has: the real one stays.
+  spawnSync.mockReset().mockReturnValue({ status: 0 });
+  removeStack({ project: 'made-up', envFile: path.join(os.tmpdir(), 'no-such-folder-koott', '.env'), dbPort: 1, restPort: 2 });
+  expect(spawnSync.mock.calls.map(([command, args]) => [command, args[2], ...args.slice(7)])).toEqual([['docker', 'made-up', 'down', '--volumes']]);
 });
 
 it('the stand-in for the RDS admin has what AWS gives it: no superuser, no BYPASSRLS', () => {

@@ -14,8 +14,8 @@
  *
  * Exit 0: every check passed. Exit 1: a check failed, the run was stopped, or the command is wrong.
  *
- * It starts a stack of its own (project koott-local-aws-flow) and then a Supabase copy, one after
- * the other, and removes each at the end, pass or fail. No other container is touched, no .env is
+ * It starts a stack of its own and then a Supabase copy, one after the other, with a name and ports of
+ * this run (ownRun.js), and removes each at the end, pass or fail. No other container is touched, no .env is
  * read, and no process it starts can reach anything but this proof's own ports (flowGuard.cjs and
  * macOS's sandbox); one attempt to do so fails the run.
  *
@@ -33,6 +33,7 @@ const { spawn } = require('child_process');
 const { Client } = require('pg');
 const stack = require('./stack');
 const supabaseCopy = require('./supabaseCopy');
+const { ownRun, inDocker } = require('./ownRun');
 const standIns = require('./flowStandIns');
 const { rowsOf, differences, unlike } = require('./flowRows');
 const steps = require('./flowSteps');
@@ -40,18 +41,15 @@ const migrate = require('../../scripts/migrate');
 
 const ROOT = path.join(__dirname, '..', '..');
 const NAME = 'koott-local-aws-flow';
-const PLAIN = { project: NAME, envFile: path.join(__dirname, '.env.flow'), dbPort: 55482, restPort: 55480 };
-const SUPA = { name: `${NAME}-supabase`, dbPort: 55483, restPort: 55481 };
-const PORTS = { api: 55484, secondApi: 55485, outside: 55486, nearby: 55487, tap: 55488 };
-const SITE = 'http://localhost:55489'; // koott-f's origin; nothing listens there
-const { docker } = supabaseCopy;
+// assessmentFlow.js and upgradedFlow.js use parts of this file, with a run of their own.
+const run = require.main === module ? ownRun(NAME, { plain: [55482, 55480], supabase: [55483, 55481], ports: { api: 55484, secondApi: 55485, outside: 55486, nearby: 55487, tap: 55488, site: 55489 } }) : null;
+const siteOf = (ports) => `http://localhost:${ports.site}`; // koott-f's origin; nothing listens there
 
 const STORIES = ['5.8', '7.3']; // those the `bug` lines wait for
 let mustBeFixed = null; // --fixed
 let failed = 0;
 let bugs = 0;
 const running = new Set(); // every koott-b process that is up
-const folders = new Set(); // this run's own, with its certificate and logs
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
 async function until(what, fn, ms = 20000) {
   const end = Date.now() + ms;
@@ -103,6 +101,7 @@ function processes({ settings, ports, dir, guardLog, name }) {
 /** koott-b's settings for a run: everything made up here or pointing at this Mac. */
 function koottSettings({ db, razorpay, certFile, ports, guardPorts, made }) {
   const nearby = `http://127.0.0.1:${ports.nearby}`;
+  const SITE = siteOf(ports);
   return {
     PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: os.tmpdir(), TZ: 'UTC',
     NODE_ENV: 'production', KOOTT_ENV: 'local', LOG_LEVEL: 'info', LIVE_JOBS: 'off',
@@ -119,8 +118,7 @@ function koottSettings({ db, razorpay, certFile, ports, guardPorts, made }) {
 }
 
 // ── One database, from empty to its rows ─────────────────────────────────────────────────────
-const OURS = { plain: PLAIN, supabase: SUPA };
-async function startDatabase(which, at = OURS) {
+async function startDatabase(which, at = run) {
   if (which === 'plain') {
     const settings = stack.start(at.plain, { stdio: 'ignore' });
     if (at.plain.production) {
@@ -137,7 +135,7 @@ async function startDatabase(which, at = OURS) {
   await until('PostgREST to know the tables', async () => (await fetch(`${s.DATABASE_API_URL}/listing_changes?limit=1`, { headers: { authorization: `Bearer ${s.DATABASE_API_KEY}` } })).ok);
   return s;
 }
-const removeDatabase = (which, at = OURS) => (which === 'plain' ? stack.remove(at.plain, { stdio: 'ignore' }) : supabaseCopy.remove(at.supabase));
+const removeDatabase = (which, at = run) => (which === 'plain' ? stack.remove(at.plain, { stdio: 'ignore' }) : supabaseCopy.remove(at.supabase));
 
 async function runOn(which, days) {
   const started = Date.now();
@@ -158,8 +156,8 @@ async function runOn(which, days) {
     if (fails) failed += 1;
     console.log(`${right ? 'ok   fixed:' : fails ? 'FAIL bug' : 'bug '} ${which} ${step}: story ${story}: ${what} (${where})${fails ? `\n       ${JSON.stringify(detail)}` : ''}`);
   };
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'koott-flow-'));
-  folders.add(dir);
+  const dir = fs.mkdtempSync(path.join(run.folder, `${which}-`));
+  const { ports } = run;
   const guardLog = path.join(dir, 'outside.log');
   const secret = () => crypto.randomBytes(18).toString('hex');
   const made = { storage: secret(), auth: secret(), jwt: secret(), listing: secret(), revalidate: secret(), google: secret(), code: String(crypto.randomInt(100000, 1000000)) };
@@ -167,22 +165,22 @@ async function runOn(which, days) {
   try {
     removeDatabase(which); // what a stopped run left
     const db = await startDatabase(which);
-    const rest = which === 'plain' ? PLAIN : SUPA;
+    const rest = run[which];
     client = new Client({ connectionString: db.DATABASE_URL });
     client.on('error', () => {});
     await client.connect();
-    world = await standIns.start({ dir, ports: PORTS, databaseApi: db.DATABASE_API_URL });
-    const guardPorts = [rest.dbPort, rest.restPort, PORTS.api, PORTS.secondApi, PORTS.outside, PORTS.nearby, PORTS.tap];
-    koott = processes({ settings: koottSettings({ db, razorpay: world.razorpay, certFile: world.certFile, ports: PORTS, guardPorts, made }), ports: guardPorts, dir, guardLog, name: which });
+    world = await standIns.start({ dir, ports, databaseApi: db.DATABASE_API_URL });
+    const guardPorts = [rest.dbPort, rest.restPort, ports.api, ports.secondApi, ports.outside, ports.nearby, ports.tap];
+    koott = processes({ settings: koottSettings({ db, razorpay: world.razorpay, certFile: world.certFile, ports, guardPorts, made }), ports: guardPorts, dir, guardLog, name: which });
 
     step = 'guard';
     await guardChecks(koott, check, dir);
     const ready = Math.round((Date.now() - started) / 1000);
     const { answers, raced } = await steps.run({
-      which, days, client, koott, world, made, check, bug, until, sleep, site: SITE, ports: PORTS,
+      which, days, client, koott, world, made, check, bug, until, sleep, site: siteOf(ports), ports,
       say: (s) => { step = s; },
       hookHost: which === 'plain' ? '127.0.0.1' : 'host.docker.internal', // pg_net calls from inside the container
-      tap: { DATABASE_API_URL: `http://127.0.0.1:${PORTS.tap}` },
+      tap: { DATABASE_API_URL: `http://127.0.0.1:${ports.tap}` },
     });
     step = 'end';
     let rows = await rowsOf(client, raced);
@@ -218,14 +216,12 @@ async function guardChecks(koott, check, dir) {
   check(/ANSWER (\S+) EPERM (\S+)/.test(outside.text) && !/open/.test(outside.text), 'without the preload the sandbox still refuses it', outside.text);
 }
 
-const left = () => (docker(['ps', '-a', '--format', '{{.Names}}']) + docker(['network', 'ls', '--format', '{{.Name}}']) + docker(['volume', 'ls', '--format', '{{.Name}}'])).split('\n').filter((n) => n.startsWith(NAME));
-
 async function main(args) {
   const upgraded = args.includes('--upgraded');
   const [flags, [only, ...others]] = [args.filter((a) => a.startsWith('--') && a !== '--upgraded'), args.filter((a) => !a.startsWith('--'))];
   mustBeFixed = STORIES.find((s) => flags[0] === `--fixed=${s}`) || null;
   if (others.length || flags.length > (mustBeFixed ? 1 : 0) || (only && !['plain', 'supabase'].includes(only)) || (upgraded && only !== 'plain')) { console.error(`Usage: node deploy/local-aws/bookingFlow.js [plain [--upgraded] | supabase] [--fixed=${STORIES.join(' | --fixed=')}]`); process.exit(1); }
-  PLAIN.production = upgraded;
+  run.plain.production = upgraded;
   const started = Date.now();
   const days = steps.makeDays(); // the same dates and times on both
   const done = {};
@@ -239,7 +235,7 @@ async function main(args) {
     say(!onlyA.length && !onlyB.length, `the same status and body for ${done.plain.answers.length} answers`, [...onlyA.map((a) => `plain: ${a.slice(0, 500)}`), ...onlyB.map((a) => `supabase: ${a.slice(0, 500)}`)]);
     say(JSON.stringify(done.plain.found) === JSON.stringify(done.supabase.found), `the same ${Object.values(done.plain.found).filter(Boolean).length} koott-b bugs`, [JSON.stringify(done.plain.found), JSON.stringify(done.supabase.found)]);
   }
-  const rest = left();
+  const rest = inDocker(run.name);
   if (rest.length) failed += 1;
   console.log(rest.length ? `FAIL left in Docker: ${rest.join(', ')}` : 'ok   nothing of this proof is left in Docker');
   console.log(`${failed ? `${failed} FAILED` : 'All passed'}${bugs ? `, ${bugs} koott-b bug(s) shown` : ''} in ${Math.round((Date.now() - started) / 1000)} s`);
@@ -250,15 +246,6 @@ async function main(args) {
 module.exports = { startDatabase, removeDatabase, processes, running, koottSettings, guardChecks, until, sleep };
 
 if (require.main === module) {
-  for (const signal of ['SIGINT', 'SIGTERM']) {
-    process.once(signal, () => {
-      console.log(`stopped by ${signal}`);
-      for (const child of running) child.kill('SIGKILL');
-      for (const dir of folders) fs.rmSync(dir, { recursive: true, force: true });
-      removeDatabase('plain');
-      removeDatabase('supabase');
-      process.exit(1);
-    });
-  }
+  run.atEnd(() => { for (const child of running) child.kill('SIGKILL'); });
   main(process.argv.slice(2));
 }

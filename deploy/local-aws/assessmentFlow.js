@@ -25,33 +25,30 @@
  *             a request to a stand-in, or in any other table. Error tracking is in koott-b's own log.
  *             A hit names the place and the kind of value, never the value (assessmentForms.js)
  *
- * Like bookingFlow.js, whose parts it uses, it starts a stack of its own (project
- * koott-local-aws-assess) and then a Supabase copy, one after the other, and removes each at the end,
- * pass or fail; what a killed run left is removed by the next. No other container is touched, no .env is read, and no process it starts can reach anything
+ * Like bookingFlow.js, whose parts it uses, it starts a stack of its own and then a
+ * Supabase copy, one after the other, with a name and ports of this run (ownRun.js), and removes each
+ * at the end, pass or fail. No other container is touched, no .env is read, and no process it starts can reach anything
  * but this proof's own ports; one attempt to do so fails the run. All people here are made up.
  */
 const crypto = require('crypto');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { Client } = require('pg');
+const { ownRun, inDocker } = require('./ownRun');
 const stack = require('./stack');
 const standIns = require('./flowStandIns');
 const { startDatabase, removeDatabase, processes, running, koottSettings, guardChecks, until, sleep } = require('./bookingFlow');
 const { makeForm, valuesOf, PHRASES, coupleCode, find } = require('./assessmentForms');
 
-const NAME = 'koott-local-aws-assess';
-const AT = {
-  plain: { project: NAME, envFile: path.join(__dirname, '.env.assess'), dbPort: 55472, restPort: 55470 },
-  supabase: { name: `${NAME}-supabase`, dbPort: 55473, restPort: 55471 },
-};
+const run = ownRun('koott-local-aws-assess', { plain: [55472, 55470], supabase: [55473, 55471], ports: { api: 55474, mail: 55475, outside: 55476, nearby: 55477, tap: 55478, site: 55479 } });
+const { name: NAME, ports: PORTS } = run;
+const AT = { plain: run.plain, supabase: run.supabase };
 /** Their containers, and the superuser who may read every table there. */
 const INSIDE = {
   plain: { db: `${NAME}-db-1`, rest: `${NAME}-rest-1`, admin: 'postgres' },
   supabase: { db: `${NAME}-supabase-db`, rest: `${NAME}-supabase-rest`, admin: 'supabase_admin' },
 };
-const PORTS = { api: 55474, mail: 55475, outside: 55476, nearby: 55477, tap: 55478 };
 const STAFF = ['staff.one@koott-flow.example', 'staff.two@koott-flow.example'];
 const LEAKS = ['api', 'worker', 'database'];
 const JOB = 'assessment-reports';
@@ -79,7 +76,7 @@ async function runOn(leak) {
   const started = Date.now();
   const inside = INSIDE[which];
   let koott; let world; let mail;
-  folder = fs.mkdtempSync(path.join(os.tmpdir(), 'koott-assess-'));
+  folder = fs.mkdtempSync(path.join(run.folder, `${which}-`));
   const guardLog = path.join(folder, 'outside.log');
   try {
     step = 'start';
@@ -91,7 +88,7 @@ async function runOn(leak) {
     mail = await standIns.mailServer(PORTS.mail);
     const secret = () => crypto.randomBytes(18).toString('hex');
     const made = { storage: secret(), auth: secret(), jwt: secret(), listing: secret(), revalidate: secret(), google: secret(), code: '482915' };
-    const ports = [AT[which].dbPort, AT[which].restPort, ...Object.values(PORTS)];
+    const ports = [AT[which].dbPort, AT[which].restPort, PORTS.api, PORTS.mail, PORTS.outside, PORTS.nearby, PORTS.tap];
     const settings = {
       ...koottSettings({ db, razorpay: world.razorpay, certFile: world.certFile, ports: PORTS, guardPorts: ports, made }),
       LOG_LEVEL: 'trace', ERROR_TRACKING: 'on', SUPABASE_TIMEOUT_MS: '4000',
@@ -266,7 +263,7 @@ async function runOn(leak) {
     fs.rmSync(folder, { recursive: true, force: true });
   }
   step = 'end';
-  const left = [['ps', '-a', '--format', '{{.Names}}'], ['network', 'ls', '--format', '{{.Name}}'], ['volume', 'ls', '--format', '{{.Name}}']].flatMap((a) => docker(a).split('\n')).filter((n) => n.startsWith(NAME));
+  const left = inDocker(NAME);
   check(!left.length, 'nothing of this proof is left in Docker', left);
   console.log(`     ${which}: ${Math.round((Date.now() - started) / 1000)} s${leak ? `, with a name put in a log on purpose: ${leak}` : ''}`);
 }
@@ -284,13 +281,5 @@ async function main(args) {
   process.exit(failed ? 1 : 0);
 }
 
-for (const signal of ['SIGINT', 'SIGTERM']) {
-  process.once(signal, () => {
-    console.log(`stopped by ${signal}`);
-    for (const child of running) child.kill('SIGKILL');
-    if (folder) fs.rmSync(folder, { recursive: true, force: true });
-    if (which) removeDatabase(which, AT);
-    process.exit(1);
-  });
-}
+run.atEnd(() => { for (const child of running) child.kill('SIGKILL'); });
 main(process.argv.slice(2)).catch((err) => { console.error(err); process.exit(1); });
