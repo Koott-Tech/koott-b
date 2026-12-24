@@ -245,6 +245,13 @@ describe('going back by choice', () => {
     await expect(back(w.ctx(), { to: first, approvedBy: 'Maya' })).rejects.toThrow(/is what runs now/);
     await expect(back(w.ctx(), { to: 'made-up', approvedBy: 'Maya' })).rejects.toThrow(/no such release/);
   });
+  it('a pair that went out twice stays unsafe to go back over, when only its first release said so', async () => {
+    const [, second] = await two({ back: UNSAFE });
+    await run(w.ctx(), w.plan({ commits: { api: LATER.api.commit, site: LATER.site.commit }, images: LATER, previous: { release: second, images: LATER }, turn: 2 }), 'Maya');
+    w.time += 60000; w.log.length = 0;
+    await expect(back(w.ctx(), { approvedBy: 'Maya' })).rejects.toThrow(/not safe.*the founder decides/);
+    expect(w.log).toEqual([]);
+  });
   it('from paused bookings: to the pair that ran before the stop, not to a newer one that was left on purpose', async () => {
     await two();
     await back(w.ctx(), { approvedBy: 'Maya' }); // LATER was not wanted: NEW runs again

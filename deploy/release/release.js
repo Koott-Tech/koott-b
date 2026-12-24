@@ -307,8 +307,8 @@ async function back(ctx, { to, approvedBy, decidedBy }) {
   if (missing.length) throw new Refused(missing.join('\n'));
   const { previous: current, stopped, history, problems = [] } = await whatRuns(target, records);
   if (problems.length) throw new Refused(problems.join('\n'));
-  const good = history.filter((r) => r.kind === 'release' && r.state === 'good')
-    .filter((r, i, all) => all.findIndex((x) => samePair(x.images, r.images)) === i).slice(0, KEEP);
+  const allGood = history.filter((r) => r.kind === 'release' && r.state === 'good');
+  const good = allGood.filter((r, i, all) => all.findIndex((x) => samePair(x.images, r.images)) === i).slice(0, KEEP);
   const at = stopped ? -1 : good.findIndex((r) => samePair(r.images, current?.images));
   // From a stop: the pair that ran until then. A newer good one may have been left on purpose.
   const before = stopped ? good.findIndex((r) => samePair(r.images, current?.images)) : at + 1;
@@ -317,7 +317,9 @@ async function back(ctx, { to, approvedBy, decidedBy }) {
   if (!chosen) throw new Refused(`There is no such release to go back to. These can be chosen: ${good.filter((_, i) => i !== at).map((r) => r.id).join(', ') || 'none'}.`);
   if (wanted === at) throw new Refused(`${chosen.id} is what runs now.`);
   await hasImages(target, chosen.images);
-  const over = [...(stopped ? [stopped] : []), ...good.slice(Math.max(at, 0), Math.max(wanted, 0))].filter((r) => !r.back.safe);
+  // The same pair can have gone out twice, the second time with nothing new to say. What one of its releases says holds for all.
+  const passed = good.slice(Math.max(at, 0), Math.max(wanted, 0));
+  const over = [...(stopped ? [stopped] : []), ...allGood.filter((r) => passed.some((x) => samePair(x.images, r.images)))].filter((r) => !r.back.safe);
   if (over.length && !decidedBy) throw new Refused(`Going back over ${over.map((r) => r.id).join(', ')} is not safe: ${over.map((r) => r.back.why).join(' ')} ${[...new Set(over.map((r) => r.back.decides))].join(' and ')} decides. Whoever decided is named with --decided-by.`);
   say(`Back to ${chosen.id}: koott-b ${chosen.images.api.commit.slice(0, 7)}, koott-f ${chosen.images.site.commit.slice(0, 7)}. Nothing is built, and the database stays as it is.`);
   if (!approvedBy) { say('Nothing was changed. To do it: the same command with --approved-by <name>.'); return null; }
