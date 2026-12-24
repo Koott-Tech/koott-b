@@ -16,7 +16,11 @@ node deploy/release/release.js run    --target staging --plan deploy/release/.ou
 | `build` | Builds both images, or takes those that are there, and writes their fingerprints into the plan |
 | `run` | The release. It asks nothing: the approval is the name in this call |
 | `back` | Runs an earlier good pair (`--to`, else the one before). Without `--approved-by` it only says what it would do |
-| `finish` | Ends a release whose program died. It goes on, or with `--undo` puts the old pair back. Without `--approved-by` it only says what it would do |
+| `finish` | Ends a release whose program died (one that had ended already is only closed). It goes on, or with `--undo` puts the old pair back. Without `--approved-by` it only says what it would do |
+
+`--decided-by` and `--not-on-staging` take a role from `names.js` (founder, tech lead, …), never a name:
+the runs and records are public while the repository is. For the same reason a failed database change is
+only named. Its text can hold rows of the database, and is in CloudWatch, or on a Mac in a file beside the records.
 
 Exit 0: good. 1: refused, nothing was changed. 2: the previous version runs. 3: somebody has to decide
 or act, and the last lines say who.
@@ -31,7 +35,8 @@ changes itself.
 - A new API or jobs process starts only when nothing of the old one is left.
 - When something fails, the old three are put back, within 5 minutes. A database change is never taken back.
 - Where a note says that going back is not safe, that holds from the moment the new API has started: API
-  and jobs stay stopped, and the last lines say who decides.
+  and jobs stay stopped, and the last lines say who decides. A release after such a stop keeps to it: when it
+  fails too, bookings stay paused.
 - Only one release runs at a time. One that gave no sign of life for 90 seconds counts as dead, and must
   be ended with `finish` before the next one.
 
@@ -41,10 +46,17 @@ GitHub → koott-b → Actions → Release → Run workflow. `prepare` makes the
 writes the page. Then the run waits, and GitHub asks the reviewer. After the approval `release` does it.
 Finishing, undoing and going back are the same button with another choice.
 
+Code of koott-f (its list of settings, its build script) runs from the commit that goes out, taken out of
+git, as a program of its own without the sign-in. The release itself is koott-b's newest commit of
+`hari-dev`; the page names it. An image that is stored already is taken only when a plan or a release
+of ours wrote down its fingerprint. When a run dies between storing an image and writing that down, the
+next plan refuses it: look at it, then remove it from the store or take another commit.
+
 Before the approval the run has a role that can read no secret and start nothing. So the page is made
 without two things, which are checked right after the approval, before the first change:
 
-- the values of secrets (the page only knows that they are stored);
+- the values of secrets (the page only knows that they are stored). A setting that was added, removed or
+  changed after the page was made stops the release, and is named;
 - which changes the database has. The page takes that from the records of earlier releases. If the
   database lacks one that was not on the page, nothing is done.
 
@@ -59,7 +71,7 @@ Story 9.1 makes all of this. A release creates none of it, and names what is mis
 | Image stores | One for each app. Tags that cannot change |
 | Parameter Store | `/koott/<e>/api/…` and `/koott/<e>/site/…`: the settings, secrets as SecureString. `/koott/<e>/release/…`: the five values listed in `names.js` |
 | S3 | The bucket for the records: private, versioned |
-| Role `koott-<e>-prepare` | Signs in only from koott-b's GitHub environment `<e>-prepare`. Reads the above (`ssm:GetParametersByPath` without the right to use the key), pushes images. For production also reads staging's records |
+| Role `koott-<e>-prepare` | Signs in only from koott-b's GitHub environment `<e>-prepare`. Reads the above (`ssm:GetParametersByPath` without the right to use the key), pushes images, writes `images/…` in the bucket for the records and nothing else there. For production also reads staging's records |
 | Role `koott-<e>-release` | Signs in only from the environment `<e>`. Reads and decrypts the settings, changes these three services, registers task definitions, runs and stops the one-off task, writes the records, passes the tasks' own roles and no others |
 | GitHub environment `<e>` | A required reviewer, "Prevent self-review" on, "Allow administrators to bypass" off; selected branches: the branch `hari-dev` and nothing else; the secret `AWS_ROLE`. With one person only nobody could then approve: `selfApproval` in `names.js` is the user's decision about that |
 | GitHub environment `<e>-prepare` | No reviewer; selected branches: the branch `hari-dev` and nothing else; the secret `AWS_ROLE`; the site's build settings as variables |
@@ -94,7 +106,7 @@ Nothing here ever spoke to AWS or ran on GitHub. The tests answer in their place
 - The limits in `targets/aws.js`: how long a container needs to stop and to become healthy. Until that
   is measured, "back within 5 minutes" holds for the Mac only.
 - That GitHub waits for the reviewer, and that `github.js` reads who it was.
-- That the image store gives one image and not a list of them.
+- That the image store gives one image and not a list of them (Docker is told so; the push was never tried).
 - That a page can be asked through CloudFront's own name before the web address moves there.
 
 ## Notes

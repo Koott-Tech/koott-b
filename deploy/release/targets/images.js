@@ -7,6 +7,9 @@ const names = require('../names');
 const { withSiteCode, smallEnv } = require('../siteCode');
 
 const REVISION = 'org.opencontainers.image.revision';
+// Else Docker adds a page about the build and pushes a list of the two. ECS then names another fingerprint
+// than the image store. koott-f's script takes no such words, so there it is Docker's own variable.
+const ONE_IMAGE = ['--provenance=false', '--sbom=false'];
 // Its output goes to the error channel: what the release says must stay readable.
 const failed = (what, r) => { if (r.status !== 0) throw new Error(`Building ${what} failed.`); };
 
@@ -15,12 +18,12 @@ function buildApi({ repo, commit, ref }) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'koott-b-image-'));
   try {
     execFileSync('tar', ['-x', '-C', folder], { input: execFileSync('git', ['-C', repo, 'archive', commit], { maxBuffer: 1e9 }) });
-    failed('koott-b', spawnSync('docker', ['build', '--quiet', '--platform', names.platform, '--tag', ref, '--build-arg', `GIT_COMMIT=${commit}`, folder], { stdio: ['ignore', 2, 2] }));
+    failed('koott-b', spawnSync('docker', ['build', '--quiet', ...ONE_IMAGE, '--platform', names.platform, '--tag', ref, '--build-arg', `GIT_COMMIT=${commit}`, folder], { stdio: ['ignore', 2, 2], env: smallEnv() }));
   } finally { fs.rmSync(folder, { recursive: true, force: true }); }
 }
 
 function buildSite({ repo, commit, ref, environment, values = {} }) {
-  withSiteCode(repo, commit, (folder) => failed('the site', spawnSync(process.execPath, [path.join(folder, 'deploy/release/build-image.mjs'), '--environment', environment, '--commit', commit, '--tag', ref, '--platform', names.platform], { stdio: ['ignore', 2, 2], env: { ...smallEnv(), ...values } })));
+  withSiteCode(repo, commit, (folder) => failed('the site', spawnSync(process.execPath, [path.join(folder, 'deploy/release/build-image.mjs'), '--environment', environment, '--commit', commit, '--tag', ref, '--platform', names.platform], { stdio: ['ignore', 2, 2], env: { ...smallEnv(), ...values, BUILDX_NO_DEFAULT_ATTESTATIONS: '1' } })));
 }
 
 /** What `docker image inspect` says fits the commit and the processor type. */

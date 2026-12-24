@@ -228,8 +228,13 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
     return out;
   }
 
-  /** The site's build settings, all public: variables of the `prepare` environment on GitHub. Only the plan has them. */
-  function buildSettings() { return approved ? null : JSON.parse(process.env.SITE_BUILD_SETTINGS || '{}'); }
+  /**
+   * The site's build settings, all public: variables of the `prepare` environment on GitHub, handed on one
+   * by one by release.yml. Only the plan has them.
+   */
+  function buildSettings() {
+    return approved ? null : Object.fromEntries(Object.entries(process.env).filter(([k]) => names.siteBuild.includes(k)));
+  }
 
   const target = {
     environment,
@@ -258,7 +263,7 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
     async settings(app) { return Object.fromEntries((await stored(settingsApp(app))).map((p) => [p.name, readable(p)])); },
     /** AWS counts from 1 again when one is removed and stored anew, so the time belongs to it. */
     async settingVersions() {
-      const of = async (where, app) => (await stored(where)).map((p) => ({ app, name: p.name, version: `${p.Version}, ${p.LastModifiedDate}` }));
+      const of = async (where, app) => (await stored(where)).map((p) => ({ app, name: p.name, version: `${p.Version}, ${p.LastModifiedDate}`, sealed: p.Type === 'SecureString' }));
       return [...await of('api', 'koott-b'), ...await of('site', 'the site'), ...await of('release', 'the release')];
     },
 
@@ -323,7 +328,7 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
       const allEnded = async (arns) => { for (;;) { const tasks = await look(arns); if (tasks.length === arns.length && tasks.every((t) => t.lastStatus === 'STOPPED')) return tasks; if (now() >= end) return null; await sleep(3 * SECOND); } };
       // One that a stopped release left behind may still be changing the database: it ends first.
       const { taskArns } = await call('ecs', 'list-tasks', { cluster: n.cluster, family: n.task, desiredStatus: 'RUNNING' });
-      if (taskArns.length && !(await allEnded(taskArns))) return { code: null, out: 'an earlier one-off task still runs' };
+      if (taskArns.length && !(await allEnded(taskArns))) return { code: null, out: '', why: 'an earlier one-off task still runs' };
 
       const taskDefinition = await register(n.task, 'task', image, 'one-off');
       const { networkConfiguration } = await service('api');
@@ -331,18 +336,18 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
         cluster: n.cluster, taskDefinition, count: 1, launchType: 'FARGATE', networkConfiguration, clientToken: crypto.randomUUID(),
         overrides: { containerOverrides: [{ name: n.containers.task, command: args }] },
       });
-      if (!tasks?.length) return { code: null, out: `AWS did not start it (${failures?.[0]?.reason || 'no reason given'})` };
+      if (!tasks?.length) return { code: null, out: '', why: `AWS did not start it (${failures?.[0]?.reason || 'no reason given'})` };
       const ended = await allEnded([tasks[0].taskArn]);
       if (!ended) {
         // Until it is gone: nothing else may change the database beside it.
         await call('ecs', 'stop-task', { cluster: n.cluster, task: tasks[0].taskArn, reason: 'over its time' });
         for (let i = 0; i < 30 && (await look([tasks[0].taskArn]))[0]?.lastStatus !== 'STOPPED'; i += 1) await sleep(3 * SECOND);
-        return { code: null, out: `it took longer than ${ms / SECOND} s` };
+        return { code: null, out: '', why: `it took longer than ${ms / SECOND} s` };
       }
       // The log arrives a little after the end: taken when it is there and no longer grows.
       let out = '';
       for (let i = 0; i < 10; i += 1) { const seen = await logOf('task', ended[0]); if (seen && seen === out) break; out = seen; await sleep(2 * SECOND); }
-      return { code: ended[0].containers.find((c) => c.name === n.containers.task)?.exitCode ?? null, out: out || ended[0].stoppedReason || '' };
+      return { code: ended[0].containers.find((c) => c.name === n.containers.task)?.exitCode ?? null, out: out || ended[0].stoppedReason || '', where: `CloudWatch, the log of ${n.task}, task ${last(ended[0].taskArn)}` };
     },
     async logs(app) {
       const [task] = (await tasksLeft(app)).filter((t) => t.desiredStatus === 'RUNNING');

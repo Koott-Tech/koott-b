@@ -26,14 +26,16 @@ on:
         description: 'release: the commit of koott-f'
         type: string
       not_on_staging:
-        description: 'release to production of a pair that never passed on staging: the reason'
-        type: string
+        description: 'release to production of a pair that never passed on staging: which role decided. A role, because everybody can read this run'
+        type: choice
+        options: [nobody, founder, tech lead, operations lead, finance lead]
       to:
         description: 'back: which release (empty: the one before)'
         type: string
       decided_by:
-        description: 'back over a release that is not safe to go back over: who decided'
-        type: string
+        description: 'back over a release that is not safe to go back over: which role decided. A role, because everybody can read this run'
+        type: choice
+        options: [nobody, founder, tech lead, operations lead, finance lead]
 
 permissions: {}
 
@@ -122,7 +124,30 @@ jobs:
         working-directory: koott-b
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          SITE_BUILD_SETTINGS: ${{ toJSON(vars) }}
+          # GitHub prints these. The site's own build settings, all public, and no other variable (names.js).
+          NEXT_PUBLIC_API_URL: ${{ vars.NEXT_PUBLIC_API_URL }}
+          NEXT_PUBLIC_SITE_URL: ${{ vars.NEXT_PUBLIC_SITE_URL }}
+          NEXT_PUBLIC_APP_URL: ${{ vars.NEXT_PUBLIC_APP_URL }}
+          SITE_ADDRESSES: ${{ vars.SITE_ADDRESSES }}
+          NEXT_PUBLIC_ALLOW_INDEXING: ${{ vars.NEXT_PUBLIC_ALLOW_INDEXING }}
+          NEXT_PUBLIC_GOOGLE_SIGN_IN: ${{ vars.NEXT_PUBLIC_GOOGLE_SIGN_IN }}
+          NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ vars.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
+          NEXT_PUBLIC_RAZORPAY_KEY_ID: ${{ vars.NEXT_PUBLIC_RAZORPAY_KEY_ID }}
+          NEXT_PUBLIC_OPERATIONS_WHATSAPP: ${{ vars.NEXT_PUBLIC_OPERATIONS_WHATSAPP }}
+          NEXT_PUBLIC_FREE_ASSESSMENT_PSYCHOLOGIST_EMAIL: ${{ vars.NEXT_PUBLIC_FREE_ASSESSMENT_PSYCHOLOGIST_EMAIL }}
+          NEXT_PUBLIC_DEMO_MEDIA: ${{ vars.NEXT_PUBLIC_DEMO_MEDIA }}
+          NEXT_PUBLIC_ENABLE_DEV_PAGES: ${{ vars.NEXT_PUBLIC_ENABLE_DEV_PAGES }}
+          NEXT_PUBLIC_ERROR_TRACKING: ${{ vars.NEXT_PUBLIC_ERROR_TRACKING }}
+          NEXT_PUBLIC_GOOGLE_ADS_ENABLED: ${{ vars.NEXT_PUBLIC_GOOGLE_ADS_ENABLED }}
+          NEXT_PUBLIC_GOOGLE_ADS_ID: ${{ vars.NEXT_PUBLIC_GOOGLE_ADS_ID }}
+          NEXT_PUBLIC_GOOGLE_ADS_LABEL: ${{ vars.NEXT_PUBLIC_GOOGLE_ADS_LABEL }}
+          NEXT_PUBLIC_GA_ENABLED: ${{ vars.NEXT_PUBLIC_GA_ENABLED }}
+          NEXT_PUBLIC_GA_MEASUREMENT_ID: ${{ vars.NEXT_PUBLIC_GA_MEASUREMENT_ID }}
+          NEXT_PUBLIC_META_PIXEL_ENABLED: ${{ vars.NEXT_PUBLIC_META_PIXEL_ENABLED }}
+          NEXT_PUBLIC_META_PIXEL_ID: ${{ vars.NEXT_PUBLIC_META_PIXEL_ID }}
+          NEXT_PUBLIC_POSTHOG_KEY: ${{ vars.NEXT_PUBLIC_POSTHOG_KEY }}
+          NEXT_PUBLIC_POSTHOG_BACKEND_DOMAIN: ${{ vars.NEXT_PUBLIC_POSTHOG_BACKEND_DOMAIN }}
         run: |
           release() { node deploy/release/release.js "$@" "--target=$ENVIRONMENT" --site-repo=../koott-f; }
           out="$RUNNER_TEMP/release"

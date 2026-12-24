@@ -51,6 +51,15 @@ function slugsIn(text, key) {
   return [];
 }
 
+/**
+ * Which database change failed, and where its text is. Never the text itself: the run is public, and
+ * Postgres and our own checks name rows in it: an employee number, an address, a name.
+ */
+function failedChange({ out, why, where }) {
+  const file = /^FAILED ([\w.-]+)\.sql:/m.exec(out)?.[1];
+  return `${file ? `${file} failed` : why || 'none was begun, or it is not known which one failed'}.${where ? ` The full text is in ${where}` : ''}`;
+}
+
 function createSteps({ target, records, turn, say, now = Date.now, sleep = sleepFor }) {
   const limits = { ...LIMITS, ...target.limits };
   const change = async (fn) => { await turn.check(); return fn(); };
@@ -119,17 +128,17 @@ function createSteps({ target, records, turn, say, now = Date.now, sleep = sleep
 
   async function database(r) {
     const done = await change(() => target.task(r.images.api, ['node', 'scripts/migrate.js', ...(target.environment === 'production' ? ['--allow-production'] : [])], { ms: limits.database }));
-    if (done.code !== 0) throw new Error(`the database changes did not go in: ${done.out.trim().split('\n').slice(-3).join(' ')}`);
+    if (done.code !== 0) throw new Error(`the database changes did not go in: ${failedChange(done)}`);
     if (!r.ask) return;
     const loaded = await change(() => target.task(r.images.api, ['node', 'scripts/release-task.js', 'knows', r.ask], { ms: 2 * 60 * SECOND }));
-    if (loaded.code !== 0) throw new Error(loaded.out.trim().split('\n').at(-1));
+    if (loaded.code !== 0) throw new Error(loaded.why || loaded.out.trim().split('\n').at(-1));
   }
 
   /** The home page lists therapists, the posts are listed, and no log keeps Google's one-time code. */
   async function pages(r) {
     if (r.kind === 'release') {
       const told = await change(() => target.task(r.images.api, ['node', 'scripts/release-task.js', 'refresh'], { ms: 60 * SECOND }));
-      if (told.code !== 0) throw new Error(told.out.trim().split('\n').at(-1));
+      if (told.code !== 0) throw new Error(told.why || told.out.trim().split('\n').at(-1));
     }
     const lists = async (path, slugs, base) => { const { status, text } = await target.ask('site', path); return status === 200 && slugs.some((s) => text.includes(`${base}${encodeURIComponent(s)}`)); };
     const therapists = slugsIn((await target.ask('api', '/api/public/psychologists')).text, 'psychologists');

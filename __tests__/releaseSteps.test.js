@@ -75,6 +75,14 @@ describe('a bad release goes back by itself', () => {
     expect(swaps()).toEqual([]);
     expect(runs()).toEqual(PAIR(OLD));
   });
+  it('a failed database change is named, and its text stays out of what everybody can read', async () => {
+    world();
+    const text = 'waiting for 0099_x.sql\nFAILED 0099_x.sql: employee number 4711 of asha@example.invalid is there twice, Key (email)=("asha")\nIt was undone.';
+    w.target.task = async () => ({ code: 1, out: text, where: 'CloudWatch, task 1' });
+    const r = await run(w.ctx(), w.plan(), 'Maya');
+    expect(r.reason).toBe('the database changes did not go in: 0099_x failed. The full text is in CloudWatch, task 1');
+    expect(JSON.stringify([w.lines, [...w.files.values()], ending(r)])).not.toMatch(/4711|example\.invalid|email/);
+  });
   it('an old API that never ends: no second one is started, and a person is called', async () => {
     world({ stopMs: 1e9 });
     const r = await run(w.ctx(), w.plan(), 'Maya');
@@ -133,6 +141,7 @@ describe('a run that is killed', () => {
     await run(w.ctx(), w.plan(plan), 'Maya');
     const total = w.calls;
     const ends = {};
+    let closed = 0;
     for (const killAfter of [false, true]) {
       for (let n = 1; n <= total; n += 1) {
         world({ behave });
@@ -140,9 +149,15 @@ describe('a run that is killed', () => {
         await run(w.ctx(), w.plan(plan), 'Maya').catch(() => {});
         w.revive();
         const where = `killed ${killAfter ? 'after' : 'before'} call ${n} of ${total}`;
+        const written = JSON.parse([...w.files].find(([k]) => k.startsWith('releases/'))?.[1] || '{}').state;
+        const had = w.files.size && !['running', 'going back', undefined].includes(written) && (await w.ctx().records.unfinished()) ? written : null;
+        if (had) closed += 1;
+        const before = w.log.length;
         const r = await finish(w.ctx(), { approvedBy: 'Ravi', undo });
         expect([where, w.broken]).toEqual([where, []]);
-        if (r) expect([where, r.finishedBy]).toEqual([where, ['Ravi']]);
+        // One that had ended already is only closed: nothing is started, stopped or written anew.
+        if (had) expect([where, r.state, r.finishedBy, w.log.slice(before)]).toEqual([where, had, undefined, []]);
+        else if (r) expect([where, r.finishedBy]).toEqual([where, ['Ravi']]);
         const state = r ? r.state : 'nothing to finish';
         ends[state] = (ends[state] || 0) + 1;
         const wanted = { good: NEW, 'went back': OLD, 'not changed': OLD }[state];
@@ -153,6 +168,7 @@ describe('a run that is killed', () => {
         expect(await finish(w.ctx(), { approvedBy: 'Ravi' })).toBeNull();
       }
     }
+    expect(closed).toBeGreaterThan(0);
     return ends;
   };
   it('at any point: finish ends it', async () => {
@@ -162,7 +178,8 @@ describe('a run that is killed', () => {
   });
   it('at any point: finish --undo puts the old three back', async () => {
     const ends = await everywhere({ undo: true });
-    expect(Object.keys(ends).sort()).toEqual(['not changed', 'nothing to finish', 'went back']);
+    expect(Object.keys(ends).sort()).toEqual(['good', 'not changed', 'nothing to finish', 'went back']);
+    expect(ends.good).toBeLessThan(5); // it had ended: a good release is not undone by closing its turn
   });
   it('at any point of a bad release, also while it goes back', async () => {
     const ends = await everywhere({ behave: { 'sha256:site-new': { dies: 0 } } });

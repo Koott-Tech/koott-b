@@ -105,14 +105,34 @@ describe('before anybody approved', () => {
     const { w, planned, repo } = setUp();
     const site = repo.site(`export const SETTINGS = [{ name: 'NEXT_PUBLIC_GOOGLE_SIGN_IN', when: 'build', sameAs: 'GOOGLE_SIGN_IN' }, { name: 'NEXT_PUBLIC_API_URL', when: 'build' }];
       export const problems = (environment, when, values) => (when === 'build' && !values.NEXT_PUBLIC_API_URL ? [{ name: 'NEXT_PUBLIC_API_URL', problem: 'is missing' }] : []);`);
-    process.env.SITE_BUILD_SETTINGS = JSON.stringify({ NEXT_PUBLIC_GOOGLE_SIGN_IN: 'direct', OTHER: 'x' });
+    Object.assign(process.env, { NEXT_PUBLIC_GOOGLE_SIGN_IN: 'direct', OTHER: 'x' });
     expect((await planned(site)).problems).toEqual(["Setting NEXT_PUBLIC_API_URL of the site's build: is missing.", "Setting NEXT_PUBLIC_GOOGLE_SIGN_IN of the site's build: is not the same as koott-b's GOOGLE_SIGN_IN."]);
-    process.env.SITE_BUILD_SETTINGS = JSON.stringify({ NEXT_PUBLIC_GOOGLE_SIGN_IN: 'supabase', NEXT_PUBLIC_API_URL: 'https://new.example' });
+    Object.assign(process.env, { NEXT_PUBLIC_GOOGLE_SIGN_IN: 'supabase', NEXT_PUBLIC_API_URL: 'https://new.example' });
     const file = `${w.n.records}/releases/20261201-000000-old.json`;
     w.files.set(file, JSON.stringify({ ...JSON.parse(w.files.get(file)), siteBuild: { NEXT_PUBLIC_GOOGLE_SIGN_IN: 'supabase', NEXT_PUBLIC_API_URL: 'https://old.example' } }));
     const p = await planned(site);
     expect([p.problems, p.siteBuild]).toEqual([[], { NEXT_PUBLIC_GOOGLE_SIGN_IN: 'supabase', NEXT_PUBLIC_API_URL: 'https://new.example' }]);
     expect(p.differ).toContainEqual({ app: 'site', name: 'NEXT_PUBLIC_API_URL', change: 'changed' });
+  });
+
+  it('a secret that lies there as plain text is refused, of the site too', async () => {
+    const { w, planned, repo, ctx } = setUp();
+    const site = repo.site("export const SETTINGS = [{ name: 'REVALIDATE_SECRET', when: 'run', secret: true }, { name: 'LOG_LEVEL', when: 'run' }]; export const problems = () => [];");
+    const good = await planned(site);
+    expect(good.problems).toEqual([]);
+    w.params.delete('/koott/staging/api/JWT_SECRET');
+    w.param('api', 'JWT_SECRET', KEY);
+    w.param('site', 'REVALIDATE_SECRET', KEY);
+    w.param('site', 'LOG_LEVEL', 'info');
+    const { problems } = await planned(site);
+    expect(problems).toEqual(['JWT_SECRET of koott-b', 'REVALIDATE_SECRET of the site'].map((x) => `Setting ${x} is a secret and stored as plain text. Make a new value and store that as SecureString.`));
+    await expect(run(ctx('asha'), good, 'asha')).rejects.toThrow(/JWT_SECRET of koott-b is a secret and stored as plain text/);
+  });
+
+  it('a new build setting of the site that the workflow does not hand on stops the plan', async () => {
+    const { planned, repo } = setUp();
+    const site = repo.site("export const SETTINGS = [{ name: 'NEXT_PUBLIC_BRAND_NEW', when: 'build' }]; export const problems = () => [];");
+    expect((await planned(site)).problems).toEqual([expect.stringMatching(/NEXT_PUBLIC_BRAND_NEW of the site's build: is not handed on by the workflow yet/)]);
   });
 
   it.each([
@@ -205,16 +225,17 @@ describe('an approved release', () => {
   it('a failing database change leaves the old version running', async () => {
     const { w, ctx, planned } = setUp();
     const status = w.oneOff;
-    w.oneOff = (args) => (args.length === 2 && args[1] === 'scripts/migrate.js' ? { code: 1, out: '0002_b failed' } : status(args));
+    w.oneOff = (args) => (args.length === 2 && args[1] === 'scripts/migrate.js' ? { code: 1, out: 'FAILED 0002_b.sql: employee number 4711' } : status(args));
     const r = await run(ctx('asha'), await planned(), 'asha');
-    expect([r.state, r.reason]).toEqual(['not changed', expect.stringContaining('0002_b failed')]);
+    expect([r.state, r.reason]).toEqual(['not changed', expect.stringMatching(/0002_b failed. The full text is in CloudWatch, the log of koott-staging-task, task \d+$/)]);
+    expect(JSON.stringify([w.lines, r])).not.toContain('4711');
     expect(w.log.filter((l) => l.includes('wants'))).toEqual([]);
   });
 
   it('a one-off task over its time is stopped, and seen to be gone', async () => {
     const { w, ctx, images } = setUp();
     w.oneOff = () => ({ code: 0, out: '', never: true });
-    expect(await ctx('asha').target.task(images.api, ['node', 'x'], { ms: 30000 })).toEqual({ code: null, out: 'it took longer than 30 s' });
+    expect(await ctx('asha').target.task(images.api, ['node', 'x'], { ms: 30000 })).toEqual({ code: null, out: '', why: 'it took longer than 30 s' });
     expect(w.tasks.at(-1).stopAt).not.toBeNull();
   });
 
@@ -300,6 +321,19 @@ describe('the records in a bucket', () => {
 });
 
 describe('the images', () => {
+  it('are built as one image each, without a list around them', () => {
+    const bin = path.join(dir, 'bin'); fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'docker'), `#!${process.execPath}\nrequire('fs').writeFileSync(${JSON.stringify(path.join(dir, 'docker.json'))}, JSON.stringify({ args: process.argv.slice(2), off: process.env.BUILDX_NO_DEFAULT_ATTESTATIONS }));`, { mode: 0o755 });
+    const { repo } = setUp();
+    const said = () => JSON.parse(fs.readFileSync(path.join(dir, 'docker.json'), 'utf8'));
+    process.env.PATH = `${bin}:${process.env.PATH}`;
+    images.buildApi({ repo: dir, commit: repo.second, ref: 'x' });
+    expect(said().args).toEqual(expect.arrayContaining(['--provenance=false', '--sbom=false']));
+    fs.writeFileSync(path.join(dir, 'deploy/release/build-image.mjs'), "import { execFileSync } from 'node:child_process'; execFileSync('docker', ['build']);");
+    images.buildSite({ repo: dir, commit: repo.site('export const SETTINGS = [];'), ref: 'x', environment: 'staging' });
+    expect(said()).toEqual({ args: ['build'], off: '1' });
+  });
+
   it('a list of images is refused: ECS would name another fingerprint', async () => {
     const { w, ctx } = setUp();
     w.listed = true;

@@ -7,7 +7,8 @@
  *   checks(app, commit)     { ok: true | false | null, said }; null: nobody was asked
  *   settings(app)           { NAME: value } as stored, for 'api' (the jobs read the same) and 'site'
  *   settingVersions()       [{ app, name, version }] for every stored setting, secrets too. `version` is any
- *                           text that is another one after every change, and never tells the value
+ *                           text that is another one after every change, and never tells the value.
+ *                           sealed: false for one that is stored as plain text, where that can be told
  *   runningSettings(app)    the same as the running version has them, or null
  *   copyRuns()              whether the database copy runs, in either direction
  *   build(app, commit, siteBuild)   { ref, id, made }: the image and its fingerprint. An image that is there
@@ -21,7 +22,9 @@
  *   stop(app)               tells it to stop, with 30 seconds to finish. May be called again
  *   healthy(app)            its own health check: true | false. Never throws, nor does ask()
  *   ask(app, path)          { status, text }; status 0: no answer
- *   task(image, args)       { code, out }: a one-off from koott-b's image, inside the network, one at a time
+ *   task(image, args)       { code, out, why, where }: a one-off from koott-b's image, inside the network, one at
+ *                           a time. out can hold what the database holds, so it is never shown as it is.
+ *                           why: the target's own words when it did not run to its end. where: its full text
  *   logs(app)               its log since it started
  *
  *   environment, branch     which, and the git name of the release branch (origin/… on GitHub)

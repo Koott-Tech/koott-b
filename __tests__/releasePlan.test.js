@@ -136,7 +136,8 @@ describe('the plan', () => {
     expect(await about()).toBe(1);
     staging.set('s1', { kind: 'release', state: 'went back', images: { api: { commit: s.from.api }, site: { commit: s.from.site } } });
     expect(await about()).toBe(1);
-    expect(await about({ notOnStaging: 'a leak' })).toBe(0);
+    expect(await about({ notOnStaging: 'tech lead' })).toBe(0);
+    expect((await s.ask({ notOnStaging: 'tech lead' })).said.staging).toBe('NOT tried on staging. Decided by: the tech lead');
     staging.set('s2', { kind: 'release', state: 'good', images: { api: { commit: s.from.api }, site: { commit: s.from.site } } });
     expect(await about()).toBe(0);
   });
@@ -197,6 +198,11 @@ describe('the command', () => {
     expect(await call('go')).toBe(1);
     expect(await call('plan', '--made-up')).toBe(1);
     expect(say[0]).not.toMatch(/\n\s+at /);
+  });
+  it.each(['decided-by', 'not-on-staging'])('--%s takes a role and never a name; the workflow\'s "nobody" counts as empty', async (field) => {
+    expect(await call('back', '--target', 'local', `--${field}`, 'Asha')).toBe(1);
+    expect(say.join()).toMatch(/is a role, not a name or a reason, because everybody can read the run: founder, tech lead/);
+    for (const ok of ['founder', 'nobody', '']) { await call('back', '--target', 'local', `--${field}`, ok); expect(say.join()).not.toMatch(/is a role/); }
   });
   it('refuses a plan of another environment', async () => {
     const w = createWorld();

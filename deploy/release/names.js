@@ -16,6 +16,24 @@ module.exports = {
    */
   selfApproval: '',
 
+  /** Who can decide about a release, as roles: the run and its record are public while the repository is. */
+  roles: ['founder', 'tech lead', 'operations lead', 'finance lead'],
+  /** What GitHub's list shows for "not needed". */
+  nobody: 'nobody',
+
+  /**
+   * The site's build settings that release.yml hands on, one by one: GitHub prints what a step is given,
+   * so the other variables of the repository must not be among them. koott-f's own list is
+   * deploy/release/settings.mjs (when: build). One that is missing here stops the plan.
+   */
+  siteBuild: [
+    'NEXT_PUBLIC_API_URL', 'NEXT_PUBLIC_SITE_URL', 'NEXT_PUBLIC_APP_URL', 'SITE_ADDRESSES', 'NEXT_PUBLIC_ALLOW_INDEXING', 'NEXT_PUBLIC_GOOGLE_SIGN_IN',
+    'NEXT_PUBLIC_SUPABASE_URL', 'NEXT_PUBLIC_SUPABASE_ANON_KEY', 'NEXT_PUBLIC_RAZORPAY_KEY_ID', 'NEXT_PUBLIC_OPERATIONS_WHATSAPP',
+    'NEXT_PUBLIC_FREE_ASSESSMENT_PSYCHOLOGIST_EMAIL', 'NEXT_PUBLIC_DEMO_MEDIA', 'NEXT_PUBLIC_ENABLE_DEV_PAGES', 'NEXT_PUBLIC_ERROR_TRACKING',
+    'NEXT_PUBLIC_GOOGLE_ADS_ENABLED', 'NEXT_PUBLIC_GOOGLE_ADS_ID', 'NEXT_PUBLIC_GOOGLE_ADS_LABEL', 'NEXT_PUBLIC_GA_ENABLED', 'NEXT_PUBLIC_GA_MEASUREMENT_ID',
+    'NEXT_PUBLIC_META_PIXEL_ENABLED', 'NEXT_PUBLIC_META_PIXEL_ID', 'NEXT_PUBLIC_POSTHOG_KEY', 'NEXT_PUBLIC_POSTHOG_BACKEND_DOMAIN',
+  ],
+
   /** PROPOSAL: the one processor type of every image. A Mac builds it as it is, and it costs less on AWS. */
   platform: 'linux/arm64',
 

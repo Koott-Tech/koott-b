@@ -3,15 +3,17 @@
  * One release of koott-b and koott-f together (story 9.2; README.md says it at length).
  *
  *   node deploy/release/release.js plan   --target local|staging|production --api <commit> --site <commit>
- *                                         [--not-on-staging <reason>]
+ *                                         [--not-on-staging <role>]
  *   node deploy/release/release.js build  --target … --plan <file>
  *   node deploy/release/release.js run    --target … --plan <file> --approved-by <name>
- *   node deploy/release/release.js back   --target … [--to <release>] --approved-by <name> [--decided-by <name>]
+ *   node deploy/release/release.js back   --target … [--to <release>] --approved-by <name> [--decided-by <role>]
  *   node deploy/release/release.js finish --target … --approved-by <name> [--undo]
  *
  *   --api-repo, --site-repo   the two checkouts, with their history (this folder; ../koott-f)
  *   --out <folder>            where plan writes plan.json and page.md (deploy/release/.out)
  *   --stack <file>            local only: the containers to release into (targets/local.js)
+ *
+ * <role> is one of names.js, never a person: on GitHub everybody can read the run.
  *
  * plan and build change nothing in the environment. run, back and finish ask nothing: the approval is
  * the name in that call, and nothing waits for an answer after it.
@@ -94,7 +96,8 @@ function changedSince(then, now) {
 /** Names that are missing or wrong, in words, for both apps. Never a value. The site's list is the one of siteCommit. */
 async function settingProblems(target, siteRepo, siteCommit) {
   // Before the values: one that changes in between is then seen as changed later, never as approved.
-  const stored = (await target.settingVersions()).map(({ app, name, version }) => ({ app, name, version }));
+  const versions = await target.settingVersions();
+  const stored = versions.map(({ app, name, version }) => ({ app, name, version }));
   const [api, site] = [await target.settings('api'), await target.settings('site')];
   const say = (app, found) => found.map((p) => `Setting ${p.name} of ${app}: ${p.problem}.`);
   if (target.environment === 'local') return { api, site, stored, problems: say('koott-b', env.check(api)), notices: [] };
@@ -104,6 +107,10 @@ async function settingProblems(target, siteRepo, siteCommit) {
   // A commit that is not on the release branch is refused already, and none of its code runs.
   const theirs = siteCommit ? askSite({ repo: siteRepo, commit: siteCommit, environment: target.environment, run: site, build: target.buildSettings?.() }) : { settings: [], built: null, problems: { run: [], build: [] } };
   const known = theirs.built;
+  // Whoever may look at the settings could read it, also before an approval. So its value is no secret any more.
+  const open = (app, list) => versions.filter((s) => s.app === app && s.sealed === false && list.some((x) => x.secret && x.name === s.name))
+    .map((s) => `Setting ${s.name} of ${app} is a secret and stored as plain text. Make a new value and store that as SecureString.`);
+  const unknown = Object.keys(known || {}).filter((k) => !names.siteBuild.includes(k));
   return {
     api, site, stored, siteBuild: known || null,
     notices: [
@@ -111,9 +118,10 @@ async function settingProblems(target, siteRepo, siteCommit) {
       ...(hidden ? ['Before the approval nobody can read the secrets, also not this page. It only knows that they are there. After the approval their values are checked first, and if one is wrong, nothing is changed.'] : []),
     ],
     problems: [
+      ...open('koott-b', env.SETTINGS), ...open('the site', theirs.settings),
       ...say('koott-b', settingsOf.problems(target.environment, api).filter(read(api))), ...say('the site', theirs.problems.run.filter(read(site))),
       ...say('the site', settingsOf.pairProblems(api, theirs.settings.filter((s) => s.when === 'run'), site).filter(read(site))),
-      ...(known ? say("the site's build", [...theirs.problems.build, ...settingsOf.pairProblems(api, theirs.settings.filter((s) => s.when === 'build'), known).filter(read(api))]) : []),
+      ...(known ? say("the site's build", [...unknown.map((name) => ({ name, problem: 'is not handed on by the workflow yet (names.js, siteBuild, and release.yml)' })), ...theirs.problems.build, ...settingsOf.pairProblems(api, theirs.settings.filter((s) => s.when === 'build'), known).filter(read(api))]) : []),
     ],
   };
 }
@@ -160,9 +168,9 @@ async function plan({ target, records, apiRepo, siteRepo, api, site, notOnStagin
 
   if (target.environment === 'production') {
     const passed = (await openRecords(target.stagingStore).history()).some((r) => r.kind === 'release' && r.state === 'good' && r.images.api.commit === commits.api && r.images.site.commit === commits.site);
-    if (!passed && !notOnStaging) problems.push('These two commits never passed together on staging. To release them all the same, say why: --not-on-staging "<reason>".');
+    if (!passed && !notOnStaging) problems.push(`These two commits never passed together on staging. To release them all the same, say who decided that: --not-on-staging <${names.roles.join('|')}>.`);
     if (passed) said.staging = 'both passed together on staging';
-    else if (notOnStaging) said.staging = `NOT tried on staging. The reason given: ${notOnStaging}`;
+    else if (notOnStaging) said.staging = `NOT tried on staging. Decided by: the ${notOnStaging}`;
   }
 
   // The database changes. Without a koott-b that ran here before, nothing can be asked inside the network.
@@ -353,7 +361,7 @@ async function back(ctx, { to, approvedBy, decidedBy }) {
   // The same pair can have gone out twice, the second time with nothing new to say. What one of its releases says holds for all.
   const passed = good.slice(Math.max(at, 0), Math.max(wanted, 0));
   const over = [...(stopped ? [stopped] : []), ...allGood.filter((r) => passed.some((x) => samePair(x.images, r.images)))].filter((r) => !r.back.safe);
-  if (over.length && !decidedBy) throw new Refused(`Going back over ${over.map((r) => r.id).join(', ')} is not safe: ${over.map((r) => r.back.why).join(' ')} ${[...new Set(over.map((r) => r.back.decides))].join(' and ')} decides. Whoever decided is named with --decided-by.`);
+  if (over.length && !decidedBy) throw new Refused(`Going back over ${over.map((r) => r.id).join(', ')} is not safe: ${over.map((r) => r.back.why).join(' ')} ${[...new Set(over.map((r) => r.back.decides))].join(' and ')} decides. Say which role decided: --decided-by <${names.roles.join('|')}>.`);
   say(`Back to ${chosen.id}: koott-b ${chosen.images.api.commit.slice(0, 7)}, koott-f ${chosen.images.site.commit.slice(0, 7)}. Nothing is built, and the database stays as it is.`);
   if (!approvedBy) { say('Nothing was changed. To do it: the same command with --approved-by <name>.'); return null; }
   const p = {
@@ -373,11 +381,15 @@ async function finish(ctx, { approvedBy, undo }) {
   if (!open) { say('Every release here has ended. There is nothing to finish.'); return null; }
   if (open.alive) throw new Refused(`The release ${open.id} may still be running: it gave a sign of life less than two minutes ago.`);
   const r = await records.release(open.id);
+  // It ended, and died before it could say that its turn is over. Doing it again would release anew.
+  const over = FINISHED.includes(r.state);
+  if (!approvedBy && over) { say(`The release ${r.id} has ended (${r.state}); only its turn is still open. Nothing was changed. To close it: the same command with --approved-by <name>.`); return null; }
   if (!approvedBy) {
     say(`The release ${r.id} stopped at: ${r.step || 'its beginning'}. ${undo ? 'It would be undone.' : 'It would go on from there.'} Nothing was changed. To do it: the same command with --approved-by <name>.`);
     return null;
   }
   const turn = await records.take(open.id, open.turn);
+  if (over) { await turn.end(); say(`The release ${r.id} had ended already. Only its turn was closed.`); return r; }
   r.finishedBy = [...(r.finishedBy || []), approvedBy];
   say(`The release ${r.id} stopped at: ${r.step || 'its beginning'}. ${undo ? 'It is undone.' : 'It goes on from there.'}`);
   return createSteps({ target, records, turn, say, now, sleep }).run(r, { undo: undo && `undone by ${approvedBy}` });
@@ -406,13 +418,21 @@ async function main(argv, { say = (line) => console.log(mask(line)), open = open
     if (!['plan', 'build', 'run', 'back', 'finish'].includes(what) || more.length) throw new Refused('Say what to do: plan, build, run, back or finish.');
     const approvedBy = (v['approved-by'] || '').trim();
     if (what === 'run' && !approvedBy) throw new Refused('Say who approved it: --approved-by <name>.');
+    // The workflow hands on every field, also one that nobody filled in.
+    const role = (field) => {
+      const given = (v[field] || '').trim();
+      if (['', names.nobody].includes(given)) return '';
+      if (!names.roles.includes(given)) throw new Refused(`--${field} is a role, not a name or a reason, because everybody can read the run: ${names.roles.join(', ')}.`);
+      return given;
+    };
+    const [decidedBy, notOnStaging] = [role('decided-by'), role('not-on-staging')];
     const apiRepo = path.resolve(v['api-repo'] || ROOT);
     const siteRepo = path.resolve(v['site-repo'] || path.join(ROOT, '../koott-f'));
     const target = open(v.target, { approvedBy: ['run', 'back', 'finish'].includes(what) ? approvedBy : '', stack: v.stack, apiRepo, siteRepo });
     const ctx = { target, records: openRecords(target.store, { now }), say, now, sleep, apiRepo, siteRepo };
 
     if (what === 'plan') {
-      const p = await plan({ ...ctx, api: v.api, site: v.site, notOnStaging: v['not-on-staging'] });
+      const p = await plan({ ...ctx, api: v.api, site: v.site, notOnStaging });
       const out = path.resolve(v.out || path.join(__dirname, '.out'));
       fs.mkdirSync(out, { recursive: true });
       const written = mask(page(p));
@@ -435,7 +455,7 @@ async function main(argv, { say = (line) => console.log(mask(line)), open = open
       lines.forEach((l) => say(l));
       return code;
     }
-    const { code, lines } = ending(what === 'back' ? await back(ctx, { to: v.to, approvedBy, decidedBy: v['decided-by'] }) : await finish(ctx, { approvedBy, undo: v.undo }));
+    const { code, lines } = ending(what === 'back' ? await back(ctx, { to: v.to, approvedBy, decidedBy }) : await finish(ctx, { approvedBy, undo: v.undo }));
     lines.forEach((l) => say(l));
     return code;
   } catch (err) {

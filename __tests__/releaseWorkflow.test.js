@@ -67,6 +67,22 @@ describe('release.yml', () => {
   });
 });
 
+describe('what everybody can read of a run', () => {
+  it('no step gets all variables or secrets, only the site\'s own build settings by name', () => {
+    expect(source).not.toMatch(/toJSON|\$\{\{\s*(vars|secrets)\s*\}\}/);
+    const given = Object.values(flow.jobs).flatMap((j) => j.steps).flatMap((s) => Object.entries(s.env || {})).filter(([, v]) => /vars\b/.test(v) && !v.includes('RELEASES_SET_UP'));
+    expect(given).toEqual(names.siteBuild.map((k) => [k, `\${{ vars.${k} }}`]));
+    names.siteBuild.forEach((k) => expect(k).toMatch(/^NEXT_PUBLIC_|^SITE_ADDRESSES$/));
+  });
+  it('who decided is chosen from the roles, not typed', () => {
+    const { inputs } = flow.on.workflow_dispatch;
+    for (const k of ['decided_by', 'not_on_staging']) {
+      expect(inputs[k]).toMatchObject({ type: 'choice', options: [names.nobody, ...names.roles] });
+      expect(inputs[k].description).toMatch(/everybody can read this run/);
+    }
+  });
+});
+
 describe('its shell steps', () => {
   let dir;
   beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'koott-flow-')); });

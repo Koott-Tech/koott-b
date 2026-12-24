@@ -142,7 +142,13 @@ module.exports = function local(environment, { stack: file, apiRepo, siteRepo } 
       const env = envOf('api');
       const r = await command('docker', ['run', '--pull', 'never', '--name', name, '--network', stack.network, ...SAFE, '--memory', '512m', ...(stack.volumes || []).flatMap((v) => ['-v', v]), ...named(env), image.id, ...args], { env, ms });
       await command('docker', ['rm', '--force', name]);
-      return { code: r.code, out: r.code === null ? `it took longer than ${ms / 1000} s` : r.out + r.err };
+      if (r.code === null) return { code: null, out: '', why: `it took longer than ${ms / 1000} s` };
+      const out = r.out + r.err;
+      if (r.code === 0) return { code: 0, out };
+      const where = path.join(stack.folder, 'failed-tasks', `${new Date().toISOString().replace(/[:.]/g, '-')}.log`);
+      fs.mkdirSync(path.dirname(where), { recursive: true });
+      fs.writeFileSync(where, out, { mode: 0o600 });
+      return { code: r.code, out, where };
     },
     async logs(app) { const r = await command('docker', ['logs', nameOf(app)]); return r.out + r.err; },
   };
