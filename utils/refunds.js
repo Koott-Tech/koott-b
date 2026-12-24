@@ -114,6 +114,26 @@ async function createRefundRequest({ sessionId, source = 'staff', requestedBy = 
   }
 }
 
+/**
+ * How the money comes back if the client cancels this session now, in time. The site says it before
+ * they confirm, so nothing uncertain is promised:
+ *   'automatic'    Razorpay sends it at once         'after_check'  staff check, then Razorpay sends it
+ *   'by_hand'      paid outside Razorpay             'plan' | 'package'  no money: the session goes back there
+ *   null           no payment to go by, or all of it went back already
+ */
+async function refundOnCancel(session, hoursAhead) {
+  if (await require('../services/planPurchaseService').isPlanSession(session)) return 'plan';
+  const { packageOf, ruleFor } = require('./packageRefunds');
+  const pkg = await packageOf(session);
+  const rule = pkg ? ruleFor(hoursAhead) : null;
+  if (rule === 'give_back') return 'package';
+  const payment = pkg ? pkg.payment : await paymentForSession(session);
+  if (!payment || payment.status === 'refunded') return null;
+  if (!((pkg ? Number(payment.amount) : sessionAmount(session, payment)) > 0)) return null;
+  if (!payment.razorpay_payment_id || (rule === 'share' && !(pkg.share > 0))) return 'by_hand';
+  return rule === 'staff' ? 'after_check' : 'automatic';
+}
+
 /** Is a refund of this client open or on its way? Their account stays until it is decided. */
 async function hasOpenRefund(clientId) {
   const { data, error } = await supabaseAdmin.from('refund_requests').select('id').eq('client_id', clientId)
@@ -125,4 +145,4 @@ async function hasOpenRefund(clientId) {
   return Boolean(data?.length);
 }
 
-module.exports = { hasOpenRefund, createRefundRequest, paymentForSession, sessionAmount, isNoShowFee, clientMaySee, OPEN, rupees };
+module.exports = { hasOpenRefund, refundOnCancel, createRefundRequest, paymentForSession, sessionAmount, isNoShowFee, clientMaySee, OPEN, rupees };

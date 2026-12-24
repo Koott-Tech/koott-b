@@ -84,6 +84,9 @@ const session = (sid) => fake.rows('sessions').find((s) => s.id === sid);
 const cancel = (sid) => asClient(request(app).put(`/api/clients/sessions/${sid}/cancel`)).send({});
 const staffCancel = (sid) => asAdmin(request(app).patch(`/api/admin/sessions/${sid}/cancel-refund`)).send({});
 const left = async () => (await asClient(request(app).get('/api/clients/packages'))).body.data.clientPackages[0].remaining_sessions_for_booking;
+const update = (table, rid, values) => require('../config/supabase').supabaseAdmin.from(table).update(values).eq('id', rid);
+/** What the site is told before the client confirms. */
+const told = async (sid) => (await asClient(request(app).get(`/api/clients/sessions/${sid}/refund`))).body.data?.refund;
 const refund = (rid, amount) => asOps(request(app).post(`/api/refunds/${rid}/refund`)).send({ amount });
 const byHand = (rid, amount) => asOps(request(app).post(`/api/refunds/${rid}/manual`)).send({ amount, note: 'bank transfer' });
 const reject = (rid) => asOps(request(app).post(`/api/refunds/${rid}/reject`)).send({ note: 'late' });
@@ -109,12 +112,22 @@ describe('criterion 1: `staff`, the default, never sends money by itself', () =>
     expect(requests()).toEqual([expect.objectContaining({ session_id: sid, payment_id: PAY, razorpay_payment_id: RZP_PAY, client_id: IDS.client, status: 'pending', amount_suggested: 1300, amount_paid: 3900, source: 'client' })]);
     Object.values(mockRzp.payments).forEach((f) => expect(f).not.toHaveBeenCalled());
   });
-  it('paid in cash or by transfer: the client is not promised a refund that is made by itself', async () => {
+  it('paid in cash or by transfer: a refund is said, but not one that is made by itself', async () => {
     seed();
-    const { supabaseAdmin } = require('../config/supabase');
-    await supabaseAdmin.from('payments').update({ razorpay_payment_id: null }).eq('id', PAY);
-    expect((await cancel(A1)).body.message).toBe('Your session is cancelled.');
+    await update('payments', PAY, { razorpay_payment_id: null });
+    expect(await told(A2)).toBe('by_hand');
+    expect((await cancel(A1)).body.message).toBe("Your session is cancelled. Once your cancellation is verified, we'll refund you.");
     expect(requests()).toHaveLength(1);
+  });
+  it('no payment is known, or all of it went back: nothing is promised', async () => {
+    seed();
+    await update('payments', PAY, { status: 'refunded' });
+    expect(await told(A1)).toBeNull();
+    expect((await cancel(A1)).body.message).toBe('Your session is cancelled.');
+    seed();
+    fake.table('payments').length = 0;
+    expect(await told(A1)).toBeNull();
+    expect((await cancel(A1)).body.message).toBe('Your session is cancelled.');
   });
   it.each(each)('staff press "Cancel & refund" on %s: the same, and the Refund button sends ₹1,300', async (_n, sid) => {
     seed();
@@ -374,6 +387,7 @@ describe('criterion 5: `share` and `give_back`', () => {
 it('criterion 6: a session of a plan goes back to its plan with no request', async () => {
   seed({ extra: { client_packages: [{ id: PURCHASE, plan_id: id(130), client_id: IDS.client, total_sessions: 3, session_count: 3, payment_id: PAY }] } });
   await require('../config/supabase').supabaseAdmin.from('sessions').update({ package_id: null }).eq('package_group_id', PURCHASE);
+  expect(await told(A2)).toBe('plan');
   expect((await cancel(A2)).body.message).toBe('Your session is cancelled.');
   await staffCancel(A3);
   expect(requests()).toHaveLength(0);
@@ -496,4 +510,31 @@ it('Superadmin’s clean-up leaves the sessions of packages, and those with a re
   await require('../controllers/superadminController').systemMaintenance({ user: { id: ADMIN, role: 'superadmin' }, body: { action: 'cleanup_old_sessions', confirm: true }, headers: {} }, res);
   expect(res.statusCode).toBe(200);
   expect(fake.rows('sessions').map((s) => s.id)).toEqual([A1, A2, A3, id(152), id(153), id(154), id(155)]);
+});
+
+describe('how the money comes back is known before the client confirms', () => {
+  it('a pack by the setting, a plan, and a single session; nothing is written', async () => {
+    seed();
+    expect(await told(A1)).toBe('after_check');
+    process.env.PACKAGE_SESSION_REFUND = 'share';
+    expect(await told(A1)).toBe('automatic');
+    process.env.PACKAGE_SESSION_REFUND = 'give_back';
+    expect(await told(A1)).toBe('package');
+    delete process.env.PACKAGE_SESSION_REFUND;
+    fake.table('client_packages').length = 0;
+    fake.table('sessions').forEach((s) => Object.assign(s, { package_id: null, package_group_id: null, session_count: 1 }));
+    expect(await told(A1)).toBe('automatic');
+    await update('payments', PAY, { razorpay_payment_id: null });
+    expect(await told(A1)).toBe('by_hand');
+    expect(await told(A2)).toBeNull(); // free
+    expect(requests()).toHaveLength(0);
+    expect(session(A1).status).toBe('booked');
+  });
+  it('another client\'s session and no id at all: not found', async () => {
+    seed();
+    await update('sessions', A1, { client_id: id(199) });
+    const ask = (sid) => asClient(request(app).get(`/api/clients/sessions/${sid}/refund`));
+    expect((await ask(A1)).status).toBe(404);
+    expect((await ask('x')).status).toBe(404);
+  });
 });

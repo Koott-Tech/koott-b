@@ -24,6 +24,7 @@ router.get('/sessions/:sessionId', clientController.getSession);
 // SECURITY FIX: Direct booking endpoint disabled - all bookings must go through payment flow
 // This prevents booking without payment and ensures consistent booking flow
 // router.post('/book-session', clientController.bookSession); // DISABLED - Use payment flow instead
+router.get('/sessions/:sessionId/refund', clientController.getSessionRefund);
 router.put('/sessions/:sessionId/cancel', clientController.cancelSession);
 router.post('/sessions/:sessionId/reschedule-request', clientController.requestReschedule);
 // Less than 24 h (or a change the system can't make alone): a request to Operations (a task).

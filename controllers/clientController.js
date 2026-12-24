@@ -1645,10 +1645,12 @@ const cancelSession = async (req, res) => {
     });
     if (!done.ok) return res.status(409).json(errorResponse(done.message));
     if (pack && pack.rule !== 'share') {
-      // Staff check it, then Razorpay sends it. Not said of money that was not paid through Razorpay.
-      const refunds = pack.rule === 'staff' && pack.created && pack.request?.razorpay_payment_id;
-      return res.json(successResponse({ outcome: 'cancelled', refund: null, sessionId: session.id },
-        `Your session is cancelled.${refunds ? ' Once your cancellation is verified, your refund is made automatically.' : ''}`));
+      // Staff check it, then Razorpay sends it; money that came another way is sent back by hand.
+      const open = pack.rule === 'staff' && pack.created && pkg.payment;
+      const words = !open ? '' : pkg.payment.razorpay_payment_id
+        ? ' Once your cancellation is verified, your refund is made automatically.'
+        : ' Once your cancellation is verified, we\'ll refund you.';
+      return res.json(successResponse({ outcome: 'cancelled', refund: null, sessionId: session.id }, `Your session is cancelled.${words}`));
     }
 
     // 24 h or more before (or nothing paid): refund automatically.
@@ -1678,6 +1680,22 @@ const cancelSession = async (req, res) => {
   } catch (error) {
     console.error('Cancel session error:', error);
     res.status(500).json(errorResponse('Internal server error while cancelling session'));
+  }
+};
+
+/** GET /sessions/:sessionId/refund → { refund }: how the money comes back if it is cancelled now (utils/refunds.js refundOnCancel). */
+const getSessionRefund = async (req, res) => {
+  try {
+    const { sessionStart } = require('../utils/sessionCancel');
+    const { data: session, error } = await supabaseAdmin.from('sessions').select('*')
+      .eq('id', req.params.sessionId).eq('client_id', req.user.client_id || req.user.id).maybeSingle();
+    if (error && error.code !== '22P02') throw error; // 22P02: not an id at all
+    if (!session) return res.status(404).json(errorResponse('Session not found'));
+    const hoursLeft = ((sessionStart(session)?.getTime() || 0) - Date.now()) / 3600000;
+    return res.json(successResponse({ refund: await require('../utils/refunds').refundOnCancel(session, hoursLeft) }));
+  } catch (error) {
+    console.error('Refund of a session not read:', error.message);
+    return res.status(500).json(errorResponse('We could not check the refund just now.'));
   }
 };
 
@@ -5170,6 +5188,7 @@ module.exports = {
   getSession,
   bookSession,
   cancelSession,
+  getSessionRefund,
   getAvailablePsychologists,
   getPsychologistPackages,
   requestReschedule,
