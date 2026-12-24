@@ -611,3 +611,56 @@ describe('a refund that is being verified has a list of its own', () => {
     expect(await shown()).toEqual([0, 0]);
   });
 });
+
+describe('a single session paid by hand is being verified too', () => {
+  const single = async () => {
+    seed();
+    fake.table('client_packages').length = 0;
+    fake.table('sessions').forEach((s) => Object.assign(s, { package_id: null, package_group_id: null, session_count: 1 }));
+    await update('payments', PAY, { razorpay_payment_id: null });
+  };
+  const queue = async () => (await asAdmin(request(app).get('/api/refunds'))).body.data.requests;
+  const mails = () => mockEmail.sendEmail.mock.calls.map(([m]) => m.subject);
+  it('cancelled by the client: no amount, and the payment reads "paid". Staff see all of it, as before', async () => {
+    await single();
+    await cancel(A1);
+    const { refunds, verifying } = await bothLists();
+    expect(refunds).toEqual([]);
+    expect(verifying).toEqual([{ id: requests()[0].id, session_id: A1, created_at: requests()[0].created_at, refund: 'by_hand' }]);
+    expect(await clientPayment()).toMatchObject({ state: 'paid', refund_pending: false, refunded: 0 });
+    expect(await queue()).toEqual([expect.objectContaining({ id: requests()[0].id, status: 'pending', source: 'client', amount_suggested: requests()[0].amount_suggested })]);
+    expect(requests()[0].amount_suggested).toBeGreaterThan(0);
+    expect(mails()).toEqual([]);
+  });
+  it('paid back by hand: an ordinary refund with its amount, and the email', async () => {
+    await single();
+    await cancel(A1);
+    expect((await byHand(requests()[0].id, 1000)).status).toBe(200);
+    const { refunds, verifying } = await bothLists();
+    expect(refunds).toEqual([expect.objectContaining({ session_id: A1, status: 'refunded', amount_refunded: 1000 })]);
+    expect(verifying).toEqual([]);
+    expect(mails()).toHaveLength(1);
+  });
+  it('refused: in neither list, and the client has the email', async () => {
+    await single();
+    await cancel(A1);
+    await reject(requests()[0].id);
+    expect(await bothLists()).toEqual({ refunds: [], verifying: [] });
+    expect(mails()).toEqual(['About your Koott refund']);
+  });
+  it.each([
+    ['found by the daily look', { source: 'system' }, [0, 1]],
+    ['no payment known', { payment_id: null }, [0, 1]],
+    ['made by staff', { source: 'staff' }, [1, 0]],
+    ['a request to cancel, still booked', { source: 'client_request' }, [1, 0]],
+    ['paid through Razorpay', { razorpay_payment_id: 'pay_single' }, [1, 0]],
+    ['paid through Razorpay, which refused', { razorpay_payment_id: 'pay_single', status: 'failed' }, [1, 0]],
+  ])('an open request: %s', async (_what, fields, lists) => {
+    await single();
+    await cancel(A1);
+    await update('refund_requests', requests()[0].id, fields);
+    const b = await bothLists();
+    expect([b.refunds.length, b.verifying.length]).toEqual(lists);
+  });
+});
+

@@ -41,22 +41,29 @@ function sessionAmount(session, payment) {
   return rupees(Math.min(paid || own, own || paid));
 }
 
+// The client cancelled: here, or found so by the daily look (autoTasksService). Not staff, and not
+// 'client_request', where the session is still booked.
+const BY_CLIENT = ['client', 'system'];
+/** A single session paid outside Razorpay: the client read that the refund follows once it is verified. */
+const singleByHand = (r) => !r.package_rule && !r.razorpay_payment_id && BY_CLIENT.includes(r.source);
+
 /**
- * May the client see this request? One for a package session cancelled under `staff` promises
- * nothing: it shows once staff have started the refund, and never when they refuse it. (A refund
- * that Razorpay took and then could not finish stays in view.)
+ * May the client see this request as a refund? Not while staff still decide: for a package session
+ * cancelled under `staff` it shows once staff have started the refund, for a single one paid by hand
+ * once it is paid back, and never when they refuse it. (A refund that Razorpay took and then could
+ * not finish stays in view.)
  */
-const clientMaySee = (r) => r.package_rule !== 'staff'
+const clientMaySee = (r) => (r.package_rule !== 'staff' && !singleByHand(r))
   || ['processing', 'refunded'].includes(r.status)
   || (r.status === 'failed' && Boolean(r.razorpay_refund_id));
 
 /**
- * The client cancelled a session of a pack and read that the refund follows once it is verified. Until
- * staff send or refuse it, or the session is booked again, this is what they see of it: never an
- * amount, a reason or who decides. Never a request that clientMaySee shows.
+ * The client cancelled and read that the refund follows once it is verified. Until staff send or
+ * refuse it, or the session is booked again, this is what they see of it: never an amount, a reason
+ * or who decides. Never a request that clientMaySee shows.
  */
 const isVerifying = (r) => !clientMaySee(r) && ['pending', 'failed'].includes(r.status)
-  && r.source === 'client' && Boolean(r.payment_id) && Boolean(r.session) && !LIVE.includes(r.session.status);
+  && BY_CLIENT.includes(r.source) && (Boolean(r.payment_id) || singleByHand(r)) && Boolean(r.session) && !LIVE.includes(r.session.status);
 const beingVerified = ({ id, session_id, created_at, razorpay_payment_id }) => ({
   id, session_id, created_at,
   refund: razorpay_payment_id ? 'after_check' : 'by_hand', // the words of refundOnCancel
