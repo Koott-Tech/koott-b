@@ -917,7 +917,7 @@ const getAllSessions = async (req, res) => {
     const commRowsP = commPageIds.length
       ? early(fetchAllByIds(commPageIds, (part) => supabaseAdmin
         .from('commission_history')
-        .select('id, session_id, psychologist_id, payment_status, commission_amount, company_revenue, net_company_revenue')
+        .select('id, session_id, psychologist_id, payment_status, session_amount, commission_amount')
         .in('session_id', part)
         .order('id')))
       : null;
@@ -943,13 +943,15 @@ const getAllSessions = async (req, res) => {
         const commRows = await late(commRowsP);
         if (commRows?.length) {
           // Not an unpaid row that is still another therapist's (services/financeMoney.js).
-          const { rowCounts } = require('../services/financeMoney');
+          const { rowCounts, koottShare } = require('../services/financeMoney');
           for (const s of paginatedSessions) {
             const c = s?.id && commRows.find((r) => r.session_id === s.id && rowCounts(s, r));
             if (c) {
-              s.commission_amount = c.commission_amount ?? 0;
-              s.company_revenue = c.company_revenue ?? 0;
-              s.net_company_revenue = c.net_company_revenue ?? 0;
+              // What Koott keeps, as in finance's list; null when the row does not say, never 0.
+              const koott = koottShare(c);
+              s.commission_amount = koott;
+              s.company_revenue = koott;
+              s.net_company_revenue = koott;
             }
           }
         }

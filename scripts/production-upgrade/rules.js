@@ -24,6 +24,8 @@
  */
 const { runCommand, whole, start, isUpgraded } = require('./command');
 
+/** The expense category --on adds: only the new system has it by itself (0027). */
+const FEES = 'Razorpay fees';
 const ACTIVE = "status in ('booked', 'scheduled', 'confirmed', 'rescheduled')";
 const ACTIVE_KEPT = "(status = ANY (ARRAY['booked'::text, 'scheduled'::text, 'confirmed'::text, 'rescheduled'::text]))";
 const RULES = Object.freeze([
@@ -122,13 +124,15 @@ async function run(options) {
     const off = rules.filter((r) => !r.on);
     for (const { rule } of off) await client.query(onSql(rule));
     // The category 0027 adds, which 0067 took out so that only production's own were copied.
-    const { rowCount: added } = await client.query("insert into public.expense_categories (name, is_active) values ('Razorpay fees', true) on conflict (name) do nothing");
-    if (added) out('Added the expense category Razorpay fees, which was missing.');
+    // The tables may still be closed to everyone but the copy (0077). This is the owner's own row.
+    await client.query("select set_config('koott.allow_write', 'on', true)");
+    const { rowCount: added } = await client.query("insert into public.expense_categories (name, is_active) values ($1, true) on conflict (name) do nothing", [FEES]);
+    if (added) out(`Added the expense category ${FEES}, which was missing.`);
     out(off.length ? `On: ${off.map((r) => r.rule.name).join(', ')}.` : 'All were on already. Nothing was changed.');
     return 0;
   }));
 }
 
-module.exports = { run, RULES };
+module.exports = { run, state, RULES, FEES };
 
 if (require.main === module) start(run);

@@ -100,6 +100,7 @@ it('only the save on the Receipts page writes to the table, and no migration or 
     'scripts/check-staff-list-saved.js', // reads
     'scripts/finance-check/seed.js', // the made-up people
     'scripts/production-upgrade/answers.js', // production's structure, no rows (2.4)
+    'scripts/production-upgrade/newColumns.js', // names of columns, no rows (parallel AWS 2.1)
     'scripts/production-upgrade/production.json',
     'scripts/production-upgrade/upgrade.sql',
     'supabase/migrations/0001_initial_schema.sql', // makes it

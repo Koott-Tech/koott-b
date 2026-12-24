@@ -66,7 +66,7 @@ function entropy(s) {
   return [...counts.values()].reduce((sum, n) => sum - (n / s.length) * Math.log2(n / s.length), 0);
 }
 /** Fingerprints that are public, each by its whole value: any other one still counts as a key. */
-const FINGERPRINTS = ['a5e9af9eb90472199c2b5ab391c98f72']; // of a function in migration 0067, in production-upgrade/answers.js
+const FINGERPRINTS = ['a5e9af9eb90472199c2b5ab391c98f72', '4bbf5ca91095aa4649c9dae29aadd738']; // of functions in migrations 0067 and 0077, in production-upgrade/answers.js
 const looksRandom = (s) => !FINGERPRINTS.includes(s) && /\d/.test(s) && /[a-z]/i.test(s) && !/abcdefgh/i.test(s) && !UUID.test(s) && entropy(s) > 3.3;
 
 const patternsIn = (text) => Object.keys(PATTERNS).filter((kind) => PATTERNS[kind].test(text));

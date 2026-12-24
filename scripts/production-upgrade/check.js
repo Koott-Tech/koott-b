@@ -33,9 +33,10 @@
  * copied row; a function; the service role's policies.
  */
 const { runCommand, start } = require('./command');
-const { loadProduction, readStructure, withAssumedDefaults } = require('./structure');
+const { loadProduction, readColumn, readStructure, withAssumedDefaults } = require('./structure');
 const { factsOf, lineOf, tableOf, namesColumn, NONE } = require('./facts');
-const { GROUPS, ONLY_WHEN_UPGRADED, NOT_COPIED } = require('./answers');
+const { GROUPS, ONLY_WHEN_UPGRADED, NOT_COPIED, GATE } = require('./answers');
+const { newColumnProblems } = require('./newColumns');
 
 const ANSWERS = Object.freeze(['same meaning', 'accepted as it arrives', 'converted', 'kept but not used', 'not copied', 'rule left off until the switch']);
 const EXTRA = /^(index|trigger|function|policy) /;
@@ -95,12 +96,28 @@ function definitionProblems(upgraded, fresh, onlyWhenUpgraded) {
 }
 
 /**
+ * While the database copy runs, 0077's trigger is on in every copied table instead of off. All on
+ * is as right as all off, so it is read as off; on in some and off in others stays a problem.
+ */
+function gateAsLeft(structure) {
+  const at = (t) => new RegExp(`^\\S+: ${GATE}( enabled=D)?$`).exec(t);
+  const gates = structure.triggers.filter(at);
+  if (!gates.length || gates.some((t) => at(t)[1])) return structure;
+  return {
+    ...structure,
+    triggers: structure.triggers.map((t) => (at(t) ? `${t} enabled=D` : t)),
+    definitions: structure.definitions && Object.fromEntries(Object.entries(structure.definitions).map(([k, v]) => [k, new RegExp(`^trigger \\S+: ${GATE}$`).test(k) ? `${v} enabled=D` : v])),
+  };
+}
+
+/**
  * Everything wrong, in words; [] when nothing is.
  * @param {object} production  production's structure, no hidden defaults
  * @param {object} upgraded    production's structure after upgrade.js and the migrations
  * @param {object} [fresh]     a database made by the migrations alone
  */
-function check({ production, upgraded, fresh, groups = GROUPS, onlyWhenUpgraded = ONLY_WHEN_UPGRADED }) {
+function check({ production, upgraded: asRead, fresh, groups = GROUPS, onlyWhenUpgraded = ONLY_WHEN_UPGRADED }) {
+  const upgraded = gateAsLeft(asRead);
   const problems = [];
   const other = fresh || upgraded;
   const [p, u, m] = [production, upgraded, other].map(factsOf);
@@ -163,6 +180,16 @@ function check({ production, upgraded, fresh, groups = GROUPS, onlyWhenUpgraded 
 /** The tables the copy sends, for stories 2.1 and 2.2: all of production's but NOT_COPIED. */
 const copiedTables = (production = loadProduction()) => production.tables.map((t) => t.name).filter((t) => !(t in NOT_COPIED));
 
+/** What only the new structure has on the copied tables, against newColumns.js. */
+function newColumns(production, structure) {
+  const theirs = new Map(production.tables.map((t) => [t.name, t.columns.map((c) => readColumn(c).name)]));
+  const copied = new Set(copiedTables(production));
+  return newColumnProblems(
+    structure.tables.filter((t) => copied.has(t.name)).flatMap((t) => t.columns.map((c) => readColumn(c).name).filter((c) => !theirs.get(t.name).includes(c)).map((c) => `${t.name}.${c}`)),
+    Object.fromEntries(structure.defaults.map((d) => [`${d.table}.${d.column}`, d.default])),
+  );
+}
+
 async function run(options) {
   const { env, out } = options;
   const structureFrom = (url, what) => {
@@ -179,12 +206,13 @@ async function run(options) {
   const fresh = env.FRESH_DATABASE_URL ? await structureFrom(env.FRESH_DATABASE_URL, 'made by the migrations alone') : undefined;
   if (fresh === null) return 1;
   const { problems, rulesOff, answered } = check({ production, upgraded, fresh });
+  problems.push(...newColumns(production, upgraded));
   problems.forEach((line) => out(line));
   assumed.forEach((c) => out(`assumed: production's default of ${c} was not shown and is taken as none`));
   out(`${problems.length ? `${problems.length} problem(s).` : `All ${answered} differences are answered; ${rulesOff.length} rule(s) off.`}${fresh ? '' : ` ${NOT_COMPARED}.`}`);
   return problems.length ? 1 : 0;
 }
 
-module.exports = { check, differences, copiedTables, run, ANSWERS };
+module.exports = { check, newColumns, differences, copiedTables, run, ANSWERS };
 
 if (require.main === module) start(run);

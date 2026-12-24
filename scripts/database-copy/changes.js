@@ -1,0 +1,102 @@
+/**
+ * What is waiting in the old database's slot, transaction by transaction: tables and row ids only
+ * (story 2.1). It looks without taking: nothing is used up, and the copy loses nothing.
+ *
+ *   transactionAt(old, lsn)   the transaction Postgres names in "finished at <lsn>"
+ *
+ * Postgres sends it in the form of its own copy, pgoutput version 1
+ * (https://www.postgresql.org/docs/17/protocol-logicalrep-message-formats.html). A row's values are
+ * read here to find which row a clash is about (clash.js) and are never printed or kept.
+ */
+const { NAME, Say, pause } = require('./sides');
+
+const lsnText = (n) => `${(n >> 32n).toString(16).toUpperCase()}/${(n & 0xffffffffn).toString(16).toUpperCase()}`;
+const lsnNumber = (text) => { const [a, b] = String(text).split('/'); return (BigInt(`0x${a}`) << 32n) + BigInt(`0x${b}`); };
+
+/** One message: { what, … }. `relations` remembers the tables named so far. */
+function readMessage(data, relations) {
+  let at = 1;
+  const int8 = () => { at += 1; return data.readUInt8(at - 1); };
+  const int16 = () => { at += 2; return data.readUInt16BE(at - 2); };
+  const int32 = () => { at += 4; return data.readUInt32BE(at - 4); };
+  const int64 = () => { at += 8; return data.readBigUInt64BE(at - 8); };
+  const word = () => { const end = data.indexOf(0, at); const s = data.toString('utf8', at, end); at = end + 1; return s; };
+  /** { column: text | null }; a value Postgres left out because it did not change is not there. */
+  const tuple = (relation) => {
+    const row = {};
+    const n = int16();
+    for (let i = 0; i < n; i += 1) {
+      const kind = String.fromCharCode(int8());
+      if (kind === 'n') row[relation.columns[i]] = null;
+      else if (kind !== 'u') { const size = int32(); row[relation.columns[i]] = data.toString('utf8', at, at + size); at += size; }
+    }
+    return row;
+  };
+  const what = String.fromCharCode(data[0]);
+  if (what === 'B') return { what, lsn: lsnText(int64()) };
+  if (what === 'C') return { what };
+  if (what === 'R') {
+    const id = int32();
+    const schema = word();
+    const table = word();
+    int8();
+    const key = [];
+    const columns = Array.from({ length: int16() }, () => { const isKey = int8() & 1; const name = word(); at += 8; if (isKey) key.push(name); return name; });
+    relations.set(id, { table: schema === 'public' ? table : `${schema}.${table}`, columns, key });
+    return { what };
+  }
+  if (['I', 'U', 'D'].includes(what)) {
+    const relation = relations.get(int32());
+    let kind = String.fromCharCode(int8());
+    let row = tuple(relation);
+    let before = null;
+    if (what === 'U' && kind !== 'N') { before = row; kind = String.fromCharCode(int8()); row = tuple(relation); }
+    const idOf = (r) => relation.key.map((k) => r[k]).join(' ');
+    return { what, table: relation.table, id: idOf(row), row, ...(before && idOf(before) !== idOf(row) ? { was: idOf(before) } : {}) };
+  }
+  if (what === 'T') {
+    const n = int32();
+    int8();
+    return { what, tables: Array.from({ length: n }, () => relations.get(int32()).table) };
+  }
+  return { what };
+}
+
+const DOES = { I: 'added', U: 'changed', D: 'deleted', T: 'emptied' };
+
+/** Messages → [{ lsn, changes: [{ does, table, id, row }] }], one for each transaction. */
+function readTransactions(messages) {
+  const relations = new Map();
+  const out = [];
+  for (const data of messages) {
+    const m = readMessage(data, relations);
+    if (m.what === 'B') out.push({ lsn: m.lsn, changes: [] });
+    else if (m.what === 'T') m.tables.forEach((table) => out.at(-1).changes.push({ does: DOES.T, table, id: '*', row: {} }));
+    else if (DOES[m.what]) {
+      if (m.was) out.at(-1).changes.push({ does: DOES.D, table: m.table, id: m.was, row: {} });
+      out.at(-1).changes.push({ does: DOES[m.what], table: m.table, id: m.id, row: m.row });
+    }
+  }
+  return out;
+}
+
+/**
+ * The waiting transaction that ends at `lsn`, or null when it is no longer waiting. While the copy
+ * tries again every few seconds the slot is in use for a moment, so this tries again too.
+ */
+async function transactionAt(old, lsn, { tries = 60, waitMs = 250 } = {}) {
+  // "finished at" is where the commit begins, so one further has the commit in it.
+  const upTo = lsnText(lsnNumber(lsn) + 1n);
+  for (let i = 1; ; i += 1) {
+    try {
+      const { rows } = await old.query(`select data from pg_logical_slot_peek_binary_changes('${NAME}', $1, null, 'proto_version', '1', 'publication_names', '${NAME}')`, [upTo]);
+      return readTransactions(rows.map((r) => r.data)).find((t) => t.lsn === lsnText(lsnNumber(lsn))) || null;
+    } catch (err) {
+      if (err.code !== '55006') throw err; // 55006: the slot is in use
+      if (i >= tries) throw new Say('the slot is in use all the time, so what waits in it could not be read. Stop the copy first: copy.js stop');
+      await pause(waitMs);
+    }
+  }
+}
+
+module.exports = { transactionAt, readTransactions, lsnText, lsnNumber };

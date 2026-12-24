@@ -16,6 +16,7 @@ const seed = require('../scripts/finance-check/seed');
 const month = require('../scripts/finance-check/month');
 const finance = require('../controllers/financeController');
 const admin = require('../controllers/adminController');
+const sessions = require('../controllers/sessionController');
 const { calculateAndRecordCommission } = require('../services/commissionCalculationService');
 
 const { id } = seed;
@@ -176,6 +177,12 @@ describe('nobody gets less than ₹0 by typing', () => {
     expect(await everywhere(GAURI, HELD)).toEqual([[1000, 0, 1000], [1000, 0, 1000], [1000, 0, 1000]]);
     const listed = (await call(finance.getSessions, { query: { ...DEC, includeUnpaid: 'true' } })).data.sessions.find((s) => s.id === HELD);
     expect(listed.commission_amount).toBe(1000);
+    // The staff's list says the same, and nothing where the row does not say.
+    const staff = async () => { const s = (await call(sessions.getAllSessions, { query: {}, user: { id: id('staff'), role: 'admin' } })).data.sessions.find((x) => x.id === HELD); return [s.commission_amount, s.company_revenue, s.net_company_revenue]; };
+    expect(await staff()).toEqual([1000, 1000, 1000]);
+    Object.assign(db.table('commission_history').find((h) => h.session_id === HELD), { commission_amount: null });
+    expect(await staff()).toEqual([null, null, null]);
+    Object.assign(db.table('commission_history').find((h) => h.session_id === HELD), { commission_amount: 1200 });
     expect((await pay(GAURI)).data).toMatchObject({ session_count: 3, total_doctor_wallet: 1200, total_commission: 1800 });
     expect(ledger(HELD)).toMatchObject([{ session_amount: 1000, commission_amount: 1000 }]);
     db.load(rows);

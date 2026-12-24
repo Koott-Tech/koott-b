@@ -57,6 +57,16 @@ const rowCounts = (s, row) => !!row && (isPaidCommission(row) || !row.psychologi
   || String(row.psychologist_id).toLowerCase() === String(s.psychologist_id).toLowerCase());
 
 /**
+ * What Koott keeps of a session, by its ledger row. An old row can give Koott more than the whole
+ * amount: it gets the amount. Null when the row does not say, never 0.
+ */
+const koottShare = (row) => {
+  if (row?.commission_amount === null || row?.commission_amount === undefined) return null;
+  const amount = num(row.session_amount);
+  return amount > 0 ? Math.min(num(row.commission_amount), amount) : num(row.commission_amount);
+};
+
+/**
  * One therapist's sessions, by what they were paid for: `rows` are the sessions under their name,
  * and to these come the sessions they were paid for that are now under another's (such a move is
  * refused today; utils/settledSession.js). narrowed() makes the same query without the therapist.
@@ -235,5 +245,5 @@ async function loadSessionMoney(input) {
 }
 
 module.exports = {
-  PAYABLE_STATUSES, NOT_DUE_STATUSES, isPayable, loadSessionMoney, loadRates, loadHistory, rowCounts, withPaidSessions, rowsFor, r2, num, paise,
+  PAYABLE_STATUSES, NOT_DUE_STATUSES, isPayable, loadSessionMoney, loadRates, loadHistory, rowCounts, koottShare, withPaidSessions, rowsFor, r2, num, paise,
 };

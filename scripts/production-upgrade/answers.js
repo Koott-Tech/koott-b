@@ -444,6 +444,26 @@ const NOT_COPIED = {
 };
 
 /**
+ * The trigger of 0077 on every copied table: off as the migration leaves it. While the copy runs
+ * all of them are on, and check.js reads that as the same (gateAsLeft).
+ */
+const GATE = 'copy_refuses_writes';
+const { tables: PRODUCTION_TABLES } = require('./production.json');
+for (const { name } of PRODUCTION_TABLES.filter((t) => !(t.name in NOT_COPIED))) {
+  ONLY_WHEN_UPGRADED[`trigger ${name}: ${GATE} enabled=D`] = {
+    here: 'yes', why: 'refuses every write but the copy\'s while the old system leads (story 2.1)',
+    definitions: { [`trigger ${name}: ${GATE}`]: `CREATE TRIGGER ${GATE} BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON public.${name} FOR EACH STATEMENT EXECUTE FUNCTION ${GATE}() enabled=D` },
+  };
+}
+ONLY_WHEN_UPGRADED[`function ${GATE}()`] = {
+  here: 'yes', why: 'those triggers\'',
+  definitions: {
+    [`function ${GATE}()`]: '4bbf5ca91095aa4649c9dae29aadd738', // of the whole definition in 0077
+    [`rights function ${GATE}()`]: 'the database\'s owner: owner=EXECUTE service_role=EXECUTE',
+  },
+};
+
+/**
  * One value, two columns: what production writes, and what koott-b reads. For story 2.1's fill-in;
  * both columns stay. A column of the new system that is not here has no value in production.
  */
@@ -461,4 +481,4 @@ const SAME_VALUE = [
   { from: 'expenses.title', to: 'expenses.description', note: 'where the second is empty' },
 ];
 
-module.exports = { GROUPS, ONLY_WHEN_UPGRADED, NOT_COPIED, SAME_VALUE };
+module.exports = { GROUPS, ONLY_WHEN_UPGRADED, NOT_COPIED, SAME_VALUE, GATE };

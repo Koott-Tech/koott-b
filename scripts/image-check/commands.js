@@ -25,10 +25,15 @@ const COMMANDS = {
   'scripts/production-upgrade/rebuild.js': 'the same: production\'s structure, empty',
   'scripts/production-upgrade/rules.js': 'switch night: the five rules on',
   'scripts/production-upgrade/times.js': 'before the copy: times that are stored in India time',
+  'scripts/database-copy/copy.js': 'the copy from the old database: begins it, status every day, and the switch: stop, fill-in --last, compare, open, remove (2.1)',
+  'scripts/count-old-money.js': 'after the copy, and again on switch night: old amounts finance should look at (2.1)',
 };
 /** What those commands read. */
 const PARTS = [
   ...['answers.js', 'command.js', 'facts.js', 'production.json', 'structure.js', 'upgrade.sql'].map((f) => `scripts/production-upgrade/${f}`),
+  'scripts/production-upgrade/newColumns.js',
+  ...['changes.js', 'clash.js', 'compare.js', 'fillIn.js', 'notes.js', 'repair.js', 'sides.js', 'start.js', 'state.js', 'words.js', 'writes.js'].map((f) => `scripts/database-copy/${f}`),
+  'scripts/live-therapists/match.js',
   'data/live-therapists-2026-12-09.json',
 ];
 const IN_IMAGE = [...Object.keys(COMMANDS), ...PARTS];
@@ -51,7 +56,7 @@ const LEFT_OUT = {
   ],
   'folders of a Supabase project': ['scripts/storage-private-buckets.js', 'scripts/storage-voice-bucket.js'],
   'content of the old site; story 8.3 decides how it gets into the new database': [
-    'scripts/importJobsEvents.js', 'scripts/importKoottTherapists.js', 'scripts/importWixContent.js', 'scripts/live-therapists/', 'scripts/seedLiveVoiceIntros.js',
+    'scripts/importJobsEvents.js', 'scripts/importKoottTherapists.js', 'scripts/importWixContent.js', 'scripts/live-therapists/load.js', 'scripts/live-therapists/parse.js', 'scripts/live-therapists/production/', 'scripts/seedLiveVoiceIntros.js',
     'scripts/wix-backup/', 'scripts/wix-import-data/',
   ],
 };

@@ -1,0 +1,130 @@
+/**
+ * Who may write in the tables the copy fills (story 2.1, criterion 8).
+ *
+ *   gate(fresh)           { on, off }: tables that refuse writes, and tables that do not
+ *   close(fresh)          only the copy writes. start does this before the first row
+ *   open(fresh)           everyone may again: at the switch, when nothing of notReady() is left
+ *   quietly(fresh, table, work)   the copy's own commands write here (repair.js, fillIn.js)
+ *
+ * The trigger is migration 0077's. All of them are turned in one transaction, which first waits
+ * for every write that is going on.
+ */
+const { TABLES, Say, q, pause } = require('./sides');
+const rules = require('../production-upgrade/rules');
+const { noted, unrepaired } = require('./notes');
+
+const GATE = 'copy_refuses_writes';
+
+async function gate(fresh) {
+  const { rows } = await fresh.query(`select c.relname as t, t.tgenabled = 'O' as on from pg_trigger t join pg_class c on c.oid = t.tgrelid
+    where t.tgname = $1 and not t.tgisinternal and c.relnamespace = 'public'::regnamespace and c.relname = any($2)`, [GATE, TABLES]);
+  const on = rows.filter((r) => r.on).map((r) => r.t);
+  return { on, off: TABLES.filter((t) => !on.includes(t)), missing: TABLES.filter((t) => !rows.some((r) => r.t === t)) };
+}
+
+/** All of work or none of it. It waits at most 5 seconds for a table, and tries three times. */
+async function inOne(client, work, { tries = 3 } = {}) {
+  for (let i = 1; ; i += 1) {
+    await client.query('begin');
+    try {
+      await client.query("set local lock_timeout = '5s'");
+      const answer = await work();
+      await client.query('commit');
+      return answer;
+    } catch (err) {
+      await client.query('rollback').catch(() => {});
+      if (!['55P03', '40P01'].includes(err.code) || i >= tries) throw err;
+      await pause(1000);
+    }
+  }
+}
+
+const turn = async (client, tables, how) => { for (const t of tables) await client.query(`alter table public.${q(t)} ${how} trigger ${GATE}`); };
+
+async function close(fresh, alsoWhenClosed = async () => {}) {
+  return inOne(fresh, async () => {
+    const { missing } = await gate(fresh);
+    if (missing.length) throw new Say(`migration 0077 has not run here: ${missing[0]} has no trigger ${GATE}. Run scripts/migrate.js`);
+    await fresh.query(`lock table ${TABLES.map((t) => `public.${q(t)}`).join(', ')} in share row exclusive mode`);
+    const { off } = await gate(fresh);
+    await turn(fresh, off, 'enable');
+    await alsoWhenClosed();
+    return off.length;
+  });
+}
+
+/** A number counter that is behind the numbers already used would give one out twice. */
+async function counters(fresh) {
+  const { rows } = await fresh.query(`select s.oid::regclass::text as seq, c.relname as t, a.attname as col
+    from pg_class s join pg_depend d on d.objid = s.oid and d.classid = 'pg_class'::regclass and d.deptype in ('a', 'i')
+      join pg_class c on c.oid = d.refobjid join pg_attribute a on a.attrelid = c.oid and a.attnum = d.refobjsubid
+    where s.relkind = 'S' and c.relnamespace = 'public'::regnamespace order by 1`);
+  const moved = [];
+  for (const { seq, t, col } of rows) {
+    const { rows: [n] } = await fresh.query(`select (select max(${q(col)}) from public.${q(t)})::bigint as top, last_value::bigint as last, is_called as used from ${seq}`);
+    if (n.top !== null && (BigInt(n.top) > BigInt(n.last) || (n.top === n.last && !n.used))) {
+      await fresh.query('select setval($1::regclass, $2, true)', [seq, n.top]);
+      moved.push(t);
+    }
+  }
+  return { counted: rows.length, moved };
+}
+
+/** Why the site may not have these tables yet, in words; [] when it may. */
+async function notReady(fresh) {
+  const out = [];
+  const { rows: [{ t: loading }] } = await fresh.query(`select coalesce(array_agg(c.relname::text order by 1), '{}') as t from pg_subscription s
+    join pg_subscription_rel r on r.srsubid = s.oid join pg_class c on c.oid = r.srrelid
+    where s.subname = 'koott_copy' and s.subdbid = (select oid from pg_database where datname = current_database()) and r.srsubstate <> 'r'`);
+  const { stopped, compared } = await noted(fresh);
+  const unfinished = [...new Set([...loading, ...(stopped?.unfinished || [])])];
+  if (unfinished.length) out.push(`${unfinished.length} table(s) were never fully loaded: ${unfinished.join(', ')}. Let the first load finish (copy.js resume), or copy.js again`);
+  const waiting = await unrepaired(fresh);
+  if (waiting.length) out.push(`${waiting.length} skipped row(s) are not repaired, such as ${waiting[0].table} ${waiting[0].id}: copy.js repair`);
+  if (!stopped) out.push('the copy was not stopped with copy.js stop, so nobody knows since when nothing arrives');
+  if (!compared) out.push('the two sides were not compared to the end: copy.js compare');
+  else if (stopped && compared.at < stopped.at) out.push('the last comparison was before the copy was stopped: copy.js compare');
+  else if (!compared.equal) out.push('the last comparison said NOT EQUAL: repair what it names, then copy.js compare');
+  const off = (await rules.state(fresh)).filter((r) => !r.on).map((r) => r.rule.says);
+  if (off.length) out.push(`${off.length} rule(s) are still off, such as "${off[0]}": scripts/production-upgrade/rules.js --on`);
+  return out;
+}
+
+async function open(fresh) {
+  return inOne(fresh, async () => {
+    const { rows: [copy] } = await fresh.query("select subenabled as on from pg_subscription where subname = 'koott_copy' and subdbid = (select oid from pg_database where datname = current_database())");
+    if (copy?.on) throw new Say('the copy is running. Two would then write in the same tables. Stop it first: copy.js stop');
+    const { on } = await gate(fresh);
+    if (!on.length) return { opened: 0 };
+    const missing = await notReady(fresh);
+    if (missing.length) throw new Say(`the site cannot have these tables yet. Missing: ${missing.map((m, i) => `(${i + 1}) ${m}`).join('; ')}. ANSWERS.md, 14`);
+    const numbers = await counters(fresh);
+    await turn(fresh, on, 'disable');
+    return { opened: on.length, ...numbers };
+  });
+}
+
+/**
+ * Writes in one copied table and sets nothing off: no trigger of the table runs, and no link to or
+ * from it is followed, as when the copy writes. All of it is put back as it was in the same
+ * transaction, so nobody else ever sees it off. For the owner of the tables; no superuser needed.
+ *
+ * @param {object} more  links: also take the table's links off
+ */
+async function quietly(fresh, table, work, { links = false } = {}) {
+  const at = `public.${q(table)}`;
+  return inOne(fresh, async () => {
+    await fresh.query(`lock table ${at} in ${links ? 'access exclusive' : 'share row exclusive'} mode`);
+    const { rows: triggers } = await fresh.query("select tgname as name from pg_trigger where tgrelid = $1::regclass and not tgisinternal and tgenabled = 'O'", [at]);
+    const { rows: tied } = links ? await fresh.query(`select conrelid::regclass::text as t, conname as name, pg_get_constraintdef(oid) as is
+      from pg_constraint where contype = 'f' and (conrelid = $1::regclass or confrelid = $1::regclass) order by 1, 2`, [at]) : { rows: [] };
+    for (const t of triggers) await fresh.query(`alter table ${at} disable trigger ${q(t.name)}`);
+    for (const l of tied) await fresh.query(`alter table ${l.t} drop constraint ${q(l.name)}`);
+    const answer = await work();
+    for (const l of tied) await fresh.query(`alter table ${l.t} add constraint ${q(l.name)} ${l.is}`);
+    for (const t of triggers) await fresh.query(`alter table ${at} enable trigger ${q(t.name)}`);
+    return answer;
+  });
+}
+
+module.exports = { GATE, gate, close, open, inOne, quietly };

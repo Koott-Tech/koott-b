@@ -1,0 +1,132 @@
+#!/usr/bin/env node
+/**
+ * The copy from the old database into the new one, by Postgres itself (story 2.1).
+ * What to do when something is wrong: ANSWERS.md beside this file.
+ *
+ *   node scripts/database-copy/copy.js <command> [--allow-production]
+ *
+ *   status       how the copy is, and which answer to follow. Changes nothing. Exit code 0 all is
+ *                well, 1 somebody must look, 3 on its way, 2 it could not be looked at
+ *   start        looks at both sides, closes the new side to other writes, starts the copy
+ *   fill-in      gives copied rows the values only the new system has (fillIn.js)
+ *   compare [t]  the rows that are not the same, by table and id. For a quiet moment. Without a
+ *                table it is noted down on the new side, for open
+ *   stop         holds the copy; the old side keeps every change
+ *   resume       goes on from where it stopped
+ *   skip         passes over the one transaction it stopped at
+ *   repair [t i] makes the skipped rows, or one, what the old side has now; '*' for every row of a
+ *                table that compare names
+ *   take-out t i removes a row of the new side that is in the way
+ *   add-column t.c   gives the new side a column the old one was given
+ *   again        empties the copied tables of the new side and copies everything again
+ *   remove       takes everything of the copy away, on both sides, and checks it
+ *                (--old-side-only when the new database is gone)
+ *   open         lets others write in the copied tables of the new side: at the switch, when the copy
+ *                is stopped, everything is loaded and repaired, `compare` said EQUAL since, and the
+ *                five rules are on (scripts/production-upgrade/rules.js --on). It names what is missing
+ *   close        only the copy writes there again
+ *
+ * Settings: sides.js. Nothing printed holds a password, an address of a person or what a row says.
+ */
+const path = require('path');
+const { problems, connect, safeError, Say } = require('./sides');
+const { describeTarget } = require('../migrate');
+
+const BOTH = ['OLD_DATABASE_URL', 'DATABASE_URL'];
+/** command → { needs, flags, words, run }. `words`: how many names it takes at most. */
+const COMMANDS = {
+  status: { needs: BOTH, mayMiss: true, run: status },
+  start: { needs: [...BOTH, 'COPY_LOGIN_URL'], run: (c) => require('./start').start(c) },
+  again: { needs: [...BOTH, 'COPY_LOGIN_URL'], flags: /^--yes$/, run: (c) => require('./start').again(c) },
+  stop: { needs: BOTH, run: (c) => require('./start').stop(c) },
+  resume: { needs: BOTH, run: (c) => require('./start').resume(c) },
+  remove: { needs: BOTH, flags: /^--old-side-only$/, run: (c) => require('./start').remove(c) },
+  skip: { needs: BOTH, flags: /^--(yes|by)=\S+$/, run: (c) => require('./repair').skip(c) },
+  repair: { needs: BOTH, words: 2, run: (c) => require('./repair').repair(c) },
+  'take-out': { needs: BOTH, flags: /^--(yes|by=\S+)$/, words: 2, run: (c) => require('./repair').takeOut(c) },
+  'add-column': { needs: BOTH, words: 1, run: (c) => require('./repair').addColumn(c) },
+  compare: { needs: BOTH, words: 1, run: compare },
+  'fill-in': { needs: ['DATABASE_URL'], flags: /^--(last|file)$/, words: 1, run: (c) => require('./fillIn').fillIn(c) },
+  open: { needs: ['DATABASE_URL'], run: async ({ fresh, out }) => {
+    const { opened, counted, moved } = await require('./writes').open(fresh);
+    out(opened ? `Open: ${opened} tables of the new side take writes again. ${counted} number counters looked at, ${moved.length} moved on${moved.length ? ` (${moved.join(', ')})` : ''}.` : 'It was open already. Nothing was changed.');
+    return 0;
+  } },
+  close: { needs: ['DATABASE_URL'], run: async ({ fresh, out }) => {
+    const closed = await require('./writes').close(fresh);
+    out(closed ? `Closed: ${closed} tables of the new side take rows from the copy only.` : 'It was closed already. Nothing was changed.');
+    return 0;
+  } },
+};
+
+async function status({ old, fresh, out, log, waitMs }) {
+  const { look } = require('./state');
+  const { words, exitCode } = require('./words');
+  const s = await look({ old, fresh, log, waitMs });
+  words(s).forEach((line) => out(line));
+  return exitCode(s);
+}
+
+async function compare({ old, fresh, argv, out }) {
+  const table = argv.find((a) => !a.startsWith('--'));
+  const { TABLES } = require('./sides');
+  if (table && !TABLES.includes(table)) throw new Say(`${table} is not one of the ${TABLES.length} copied tables`);
+  const notes = require('./notes');
+  const began = await notes.clock(fresh);
+  if (!table) await notes.forget(fresh, 'compared'); // until this one is done, there is none
+  const result = await require('./compare').compare({ old, fresh, tables: table ? [table] : undefined });
+  const some = (ids) => `${ids.slice(0, 100).join(', ')}${ids.length > 100 ? ` and ${ids.length - 100} more` : ''}`;
+  for (const t of result.tables) {
+    if (t.missing.length) out(`${t.table}: ${t.missing.length} row(s) are missing on the new side: ${some(t.missing)}`);
+    if (t.extra.length) out(`${t.table}: ${t.extra.length} row(s) are only on the new side: ${some(t.extra)}`);
+    if (t.gone.length) out(`${t.table}: the old side no longer has the column(s) ${t.gone.join(', ')}, and the new side still holds what was in them`);
+    if (t.ours.length) out(`${t.table}: the row ${t.ours[0]} is only on the new side, as it should be: rules.js --on added it. It does not count`);
+    if (t.differ.length) out(`${t.table}: ${t.differ.length} row(s) differ: ${some(t.differ)}`);
+  }
+  const waiting = await notes.unrepaired(fresh);
+  const rows = result.tables.reduce((n, t) => n + t.rows[0], 0);
+  if (waiting.length) out(`${waiting.length} skipped row(s) are not repaired yet, so the two sides do not count as equal: copy.js repair`);
+  const equal = result.equal && !waiting.length;
+  if (!table) await notes.note(fresh, 'compared', { equal }, began);
+  if (equal) { out(`EQUAL: ${rows} rows in ${result.tables.length} table(s), every value.`); return 0; }
+  out('NOT EQUAL. A change that is still on its way counts too: run it again at a quiet moment, then copy.js repair <table> <id> for each. ANSWERS.md, 13.');
+  return 1;
+}
+
+async function run({ argv, env, out, Client, waitMs, slotMs }) {
+  const [name, ...rest] = argv;
+  const command = Object.hasOwn(COMMANDS, name || '') ? COMMANDS[name] : null;
+  if (!command) { out(`Say what to do: ${Object.keys(COMMANDS).join(', ')}. See the top of scripts/database-copy/copy.js`); return 2; }
+  const wrong = rest.find((a) => a.startsWith('--') && a !== '--allow-production' && !command.flags?.test(a));
+  if (wrong) { out(`unknown argument ${wrong}`); return 2; }
+  const names = rest.filter((a) => !a.startsWith('--'));
+  if (names.length > (command.words || 0)) { out(`${name} takes ${command.words || 'no'} name(s)`); return 2; }
+  const refused = problems({ env, allowProduction: rest.includes('--allow-production'), needs: command.needs });
+  if (refused.length) { refused.forEach((reason) => out(`Refusing: ${reason}`)); return 2; }
+
+  const ctx = { env, argv: rest, out, Client, waitMs, slotMs, log: env.COPY_LOG, old: null, fresh: null };
+  try {
+    for (const [side, setting, called] of [['old', 'OLD_DATABASE_URL', 'Old'], ['fresh', 'DATABASE_URL', 'New']]) {
+      if (!command.needs.includes(setting) || (side === 'fresh' && rest.includes('--old-side-only'))) continue;
+      out(`${called} side: ${describeTarget(env[setting])}`);
+      try { ctx[side] = await connect(env[setting], { Client }); } catch (err) {
+        if (!command.mayMiss) throw err;
+        out(`  ${safeError(err)}`);
+      }
+    }
+    if (command.mayMiss && !ctx.old && !ctx.fresh) { out('PROBLEM. Neither database could be reached.'); return 2; }
+    return await command.run(ctx);
+  } catch (err) {
+    out(`${name} did not finish: ${safeError(err)}`);
+    return name === 'status' || name === 'compare' ? 2 : 1;
+  } finally {
+    await Promise.all([ctx.old, ctx.fresh].map((c) => c && c.end().catch(() => {})));
+  }
+}
+
+module.exports = { run, COMMANDS };
+
+if (require.main === module) {
+  require('dotenv').config({ path: path.join(__dirname, '..', '..', '.env'), quiet: true });
+  run({ argv: process.argv.slice(2), env: process.env, out: (line) => console.log(line) }).then((code) => process.exit(code));
+}

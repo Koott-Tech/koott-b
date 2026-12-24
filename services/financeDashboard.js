@@ -100,6 +100,13 @@ async function readSnapshot(year, month) {
   return data || null;
 }
 
+/**
+ * Every figure of the stored month is known. A month from the old system has no refund total
+ * (migration 0078), and its shares and payouts can be 0 because nothing wrote them there: it is
+ * worked out, locked or not, as the live site does.
+ */
+const isWhole = (stored) => SNAPSHOT_COLUMNS.split(', ').every((c) => stored[c] !== null && stored[c] !== undefined);
+
 /** The month a range covers exactly, or null. */
 function wholeMonth(from, to) {
   if (!/^\d{4}-\d{2}-01$/.test(from || '')) return null;
@@ -408,7 +415,7 @@ async function buildDashboard({ dateFrom, dateTo, allTime = false, includeCharts
   const { figures } = live;
 
   let summary;
-  if (stored?.snapshot_locked) {
+  if (stored?.snapshot_locked && isWhole(stored)) {
     // A locked month keeps the figures it was closed with.
     const commission = num(stored.total_company_commission);
     summary = {

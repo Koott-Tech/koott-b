@@ -21,7 +21,7 @@ const { isUnknownColumn } = require('../utils/optionalColumns');
 const { todayIst, istMonth, lastDayOfMonthYmd } = require('../utils/istDate');
 const { early, late } = require('../utils/queryOverlap');
 const {
-  PAYABLE_STATUSES, NOT_DUE_STATUSES, isPayable, loadSessionMoney, loadRates, loadHistory, rowCounts, withPaidSessions, rowsFor, r2, num,
+  PAYABLE_STATUSES, NOT_DUE_STATUSES, isPayable, loadSessionMoney, loadRates, loadHistory, koottShare, rowCounts, withPaidSessions, rowsFor, r2, num,
 } = require('../services/financeMoney');
 const { buildDashboard } = require('../services/financeDashboard');
 const { listPending, listSettled, markPaid } = require('../services/payouts');
@@ -447,9 +447,7 @@ const getSessions = async (req, res) => {
       const commission = rowCounts(session, history.get(session.id)) ? history.get(session.id) : null;
       const psychologist = psychologistById.get(session.psychologist_id);
       const client = clientById.get(session.client_id);
-      const recorded = Number(commission?.commission_amount) || 0;
-      // An old row can give Koott more than the whole amount: it gets the amount, as on every screen.
-      const koott = Number(commission?.session_amount) > 0 ? Math.min(recorded, Number(commission.session_amount)) : recorded;
+      const koott = koottShare(commission) ?? 0;
       return {
         ...session,
         booking_created_at: getSessionBookingCreatedAtIso(session),

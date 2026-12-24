@@ -1,0 +1,257 @@
+/**
+ * The database copy (story 2.1): what can be seen without a database. Everything a real Postgres
+ * must show is in deploy/local-aws/proveCopy.js.
+ */
+const fs = require('fs');
+const path = require('path');
+const { readTransactions, lsnNumber, lsnText } = require('../scripts/database-copy/changes');
+const { troubles, rowOf } = require('../scripts/database-copy/clash');
+const { words, exitCode } = require('../scripts/database-copy/words');
+const { problems, connectionText, safeError, TABLES, PRODUCTION_COLUMNS } = require('../scripts/database-copy/sides');
+const { PAIRS, owned, steps } = require('../scripts/database-copy/fillIn');
+const { NEW_COLUMNS, newColumnProblems } = require('../scripts/production-upgrade/newColumns');
+const { loadProduction } = require('../scripts/production-upgrade/structure');
+const { run, COMMANDS } = require('../scripts/database-copy/copy');
+const { QUIET, ELSEWHERE, kindOf } = require('../deploy/local-aws/quietTriggers');
+
+const MIGRATIONS = path.join(__dirname, '..', 'supabase', 'migrations');
+const EMAIL = 'someone@example.invalid';
+const ID = '3316dedc-26a1-576e-8f34-9dfde4df58c6';
+
+// ── pgoutput, version 1, as the server sends it ──────────────────────────────────────────────
+const n = (size, value) => { const b = Buffer.alloc(size); if (size === 8) b.writeBigUInt64BE(BigInt(value)); else b.writeUIntBE(value, 0, size); return b; };
+const text = (s) => Buffer.from(`${s}\0`);
+const tuple = (...values) => Buffer.concat([n(2, values.length), ...values.map((v) => (v === null ? Buffer.from('n') : v === undefined ? Buffer.from('u') : Buffer.concat([Buffer.from('t'), n(4, Buffer.byteLength(v)), Buffer.from(v)])))]);
+const begin = (lsn) => Buffer.concat([Buffer.from('B'), n(8, lsnNumber(lsn)), n(8, 0), n(4, 7)]);
+const relation = (id, table, columns) => Buffer.concat([Buffer.from('R'), n(4, id), text('public'), text(table), Buffer.from('d'), n(2, columns.length), ...columns.flatMap((c, i) => [n(1, i === 0 ? 1 : 0), text(c), n(4, 25), n(4, 0xffffffff)])]);
+const row = (what, id, ...parts) => Buffer.concat([Buffer.from(what), n(4, id), ...parts.map((p) => (typeof p === 'string' ? Buffer.from(p) : p))]);
+
+describe('what waits in the slot', () => {
+  const read = readTransactions([
+    begin('0/1A2B3C'), relation(9, 'users', ['id', 'email']),
+    row('I', 9, 'N', tuple(ID, EMAIL)), row('U', 9, 'N', tuple(ID, undefined)), row('U', 9, 'K', tuple('old-id', null), 'N', tuple('new-id', null)),
+    row('D', 9, 'K', tuple(ID, null)), Buffer.concat([Buffer.from('T'), n(4, 1), n(1, 0), n(4, 9)]), Buffer.from('C'),
+    begin('1/0'), row('I', 9, 'N', tuple('b', 'x')),
+  ]);
+
+  it('is read transaction by transaction, with each row\'s table and id', () => {
+    expect(read.map((t) => [t.lsn, t.changes.map((c) => `${c.does} ${c.table} ${c.id}`)])).toEqual([
+      ['0/1A2B3C', [`added users ${ID}`, `changed users ${ID}`, 'deleted users old-id', 'changed users new-id', `deleted users ${ID}`, 'emptied users *']],
+      ['1/0', ['added users b']],
+    ]);
+  });
+
+  it('a value Postgres left out as unchanged is not taken for empty', () => {
+    expect(read[0].changes[1].row).toEqual({ id: ID });
+  });
+
+  it('positions in the log keep their value both ways', () => {
+    for (const lsn of ['0/0', '0/1A2B3C', '1F/FFFFFFFF']) expect(lsnText(lsnNumber(lsn))).toBe(lsn);
+  });
+});
+
+// ── The new server's log ─────────────────────────────────────────────────────────────────────
+const LOCAL = '2026-12-23 10:00:00.123 UTC [77] ';
+const RDS = '2026-12-23 10:00:00 UTC::@:[77]:';
+const log = (prefix, ...lines) => lines.map((l) => (l.startsWith('\t') ? l : prefix + l)).join('\n');
+const CONTEXT = 'CONTEXT:  processing remote data for replication origin "pg_16400" during message type "INSERT" for replication target relation "public.users" in transaction 801, finished at 0/1A2B3C';
+
+describe('why the copy stopped, from the log', () => {
+  it.each([['a container', LOCAL], ['RDS', RDS]])('a unique rule, with the prefix of %s', (_, prefix) => {
+    const [t] = troubles(log(prefix, 'ERROR:  duplicate key value violates unique constraint "users_email_key"', `DETAIL:  Key (email)=(${EMAIL}) already exists.`, CONTEXT));
+    expect(t).toMatchObject({ kind: 'rule', rule: 'users_email_key', table: 'users', lsn: '0/1A2B3C', does: 'INSERT', first: false });
+  });
+
+  it('a value that does not fit names its column, also when the value has two lines', () => {
+    const [t] = troubles(log(LOCAL, 'ERROR:  invalid input syntax for type time: "half', '\tpast nine"', CONTEXT.replace('" in transaction', '" column "email" in transaction')));
+    expect(t).toMatchObject({ kind: 'value', table: 'users', column: 'email', key: { columns: ['email'], text: 'half\npast nine' } });
+  });
+
+  it('a new column of the old side is named', () => {
+    const [t] = troubles(log(LOCAL, 'ERROR:  logical replication target relation "public.users" is missing replicated columns: "nickname", "visits"', CONTEXT));
+    expect(t).toMatchObject({ kind: 'column', table: 'users', columns: ['nickname', 'visits'] });
+  });
+
+  it('a clash in the first load is known by its table', () => {
+    const [t] = troubles(log(LOCAL, 'ERROR:  invalid input syntax for type time: "evening"', 'CONTEXT:  COPY sessions, line 12, column scheduled_time: "evening"'));
+    expect(t).toMatchObject({ kind: 'value', table: 'sessions', column: 'scheduled_time', first: true, lsn: null });
+  });
+
+  it('a table that is emptied in one go, a lost slot and a cut line are told apart', () => {
+    const kind = (...lines) => troubles(log(LOCAL, ...lines)).map((t) => t.kind);
+    expect(kind('ERROR:  cannot truncate a table referenced in a foreign key constraint', CONTEXT.replace('INSERT', 'TRUNCATE'))).toEqual(['emptied']);
+    expect(kind('ERROR:  could not start WAL streaming: ERROR:  can no longer get changes from replication slot "koott_copy"')).toEqual(['lost']);
+    expect(kind('ERROR:  could not receive data from WAL stream: server closed the connection unexpectedly')).toEqual(['away']);
+  });
+
+  it('an app\'s own mistake in the same log is not the copy\'s', () => {
+    expect(troubles(log(LOCAL, 'ERROR:  duplicate key value violates unique constraint "users_email_key"', `DETAIL:  Key (email)=(${EMAIL}) already exists.`, 'STATEMENT:  insert into users (email) values ($1)'))).toEqual([]);
+    expect(troubles(log(LOCAL, 'FATAL:  password authentication failed for user "koott_owner"'))).toEqual([]);
+  });
+
+  it('the row is found by the value, among several of one transaction, and not guessed without it', async () => {
+    const transaction = { changes: [{ does: 'added', table: 'users', id: 'a', row: { email: 'other' } }, { does: 'added', table: 'users', id: 'b', row: { email: EMAIL } }, { does: 'added', table: 'clients', id: 'c', row: {} }] };
+    const trouble = { kind: 'rule', table: 'users', does: 'INSERT', key: { columns: ['email'], text: EMAIL } };
+    expect(await rowOf(trouble, transaction, null)).toBe('b');
+    expect(await rowOf({ ...trouble, key: undefined }, transaction, null)).toBeNull();
+  });
+});
+
+// ── What is said ─────────────────────────────────────────────────────────────────────────────
+const report = (more) => ({ state: 'healthy', held: 2048, keep: 64 * 1048576, loading: [], news: { tables: [], gone: [], goneColumns: [], columns: [] }, gate: { off: [] }, unrepaired: [], ...more });
+
+describe('status', () => {
+  const answers = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'database-copy', 'ANSWERS.md'), 'utf8');
+  const numbered = [...answers.matchAll(/^### (\d+)\. /gm)].map((m) => m[1]);
+  const CASES = {
+    healthy: [report(), 0], loading: [report({ state: 'loading', loading: ['users'] }), 3], behind: [report({ state: 'behind' }), 3],
+    'the same id': [report({ state: 'clash', trouble: { kind: 'rule', sameId: true, table: 'users', id: ID } }), 1],
+    ...Object.fromEntries(['rule', 'value', 'size', 'empty', 'check', 'column', 'table', 'emptied', 'other'].map((kind) => [`clash: ${kind}`, [report({ state: 'clash', trouble: { kind, table: 'users', id: ID } }), 1]])),
+    'by hand': [report({ state: 'stopped', byHand: true }), 1], 'no reason': [report({ state: 'stopped', trouble: null }), 1], apart: [report({ state: 'apart', missing: 'new' }), 1],
+    lost: [report({ state: 'lost' }), 1], partly: [report({ state: 'partly' }), 1],
+    'rows not repaired': [report({ unrepaired: [{ table: 'users', id: ID, does: 'added' }] }), 1],
+    'a new table': [report({ news: { tables: ['gift_cards'], gone: [], goneColumns: [], columns: [] } }), 1], 'a new column': [report({ news: { tables: [], gone: [], goneColumns: [], columns: ['users.nickname'] } }), 1],
+    'a column that is gone': [report({ news: { tables: [], gone: [], goneColumns: ['clients.location'], columns: [] } }), 1],
+    open: [report({ gate: { off: ['users'] } }), 1],
+  };
+
+  it.each(Object.entries(CASES))('%s: always how much the old side holds, and an answer that ANSWERS.md has', (name, [s, code]) => {
+    const said = words(s).join('\n');
+    expect(exitCode(s)).toBe(code);
+    expect(said).toMatch(/The old side holds 2 KB of changes for the copy/);
+    const named = [...said.matchAll(/Answer: (\d+) /g)].map((m) => m[1]);
+    expect(named.every((a) => numbered.includes(a))).toBe(true);
+    if (!['healthy', 'loading'].includes(name)) expect(named.length).toBeGreaterThan(0);
+  });
+
+  it('warns when more than half of what the old side may hold is used', () => {
+    expect(words(report({ held: 40 * 1048576 })).join(' ')).toMatch(/more than half/);
+    expect(words(report()).join(' ')).not.toMatch(/more than half/);
+  });
+
+  it('every command the answers name is one that is there', () => {
+    const named = [...answers.matchAll(/copy\.js ([a-z-]+)/g)].map((m) => m[1]);
+    expect(named.length).toBeGreaterThan(20);
+    expect(named.filter((c) => !COMMANDS[c])).toEqual([]);
+  });
+
+  it('an error of Postgres is told without what the row says', () => {
+    const err = Object.assign(new Error(`duplicate key: ${EMAIL}`), { code: '23505', severity: 'ERROR', detail: `Key (email)=(${EMAIL})`, table: 'users', constraint: 'users_email_key' });
+    expect(safeError(err)).toBe('Postgres refused it (code 23505, table users, rule users_email_key)');
+    expect(safeError(new Error(`something about ${EMAIL}`))).not.toContain(EMAIL);
+  });
+});
+
+// ── Where it may run ─────────────────────────────────────────────────────────────────────────
+const env = (more) => ({
+  KOOTT_ENV: 'local', LOCAL_SERVICE_HOSTS: 'old-link', OLD_DATABASE_URL: 'postgresql://a:b@127.0.0.1:5501/old', DATABASE_URL: 'postgresql://a:b@127.0.0.1:5502/koott',
+  COPY_LOGIN_URL: 'postgresql://koott_copy:made-up-password-1@old-link:5432/old', ...more,
+});
+const ALL = ['OLD_DATABASE_URL', 'DATABASE_URL', 'COPY_LOGIN_URL'];
+
+describe('where a command may run', () => {
+  it('two databases on this machine are taken', () => expect(problems({ env: env(), needs: ALL })).toEqual([]));
+
+  it.each([
+    ['production without the approval', { KOOTT_ENV: 'production' }, /--allow-production/],
+    ['the same database twice', { DATABASE_URL: 'postgresql://a:b@127.0.0.1:5501/old' }, /same database/],
+    ['another login than the copy\'s', { COPY_LOGIN_URL: 'postgresql://postgres:made-up-password-1@old-link:5432/old' }, /must use the login koott_copy/],
+    ['a short password', { COPY_LOGIN_URL: 'postgresql://koott_copy:short@old-link:5432/old' }, /16 or more/],
+    ['no address', { OLD_DATABASE_URL: '' }, /OLD_DATABASE_URL is not set/],
+  ])('refused: %s', (_, change, why) => {
+    const said = problems({ env: env(change), needs: ALL }).join('\n');
+    expect(said).toMatch(why);
+    expect(said).not.toMatch(/made-up-password-1/);
+  });
+
+  it('the copy itself never reads past row security in silence', () => {
+    expect(connectionText(env().COPY_LOGIN_URL)).toContain("options='-c row_security=off'");
+    expect(connectionText("postgresql://koott_copy:it's%5Cmade-up-pass@old-link:5432/old")).toContain("password='it\\'s\\\\made-up-pass'");
+  });
+
+  it('an unknown command, argument or name does nothing', async () => {
+    class Never { constructor() { throw new Error('connected'); } }
+    for (const argv of [[], ['toString'], ['stop', '--yes'], ['stop', 'users'], ['repair', 'a', 'b', 'c']]) {
+      expect(await run({ argv, env: env(), out: () => {}, Client: Never })).toBe(2);
+    }
+  });
+});
+
+// ── What must be kept up when somebody adds to the structure ─────────────────────────────────
+describe('later changes', () => {
+  const files = fs.readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql'));
+  const sql = files.map((f) => fs.readFileSync(path.join(MIGRATIONS, f), 'utf8').replace(/--.*$/gm, '')).join('\n');
+
+  it('every trigger the migrations make is proven quiet, by name (deploy/local-aws/quietTriggers.js)', () => {
+    const made = [...sql.matchAll(/create\s+(?:or\s+replace\s+)?(?:constraint\s+)?trigger\s+"?([a-z0-9_%$]+)"?/gi)].map((m) => m[1]).filter(Boolean);
+    expect(made.length).toBeGreaterThan(5);
+    // A name that is only %I would hide what is made; trg_%1$s_updated_at says it well enough.
+    expect(made).not.toContain('%I');
+    expect([...new Set(made)].filter((name) => !QUIET[kindOf(name)] && !ELSEWHERE.includes(name))).toEqual([]);
+  });
+
+  it('no trigger is made to run for copied rows too', () => {
+    expect(sql).not.toMatch(/enable\s+(always|replica)\s+trigger/i);
+  });
+
+  it('every pair of columns that hold one value is filled in, or production owns both', () => {
+    expect(PAIRS.length).toBeGreaterThan(8);
+    expect(PAIRS.filter(owned).map((p) => `${p.table}.${p.to}`).sort()).toEqual(['audit_logs.ip_address', 'expenses.date', 'expenses.description', 'payments.razorpay_order_id']);
+    expect(PAIRS.every((p) => TABLES.includes(p.table) && PRODUCTION_COLUMNS[p.table].includes(p.from))).toBe(true);
+    expect(PAIRS.some((p) => p.table === 'payments' && p.to === 'razorpay_payment_id' && !owned(p))).toBe(true);
+  });
+
+  // Every column the migrations give a copied table and production lacks: { 'clients.gender': default }.
+  const added = {};
+  const sqlBare = sql.replace(/\n\s*check \([^\n]*\)/g, '');
+  const note = (table, column, rest) => {
+    if (!PRODUCTION_COLUMNS[table] || !TABLES.includes(table) || PRODUCTION_COLUMNS[table].includes(column)) return;
+    const [, value] = /\bdefault\s+('[^']*'(?:::[a-z[\]]+)?|[a-z_]+\(\)|[\w.]+)/i.exec(rest) || [];
+    added[`${table}.${column}`] ??= value === "'{}'" ? "'{}'::text[]" : value;
+  };
+  for (const m of sqlBare.matchAll(/create table (?:if not exists )?(?:public\.)?"?([a-z_]+)"?\s*\(([\s\S]*?)\n\s*\);/gi)) {
+    m[2].split('\n').forEach((line) => { const c = /^\s*"?([a-z_0-9]+)"?\s+([a-z].*)$/i.exec(line); if (c && !/^(primary|unique|constraint|foreign|check|references|on)$/i.test(c[1])) note(m[1], c[1], c[2]); });
+  }
+  for (const m of sqlBare.matchAll(/alter table (?:only )?(?:if exists )?(?:public\.)?"?([a-z_]+)"?([^;]*);/gi)) {
+    for (const c of m[2].matchAll(/add column (?:if not exists )?"?([a-z_0-9]+)"?([^\n]*)/gi)) note(m[1], c[1], c[2]);
+    for (const c of m[2].matchAll(/alter column "?([a-z_0-9]+)"? set default ([^\n;]*)/gi)) if (`${m[1]}.${c[1]}` in added) added[`${m[1]}.${c[1]}`] = c[2];
+  }
+  const names = Object.keys(added);
+  const defaults = Object.fromEntries(Object.entries(added).filter(([, v]) => v !== undefined));
+
+  it('every column only the new structure has says what an old row has there (newColumns.js)', () => {
+    expect(names.length).toBeGreaterThan(150);
+    expect(newColumnProblems(names, defaults)).toEqual([]);
+  });
+
+  it('a new column without an answer, and a default nobody thought of, are named', () => {
+    expect(newColumnProblems([...names, 'clients.nickname'], defaults).join()).toMatch(/clients\.nickname is only in the new structure and has no answer/);
+    expect(newColumnProblems(names, { ...defaults, 'monthly_finance_dashboard.refund_total': '0' }).join()).toMatch(/refund_total is said to stay empty, and every copied row would get 0/);
+    expect(newColumnProblems(names, { ...defaults, 'client_packages.purchased_at': 'now()' }).join()).toMatch(/purchased_at would hold the moment of the copy/);
+    expect(newColumnProblems(names, { ...defaults, 'clients.time_zone': "'Asia/Kolkata'::text" }).join()).toMatch(/time_zone is said to stay empty/);
+    expect(newColumnProblems(names, { ...defaults, 'payments.payment_channel': "'direct'::text" }).join()).toMatch(/payment_channel is to be filled, but every copied row gets/);
+    expect(newColumnProblems(names.filter((n) => n !== 'users.name'), defaults).join()).toMatch(/answers for users\.name/);
+  });
+
+  it('fill-in fills exactly the columns that say so', () => {
+    // These come from the saved live pages or from 0054's statement, not from one of the steps.
+    const elsewhere = ['qualifications', 'slug', 'seo_title', 'seo_description', 'shown_on_site'].map((c) => `psychologists.${c}`);
+    const written = steps({ last: true }).flatMap((s) => [...s.set.matchAll(/(?:^|, )"?([a-z_]+)"? = /g)].map((m) => `${s.table}.${m[1]}`));
+    const filled = Object.keys(NEW_COLUMNS).filter((c) => NEW_COLUMNS[c].answer === 'filled');
+    expect([...new Set([...written, ...elsewhere])].sort()).toEqual(filled.sort());
+  });
+
+  it('a purchase\'s day can come from created_at, because production never leaves that empty', () => {
+    const { tables } = loadProduction();
+    expect(tables.find((t) => t.name === 'client_packages').columns).toContain('created_at timestamp with time zone not null');
+  });
+
+  it('no step writes a column production owns, or where a value is', () => {
+    for (const s of steps({ last: true })) {
+      for (const [, column] of s.set.matchAll(/(?:^|, )"?([a-z_]+)"? = /g)) {
+        expect(PRODUCTION_COLUMNS[s.table]).not.toContain(column);
+        if (column !== 'gateway_fee') expect(s.where).toMatch(new RegExp(`"?${column}"? is null`));
+      }
+    }
+  });
+});

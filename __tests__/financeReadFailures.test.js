@@ -128,13 +128,25 @@ describe('the stored month', () => {
       expect(october()).toEqual([stored]);
     });
 
+  const FIGURES = ['net_profit', 'total_expenses', 'pending_payout', 'payout_received', 'pending_sessions', 'completed_sessions', 'rescheduled_sessions', 'reschedule_requested_sessions', 'no_show_sessions', 'upcoming_sessions', 'active_doctors', 'total_company_commission', 'total_doctor_wallet', 'refund_total'];
+  const locked = { ...stored, ...Object.fromEntries(FIGURES.map((k) => [k, 0])), snapshot_locked: true };
+
   test('a locked month is never written, and is what the dashboard shows', async () => {
-    db.table('monthly_finance_dashboard').push({ ...stored, snapshot_locked: true });
+    db.table('monthly_finance_dashboard').push({ ...locked });
     await snapshots.generateMonthlySnapshot(2026, 10);
     const { data } = await SCREENS.dashboard();
     await settle();
-    expect(data.summary).toMatchObject({ total_revenue: 123, total_sessions: 4 });
-    expect(october()).toEqual([{ ...stored, snapshot_locked: true }]);
+    expect(data.summary).toMatchObject({ total_revenue: 123, total_sessions: 4, refund_total: 0 });
+    expect(october()).toEqual([locked]);
+  });
+
+  // The old system has no refund total, and nothing wrote its shares and payouts: they stand at 0.
+  test.each([true, false])('a month from the old system is worked out, locked (%s) or not, and never shown as zero', async (isLocked) => {
+    db.table('monthly_finance_dashboard').push({ ...locked, refund_total: null, snapshot_locked: isLocked });
+    const { data } = await SCREENS.dashboard();
+    await settle();
+    expect(data.summary).toMatchObject({ total_revenue: 1400000, total_company_commission: 560000, total_doctor_wallet: 840000, payout: 840000, refund_total: 0 });
+    if (isLocked) expect(october()).toEqual([{ ...locked, refund_total: null }]);
   });
 
   test('otherwise it holds the month\'s figures, once', async () => {
