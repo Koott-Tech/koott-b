@@ -30,13 +30,12 @@ const LIMITS = {
   database: 15 * 60 * SECOND,
   stop: 45 * SECOND, // it gets 30 to finish what it had begun
   healthy: 90 * SECOND,
+  backHealthy: 60 * SECOND, // going back has 5 minutes for all of it: stop 45, API 60, site 45 + 60, jobs 60
   pages: 90 * SECOND,
   watch: 90 * SECOND, // longer than the minute after which a bad version may fall over
   poll: SECOND,
   watchPoll: 5 * SECOND,
 };
-/** Going back has 5 minutes for all of it: stop 45, API 60, site 45 + 60, jobs 60. */
-const BACK_HEALTHY = 60 * SECOND;
 const NAMES = { api: 'the API', site: 'the site', jobs: 'the jobs process' };
 const FINISHED = ['good', 'not changed', 'went back', 'waiting for a decision', 'nothing runs'];
 
@@ -205,7 +204,7 @@ function createSteps({ target, records, turn, say, now = Date.now, sleep = sleep
       const found = await target.running(app);
       // Never touched by this release: it goes on as it is.
       const untouched = found && found.alive && found.release !== r.id;
-      if (!untouched) await launch(r, app, r.previous.images, label, BACK_HEALTHY);
+      if (!untouched) await launch(r, app, r.previous.images, label, limits.backHealthy);
     };
     const stopNew = (apps) => Promise.all(apps.map(async (app) => { if (!isFrom(await target.running(app), label) && ((await target.running(app)) || {}).release === r.id) await halt(app); }));
 

@@ -81,15 +81,38 @@ async function settingProblems(target, siteRepo) {
   const [api, site] = [await target.settings('api'), await target.settings('site')];
   const say = (app, found) => found.map((p) => `Setting ${p.name} of ${app}: ${p.problem}.`);
   if (target.environment === 'local') return { api, site, problems: say('koott-b', env.check(api)), notices: [] };
+  // A secret that may not be read yet counts as there. Its value is checked after the approval, before any change.
+  const read = (values) => (p) => !target.hides?.(values[p.name]);
+  const hidden = [api, site].some((values) => Object.values(values).some((v) => target.hides?.(v)));
   const list = await import(require('url').pathToFileURL(path.join(siteRepo, 'deploy/release/settings.mjs')));
+  const built = target.buildSettings?.();
+  const known = built && Object.fromEntries(list.SETTINGS.filter((s) => s.when === 'build').map((s) => [s.name, built[s.name] || '']));
   return {
-    api, site, notices: settingsOf.notices(target.environment, api).map((n) => n.notice),
+    api, site, siteBuild: known || null,
+    notices: [
+      ...settingsOf.notices(target.environment, api).map((n) => `${n.name}: ${n.notice}`),
+      ...(hidden ? ['Before the approval nobody can read the secrets, also not this page. It only knows that they are there. After the approval their values are checked first, and if one is wrong, nothing is changed.'] : []),
+    ],
     problems: [
-      ...say('koott-b', settingsOf.problems(target.environment, api)), ...say('the site', list.problems(target.environment, 'run', site)),
-      ...say('the site', settingsOf.pairProblems(api, list.SETTINGS.filter((s) => s.when === 'run'), site)),
+      ...say('koott-b', settingsOf.problems(target.environment, api).filter(read(api))), ...say('the site', list.problems(target.environment, 'run', site).filter(read(site))),
+      ...say('the site', settingsOf.pairProblems(api, list.SETTINGS.filter((s) => s.when === 'run'), site).filter(read(site))),
+      ...(known ? say("the site's build", [...list.problems(target.environment, 'build', known), ...settingsOf.pairProblems(api, list.SETTINGS.filter((s) => s.when === 'build'), known).filter(read(api))]) : []),
     ],
   };
 }
+
+// ── What the database has ────────────────────────────────────────────────────────
+/** The changes the database itself names, or null when it did not answer. Asked with the image that runs. */
+async function appliedNow(target, image) {
+  const { out } = await target.task(image, ['node', 'scripts/migrate.js', '--status', ...(target.environment === 'production' ? ['--allow-production'] : [])]);
+  return /^\d+ recorded, \d+ pending/m.test(out) ? new Set([...out.matchAll(/^(?:applied|replaced|CHANGED|MISSING)\s+(\S+\.sql)/gm)].map((m) => m[1])) : null;
+}
+/** The same from the records: a release whose database step was done took all changes of its commit. */
+function appliedByRecords(history, git) {
+  return new Set(history.filter((r) => (r.steps || []).some((s) => s.step === 'The database changes' && s.seconds !== undefined))
+    .flatMap((r) => (git.commit(r.images.api.commit) ? git.files(r.images.api.commit, MIGRATIONS) : [])).map((f) => path.basename(f)));
+}
+const waitingOf = (git, commit, applied) => git.files(commit, MIGRATIONS).filter((f) => f.endsWith('.sql') && !(applied && applied.has(path.basename(f))));
 
 // ── plan ─────────────────────────────────────────────────────────────────────────
 /** Steps 1 and 2. Reads everything, changes nothing, and names all that is missing at once. */
@@ -110,7 +133,7 @@ async function plan({ target, records, apiRepo, siteRepo, api, site, notOnStagin
     said[app] = checks.said;
     if (checks.ok === false) problems.push(`The checks of ${commit.slice(0, 7)} in ${repo} are not green: ${checks.said}.`);
   }
-  const { previous, stopped, problems: hand = [] } = await whatRuns(target, records);
+  const { previous, stopped, history, problems: hand = [] } = await whatRuns(target, records);
   problems.push(...hand);
   const settings = await settingProblems(target, siteRepo);
   problems.push(...settings.problems);
@@ -124,15 +147,12 @@ async function plan({ target, records, apiRepo, siteRepo, api, site, notOnStagin
   }
 
   // The database changes. Without a koott-b that ran here before, nothing can be asked inside the network.
-  const sql = git.api.files(commits.api, MIGRATIONS).filter((f) => f.endsWith('.sql'));
   let applied = null;
   if (previous) {
-    const { out } = await target.task(previous.images.api, ['node', 'scripts/migrate.js', '--status', ...(target.environment === 'production' ? ['--allow-production'] : [])]);
-    const rows = [...out.matchAll(/^(?:applied|replaced|CHANGED|MISSING)\s+(\S+\.sql)/gm)].map((m) => m[1]);
-    if (/^\d+ recorded, \d+ pending/m.test(out)) applied = new Set(rows);
-    else problems.push('The database did not say which changes it has.');
+    applied = target.databaseFromRecords ? appliedByRecords(history, git.api) : await appliedNow(target, previous.images.api);
+    if (!applied) problems.push('The database did not say which changes it has.');
   }
-  const waiting = sql.filter((f) => !applied || !applied.has(path.basename(f))).map((f) => ({ name: path.basename(f, '.sql'), sql: git.api.read(commits.api, f) }));
+  const waiting = waitingOf(git.api, commits.api, applied).map((f) => ({ name: path.basename(f, '.sql'), sql: git.api.read(commits.api, f) }));
 
   // The notes: those added since the version that runs, and those that name a waiting change.
   const files = git.api.files(commits.api, notesOf.FOLDER).filter((f) => f.endsWith('.json'));
@@ -171,6 +191,8 @@ async function plan({ target, records, apiRepo, siteRepo, api, site, notOnStagin
 
   const running = { api: previous && await target.runningSettings('api'), site: previous && await target.runningSettings('site') };
   const differ = ['api', 'site'].flatMap((app) => (running[app] ? settingsOf.differences(running[app], settings[app]).map((d) => ({ ...d, app })) : []));
+  const builtBefore = previous && settings.siteBuild && history.find((r) => r.id === previous.release)?.siteBuild;
+  if (builtBefore) differ.push(...settingsOf.differences(builtBefore, settings.siteBuild).map((d) => ({ ...d, app: 'site' })));
   return {
     problems: [...new Set(problems)],
     environment: target.environment,
@@ -190,6 +212,7 @@ async function plan({ target, records, apiRepo, siteRepo, api, site, notOnStagin
     back: meaning.back.safe && stopped ? stopped.back : meaning.back,
     notes: inForce.map((n) => n.note),
     differ,
+    siteBuild: settings.siteBuild || null,
     notices: settings.notices,
   };
 }
@@ -237,7 +260,7 @@ function newRelease(p, { kind, approvedBy, now }) {
   return {
     id: `${at.slice(0, 19).replace(/[-:]/g, '').replace('T', '-')}-${p.images.api.commit.slice(0, 7)}-${p.images.site.commit.slice(0, 7)}`,
     kind, environment: p.environment, approvedBy, startedAt: at, state: 'running', images: p.images, previous: p.previous, migrations: p.migrations || [], ask: p.ask || null,
-    order: p.order || 'api first', pause: Boolean(p.pause), back: p.back, said: p.said, steps: [],
+    order: p.order || 'api first', pause: Boolean(p.pause), back: p.back, said: p.said, siteBuild: p.siteBuild || null, steps: [],
   };
 }
 
@@ -254,7 +277,7 @@ async function begin(ctx, r, turnNumber) {
 }
 
 async function run(ctx, p, approvedBy) {
-  const { target, records, now, siteRepo } = ctx;
+  const { target, records, now, apiRepo, siteRepo } = ctx;
   if (p.environment !== target.environment) throw new Refused(`This plan is for ${p.environment}, not for ${target.environment}.`);
   if (p.problems.length || !p.images) throw new Refused('This plan is not ready to run: it has problems, or its images were not built.');
   await nobodyElse(records);
@@ -264,6 +287,13 @@ async function run(ctx, p, approvedBy) {
   if (p.previous) await hasImages(target, p.previous.images);
   const wrong = [...(await target.ready()), ...((await whatRuns(target, records)).problems || []), ...(await settingProblems(target, siteRepo)).problems];
   if (wrong.length) throw new Refused(`Something changed since the plan:\n${wrong.map((w) => `- ${w}`).join('\n')}`);
+  // What was approved is what goes in: the database itself is asked, now that it may be.
+  if (target.databaseFromRecords && p.previous) {
+    const applied = await appliedNow(target, p.previous.images.api);
+    if (!applied) throw new Refused('The database did not say which changes it has.');
+    const more = waitingOf(gitOf(apiRepo), p.commits.api, applied).map((f) => path.basename(f, '.sql')).filter((m) => !p.migrations.includes(m));
+    if (more.length) throw new Refused(`The database lacks changes that were not on the page: ${more.join(', ')}. Make a new plan.`);
+  }
   return begin(ctx, newRelease(p, { kind: 'release', approvedBy, now }), p.turn);
 }
 
@@ -291,12 +321,13 @@ async function back(ctx, { to, approvedBy, decidedBy }) {
   if (!approvedBy) { say('Nothing was changed. To do it: the same command with --approved-by <name>.'); return null; }
   const p = {
     environment: target.environment, images: chosen.images, said: decidedBy ? { decidedBy } : {},
-    previous: stopped ? null : current, back: { safe: true },
+    previous: stopped ? null : current, back: { safe: true }, siteBuild: chosen.siteBuild,
   };
   // From a stopped pair there is nothing safe to return to: if this fails too, all stays stopped.
   return begin(ctx, newRelease(p, { kind: 'back', approvedBy, now }), (await records.lastTurn()).n);
 }
 
+/** Without a name of who approves it only says what it would do. */
 async function finish(ctx, { approvedBy, undo }) {
   const { target, records, say, now, sleep } = ctx;
   const missing = await target.ready();
@@ -305,6 +336,10 @@ async function finish(ctx, { approvedBy, undo }) {
   if (!open) { say('Every release here has ended. There is nothing to finish.'); return null; }
   if (open.alive) throw new Refused(`The release ${open.id} may still be running: it gave a sign of life less than two minutes ago.`);
   const r = await records.release(open.id);
+  if (!approvedBy) {
+    say(`The release ${r.id} stopped at: ${r.step || 'its beginning'}. ${undo ? 'It would be undone.' : 'It would go on from there.'} Nothing was changed. To do it: the same command with --approved-by <name>.`);
+    return null;
+  }
   const turn = await records.take(open.id, open.turn);
   r.finishedBy = [...(r.finishedBy || []), approvedBy];
   say(`The release ${r.id} stopped at: ${r.step || 'its beginning'}. ${undo ? 'It is undone.' : 'It goes on from there.'}`);
@@ -333,7 +368,7 @@ async function main(argv, { say = (line) => console.log(mask(line)), open = open
     } });
     if (!['plan', 'build', 'run', 'back', 'finish'].includes(what) || more.length) throw new Refused('Say what to do: plan, build, run, back or finish.');
     const approvedBy = (v['approved-by'] || '').trim();
-    if (['run', 'finish'].includes(what) && !approvedBy) throw new Refused('Say who approved it: --approved-by <name>.');
+    if (what === 'run' && !approvedBy) throw new Refused('Say who approved it: --approved-by <name>.');
     const apiRepo = path.resolve(v['api-repo'] || ROOT);
     const siteRepo = path.resolve(v['site-repo'] || path.join(ROOT, '../koott-f'));
     const target = open(v.target, { approvedBy: ['run', 'back', 'finish'].includes(what) ? approvedBy : '', stack: v.stack, apiRepo, siteRepo });

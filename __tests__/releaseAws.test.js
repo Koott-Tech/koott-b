@@ -1,0 +1,291 @@
+/** @jest-environment node */
+/**
+ * Story 9.2: releasing to AWS, against a made-up AWS (support/awsWorld.cjs). Nothing here can reach the
+ * real one: the calls are answered in this process, and the only test that starts the `aws` command
+ * puts a stand-in first in PATH and takes every key, profile and file of the real one away.
+ */
+const fs = require('fs');
+const https = require('https');
+const os = require('os');
+const path = require('path');
+const { execFileSync } = require('child_process');
+const { run, back, finish, plan } = require('../deploy/release/release');
+const { records, masked } = require('../deploy/release/record');
+const { METHODS, openTarget } = require('../deploy/release/targets');
+const awsTarget = require('../deploy/release/targets/aws');
+const { createAws, ACCOUNT } = require('./support/awsWorld.cjs');
+
+const B = 'b'.repeat(40); const A = 'a'.repeat(40);
+const OLD_ENV = process.env;
+let dir;
+beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'koott-aws-'));
+  process.env = { ...OLD_ENV, GITHUB_ACTIONS: 'true', AWS_CONFIG_FILE: '/dev/null', AWS_SHARED_CREDENTIALS_FILE: '/dev/null', AWS_EC2_METADATA_DISABLED: 'true' };
+  ['AWS_PROFILE', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN'].forEach((k) => delete process.env[k]);
+});
+afterEach(() => { process.env = OLD_ENV; fs.rmSync(dir, { recursive: true, force: true }); });
+
+/** One small repository that stands for both, with a settings list for the site that asks for nothing. */
+function repository() {
+  const git = (...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  fs.mkdirSync(path.join(dir, 'deploy/release/notes'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'supabase/migrations'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'deploy/release/settings.mjs'), 'export const SETTINGS = []; export const problems = () => [];');
+  git('init', '-q', '-b', 'work');
+  const commit = (name) => {
+    fs.writeFileSync(path.join(dir, `supabase/migrations/${name}.sql`), `create table t_${name} (id int);`);
+    fs.writeFileSync(path.join(dir, `deploy/release/notes/${name}.json`), JSON.stringify({ story: name, why: 'Because.', swap: 'may run side by side', backIsSafe: true, migrations: [name] }));
+    git('add', '-A'); git('commit', '-q', '-m', name);
+    return git('rev-parse', 'HEAD');
+  };
+  const first = commit('0001_a'); const second = commit('0002_b');
+  git('update-ref', 'refs/remotes/origin/hari-dev', second);
+  return { first, second };
+}
+
+const KEY = 'k'.repeat(40);
+const SETTINGS = {
+  NODE_ENV: 'production', KOOTT_ENV: 'staging', TRUST_PROXY_HOPS: '2', ERROR_TRACKING: 'on', LIVE_JOBS: 'on', EMAILS_OFF: 'off', STORAGE_MODE: 'supabase', DATABASE_API_URL: 'https://rest.staging.example', STORAGE_URL: 'https://files.staging.example', AUTH_URL: 'https://auth.staging.example',
+  FRONTEND_URL: 'https://staging.example', ALLOWED_ORIGINS: 'https://staging.example', FRONTEND_REVALIDATE_URL: 'https://staging.example/api/revalidate', SESSION_COOKIE_DOMAIN: 'staging.example', SESSION_COOKIE_NAME: 'koott_staging', GOOGLE_SIGN_IN: 'supabase',
+  GOOGLE_REDIRECT_URI: 'https://api.staging.example/a', GOOGLE_OAUTH_REDIRECT_URI: 'https://api.staging.example/b', GOOGLE_CLIENT_ID: 'id', RAZORPAY_USE_PRODUCTION: 'off', RAZORPAY_TEST_KEY_ID: 'id', EMAIL_USER: 'someone@example.com', PRODUCTION_SUPABASE_REFS: 'db.production.example',
+};
+const SECRETS = { DATABASE_API_KEY: KEY, DATABASE_URL: 'postgres://koott:pw@db.staging.example:5432/koott', STORAGE_KEY: KEY, AUTH_KEY: KEY, JWT_SECRET: KEY, CONTACT_RELAY_SECRET: KEY, KNOWN_PASSWORD_RULES: '["example"]', FRONTEND_REVALIDATE_SECRET: KEY, GOOGLE_CLIENT_SECRET: KEY, RAZORPAY_TEST_KEY_SECRET: KEY, RAZORPAY_TEST_WEBHOOK_SECRET: KEY, EMAIL_PASSWORD: KEY };
+
+function setUp(options) {
+  const w = createAws('staging', options);
+  const repo = repository();
+  Object.entries(SETTINGS).forEach(([k, v]) => w.param('api', k, v));
+  Object.entries(SECRETS).forEach(([k, v]) => w.param('api', k, v, 'SecureString'));
+  w.oneOff = (args) => (args.includes('--status') ? { code: 0, out: 'applied  0001_a.sql  (applied x)\n1 recorded, 1 pending.' } : { code: 0, out: 'ok' });
+  const images = { api: { ref: 'koott-b:new', id: 'sha256:api-new', commit: repo.second }, site: { ref: 'koott-f:new', id: 'sha256:site-new', commit: repo.second } };
+  const before = { api: { ref: 'koott-b:old', id: w.old.api, commit: repo.first }, site: { ref: 'koott-f:old', id: w.old.site, commit: repo.first } };
+  for (const i of [...Object.values(images), ...Object.values(before)]) { w.images.set(i.ref, i.id); w.commits[i.id] = i.commit; }
+  const ended = { id: '20261201-000000-old', kind: 'release', state: 'good', images: before, runningNow: before, back: { safe: true }, steps: [{ step: 'The database changes', seconds: 3 }] };
+  w.files.set(`${w.n.records}/releases/20261201-000000-old.json`, JSON.stringify(ended));
+  w.lines = [];
+  const ctx = (approvedBy) => { const target = w.target(approvedBy); return { target, records: records(target.store, { now: () => w.time, every: () => () => {} }), say: (l) => w.lines.push(l), now: () => w.time, sleep: w.sleep, apiRepo: dir, siteRepo: dir }; };
+  const planned = async () => ({ ...(await plan({ ...ctx(''), api: repo.second, site: repo.second })), images });
+  return { w, repo, ctx, planned, images, before };
+}
+
+it('has every method a target needs', () => {
+  const t = createAws().target();
+  expect(METHODS.filter((m) => typeof t[m] !== 'function')).toEqual([]);
+});
+
+describe('before anybody approved', () => {
+  it('the plan reads what it needs, starts nothing and says no secret', async () => {
+    const { w, planned } = setUp();
+    const p = await planned();
+    expect(p.problems).toEqual([]);
+    expect(p.migrations).toEqual(['0002_b']); // from the records, without asking the database
+    expect(p.notices.join()).toContain('Before the approval nobody can read the secrets');
+    expect(w.log).toEqual([]);
+    expect(w.calls.filter((c) => !/ (describe|list|get|head)-/.test(c))).toEqual([]);
+    expect(JSON.stringify(p)).not.toMatch(/kkkk|sealed|postgres:/);
+  });
+
+  it('a missing setting is named, a changed one too, with both words where people notice it', async () => {
+    const { w, planned } = setUp();
+    w.params.delete('/koott/staging/api/JWT_SECRET');
+    w.param('api', 'GOOGLE_SIGN_IN', 'direct', 'String', w.time - 1000);
+    const p = await planned();
+    expect(p.problems.join('\n')).toContain('Setting JWT_SECRET of koott-b: is missing.');
+    expect(p.differ).toContainEqual({ app: 'api', name: 'GOOGLE_SIGN_IN', change: 'changed', from: 'supabase', to: 'direct' });
+  });
+
+  it('the site\'s build settings are checked, and one that changed since the last release is on the page', async () => {
+    const { w, planned } = setUp();
+    fs.writeFileSync(path.join(dir, 'deploy/release/settings.mjs'), `export const SETTINGS = [{ name: 'NEXT_PUBLIC_GOOGLE_SIGN_IN', when: 'build', sameAs: 'GOOGLE_SIGN_IN' }, { name: 'NEXT_PUBLIC_API_URL', when: 'build' }];
+      export const problems = (environment, when, values) => (when === 'build' && !values.NEXT_PUBLIC_API_URL ? [{ name: 'NEXT_PUBLIC_API_URL', problem: 'is missing' }] : []);`);
+    process.env.SITE_BUILD_SETTINGS = JSON.stringify({ NEXT_PUBLIC_GOOGLE_SIGN_IN: 'direct', OTHER: 'x' });
+    expect((await planned()).problems).toEqual(["Setting NEXT_PUBLIC_API_URL of the site's build: is missing.", "Setting NEXT_PUBLIC_GOOGLE_SIGN_IN of the site's build: is not the same as koott-b's GOOGLE_SIGN_IN."]);
+    process.env.SITE_BUILD_SETTINGS = JSON.stringify({ NEXT_PUBLIC_GOOGLE_SIGN_IN: 'supabase', NEXT_PUBLIC_API_URL: 'https://new.example' });
+    const file = `${w.n.records}/releases/20261201-000000-old.json`;
+    w.files.set(file, JSON.stringify({ ...JSON.parse(w.files.get(file)), siteBuild: { NEXT_PUBLIC_GOOGLE_SIGN_IN: 'supabase', NEXT_PUBLIC_API_URL: 'https://old.example' } }));
+    const p = await planned();
+    expect([p.problems, p.siteBuild]).toEqual([[], { NEXT_PUBLIC_GOOGLE_SIGN_IN: 'supabase', NEXT_PUBLIC_API_URL: 'https://new.example' }]);
+    expect(p.differ).toContainEqual({ app: 'site', name: 'NEXT_PUBLIC_API_URL', change: 'changed' });
+  });
+
+  it.each([
+    ['no person is asked on GitHub', (w) => { w.github.guard = async () => ['GitHub asks nobody']; }, 'GitHub asks nobody'],
+    ['no sign-in', (w) => { w.role = null; }, 'There is no sign-in to AWS.'],
+    ['another sign-in', (w) => { w.role = 'Administrator'; }, 'somebody else than koott-staging-prepare'],
+    ['no cluster', (w) => { w.noCluster = true; }, 'a release never makes it'],
+    ['a service that lets two run', (w) => { w.services[w.n.services.api].deploymentConfiguration.maximumPercent = 200; }, 'two could run at once'],
+    ['a service that goes back alone', (w) => { w.services[w.n.services.site].deploymentConfiguration.deploymentCircuitBreaker.rollback = true; }, 'goes back by itself, alone'],
+    ['a value of the release that is not stored', (w) => { w.params.delete('/koott/staging/release/database-copy'); }, '/koott/staging/release/database-copy'],
+  ])('stops at step 1: %s', async (_, change, words) => {
+    const { w } = setUp();
+    const target = w.target();
+    change(w);
+    expect((await target.ready()).join(' ')).toContain(words);
+    expect(w.log).toEqual([]);
+  });
+
+  it('stops on a laptop before the first call to AWS', async () => {
+    delete process.env.GITHUB_ACTIONS;
+    const { w } = setUp();
+    expect((await w.target('asha').ready()).join()).toContain('runs on GitHub only');
+    expect(w.calls).toEqual([]);
+  });
+
+  it('cannot start, stop or run anything, whoever asks', async () => {
+    const t = openTarget('staging', { call: async () => { throw new Error('called'); } });
+    for (const f of [() => t.start('api', {}, 'x'), () => t.stop('api'), () => t.task({}, ['node', 'x'])]) await expect(f()).rejects.toThrow('Nobody has approved this');
+  });
+});
+
+describe('an approved release', () => {
+  it('goes through all steps, with never two of one kind and the old one STOPPED first', async () => {
+    const { w, ctx, planned, images } = setUp();
+    const r = await run(ctx('asha'), await planned(), 'asha');
+    expect([r.state, r.reason]).toEqual(['good', undefined]);
+    expect(w.broken).toEqual([]);
+    expect(w.log.filter((l) => !l.includes('--status'))).toEqual(['task scripts/migrate.js', 'task scripts/release-task.js knows t_0002_b', 'jobs wants 0', 'api wants 0', 'api wants 0', 'api wants 1', 'site wants 0', 'site wants 0', 'site wants 1', 'task scripts/release-task.js refresh', 'jobs wants 0', 'jobs wants 1']);
+    for (const app of ['api', 'jobs', 'site']) expect((await ctx('asha').target.running(app)).id).toBe(app === 'site' ? images.site.id : images.api.id);
+    // The new version gets every setting that is stored, by name; no value stands in it.
+    const made = w.definitions.get(w.services[w.n.services.api].taskDefinition).containerDefinitions[0];
+    expect(made.secrets.map((s) => s.name)).toEqual(expect.arrayContaining([...Object.keys(SETTINGS), ...Object.keys(SECRETS)]));
+    expect(JSON.stringify(made)).not.toContain(KEY);
+    // What everybody may read names no account and no image store.
+    expect([...w.files.values()].join()).not.toMatch(new RegExp(`${ACCOUNT}|amazonaws`));
+  });
+
+  it.each([
+    ['never healthy', { unhealthy: true }, 'did not become healthy'],
+    ['keeps the code of a Google sign-in in its log', { keepsCode: true }, 'keeps the one-time code'],
+  ])('puts the old three back when the new site is %s', async (_, behaves, reason) => {
+    const { w, ctx, planned, before } = setUp({ behave: { 'sha256:site-new': behaves } });
+    const r = await run(ctx('asha'), await planned(), 'asha');
+    expect(r.state).toBe('went back');
+    expect(r.reason).toContain(reason);
+    expect(w.broken).toEqual([]);
+    for (const app of ['api', 'jobs', 'site']) expect((await ctx('asha').target.running(app)).id).toBe(app === 'site' ? before.site.id : before.api.id);
+  });
+
+  it('starts no second one beside a process that does not end: the release stops', async () => {
+    const { w, ctx, planned } = setUp({ stopMs: 3600000 });
+    const r = await run(ctx('asha'), await planned(), 'asha');
+    expect(r.reason).toContain('the jobs process did not end within 150 s');
+    expect(w.broken).toEqual([]);
+    expect(w.present('api')).toHaveLength(1);
+  });
+
+  it('also when AWS leaves a stopping task out of its list', async () => {
+    const { w, ctx, planned } = setUp();
+    w.tasks.forEach((t) => { t.hidden = true; });
+    const r = await run(ctx('asha'), await planned(), 'asha');
+    expect([r.state, w.broken]).toEqual(['good', []]);
+  });
+
+  it.each([
+    ['nobody approved on GitHub', (w) => { w.approvedBy = null; }, 'GitHub does not say that asha approved'],
+    ['somebody else approved', (w) => { w.approvedBy = 'other'; }, 'GitHub does not say that asha approved'],
+    ['a secret is too short', (w) => { w.param('api', 'JWT_SECRET', 'x', 'SecureString'); }, 'JWT_SECRET of koott-b: needs 32'],
+    ['the database lacks more than the page said', (w) => { w.oneOff = () => ({ code: 0, out: '0 recorded, 2 pending.' }); }, 'not on the page: 0001_a'],
+  ])('changes nothing when %s', async (_, change, words) => {
+    const { w, ctx, planned } = setUp();
+    const p = await planned();
+    change(w);
+    await expect(run(ctx('asha'), p, 'asha')).rejects.toThrow(words);
+    expect(w.log.filter((l) => !l.includes('--status'))).toEqual([]);
+  });
+
+  it('a failing database change leaves the old version running', async () => {
+    const { w, ctx, planned } = setUp();
+    const status = w.oneOff;
+    w.oneOff = (args) => (args.length === 2 && args[1] === 'scripts/migrate.js' ? { code: 1, out: '0002_b failed' } : status(args));
+    const r = await run(ctx('asha'), await planned(), 'asha');
+    expect([r.state, r.reason]).toEqual(['not changed', expect.stringContaining('0002_b failed')]);
+    expect(w.log.filter((l) => l.includes('wants'))).toEqual([]);
+  });
+
+  it('a one-off task over its time is stopped, and seen to be gone', async () => {
+    const { w, ctx, images } = setUp();
+    w.oneOff = () => ({ code: 0, out: '', never: true });
+    expect(await ctx('asha').target.task(images.api, ['node', 'x'], { ms: 30000 })).toEqual({ code: null, out: 'it took longer than 30 s' });
+    expect(w.tasks.at(-1).stopAt).not.toBeNull();
+  });
+
+  it('goes back to an earlier release', async () => {
+    const { w, ctx, planned, before } = setUp();
+    await run(ctx('asha'), await planned(), 'asha');
+    w.time += 60000;
+    expect((await back(ctx('asha'), { to: '20261201-000000-old', approvedBy: 'asha' })).state).toBe('good');
+    expect((await ctx('asha').target.running('api')).id).toBe(before.api.id);
+    expect(w.broken).toEqual([]);
+  });
+
+  it.each([
+    ['jobs wants 0', false, 'good'], ['api wants 0', false, 'good'], ['api wants 1', false, 'good'], ['site wants 1', false, 'good'], ['jobs wants 1', false, 'good'],
+    ['api wants 1', true, 'went back'], ['site wants 0', true, 'went back'],
+  ])('a program that dies after "%s" is ended by the next one (undo: %s)', async (moment, undo, state) => {
+    const { w, ctx, planned, images, before } = setUp();
+    const p = await planned();
+    w.dieAfter = moment;
+    await run(ctx('asha'), p, 'asha').catch(() => {});
+    expect(w.dead).toBe(true);
+    Object.assign(w, { dead: false, dieAfter: null, time: w.time + 10 * 60000 });
+    // First only told, with the sign-in that can change nothing.
+    const soFfar = w.log.length;
+    expect(await finish(ctx(''), { undo })).toBeNull();
+    expect([w.log.length, w.lines.at(-1)]).toEqual([soFfar, expect.stringContaining('Nothing was changed.')]);
+    const r = await finish(ctx('asha'), { approvedBy: 'asha', undo });
+    expect([r.state, w.broken]).toEqual([state, []]);
+    const pair = undo ? before : images;
+    for (const app of ['api', 'jobs', 'site']) expect((await ctx('asha').target.running(app)).id).toBe(app === 'site' ? pair.site.id : pair.api.id);
+  });
+});
+
+describe('the records in a bucket', () => {
+  it('only the first of two gets the turn', async () => {
+    const { ctx } = setUp();
+    const { store } = ctx('asha').target;
+    expect(await Promise.all([store.create('turns/000001', { a: 1 }), store.create('turns/000001', { a: 2 })])).toEqual([true, false]);
+    expect(await store.get('turns/000001')).toEqual({ a: 1 });
+    expect([await store.get('turns/000009'), await store.list('turns')]).toEqual([null, ['000001']]);
+  });
+});
+
+describe('the images', () => {
+  it('a list of images is refused: ECS would name another fingerprint', async () => {
+    const { w, ctx } = setUp();
+    w.listed = true;
+    await expect(ctx('').target.imageId('koott-b:new')).rejects.toThrow('a list of images');
+  });
+});
+
+describe('the real command and the real way to CloudFront', () => {
+  it('the `aws` command is a stand-in here, and its refusals keep AWS\'s own word but no detail', async () => {
+    const bin = path.join(dir, 'bin');
+    fs.mkdirSync(bin);
+    const seen = path.join(dir, 'seen.json');
+    fs.writeFileSync(path.join(bin, 'aws'), `#!${process.execPath}\nconst a = process.argv.slice(2); require('fs').writeFileSync(${JSON.stringify(seen)}, JSON.stringify(a));\nif (a[1] === 'head-bucket') { console.error('An error occurred (AccessDenied) when calling the HeadBucket operation: arn:aws:iam::${ACCOUNT}:role/x'); process.exit(254); }\nconsole.log('{"ok":true}');\n`, { mode: 0o755 });
+    process.env.PATH = bin;
+    const call = awsTarget.cli('ap-south-1');
+    expect(await call('ecs', 'list-tasks', { cluster: 'x' })).toEqual({ ok: true });
+    expect(JSON.parse(fs.readFileSync(seen, 'utf8'))).toEqual(['ecs', 'list-tasks', '--cli-input-json', '{"cluster":"x"}', '--region', 'ap-south-1', '--output', 'json', '--no-cli-pager']);
+    await expect(call('s3api', 'head-bucket')).rejects.toMatchObject({ code: 'AccessDenied', message: 'AWS refused s3api head-bucket (AccessDenied)' });
+    // Without the stand-in there is none: the real one is out of reach.
+    fs.rmSync(path.join(bin, 'aws'));
+    await expect(call('sts', 'get-caller-identity')).rejects.toMatchObject({ code: 'NotInstalled' });
+  });
+
+  it('asks CloudFront\'s own name for the page of the real address', async () => {
+    const [key, cert] = [path.join(dir, 'k.pem'), path.join(dir, 'c.pem')];
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=www.koott.test', '-addext', 'subjectAltName=DNS:www.koott.test', '-keyout', key, '-out', cert], { stdio: 'ignore' });
+    const server = https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, (req, res) => res.end(`${req.headers.host} ${req.url}`));
+    await new Promise((r) => { server.listen(0, '127.0.0.1', r); });
+    const { port } = server.address();
+    const ask = (address) => awsTarget.askFront({ front: '127.0.0.1', address, where: '/health', port, ca: fs.readFileSync(cert) });
+    expect(await ask('https://www.koott.test')).toEqual({ status: 200, text: 'www.koott.test /health' });
+    expect(await ask('https://other.koott.test')).toEqual({ status: 0, text: '' }); // its certificate is for another name
+    await new Promise((r) => { server.close(r); });
+  });
+});
+
+it('a record names no account, image store or private address', () => {
+  expect(JSON.stringify(masked({ a: `${ACCOUNT}.dkr.ecr.ap-south-1.amazonaws.com/koott-b@sha256:x`, b: [`arn:aws:iam::${ACCOUNT}:role/x`, 'x.abc.ap-south-1.rds.amazonaws.com', '10.0.3.4'] }))).not.toMatch(/\d{12}|amazonaws|10\.0/);
+});

@@ -17,13 +17,12 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { execFile, execFileSync, spawnSync } = require('child_process');
-const os = require('os');
+const { execFile } = require('child_process');
 const names = require('../names');
 const { fileStore } = require('../record');
+const images = require('./images');
 
 const LABEL = 'koott.release';
-const REVISION = 'org.opencontainers.image.revision';
 const PORT = { api: 5001, site: 3000 };
 /** As the images are meant to run (Dockerfile): no writable disk, no rights, 30 seconds to stop. */
 const SAFE = ['--init', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true', '--pids-limit', '300', '--restart', 'no'];
@@ -96,21 +95,11 @@ module.exports = function local(environment, { stack: file, apiRepo, siteRepo } 
     async build(app, commit) {
       const ref = `${stack.name}/${app}:${commit.slice(0, 12)}`;
       if (!(await imageId(ref))) {
-        const failed = (what, r) => { if (r.status !== 0) throw new Error(`Building ${what} failed.`); };
-        if (app === 'api') {
-          // From the commit itself, so a changed or stray file here cannot get in.
-          const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'koott-b-image-'));
-          try {
-            execFileSync('tar', ['-x', '-C', folder], { input: execFileSync('git', ['-C', apiRepo, 'archive', commit], { maxBuffer: 1e9 }) });
-            failed('koott-b', spawnSync('docker', ['build', '--quiet', '--platform', names.platform, '--tag', ref, '--build-arg', `GIT_COMMIT=${commit}`, folder], { stdio: ['ignore', 2, 2] }));
-          } finally { fs.rmSync(folder, { recursive: true, force: true }); }
-        } else {
-          failed('the site', spawnSync(process.execPath, [path.join(siteRepo, 'deploy/release/build-image.mjs'), '--environment', 'staging', '--commit', commit, '--tag', ref, '--platform', names.platform], { stdio: ['ignore', 2, 2], env: { ...process.env, ...read().env.siteBuild } }));
-        }
+        if (app === 'api') images.buildApi({ repo: apiRepo, commit, ref });
+        else images.buildSite({ repo: siteRepo, commit, ref, environment: 'staging', values: read().env.siteBuild });
       }
       const image = JSON.parse(await must(['image', 'inspect', ref]))[0];
-      if (image.Config.Labels?.[REVISION] !== commit) throw new Error(`The image ${ref} does not say that it was made from ${commit.slice(0, 7)}.`);
-      if (`${image.Os}/${image.Architecture}` !== names.platform) throw new Error(`The image ${ref} is for ${image.Os}/${image.Architecture}, not for ${names.platform}.`);
+      images.mustBe(image, { ref, commit });
       return { ref, id: image.Id };
     },
 

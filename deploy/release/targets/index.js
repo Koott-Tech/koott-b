@@ -25,6 +25,9 @@
  *   indexed                 whether search engines may list this site: only then has it a sitemap
  *   store                   for record.js      stagingStore   staging's, for production only
  *   limits                  its own times, where they differ from steps.js
+ *   hides(value)            true for a setting that is stored but may not be read before the approval
+ *   buildSettings()         the site's build settings, or null after the approval, when the images are there
+ *   databaseFromRecords     true when the plan may not ask the database, but takes from the records what it has
  *   overlaps                true for a way of releasing that lets old and new run together. None does
  */
 const METHODS = ['ready', 'checks', 'settings', 'runningSettings', 'copyRuns', 'build', 'imageId', 'running', 'start', 'stop', 'healthy', 'ask', 'task', 'logs'];
@@ -45,7 +48,7 @@ function openTarget(environment, { approvedBy, ...options } = {}) {
     if (err.code !== 'MODULE_NOT_FOUND' || !err.message.includes(TARGETS[environment])) throw err;
     throw new Refused(`Releasing to ${environment} is not built yet.`);
   }
-  const target = make(environment, options);
+  const target = make(environment, { ...options, approvedBy });
   return approvedBy ? target : lookOnly(target);
 }
 

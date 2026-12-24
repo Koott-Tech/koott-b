@@ -1,0 +1,174 @@
+# Releases one commit of koott-b and one of koott-f together, to staging or production (story 9.2).
+# Started by hand only. Two jobs, two sign-ins to AWS:
+#   prepare   looks, builds the images and writes the page to approve. It can read no secret and can
+#             start or change nothing.
+#   release   waits for a person (the environment's required reviewer on GitHub), then does it.
+# There is no key anywhere: GitHub signs in to AWS for one run at a time. What GitHub and AWS need
+# first is in deploy/release/README.md, "Setting it up". Until then a run ends in its first job.
+# The repository is public, so every line of a log is public.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Where to
+        type: choice
+        options: [staging, production]
+      what:
+        description: What to do
+        type: choice
+        options: [release, back, finish, undo]
+      api:
+        description: 'release: the commit of koott-b'
+        type: string
+      site:
+        description: 'release: the commit of koott-f'
+        type: string
+      not_on_staging:
+        description: 'release to production of a pair that never passed on staging: the reason'
+        type: string
+      to:
+        description: 'back: which release (empty: the one before)'
+        type: string
+      decided_by:
+        description: 'back over a release that is not safe to go back over: who decided'
+        type: string
+
+permissions: {}
+
+# One at a time for each environment. A running one is never cancelled by the next.
+concurrency:
+  group: release-${{ inputs.environment }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  ENVIRONMENT: ${{ inputs.environment }}
+  WHAT: ${{ inputs.what }}
+  API: ${{ inputs.api }}
+  SITE: ${{ inputs.site }}
+  NOT_ON_STAGING: ${{ inputs.not_on_staging }}
+  TO: ${{ inputs.to }}
+  DECIDED_BY: ${{ inputs.decided_by }}
+
+jobs:
+  # Names no environment: GitHub would make a missing one by itself, without anybody to ask.
+  set-up:
+    name: Is it set up?
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Look
+        env:
+          READY: ${{ vars.RELEASES_SET_UP }}
+          REF: ${{ github.ref }}
+        run: |
+          if [[ " $READY " != *" $ENVIRONMENT "* ]]; then
+            echo "::error::Not set up yet: releases to $ENVIRONMENT wait for story 9.1. Nothing was done."
+            exit 1
+          fi
+          if [[ "$REF" != refs/heads/hari-dev ]]; then
+            echo "::error::Start it from the branch hari-dev. Nothing was done."
+            exit 1
+          fi
+
+  prepare:
+    name: Plan and images
+    needs: set-up
+    runs-on: ubuntu-24.04-arm # the processor type of the images (names.js)
+    timeout-minutes: 45
+    environment: ${{ inputs.environment }}-prepare
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    outputs:
+      plan: ${{ steps.plan.outputs.plan }}
+    steps:
+      - &koott-b
+        name: Check out koott-b
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { path: koott-b, fetch-depth: 0, persist-credentials: false }
+      - &koott-f
+        name: Check out koott-f
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { repository: '${{ github.repository_owner }}/koott-f', ref: hari-dev, path: koott-f, fetch-depth: 0, persist-credentials: false }
+      - &node
+        name: Set up Node 26
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with: { node-version: '26', package-manager-cache: false }
+      # Before the sign-in to AWS, and without the packages' own install programs.
+      - &packages
+        name: Install the packages
+        working-directory: koott-b
+        run: npm ci --omit=dev --ignore-scripts
+      - name: Sign in to AWS, to look and to store images
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE }}
+          aws-region: ap-south-1
+          mask-aws-account-id: true
+      - name: Plan
+        id: plan
+        working-directory: koott-b
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SITE_BUILD_SETTINGS: ${{ toJSON(vars) }}
+        run: |
+          release() { node deploy/release/release.js "$@" "--target=$ENVIRONMENT" --site-repo=../koott-f; }
+          out="$RUNNER_TEMP/release"
+          case "$WHAT" in
+            release)
+              release plan "--api=$API" "--site=$SITE" "--not-on-staging=$NOT_ON_STAGING" "--out=$out" || { cat "$out/page.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null; exit 1; }
+              release build "--plan=$out/plan.json"
+              cat "$out/page.md" >> "$GITHUB_STEP_SUMMARY"
+              echo "plan=$(base64 -w0 < "$out/plan.json")" >> "$GITHUB_OUTPUT"
+              ;;
+            back) release back "--to=$TO" "--decided-by=$DECIDED_BY" | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            finish) release finish | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            undo) release finish --undo | tee -a "$GITHUB_STEP_SUMMARY" ;;
+          esac
+
+  release:
+    name: The release
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 58 # the sign-in lasts an hour
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - *koott-b
+      - *koott-f
+      - *node
+      - *packages
+      - name: Sign in to AWS, to release
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE }}
+          role-duration-seconds: 3600
+          aws-region: ap-south-1
+          mask-aws-account-id: true
+      - name: Release
+        working-directory: koott-b
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PLAN: ${{ needs.prepare.outputs.plan }}
+        run: |
+          approver="$(node deploy/release/github.js approver "$ENVIRONMENT")"
+          release() { node deploy/release/release.js "$@" "--target=$ENVIRONMENT" --site-repo=../koott-f "--approved-by=$approver" | tee -a "$GITHUB_STEP_SUMMARY"; }
+          case "$WHAT" in
+            release)
+              base64 -d <<< "$PLAN" > "$RUNNER_TEMP/plan.json"
+              release run "--plan=$RUNNER_TEMP/plan.json"
+              ;;
+            back) release back "--to=$TO" "--decided-by=$DECIDED_BY" ;;
+            finish) release finish ;;
+            undo) release finish --undo ;;
+          esac

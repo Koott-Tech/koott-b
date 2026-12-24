@@ -174,7 +174,6 @@ describe('the command', () => {
   const call = (...args) => { say.length = 0; return main(args, { say: (l) => say.push(l), open: () => createWorld().target }); };
   it('runs nothing without the name of who approves, and says what is wrong in one line', async () => {
     expect(await call('run', '--target', 'local', '--plan', 'x')).toBe(1);
-    expect(await call('finish', '--target', 'local')).toBe(1);
     expect(say).toEqual(['Say who approved it: --approved-by <name>.']);
     expect(await call('go')).toBe(1);
     expect(await call('plan', '--made-up')).toBe(1);

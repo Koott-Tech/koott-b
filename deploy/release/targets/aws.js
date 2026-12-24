@@ -1,0 +1,352 @@
+/**
+ * Releases into ECS on AWS (story 9.2). Its names are proposals until story 9.1 is built (names.js).
+ * It uses the `aws` command, with the sign-in GitHub gives for one run. No key is stored anywhere.
+ *
+ * NOT PROVEN: nothing here has ever spoken to AWS. The tests answer in its place, in the form of
+ * AWS's guide. README.md lists what the first run on staging has to show.
+ *
+ * - It runs on GitHub only, where a person is asked. On a laptop it stops before the first call.
+ * - Before the approval it has another role: that one sees which secrets are stored but not what is in
+ *   them, and cannot start or change anything. What nobody approved cannot carry a secret away.
+ * - It creates no cluster, service, role or store. What is missing is named.
+ * - One task of each kind: `running` asks for each task it has seen until AWS says STOPPED. Wanting
+ *   none is not enough, because AWS no longer counts a task that is still finishing its work.
+ */
+const crypto = require('crypto');
+const fs = require('fs');
+const https = require('https');
+const os = require('os');
+const path = require('path');
+const { execFile } = require('child_process');
+const { pathToFileURL } = require('url');
+const names = require('../names');
+const images = require('./images');
+const { storedAt } = require('../settings');
+
+const SECOND = 1000;
+const LABEL = 'koott.release';
+const HIDDEN = 'hidden, version ';
+/** What a new version of a task definition is made of. The rest AWS adds by itself. */
+const DEFINITION = ['family', 'taskRoleArn', 'executionRoleArn', 'networkMode', 'containerDefinitions', 'volumes', 'placementConstraints', 'requiresCompatibilities', 'cpu', 'memory', 'runtimePlatform', 'ephemeralStorage'];
+const sleepFor = (ms) => new Promise((r) => { setTimeout(r, ms); });
+
+/** One call of the `aws` command. Its error has AWS's own word for it in `code`. */
+function cli(region) {
+  return (service, call, input = {}, more = []) => new Promise((resolve, reject) => {
+    execFile('aws', [service, call, ...more, '--cli-input-json', JSON.stringify(input), '--region', region, '--output', 'json', '--no-cli-pager'], {
+      maxBuffer: 1e8, timeout: 60 * SECOND, killSignal: 'SIGKILL', env: { ...process.env, AWS_RETRY_MODE: 'standard', AWS_MAX_ATTEMPTS: '5' },
+    }, (err, stdout, stderr) => {
+      if (!err) { resolve(stdout.trim() ? JSON.parse(stdout) : {}); return; }
+      const code = /\((\w+)\) when calling/.exec(stderr)?.[1] || (err.code === 'ENOENT' ? 'NotInstalled' : 'Failed');
+      reject(Object.assign(new Error(`AWS refused ${service} ${call} (${code})`), { code }));
+    });
+  });
+}
+const none = (...codes) => (err) => { if (codes.includes(err.code)) return null; throw err; };
+
+/** JSON files in a bucket, for record.js. create() is one step for everybody: S3 refuses the second. */
+function bucketStore(call, bucket) {
+  const key = (name) => ({ Bucket: bucket, Key: `${name}.json` });
+  const withFile = async (fn) => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'koott-record-'));
+    try { return await fn(path.join(folder, 'record.json')); } finally { fs.rmSync(folder, { recursive: true, force: true }); }
+  };
+  const write = (name, value, more = {}) => withFile((file) => {
+    fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
+    return call('s3api', 'put-object', { ...key(name), ContentType: 'application/json', ...more }, ['--body', file]);
+  });
+  return {
+    get: (name) => withFile(async (file) => ((await call('s3api', 'get-object', key(name), [file]).catch(none('NoSuchKey'))) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null)),
+    async put(name, value) { await write(name, value); },
+    create: (name, value) => write(name, value, { IfNoneMatch: '*' }).then(() => true, (err) => { if (['PreconditionFailed', 'ConditionalRequestConflict'].includes(err.code)) return false; throw err; }),
+    async list(folder) {
+      const { Contents } = await call('s3api', 'list-objects-v2', { Bucket: bucket, Prefix: `${folder}/` });
+      return (Contents || []).map((o) => o.Key).filter((k) => k.endsWith('.json')).map((k) => k.slice(folder.length + 1, -5)).sort();
+    },
+  };
+}
+
+/** Asks CloudFront's own name for a page of another name, as it will be once the address has moved. */
+function askFront({ front, address, where, port = 443, ca }) {
+  return new Promise((resolve) => {
+    const nothing = () => resolve({ status: 0, text: '' });
+    const { hostname } = new URL(address);
+    const req = https.request({ host: front, port, servername: hostname, path: where, headers: { host: hostname }, ca, agent: false, signal: AbortSignal.timeout(15 * SECOND) }, (res) => {
+      const parts = [];
+      res.on('data', (c) => parts.push(c)).on('error', nothing).on('end', () => resolve({ status: res.statusCode, text: Buffer.concat(parts).toString('utf8') }));
+    });
+    req.on('error', nothing).end();
+  });
+}
+
+module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call: given, github = require('../github'), sleep = sleepFor, now = Date.now, front = askFront } = {}) {
+  const n = names.aws(environment);
+  const call = given || cli(n.region);
+  const approved = Boolean(approvedBy);
+  const nameOf = { api: n.services.api, jobs: n.services.jobs, site: n.services.site };
+  const settingsApp = (app) => (app === 'site' ? 'site' : 'api');
+  const imageName = (app) => (app === 'site' ? n.images.site : n.images.api);
+  const last = (arn) => String(arn).split('/').at(-1);
+
+  // ── What is stored ───────────────────────────────────────────────────────────
+  async function stored(app) {
+    const at = storedAt(environment, app, '');
+    const { Parameters } = await call('ssm', 'get-parameters-by-path', { Path: at.slice(0, -1), WithDecryption: approved });
+    return (Parameters || []).map((p) => ({ ...p, name: p.Name.slice(at.length) }));
+  }
+  const readable = (p) => (p.Type === 'SecureString' && !approved ? `${HIDDEN}${p.Version}` : p.Value);
+  let kept;
+  const values = async () => { kept ||= Object.fromEntries((await stored('release')).map((p) => [p.name, p.Value])); return kept; };
+
+  // ── What runs ────────────────────────────────────────────────────────────────
+  const definitions = new Map();
+  async function definition(arn) {
+    if (!definitions.has(arn)) definitions.set(arn, (await call('ecs', 'describe-task-definition', { taskDefinition: arn })).taskDefinition);
+    return definitions.get(arn);
+  }
+  const containerOf = (d, app) => {
+    const c = d.containerDefinitions.find((x) => x.name === n.containers[app]);
+    if (!c) throw new Error(`The task definition ${d.family} has no container named ${n.containers[app]}`);
+    return c;
+  };
+  async function service(app) {
+    const { services } = await call('ecs', 'describe-services', { cluster: n.cluster, services: [nameOf[app]] });
+    const s = (services || []).find((x) => x.serviceName === nameOf[app] && x.status === 'ACTIVE');
+    if (!s) throw new Error(`AWS has no service ${nameOf[app]}`);
+    return s;
+  }
+  /** Tasks of a kind that were there once and have not been seen to end. */
+  const open = { api: new Set(), jobs: new Set(), site: new Set() };
+  async function tasksLeft(app) {
+    const lists = await Promise.all(['RUNNING', 'STOPPED'].map((desiredStatus) => call('ecs', 'list-tasks', { cluster: n.cluster, serviceName: nameOf[app], desiredStatus })));
+    const must = new Set([...open[app], ...lists[0].taskArns]);
+    const arns = [...new Set([...must, ...lists[1].taskArns])];
+    const found = [];
+    for (let i = 0; i < arns.length; i += 100) {
+      const { tasks, failures } = await call('ecs', 'describe-tasks', { cluster: n.cluster, tasks: arns.slice(i, i + 100) });
+      const lost = (failures || []).find((f) => must.has(f.arn));
+      if (lost) throw new Error(`AWS did not say whether a task of ${app} has ended`);
+      found.push(...tasks);
+    }
+    found.forEach((t) => (t.lastStatus === 'STOPPED' || t.lastStatus === 'DELETED' ? open[app].delete(t.taskArn) : open[app].add(t.taskArn)));
+    return found.filter((t) => open[app].has(t.taskArn));
+  }
+
+  async function running(app) {
+    const s = await service(app);
+    const left = await tasksLeft(app);
+    if (!left.length && s.desiredCount === 0) return null;
+    // One of another version is the one that matters: nothing may start beside it.
+    const task = left.find((t) => t.taskDefinitionArn !== s.taskDefinition) || left.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))[0];
+    const c = containerOf(await definition(task ? task.taskDefinitionArn : s.taskDefinition), app);
+    return {
+      id: c.image.split('@')[1] || c.image, release: c.dockerLabels?.[LABEL] || null,
+      alive: s.desiredCount > 0 && (!task || task.desiredStatus === 'RUNNING'), said: s.desiredCount > 0 ? task?.stoppedReason || '' : 'told to stop',
+    };
+  }
+
+  const wanted = (app, more) => call('ecs', 'update-service', { cluster: n.cluster, service: nameOf[app], ...more });
+
+  /** A new version of a task definition: another image, and every setting that is stored now. */
+  async function register(from, app, image, label) {
+    const base = await definition(from);
+    const { repositories } = await call('ecr', 'describe-repositories', { repositoryNames: [imageName(app)] });
+    const secrets = (await stored(settingsApp(app))).map((p) => ({ name: p.name, valueFrom: p.Name }));
+    const own = new Set(secrets.map((x) => x.name));
+    const mine = containerOf(base, app);
+    const changed = { ...mine, image: `${repositories[0].repositoryUri}@${image.id}`, secrets, environment: (mine.environment || []).filter((e) => !own.has(e.name)), dockerLabels: { ...mine.dockerLabels, [LABEL]: label } };
+    const next = Object.fromEntries(DEFINITION.filter((k) => base[k] !== undefined).map((k) => [k, base[k]]));
+    const { taskDefinition } = await call('ecs', 'register-task-definition', { ...next, containerDefinitions: base.containerDefinitions.map((c) => (c === mine ? changed : c)) });
+    return taskDefinition.taskDefinitionArn;
+  }
+
+  async function logOf(app, task) {
+    const { options } = containerOf(await definition(task.taskDefinitionArn), app).logConfiguration || {};
+    if (!options?.['awslogs-group']) throw new Error(`The log of ${app} is not in CloudWatch`);
+    const { events } = await call('logs', 'filter-log-events', { logGroupName: options['awslogs-group'], logStreamNames: [`${options['awslogs-stream-prefix']}/${n.containers[app]}/${last(task.taskArn)}`] }).catch(none('ResourceNotFoundException')) || {};
+    return (events || []).map((e) => e.message).join('\n');
+  }
+
+  async function imageId(ref) {
+    const [repositoryName, imageTag] = ref.split(':');
+    const found = await call('ecr', 'describe-images', { repositoryName, imageIds: [{ imageTag }] }).catch(none('ImageNotFoundException'));
+    const image = found?.imageDetails?.[0];
+    if (!image) return null;
+    // ECS names the fingerprint of what it runs. Of a list of images that would be another one than ECR names.
+    if (/index|manifest\.list/.test(image.imageManifestMediaType || '')) throw new Error(`The image ${ref} is a list of images, not one image.`);
+    return image.imageDigest;
+  }
+
+  /** In the image store, with a sign-in that lives only as long as the push. */
+  async function push(ref) {
+    const { repositories } = await call('ecr', 'describe-repositories', { repositoryNames: [ref.split(':')[0]] });
+    const uri = repositories[0].repositoryUri;
+    const { authorizationData } = await call('ecr', 'get-authorization-token');
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'koott-docker-'));
+    const docker = (...args) => new Promise((resolve, reject) => {
+      execFile('docker', args, { maxBuffer: 1e8, timeout: 10 * 60 * SECOND, env: { ...process.env, DOCKER_CONFIG: folder } }, (err) => (err ? reject(new Error(`docker ${args[0]} failed`)) : resolve()));
+    });
+    const there = `${uri}:${ref.split(':')[1]}`;
+    try {
+      fs.writeFileSync(path.join(folder, 'config.json'), JSON.stringify({ auths: { [uri.split('/')[0]]: { auth: authorizationData[0].authorizationToken } } }), { mode: 0o600 });
+      await docker('tag', ref, there);
+      await docker('push', '--quiet', there);
+    } finally { fs.rmSync(folder, { recursive: true, force: true }); }
+  }
+
+  /** Whoever calls, and whether that is the role meant for this part of a release. */
+  async function whoAmI() {
+    const who = await call('sts', 'get-caller-identity').catch(() => null);
+    if (!who) return ['There is no sign-in to AWS.'];
+    const role = approved ? n.deployRole : n.prepareRole;
+    return /:assumed-role\/([^/]+)\//.exec(who.Arn)?.[1] === role ? [] : [`This is signed in to AWS as somebody else than ${role}.`];
+  }
+
+  async function allThere() {
+    const out = [];
+    const look = async (what, fn) => { try { const said = await fn(); if (said) out.push(said); } catch (err) { out.push(`${what} cannot be read: ${err.message}.`); } };
+    const { clusters } = await call('ecs', 'describe-clusters', { clusters: [n.cluster] });
+    if (!clusters?.some((c) => c.status === 'ACTIVE')) return [`AWS has no cluster ${n.cluster}. The set-up comes first (story 9.1); a release never makes it.`];
+    for (const app of ['api', 'jobs', 'site']) {
+      await look(`The service ${nameOf[app]}`, async () => {
+        const s = await service(app);
+        const d = s.deploymentConfiguration || {};
+        if (d.minimumHealthyPercent !== 0 || d.maximumPercent !== 100 || s.availabilityZoneRebalancing === 'ENABLED' || s.desiredCount > 1) return `The service ${nameOf[app]} is set up so that two could run at once. It must be 0 and 100 percent, one task, without zone rebalancing.`;
+        if (d.deploymentCircuitBreaker?.rollback) return `The service ${nameOf[app]} goes back by itself, alone. The release does that for all three together, so its own must be off.`;
+        containerOf(await definition(s.taskDefinition), app);
+        return null;
+      });
+    }
+    await look(`The one-off task ${n.task}`, async () => { containerOf(await definition(n.task), 'task'); });
+    await look('The image stores', async () => { await call('ecr', 'describe-repositories', { repositoryNames: Object.values(n.images) }); });
+    await look('The place for the records', async () => { await call('s3api', 'head-bucket', { Bucket: n.records }); });
+    await look('The values of the release', async () => {
+      const v = await values();
+      const gone = n.values.filter((k) => !v[k]);
+      if (gone.length) return `Not stored: ${gone.map((k) => storedAt(environment, 'release', k)).join(', ')}.`;
+      return ['on', 'off'].includes(v['database-copy']) ? null : `${storedAt(environment, 'release', 'database-copy')} must be on or off.`;
+    });
+    return out;
+  }
+
+  /** The site's build settings, all public: variables of the `prepare` environment on GitHub. Only the plan has them. */
+  function buildSettings() { return approved ? null : JSON.parse(process.env.SITE_BUILD_SETTINGS || '{}'); }
+
+  const target = {
+    environment,
+    branch: `origin/${names.branch}`,
+    indexed: environment === 'production',
+    overlaps: false,
+    databaseFromRecords: true,
+    hides: (value) => String(value).startsWith(HIDDEN),
+    store: bucketStore(call, n.records),
+    stagingStore: environment === 'production' ? bucketStore(call, names.aws('staging').records) : undefined,
+    /** Not measured: a container on AWS needs longer to start and to be taken out of the load balancer than one here. */
+    limits: { stop: 150 * SECOND, healthy: 240 * SECOND, backHealthy: 150 * SECOND, poll: 3 * SECOND },
+    imageId, running, buildSettings,
+
+    async ready() {
+      if (process.env.GITHUB_ACTIONS !== 'true') return [`A release to ${environment} runs on GitHub only, where a person is asked before it goes out. There is no sign-in to AWS for it here.`];
+      const out = await github.guard(environment);
+      if (approved) {
+        const who = await github.approver(environment);
+        if (!who || who !== approvedBy) out.push(`GitHub does not say that ${approvedBy} approved this run for ${environment}.`);
+      }
+      out.push(...await whoAmI());
+      return out.length ? out : allThere();
+    },
+    checks: (app, commit) => github.checks(names.repositories[app], commit),
+    async settings(app) { return Object.fromEntries((await stored(settingsApp(app))).map((p) => [p.name, readable(p)])); },
+
+    /** As they were when the task that runs now was started: it read them then, and only then. */
+    async runningSettings(app) {
+      const [task] = (await tasksLeft(app)).filter((t) => t.desiredStatus === 'RUNNING');
+      if (!task) return null;
+      const from = new Date(task.startedAt || task.createdAt);
+      const had = (containerOf(await definition(task.taskDefinitionArn), app).secrets || []).map((x) => x.name);
+      const is = new Map((await stored(settingsApp(app))).map((p) => [p.name, p]));
+      const out = {};
+      for (const name of had) {
+        const p = is.get(name);
+        if (!p) out[name] = 'no longer stored';
+        else if (new Date(p.LastModifiedDate) <= from) out[name] = readable(p);
+        else {
+          const { Parameters } = await call('ssm', 'get-parameter-history', { Name: p.Name, WithDecryption: approved });
+          const then = (Parameters || []).filter((x) => new Date(x.LastModifiedDate) <= from).sort((a, b) => b.Version - a.Version)[0];
+          out[name] = then ? readable(then) : 'not known any more';
+        }
+      }
+      return out;
+    },
+    async copyRuns() { return (await values())['database-copy'] !== 'off'; },
+
+    async build(app, commit) {
+      // The site's image holds its build settings, so one that was built with others is another image.
+      const list = app === 'site' ? (await import(pathToFileURL(path.join(siteRepo, 'deploy/release/settings.mjs')))).SETTINGS.filter((s) => s.when === 'build') : [];
+      const values = Object.fromEntries(list.map((s) => [s.name, buildSettings()[s.name] || '']));
+      const ref = `${imageName(app)}:${app === 'site' ? `${environment}-${commit}-${crypto.createHash('sha256').update(JSON.stringify(values)).digest('hex').slice(0, 8)}` : commit}`;
+      if (!(await imageId(ref))) {
+        if (app === 'api') images.buildApi({ repo: apiRepo, commit, ref });
+        else images.buildSite({ repo: siteRepo, commit, ref, environment, values });
+        const made = await new Promise((resolve, reject) => { execFile('docker', ['image', 'inspect', ref], { maxBuffer: 1e8 }, (err, out) => (err ? reject(new Error(`The image ${ref} was not built.`)) : resolve(JSON.parse(out)[0]))); });
+        images.mustBe(made, { ref, commit });
+        await push(ref);
+      }
+      const id = await imageId(ref);
+      if (!id) throw new Error(`The image ${ref} did not arrive in the image store.`);
+      return { ref, id };
+    },
+
+    async start(app, image, release) {
+      if (await running(app)) throw new Error(`${app} was not started: one is still there`);
+      const taskDefinition = await register((await service(app)).taskDefinition, app, image, release);
+      // First the new version while none is wanted, then one. So AWS never has an old one to start.
+      await wanted(app, { taskDefinition, desiredCount: 0 });
+      await wanted(app, { desiredCount: 1 });
+    },
+    async stop(app) { await tasksLeft(app); await wanted(app, { desiredCount: 0 }); },
+
+    async healthy(app) {
+      try { return (await tasksLeft(app)).some((t) => t.desiredStatus === 'RUNNING' && t.lastStatus === 'RUNNING' && t.healthStatus === 'HEALTHY'); } catch (_) { return false; }
+    },
+    async ask(app, where) {
+      try { const v = await values(); return await front({ front: v[`${app}-front`], address: v[`${app}-address`], where }); } catch (_) { return { status: 0, text: '' }; }
+    },
+
+    async task(image, args, { ms = 120 * SECOND } = {}) {
+      const end = now() + ms;
+      const look = async (arns) => (await call('ecs', 'describe-tasks', { cluster: n.cluster, tasks: arns })).tasks;
+      const allEnded = async (arns) => { for (;;) { const tasks = await look(arns); if (tasks.length === arns.length && tasks.every((t) => t.lastStatus === 'STOPPED')) return tasks; if (now() >= end) return null; await sleep(3 * SECOND); } };
+      // One that a stopped release left behind may still be changing the database: it ends first.
+      const { taskArns } = await call('ecs', 'list-tasks', { cluster: n.cluster, family: n.task, desiredStatus: 'RUNNING' });
+      if (taskArns.length && !(await allEnded(taskArns))) return { code: null, out: 'an earlier one-off task still runs' };
+
+      const taskDefinition = await register(n.task, 'task', image, 'one-off');
+      const { networkConfiguration } = await service('api');
+      const { tasks, failures } = await call('ecs', 'run-task', {
+        cluster: n.cluster, taskDefinition, count: 1, launchType: 'FARGATE', networkConfiguration, clientToken: crypto.randomUUID(),
+        overrides: { containerOverrides: [{ name: n.containers.task, command: args }] },
+      });
+      if (!tasks?.length) return { code: null, out: `AWS did not start it (${failures?.[0]?.reason || 'no reason given'})` };
+      const ended = await allEnded([tasks[0].taskArn]);
+      if (!ended) {
+        // Until it is gone: nothing else may change the database beside it.
+        await call('ecs', 'stop-task', { cluster: n.cluster, task: tasks[0].taskArn, reason: 'over its time' });
+        for (let i = 0; i < 30 && (await look([tasks[0].taskArn]))[0]?.lastStatus !== 'STOPPED'; i += 1) await sleep(3 * SECOND);
+        return { code: null, out: `it took longer than ${ms / SECOND} s` };
+      }
+      // The log arrives a little after the end: taken when it is there and no longer grows.
+      let out = '';
+      for (let i = 0; i < 10; i += 1) { const seen = await logOf('task', ended[0]); if (seen && seen === out) break; out = seen; await sleep(2 * SECOND); }
+      return { code: ended[0].containers.find((c) => c.name === n.containers.task)?.exitCode ?? null, out: out || ended[0].stoppedReason || '' };
+    },
+    async logs(app) {
+      const [task] = (await tasksLeft(app)).filter((t) => t.desiredStatus === 'RUNNING');
+      return task ? logOf(app, task) : '';
+    },
+  };
+  return target;
+};
+module.exports.askFront = askFront;
+module.exports.bucketStore = bucketStore;
+module.exports.cli = cli;

@@ -1,8 +1,8 @@
 # Releasing koott-b and koott-f together
 
 One command brings a pair of commits, one of each repository, into an environment, checks it, and puts
-the old pair back when something is wrong (parallel AWS story 9.2). `local` (containers on a Mac) is
-built. `staging` and `production` need `targets/aws.js`, which is not there yet: the command says so.
+the old pair back when something is wrong (parallel AWS story 9.2). `local` is containers on a Mac.
+`staging` and `production` are AWS, and run on GitHub only (see "On AWS").
 
 ```
 node deploy/release/release.js plan   --target staging --api <commit> --site <commit>
@@ -16,7 +16,7 @@ node deploy/release/release.js run    --target staging --plan deploy/release/.ou
 | `build` | Builds both images, or takes those that are there, and writes their fingerprints into the plan |
 | `run` | The release. It asks nothing: the approval is the name in this call |
 | `back` | Runs an earlier good pair (`--to`, else the one before). Without `--approved-by` it only says what it would do |
-| `finish` | Ends a release whose program died. It goes on, or with `--undo` puts the old pair back |
+| `finish` | Ends a release whose program died. It goes on, or with `--undo` puts the old pair back. Without `--approved-by` it only says what it would do |
 
 Exit 0: good. 1: refused, nothing was changed. 2: the previous version runs. 3: somebody has to decide
 or act, and the last lines say who.
@@ -34,6 +34,50 @@ changes itself.
   and jobs stay stopped, and the last lines say who decides.
 - Only one release runs at a time. One that gave no sign of life for 90 seconds counts as dead, and must
   be ended with `finish` before the next one.
+
+## On AWS
+
+GitHub → koott-b → Actions → Release → Run workflow. `prepare` makes the plan, builds the images and
+writes the page. Then the run waits, and GitHub asks the reviewer. After the approval `release` does it.
+Finishing, undoing and going back are the same button with another choice.
+
+Before the approval the run has a role that can read no secret and start nothing. So the page is made
+without two things, which are checked right after the approval, before the first change:
+
+- the values of secrets (the page only knows that they are stored);
+- which changes the database has. The page takes that from the records of earlier releases. If the
+  database lacks one that was not on the page, nothing is done.
+
+### Setting it up
+
+Story 9.1 makes all of this. A release creates none of it, and names what is missing. All names are in
+`names.js`, for `<e>` = `staging` and `production`:
+
+| Where | What |
+|---|---|
+| ECS | The cluster; three services (API, jobs, site): one task, 0 and 100 percent, no zone rebalancing, circuit breaker without its own rollback, each container with a health check and its log in CloudWatch; the one-off task's definition. One container of the given name in each |
+| Image stores | One for each app. Tags that cannot change |
+| Parameter Store | `/koott/<e>/api/…` and `/koott/<e>/site/…`: the settings, secrets as SecureString. `/koott/<e>/release/…`: the five values listed in `names.js` |
+| S3 | The bucket for the records: private, versioned |
+| Role `koott-<e>-prepare` | Signs in only from koott-b's GitHub environment `<e>-prepare`. Reads the above (`ssm:GetParametersByPath` without the right to use the key), pushes images. For production also reads staging's records |
+| Role `koott-<e>-release` | Signs in only from the environment `<e>`. Reads and decrypts the settings, changes these three services, registers task definitions, runs and stops the one-off task, writes the records, passes the tasks' own roles and no others |
+| GitHub environment `<e>` | A required reviewer; the branch `hari-dev` only; the secret `AWS_ROLE` |
+| GitHub environment `<e>-prepare` | No reviewer; the branch `hari-dev` only; the secret `AWS_ROLE`; the site's build settings as variables |
+| GitHub repository | `release.yml` on the default branch, or GitHub shows no button (today that is `main`, not `hari-dev`). The variable `RELEASES_SET_UP`: `staging`, later `staging production`. Last of all: until then each run ends with "Not set up yet" |
+
+GitHub offers required reviewers on the smaller plans only while the repository is public. If koott-b
+becomes private, the next run notices that nobody is asked, and stops.
+
+### What the first run on staging has to show
+
+Nothing here ever spoke to AWS or ran on GitHub. The tests answer in their place.
+
+- The words and forms of AWS's answers, and that the two roles are enough and no more.
+- The limits in `targets/aws.js`: how long a container needs to stop and to become healthy. Until that
+  is measured, "back within 5 minutes" holds for the Mac only.
+- That GitHub waits for the reviewer, and that `github.js` reads who it was.
+- That the image store gives one image and not a list of them.
+- That a page can be asked through CloudFront's own name before the web address moves there.
 
 ## Notes
 
@@ -57,13 +101,14 @@ check over the whole folder and refuses a database change that no note names.
 
 `release.js` the commands, `steps.js` the order and the limits, `record.js` who approved what and whose
 turn it is, `notes.js` what the notes mean, `settings.js` which settings are missing, `names.js` every
-name on AWS (proposals until story 9.1), `targets/` where it goes. `targets/index.js` lists what a target
+name on AWS (proposals until story 9.1), `github.js` who approved and whether the checks are green,
+`targets/` where it goes. `targets/index.js` lists what a target
 must be able to do. `scripts/release-task.js` is the part that runs inside the network.
 
 ## Proof
 
 ```
-node --experimental-vm-modules node_modules/jest/bin/jest.js --runTestsByPath __tests__/releaseSteps.test.js __tests__/releasePlan.test.js
+node --experimental-vm-modules node_modules/jest/bin/jest.js --runTestsByPath __tests__/releaseSteps.test.js __tests__/releasePlan.test.js __tests__/releaseAws.test.js __tests__/releaseWorkflow.test.js
 node deploy/local-aws/releaseProof.js good|bad|back|killed
 ```
 
