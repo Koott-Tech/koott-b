@@ -15,7 +15,7 @@ node deploy/release/release.js run    --target staging --plan deploy/release/.ou
 | `plan` | Changes nothing. Names all that is missing at once, or writes the page to approve (`page.md`) and `plan.json` |
 | `build` | Builds both images, or takes those that are there, and writes their fingerprints into the plan |
 | `run` | The release. It asks nothing: the approval is the name in this call |
-| `back` | Runs an earlier good pair (`--to`, else the one before). Without `--approved-by` it only says what it would do |
+| `back` | The only way to an older commit: `plan` refuses one that does not hold what runs. Runs an earlier good pair (`--to`, else the one before). Without `--approved-by` it only says what it would do |
 | `finish` | Ends a release whose program died (one that had ended already is only closed). It goes on, or with `--undo` puts the old pair back. Without `--approved-by` it only says what it would do |
 
 `--decided-by` and `--not-on-staging` take a role from `names.js` (founder, tech lead, …), never a name:
@@ -108,6 +108,10 @@ Nothing here ever spoke to AWS or ran on GitHub. The tests answer in their place
 - That GitHub waits for the reviewer, and that `github.js` reads who it was.
 - That the image store gives one image and not a list of them (Docker is told so; the push was never tried).
 - That a page can be asked through CloudFront's own name before the web address moves there.
+- That an image can be pushed at all, and that Docker's own variable `BUILDX_NO_DEFAULT_ATTESTATIONS`, which
+  the site's build gets, keeps the pushed image from being a list.
+- What code of koott-f could still see. It is given no key, but on Linux a program of the same user can read
+  what its parent was started with (`/proc`). So the commit that goes out has to be one that was reviewed.
 
 ## Notes
 
