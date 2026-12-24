@@ -103,11 +103,18 @@ describe('criterion 1: `staff`, the default, never sends money by itself', () =>
     seed();
     const res = await cancel(sid);
     expect(res.status).toBe(200);
-    expect(res.body.message).toBe('Your session is cancelled.');
+    expect(res.body.message).toBe('Your session is cancelled. Once your cancellation is verified, your refund is made automatically.');
     expect(res.body.data).toEqual({ outcome: 'cancelled', refund: null, sessionId: sid });
     expect(session(sid).status).toBe('canceled');
     expect(requests()).toEqual([expect.objectContaining({ session_id: sid, payment_id: PAY, razorpay_payment_id: RZP_PAY, client_id: IDS.client, status: 'pending', amount_suggested: 1300, amount_paid: 3900, source: 'client' })]);
     Object.values(mockRzp.payments).forEach((f) => expect(f).not.toHaveBeenCalled());
+  });
+  it('paid in cash or by transfer: the client is not promised a refund that is made by itself', async () => {
+    seed();
+    const { supabaseAdmin } = require('../config/supabase');
+    await supabaseAdmin.from('payments').update({ razorpay_payment_id: null }).eq('id', PAY);
+    expect((await cancel(A1)).body.message).toBe('Your session is cancelled.');
+    expect(requests()).toHaveLength(1);
   });
   it.each(each)('staff press "Cancel & refund" on %s: the same, and the Refund button sends ₹1,300', async (_n, sid) => {
     seed();

@@ -1645,7 +1645,10 @@ const cancelSession = async (req, res) => {
     });
     if (!done.ok) return res.status(409).json(errorResponse(done.message));
     if (pack && pack.rule !== 'share') {
-      return res.json(successResponse({ outcome: 'cancelled', refund: null, sessionId: session.id }, 'Your session is cancelled.'));
+      // Staff check it, then Razorpay sends it. Not said of money that was not paid through Razorpay.
+      const refunds = pack.rule === 'staff' && pack.created && pack.request?.razorpay_payment_id;
+      return res.json(successResponse({ outcome: 'cancelled', refund: null, sessionId: session.id },
+        `Your session is cancelled.${refunds ? ' Once your cancellation is verified, your refund is made automatically.' : ''}`));
     }
 
     // 24 h or more before (or nothing paid): refund automatically.
