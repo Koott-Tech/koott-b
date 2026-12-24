@@ -4,6 +4,7 @@ const os = require('os');
 const path = require('path');
 const { execFileSync, spawnSync } = require('child_process');
 const names = require('../names');
+const { withSiteCode, smallEnv } = require('../siteCode');
 
 const REVISION = 'org.opencontainers.image.revision';
 // Its output goes to the error channel: what the release says must stay readable.
@@ -19,7 +20,7 @@ function buildApi({ repo, commit, ref }) {
 }
 
 function buildSite({ repo, commit, ref, environment, values = {} }) {
-  failed('the site', spawnSync(process.execPath, [path.join(repo, 'deploy/release/build-image.mjs'), '--environment', environment, '--commit', commit, '--tag', ref, '--platform', names.platform], { stdio: ['ignore', 2, 2], env: { ...process.env, ...values } }));
+  withSiteCode(repo, commit, (folder) => failed('the site', spawnSync(process.execPath, [path.join(folder, 'deploy/release/build-image.mjs'), '--environment', environment, '--commit', commit, '--tag', ref, '--platform', names.platform], { stdio: ['ignore', 2, 2], env: { ...smallEnv(), ...values } })));
 }
 
 /** What `docker image inspect` says fits the commit and the processor type. */

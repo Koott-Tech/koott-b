@@ -6,7 +6,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { plan, page, run, back, main } = require('../deploy/release/release');
+const release = require('../deploy/release/release');
+const { plan, page, run, back, main } = release;
 const notes = require('../deploy/release/notes');
 const { NEW_COLUMNS } = require('../scripts/production-upgrade/newColumns');
 const { mask, masked, fileStore, records, Refused } = require('../deploy/release/record');
@@ -58,7 +59,7 @@ describe('the plan', () => {
     expect(p.problems).toEqual([]);
     expect(p).toMatchObject({ migrations: ['0002_more'], ask: 'a.b', order: 'api first', stopOldFirst: true, back: { safe: false, decides: 'the founder' }, previous: { release: 'r0' } });
     const text = page(p);
-    for (const words of ['# Release to local', 'feat: more', '0002_more', 'Tell finance.', 'No refunds by hand', 'stop completely before the new ones start', 'does NOT go back by itself', 'the founder decides', 'It could refund twice.', 'Nothing more is asked']) expect(text).toContain(words);
+    for (const words of ['# Release to local', 'feat: more', '0002_more', 'Tell finance.', 'No refunds by hand', 'stop completely before the new ones start', 'does NOT go back by itself', 'the founder decides', 'It could refund twice.', 'Nothing more is asked', 'The release program itself is from koott-b ']) expect(text).toContain(words);
     expect(s.w.log).toEqual(['node scripts/migrate.js --status']);
   });
 
@@ -128,9 +129,7 @@ describe('the plan', () => {
   it('production takes only a pair that passed on staging, or a reason', async () => {
     const s = setUp();
     s.w.target.environment = 'production';
-    const site = path.join(s.site.at, 'deploy/release/settings.mjs');
-    fs.mkdirSync(path.dirname(site), { recursive: true });
-    fs.writeFileSync(site, 'export const SETTINGS = [];\nexport const problems = () => [];\n');
+    s.from.site = s.site.commit({ 'deploy/release/settings.mjs': 'export const SETTINGS = [];\nexport const problems = () => [];\n' });
     const staging = new Map();
     s.w.target.stagingStore = { list: async () => [...staging.keys()], get: async (n) => staging.get(n.slice('releases/'.length)) };
     const about = async (more) => { const p = await s.ask(more); return p.problems.filter((x) => /staging/.test(x)).length; };
@@ -140,6 +139,25 @@ describe('the plan', () => {
     expect(await about({ notOnStaging: 'a leak' })).toBe(0);
     staging.set('s2', { kind: 'release', state: 'good', images: { api: { commit: s.from.api }, site: { commit: s.from.site } } });
     expect(await about()).toBe(0);
+  });
+
+  it('an image that is stored already counts only when a plan or a release of ours made it', async () => {
+    const s = setUp();
+    s.api.commit({ 'README.md': 'x' });
+    const p = await s.ask();
+    let made = false;
+    s.w.target.build = async (app) => ({ ref: `x/${app}`, id: `sha256:${app}-1`, made });
+    const build = () => release.build({ ...s.w.ctx(), plan: p });
+    await expect(build()).rejects.toThrow(/An image named x\/api is stored already, and no plan or release of ours made it/);
+    made = true;
+    expect((await build()).images.api).toEqual({ ref: 'x/api', id: 'sha256:api-1', commit: p.commits.api });
+    made = false; // the next plan of the same commits
+    expect((await build()).images.site.id).toBe('sha256:site-1');
+    s.w.target.build = async (app) => ({ ref: `x/${app}-other`, id: `sha256:${app}-1`, made }); // that fingerprint under another name
+    await expect(build()).rejects.toThrow(/no plan or release of ours/);
+    // The images of a release from before there were such notes.
+    s.w.target.build = async (app) => ({ ref: `x/${app}-old`, id: `sha256:${app}-old`, made });
+    expect((await build()).images.api.id).toBe('sha256:api-old');
   });
 
   it('is refused when somebody changed by hand what runs', async () => {

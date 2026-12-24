@@ -18,7 +18,6 @@ const https = require('https');
 const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
-const { pathToFileURL } = require('url');
 const names = require('../names');
 const images = require('./images');
 const { storedAt } = require('../settings');
@@ -285,21 +284,21 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
     },
     async copyRuns() { return (await values())['database-copy'] !== 'off'; },
 
-    async build(app, commit) {
+    async build(app, commit, siteBuild) {
       // The site's image holds its build settings, so one that was built with others is another image.
-      const list = app === 'site' ? (await import(pathToFileURL(path.join(siteRepo, 'deploy/release/settings.mjs')))).SETTINGS.filter((s) => s.when === 'build') : [];
-      const values = Object.fromEntries(list.map((s) => [s.name, buildSettings()[s.name] || '']));
+      const values = app === 'site' ? siteBuild : {};
       const ref = `${imageName(app)}:${app === 'site' ? `${environment}-${commit}-${crypto.createHash('sha256').update(JSON.stringify(values)).digest('hex').slice(0, 8)}` : commit}`;
-      if (!(await imageId(ref))) {
+      const made = !(await imageId(ref));
+      if (made) {
         if (app === 'api') images.buildApi({ repo: apiRepo, commit, ref });
         else images.buildSite({ repo: siteRepo, commit, ref, environment, values });
-        const made = await new Promise((resolve, reject) => { execFile('docker', ['image', 'inspect', ref], { maxBuffer: 1e8 }, (err, out) => (err ? reject(new Error(`The image ${ref} was not built.`)) : resolve(JSON.parse(out)[0]))); });
-        images.mustBe(made, { ref, commit });
+        const built = await new Promise((resolve, reject) => { execFile('docker', ['image', 'inspect', ref], { maxBuffer: 1e8 }, (err, out) => (err ? reject(new Error(`The image ${ref} was not built.`)) : resolve(JSON.parse(out)[0]))); });
+        images.mustBe(built, { ref, commit });
         await push(ref);
       }
       const id = await imageId(ref);
       if (!id) throw new Error(`The image ${ref} did not arrive in the image store.`);
-      return { ref, id };
+      return { ref, id, made };
     },
 
     async start(app, image, release) {

@@ -13,6 +13,7 @@ const { run, back, finish, plan } = require('../deploy/release/release');
 const { records, masked } = require('../deploy/release/record');
 const { METHODS, openTarget } = require('../deploy/release/targets');
 const awsTarget = require('../deploy/release/targets/aws');
+const images = require('../deploy/release/targets/images');
 const { createAws, ACCOUNT } = require('./support/awsWorld.cjs');
 
 const B = 'b'.repeat(40); const A = 'a'.repeat(40);
@@ -39,8 +40,14 @@ function repository() {
     return git('rev-parse', 'HEAD');
   };
   const first = commit('0001_a'); const second = commit('0002_b');
+  /** Another list of settings for the site, in a commit of its own, on the release branch. */
+  const site = (text) => {
+    fs.writeFileSync(path.join(dir, 'deploy/release/settings.mjs'), text);
+    git('add', '-A'); git('commit', '-q', '-m', 'site'); git('update-ref', 'refs/remotes/origin/hari-dev', 'HEAD');
+    return git('rev-parse', 'HEAD');
+  };
   git('update-ref', 'refs/remotes/origin/hari-dev', second);
-  return { first, second };
+  return { first, second, site, git };
 }
 
 const KEY = 'k'.repeat(40);
@@ -64,7 +71,7 @@ function setUp(options) {
   w.files.set(`${w.n.records}/releases/20261201-000000-old.json`, JSON.stringify(ended));
   w.lines = [];
   const ctx = (approvedBy) => { const target = w.target(approvedBy); return { target, records: records(target.store, { now: () => w.time, every: () => () => {} }), say: (l) => w.lines.push(l), now: () => w.time, sleep: w.sleep, apiRepo: dir, siteRepo: dir }; };
-  const planned = async () => ({ ...(await plan({ ...ctx(''), api: repo.second, site: repo.second })), images });
+  const planned = async (site = repo.second) => ({ ...(await plan({ ...ctx(''), api: repo.second, site })), images: { ...images, site: { ...images.site, commit: site } } });
   return { w, repo, ctx, planned, images, before };
 }
 
@@ -95,15 +102,15 @@ describe('before anybody approved', () => {
   });
 
   it('the site\'s build settings are checked, and one that changed since the last release is on the page', async () => {
-    const { w, planned } = setUp();
-    fs.writeFileSync(path.join(dir, 'deploy/release/settings.mjs'), `export const SETTINGS = [{ name: 'NEXT_PUBLIC_GOOGLE_SIGN_IN', when: 'build', sameAs: 'GOOGLE_SIGN_IN' }, { name: 'NEXT_PUBLIC_API_URL', when: 'build' }];
+    const { w, planned, repo } = setUp();
+    const site = repo.site(`export const SETTINGS = [{ name: 'NEXT_PUBLIC_GOOGLE_SIGN_IN', when: 'build', sameAs: 'GOOGLE_SIGN_IN' }, { name: 'NEXT_PUBLIC_API_URL', when: 'build' }];
       export const problems = (environment, when, values) => (when === 'build' && !values.NEXT_PUBLIC_API_URL ? [{ name: 'NEXT_PUBLIC_API_URL', problem: 'is missing' }] : []);`);
     process.env.SITE_BUILD_SETTINGS = JSON.stringify({ NEXT_PUBLIC_GOOGLE_SIGN_IN: 'direct', OTHER: 'x' });
-    expect((await planned()).problems).toEqual(["Setting NEXT_PUBLIC_API_URL of the site's build: is missing.", "Setting NEXT_PUBLIC_GOOGLE_SIGN_IN of the site's build: is not the same as koott-b's GOOGLE_SIGN_IN."]);
+    expect((await planned(site)).problems).toEqual(["Setting NEXT_PUBLIC_API_URL of the site's build: is missing.", "Setting NEXT_PUBLIC_GOOGLE_SIGN_IN of the site's build: is not the same as koott-b's GOOGLE_SIGN_IN."]);
     process.env.SITE_BUILD_SETTINGS = JSON.stringify({ NEXT_PUBLIC_GOOGLE_SIGN_IN: 'supabase', NEXT_PUBLIC_API_URL: 'https://new.example' });
     const file = `${w.n.records}/releases/20261201-000000-old.json`;
     w.files.set(file, JSON.stringify({ ...JSON.parse(w.files.get(file)), siteBuild: { NEXT_PUBLIC_GOOGLE_SIGN_IN: 'supabase', NEXT_PUBLIC_API_URL: 'https://old.example' } }));
-    const p = await planned();
+    const p = await planned(site);
     expect([p.problems, p.siteBuild]).toEqual([[], { NEXT_PUBLIC_GOOGLE_SIGN_IN: 'supabase', NEXT_PUBLIC_API_URL: 'https://new.example' }]);
     expect(p.differ).toContainEqual({ app: 'site', name: 'NEXT_PUBLIC_API_URL', change: 'changed' });
   });
@@ -238,6 +245,47 @@ describe('an approved release', () => {
     expect([r.state, w.broken]).toEqual([state, []]);
     const pair = undo ? before : images;
     for (const app of ['api', 'jobs', 'site']) expect((await ctx('asha').target.running(app)).id).toBe(app === 'site' ? pair.site.id : pair.api.id);
+  });
+});
+
+describe('code of koott-f', () => {
+  // What a program can read of the job: its keys, its token, the way to a new sign-in.
+  const KEYS = { AWS_SECRET_ACCESS_KEY: 'x', AWS_SESSION_TOKEN: 'x', GITHUB_TOKEN: 'x', ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'x', ACTIONS_RUNTIME_TOKEN: 'x', PLAN: 'x', SOMETHING_NEW: 'x' };
+  const seen = () => { try { return JSON.parse(fs.readFileSync(path.join(dir, 'seen'), 'utf8')); } catch (_) { return null; } };
+  const tells = () => `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(path.join(dir, 'seen'))}, JSON.stringify(Object.keys(process.env))); export const SETTINGS = []; export const problems = () => [];`;
+
+  it('runs from the approved commit only, not from the newest one of the branch', async () => {
+    const { w, repo, ctx, planned } = setUp();
+    const p = await planned();
+    repo.site(tells()); // pushed after the page was made, and also what lies in the folder
+    w.commits['sha256:site-new'] = p.commits.site;
+    expect((await run(ctx('asha'), p, 'asha')).state).toBe('good');
+    expect(seen()).toBeNull();
+  });
+
+  it('sees no key of the job, neither the list of settings nor the build', async () => {
+    const { repo, planned } = setUp();
+    Object.assign(process.env, KEYS);
+    const site = repo.site(tells());
+    expect((await planned(site)).problems).toEqual([]);
+    expect(seen()).toContain('PATH');
+    const few = ['PATH', 'HOME', 'TMPDIR', 'LANG', 'DOCKER_HOST', 'DOCKER_CONTEXT', '__CF_USER_TEXT_ENCODING'];
+    expect(seen().filter((k) => !few.includes(k))).toEqual([]);
+
+    fs.rmSync(path.join(dir, 'seen'));
+    fs.writeFileSync(path.join(dir, 'deploy/release/build-image.mjs'), tells());
+    const built = repo.site(tells());
+    images.buildSite({ repo: dir, commit: built, ref: 'x', environment: 'staging', values: { NEXT_PUBLIC_API_URL: 'x' } });
+    expect(seen()).toContain('NEXT_PUBLIC_API_URL');
+    expect(seen().filter((k) => Object.keys(KEYS).includes(k))).toEqual([]);
+  });
+
+  it('does not run at all when the commit is not on the release branch', async () => {
+    const { repo, planned } = setUp();
+    const stray = repo.site(tells());
+    repo.git('update-ref', 'refs/remotes/origin/hari-dev', repo.second);
+    expect((await planned(stray)).problems.join()).toMatch(/is not on the release branch/);
+    expect(seen()).toBeNull();
   });
 });
 

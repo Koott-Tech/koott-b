@@ -10,7 +10,8 @@
  *                           text that is another one after every change, and never tells the value
  *   runningSettings(app)    the same as the running version has them, or null
  *   copyRuns()              whether the database copy runs, in either direction
- *   build(app, commit)      { ref, id }: the image and its fingerprint. An image that is there is taken.
+ *   build(app, commit, siteBuild)   { ref, id, made }: the image and its fingerprint. An image that is there
+ *                           is taken, made: false. siteBuild: the site's build settings, or null.
  *                           ref never holds the image store's address: records are masked and public
  *   imageId(ref)            the fingerprint, or null when there is no such image
  *   running(app)            null only when nothing of it is left, also nothing that is still stopping.

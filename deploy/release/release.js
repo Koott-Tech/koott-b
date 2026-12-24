@@ -30,6 +30,7 @@ const env = require('../../config/env');
 const { records: openRecords, mask, Refused, Lost } = require('./record');
 const { createSteps, FINISHED } = require('./steps');
 const { openTarget } = require('./targets');
+const { askSite } = require('./siteCode');
 
 const ROOT = path.resolve(__dirname, '../..');
 const KEEP = 5;
@@ -49,6 +50,12 @@ function gitOf(repo) {
     read: (commit, file) => git('show', `${commit}:${file}`),
     changed: (a, b, ...more) => lines('diff', '--name-only', a, b, ...more),
   };
+}
+
+/** The commit of koott-b that this very program is from: it does the release, whatever pair goes out. */
+function programCommit() {
+  const git = (...args) => execFileSync('git', ['-C', ROOT, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  try { return `${git('rev-parse', '--short=7', 'HEAD')}${git('status', '--porcelain', '--', 'deploy/release', 'config') ? ', with changes that are in no commit' : ''}`; } catch (_) { return 'unknown'; }
 }
 
 // ── What is there now ────────────────────────────────────────────────────────────
@@ -84,8 +91,8 @@ function changedSince(then, now) {
     .map((k) => `Setting ${k} was ${!a.has(k) ? 'added' : !b.has(k) ? 'removed' : 'changed'} after the page was made.`);
 }
 
-/** Names that are missing or wrong, in words, for both apps. Never a value. */
-async function settingProblems(target, siteRepo) {
+/** Names that are missing or wrong, in words, for both apps. Never a value. The site's list is the one of siteCommit. */
+async function settingProblems(target, siteRepo, siteCommit) {
   // Before the values: one that changes in between is then seen as changed later, never as approved.
   const stored = (await target.settingVersions()).map(({ app, name, version }) => ({ app, name, version }));
   const [api, site] = [await target.settings('api'), await target.settings('site')];
@@ -94,9 +101,9 @@ async function settingProblems(target, siteRepo) {
   // A secret that may not be read yet counts as there. Its value is checked after the approval, before any change.
   const read = (values) => (p) => !target.hides?.(values[p.name]);
   const hidden = [api, site].some((values) => Object.values(values).some((v) => target.hides?.(v)));
-  const list = await import(require('url').pathToFileURL(path.join(siteRepo, 'deploy/release/settings.mjs')));
-  const built = target.buildSettings?.();
-  const known = built && Object.fromEntries(list.SETTINGS.filter((s) => s.when === 'build').map((s) => [s.name, built[s.name] || '']));
+  // A commit that is not on the release branch is refused already, and none of its code runs.
+  const theirs = siteCommit ? askSite({ repo: siteRepo, commit: siteCommit, environment: target.environment, run: site, build: target.buildSettings?.() }) : { settings: [], built: null, problems: { run: [], build: [] } };
+  const known = theirs.built;
   return {
     api, site, stored, siteBuild: known || null,
     notices: [
@@ -104,9 +111,9 @@ async function settingProblems(target, siteRepo) {
       ...(hidden ? ['Before the approval nobody can read the secrets, also not this page. It only knows that they are there. After the approval their values are checked first, and if one is wrong, nothing is changed.'] : []),
     ],
     problems: [
-      ...say('koott-b', settingsOf.problems(target.environment, api).filter(read(api))), ...say('the site', list.problems(target.environment, 'run', site).filter(read(site))),
-      ...say('the site', settingsOf.pairProblems(api, list.SETTINGS.filter((s) => s.when === 'run'), site).filter(read(site))),
-      ...(known ? say("the site's build", [...list.problems(target.environment, 'build', known), ...settingsOf.pairProblems(api, list.SETTINGS.filter((s) => s.when === 'build'), known).filter(read(api))]) : []),
+      ...say('koott-b', settingsOf.problems(target.environment, api).filter(read(api))), ...say('the site', theirs.problems.run.filter(read(site))),
+      ...say('the site', settingsOf.pairProblems(api, theirs.settings.filter((s) => s.when === 'run'), site).filter(read(site))),
+      ...(known ? say("the site's build", [...theirs.problems.build, ...settingsOf.pairProblems(api, theirs.settings.filter((s) => s.when === 'build'), known).filter(read(api))]) : []),
     ],
   };
 }
@@ -134,18 +141,20 @@ async function plan({ target, records, apiRepo, siteRepo, api, site, notOnStagin
   const git = { api: gitOf(apiRepo), site: gitOf(siteRepo) };
   const commits = {};
   const said = {};
+  const onBranch = {};
   for (const [app, given, repo] of [['api', api, 'koott-b'], ['site', site, 'koott-f']]) {
     const commit = git[app].commit(given);
     if (!commit) { problems.push(`There is no commit ${mask(given || '(none given)')} in ${repo}. Give 7 or more characters of a commit's own name.`); continue; }
     commits[app] = commit;
-    if (!git[app].holds(commit, target.branch)) problems.push(`The commit ${commit.slice(0, 7)} of ${repo} is not on the release branch ${target.branch}.`);
+    onBranch[app] = git[app].holds(commit, target.branch);
+    if (!onBranch[app]) problems.push(`The commit ${commit.slice(0, 7)} of ${repo} is not on the release branch ${target.branch}.`);
     const checks = await target.checks(app, commit);
     said[app] = checks.said;
     if (checks.ok === false) problems.push(`The checks of ${commit.slice(0, 7)} in ${repo} are not green: ${checks.said}.`);
   }
   const { previous, stopped, history, problems: hand = [] } = await whatRuns(target, records);
   problems.push(...hand);
-  const settings = await settingProblems(target, siteRepo);
+  const settings = await settingProblems(target, siteRepo, onBranch.site ? commits.site : null);
   problems.push(...settings.problems);
   if (!commits.api || !commits.site) return { problems };
 
@@ -207,6 +216,7 @@ async function plan({ target, records, apiRepo, siteRepo, api, site, notOnStagin
     problems: [...new Set(problems)],
     environment: target.environment,
     commits,
+    program: programCommit(),
     subjects: { api: git.api.subject(commits.api), site: git.site.subject(commits.site) },
     said,
     previous,
@@ -258,14 +268,20 @@ function page(p) {
     ...list('Settings that differ from the running version', p.differ.map((d) => `${d.name} (${d.app === 'site' ? 'site' : 'koott-b'}): ${d.change}${d.from ? `, from "${d.from}" to "${d.to}"` : ''}`)),
     ...list('What the changes need', p.notes.map((n) => `${n.story}: ${n.why}`)),
     ...list('Afterwards, by a person', [...new Set(p.notes.flatMap((n) => n.after || []))]),
-    ...list('Checked', [`koott-b: ${p.said.api}`, `koott-f: ${p.said.site}`, ...(p.said.staging ? [p.said.staging] : [])]), '',
+    ...list('Checked', [`The release program itself is from koott-b ${p.program}`, `koott-b: ${p.said.api}`, `koott-f: ${p.said.site}`, ...(p.said.staging ? [p.said.staging] : [])]), '',
   ].join('\n');
 }
 
 // ── build, run, back, finish ─────────────────────────────────────────────────────
-async function build({ target, plan: p }) {
+async function build({ target, records, plan: p }) {
   const images = {};
-  for (const app of ['api', 'site']) images[app] = { ...(await target.build(app, p.commits[app])), commit: p.commits[app] };
+  for (const app of ['api', 'site']) {
+    const { ref, id, made } = await target.build(app, p.commits[app], p.siteBuild);
+    // The name alone proves nothing: whoever may store images could have put another one there.
+    if (made) await records.madeImage({ ref, id, commit: p.commits[app] });
+    else if (!(await records.knowsImage(ref, id))) throw new Refused(`An image named ${ref} is stored already, and no plan or release of ours made it. Somebody has to look where it comes from, and remove it or take another commit.`);
+    images[app] = { ref, id, commit: p.commits[app] };
+  }
   return { ...p, images };
 }
 
@@ -301,7 +317,7 @@ async function run(ctx, p, approvedBy) {
   for (const app of ['api', 'site']) if (p.images[app].commit !== p.commits[app]) throw new Refused('The images are not of the commits of this plan.');
   await hasImages(target, p.images);
   if (p.previous) await hasImages(target, p.previous.images);
-  const settings = await settingProblems(target, siteRepo);
+  const settings = await settingProblems(target, siteRepo, p.commits.site);
   const wrong = [...((await whatRuns(target, records)).problems || []), ...changedSince(p.stored || [], settings.stored), ...settings.problems];
   if (wrong.length) throw new Refused(`Something changed since the plan. Make a new one:\n${wrong.map((w) => `- ${w}`).join('\n')}`);
   // What was approved is what goes in: the database itself is asked, now that it may be.
@@ -410,7 +426,7 @@ async function main(argv, { say = (line) => console.log(mask(line)), open = open
       const p = JSON.parse(fs.readFileSync(v.plan, 'utf8'));
       if (what === 'build') {
         if (p.problems.length || p.environment !== target.environment) throw new Refused('This plan is not ready, or is for another environment.');
-        const built = await build({ target, plan: p });
+        const built = await build({ ...ctx, plan: p });
         fs.writeFileSync(v.plan, JSON.stringify(built, null, 2));
         say(`Built. koott-b: ${built.images.api.id}. koott-f: ${built.images.site.id}.`);
         return 0;
@@ -431,4 +447,4 @@ async function main(argv, { say = (line) => console.log(mask(line)), open = open
 
 if (require.main === module) main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
 
-module.exports = { main, plan, page, run, back, finish, ending };
+module.exports = { main, plan, page, build, run, back, finish, ending };

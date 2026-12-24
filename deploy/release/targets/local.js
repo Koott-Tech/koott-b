@@ -104,13 +104,14 @@ module.exports = function local(environment, { stack: file, apiRepo, siteRepo } 
 
     async build(app, commit) {
       const ref = `${stack.name}/${app}:${commit.slice(0, 12)}`;
-      if (!(await imageId(ref))) {
+      const made = !(await imageId(ref));
+      if (made) {
         if (app === 'api') images.buildApi({ repo: apiRepo, commit, ref });
         else images.buildSite({ repo: siteRepo, commit, ref, environment: 'staging', values: read().env.siteBuild });
       }
       const image = JSON.parse(await must(['image', 'inspect', ref]))[0];
       images.mustBe(image, { ref, commit });
-      return { ref, id: image.Id };
+      return { ref, id: image.Id, made };
     },
 
     async running(app) {

@@ -6,6 +6,7 @@
  * everybody (a hard link on a Mac, If-None-Match on S3).
  *
  *   releases/<id>   one release: who approved it, what ran and when, how it ended
+ *   images/<fingerprint>   an image that `build` made, with its name and commit
  *   turns/<number>  who may change the environment. Only the highest number may. A turn is never
  *                   taken back: whoever goes on after a release that died makes the next number, and
  *                   the old one, should it wake up again, sees that and stops (Lost)
@@ -94,7 +95,13 @@ function records(store, { now = Date.now, every = (ms, fn) => { const t = setInt
     };
   }
   const save = (r) => store.put(`releases/${r.id}`, masked(r));
-  return { lastTurn, unfinished, take, history, release, save };
+
+  const imageName = (id) => `images/${id.replace(/[^0-9a-z]/gi, '-')}`;
+  const madeImage = ({ ref, id, commit }) => store.put(imageName(id), { ref, commit, at: new Date(now()).toISOString() });
+  /** Whether this name and this fingerprint belong together, by an earlier build or a release. */
+  const knowsImage = async (ref, id) => (await store.get(imageName(id)))?.ref === ref
+    || (await history()).some((r) => Object.values(r.images || {}).some((i) => i.ref === ref && i.id === id));
+  return { lastTurn, unfinished, take, history, release, save, madeImage, knowsImage };
 }
 
 module.exports = { records, fileStore, mask, masked, Lost, Refused, BEAT_MS, ALIVE_MS };
