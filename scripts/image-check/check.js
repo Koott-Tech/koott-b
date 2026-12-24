@@ -30,7 +30,7 @@
 const { execFile, spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
-const { ownLayers, badFiles, secretsIn, patternsIn } = require('./contents');
+const { ownLayers, badFiles, missingFiles, secretsIn, patternsIn } = require('./contents');
 const { PREFIX, LABEL, newRun, isGone, folderOf, runsWithFolder } = require('./run');
 
 const [, , IMAGE, ONLY] = process.argv;
@@ -154,6 +154,7 @@ async function contents() {
     if (!own || own.length !== Layers.length) throw new Error('its history does not say which layers were added to the Node image');
     const bad = [];
     const found = [];
+    const names = [];
     let files = 0;
     let scanned = 0;
     for (let i = 0; i < Layers.length; i += 1) {
@@ -162,6 +163,7 @@ async function contents() {
       files += list.length;
       bad.push(...badFiles(list, own[i]));
       if (!own[i]) continue;
+      names.push(...list);
       const to = path.join(dir, `layer-${i}`);
       fs.mkdirSync(to);
       await tar('-xf', file, '-C', to);
@@ -176,6 +178,8 @@ async function contents() {
       fs.rmSync(to, { recursive: true });
     }
     check(`${Layers.length} layers, ${files} files: none that should not be there`, !bad.length, bad.slice(0, 10).join(', '));
+    const missing = missingFiles(names);
+    check('every command of a release and of switch night is there (commands.js)', !missing.length, missing.join(', '));
     check(`no secret in the ${scanned} files this Dockerfile adds`, !found.length, found.slice(0, 10).join(', '));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

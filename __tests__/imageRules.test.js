@@ -6,7 +6,8 @@
 const { spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
-const { ownLayers, badFiles, secretsIn } = require('../scripts/image-check/contents');
+const { ownLayers, badFiles, missingFiles, secretsIn } = require('../scripts/image-check/contents');
+const { IN_IMAGE } = require('../scripts/image-check/commands');
 const { ROOT, REQUIRED_OK, runtimeFiles } = require('./support/envTestKit.cjs');
 
 describe('files', () => {
@@ -14,6 +15,13 @@ describe('files', () => {
     expect(badFiles(['app/server.js', 'app/config/env.js', 'app/templates/template.pdf', 'app/node_modules/pg/README.md'], true)).toEqual([]);
     ['home/node/key.pem', 'srv/dump.sql', 'app/data/rows.json', 'app/__tests__/a.js', 'app/utils/a.test.js', 'app/.env', 'app/node_modules/x/.env']
       .forEach((f) => expect([f, badFiles([f], true)]).toEqual([f, [f]]));
+  });
+
+  it('a script the image needs and does not have is named', () => {
+    const names = ['app/server.js', ...IN_IMAGE.map((f) => `app/${f}`)];
+    expect(badFiles(names, true)).toEqual([]);
+    expect(missingFiles(names)).toEqual([]);
+    expect(missingFiles(names.filter((f) => !f.endsWith('setListingWebhook.js')))).toEqual(['scripts/setListingWebhook.js']);
   });
 
   it('a file deleted by a later layer is named, not passed over', () => {
@@ -46,10 +54,14 @@ describe('secrets written in the code', () => {
     expect(secretsIn('app/config/x.js', `// a file\n${line}\n`)).not.toEqual([]);
   });
 
+  it('a public fingerprint is known by its whole value only', () => {
+    expect(secretsIn('app/scripts/x.js', "const k = 'a5e9af9eb90472199c2b5ab391c98f72';\n")).toEqual([]);
+    expect(secretsIn('app/scripts/x.js', "const k = 'a5e9af9eb90472199c2b5ab391c98f73';\n")).toEqual(['a random key written in the code']);
+  });
+
   it('nothing in today\'s code is taken for one', () => {
     const migrations = fs.readdirSync(path.join(ROOT, 'supabase/migrations')).filter((f) => f.endsWith('.sql')).map((f) => `supabase/migrations/${f}`);
-    const scripts = ['bootstrap-database', 'migrate', 'list-missing-prices', 'healthcheck'].map((f) => `scripts/${f}.js`);
-    const files = [...runtimeFiles(), ...migrations, ...scripts, 'package.json', 'package-lock.json'];
+    const files = [...runtimeFiles(), ...migrations, ...IN_IMAGE, 'package.json', 'package-lock.json'];
     expect(files.flatMap((f) => secretsIn(`app/${f}`, fs.readFileSync(path.join(ROOT, f), 'utf8')).map((kind) => `${f}: ${kind}`))).toEqual([]);
   });
 });

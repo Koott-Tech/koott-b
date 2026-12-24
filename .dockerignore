@@ -23,11 +23,17 @@
 !assets/kalyana-couple-comparison-template.pdf
 !templates/*.pdf
 
-# The one-off tasks and the health check; no other script runs in a container
+# The one-off tasks and the health check; no other script runs in a container.
+# What each is for: scripts/image-check/commands.js
 !scripts/bootstrap-database.js
 !scripts/migrate.js
 !scripts/list-missing-prices.js
 !scripts/healthcheck.js
+!scripts/setListingWebhook.js
+!scripts/closeKnownPasswords.js
+!scripts/check-upload-limits.js
+!scripts/count-odd-report-headings.js
+!scripts/releaseMetaQueue.js
 !scripts/production-upgrade/answers.js
 !scripts/production-upgrade/check.js
 !scripts/production-upgrade/command.js

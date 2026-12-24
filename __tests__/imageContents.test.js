@@ -6,6 +6,8 @@
 const fs = require('fs');
 const path = require('path');
 
+const { IN_IMAGE, LEFT_OUT } = require('../scripts/image-check/commands');
+
 const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
 const rules = read('.dockerignore').split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
 const dockerfile = read('Dockerfile');
@@ -21,14 +23,21 @@ it('.dockerignore leaves everything out first, then names what goes in', () => {
   allowed.forEach((r) => expect(r).toMatch(/\.(js|json|sql|pdf|png|ttf)$/));
   // Everything but the code folders, name by name: nothing more, and nothing koott-b reads is left out.
   expect(allowed.filter((r) => !r.endsWith('/**/*.js')).sort()).toEqual([
-    'assets/Certificate.png', 'assets/GreatVibes-Regular.ttf', 'assets/kalyana-couple-comparison-template.pdf', 'assets/koott-letterhead*.pdf', 'data/live-therapists-2026-12-09.json', 'package-lock.json', 'package.json',
-    'scripts/bootstrap-database.js', 'scripts/healthcheck.js', 'scripts/list-missing-prices.js', 'scripts/migrate.js',
-    // preparing the database production is copied into, and who is shown (story 2.4)
-    'scripts/production-upgrade/answers.js', 'scripts/production-upgrade/check.js', 'scripts/production-upgrade/command.js', 'scripts/production-upgrade/facts.js', 'scripts/production-upgrade/production.json',
-    'scripts/production-upgrade/rebuild.js', 'scripts/production-upgrade/rules.js', 'scripts/production-upgrade/structure.js', 'scripts/production-upgrade/times.js', 'scripts/production-upgrade/upgrade.js', 'scripts/production-upgrade/upgrade.sql', 'scripts/shown-therapists.js',
-    'server.js', 'supabase/migrations/*.sql', 'templates/*.pdf', 'worker.js',
-  ]);
+    'assets/Certificate.png', 'assets/GreatVibes-Regular.ttf', 'assets/kalyana-couple-comparison-template.pdf', 'assets/koott-letterhead*.pdf', 'package-lock.json', 'package.json',
+    'server.js', 'supabase/migrations/*.sql', 'templates/*.pdf', 'worker.js', ...IN_IMAGE,
+  ].sort());
   expect(rules.slice(rules.findLastIndex((r) => r.startsWith('!')) + 1)).toEqual(['**/__tests__', '**/*.test.js', '**/*.spec.js', '**/.*']);
+});
+
+it('every script stands in one list: in the image, or left out and why', () => {
+  const out = Object.values(LEFT_OUT).flat();
+  const inFolder = (dir) => fs.readdirSync(path.join(__dirname, '..', dir), { withFileTypes: true })
+    .flatMap((e) => (e.isDirectory() ? inFolder(`${dir}/${e.name}`) : [`${dir}/${e.name}`]));
+  const scripts = inFolder('scripts');
+  const named = (f) => [IN_IMAGE.includes(f), ...out.map((o) => (o.endsWith('/') ? f.startsWith(o) : f === o))].filter(Boolean).length;
+  expect(scripts.filter((f) => /\.(js|mjs|cjs|sql|sh|json|txt)$/.test(f) && named(f) !== 1)).toEqual([]);
+  // Nothing is named that is not there.
+  expect([...IN_IMAGE, ...out].filter((f) => !fs.existsSync(path.join(__dirname, '..', f)))).toEqual([]);
 });
 
 it('every folder with code the API or the worker requires is allowed in', () => {

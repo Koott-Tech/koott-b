@@ -3,11 +3,13 @@
  *
  *   ownLayers(history)         which layers this Dockerfile added on top of the Node image
  *   badFiles(names)            files of such a layer that should not be there
+ *   missingFiles(names)        scripts that belong into the image (commands.js) and are in no layer
  *   secretsIn(file, text)      kinds of secret in one file: never the value
  */
 const { SETTINGS } = require('../../config/env');
+const { IN_IMAGE } = require('./commands');
 
-const APP_FILE = /^(package(-lock)?\.json|(server|worker)\.js|(analytics|config|controllers|jobs|middleware|routes|services|utils)\/([\w.-]+\/)*[\w.-]+\.js|assets\/(Certificate\.png|GreatVibes-Regular\.ttf|koott-letterhead(-bigfive|-kalyana)?\.pdf|kalyana-couple-comparison-template\.pdf)|templates\/[\w-]+\.pdf|scripts\/(bootstrap-database|migrate|list-missing-prices|healthcheck)\.js|supabase\/migrations\/\d{4}_\w+\.sql)$/;
+const APP_FILE = /^(package(-lock)?\.json|(server|worker)\.js|(analytics|config|controllers|jobs|middleware|routes|services|utils)\/([\w.-]+\/)*[\w.-]+\.js|assets\/(Certificate\.png|GreatVibes-Regular\.ttf|koott-letterhead(-bigfive|-kalyana)?\.pdf|kalyana-couple-comparison-template\.pdf)|templates\/[\w-]+\.pdf|supabase\/migrations\/\d{4}_\w+\.sql)$/;
 const NEVER = /(^|\/)(\.env[^/]*|\.git|\.npmrc|\.aws|\.ssh|oauth-tokens\.json|tokens\.json|google-service-account\.json|id_(rsa|ed25519))(\/|$)|\.(p12|pfx|key)$/i;
 const TESTS = /(^|\/)(__tests__|coverage)(\/|$)|\.(test|spec)\.js$/;
 /** npm's own empty file, in the Node image. */
@@ -32,9 +34,11 @@ function badFiles(names, own) {
     if (deleted) return own ? [`${deleted[1] || ''}${deleted[2]} (deleted, still in an earlier layer)`] : [];
     if (NEVER.test(f) && f !== BASE_FILE) return [f];
     if (!own || inPackages(f)) return [];
-    return f.startsWith('app/') && APP_FILE.test(f.slice(4)) && !TESTS.test(f) ? [] : [f];
+    return f.startsWith('app/') && (APP_FILE.test(f.slice(4)) || IN_IMAGE.includes(f.slice(4))) && !TESTS.test(f) ? [] : [f];
   });
 }
+
+const missingFiles = (names) => IN_IMAGE.filter((f) => !names.includes(`app/${f}`));
 
 const PATTERNS = {
   'private key': /-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----\s*[A-Za-z0-9+/]{40}/,
@@ -61,7 +65,9 @@ function entropy(s) {
   for (const c of s) counts.set(c, (counts.get(c) || 0) + 1);
   return [...counts.values()].reduce((sum, n) => sum - (n / s.length) * Math.log2(n / s.length), 0);
 }
-const looksRandom = (s) => /\d/.test(s) && /[a-z]/i.test(s) && !/abcdefgh/i.test(s) && !UUID.test(s) && entropy(s) > 3.3;
+/** Fingerprints that are public, each by its whole value: any other one still counts as a key. */
+const FINGERPRINTS = ['a5e9af9eb90472199c2b5ab391c98f72']; // of a function in migration 0067, in production-upgrade/answers.js
+const looksRandom = (s) => !FINGERPRINTS.includes(s) && /\d/.test(s) && /[a-z]/i.test(s) && !/abcdefgh/i.test(s) && !UUID.test(s) && entropy(s) > 3.3;
 
 const patternsIn = (text) => Object.keys(PATTERNS).filter((kind) => PATTERNS[kind].test(text));
 
@@ -74,4 +80,4 @@ function secretsIn(file, text) {
   return kinds;
 }
 
-module.exports = { ownLayers, badFiles, secretsIn, patternsIn };
+module.exports = { ownLayers, badFiles, missingFiles, secretsIn, patternsIn };
