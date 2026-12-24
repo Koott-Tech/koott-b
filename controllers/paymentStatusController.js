@@ -16,6 +16,7 @@ const { supabaseAdmin } = require('../config/supabase');
 const { getSlotLockByOrderId } = require('../services/slotLockService');
 const { getRazorpayInstance, getRazorpayConfig, verifyPaymentSignature: verifyRazorpaySignature } = require('../config/razorpay');
 const { processPaymentCaptured } = require('./razorpayWebhookController');
+const { signedInClaims } = require('../utils/sessionCookie');
 
 const SLOT_TAKEN_REFUNDED = 'The time you picked was booked by someone else before your payment came through. We have refunded the full amount; it usually reaches your account in 5–7 working days. Our team will contact you to find another time.';
 
@@ -26,12 +27,38 @@ const failureReasonOf = (payment) => {
 };
 
 /**
+ * Is the caller the signed-in client whose booking this is (story 6.1)? The booking's client row names
+ * its login; a client from before has none and signs in with the row's own id. Never throws: a wrong
+ * or expired sign-in, or a failed look-up, counts as nobody.
+ */
+const isOwner = async (req, payment) => {
+  try {
+    if (!payment.client_id) return false;
+    const claims = await signedInClaims(req);
+    if (claims?.role !== 'client') return false;
+    const { data: client } = await supabaseAdmin.from('clients').select('id, user_id').eq('id', payment.client_id).maybeSingle();
+    return !!client && String(client.user_id || client.id) === String(claims.userId);
+  } catch (_) {
+    return false;
+  }
+};
+
+/** What everybody else may see: the time and the Meet link are left out, not null. */
+const withoutTime = (part) => {
+  if (!part) return part;
+  const { scheduledDate, scheduledTime, meetLink, ...rest } = part;
+  return rest;
+};
+const answerFor = (owner, data) => (owner ? data : { ...data, session: withoutTime(data.session), slotDetails: withoutTime(data.slotDetails) });
+
+/**
  * Get booking status by order ID
  * 
  * Returns:
  * - Slot lock status
  * - Payment status
  * - Session details (if created)
+ * - The session's time and Meet link: only to the signed-in client who owns the booking
  * 
  * @param {Object} req - Express request
  * @param {Object} res - Express response
@@ -87,6 +114,8 @@ const getBookingStatusByOrderId = async (req, res) => {
       });
     }
 
+    const ownerLookup = isOwner(req, paymentRecord);
+
     // Try to get slot lock (may not exist if using old flow or migration not run)
     const slotLockResult = await slotLockLookup;
     const slotLock = slotLockResult.success ? slotLockResult.data : null;
@@ -133,7 +162,7 @@ const getBookingStatusByOrderId = async (req, res) => {
 
       return res.status(200).json({
         success: true,
-        data: {
+        data: answerFor(await ownerLookup, {
           orderId: orderId,
           status: overallStatus,
           slotLockStatus: null, // No slot lock
@@ -158,7 +187,7 @@ const getBookingStatusByOrderId = async (req, res) => {
             scheduledDate: paymentRecord.razorpay_params.notes?.scheduledDate,
             scheduledTime: paymentRecord.razorpay_params.notes?.scheduledTime
           } : null
-        },
+        }),
         legacy: true // Flag to indicate using legacy mode
       });
     }
@@ -362,7 +391,7 @@ const getBookingStatusByOrderId = async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      data: {
+      data: answerFor(await ownerLookup, {
         orderId: slotLock.order_id,
         status: overallStatus,
         slotLockStatus: slotLock.status,
@@ -382,7 +411,7 @@ const getBookingStatusByOrderId = async (req, res) => {
           scheduledDate: slotLock.scheduled_date,
           scheduledTime: slotLock.scheduled_time
         }
-      }
+      })
     });
   } catch (error) {
     console.error('❌ Error getting booking status:', error);

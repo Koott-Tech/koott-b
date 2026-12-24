@@ -65,7 +65,7 @@ router.post('/cash', authenticateToken, serializeByTherapist, createCashPayment)
 router.post('/webhook', handleRazorpayWebhook);
 
 // Payment status endpoints (read-only, for frontend polling)
-router.get('/booking-status/:orderId', bookingStatusLimiter, getBookingStatusByOrderId); // Public - used by success page
+router.get('/booking-status/:orderId', bookingStatusLimiter, getBookingStatusByOrderId); // Public - used by success page. The time and the Meet link only for the signed-in owner (story 6.1)
 router.post('/verify-signature', verifySignatureLimiter, verifyPaymentSignature); // Optional verification (doesn't create session)
 
 router.post('/success', paymentSuccessLimiter, handlePaymentSuccess);

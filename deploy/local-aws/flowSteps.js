@@ -229,6 +229,11 @@ async function run(ctx) {
   const status = await asha.ask('GET', `/api/payment/booking-status/${order}`, undefined, { name: 'booking-status done' });
   const d = status.body.data;
   check(d?.status === 'COMPLETED' && d.session?.id === session.id && d.session.scheduledDate === days.one && d.session.scheduledTime === at(9) && d.session.meetLink === session.google_meet_link && d.payment.status === 'success', 'COMPLETED, with the session, its time and Meet link', d);
+  for (const [who, other] of [['a guest', browser({ ip: PEOPLE.bala.ip })], ['another client', bala]]) {
+    const seen = await other.ask('GET', `/api/payment/booking-status/${order}`, undefined, { name: `booking-status for ${who}` });
+    const o = seen.body.data;
+    check(o?.status === 'COMPLETED' && o.session?.id === session.id && ![o.session, o.slotDetails].some((x) => ['scheduledDate', 'scheduledTime', 'meetLink'].some((k) => k in x)), `${who} sees that it was paid, and neither time nor Meet link (6.1)`, seen.body);
+  }
   const unknown = await asha.ask('GET', '/api/payment/booking-status/order_NotOne', undefined, { name: 'booking-status unknown' });
   check(unknown.status === 404, 'an unknown order is 404', unknown.body);
 
