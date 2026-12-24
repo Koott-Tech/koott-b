@@ -9,6 +9,13 @@ module.exports = {
   /** PROPOSAL, the user's decision: a commit goes out only when it is on this branch, in both repositories. */
   branch: 'hari-dev',
 
+  /**
+   * THE USER DECIDES: may the person who starts a release also approve it? 'allowed', or empty: no.
+   * With one person only, GitHub would otherwise never let them approve their own run, so every release
+   * would wait for good. With 'allowed' one sign-in to GitHub is enough to change production.
+   */
+  selfApproval: '',
+
   /** PROPOSAL: the one processor type of every image. A Mac builds it as it is, and it costs less on AWS. */
   platform: 'linux/arm64',
 

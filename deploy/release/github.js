@@ -28,16 +28,21 @@ async function ask(path) {
 const here = () => `/repos/${process.env.GITHUB_REPOSITORY}`;
 
 async function guard(environment) {
-  const found = await ask(`${here()}/environments/${encodeURIComponent(environment)}`);
+  const read = (name) => ask(`${here()}/environments/${encodeURIComponent(name)}`);
+  const found = await read(environment);
   if (!found) return [`The environment ${environment} is not set up on GitHub, so nobody would be asked.`];
   const out = [];
-  const people = (found.protection_rules || []).filter((r) => r.type === 'required_reviewers').flatMap((r) => r.reviewers || []);
-  if (!people.length) out.push(`GitHub asks nobody before a release to ${environment}: the environment has no required reviewer. On the smaller plans GitHub offers that only while the repository is public.`);
+  const rules = (found.protection_rules || []).filter((r) => r.type === 'required_reviewers');
+  if (!rules.flatMap((r) => r.reviewers || []).length) out.push(`GitHub asks nobody before a release to ${environment}: the environment has no required reviewer. On the smaller plans GitHub offers that only while the repository is public.`);
+  if (!rules.every((r) => r.prevent_self_review === true) && names.selfApproval !== 'allowed') out.push(`Whoever starts a release to ${environment} could approve it alone. Switch on "Prevent self-review" for the environment, or decide otherwise in deploy/release/names.js (selfApproval).`);
+  if (found.can_admins_bypass !== undefined && found.can_admins_bypass !== false) out.push(`Administrators can go past the approval of ${environment}. Switch off "Allow administrators to bypass" for the environment.`);
   // Whoever may push any branch could otherwise change the release itself there and sign in with it.
   for (const name of [environment, `${environment}-prepare`]) {
+    const own = name === environment ? found : await read(name);
     const list = await ask(`${here()}/environments/${encodeURIComponent(name)}/deployment-branch-policies`);
-    const taken = (list?.branch_policies || []).map((p) => p.name);
-    if (taken.length !== 1 || taken[0] !== names.branch) out.push(`The environment ${name} on GitHub must take the branch ${names.branch} and no other.`);
+    const taken = list?.branch_policies || [];
+    // The list stays when somebody switches back to "every branch": only the switch says that it counts.
+    if (own?.deployment_branch_policy?.custom_branch_policies !== true || taken.length !== 1 || taken[0].name !== names.branch || taken[0].type !== 'branch') out.push(`The environment ${name} on GitHub must take the branch ${names.branch} and no other branch or tag.`);
   }
   return out;
 }

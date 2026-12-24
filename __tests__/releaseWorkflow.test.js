@@ -151,9 +151,11 @@ describe('what GitHub is asked', () => {
   beforeEach(() => {
     process.env = { ...old.env, GITHUB_REPOSITORY: 'someone/koott-b', GITHUB_RUN_ID: '7', GITHUB_API_URL: 'https://github.example' };
     delete process.env.GITHUB_TOKEN;
-    const branches = { branch_policies: [{ name: names.branch }] };
+    const branches = { branch_policies: [{ name: names.branch, type: 'branch' }] };
+    const own = { deployment_branch_policy: { protected_branches: false, custom_branch_policies: true } };
     answers = {
-      '/repos/someone/koott-b/environments/staging': { protection_rules: [{ type: 'required_reviewers', reviewers: [{ type: 'User' }] }], deployment_branch_policy: { custom_branch_policies: true } },
+      '/repos/someone/koott-b/environments/staging': { ...own, can_admins_bypass: false, protection_rules: [{ type: 'required_reviewers', prevent_self_review: true, reviewers: [{ type: 'User' }] }] },
+      '/repos/someone/koott-b/environments/staging-prepare': own,
       '/repos/someone/koott-b/environments/staging/deployment-branch-policies': branches,
       '/repos/someone/koott-b/environments/staging-prepare/deployment-branch-policies': branches,
     };
@@ -165,14 +167,31 @@ describe('what GitHub is asked', () => {
   afterEach(() => { global.fetch = old.fetch; process.env = old.env; });
   const at = (p) => `/repos/someone/koott-b/environments/${p}`;
 
-  it('is content with a reviewer and the one branch', async () => { expect(await github.guard('staging')).toEqual([]); });
+  it('is content with a reviewer and the one branch, also where GitHub does not name the bypass', async () => {
+    expect(await github.guard('staging')).toEqual([]);
+    delete answers[at('staging')].can_admins_bypass;
+    expect(await github.guard('staging')).toEqual([]);
+  });
+  it('lets nobody approve their own run until the user decides it in names.js', async () => {
+    expect(names.selfApproval).toBe('');
+    answers[at('staging')].protection_rules[0].prevent_self_review = false;
+    expect((await github.guard('staging')).join()).toContain('could approve it alone');
+    names.selfApproval = 'allowed';
+    try { expect(await github.guard('staging')).toEqual([]); } finally { names.selfApproval = ''; }
+  });
 
   it.each([
     ['no environment', () => { answers = {}; }, 'is not set up on GitHub'],
     ['no reviewer', () => { answers[at('staging')].protection_rules = [{ type: 'wait_timer' }]; }, 'GitHub asks nobody'],
     ['a reviewer rule without a person', () => { answers[at('staging')].protection_rules[0].reviewers = []; }, 'GitHub asks nobody'],
     ['every branch', () => { delete answers[at('staging/deployment-branch-policies')]; }, 'The environment staging on GitHub must take the branch'],
-    ['a pattern beside the branch', () => { answers[at('staging-prepare/deployment-branch-policies')] = { branch_policies: [{ name: names.branch }, { name: '*' }] }; }, 'The environment staging-prepare on GitHub must take the branch'],
+    ['a pattern beside the branch', () => { answers[at('staging-prepare/deployment-branch-policies')] = { branch_policies: [{ name: names.branch, type: 'branch' }, { name: '*', type: 'branch' }] }; }, 'The environment staging-prepare on GitHub must take the branch'],
+    ['a tag of that name', () => { answers[at('staging/deployment-branch-policies')] = { branch_policies: [{ name: names.branch, type: 'tag' }] }; }, 'The environment staging on GitHub must take the branch'],
+    ['every branch, with the old list still there', () => { answers[at('staging')].deployment_branch_policy = null; }, 'The environment staging on GitHub must take the branch'],
+    ['the same before the approval', () => { answers[at('staging-prepare')] = { deployment_branch_policy: null }; }, 'The environment staging-prepare on GitHub must take the branch'],
+    ['protected branches instead of the one', () => { answers[at('staging')].deployment_branch_policy = { protected_branches: true, custom_branch_policies: false }; }, 'must take the branch'],
+    ['no word about approving one\'s own run', () => { delete answers[at('staging')].protection_rules[0].prevent_self_review; }, 'could approve it alone'],
+    ['administrators who can go past it', () => { answers[at('staging')].can_admins_bypass = true; }, 'Administrators can go past'],
   ])('stops at %s', async (_, change, words) => { change(); expect((await github.guard('staging')).join()).toContain(words); });
 
   // Every way in which GitHub can fail to name a person: the answer is no, before any sign-in to AWS.
