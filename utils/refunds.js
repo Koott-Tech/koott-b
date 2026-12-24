@@ -44,26 +44,26 @@ function sessionAmount(session, payment) {
 // The client cancelled: here, or found so by the daily look (autoTasksService). Not staff, and not
 // 'client_request', where the session is still booked.
 const BY_CLIENT = ['client', 'system'];
-/** A single session paid outside Razorpay: the client read that the refund follows once it is verified. */
-const singleByHand = (r) => !r.package_rule && !r.razorpay_payment_id && BY_CLIENT.includes(r.source);
+/** Staff started it, or recorded it as paid back. (What Razorpay took and then could not finish stays in view.) */
+const isDecided = (r) => ['processing', 'refunded'].includes(r.status) || (r.status === 'failed' && Boolean(r.razorpay_refund_id));
 
 /**
- * May the client see this request as a refund? Not while staff still decide: for a package session
- * cancelled under `staff` it shows once staff have started the refund, for a single one paid by hand
- * once it is paid back, and never when they refuse it. (A refund that Razorpay took and then could
- * not finish stays in view.)
+ * May the client see this request as a refund, "on its way" and with an amount? Once it is decided.
+ * Before that only where Razorpay sends it without staff: the client's own cancellation of a single
+ * session paid online. Not one under `staff` (a package), paid by hand, opened by staff, or asking
+ * to cancel a session that is still booked; and never such a one that staff refuse.
  */
-const clientMaySee = (r) => (r.package_rule !== 'staff' && !singleByHand(r))
-  || ['processing', 'refunded'].includes(r.status)
-  || (r.status === 'failed' && Boolean(r.razorpay_refund_id));
+const clientMaySee = (r) => isDecided(r)
+  || (Boolean(r.razorpay_payment_id) && r.package_rule !== 'staff' && BY_CLIENT.includes(r.source));
 
 /**
  * The client cancelled and read that the refund follows once it is verified. Until staff send or
  * refuse it, or the session is booked again, this is what they see of it: never an amount, a reason
- * or who decides. Never a request that clientMaySee shows.
+ * or who decides. Never a request that clientMaySee shows. (A package needs a known payment: without
+ * one the client was promised nothing.)
  */
-const isVerifying = (r) => !clientMaySee(r) && ['pending', 'failed'].includes(r.status)
-  && BY_CLIENT.includes(r.source) && (Boolean(r.payment_id) || singleByHand(r)) && Boolean(r.session) && !LIVE.includes(r.session.status);
+const isVerifying = (r) => !clientMaySee(r) && ['pending', 'failed'].includes(r.status) && BY_CLIENT.includes(r.source)
+  && (Boolean(r.payment_id) || !r.package_rule) && Boolean(r.session) && !LIVE.includes(r.session.status);
 const beingVerified = ({ id, session_id, created_at, razorpay_payment_id }) => ({
   id, session_id, created_at,
   refund: razorpay_payment_id ? 'after_check' : 'by_hand', // the words of refundOnCancel

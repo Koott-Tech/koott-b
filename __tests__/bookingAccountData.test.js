@@ -99,13 +99,13 @@ function seed() {
       { id: PAYM.bySession, client_id: CLIENT, session_id: SES.viaPaymentSession, amount: 1500, status: 'refunded', payment_method: 'wallet', paid_at: '2026-11-03T03:00:00Z' },
     ],
     refund_requests: [
-      { id: REF.viaPayment, client_id: CLIENT, session_id: SES.forOther, payment_id: PAYM.upi, status: 'refunded', currency: 'INR', amount_paid: 1500, amount_suggested: 1500, amount_refunded: 1500, reason: 'r1', failure_reason: null, created_at: '2026-12-05T00:00:00Z', updated_at: '2026-12-05T00:00:00Z', decided_at: null, refunded_at: '2026-12-06T00:00:00Z' },
-      { id: REF.viaSession, client_id: CLIENT, session_id: SES.refundedViaSession, payment_id: null, status: 'pending', currency: 'INR', amount_paid: 1500, amount_suggested: 1000, amount_refunded: null, reason: 'r2', failure_reason: null, created_at: '2026-12-04T00:00:00Z', updated_at: '2026-12-04T00:00:00Z', decided_at: null, refunded_at: null },
-      { id: REF.bare, client_id: CLIENT, session_id: null, payment_id: PAYM.bare, status: 'pending', currency: 'INR', amount_paid: 1500, amount_suggested: 1500, amount_refunded: null, reason: 'r3', failure_reason: null, created_at: '2026-12-03T00:00:00Z', updated_at: '2026-12-03T00:00:00Z', decided_at: null, refunded_at: null },
-      { id: REF.viaPaymentSession, client_id: CLIENT, session_id: SES.viaPaymentSession, payment_id: null, status: 'pending', currency: 'INR', amount_paid: 1500, amount_suggested: 1500, amount_refunded: null, reason: 'r4', failure_reason: null, created_at: '2026-12-02T00:00:00Z', updated_at: '2026-12-02T00:00:00Z', decided_at: null, refunded_at: null },
-      { id: REF.none, client_id: CLIENT, session_id: null, payment_id: null, status: 'pending', currency: 'INR', amount_paid: 0, amount_suggested: 0, amount_refunded: null, reason: 'r5', failure_reason: null, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z', decided_at: null, refunded_at: null },
+      { id: REF.viaPayment, source: 'client', razorpay_payment_id: 'pay_viaPayment', client_id: CLIENT, session_id: SES.forOther, payment_id: PAYM.upi, status: 'refunded', currency: 'INR', amount_paid: 1500, amount_suggested: 1500, amount_refunded: 1500, reason: 'r1', failure_reason: null, created_at: '2026-12-05T00:00:00Z', updated_at: '2026-12-05T00:00:00Z', decided_at: null, refunded_at: '2026-12-06T00:00:00Z' },
+      { id: REF.viaSession, source: 'client', razorpay_payment_id: 'pay_viaSession', client_id: CLIENT, session_id: SES.refundedViaSession, payment_id: null, status: 'pending', currency: 'INR', amount_paid: 1500, amount_suggested: 1000, amount_refunded: null, reason: 'r2', failure_reason: null, created_at: '2026-12-04T00:00:00Z', updated_at: '2026-12-04T00:00:00Z', decided_at: null, refunded_at: null },
+      { id: REF.bare, source: 'client', razorpay_payment_id: 'pay_bare', client_id: CLIENT, session_id: null, payment_id: PAYM.bare, status: 'pending', currency: 'INR', amount_paid: 1500, amount_suggested: 1500, amount_refunded: null, reason: 'r3', failure_reason: null, created_at: '2026-12-03T00:00:00Z', updated_at: '2026-12-03T00:00:00Z', decided_at: null, refunded_at: null },
+      { id: REF.viaPaymentSession, source: 'client', razorpay_payment_id: 'pay_viaPaymentSession', client_id: CLIENT, session_id: SES.viaPaymentSession, payment_id: null, status: 'pending', currency: 'INR', amount_paid: 1500, amount_suggested: 1500, amount_refunded: null, reason: 'r4', failure_reason: null, created_at: '2026-12-02T00:00:00Z', updated_at: '2026-12-02T00:00:00Z', decided_at: null, refunded_at: null },
+      { id: REF.none, source: 'client', razorpay_payment_id: 'pay_none', client_id: CLIENT, session_id: null, payment_id: null, status: 'pending', currency: 'INR', amount_paid: 0, amount_suggested: 0, amount_refunded: null, reason: 'r5', failure_reason: null, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z', decided_at: null, refunded_at: null },
       // Another client's refund: its payment's method must never reach this client.
-      { id: REF.other, client_id: OTHER_CLIENT, session_id: SES.otherClient, payment_id: PAYM.other, status: 'refunded', currency: 'INR', amount_paid: 1500, amount_suggested: 1500, amount_refunded: 1500, reason: 'r6', failure_reason: null, created_at: '2026-12-07T00:00:00Z', updated_at: '2026-12-07T00:00:00Z', decided_at: null, refunded_at: null },
+      { id: REF.other, source: 'client', razorpay_payment_id: 'pay_other', client_id: OTHER_CLIENT, session_id: SES.otherClient, payment_id: PAYM.other, status: 'refunded', currency: 'INR', amount_paid: 1500, amount_suggested: 1500, amount_refunded: 1500, reason: 'r6', failure_reason: null, created_at: '2026-12-07T00:00:00Z', updated_at: '2026-12-07T00:00:00Z', decided_at: null, refunded_at: null },
     ],
     audit_logs: [],
   });
@@ -238,7 +238,7 @@ describe('requirement 3: GET /api/clients/refunds carries payment_method and pai
     res.body.data.refunds.forEach((r) => {
       const { payment_method: _m, paid_at: _p, session, ...rest } = r;
       expect(r).not.toHaveProperty('payment_id');
-      const { payment_id: _pid, ...stored } = seeded[r.id];
+      const { payment_id: _pid, razorpay_payment_id: _rzp, source: _source, ...stored } = seeded[r.id];
       expect(rest).toEqual(stored);
       if (r.session_id) expect(session).toMatchObject({ id: r.session_id });
     });

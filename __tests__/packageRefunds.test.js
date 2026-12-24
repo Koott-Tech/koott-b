@@ -651,8 +651,16 @@ describe('a single session paid by hand is being verified too', () => {
   it.each([
     ['found by the daily look', { source: 'system' }, [0, 1]],
     ['no payment known', { payment_id: null }, [0, 1]],
-    ['made by staff', { source: 'staff' }, [1, 0]],
-    ['a request to cancel, still booked', { source: 'client_request' }, [1, 0]],
+    ['made by staff, by hand', { source: 'staff' }, [0, 0]],
+    ['made by staff, online', { source: 'staff', razorpay_payment_id: 'pay_single' }, [0, 0]],
+    ['made by staff, Razorpay did not take it', { source: 'staff', razorpay_payment_id: 'pay_single', status: 'failed' }, [0, 0]],
+    ['made by staff, refused', { source: 'staff', razorpay_payment_id: 'pay_single', status: 'rejected' }, [0, 0]],
+    ['made by staff, Razorpay took it and could not finish', { source: 'staff', razorpay_payment_id: 'pay_single', status: 'failed', razorpay_refund_id: 'rfnd_1' }, [1, 0]],
+    ['made by staff, on its way', { source: 'staff', razorpay_payment_id: 'pay_single', status: 'processing' }, [1, 0]],
+    ['made by staff, paid back by hand', { source: 'staff', status: 'refunded' }, [1, 0]],
+    ['a request to cancel, still booked', { source: 'client_request' }, [0, 0]],
+    ['a request to cancel, still booked, online', { source: 'client_request', razorpay_payment_id: 'pay_single' }, [0, 0]],
+    ['a request to cancel, sent', { source: 'client_request', razorpay_payment_id: 'pay_single', status: 'refunded' }, [1, 0]],
     ['paid through Razorpay', { razorpay_payment_id: 'pay_single' }, [1, 0]],
     ['paid through Razorpay, which refused', { razorpay_payment_id: 'pay_single', status: 'failed' }, [1, 0]],
   ])('an open request: %s', async (_what, fields, lists) => {
@@ -661,6 +669,9 @@ describe('a single session paid by hand is being verified too', () => {
     await update('refund_requests', requests()[0].id, fields);
     const b = await bothLists();
     expect([b.refunds.length, b.verifying.length]).toEqual(lists);
+    expect((await clientPayment()).state === 'paid').toBe(!lists[0] || ['failed', 'refunded'].includes(requests()[0].status)); // no amount sent in these rows
+    // Staff's own list knows nothing of this: every request that is not settled is in it.
+    expect(await queue()).toHaveLength(['refunded', 'rejected'].includes(requests()[0].status) ? 0 : 1);
   });
 });
 
