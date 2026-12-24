@@ -404,7 +404,7 @@ const updateAllPsychologistsAvailability = async () => {
  * source 'block', and that is how it comes back when the block goes, also an hour outside the
  * therapist's usual week. An hour that was never put into the day because the block was there comes
  * back from the therapist's week. One that a person closed stays closed, and is_available is not touched.
- * The calendar sync writes the hours of a block's own event down the same way (takeOut in
+ * The calendar sync writes the hours of a block's own event down the same way (takesOut in
  * utils/dayHours.js). An hour with something else in the calendar does not come back.
  */
 const followBlockChange = async (psychologistId, { gone, next, saved }) => {

@@ -12,7 +12,7 @@ const actorOf = (req) => {
   return 'system';
 };
 const { successResponse, errorResponse } = require('../utils/helpers');
-const { hourOf, hoursOf, changeDay, keepHidden, hiddenHours, takeOut, refused } = require('../utils/dayHours');
+const { hourOf, hoursOf, changeDay, keepHidden, hiddenHours, takesOut, daysBetween, refused } = require('../utils/dayHours');
 const googleCalendarService = require('../utils/googleCalendarService');
 const { istWallTime, todayIst } = require('../utils/istDate');
 const dayjs = require('dayjs');
@@ -331,10 +331,9 @@ const getAvailability = async (req, res) => {
         const eventStartDate = dayjs(event.start).tz('Asia/Kolkata').format('YYYY-MM-DD');
         const eventEndDate = dayjs(event.end).tz('Asia/Kolkata').format('YYYY-MM-DD');
         
-        // Include event if:
-        // 1. Event starts on this date, OR
-        // 2. Event ends on this date (multi-day event)
-        return eventStartDate === avail.date || eventEndDate === avail.date;
+        // Include event on its first and its last day, and between unless it closes only its ends
+        return eventStartDate === avail.date || eventEndDate === avail.date
+          || (!event.onlyEnds && eventStartDate < avail.date && avail.date < eventEndDate);
       });
 
       // Block time slots that overlap with external Google Calendar events
@@ -375,6 +374,8 @@ const getAvailability = async (req, res) => {
               // On end date: block from start of day until event end time
               const startOfDay = dayjs(istWallTime(avail.date, '00:00:00'));
               overlaps = slotStart.isBefore(eventEndTz) && slotEnd.isAfter(startOfDay);
+            } else {
+              overlaps = true; // a day between
             }
           } else {
             // Single-day event: standard overlap check using timezone-aware comparisons
@@ -783,9 +784,10 @@ const syncGoogleCalendar = async (req, res) => {
       new Date(end_date)
     );
 
-    if (!syncResult.success) {
+    // The events that could be read close their hours first, whatever is wrong with another
+    if (!syncResult.success && !syncResult.externalEvents?.length) {
       return res.status(500).json(
-        errorResponse(`Failed to sync calendar: ${syncResult.error}`)
+        errorResponse(`Failed to sync calendar: ${syncResult.forPeople || syncResult.error}`)
       );
     }
 
@@ -835,7 +837,8 @@ const syncGoogleCalendar = async (req, res) => {
     const toIST = require('../utils/istDate').istParts;
 
     // Which IST days an event covers, and from which minute to which (no database): its IST
-    // start and end days, with the 23:59 / 00:00 day edges.
+    // start and end days, with the 23:59 / 00:00 day edges, and the days between.
+    const between = await daysBetween(psychologist_id, syncResult.externalEvents);
     const planEvent = (event) => {
       // Convert event start and end times to IST explicitly
       const eventStartIST = toIST(event.start);
@@ -863,11 +866,12 @@ const syncGoogleCalendar = async (req, res) => {
       // but only its own hours (12.3 found in passing; fixed in E12).
       const isMultiDayEvent = eventStartIST.dateStr !== eventEndIST.dateStr;
 
-      // Process multi-day events for both start and end dates
+      // Process multi-day events for start and end dates and the days between
       const datesToProcess = [];
       if (isMultiDayEvent) {
         // For start date: block from event start time until end of day
         datesToProcess.push({ date: eventStartIST.dateStr, startMinutes: eventStartMinutes, endMinutes: 24 * 60 - 1 });
+        between(event).forEach((date) => datesToProcess.push({ date, startMinutes: 0, endMinutes: 24 * 60 }));
         // For end date: block from start of day until event end time
         if (eventEndIST.dateStr !== eventStartIST.dateStr) {
           datesToProcess.push({ date: eventEndIST.dateStr, startMinutes: 0, endMinutes: eventEndIST.minutesFromMidnight });
@@ -972,14 +976,21 @@ const syncGoogleCalendar = async (req, res) => {
 
     // Each changed day written once, without the hours the events took. An hour that someone else put
     // into the day meanwhile stays.
+    const takeOut = takesOut(psychologist_id, syncResult.externalEvents);
     for (const row of changedRows.values()) {
       const taken = new Set(row.read.time_slots.filter((slot) => !row.time_slots.includes(slot)));
       try {
-        await takeOut(psychologist_id, row.read, taken, syncResult.externalEvents);
+        await takeOut(row.read, taken);
       } catch (error) {
         console.error(`Hours not closed on ${row.date}:`, error.message);
         errors.push({ event: row.date, error: error.message });
       }
+    }
+
+    if (!syncResult.success) {
+      return res.status(500).json(
+        errorResponse(`Failed to sync calendar: ${syncResult.forPeople || syncResult.error}`)
+      );
     }
 
     res.json(

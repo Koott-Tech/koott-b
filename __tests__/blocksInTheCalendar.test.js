@@ -10,7 +10,7 @@ jest.mock('../utils/auditLogger', () => require('./support/fakeSupabase.cjs').st
 
 const db = require('./support/pagedDatabase.cjs');
 const { uuid, THERAPIST, call } = require('./support/manyRows.cjs');
-const { addDaysYmd, todayIst } = require('../utils/istDate');
+const { addDaysYmd, fmtIst, todayIst } = require('../utils/istDate');
 const google = require('../utils/googleCalendarService');
 const mirror = require('../utils/timeBlockingService');
 const sync = require('../services/calendarSyncService');
@@ -374,6 +374,149 @@ describe('an appointment in the calendar', () => {
   });
 });
 
+describe('an appointment of several days', () => {
+  const on = (n) => addDaysYmd(DAY, n);
+  const HOURS = ['00:00', '05:00', '09:00', '16:00', '23:00'];
+  const from = (first, last) => Array.from({ length: last - first + 1 }, (_, i) => first + i);
+  const days = (list = from(-2, 7)) => load({ availability: list.map((n) => ({ id: uuid(`day ${n}`), psychologist_id: ASHA, date: on(n), time_slots: HOURS, is_available: true, created_at: T0, updated_at: T0 })) });
+  const away = (start, end) => ({ id: 'away', status: 'confirmed', summary: 'Away', start, end });
+  /** Days from DAY → the hours that are left; a day with all of them is not named. */
+  const left = (rows) => Object.fromEntries(rows.map((d) => [Math.round((new Date(d.date) - new Date(DAY)) / 864e5), d.time_slots]).filter(([, hours]) => hours.length < HOURS.length));
+  const none = (first, last) => Object.fromEntries(from(first, last).map((n) => [n, []]));
+  // What an event that closes only its ends closed before this rule was written, a whole day from 05:30 to 05:30
+  const ends = (last) => ({ 0: ['00:00'], [last]: ['09:00', '16:00', '23:00'] });
+  const free = { transparency: 'transparent' };
+  const answered = (responseStatus) => ({ attendees: [{ responseStatus: 'declined' }, { self: true, responseStatus }] });
+  const timed = away({ dateTime: `${on(0)}T10:00:00+05:30` }, { dateTime: `${on(3)}T16:00:00+05:30` });
+  const EVENTS = [
+    ['free, whole days', { ...away({ date: on(0) }, { date: on(5) }), ...free }, ends(5)],
+    ['free, two whole days', { ...away({ date: on(0) }, { date: on(2) }), ...free }, ends(2)],
+    ['free, one whole day', { ...away({ date: on(0) }, { date: on(1) }), ...free }, ends(1)],
+    ['free, with times', { ...timed, ...free }, { 0: ['00:00', '05:00', '09:00'], 3: ['16:00', '23:00'] }],
+    ['declined, whole days', { ...away({ date: on(0) }, { date: on(5) }), ...answered('declined') }, ends(5)],
+    ['declined, with times', { ...timed, ...answered('declined') }, { 0: ['00:00', '05:00', '09:00'], 3: ['16:00', '23:00'] }],
+    ['accepted, whole days', { ...away({ date: on(0) }, { date: on(5) }), ...answered('accepted') }, none(0, 4)],
+    ['not answered yet, whole days', { ...away({ date: on(0) }, { date: on(5) }), ...answered('needsAction') }, none(0, 4)],
+    ['marked busy, whole days', { ...away({ date: on(0) }, { date: on(5) }), transparency: 'opaque' }, none(0, 4)],
+    ['whole days', away({ date: on(0) }, { date: on(4) }), none(0, 3)],
+    ['one whole day', away({ date: on(0) }, { date: on(1) }), none(0, 0)],
+    ['with times', away({ dateTime: `${on(0)}T10:00:00+05:30` }, { dateTime: `${on(3)}T16:00:00+05:30` }), { ...none(1, 2), 0: ['00:00', '05:00', '09:00'], 3: ['16:00', '23:00'] }],
+    ['two days', away({ dateTime: `${on(0)}T10:00:00+05:30` }, { dateTime: `${on(1)}T16:00:00+05:30` }), { 0: ['00:00', '05:00', '09:00'], 1: ['16:00', '23:00'] }],
+    ['until midnight', away({ dateTime: `${on(0)}T00:00:00+05:30` }, { dateTime: `${on(3)}T00:00:00+05:30` }), none(0, 2)],
+    // 20:30 on the day before until 04:30, seen from India
+    ['written in London', away({ dateTime: `${on(0)}T15:00:00Z`, timeZone: 'Europe/London' }, { dateTime: `${on(2)}T23:00:00Z`, timeZone: 'Europe/London' }), { ...none(1, 2), 0: ['00:00', '05:00', '09:00', '16:00'], 3: ['05:00', '09:00', '16:00', '23:00'] }],
+    ['written in New York', away({ dateTime: `${on(0)}T20:00:00-05:00` }, { dateTime: `${on(3)}T09:00:00-05:00` }), { ...none(2, 2), 1: ['00:00', '05:00'], 3: ['23:00'] }],
+    ['began long before, ends long after', away({ date: '2019-01-01' }, { date: '2039-01-01' }), none(-2, 7)],
+    ['began before what is read', away({ dateTime: `${addDaysYmd(todayIst(), -30)}T10:00:00+05:30` }, { dateTime: `${on(1)}T06:00:00+05:30` }), { ...none(-2, 0), 1: ['09:00', '16:00', '23:00'] }],
+  ];
+
+  test.each(EVENTS.flatMap((e) => Object.keys(SYNCS).map((by) => [e[0], by, e[1], e[2]])))('%s, sync by the %s: every day it covers is closed', async (_what, by, event, want) => {
+    days(); events = [event];
+    // Shown closed before any sync, to the therapist and to staff
+    const page = (await call(psychologist.getAvailability, { user, query: { start_date: on(-2), end_date: on(7) } })).body.data.availability;
+    expect(left(page)).toEqual(want);
+    expect(page.filter((d) => d.external_events).length).toBe(Object.keys(want).length);
+    const seen = (await call(staff.getAvailability, { user: { id: uuid('admin'), role: 'admin' }, query: { psychologist_id: ASHA, start_date: on(-2), end_date: on(7) } })).body.data;
+    expect(left(seen.map((d) => ({ date: d.date, time_slots: d.available_slots })))).toEqual(want);
+    await SYNCS[by]();
+    expect(left(db.rows('availability'))).toEqual(want);
+    // Nothing opens inside it, whatever goes or is saved
+    await BLOCKS.weekly.on(); await BLOCKS.weekly.off(); await saveWeek(weekOf('00:00', '24:00'));
+    const offers = (await getBookableSlots(ASHA, on(-2), on(7))).flatMap((d) => d.slots.map((x) => `${d.date} ${x.time.slice(0, 5)}`));
+    Object.entries(want).forEach(([n, hours]) => HOURS.filter((h) => !hours.includes(h)).forEach((h) => expect(offers).not.toContain(`${on(Number(n))} ${h}`)));
+  });
+
+  test.each(Object.keys(SYNCS))('a free one beside a busy one, sync by the %s: each by its own rule', async (by) => {
+    for (const order of [(x) => x, (x) => x.reverse()]) {
+      days(); events = order([{ ...away({ date: on(-1) }, { date: on(7) }), ...free }, { ...away({ date: on(1) }, { date: on(3) }), id: 'busy' }, { ...away({ date: on(4) }, { date: on(6) }), id: 'busy too' }]);
+      const answer = await SYNCS[by]();
+      expect(left(db.rows('availability'))).toEqual({ ...none(1, 2), ...none(4, 5), '-1': ['00:00'], 7: ['09:00', '16:00', '23:00'] }); // day 3 stays open
+      expect((answer.body?.data || answer).blockedSlots.map((b) => b.date)).not.toContain(on(3)); // nor is it said to be closed
+    }
+  });
+
+  test('a copy of a block that the therapist marked free: still that day in India', async () => {
+    days(from(0, 1));
+    await BLOCKS.date.on(); Object.assign(events[0], free);
+    await SYNCS.job(); await BLOCKS.date.off();
+    expect(left(db.rows('availability'))).toEqual({});
+  });
+
+  test('it is opened again as any other appointment: when it is gone and the week is saved', async () => {
+    days(from(0, 4)); events = [away({ date: on(0) }, { date: on(4) })]; await SYNCS.job();
+    events = []; await SYNCS.job();
+    expect(left(db.rows('availability'))).toEqual(none(0, 3));
+    await saveWeek();
+    expect(db.rows('availability').find((d) => d.date === on(2)).time_slots.map(hourOf)).toEqual(ALL);
+  });
+
+  test.each(Object.keys(SYNCS))('a year of days, more than one address holds: sync by the %s', async (by) => {
+    days(from(0, 450)); events = [away({ date: on(-1) }, { date: on(440) })];
+    await SYNCS[by]();
+    expect(left(db.rows('availability'))).toEqual(none(0, 439));
+  });
+});
+
+describe('an item in the calendar without its times', () => {
+  const broken1 = { id: 'odd', status: 'confirmed', summary: 'Odd' };
+
+  test('the sync says that it failed, and the other events close their hours', async () => {
+    for (const odd of [broken1, { ...broken1, start: { dateTime: `${DAY}T10:00:00+05:30` } }, { ...broken1, start: {}, end: {} }]) {
+      for (const list of [[odd, appointment('13:00', '14:00')], [appointment('13:00', '14:00'), odd]]) {
+        const items = jest.spyOn(calendar.events, 'list').mockImplementation(async () => ({ data: { items: list, nextSyncToken: 'next' } }));
+        load();
+        await expect(SYNCS.job()).rejects.toThrow('1 event(s) in the calendar have no start or end');
+        expect(stored()).toEqual(less('13:00'));
+        expect(db.rows('psychologists')[0].google_calendar_credentials.syncToken).toBeUndefined(); // the next sync reads it again
+        load();
+        const res = await SYNCS.staff();
+        expect(res.statusCode).toBe(500);
+        expect(res.body.message).toBe(`Failed to sync calendar: The Google Calendar has no start or end for "Odd" (${odd.start?.dateTime ? fmtIst(DAY) : 'no day given'}). Please correct or delete it there.`);
+        expect(stored()).toEqual(less('13:00'));
+        // The page hides what is known, and nothing opens
+        load(); db.table('availability')[0].time_slots = ['13:00', '14:00'];
+        const page = await call(psychologist.getAvailability, { user, query: { date: DAY } });
+        expect(page.body.data.availability[0].time_slots).toEqual(['14:00']);
+        const week = await saveWeek();
+        expect([week.statusCode, week.body.code, week.body.message]).toEqual([503, 'CALENDAR_UNREADABLE', expect.stringMatching(/"Odd".*Nothing was saved/)]);
+        // The title is the therapist's own: it is told, and never written into the log
+        expect(JSON.stringify(['log', 'warn', 'error'].map((l) => console[l].mock.calls.map((c) => c.map((x) => x?.stack || x))))).not.toContain('Odd');
+        items.mockRestore();
+      }
+    }
+  });
+
+  test('many of them, also without a title', async () => {
+    const list = jest.spyOn(calendar.events, 'list').mockImplementation(async () => ({ data: { items: [{ id: 'a', status: 'confirmed', end: { date: DAY } }, ...['B', 'C', 'D', 'E'].map((summary) => ({ id: summary, status: 'confirmed', summary }))] } }));
+    expect((await SYNCS.staff()).body.message).toContain(`for an event without a title (${fmtIst(DAY)}), "B" (no day given), "C" (no day given) and 2 more.`);
+    list.mockRestore();
+  });
+
+  test('also when the sync token was refused and all is read again', async () => {
+    const real = google.syncCalendarEvents;
+    jest.spyOn(google, 'syncCalendarEvents').mockResolvedValueOnce({ success: false, error: 'Sync token is no longer valid', externalEvents: [] }).mockImplementation((...args) => real.apply(google, args));
+    events = [appointment('13:00', '14:00')];
+    const list = jest.spyOn(calendar.events, 'list').mockImplementation(async () => ({ data: { items: [...events, broken1] } }));
+    await expect(SYNCS.job()).rejects.toThrow('1 event(s)');
+    expect(stored()).toEqual(less('13:00'));
+    list.mockRestore(); google.syncCalendarEvents.mockRestore();
+  });
+
+  test('a deleted event may come without them: no fault', async () => {
+    const list = jest.spyOn(calendar.events, 'list').mockImplementation(async () => ({ data: { items: [{ id: 'gone', status: 'cancelled' }, appointment('13:00', '14:00')] } }));
+    expect(await SYNCS.job()).toMatchObject({ totalExternalEvents: 1, errors: [] });
+    expect(stored()).toEqual(less('13:00'));
+    list.mockRestore();
+  });
+
+  test.each(Object.keys(SYNCS))('Google cannot be read at all: the sync by the %s does not say that it worked', async (by) => {
+    broken = Object.assign(new Error('Backend Error'), { code: 500 });
+    const said = by === 'job' ? await SYNCS.job().catch((e) => e.message) : (await SYNCS.staff()).body.message;
+    expect(said).toContain('Backend Error');
+    expect(stored()).toEqual(ALL);
+  });
+});
+
 describe('the calendar cannot be read', () => {
   const FAULTS = [
     ['Google answers 500', Object.assign(new Error('Backend Error'), { code: 500 }), 'failed'],
@@ -392,7 +535,7 @@ describe('the calendar cannot be read', () => {
   ];
   test.each(FAULTS)('%s: googleCalendarService says so', async (_what, fault, state) => {
     broken = fault;
-    expect(await google.getBusyTimeSlots({ access_token: 'made-up' }, new Date(), new Date())).toEqual({ busySlots: [], nextSyncToken: null, failed: state });
+    expect(await google.getBusyTimeSlots({ access_token: 'made-up' }, new Date(), new Date())).toEqual({ busySlots: [], nextSyncToken: null, failed: state, reason: fault.message });
     broken = null;
     expect((await google.getBusyTimeSlots({ access_token: 'made-up' }, new Date(), new Date())).failed).toBeUndefined();
   });
@@ -502,6 +645,13 @@ describe('many days and a full calendar', () => {
     expect(res.body.data.availability[3]).toMatchObject({ time_slots: less('13:00'), external_events: 1, google_calendar_blocked: 1 });
     expect(res.body.data.availability[400]).toMatchObject({ time_slots: ALL, external_events: 0 });
     few();
+  });
+
+  test.each(Object.keys(SYNCS))('a sync by the %s works out each event a few times, however many days it closes', async (by) => {
+    many(); events = events.map((e, i) => ({ ...e, end: { dateTime: `${addDaysYmd(DAYS[i], 5)}T14:00:00+05:30` } }));
+    await SYNCS[by]();
+    expect(db.rows('availability').filter((d) => d.time_slots.length < ALL.length)).toHaveLength(305);
+    expect(reads).toBeLessThanOrEqual(300 * 20);
   });
 
   test('staff save 365 days', async () => {

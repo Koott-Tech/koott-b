@@ -4,7 +4,7 @@ const { OAuth2Client } = require('google-auth-library');
 
 /**
  * The parts of a Google Calendar event koott-b reads (story 13.4c; production fix 5637cd9).
- * events.list sends the whole event resource unless asked for less (attendees, reminders,
+ * events.list sends the whole event resource unless asked for less (names and addresses, reminders,
  * organizer, recurrence, iCalUID...), up to 2,500 events per therapist per sync.
  *
  *   id, status, summary, description, location, start, end, conferenceData   getBusyTimeSlots
@@ -13,6 +13,8 @@ const { OAuth2Client } = require('google-auth-library');
  *                                              event.hangoutsLink, which Google never sends; left
  *                                              as it is so the link it uses does not change)
  *   creator/email, extendedProperties/private, source/title   adminController's "is this ours?"
+ *   transparency, attendees(self,responseStatus)   closesOnlyEnds below. Never an attendee's name,
+ *                                              address or comment: those are clients'
  *   nextSyncToken, nextPageToken               incremental sync
  *
  * A field a reader needs must be added here, or it arrives undefined. A name Google does not
@@ -24,8 +26,36 @@ const EVENT_LIST_FIELDS = [
   `items(${[
     'id', 'status', 'summary', 'description', 'location', 'start', 'end', 'updated',
     'hangoutLink', 'conferenceData', 'creator/email', 'extendedProperties/private', 'source/title',
+    'transparency', 'attendees(self,responseStatus)',
   ].join(',')})`,
 ].join(',');
+
+/**
+ * Does an event of several whole days that is marked "free" close all of them? (Google is said to mark
+ * whole-day events free unless changed.) false: only what it always closed (closesOnlyEnds).
+ */
+const FREE_CLOSES_ALL_DAYS = false;
+
+/**
+ * An event marked free, or an invitation the therapist declined, closes what it always closed: its first
+ * and its last day, never the days between. Everything else closes every day it covers. This is the only
+ * place that decides it; `onlyEnds` on the busy slot carries it to all who close or hide hours.
+ */
+function closesOnlyEnds(event) {
+  if ((event.attendees || []).some((a) => a.self && a.responseStatus === 'declined')) return true;
+  return event.transparency === 'transparent' && !(FREE_CLOSES_ALL_DAYS && event.start?.date);
+}
+
+/** An event without its times, for the therapist or staff, who can find it by this. Never for a log: it has the title. */
+function tellUntimed(events) {
+  const { fmtIst, istDayOf } = require('./istDate');
+  const named = events.slice(0, 3).map((e) => {
+    const day = [e.start, e.end].map((t) => istDayOf(t?.dateTime || t?.date)).find(Boolean);
+    return `${e.summary ? `"${e.summary}"` : 'an event without a title'} (${day ? fmtIst(day) : 'no day given'})`;
+  });
+  const more = events.length - named.length;
+  return `The Google Calendar has no start or end for ${named.join(', ')}${more ? ` and ${more} more` : ''}. Please correct or delete it there.`;
+}
 
 /**
  * Did Google refuse for good, so that only connecting the calendar again helps? No permission, no such
@@ -207,12 +237,19 @@ class GoogleCalendarService {
   async getBusyTimeSlots(credentials, timeMin, timeMax, calendarId = 'primary', syncToken = null) {
     try {
       const result = await this.getCalendarEvents(credentials, calendarId, timeMin, timeMax, syncToken);
-      const events = result.events;
-      
-      const busySlots = events.map(event => ({
-        start: new Date(event.start.dateTime || event.start.date),
-        end: new Date(event.end.dateTime || event.end.date),
+      // A deleted event may come without its times. Any other without them: nobody knows what it takes.
+      const events = result.events.filter((event) => event.status !== 'cancelled' || (event.start && event.end));
+      // A whole day is that day in India; one that closes only its ends is read from 05:30 to 05:30, as always
+      const at = (time, event) => new Date(time?.dateTime || (closesOnlyEnds(event) ? time?.date : `${time?.date}T00:00:00+05:30`));
+      const isTimed = (event) => at(event.start, event) <= at(event.end, event);
+      const timed = events.filter(isTimed);
+      const untimed = events.filter((event) => !isTimed(event));
+
+      const busySlots = timed.map(event => ({
+        start: at(event.start, event),
+        end: at(event.end, event),
         allDay: !event.start.dateTime,
+        onlyEnds: closesOnlyEnds(event),
         title: event.summary || 'Busy',
         source: 'google_calendar',
         eventId: event.id,
@@ -225,7 +262,8 @@ class GoogleCalendarService {
       
       return {
         busySlots: busySlots,
-        nextSyncToken: result.nextSyncToken
+        nextSyncToken: result.nextSyncToken,
+        ...(untimed.length && { failed: 'failed', reason: `${untimed.length} event(s) in the calendar have no start or end`, forPeople: tellUntimed(untimed) })
       };
     } catch (error) {
       console.error('Error getting busy time slots:', error);
@@ -233,7 +271,8 @@ class GoogleCalendarService {
         busySlots: [],
         nextSyncToken: null,
         // Whoever saves something by it has to know that nothing was read
-        failed: hasToBeConnectedAgain(error) ? 'disconnected' : 'failed'
+        failed: hasToBeConnectedAgain(error) ? 'disconnected' : 'failed',
+        reason: error.message
       };
     }
   }
@@ -307,12 +346,15 @@ class GoogleCalendarService {
         return !isPublicHoliday;
       });
 
+      // Failed, wholly or for some events: the events that could be read are answered all the same, and
+      // the next sync starts where this one did
       return {
-        success: true,
+        success: !result.failed,
+        ...(result.failed && { error: result.reason, forPeople: result.forPeople }),
         externalEvents: externalEvents,
         totalEvents: busySlots.length,
         syncedAt: new Date(),
-        nextSyncToken: nextSyncToken,
+        nextSyncToken: result.failed ? null : nextSyncToken,
         isIncremental: !!storedSyncToken // Indicates if this was an incremental sync
       };
     } catch (error) {

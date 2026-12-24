@@ -187,11 +187,12 @@ const BLOCK_TEXT = /^(Blocked|Recurring block) by psychologist( \(e\.g\. leave\)
 function withOwnBlocks(events, blocks) {
   const ids = blocks.flatMap((block) => String(block.google_calendar_event_id || '').split(',').map((id) => ({ id: id.trim(), block }))).filter(({ id }) => id);
   const known = (eventId) => ids.find(({ id }) => eventId === id || String(eventId).startsWith(`${id}_`))?.block;
-  const inIndia = (time) => new Date(new Date(time).getTime() - 330 * 60000);
   return events.map((e) => {
     const block = known(e.eventId);
     const ownBlock = block ? [block] : (BLOCK_TEXT.test(String(e.description || '').trim()) ? blocks : null);
-    return ownBlock && e.allDay ? { ...e, ownBlock, start: inIndia(e.start), end: inIndia(e.end) } : { ...e, ownBlock };
+    // A copy the therapist marked free is still the whole day in India
+    const shift = ownBlock && e.onlyEnds && e.allDay ? 330 * 60000 : 0;
+    return { ...e, ownBlock, ...(shift && { start: new Date(e.start - shift), end: new Date(e.end - shift) }) };
   });
 }
 

@@ -1,7 +1,7 @@
 const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 const googleCalendarService = require('../utils/googleCalendarService');
-const { takeOut } = require('../utils/dayHours');
+const { takesOut, daysBetween } = require('../utils/dayHours');
 
 class CalendarSyncService {
   constructor() {
@@ -176,6 +176,8 @@ class CalendarSyncService {
     }
 
     if (!syncResult.success) {
+      // The events that could be read close their hours, whatever is wrong with another
+      if (syncResult.externalEvents?.length) await this.processSyncResult(psychologist, syncResult);
       // Handle sync token expiration (410 error) - clear token and retry with full sync
       if (syncResult.error && (syncResult.error.includes('410') || syncResult.error.includes('Sync token'))) {
         console.warn(`⚠️ Sync token expired for ${psychologist.first_name} ${psychologist.last_name}, clearing token and doing full sync`);
@@ -254,6 +256,7 @@ class CalendarSyncService {
         
         // Use retry result
         if (!retryResult.success) {
+          if (retryResult.externalEvents?.length) await this.processSyncResult(psychologist, retryResult);
           throw new Error(retryResult.error);
         }
         
@@ -331,6 +334,7 @@ class CalendarSyncService {
     
     // An instant's IST day and minute: the one helper in utils/istDate (story 12.3).
     const toIST = require('../utils/istDate').istParts;
+    const between = await daysBetween(psychologist.id, syncResult.externalEvents);
 
     for (const event of syncResult.externalEvents) {
       try {
@@ -353,7 +357,7 @@ class CalendarSyncService {
         const isMultiDayEvent = startDateStr !== endDateStr;
         
         if (isMultiDayEvent) {
-          // Multi-day event: need to process for both start date and end date
+          // Multi-day event: need to process for start date, end date and the days between, taken whole
           // For start date: event blocks from start time until end of day (23:59)
           // For end date: event blocks from start of day (00:00) until end time
           
@@ -371,6 +375,11 @@ class CalendarSyncService {
             isMultiDay: true,
             isStartDate: true
           });
+          
+          for (const date of between(event)) {
+            eventDates.add(date);
+            eventData.push({ date, time: '00:00', title: event.title, startMinutes: 0, endMinutes: 24 * 60, startTime: new Date(event.start), endTime: new Date(event.end), isMultiDay: true, isStartDate: false });
+          }
           
           // Process end date (if different from start date)
           if (eventEndIST.dateStr !== eventStartIST.dateStr) {
@@ -423,20 +432,22 @@ class CalendarSyncService {
     const availabilityMap = new Map();
     if (eventDates.size > 0) {
       const datesArray = Array.from(eventDates);
-      // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
-      const { data: availabilityRecords, error: availError } = await supabaseAdmin
-        .from('availability')
-        .select('id, date, time_slots, updated_at')
-        .eq('psychologist_id', psychologist.id)
-        .in('date', datesArray);
+      for (let i = 0; i < datesArray.length; i += 100) {
+        // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
+        const { data: availabilityRecords, error: availError } = await supabaseAdmin
+          .from('availability')
+          .select('id, date, time_slots, updated_at')
+          .eq('psychologist_id', psychologist.id)
+          .in('date', datesArray.slice(i, i + 100));
       
-      if (availError) {
-        console.error(`⚠️ Error batch fetching availability:`, availError.message);
-      } else if (availabilityRecords) {
-        // Create a map for O(1) lookup
-        availabilityRecords.forEach(avail => {
-          availabilityMap.set(avail.date, avail);
-        });
+        if (availError) {
+          console.error(`⚠️ Error batch fetching availability:`, availError.message);
+        } else if (availabilityRecords) {
+          // Create a map for O(1) lookup
+          availabilityRecords.forEach(avail => {
+            availabilityMap.set(avail.date, avail);
+          });
+        }
       }
     }
     
@@ -535,13 +546,14 @@ class CalendarSyncService {
     // OPTIMIZATION: Batch update all availability records at once
     if (updatesToApply.size > 0) {
       const updatePromises = [];
+      const takeOut = takesOut(psychologist.id, syncResult.externalEvents);
       for (const [availabilityId, updatedSlots] of updatesToApply.entries()) {
         // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
         // Only the hours the events took: one that someone else put into the day meanwhile stays
         const read = [...availabilityMap.values()].find((day) => day.id === availabilityId);
         const taken = new Set(read.time_slots.filter((slot) => !updatedSlots.includes(slot)));
         updatePromises.push(
-          takeOut(psychologist.id, read, taken, syncResult.externalEvents)
+          takeOut(read, taken)
             .catch((error) => errors.push({ event: read.date, error: error.message }))
         );
       }

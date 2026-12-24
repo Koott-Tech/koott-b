@@ -582,7 +582,7 @@ const getAvailability = async (req, res) => {
             const free = (day.time_slots || []).filter((slot) => String(slot ?? '').trim())
               .map((slot) => hourOf(slot) || slot)
               .filter((slot) => !hourOf(slot) || !(bookedHours.has(slot) || isBlocked(blocks, day.date, slot)));
-            if (state !== 'read') return { ...day, time_slots: free };
+            if (state !== 'read' && !events.length) return { ...day, time_slots: free };
             const inGoogle = new Set(free.filter((slot) => hourOf(slot) && calendar.takes(day.date, slot)));
             const taken = [...new Set([...bookedHours, ...inGoogle])];
             return {

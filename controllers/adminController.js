@@ -2680,7 +2680,8 @@ const updatePsychologist = async (req, res) => {
         }
         console.log(`✅ [ADMIN] Updated availability for ${updateData.availability.length} dates`);
       } catch (availabilityError) {
-        console.error('❌ [ADMIN] Error handling availability:', availabilityError);
+        // This one's text names an event of the therapist's calendar: only its code is logged
+        console.error('❌ [ADMIN] Error handling availability:', availabilityError.code === 'CALENDAR_UNREADABLE' ? availabilityError.code : availabilityError);
         // Continue - availability errors shouldn't block psychologist update
       }
     }

@@ -1,7 +1,8 @@
 /**
  * Story 13.4c, requirement 9 (production fix 5637cd9): the calendar sync asks Google only for
  * the event fields koott-b reads (`fields` on events.list), not the whole event resource
- * (attendees, reminders, organizer, recurrence...). What the sync and the busy-time answers
+ * (reminders, organizer, recurrence...). Of the attendees only `self` and `responseStatus`: did the
+ * therapist decline? Their names, addresses and comments are clients' and are never asked for (story 5.6). What the sync and the busy-time answers
  * are built from is unchanged: the busy slots from a full event and from the same event
  * trimmed to those fields are deep-equal.
  *
@@ -45,6 +46,8 @@ function trimmed(e) {
   if (e.creator) out.creator = { email: e.creator.email };
   if (e.extendedProperties && e.extendedProperties.private) out.extendedProperties = { private: e.extendedProperties.private };
   if (e.source) out.source = { title: e.source.title };
+  if (e.transparency) out.transparency = e.transparency;
+  if (e.attendees) out.attendees = e.attendees.map(({ self, responseStatus }) => ({ ...(self && { self }), responseStatus }));
   return out;
 }
 
@@ -58,16 +61,34 @@ function answerWith(items) {
   service.calendar = { events: { list: async (params) => { calls.push(params); return { data: { items, nextSyncToken: 'mock-sync' } }; } } };
 }
 
+/** What of the attendees a fields list asks for that koott-b may not have. */
+function askedOfPeople(fields) {
+  const rest = fields.replace('attendees(self,responseStatus)', '').replace('creator/email', '');
+  return rest.match(/attendees|email|displayName|comment|organizer|\*/g) || [];
+}
+
 describe('calendar sync asks Google for the fields it reads', () => {
-  test('events.list carries a fields list: sync tokens and the event parts read, no attendees', async () => {
+  test('events.list carries a fields list: sync tokens and the event parts read, nobody\'s name or address', async () => {
     answerWith([FULL_EVENT]);
     await service.getBusyTimeSlots(CREDS, TIME_MIN, TIME_MAX);
     expect(calls).toHaveLength(1);
     const { fields } = calls[0];
     expect(fields).toBe(
-      'nextSyncToken,nextPageToken,items(id,status,summary,description,location,start,end,updated,hangoutLink,conferenceData,creator/email,extendedProperties/private,source/title)',
+      'nextSyncToken,nextPageToken,items(id,status,summary,description,location,start,end,updated,hangoutLink,conferenceData,creator/email,extendedProperties/private,source/title,transparency,attendees(self,responseStatus))',
     );
-    expect(fields).not.toMatch(/attendees|reminders|organizer|recurrence/);
+    expect(fields).not.toMatch(/reminders|organizer|recurrence/);
+    expect(askedOfPeople(fields)).toEqual([]);
+  });
+
+  test.each(['attendees', 'attendees/email', 'attendees(self,responseStatus,email)', 'attendees(self,responseStatus,displayName)', 'attendees(self,responseStatus,comment)', 'attendees(self,responseStatus),attendees/displayName', 'attendees/*'])('more of them would be noticed: %s', (more) => {
+    expect(askedOfPeople(`items(id,creator/email,${more})`)).not.toEqual([]);
+  });
+
+  test('a busy slot carries nothing of an attendee', async () => {
+    answerWith([{ ...FULL_EVENT, attendees: [{ self: true, responseStatus: 'declined', email: 'a@example.invalid', displayName: 'Made-up Name', comment: 'made-up comment' }] }]);
+    const { busySlots } = await service.getBusyTimeSlots(CREDS, TIME_MIN, TIME_MAX);
+    expect(busySlots[0].onlyEnds).toBe(true);
+    expect(JSON.stringify(busySlots)).not.toMatch(/attendees|a@example|Made-up Name|made-up comment/);
   });
 
   test('the incremental (sync token) call carries it too', async () => {
