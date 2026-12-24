@@ -76,6 +76,13 @@ describe('the plan', () => {
     expect(page(p)).toMatch(/^# This release cannot go out\n\nNothing was changed/);
   });
 
+  it('names the settings that differ, and says both words only where people notice the change', async () => {
+    const s = setUp();
+    const p = await s.ask();
+    const text = page({ ...p, differ: [{ name: 'GOOGLE_SIGN_IN', app: 'api', change: 'changed', from: 'supabase', to: 'direct' }, { name: 'JWT_SECRET', app: 'site', change: 'changed' }] });
+    expect(text).toContain('- GOOGLE_SIGN_IN (koott-b): changed, from "supabase" to "direct"\n- JWT_SECRET (site): changed\n');
+  });
+
   it('needs no note when only tests and papers changed; an old note that was corrected does not count for a new change', async () => {
     const s = setUp();
     s.api.commit({ '__tests__/x.test.js': '', 'README.md': 'x' });

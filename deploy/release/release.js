@@ -217,7 +217,7 @@ function page(p) {
       'A change to the database is never taken back.',
     ]),
     ...list('Changes to the database', p.unknownDatabase ? [`This is the first release here, so it is not known which of the ${p.migrations.length} changes the database has. It takes those that are missing.`] : p.migrations.length ? p.migrations : ['None.']),
-    ...list('Settings that differ from the running version', p.differ.map((d) => `${d.name} (${d.app === 'site' ? 'site' : 'koott-b'}): ${d.change}${d.from !== undefined || d.to !== undefined ? `, from "${d.from || 'not set'}" to "${d.to || 'not set'}"` : ''}`)),
+    ...list('Settings that differ from the running version', p.differ.map((d) => `${d.name} (${d.app === 'site' ? 'site' : 'koott-b'}): ${d.change}${d.from ? `, from "${d.from}" to "${d.to}"` : ''}`)),
     ...list('What the changes need', p.notes.map((n) => `${n.story}: ${n.why}`)),
     ...list('Afterwards, by a person', [...new Set(p.notes.flatMap((n) => n.after || []))]),
     ...list('Checked', [`koott-b: ${p.said.api}`, `koott-f: ${p.said.site}`, ...(p.said.staging ? [p.said.staging] : [])]), '',
