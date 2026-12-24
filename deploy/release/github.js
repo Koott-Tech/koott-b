@@ -9,7 +9,9 @@
  *   approver(environment)         who approved this very run for this environment, or null
  *   checks(repository, commit)    { ok, said }: the newest check run of that commit
  *
- *   node deploy/release/github.js approver production     the name, for the workflow. Exit 1: nobody
+ * For the workflow, before it signs in to AWS (exit 1: stop):
+ *   node deploy/release/github.js guard production        whether a person would be asked
+ *   node deploy/release/github.js approver production     the name of who approved
  */
 const names = require('./names');
 
@@ -57,12 +59,17 @@ async function checks(repository, commit) {
   return { ok: newest.conclusion === 'success', said: newest.conclusion === 'success' ? `checks green on GitHub (run ${newest.run_number})` : `the checks ended with "${newest.conclusion}"` };
 }
 
-module.exports = { guard, approver, checks };
+module.exports = { guard, approver, checks, main };
 
-if (require.main === module) {
-  const [what, environment] = process.argv.slice(2);
-  (what === 'approver' && environment ? approver(environment) : Promise.reject(new Error('Say: approver <environment>'))).then((name) => {
-    if (!name) throw new Error(`Nobody approved this run for ${environment}. A run is never repeated: start a new one.`);
-    console.log(name);
-  }).catch((err) => { console.error(err.message); process.exitCode = 1; });
+async function main([what, environment]) {
+  if (!['guard', 'approver'].includes(what) || !environment) throw new Error('Say: guard <environment>, or approver <environment>.');
+  if (what === 'guard') {
+    const wrong = await guard(environment);
+    if (wrong.length) throw new Error(wrong.join('\n'));
+    return;
+  }
+  const name = await approver(environment);
+  if (!name) throw new Error(`Nobody approved this run for ${environment}. A run is never repeated: start a new one.`);
+  console.log(name);
 }
+if (require.main === module) main(process.argv.slice(2)).catch((err) => { console.error(err.message); process.exitCode = 1; });

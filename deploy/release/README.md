@@ -65,6 +65,24 @@ Story 9.1 makes all of this. A release creates none of it, and names what is mis
 | GitHub environment `<e>-prepare` | No reviewer; the branch `hari-dev` only; the secret `AWS_ROLE`; the site's build settings as variables |
 | GitHub repository | `release.yml` on the default branch, or GitHub shows no button (today that is `main`, not `hari-dev`). The variable `RELEASES_SET_UP`: `staging`, later `staging production`. Last of all: until then each run ends with "Not set up yet" |
 
+What each role itself demands before it lets anybody in (its trust policy; each compared whole with
+`StringEquals`, never with a `*`). AWS holds to this whatever a workflow says:
+
+| Key of `token.actions.githubusercontent.com` | Value |
+|---|---|
+| `aud` | `sts.amazonaws.com` |
+| `sub` | `repo:Koott-Tech/koott-b:environment:<e>`, or `<e>-prepare`. It names the environment, not the branch |
+| `ref` | `refs/heads/hari-dev` |
+| `repository_id` | The number of koott-b, so that another repository of the same name does not count |
+| `job_workflow_ref` | `Koott-Tech/koott-b/.github/workflows/release.yml@refs/heads/hari-dev`, so that no other workflow gets in |
+
+Newer repositories send a `sub` with numbers in it. Read the real token of koott-b once before writing these.
+
+The run asks GitHub about the reviewer and the approval before it signs in to AWS, so without a person
+it never holds a key. A pull request cannot start it: it has no such trigger, a fork gets no sign-in, and
+the environments take only `hari-dev`. Whoever may push to `hari-dev` can change the release itself, but
+still needs the reviewer for the second role.
+
 GitHub offers required reviewers on the smaller plans only while the repository is public. If koott-b
 becomes private, the next run notices that nobody is asked, and stops.
 

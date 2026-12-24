@@ -106,6 +106,11 @@ jobs:
         name: Install the packages
         working-directory: koott-b
         run: npm ci --omit=dev --ignore-scripts
+      - name: Would a person be asked?
+        working-directory: koott-b
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node deploy/release/github.js guard "$ENVIRONMENT"
       - name: Sign in to AWS, to look and to store images
         uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
@@ -148,6 +153,16 @@ jobs:
       - *koott-f
       - *node
       - *packages
+      # Before the sign-in: without a person's approval this job must not get a key to production at all.
+      - name: Who approved?
+        id: approval
+        working-directory: koott-b
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          node deploy/release/github.js guard "$ENVIRONMENT"
+          approver="$(node deploy/release/github.js approver "$ENVIRONMENT")"
+          echo "name=$approver" >> "$GITHUB_OUTPUT"
       - name: Sign in to AWS, to release
         uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
@@ -160,9 +175,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PLAN: ${{ needs.prepare.outputs.plan }}
+          APPROVER: ${{ steps.approval.outputs.name }}
         run: |
-          approver="$(node deploy/release/github.js approver "$ENVIRONMENT")"
-          release() { node deploy/release/release.js "$@" "--target=$ENVIRONMENT" --site-repo=../koott-f "--approved-by=$approver" | tee -a "$GITHUB_STEP_SUMMARY"; }
+          release() { node deploy/release/release.js "$@" "--target=$ENVIRONMENT" --site-repo=../koott-f "--approved-by=$APPROVER" | tee -a "$GITHUB_STEP_SUMMARY"; }
           case "$WHAT" in
             release)
               base64 -d <<< "$PLAN" > "$RUNNER_TEMP/plan.json"

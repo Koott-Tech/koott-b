@@ -33,6 +33,16 @@ describe('release.yml', () => {
     expect([flow.jobs.release.needs, flow.jobs.release.environment]).toEqual(['prepare', '${{ inputs.environment }}']);
   });
 
+  it('asks GitHub about the person before each sign-in to AWS', () => {
+    for (const [job, name] of [['prepare', 'Would a person be asked?'], ['release', 'Who approved?']]) {
+      const { steps } = flow.jobs[job];
+      const at = steps.findIndex((s) => s.name === name);
+      expect(at).toBeGreaterThan(0);
+      expect(at).toBeLessThan(steps.findIndex((s) => s.uses?.startsWith('aws-actions/')));
+      expect(steps[at].run).toContain('github.js guard');
+    }
+  });
+
   it('takes other people\'s steps by commit, and what a person typed never into a command', () => {
     const steps = Object.values(flow.jobs).flatMap((j) => j.steps);
     steps.filter((s) => s.uses).forEach((s) => expect(s.uses).toMatch(/@[0-9a-f]{40}$/));
@@ -107,7 +117,7 @@ let t = ''; process.stdin.on('data', (c) => { t += c; }).on('end', () => process
   it('nothing typed by hand is run, or becomes a word of its own', () => {
     const typed = '$(touch hacked); `touch hacked` --approved-by=me "x';
     for (const [job, name] of [['prepare', 'Plan'], ['release', 'Release']]) for (const WHAT of ['release', 'back', 'finish', 'undo']) {
-      const { calls } = shell(job, name, { WHAT, API: typed, SITE: typed, NOT_ON_STAGING: typed, TO: typed, DECIDED_BY: typed, PLAN: typed }, { approver: { code: 0, out: 'asha' } });
+      const { calls } = shell(job, name, { WHAT, API: typed, SITE: typed, NOT_ON_STAGING: typed, TO: typed, DECIDED_BY: typed, PLAN: typed, APPROVER: 'asha' });
       // Whole, behind its own name: it cannot become another word of the command.
       const words = calls.flat();
       expect(words.filter((x) => x.includes('approved-by=me')).every((x) => /^--(api|site|not-on-staging|to|decided-by)=\$\(touch hacked\); `touch hacked` --approved-by=me "x$/.test(x))).toBe(true);
@@ -119,19 +129,19 @@ let t = ''; process.stdin.on('data', (c) => { t += c; }).on('end', () => process
   it.each([
     ['release', ['run', '--plan=']], ['back', ['back', '--to=r1']], ['finish', ['finish']], ['undo', ['finish', '--undo']],
   ])('"%s" is done in the name GitHub gives, and its bad end is a bad end of the run', (WHAT, words) => {
-    const env = { WHAT, TO: 'r1', PLAN: Buffer.from('{"a":"plan"}').toString('base64') };
-    const r = shell('release', 'Release', env, { approver: { code: 0, out: 'asha' }, [words[0]]: { code: 3, out: 'somebody has to look' } });
+    const env = { WHAT, TO: 'r1', APPROVER: 'asha', PLAN: Buffer.from('{"a":"plan"}').toString('base64') };
+    const r = shell('release', 'Release', env, { [words[0]]: { code: 3, out: 'somebody has to look' } });
     expect(r.code).toBe(3);
-    expect(r.calls[0].slice(-2)).toEqual(['approver', 'staging']);
-    words.forEach((w) => expect(r.calls[1].some((a) => a.startsWith(w))).toBe(true));
-    expect(r.calls[1]).toContain('--approved-by=asha');
+    words.forEach((w) => expect(r.calls[0].some((a) => a.startsWith(w))).toBe(true));
+    expect(r.calls[0]).toContain('--approved-by=asha');
     expect(r.summary).toContain('somebody has to look');
     if (WHAT === 'release') expect(fs.readFileSync(path.join(dir, 'plan.json'), 'utf8')).toBe('{"a":"plan"}');
   });
 
-  it('nothing is done when GitHub names nobody', () => {
-    const r = shell('release', 'Release', { WHAT: 'finish' }, { approver: { code: 1, out: '' } });
-    expect([r.code, r.calls.length]).toEqual([1, 1]);
+  it.each([['guard', 1], ['approver', 2]])('without a good answer to "%s" the job ends before it signs in', (what, asked) => {
+    const r = shell('release', 'Who approved?', {}, { approver: { code: 0, out: 'asha' }, [what]: { code: 1, out: '' } });
+    expect([r.code, r.calls.length, r.output]).toEqual([1, asked, '']);
+    expect(shell('release', 'Who approved?', {}, { approver: { code: 0, out: 'asha' } })).toMatchObject({ code: 0, output: 'name=asha\n' });
   });
 });
 
@@ -147,7 +157,10 @@ describe('what GitHub is asked', () => {
       '/repos/someone/koott-b/environments/staging/deployment-branch-policies': branches,
       '/repos/someone/koott-b/environments/staging-prepare/deployment-branch-policies': branches,
     };
-    global.fetch = jest.fn(async (url) => { const a = answers[url.replace('https://github.example', '')]; return { ok: a !== undefined, status: a === undefined ? 404 : 200, json: async () => a }; });
+    global.fetch = jest.fn(async (url) => {
+      const a = answers[url.replace('https://github.example', '')]; if (a instanceof Error) throw a;
+      const status = a === undefined ? 404 : typeof a === 'number' ? a : 200;
+      return { ok: status === 200, status, json: async () => a }; });
   });
   afterEach(() => { global.fetch = old.fetch; process.env = old.env; });
   const at = (p) => `/repos/someone/koott-b/environments/${p}`;
@@ -161,6 +174,38 @@ describe('what GitHub is asked', () => {
     ['every branch', () => { delete answers[at('staging/deployment-branch-policies')]; }, 'The environment staging on GitHub must take the branch'],
     ['a pattern beside the branch', () => { answers[at('staging-prepare/deployment-branch-policies')] = { branch_policies: [{ name: names.branch }, { name: '*' }] }; }, 'The environment staging-prepare on GitHub must take the branch'],
   ])('stops at %s', async (_, change, words) => { change(); expect((await github.guard('staging')).join()).toContain(words); });
+
+  // Every way in which GitHub can fail to name a person: the answer is no, before any sign-in to AWS.
+  const env = at('staging'); const rules = at('staging/deployment-branch-policies'); const own = '/repos/someone/koott-b/actions/runs/7/approvals';
+  const approved = [{ state: 'approved', user: { login: 'asha' }, environments: [{ name: 'staging' }] }];
+  it.each([
+    ['guard', 'a private repository on a small plan (no rules in the answer)', { [env]: { deployment_branch_policy: { custom_branch_policies: true } } }],
+    ['guard', 'the list of rules is empty', { [env]: { protection_rules: [] } }],
+    ['guard', 'the rule has no list of people', { [env]: { protection_rules: [{ type: 'required_reviewers' }] } }],
+    ['guard', 'an empty answer', { [env]: {} }],
+    ['guard', '404', { [env]: undefined }],
+    ['guard', '403', { [env]: 403 }],
+    ['guard', '500', { [env]: 500 }],
+    ['guard', 'GitHub cannot be reached', { [env]: new Error('no network') }],
+    ['guard', '403 for the branches', { [rules]: 403 }],
+    ['approver', 'an empty list', { [own]: [] }],
+    ['approver', '404', {}],
+    ['approver', '403', { [own]: 403 }],
+    ['approver', 'an approval without a name', { [own]: [{ ...approved[0], user: null }] }],
+    ['approver', 'approved first, then refused', { [own]: [...approved, { ...approved[0], state: 'rejected' }] }],
+  ])('%s says no: %s', async (what, _, more) => {
+    Object.assign(answers, more);
+    await expect(github.main([what, 'staging'])).rejects.toThrow();
+  });
+  it('and says yes when all is there', async () => {
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    answers[own] = approved;
+    await github.main(['guard', 'staging']);
+    expect(log).not.toHaveBeenCalled();
+    await github.main(['approver', 'staging']);
+    expect(log.mock.calls).toEqual([['asha']]);
+    log.mockRestore();
+  });
 
   it('names who approved this run for this environment, and nobody after a refusal', async () => {
     const said = (state, name) => ({ state, user: { login: 'asha' }, environments: [{ name }] });
