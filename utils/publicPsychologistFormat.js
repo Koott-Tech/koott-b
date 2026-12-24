@@ -106,7 +106,7 @@ const formatPublicPsychologistCard = (psych) => {
 /**
  * The 12 Dec profile, listing and Home fields (story 3.13, requirements 2–4), on every therapist
  * of the public list and /details (not by-slug, whose answer is unchanged):
- *   voice_intro_url  the voice intro's public URL, or null (migration 0048; null before it)
+ *   voice_intro_url  the voice intro's address, on the site when the file is ours, or null (migration 0048; null before it)
  *   therapy_methods  the stored method values (kind 'method'; labels from GET /api/tags), [] when none
  *   expertise        the Expertise values mapped from the therapist's conditions (utils/expertise)
  *   qualifications   { roles: [text], degrees: [text] } (migration 0054, utils/qualifications;
@@ -133,7 +133,7 @@ const therapistDataFields = (psych, expertiseRows) => {
   const concerns = concernsOf(psych, expertiseRows);
   const matched = new Set([...expertiseFor(psych?.area_of_expertise, expertiseRows), ...concerns]);
   return {
-    voice_intro_url: typeof psych?.voice_intro_url === 'string' && psych.voice_intro_url.trim() ? psych.voice_intro_url.trim() : null,
+    voice_intro_url: require('./voiceIntro').voiceIntroAddress(psych?.voice_intro_url),
     therapy_methods: Array.isArray(psych?.therapy_methods) ? psych.therapy_methods.filter((m) => typeof m === 'string' && m) : [],
     // The stored Concerns count for the filter too, so a card's concerns and the filter agree.
     expertise: (Array.isArray(expertiseRows) ? expertiseRows : []).map((e) => e.value).filter((v) => matched.has(v)),

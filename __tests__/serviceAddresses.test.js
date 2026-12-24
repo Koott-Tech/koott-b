@@ -251,7 +251,7 @@ describe('requirement 2: each part at its own address', () => {
     const { url } = require('../utils/storage').publicUrl('therapist-voice', 'a.mp3');
     expect(url).toBe(`${servers.storage.url}/storage/v1/object/public/therapist-voice/a.mp3`);
     const { voiceIntroUrlInput } = require('../utils/voiceIntro');
-    expect(voiceIntroUrlInput(url)).toEqual({ value: url });
+    expect(voiceIntroUrlInput(url)).toEqual({ value: '/api/images/therapist-voice/a.mp3' });
     expect(voiceIntroUrlInput(url.replace(servers.storage.url, servers.database.url)).error).toBeTruthy();
   });
 

@@ -163,22 +163,41 @@ function createS3Files({ s3, privateBucket, publicBucket, mediaUrl, isPrivate, l
   }
 
   /** One limit until S3 begins to answer, then a longer one for the content: a large file on a slow line is no fault. */
+  async function fetched(input, signal) {
+    const slow = new AbortController();
+    const end = signal ? AbortSignal.any([signal, slow.signal]) : slow.signal;
+    // The library closes the connection when `end` comes; the content alone would not always notice.
+    const ended = new Promise((_, reject) => { end.addEventListener('abort', () => reject(new Error('given up')), { once: true }); });
+    ended.catch(() => {}); // it may come when nobody waits any more
+    let timer = setTimeout(() => slow.abort(), LIMITS_MS.GetObject);
+    try {
+      const res = await Promise.race([s3.send('GetObject', input, { signal: end }), ended]);
+      clearTimeout(timer);
+      timer = setTimeout(() => slow.abort(), BODY_MS);
+      return { bytes: await Promise.race([res.Body.transformToByteArray(), ended]), type: res.ContentType || '', etag: res.ETag };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** One file to be read piece by piece: { size, etag, read(start, end) }; utils/storage.js says how. */
+  function parts(folder, key) {
+    return answered(async () => {
+      const at = place(folder, key);
+      const { ContentLength: size = 0, ETag: etag = null } = await head(at);
+      const read = (start, end) => answered(async () => {
+        const got = await fetched({ ...at, Range: `bytes=${start}-${end}` });
+        if (got.etag !== etag || got.bytes.length !== end - start + 1) throw problem('The file changed while it was read', '409');
+        return Buffer.from(got.bytes);
+      });
+      return { size, etag, read };
+    });
+  }
+
   function download(folder, key, { signal } = {}) {
     return answered(async () => {
-      const slow = new AbortController();
-      const end = signal ? AbortSignal.any([signal, slow.signal]) : slow.signal;
-      // The library closes the connection when `end` comes; the content alone would not always notice.
-      const ended = new Promise((_, reject) => { end.addEventListener('abort', () => reject(new Error('given up')), { once: true }); });
-      ended.catch(() => {}); // it may come when nobody waits any more
-      let timer = setTimeout(() => slow.abort(), LIMITS_MS.GetObject);
-      try {
-        const res = await Promise.race([s3.send('GetObject', place(folder, key), { signal: end }), ended]);
-        clearTimeout(timer);
-        timer = setTimeout(() => slow.abort(), BODY_MS);
-        return new Blob([await Promise.race([res.Body.transformToByteArray(), ended])], { type: res.ContentType || '' });
-      } finally {
-        clearTimeout(timer);
-      }
+      const { bytes, type } = await fetched(place(folder, key), signal);
+      return new Blob([bytes], { type });
     });
   }
 
@@ -239,7 +258,7 @@ function createS3Files({ s3, privateBucket, publicBucket, mediaUrl, isPrivate, l
     ? answer({ name: folder, public: false, changed: false })
     : refused(problem('This folder is on the public list (utils/storage.js)', '403')));
 
-  return { put, remove, download, list, look, signedUrl, publicUrl, ensureBucket, getBucket, setBucketPrivate, overLimits };
+  return { put, remove, download, parts, list, look, signedUrl, publicUrl, ensureBucket, getBucket, setBucketPrivate, overLimits };
 }
 
 module.exports = { createS3Files, pageOf, cleanKey, toBuffer, problem, LIMITS_MS, BODY_MS, ASK_MS };

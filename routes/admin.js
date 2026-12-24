@@ -187,7 +187,7 @@ router.post('/upload/document', require('../utils/staffRoles').allowRoles('marke
 // The therapist's voice intro (story 3.13, requirement 2; P5): the roles that may save a therapist
 // (PUT /psychologists/:id: admins and HR). audio/mpeg, mp4, x-m4a, aac, ogg, webm up to 10 MB (the
 // first bytes must be that audio); stored under a generated name in the public `therapist-voice`
-// bucket (created public on first use, through utils/storage) and answered with its public URL,
+// bucket (created public on first use, through utils/storage) and answered with its address on the site,
 // which the staff form saves as voice_intro_url. Any other type or a bigger file: 400, nothing stored.
 const voiceIntro = require('../utils/voiceIntro');
 const uploadAudio = multer({ storage: memoryStorage, limits: { fileSize: voiceIntro.MAX_AUDIO_BYTES, files: 1 } });
@@ -217,12 +217,7 @@ router.post('/upload/audio', require('../utils/staffRoles').allowRoles('hr'),
         logger.error({ event: 'upload.audio-failed', bucket, err: uploadError || undefined }, 'Voice intro upload failed');
         return fail(res, 500, 'The audio could not be uploaded. Please try again.');
       }
-      const { url, error: urlError } = storage.publicUrl(bucket, objectPath);
-      if (!url) {
-        logger.error({ event: 'upload.audio-failed', bucket, err: urlError }, 'Voice intro public URL unavailable');
-        return fail(res, 500, 'The audio could not be uploaded. Please try again.');
-      }
-      return res.json({ success: true, url, bucket, path: objectPath });
+      return res.json({ success: true, url: storage.proxyPath(bucket, objectPath), bucket, path: objectPath });
     } catch (error) {
       logger.error({ event: 'upload.audio-failed', err: error }, 'Voice intro upload failed');
       return fail(res, 500, 'The audio could not be uploaded. Please try again.');

@@ -10,6 +10,9 @@
 const error = (statusCode, message, code) => ({ data: null, error: { name: 'StorageApiError', message, status: Number(statusCode) || 400, statusCode: String(statusCode), code } });
 const LIMITS = { 'manual-bookings': { types: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'], size: 15 * 1024 * 1024 } };
 
+const etagOf = (body) => `"${require('crypto').createHash('md5').update(body).digest('hex')}"`;
+const partOf = (body, range) => { const [, from, to] = /^bytes=(\d+)-(\d+)$/.exec(range || '') || []; return from ? body.subarray(Number(from), Number(to) + 1) : body; };
+
 function createFakeSupabaseStorage() {
   const folders = new Map();
   const made = [];
@@ -26,6 +29,7 @@ function createFakeSupabaseStorage() {
   };
   const missing = () => error(404, 'Object not found', 'NoSuchKey');
   const from = (folder) => ({
+    setHeader(name, value) { this.range = value; return this; },
     upload: answers((key, body, opts = {}) => {
       const limit = LIMITS[folder];
       if (state.notAccepted) return error(413, 'The object exceeded the maximum allowed size', 'EntityTooLarge');
@@ -37,9 +41,9 @@ function createFakeSupabaseStorage() {
     }, true),
     info: answers((key) => {
       const f = at(folder).get(key);
-      return f ? { data: { name: key, size: f.body.length, contentType: f.type, cacheControl: f.cacheControl, createdAt: f.at.toISOString() }, error: null } : missing();
+      return f ? { data: { name: key, size: f.body.length, contentType: f.type, cacheControl: f.cacheControl, createdAt: f.at.toISOString(), etag: etagOf(f.body) }, error: null } : missing();
     }),
-    download: answers((key) => { const f = at(folder).get(key); return f ? { data: new Blob([f.body], { type: f.type }), error: null } : missing(); }),
+    download(...args) { return answers((key) => { const f = at(folder).get(key); return f ? { data: new Blob([partOf(f.body, this.range)], { type: f.type }), error: null } : missing(); })(...args); },
     remove: answers((keys) => ({ data: keys.filter((k) => !state.keeps && at(folder).delete(k)).map((name) => ({ name, bucket_id: folder })), error: null })),
     createSignedUrl: answers((key, seconds) => (at(folder).has(key) ? { data: { signedUrl: `http://127.0.0.1:55998/${folder}/${encodeURIComponent(key)}?end=${Date.now() + seconds * 1000}` }, error: null } : missing())),
     list: answers((prefix = '', { limit = 100, offset = 0 } = {}) => {

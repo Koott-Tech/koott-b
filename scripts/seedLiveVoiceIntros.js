@@ -13,8 +13,8 @@
  * browser, MP3 does.
  *
  * For each file: upload it to the public `therapist-voice` bucket as live/<slug>.<ext> (upsert:
- * the same object each time) and set psychologists.voice_intro_url to its public URL,
- * matched by slug. A row whose voice_intro_url is already set to something else (a staff upload)
+ * the same object each time) and set psychologists.voice_intro_url to its address on the site,
+ * matched by slug. A row that names the same file by its file store gets that address too. A row whose voice_intro_url is already set to something else (a staff upload)
  * is left alone unless --force (which also uploads the files again). A second run changes nothing.
  *
  * Not seeded: the 10-second clip "Could you check the profile.aac" that the Team1 collection
@@ -66,7 +66,7 @@ async function main() {
   const at = require('../config/env').serviceAddresses();
   const storage = require('../utils/storage');
   const { supabaseAdmin } = require('../config/supabase');
-  const { VOICE_BUCKET, AUDIO_TYPES, MAX_AUDIO_BYTES, audioMatches } = require('../utils/voiceIntro');
+  const { VOICE_BUCKET, AUDIO_TYPES, MAX_AUDIO_BYTES, audioMatches, voiceIntroAddress } = require('../utils/voiceIntro');
   process.stdout.write(`Target: ${new URL(at.database.url).host}, files at ${new URL(at.files.url).host}${dryRun ? ' (dry run)' : ''}\n`);
 
   const { data, error } = await supabaseAdmin.from('psychologists').select('id, slug, voice_intro_url').in('slug', INTROS.map((i) => i.slug));
@@ -84,12 +84,11 @@ async function main() {
     if (!mime || !audioMatches(mime, buf)) throw new Error(`${intro.file} is not ${mime || 'a known audio type'}`);
     if (buf.length > MAX_AUDIO_BYTES) throw new Error(`${intro.file} is over the bucket's size limit`);
     const objectPath = `${OBJECT_PREFIX}${intro.slug}${ext}`;
-    const { url } = storage.publicUrl(VOICE_BUCKET, objectPath);
-    if (!url) throw new Error(`no public URL for ${VOICE_BUCKET}/${objectPath}`);
+    const url = storage.proxyPath(VOICE_BUCKET, objectPath);
 
     const current = typeof row.voice_intro_url === 'string' ? row.voice_intro_url.trim() : '';
     if (current === url && !force) { process.stdout.write(`  ${label} already set\n`); continue; }
-    if (current && current !== url && !force) { process.stdout.write(`  ${label} has its own voice intro, left alone\n`); continue; }
+    if (current && voiceIntroAddress(current) !== url && !force) { process.stdout.write(`  ${label} has its own voice intro, left alone\n`); continue; }
     if (dryRun) { process.stdout.write(`  ${label} would upload ${objectPath} and set voice_intro_url\n`); continue; }
 
     const put = await storage.put(VOICE_BUCKET, objectPath, buf, {

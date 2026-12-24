@@ -11,6 +11,7 @@
 const crypto = require('crypto');
 
 const awsError = (name, status) => Object.assign(new Error(`${name}: a-secret-file-name.png`), { name, $metadata: { httpStatusCode: status } });
+const etagOf = (body) => `"${crypto.createHash('md5').update(body).digest('hex')}"`;
 
 function createFakeS3(bucketNames) {
   const buckets = new Map(bucketNames.map((b) => [b, new Map()]));
@@ -33,12 +34,15 @@ function createFakeS3(bucketNames) {
     HeadObject: async (i) => {
       const f = buckets.get(i.Bucket)?.get(i.Key);
       if (!f) throw awsError('NotFound', 404); // also for a bucket that is not there
-      return { ContentLength: f.body.length, ContentType: f.type, CacheControl: f.cacheControl, Metadata: f.metadata, LastModified: f.at };
+      return { ContentLength: f.body.length, ContentType: f.type, CacheControl: f.cacheControl, Metadata: f.metadata, LastModified: f.at, ETag: etagOf(f.body) };
     },
     GetObject: async (i) => {
       const f = inBucket(i.Bucket).get(i.Key);
       if (!f) throw awsError('NoSuchKey', 404);
-      return { ContentType: f.type, ContentLength: f.body.length, Body: { transformToByteArray: async () => new Uint8Array(f.body) } };
+      const [, from, to] = /^bytes=(\d+)-(\d+)$/.exec(i.Range || '') || [];
+      if (from && Number(from) >= f.body.length) throw awsError('InvalidRange', 416);
+      const body = from ? f.body.subarray(Number(from), Number(to) + 1) : f.body;
+      return { ContentType: f.type, ContentLength: body.length, ETag: etagOf(f.body), Body: { transformToByteArray: async () => new Uint8Array(body) } };
     },
     DeleteObject: async (i) => { inBucket(i.Bucket).delete(i.Key); return {}; },
     ListObjectsV2: async (i) => {

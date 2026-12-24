@@ -94,15 +94,17 @@ const storage = {
       b.objects.set(key, { body: Buffer.isBuffer(body) ? body : Buffer.from(String(body)), contentType: opts.contentType || null });
       return { data: { path: key }, error: null };
     },
-    download: async (key) => {
+    setHeader(_, value) { this.range = value; return this; },
+    async download(key) {
       const o = buckets.get(name)?.objects.get(key);
       if (!o) return { data: null, error: NOT_FOUND_OBJECT() };
-      return { data: new Blob([o.body]), error: null };
+      const [, from, to] = /^bytes=(\d+)-(\d+)$/.exec(this.range || '') || [];
+      return { data: new Blob([from ? o.body.subarray(Number(from), Number(to) + 1) : o.body]), error: null };
     },
     info: async (key) => {
       const o = buckets.get(name)?.objects.get(key);
       if (!o) return { data: null, error: NOT_FOUND_OBJECT() };
-      return { data: { name: key, size: o.body.length, contentType: o.contentType, createdAt: '2026-12-11T00:00:00Z' }, error: null };
+      return { data: { name: key, size: o.body.length, contentType: o.contentType, createdAt: '2026-12-11T00:00:00Z', etag: `"${require('crypto').createHash('md5').update(o.body).digest('hex')}"` }, error: null };
     },
     createSignedUrl: async (key, seconds) => {
       const o = buckets.get(name)?.objects.get(key);

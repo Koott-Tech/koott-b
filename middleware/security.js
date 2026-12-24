@@ -354,7 +354,8 @@ const memoryMonitor = (req, res, next) => {
 const requestValidator = (req, res, next) => {
   // Validate request method
   const allowedMethods = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'];
-  if (!allowedMethods.includes(req.method)) {
+  const asksOnly = req.method === 'HEAD' && req.path.startsWith('/api/images/'); // size and type of a public file (routes/imageProxy.js)
+  if (!allowedMethods.includes(req.method) && !asksOnly) {
     return res.status(405).json({
       error: 'Method not allowed',
       message: `HTTP method ${req.method} is not allowed`

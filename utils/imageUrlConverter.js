@@ -112,6 +112,35 @@ function convertImageUrl(imageUrl, frontendUrl = env.FRONTEND_URL) {
 }
 
 /**
+ * The address on the site, `/api/images/<bucket>/<key>`, of a public file that a stored address names by
+ * its file store: any Supabase project's public address, the configured storage's, or MEDIA_URL's
+ * (story 8.3). An address on the site already stays. null for every other address.
+ */
+function sitePathOf(address) {
+  if (typeof address !== 'string') return null;
+  const storage = require('./storage');
+  const { withoutEndSlashes } = require('./linearText');
+  const text = address.trim();
+  let rest = null;
+  if (text.startsWith('/api/images/')) rest = text.slice('/api/images/'.length);
+  else {
+    const supabase = /^https:\/\/[a-z0-9-]+\.supabase\.co\/storage\/v1\/object\/public\//i.exec(text);
+    const own = [];
+    try { own.push(`${withoutEndSlashes(env.serviceAddresses().files.url.trim())}/storage/v1/object/public/`); } catch { /* not set */ }
+    if (env.MEDIA_URL) own.push(`${withoutEndSlashes(env.MEDIA_URL.trim())}/`);
+    const prefix = supabase ? supabase[0] : own.find((p) => text.startsWith(p));
+    if (prefix) rest = text.slice(prefix.length);
+  }
+  if (!rest) return null;
+  const [bucket, ...key] = rest.split(/[?#]/)[0].split('/');
+  if (!storage.PUBLIC_PROXY_BUCKETS.includes(bucket)) return null;
+  let plain;
+  try { plain = decodeURIComponent(key.join('/')); } catch { return null; }
+  const clean = storage.sanitizeFilePath(plain);
+  return clean.valid ? storage.proxyPath(bucket, clean.normalizedPath.split('/').map(encodeURIComponent).join('/')) : null;
+}
+
+/**
  * Extract file path from Supabase URL
  * Useful for getting just the path part for database storage
  * @param {string} supabaseUrl - Supabase storage URL
@@ -140,6 +169,7 @@ module.exports = {
   convertToProxyUrl,
   convertToSupabaseUrl,
   convertImageUrl,
+  sitePathOf,
   extractFilePath,
   extractBucketName
 };

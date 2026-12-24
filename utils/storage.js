@@ -12,6 +12,9 @@
  *   await storage.put(bucket, key, buffer, { contentType, create: { allowedMimeTypes, fileSizeLimit } })
  *   await storage.remove(bucket, [key, ...])
  *   await storage.download(bucket, key)                 → { data: Blob | null, error }
+ *   await storage.parts(bucket, key)                    → { data: { size, etag, read(start, end) }, error }: one file read
+ *                                                       piece by piece; read → { data: Buffer, error }, both ends included,
+ *                                                       and an error when the file was replaced meanwhile
  *   await storage.list(bucket, prefix, { limit, offset, sortBy })
  *   await storage.signedUrl(bucket, key, seconds)       → { url | null, error }
  *   storage.publicUrl(bucket, key)                      → { url | null, error } (public buckets only)
@@ -52,7 +55,7 @@ const OLD_SYSTEM_BUCKETS = Object.freeze(['blog-images', 'counselling-images', '
 /** The private buckets GET /api/files/:bucket/:key opens (story 11.2, requirement 4). */
 const FILE_ENDPOINT_BUCKETS = Object.freeze(['session-attachments', 'manual-bookings']);
 /** Public media served (and cached) by the image proxy at /api/images/:bucket/:key. */
-const PUBLIC_PROXY_BUCKETS = Object.freeze(['blog-images', 'counselling-images', 'profile-pictures', 'static-files', 'event-materials']);
+const PUBLIC_PROXY_BUCKETS = Object.freeze(['blog-images', 'counselling-images', 'profile-pictures', 'static-files', 'event-materials', 'therapist-voice']);
 const MAX_PRIVATE_LINK_SECONDS = 300;
 
 /** The buckets POST /api/admin/upload/image may write to. */
@@ -248,6 +251,32 @@ function makeStorage(getClient) {
     }
   }
 
+  /** One object to be read piece by piece. Its fingerprint is asked again after each piece. */
+  async function parts(bucket, key) {
+    try {
+      const info = async () => {
+        const { data, error } = await st().from(bucket).info(key);
+        if (error || !data) throw error || Object.assign(new Error('Object not found'), { statusCode: '404' });
+        return { size: Number(data.size) || 0, etag: data.etag || null };
+      };
+      const { size, etag } = await info();
+      const read = async (start, end) => {
+        try {
+          const { data, error } = await st().from(bucket).setHeader('Range', `bytes=${start}-${end}`).download(key);
+          if (error) return { data: null, error };
+          const piece = Buffer.from(await data.arrayBuffer());
+          if (piece.length !== end - start + 1 || (await info()).etag !== etag) throw Object.assign(new Error('The file changed while it was read'), { statusCode: '409' });
+          return { data: piece, error: null };
+        } catch (err) {
+          return { data: null, error: err };
+        }
+      };
+      return { data: { size, etag, read }, error: null };
+    } catch (err) {
+      return { data: null, error: err };
+    }
+  }
+
   async function list(bucket, prefix, opts) {
     try {
       const res = await st().from(bucket).list(prefix, opts);
@@ -289,7 +318,7 @@ function makeStorage(getClient) {
     }
   }
 
-  return { put, remove, download, look, list, signedUrl, publicUrl, ensureBucket, getBucket, setBucketPrivate };
+  return { put, remove, download, parts, look, list, signedUrl, publicUrl, ensureBucket, getBucket, setBucketPrivate };
 }
 
 const supabaseFiles = makeStorage(defaultClient);

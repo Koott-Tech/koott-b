@@ -103,6 +103,27 @@ for (const mode of ['supabase', 'both', 's3']) {
     });
   }
 
+  scenario(`read piece by piece: ${mode}, a picture and a sound`, async (on) => {
+    const files = on.files(mode);
+    const body = crypto.randomBytes(3000);
+    for (const [folder, key, type] of [['blog-images', `${on.id()} a+b.png`, PNG], ['therapist-voice', `${on.id()}.mp3`, 'audio/mpeg']]) {
+      works(await files.put(folder, key, body, { contentType: type, create: { public: true } }), 'save');
+      const { data: file, error } = await files.parts(folder, key);
+      works({ error }, 'parts');
+      assert.equal(file.size, 3000);
+      assert.match(file.etag, /^"[^"]+"$/);
+      for (const [start, end] of [[0, 0], [0, 1], [1000, 1999], [2999, 2999], [0, 2999]]) {
+        const piece = await file.read(start, end);
+        works(piece, `${start}-${end}`);
+        assert.ok(piece.data.equals(body.subarray(start, end + 1)), `${start}-${end} is something else`);
+      }
+      works(await files.put(folder, key, Buffer.alloc(3000, 1), { contentType: type, upsert: true }), 'replace');
+      assert.ok((await file.read(0, 10)).error, 'a piece of the new file was given as one of the old');
+      works(await files.remove(folder, [key]), 'delete');
+      assert.equal((await files.parts(folder, key)).data, null);
+    }
+  });
+
   scenario(`table: ${mode}: the size and type limits of a folder hold`, async (on) => {
     const files = on.files(mode);
     const key = `${on.id()}.png`;
@@ -114,6 +135,25 @@ for (const mode of ['supabase', 'both', 's3']) {
     assert.equal(await rowFor(on, key), null);
   });
 }
+
+scenario('read piece by piece in both: from the store that has the last version, and from the other when one is down', async (on) => {
+  const files = on.files('both');
+  const key = `page-${on.id()}.png`;
+  const first = async () => { const { data } = await files.parts('counselling-images', key); return data && (await data.read(0, 2)).data?.toString(); };
+  works(await save(files, 'counselling-images', key, 'old', { upsert: true }), 'first save');
+  for (const store of STORES) {
+    on.fault(store, 'dead');
+    assert.equal(await first(), 'old', `${store} is down`);
+    on.fault(store, null);
+  }
+  on.fault('supabase', 'dead');
+  works(await save(files, 'counselling-images', key, 'new', { upsert: true }), 'replace');
+  on.fault('supabase', null);
+  assert.equal(await first(), 'new');
+  on.fault('s3', 'dead');
+  assert.equal(await first(), null, 'the old version was given');
+  on.fault('s3', null);
+});
 
 // ── Criteria 3 and 4: one store down, then repaired ──────────────────────────────────────────
 for (const store of STORES) {

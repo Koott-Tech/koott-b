@@ -155,7 +155,7 @@ describe.each(['supabase', 'both', 's3'])('STORAGE_MODE=%s', (mode) => {
   test('voice intro: a public address that a browser can play', async () => {
     const res = await as('post', '/api/admin/upload/audio', 'hr').attach('file', MP3, { filename: 'a.mp3', contentType: 'audio/mpeg' });
     expect(res.status).toBe(200);
-    expect(res.body.url).toMatch(mode === 'supabase' ? /^http:\/\/127\.0\.0\.1:54321\/storage\/v1\/object\/public\/therapist-voice\// : /^https:\/\/media\.example\.test\/therapist-voice\/[0-9a-f-]{36}\.mp3$/);
+    expect(res.body.url).toMatch(/^\/api\/images\/therapist-voice\/[0-9a-f-]{36}\.mp3$/);
     if (mode !== 'supabase') {
       expect(inPublic()).toContain(`therapist-voice/${res.body.path}`);
       expect(fake.bucket('therapist-voice')).toBeUndefined();

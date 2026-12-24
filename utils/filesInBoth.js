@@ -306,6 +306,16 @@ function createFilesInBoth({ s3, supabase, rows, mirrored, mayCreate, log, times
     }
   }
 
+  /** The store is chosen once: every piece comes from the same copy. */
+  async function parts(bucket, key) {
+    if (!mirrored(bucket)) return s3.parts(bucket, key);
+    try {
+      return await (await holder(bucket, cleanKey(key))).parts(bucket, cleanKey(key));
+    } catch (err) {
+      return refused(err);
+    }
+  }
+
   async function look(bucket, key) {
     if (!mirrored(bucket)) return s3.look(bucket, key);
     try {
@@ -496,7 +506,7 @@ function createFilesInBoth({ s3, supabase, rows, mirrored, mayCreate, log, times
   };
 
   return {
-    put, remove, download, look, list, signedUrl, publicUrl: s3.publicUrl, ensureBucket, getBucket, setBucketPrivate,
+    put, remove, download, parts, look, list, signedUrl, publicUrl: s3.publicUrl, ensureBucket, getBucket, setBucketPrivate,
     repairDue, repairFile, copyOne, waitingRepairs: rows.waiting, repairCounts: rows.counts,
   };
 }

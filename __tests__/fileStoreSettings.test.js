@@ -55,13 +55,13 @@ test('no problem shows a value, and .env.example keeps the secrets empty', () =>
   expect(env.template()).toMatch(/^STORAGE_MODE=supabase$/m);
 });
 
-test('a voice intro at the media address can be saved, on a laptop too', () => {
+test('a voice intro at the media address is saved as the one on the site, on a laptop too', () => {
   const { voiceIntroUrlInput } = require('../utils/voiceIntro');
   const url = 'http://127.0.0.1:4566/koott-public/therapist-voice/a.mp3';
   process.env.SUPABASE_URL = 'http://127.0.0.1:54321';
   expect(voiceIntroUrlInput(url).error).toBeTruthy();
   process.env.MEDIA_URL = 'http://127.0.0.1:4566/koott-public';
-  expect(voiceIntroUrlInput(url)).toEqual({ value: url });
+  expect(voiceIntroUrlInput(url)).toEqual({ value: '/api/images/therapist-voice/a.mp3' });
   expect(voiceIntroUrlInput('http://127.0.0.1:4566/koott-public/blog-images/a.png').error).toBeTruthy();
   delete process.env.MEDIA_URL;
 });

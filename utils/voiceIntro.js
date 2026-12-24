@@ -8,15 +8,16 @@
  *                           profile photo; never a private bucket, never /api/files)
  *   audioMatches(mime, buf) the file's first bytes are that kind of audio (a file labelled audio
  *                           that is not refuses the upload)
- *   voiceIntroUrlInput(v)   PUT /api/admin/psychologists/:id `voice_intro_url`: an https:// URL, or
- *                           the public URL of the configured file storage (http only on a
- *                           laptop, which is what the upload answers there); '' / null →
- *                           null. → { value } | { error }
+ *   voiceIntroUrlInput(v)   PUT /api/admin/psychologists/:id `voice_intro_url`: the address on the site
+ *                           the upload answers (/api/images/therapist-voice/<file>), or an https://
+ *                           URL. An address of a file store becomes the one on the site, so no
+ *                           stored address names Supabase or S3 (story 8.3). '' / null → null.
+ *                           → { value } | { error }
+ *   voiceIntroAddress(v)    a stored one as the public pages get it: an old store address becomes the
+ *                           one on the site
  *   concernLinesInput(v)    `concern_lines`: text (one "condition value | short line" a line,
  *                           parsed for the public answer by utils/profileLists); '' / null → null.
  */
-const env = require('../config/env');
-
 const VOICE_BUCKET = 'therapist-voice';
 const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
 const MAX_URL_LENGTH = 2048;
@@ -52,15 +53,14 @@ function audioMatches(mimetype, buffer) {
   try { return Boolean(check(buffer)); } catch (_) { return false; }
 }
 
-/** File storage's public-object prefix (what an upload answers), e.g. http://127.0.0.1:54321/storage/v1/object/public/ */
-function supabasePublicPrefix() {
-  try {
-    const { url } = env.serviceAddresses().files;
-    return new URL('storage/v1/object/public/', `${url.trim().replace(/(?<!\/)\/+$/, '')}/`).href;
-  } catch (_) {
-    return null;
-  }
-}
+const onSite = (address) => {
+  const path = require('./imageUrlConverter').sitePathOf(address);
+  return path && path.startsWith(`/api/images/${VOICE_BUCKET}/`) ? path : null;
+};
+const voiceIntroAddress = (stored) => {
+  const v = typeof stored === 'string' ? stored.trim() : '';
+  return onSite(v) || v || null;
+};
 
 function voiceIntroUrlInput(value) {
   if (value === null || value === undefined) return { value: null };
@@ -68,12 +68,11 @@ function voiceIntroUrlInput(value) {
   const v = value.trim();
   if (!v) return { value: null };
   if (v.length > MAX_URL_LENGTH) return { error: 'The voice intro link is too long.' };
+  const own = onSite(v);
+  if (own) return { value: own };
   let url;
   try { url = new URL(v); } catch (_) { return { error: 'The voice intro must be an https:// link.' }; }
-  const prefix = supabasePublicPrefix();
   if (url.protocol === 'https:' && url.hostname) return { value: url.href };
-  if (url.protocol === 'http:' && env.MEDIA_URL && url.href.startsWith(`${require('./linearText').withoutEndSlashes(env.MEDIA_URL)}/${VOICE_BUCKET}/`)) return { value: url.href }; // the S3 stand-in's
-  if (prefix && url.href.startsWith(prefix)) return { value: url.href };
   return { error: 'The voice intro must be an https:// link.' };
 }
 
@@ -87,5 +86,5 @@ function concernLinesInput(value) {
 }
 
 module.exports = {
-  VOICE_BUCKET, MAX_AUDIO_BYTES, AUDIO_TYPES, audioMatches, voiceIntroUrlInput, concernLinesInput,
+  VOICE_BUCKET, MAX_AUDIO_BYTES, AUDIO_TYPES, audioMatches, voiceIntroUrlInput, voiceIntroAddress, concernLinesInput,
 };

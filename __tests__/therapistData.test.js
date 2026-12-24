@@ -336,17 +336,19 @@ describe('PUT /api/admin/psychologists/:id — voice_intro_url and concern_lines
     expect(JSON.stringify(h.body)).not.toMatch(NOTE_KEYS);
   });
 
-  test('accepts the upload\'s own Supabase link (http only on the local Supabase)', async () => {
-    const url = `${SUPABASE_URL}/storage/v1/object/public/therapist-voice/0e1.mp3`;
-    const res = await call('put', `/api/admin/psychologists/${T.empty}`, 'admin').send({ voice_intro_url: url });
-    expect(res.status).toBe(200);
-    expect(stored().voice_intro_url).toBe(url);
+  test('accepts the upload\'s own address, and stores a Supabase address of an intro as that', async () => {
+    const url = '/api/images/therapist-voice/0e1.mp3';
+    for (const sent of [url, `${SUPABASE_URL}/storage/v1/object/public/therapist-voice/0e1.mp3`, 'https://any-old-project.supabase.co/storage/v1/object/public/therapist-voice/0e1.mp3']) {
+      const res = await call('put', `/api/admin/psychologists/${T.empty}`, 'admin').send({ voice_intro_url: sent });
+      expect(res.status).toBe(200);
+      expect(stored().voice_intro_url).toBe(url);
+    }
   });
 
   test.each([
     ['an http link elsewhere', { voice_intro_url: 'http://cdn.koott.invalid/v.mp3' }, 'voice_intro_url'],
     ['a script link', { voice_intro_url: 'javascript:alert(1)' }, 'voice_intro_url'],
-    ['a relative path', { voice_intro_url: '/api/images/therapist-voice/x.mp3' }, 'voice_intro_url'],
+    ['a relative path of another kind', { voice_intro_url: '/api/images/profile-pictures/x.mp3' }, 'voice_intro_url'],
     ['a number', { voice_intro_url: 5 }, 'voice_intro_url'],
     ['concern lines that are not text', { concern_lines: ['anxiety | x'] }, 'concern_lines'],
   ])('refuses %s with 400 and changes nothing', async (_label, body, field) => {
@@ -390,13 +392,20 @@ describe('POST /api/admin/upload/audio', () => {
     expect(res.body.success).toBe(true);
     expect(res.body.bucket).toBe('therapist-voice');
     expect(res.body.path).toMatch(new RegExp(`^[0-9a-f-]{36}\\${ext}$`));
-    expect(res.body.url).toBe(`${SUPABASE_URL}/storage/v1/object/public/therapist-voice/${res.body.path}`);
+    expect(res.body.url).toBe(`/api/images/therapist-voice/${res.body.path}`);
     const b = voiceBucket();
     expect(b.public).toBe(true); // created public on first use
     expect(b.allowed_mime_types).toEqual(Object.keys(AUDIO));
     expect(b.file_size_limit).toBe(10 * 1024 * 1024);
     expect(b.objects.get(res.body.path)).toMatchObject({ contentType: type });
     expect(fake.bucket('session-attachments')).toBeUndefined();
+  });
+
+  test('a voice intro stored with an old Supabase address is given out as the one on the site', async () => {
+    fake.table('psychologists').find((p) => p.id === T.empty).voice_intro_url = 'https://any-old-project.supabase.co/storage/v1/object/public/therapist-voice/live/a.mp3';
+    globalCache.clear();
+    const list = await call('get', '/api/public/psychologists');
+    expect(list.body.data.psychologists.find((p) => p.id === T.empty).voice_intro_url).toBe('/api/images/therapist-voice/live/a.mp3');
   });
 
   test('the answer\'s url saves as the therapist\'s voice_intro_url and the public list serves it', async () => {
