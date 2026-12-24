@@ -11,7 +11,7 @@
  *   problems(environment, values)            what stops a release: [{ name, problem }]
  *   pairProblems(environment, values, site)  settings that must be the same in both apps, and are not
  *   notices(environment, values)             what the page for the approval must say: [{ name, notice }]
- *   differences(before, after)               names that are new, gone or changed
+ *   differences(before, after)               what is new, gone or changed, by name; with the two words where people notice it
  */
 const fs = require('fs');
 const path = require('path');
@@ -85,11 +85,21 @@ function notices(environment, values) {
     .map(([, notice]) => ({ name: def.name, notice })));
 }
 
+/**
+ * Names only, except for the settings marked `show`: people notice those, so both words are said.
+ * A word is one that config/env.js knows; anything else that was stored there is not repeated.
+ */
 function differences(before, after) {
+  const word = (def, raw) => {
+    if (!raw) return def.default === undefined ? 'not set' : `not set (${def.default === false ? 'off' : def.default === true ? 'on' : def.default})`;
+    if (env.check({ [def.name]: raw }).some((p) => p.name === def.name)) return 'an unknown word'; // read as the default
+    return (def.values || ['on', 'off']).find((w) => same(def, raw, w));
+  };
   return [...new Set([...Object.keys(before), ...Object.keys(after)])].sort().flatMap((name) => {
     const [a, b] = [text(before[name]), text(after[name])];
     if (a === b) return [];
-    return [{ name, change: !a ? 'new' : !b ? 'gone' : 'changed' }];
+    const def = BY_NAME.get(name);
+    return [{ name, change: !a ? 'new' : !b ? 'gone' : 'changed', ...(def?.show ? { from: word(def, a), to: word(def, b) } : {}) }];
   });
 }
 

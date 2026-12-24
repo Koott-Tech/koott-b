@@ -14,9 +14,10 @@ const STAGING = {
   GOOGLE_REDIRECT_URI: 'https://api.staging.example/a', GOOGLE_OAUTH_REDIRECT_URI: 'https://api.staging.example/b', GOOGLE_CLIENT_ID: 'id', GOOGLE_CLIENT_SECRET: KEY,
   RAZORPAY_USE_PRODUCTION: 'off', RAZORPAY_TEST_KEY_ID: 'id', RAZORPAY_TEST_KEY_SECRET: KEY, RAZORPAY_TEST_WEBHOOK_SECRET: KEY,
   EMAIL_USER: 'someone@example.com', EMAIL_PASSWORD: KEY,
+  PRODUCTION_SUPABASE_REFS: 'db.production.example',
 };
 const PRODUCTION = {
-  ...STAGING, KOOTT_ENV: 'production', RAZORPAY_USE_PRODUCTION: 'on', RAZORPAY_PROD_KEY_ID: 'id', RAZORPAY_PROD_KEY_SECRET: KEY, RAZORPAY_PROD_WEBHOOK_SECRET: KEY,
+  ...STAGING, KOOTT_ENV: 'production', PRODUCTION_SUPABASE_REFS: '', RAZORPAY_USE_PRODUCTION: 'on', RAZORPAY_PROD_KEY_ID: 'id', RAZORPAY_PROD_KEY_SECRET: KEY, RAZORPAY_PROD_WEBHOOK_SECRET: KEY,
   SITE_ADDRESSES: 'main https://www.site.example https://api.site.example site.example, portal https://portal.example https://api.portal.example portal.example',
   SITE_CALL_SECRET: KEY, FRONTEND_URL: 'https://www.site.example', FRONTEND_REVALIDATE_URL: 'https://www.site.example/api/revalidate', SESSION_COOKIE_DOMAIN: '',
   INTERAKT_API_KEY: KEY, COMPANY_ADMIN_EMAIL: 'a@example.com', OPERATIONS_WHATSAPP_NUMBER: '910000000000', DAILY_REPORT_RECIPIENTS: 'a@example.com',
@@ -51,6 +52,7 @@ test.each([
   ['JWT_SECRET', 'x'], ['CONTACT_RELAY_SECRET', ''], ['RAZORPAY_USE_PRODUCTION', 'off'], ['TRUST_PROXY_HOPS', '1'],
   ['FRONTEND_URL', 'http://localhost:3000'], ['DATABASE_URL', 'postgres://koott:pw@127.0.0.1:5432/koott'], ['GOOGLE_OAUTH_REDIRECT_URI', 'http://localhost:5001/x'],
   ['PHONE_OTP_ANY_NUMBER', 'on'], ['DEBUG_AUTH', 'on'], ['S3_ENDPOINT', 'http://127.0.0.1:9000'], ['KOOTT_ENV', 'staging'], ['STORAGE_MODE', 's3'],
+  ['PRODUCTION_SUPABASE_REFS', 'db.production.example'],
 ])('production does not go out with a wrong %s', (name, value) => {
   const found = names(problems('production', { ...PRODUCTION, [name]: value }));
   expect(found).toContain(name === 'STORAGE_MODE' ? 'S3_PRIVATE_BUCKET' : name);
@@ -82,6 +84,17 @@ test('a value both apps share must be the same, with the default counted', () =>
 
 test('what differs is named: new, gone or changed', () => {
   expect(differences({ A: '1', B: '2', C: '3' }, { B: '2', C: '4', D: '5' })).toEqual([{ name: 'A', change: 'gone' }, { name: 'C', change: 'changed' }, { name: 'D', change: 'new' }]);
+});
+
+test('a change that people notice stands there with its old and new word', () => {
+  expect(differences({ GOOGLE_SIGN_IN: 'supabase', SHEET_WRITING: '1' }, { GOOGLE_SIGN_IN: 'direct', SHEET_WRITING: '', STORAGE_MODE: 'both' })).toEqual([
+    { name: 'GOOGLE_SIGN_IN', change: 'changed', from: 'supabase', to: 'direct' },
+    { name: 'SHEET_WRITING', change: 'gone', from: 'on', to: 'not set (off)' },
+    { name: 'STORAGE_MODE', change: 'new', from: 'not set (supabase)', to: 'both' },
+  ]);
+  // A key pasted into the wrong field is not repeated, and only settings with fixed words are shown.
+  expect(differences({}, { GOOGLE_SIGN_IN: 'zz-mark' })[0].to).toBe('an unknown word');
+  env.SETTINGS.filter((s) => s.show).forEach((s) => expect([s.name, Boolean(s.secret), ['enum', 'flag'].includes(s.type)]).toEqual([s.name, false, true]));
 });
 
 test('which program reads a setting comes from the code', () => {
