@@ -17,7 +17,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const https = require('https');
-const net = require('net');
+const tls = require('tls');
 const path = require('path');
 const { execFileSync } = require('child_process');
 
@@ -27,7 +27,7 @@ function certificate(dir) {
   const key = path.join(dir, 'key.pem');
   const cert = path.join(dir, 'cert.pem');
   execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-keyout', key, '-out', cert,
-    '-subj', '/CN=koott booking flow stand-in', '-addext', `subjectAltName=${OUTSIDE_HOSTS.map((h) => `DNS:${h}`).join(',')}`], { stdio: 'ignore' });
+    '-subj', '/CN=koott booking flow stand-in', '-addext', `subjectAltName=${[...OUTSIDE_HOSTS.map((h) => `DNS:${h}`), 'IP:127.0.0.1'].join(',')}`], { stdio: 'ignore' });
   return { key: fs.readFileSync(key), cert: fs.readFileSync(cert), file: cert };
 }
 
@@ -195,20 +195,21 @@ async function start({ dir, ports, databaseApi }) {
   await listen(outside, ports.outside);
   await listen(nearby, ports.nearby);
   await listen(tap, ports.tap);
-  return { razorpay: pay, google: cal, site, calls, heard, holdAt, certFile: cert.file, stop: () => Promise.all([outside, nearby, tap].map(close)) };
+  return { razorpay: pay, google: cal, site, calls, heard, holdAt, certFile: cert.file, cert, stop: () => Promise.all([outside, nearby, tap].map(close)) };
 }
 
 // ── A mail server ────────────────────────────────────────────────────────────────────────────
 /**
- * SMTP as koott-b's mail library speaks it. `mode('down')` drops every connection, `mode('ok')`
+ * SMTP as koott-b's mail library speaks it, encrypted from the first byte (SMTP_SECURE), because
+ * koott-b sends nothing in the open (story 5.9). `cert`: of start(). `mode('down')` drops every connection, `mode('ok')`
  * takes every mail, and `mode('ok', address)` refuses that one address. `mails`: { id, to, pdfs }.
  */
-async function mailServer(port) {
+async function mailServer(port, { key, cert }) {
   const mails = [];
   let up = false;
   let refused = null;
   const open = new Set();
-  const server = net.createServer((socket) => {
+  const server = tls.createServer({ key, cert }, (socket) => {
     open.add(socket);
     socket.on('close', () => open.delete(socket));
     socket.on('error', () => {});

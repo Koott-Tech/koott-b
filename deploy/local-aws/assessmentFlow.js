@@ -85,14 +85,14 @@ async function runOn(leak) {
     const connect = async () => { const c = new Client({ connectionString: db.DATABASE_URL }); c.on('error', () => {}); await c.connect(); return c; };
     const sql = async (text, params) => { const c = await connect(); try { return (await c.query(text, params)).rows; } finally { await c.end(); } };
     world = await standIns.start({ dir: folder, ports: PORTS, databaseApi: db.DATABASE_API_URL });
-    mail = await standIns.mailServer(PORTS.mail);
+    mail = await standIns.mailServer(PORTS.mail, world.cert);
     const secret = () => crypto.randomBytes(18).toString('hex');
     const made = { storage: secret(), auth: secret(), jwt: secret(), listing: secret(), revalidate: secret(), google: secret(), code: '482915' };
     const ports = [AT[which].dbPort, AT[which].restPort, PORTS.api, PORTS.mail, PORTS.outside, PORTS.nearby, PORTS.tap];
     const settings = {
       ...koottSettings({ db, razorpay: world.razorpay, certFile: world.certFile, ports: PORTS, guardPorts: ports, made }),
       LOG_LEVEL: 'trace', ERROR_TRACKING: 'on', SUPABASE_TIMEOUT_MS: '4000',
-      EMAILS_OFF: 'off', SMTP_HOST: '127.0.0.1', SMTP_PORT: String(PORTS.mail), ASSESSMENT_REPORT_EMAIL: `Staff.One@Koott-Flow.example, ${STAFF[1]}`,
+      EMAILS_OFF: 'off', SMTP_HOST: '127.0.0.1', SMTP_PORT: String(PORTS.mail), SMTP_SECURE: 'on', ASSESSMENT_REPORT_EMAIL: `Staff.One@Koott-Flow.example, ${STAFF[1]}`,
     };
     koott = processes({ settings, ports, dir: folder, guardLog, name: `assess-${which}` });
     await guardChecks(koott, check, folder);
