@@ -15,6 +15,7 @@ const { successResponse, errorResponse } = require('../utils/helpers');
 const { hourOf, hoursOf, changeDay, keepHidden, hiddenHours, takesOut, daysBetween, refused } = require('../utils/dayHours');
 const googleCalendarService = require('../utils/googleCalendarService');
 const { istWallTime, todayIst } = require('../utils/istDate');
+const { isPublicHoliday } = require('../utils/publicHoliday');
 const dayjs = require('dayjs');
 const utc = require('dayjs/plugin/utc');
 const timezone = require('dayjs/plugin/timezone');
@@ -281,22 +282,9 @@ const getAvailability = async (req, res) => {
           if (slot.status === 'cancelled') {
             return false;
           }
-          
-          const title = (slot.title || '').toLowerCase();
-          
-          // Exclude only public holidays (common patterns)
-          const isPublicHoliday = 
-            title.includes('holiday') ||
-            title.includes('public holiday') ||
-            title.includes('national holiday') ||
-            title.includes('festival') ||
-            title.includes('celebration') ||
-            title.includes('observance');
-          
-          // Block ALL events that are NOT public holidays
-          // Note: System events will also block, but if they correspond to sessions in our DB,
-          // those sessions will already block the slot (no double-blocking issue)
-          return !isPublicHoliday;
+
+          // Everything else blocks. An appointment of our own is blocked by its session as well
+          return !isPublicHoliday(slot);
         });
 
         console.log(`📅 Found ${externalGoogleCalendarEvents.length} external Google Calendar events (including Google Meet sessions) for psychologist ${psychologist_id}`);

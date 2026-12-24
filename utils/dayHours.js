@@ -9,6 +9,7 @@
 const { supabaseAdmin } = require('../config/supabase');
 const { fetchAll } = require('./fetchAll');
 const { addDaysYmd, istWallTime } = require('./istDate');
+const { isPublicHoliday } = require('./publicHoliday');
 const { recordSlotChange, BY_BLOCK } = require('./slotEvents');
 const { normalizeSlotTime, getDayOfWeekFromDate, getRecurringBlocksForPsychologist, isSlotBlockedByRecurring, withOwnBlocks } = require('./recurringBlocksHelper');
 
@@ -49,7 +50,7 @@ async function bookedAndBlocked(psychologistId, { from, to } = {}) {
 }
 
 /**
- * What the Google Calendar says is taken between two days (public holidays are not).
+ * What the Google Calendar says is taken between two days (public holidays are not: utils/publicHoliday.js).
  * `state`: 'none' (not connected), 'read', 'disconnected' (the therapist has to connect it again)
  * or 'failed' (it could not be read just now).
  */
@@ -63,8 +64,7 @@ async function calendarEvents(psychologistId, from, to) {
       .getBusyTimeSlots(data.google_calendar_credentials, istWallTime(from, '00:00'), istWallTime(to, '23:59:59'));
     state = result.failed || 'read';
     forPeople = result.forPeople;
-    busy = (result.busySlots || []).filter((e) => e.status !== 'cancelled'
-      && !/holiday|festival|celebration|observance/i.test(e.title || ''));
+    busy = (result.busySlots || []).filter((e) => e.status !== 'cancelled' && !isPublicHoliday(e));
   } catch (error) {
     console.error('Google Calendar could not be read:', error.message);
     return { state: 'failed', events: [] };

@@ -1,6 +1,7 @@
 const env = require('../config/env');
 const { google } = require('googleapis');
 const { OAuth2Client } = require('google-auth-library');
+const { isPublicHoliday } = require('./publicHoliday');
 
 /**
  * The parts of a Google Calendar event koott-b reads (story 13.4c; production fix 5637cd9).
@@ -328,22 +329,9 @@ class GoogleCalendarService {
         if (slot.status === 'cancelled') {
           return false;
         }
-        
-        const title = (slot.title || '').toLowerCase();
-        
-        // Exclude only public holidays (common patterns)
-        const isPublicHoliday = 
-          title.includes('holiday') ||
-          title.includes('public holiday') ||
-          title.includes('national holiday') ||
-          title.includes('festival') ||
-          title.includes('celebration') ||
-          title.includes('observance');
-        
-        // Block ALL events that are NOT public holidays
-        // Note: System events will also block, but if they correspond to sessions in our DB,
-        // those sessions will already block the slot (no double-blocking issue)
-        return !isPublicHoliday;
+
+        // Everything else blocks. An appointment of our own is blocked by its session as well
+        return !isPublicHoliday(slot);
       });
 
       // Failed, wholly or for some events: the events that could be read are answered all the same, and
