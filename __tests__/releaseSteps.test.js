@@ -168,6 +168,32 @@ describe('a run that is killed', () => {
     expect(w.log.length).toBe(w.mark);
     expect(runs()).toEqual(PAIR(NEW));
   });
+  // A Mac that slept: the program goes on where it was, at any look it took, and another has finished meanwhile.
+  it('and wakes up at any later look: it changes nothing more', async () => {
+    let looks = 0; let woke = 0;
+    for (let at = 0; at <= looks; at += 1) { // 0: nobody sleeps, which counts the looks
+      world();
+      let n = 0; let mark = null;
+      const ctx = w.ctx();
+      ctx.target = { ...w.target };
+      for (const look of ['running', 'healthy', 'ask', 'logs']) {
+        ctx.target[look] = async (...args) => {
+          const seen = await w.target[look](...args);
+          n += 1;
+          if (n === at && (await ctx.records.unfinished())) { w.time += 5 * 60000; await finish(w.ctx(), { approvedBy: 'Ravi', undo: true }); mark = w.log.length; }
+          return seen;
+        };
+      }
+      const got = await run(ctx, w.plan(), 'Maya').catch((err) => err);
+      looks = Math.max(looks, n);
+      if (mark === null) continue;
+      woke += 1;
+      expect([at, got.message]).toEqual([at, expect.stringMatching(/taken over/)]);
+      expect([at, w.log.slice(mark), w.broken, runs()]).toEqual([at, [], [], PAIR(OLD)]);
+      expect([at, (await ctx.records.history())[0].state]).toEqual([at, expect.stringMatching(/went back|not changed/)]);
+    }
+    expect(woke).toBeGreaterThan(20);
+  });
 });
 
 describe('only one at a time', () => {

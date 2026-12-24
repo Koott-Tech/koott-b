@@ -54,6 +54,8 @@ function slugsIn(text, key) {
 function createSteps({ target, records, turn, say, now = Date.now, sleep = sleepFor }) {
   const limits = { ...LIMITS, ...target.limits };
   const change = async (fn) => { await turn.check(); return fn(); };
+  // The record too: a run that slept must not write "good" over what another did meanwhile.
+  const save = (r) => change(() => records.save(r));
   const seconds = (from) => Math.round((now() - from) / SECOND);
 
   async function step(r, name, fn) {
@@ -62,7 +64,7 @@ function createSteps({ target, records, turn, say, now = Date.now, sleep = sleep
     const entry = { step: name, at: new Date(at).toISOString() };
     r.steps.push(entry);
     r.step = name;
-    await records.save(r);
+    await save(r);
     say(`${name} ...`);
     await fn();
     entry.seconds = seconds(at);
@@ -163,7 +165,7 @@ function createSteps({ target, records, turn, say, now = Date.now, sleep = sleep
     const stopApi = async () => {
       if (await isMine('api')) return;
       r.pausedAt = r.pausedAt || now();
-      await records.save(r);
+      await save(r);
       await halt('api');
     };
     if (release && !r.pause) await step(r, 'The database changes', () => database(r));
@@ -177,7 +179,7 @@ function createSteps({ target, records, turn, say, now = Date.now, sleep = sleep
     await step(r, 'The old API stops and the new one starts', async () => {
       await stopApi();
       r.newStarted = true; // from here on the new code may have written something
-      await records.save(r);
+      await save(r);
       await launch(r, 'api', r.images, r.id);
       if (r.pauseSeconds === undefined && r.pausedAt) r.pauseSeconds = seconds(r.pausedAt);
     });
@@ -192,7 +194,7 @@ function createSteps({ target, records, turn, say, now = Date.now, sleep = sleep
     r.state = state;
     r.runningNow = runningNow;
     r.endedAt = new Date(now()).toISOString();
-    await records.save(r);
+    await save(r);
     await turn.end();
   }
 
@@ -227,7 +229,7 @@ function createSteps({ target, records, turn, say, now = Date.now, sleep = sleep
     if (r.state !== 'going back') {
       r.touched = r.steps.some((s) => s.step === 'The old jobs stop');
       Object.assign(r, { state: 'going back', reason: mask(reason) });
-      await records.save(r);
+      await save(r);
     }
     say(`Not good: ${r.reason}. ${r.newStarted && !r.back.safe ? 'Going back is not safe.' : 'Going back.'}`);
     // Once more, because a hiccup must not leave Koott closed.
@@ -238,7 +240,7 @@ function createSteps({ target, records, turn, say, now = Date.now, sleep = sleep
         if (i < 2) continue;
         r.state = 'needs a person';
         r.backFailed = mask(err.message);
-        await records.save(r);
+        await save(r);
         await turn.leave();
         return r;
       }
