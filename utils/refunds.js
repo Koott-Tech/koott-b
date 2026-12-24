@@ -57,10 +57,9 @@ const clientMaySee = (r) => r.package_rule !== 'staff'
  */
 const isVerifying = (r) => !clientMaySee(r) && ['pending', 'failed'].includes(r.status)
   && r.source === 'client' && Boolean(r.payment_id) && Boolean(r.session) && !LIVE.includes(r.session.status);
-const beingVerified = ({ id, session_id, created_at, razorpay_payment_id, session: s }) => ({
+const beingVerified = ({ id, session_id, created_at, razorpay_payment_id }) => ({
   id, session_id, created_at,
   refund: razorpay_payment_id ? 'after_check' : 'by_hand', // the words of refundOnCancel
-  session: { id: s.id, scheduled_date: s.scheduled_date, scheduled_time: s.scheduled_time, session_type: s.session_type, psychologist: s.psychologist || null },
 });
 
 /**

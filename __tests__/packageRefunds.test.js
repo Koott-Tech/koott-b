@@ -561,7 +561,6 @@ describe('a refund that is being verified has a list of its own', () => {
     expect(refunds).toEqual([]);
     expect(verifying).toEqual([{
       id: requests()[0].id, session_id: A2, created_at: requests()[0].created_at, refund: 'after_check',
-      session: { id: A2, scheduled_date: session(A2).scheduled_date, scheduled_time: session(A2).scheduled_time, session_type: 'Package Session', psychologist: expect.anything() },
     }]);
   });
   it('paid by hand: the other words', async () => {
