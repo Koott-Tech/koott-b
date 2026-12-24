@@ -310,7 +310,9 @@ async function back(ctx, { to, approvedBy, decidedBy }) {
   const good = history.filter((r) => r.kind === 'release' && r.state === 'good')
     .filter((r, i, all) => all.findIndex((x) => samePair(x.images, r.images)) === i).slice(0, KEEP);
   const at = stopped ? -1 : good.findIndex((r) => samePair(r.images, current?.images));
-  const wanted = to ? good.findIndex((r) => r.id === to) : at + 1;
+  // From a stop: the pair that ran until then. A newer good one may have been left on purpose.
+  const before = stopped ? good.findIndex((r) => samePair(r.images, current?.images)) : at + 1;
+  const wanted = to ? good.findIndex((r) => r.id === to) : before;
   const chosen = good[wanted];
   if (!chosen) throw new Refused(`There is no such release to go back to. These can be chosen: ${good.filter((_, i) => i !== at).map((r) => r.id).join(', ') || 'none'}.`);
   if (wanted === at) throw new Refused(`${chosen.id} is what runs now.`);

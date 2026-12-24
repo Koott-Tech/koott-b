@@ -245,6 +245,18 @@ describe('going back by choice', () => {
     await expect(back(w.ctx(), { to: first, approvedBy: 'Maya' })).rejects.toThrow(/is what runs now/);
     await expect(back(w.ctx(), { to: 'made-up', approvedBy: 'Maya' })).rejects.toThrow(/no such release/);
   });
+  it('from paused bookings: to the pair that ran before the stop, not to a newer one that was left on purpose', async () => {
+    await two();
+    await back(w.ctx(), { approvedBy: 'Maya' }); // LATER was not wanted: NEW runs again
+    w.time += 60000;
+    const bad = { api: { ref: 'x/api-later', id: LATER.api.id, commit: LATER.api.commit }, site: OLD.site };
+    w.behave[LATER.api.id] = { unhealthy: true };
+    const r = await run(w.ctx(), w.plan({ commits: { api: bad.api.commit, site: bad.site.commit }, images: bad, previous: { release: 'x', images: NEW }, turn: 3, back: UNSAFE }), 'Maya');
+    expect(r.state).toBe('waiting for a decision');
+    w.behave = {}; w.time += 60000;
+    expect(await back(w.ctx(), { approvedBy: 'Maya', decidedBy: 'the founder' })).toMatchObject({ state: 'good', images: NEW });
+    expect(runs()).toEqual(PAIR(NEW));
+  });
   it('over a release that is not safe to go back over: only with the name of who decided', async () => {
     await two({ back: UNSAFE });
     await expect(back(w.ctx(), { approvedBy: 'Maya' })).rejects.toThrow(/not safe.*the founder decides/);
