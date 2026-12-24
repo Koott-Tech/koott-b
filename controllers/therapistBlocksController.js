@@ -26,6 +26,7 @@ const { publicMessage } = require('../utils/envelope');
 const { successResponse, errorResponse } = require('../utils/helpers');
 const timeBlockingService = require('../utils/timeBlockingService');
 const { followBlockChange } = require('../utils/defaultAvailabilityService');
+const { UNCHECKED, refused } = require('../utils/dayHours');
 const { normalizeTimeSlotsForStorage, getDateBlocksForPsychologist } = require('../utils/dateBlocksHelper');
 const { normalizeSlotTime, DAYS } = require('../utils/recurringBlocksHelper');
 const { DAY_KEYS, DEFAULT_WORKING_HOURS, slotsForRanges, getWorkingHours } = require('../utils/workingHours');
@@ -149,8 +150,9 @@ const addDateBlock = async (req, res) => {
       .eq('date', payload.date)
       .maybeSingle();
 
+    let unchecked = false;
     if (existing) {
-      await followBlockChange(psychologistId, { gone: existing, next: payload });
+      ({ unchecked } = await followBlockChange(psychologistId, { gone: existing, next: payload }));
       await removeCalendarEvents(psychologistId, existing);
     }
 
@@ -175,10 +177,11 @@ const addDateBlock = async (req, res) => {
     }
 
     return res.json(successResponse(
-      { ...block, calendar_synced: !!gcal.success, calendar_error: gcal.success ? null : gcal.error },
+      { ...block, calendar_synced: !!gcal.success, calendar_error: gcal.success ? null : gcal.error, ...(unchecked && UNCHECKED) },
       wholeDay ? 'That whole day is blocked' : 'Those hours are blocked'
     ));
   } catch (error) {
+    if (refused(res, error)) return undefined;
     console.error('Add date block error:', error);
     return res.status(500).json(errorResponse('Internal server error while blocking that date'));
   }
@@ -199,7 +202,7 @@ const deleteDateBlock = async (req, res) => {
     if (!block) return res.status(404).json(errorResponse('Block not found'));
 
     // Hours the day was made without because of this block. While it is there they are not shown.
-    await followBlockChange(psychologistId, { gone: block });
+    const { unchecked } = await followBlockChange(psychologistId, { gone: block });
 
     await removeCalendarEvents(psychologistId, block);
 
@@ -213,8 +216,9 @@ const deleteDateBlock = async (req, res) => {
       console.error('Delete date block error:', error);
       return res.status(500).json(errorResponse('Failed to unblock that date'));
     }
-    return res.json(successResponse(null, 'That date is available again'));
+    return res.json(successResponse(unchecked ? UNCHECKED : null, 'That date is available again'));
   } catch (error) {
+    if (refused(res, error)) return undefined;
     console.error('Delete date block error:', error);
     return res.status(500).json(errorResponse('Internal server error while unblocking that date'));
   }

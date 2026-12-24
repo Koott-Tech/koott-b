@@ -23,7 +23,7 @@ const {
 } = require('../utils/recurringBlocksHelper');
 const timeBlockingService = require('../utils/timeBlockingService');
 const { followBlockChange } = require('../utils/defaultAvailabilityService');
-const { hourOf, hoursOf, tidy, bookedAndBlocked, calendarEvents, eventsOn, inCalendar, isBlocked, changeDay, hiddenBy, refused } = require('../utils/dayHours');
+const { hourOf, hoursOf, tidy, bookedAndBlocked, calendarEvents, eventsByDay, isBlocked, changeDay, hiddenBy, UNCHECKED, refused } = require('../utils/dayHours');
 const { istMonth, istWallTime, lastDayOfMonthYmd } = require('../utils/istDate');
 const dayjs = require('dayjs');
 const utc = require('dayjs/plugin/utc');
@@ -542,7 +542,7 @@ const getAvailability = async (req, res) => {
 
       // Apply pagination
       const pageNum = parseInt(page) || 1;
-      const limitNum = parseInt(limit) || 10;
+      const limitNum = Math.min(parseInt(limit) || 10, 1000); // one read answers no more; `pagination` says so
       const offset = (pageNum - 1) * limitNum;
       query = query.range(offset, offset + limitNum - 1);
 
@@ -571,6 +571,7 @@ const getAvailability = async (req, res) => {
       const firstDay = period.from || `${year}-${String(month).padStart(2, '0')}-01`;
       const lastDay = period.to || [lastDayOfMonthYmd(year, month), ...listed].sort().pop();
       const { state, events } = await calendarEvents(psychologistId, String(firstDay).slice(0, 10), String(lastDay).slice(0, 10));
+      const calendar = eventsByDay(events);
 
       res.json(
         successResponse({
@@ -582,14 +583,14 @@ const getAvailability = async (req, res) => {
               .map((slot) => hourOf(slot) || slot)
               .filter((slot) => !hourOf(slot) || !(bookedHours.has(slot) || isBlocked(blocks, day.date, slot)));
             if (state !== 'read') return { ...day, time_slots: free };
-            const inGoogle = new Set(free.filter((slot) => hourOf(slot) && inCalendar(events, day.date, slot)));
+            const inGoogle = new Set(free.filter((slot) => hourOf(slot) && calendar.takes(day.date, slot)));
             const taken = [...new Set([...bookedHours, ...inGoogle])];
             return {
               ...day,
               time_slots: free.filter((slot) => !inGoogle.has(slot)),
               blocked_slots: taken,
               total_blocked: taken.length,
-              external_events: eventsOn(events, day.date).length,
+              external_events: calendar.on(day.date).length,
               booked_sessions: bookedHours.size,
               google_calendar_blocked: inGoogle.size
             };
@@ -639,13 +640,16 @@ const updateAvailability = async (req, res) => {
     ]);
     const hidden = list && hiddenBy(taken, calendar);
 
+    const busy = eventsByDay(calendar.events);
     let blockedSlots = [];
+    let unchecked = false;
     const { before, after } = await changeDay({ psychologistId, date }, (day) => {
       const stored = day?.time_slots || [];
       const have = hoursOf(stored);
       const fresh = [...added].filter((hour) => !have.has(hour));
-      blockedSlots = fresh.filter((hour) => inCalendar(calendar.events, date, hour));
+      blockedSlots = fresh.filter((hour) => busy.takes(date, hour));
       const opened = fresh.filter((hour) => !blockedSlots.includes(hour));
+      unchecked = calendar.state === 'disconnected' && opened.length > 0;
       const closes = (hour) => (list ? !added.has(hour) && !hidden(date, hour) : removed.has(hour));
       const kept = stored.filter((slot) => !hourOf(slot) || !closes(hourOf(slot)));
       const next = list ? tidy([...kept, ...opened]) : [...kept, ...opened];
@@ -674,7 +678,8 @@ const updateAvailability = async (req, res) => {
       successResponse({
         ...(after || { psychologist_id: psychologistId, date, time_slots: [] }),
         blocked_slots: blockedSlots,
-        blocked_count: blockedSlots.length
+        blocked_count: blockedSlots.length,
+        ...(unchecked && UNCHECKED)
       }, message)
     );
 
@@ -933,7 +938,7 @@ const addRecurringBlock = async (req, res) => {
       .maybeSingle();
 
     // The hours that only the old block covered come back
-    if (existing) await followBlockChange(psychologistId, { gone: existing, next: payload });
+    const { unchecked } = existing ? await followBlockChange(psychologistId, { gone: existing, next: payload }) : {};
 
     if (existing?.google_calendar_event_id) {
       const ids = String(existing.google_calendar_event_id).split(',').map((id) => id.trim()).filter(Boolean);
@@ -981,10 +986,11 @@ const addRecurringBlock = async (req, res) => {
     await followBlockChange(psychologistId, { saved: block })
       .catch((failed) => console.error('Blocked hours not taken out of the days:', failed.message));
     res.json(successResponse(
-      { ...block, calendar_synced: !calendarError, calendar_error: calendarError },
+      { ...block, calendar_synced: !calendarError, calendar_error: calendarError, ...(unchecked && UNCHECKED) },
       'Weekly block saved. It repeats for the next six months.'
     ));
   } catch (err) {
+    if (refused(res, err)) return;
     console.error('Add recurring block error:', err);
     res.status(500).json(errorResponse('Internal server error while adding recurring block'));
   }
@@ -1003,7 +1009,7 @@ const deleteRecurringBlock = async (req, res) => {
       .single();
 
     // First give the hours back: while the block is there they are not shown, and if this fails it can be tried again
-    if (block) await followBlockChange(psychologistId, { gone: block });
+    const { unchecked } = block ? await followBlockChange(psychologistId, { gone: block }) : {};
 
     if (block?.google_calendar_event_id) {
       const ids = String(block.google_calendar_event_id).split(',').map((id) => id.trim()).filter(Boolean);
@@ -1022,8 +1028,9 @@ const deleteRecurringBlock = async (req, res) => {
       console.error('Delete recurring block error:', error);
       return res.status(500).json(errorResponse('Failed to delete recurring block'));
     }
-    res.json(successResponse(null, 'Recurring block removed'));
+    res.json(successResponse(unchecked ? UNCHECKED : null, 'Recurring block removed'));
   } catch (err) {
+    if (refused(res, err)) return;
     console.error('Delete recurring block error:', err);
     res.status(500).json(errorResponse('Internal server error while deleting recurring block'));
   }

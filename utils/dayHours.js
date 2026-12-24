@@ -8,8 +8,9 @@
  */
 const { supabaseAdmin } = require('../config/supabase');
 const { fetchAll } = require('./fetchAll');
-const { istWallTime, istParts } = require('./istDate');
-const { normalizeSlotTime, getDayOfWeekFromDate, getRecurringBlocksForPsychologist, isSlotBlockedByRecurring } = require('./recurringBlocksHelper');
+const { istWallTime } = require('./istDate');
+const { recordSlotChange, BY_BLOCK } = require('./slotEvents');
+const { normalizeSlotTime, getDayOfWeekFromDate, getRecurringBlocksForPsychologist, isSlotBlockedByRecurring, withOwnBlocks } = require('./recurringBlocksHelper');
 
 const HOUR = 60 * 60000;
 
@@ -53,6 +54,7 @@ async function bookedAndBlocked(psychologistId, { from, to } = {}) {
  * or 'failed' (it could not be read just now).
  */
 async function calendarEvents(psychologistId, from, to) {
+  let busy;
   try {
     const { data, error } = await supabaseAdmin.from('psychologists').select('google_calendar_credentials').eq('id', psychologistId).maybeSingle();
     if (error) throw error;
@@ -60,25 +62,46 @@ async function calendarEvents(psychologistId, from, to) {
     const result = await require('./googleCalendarService')
       .getBusyTimeSlots(data.google_calendar_credentials, istWallTime(from, '00:00'), istWallTime(to, '23:59:59'));
     if (result.failed) return { state: result.failed, events: [] };
-    const events = (result.busySlots || []).filter((e) => e.status !== 'cancelled'
+    busy = (result.busySlots || []).filter((e) => e.status !== 'cancelled'
       && !/holiday|festival|celebration|observance/i.test(e.title || ''));
-    return { state: 'read', events };
   } catch (error) {
     console.error('Google Calendar could not be read:', error.message);
     return { state: 'failed', events: [] };
   }
-}
-
-/** The events of one day: those that start or end on it. */
-const eventsOn = (events, date) => events.filter((e) => istParts(e.start)?.dateStr === date || istParts(e.end)?.dateStr === date);
-
-/** Is this hour of this day taken by one of the events? */
-function inCalendar(events, date, hour) {
-  const start = istWallTime(date, hour).getTime();
-  return eventsOn(events, date).some((e) => start < new Date(e.end).getTime() && start + HOUR > new Date(e.start).getTime());
+  return { state: 'read', events: withOwnBlocks(busy, await getRecurringBlocksForPsychologist(psychologistId)) };
 }
 
 const isBlocked = (blocks, date, hour) => isSlotBlockedByRecurring(blocks, getDayOfWeekFromDate(date), hour, date);
+
+const ymdAt = (ms) => new Date(ms + 330 * 60000).toISOString().slice(0, 10); // India is always 5:30 ahead
+
+/**
+ * The events by the day in India they start or end on. Each is worked out once, however many days
+ * and hours are asked about after that: a page of 1,000 days asks thousands of times.
+ *   on(date)          the events of a day
+ *   takes(date, hour) is this hour of this day taken by one of them?
+ *   closes(date, hour) the same, without the copies of blocks that hide this hour themselves: when
+ *                     such a block goes, its copy goes with it. One that was moved in Google counts.
+ */
+function eventsByDay(events) {
+  const days = new Map();
+  events.forEach(({ start, end, ownBlock }) => {
+    const [from, to] = [new Date(start).getTime(), new Date(end).getTime()];
+    new Set([from, to].filter((ms) => !Number.isNaN(ms)).map(ymdAt)).forEach((date) => {
+      if (!days.has(date)) days.set(date, []);
+      days.get(date).push({ from, to, ownBlock });
+    });
+  });
+  const on = (date) => days.get(date) || [];
+  const at = (date, hour) => {
+    if (!days.has(date)) return [];
+    const start = istWallTime(date, hour).getTime();
+    return on(date).filter((e) => start < e.to && start + HOUR > e.from);
+  };
+  const takes = (date, hour) => at(date, hour).length > 0;
+  const closes = (date, hour) => at(date, hour).some((e) => !(e.ownBlock && isBlocked(e.ownBlock, date, hour)));
+  return { on, takes, closes };
+}
 
 /**
  * Change one day without writing over what someone else did to it meanwhile: the day is read,
@@ -125,15 +148,65 @@ function keepHidden(stored, list, hidden) {
   return kept.length ? tidy([...list, ...kept]) : list;
 }
 
+const unreadable = () => Object.assign(new Error('The Google Calendar could not be read just now, so nothing was saved. Please try again.'), { status: 503, code: 'CALENDAR_UNREADABLE', expose: true });
+
+/**
+ * (date, hour) → may an hour that is not in the day be put into it? Not while the calendar has
+ * something then: it would be offered to clients until the next calendar sync. When the calendar
+ * could not be read that is not known, and the question is an error. A booked hour may: the booking
+ * hides it. So may one that only the copy of its block takes: the block hides it, or is going.
+ *
+ * When the calendar has to be connected again, the hour may: nobody can look before that. `unchecked()`
+ * says afterwards whether an hour was let through like that, for `calendar_error` in the answer.
+ */
+async function mayComeBack(psychologistId, from, to) {
+  const [{ booked }, { state, events }] = await Promise.all([bookedAndBlocked(psychologistId, { from, to }), calendarEvents(psychologistId, from, to)]);
+  const calendar = eventsByDay(events);
+  let unchecked = false;
+  const free = (date, hour) => {
+    if (booked.get(date)?.has(hour)) return true;
+    if (state === 'failed') throw unreadable();
+    if (state === 'disconnected') unchecked = true;
+    return !calendar.closes(date, hour);
+  };
+  return Object.assign(free, { unchecked: () => unchecked });
+}
+
+/** What an answer says, as when a block could not be copied into the calendar, if hours opened without a look into it. */
+const UNCHECKED = { calendar_synced: false, calendar_error: 'Hours were opened without a look into the Google Calendar. Please connect it again.' };
+
+/**
+ * The calendar sync takes hours out of a day (`read`: the day as it read it). An hour that only the
+ * copy of its block takes stays: the block hides it, and it is there when the block goes, also when
+ * that happens during the sync. A copy that lies on another hour (it was moved, or the block is being
+ * saved just now) takes it out, written down as taken out by a block; if that fails the hour stays.
+ */
+async function takeOut(psychologistId, read, taken, events) {
+  const calendar = eventsByDay(events);
+  const appointments = eventsByDay(events.filter((e) => !e.ownBlock));
+  const goes = (slot) => taken.has(slot) && (!hourOf(slot) || calendar.closes(read.date, hourOf(slot)));
+  return changeDay({ psychologistId, date: read.date, day: read }, async (day) => {
+    let out = (day?.time_slots || []).filter(goes);
+    const byBlock = out.filter((slot) => hourOf(slot) && !appointments.takes(read.date, hourOf(slot)));
+    if (byBlock.length && (await recordSlotChange({ psychologistId, date: read.date, before: byBlock, after: [], source: BY_BLOCK })).error) {
+      out = out.filter((slot) => !byBlock.includes(slot));
+    }
+    return out.length ? { time_slots: day.time_slots.filter((slot) => !out.includes(slot)) } : null;
+  });
+}
+
 /**
  * (date, hour) → does the page not show it? When the calendar could not be read just now that is not
  * known, and an hour that nothing else hides is an error: better not saved than closed by mistake.
  */
-const hiddenBy = ({ booked, blocks }, { state, events }) => (date, hour) => {
-  if (booked.get(date)?.has(hour) || isBlocked(blocks, date, hour)) return true;
-  if (state === 'failed') throw Object.assign(new Error('The Google Calendar could not be read just now, so nothing was saved. Please try again.'), { status: 503, code: 'CALENDAR_UNREADABLE', expose: true });
-  return inCalendar(events, date, hour);
-};
+function hiddenBy({ booked, blocks }, { state, events }) {
+  const calendar = eventsByDay(events);
+  return (date, hour) => {
+    if (booked.get(date)?.has(hour) || isBlocked(blocks, date, hour)) return true;
+    if (state === 'failed') throw unreadable();
+    return calendar.takes(date, hour);
+  };
+}
 
 /** hiddenBy for staff who set whole days: one read for all of them. */
 async function hiddenHours(psychologistId, dates) {
@@ -150,4 +223,4 @@ function refused(res, error) {
   return true;
 }
 
-module.exports = { hourOf, hoursOf, tidy, bookedAndBlocked, calendarEvents, eventsOn, inCalendar, isBlocked, changeDay, keepHidden, hiddenBy, hiddenHours, refused };
+module.exports = { hourOf, hoursOf, tidy, bookedAndBlocked, calendarEvents, eventsByDay, isBlocked, changeDay, keepHidden, hiddenBy, hiddenHours, mayComeBack, UNCHECKED, takeOut, refused };

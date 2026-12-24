@@ -5,6 +5,7 @@
  */
 
 const { getWorkingHours, saveWorkingHours } = require('../utils/workingHours');
+const { refused } = require('../utils/dayHours');
 const { successResponse, errorResponse } = require('../utils/helpers');
 
 const getWorkingHoursHandler = async (req, res) => {
@@ -25,6 +26,7 @@ const updateWorkingHoursHandler = async (req, res) => {
     if (!result.success) return res.status(result.status || 400).json(errorResponse(result.message));
     return res.json(successResponse(result, result.message));
   } catch (error) {
+    if (refused(res, error)) return undefined;
     console.error('Error saving working hours:', error);
     return res.status(500).json(errorResponse('Could not save working hours'));
   }

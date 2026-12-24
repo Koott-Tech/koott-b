@@ -22,6 +22,8 @@ const { fetchAllByIds } = require('./fetchAll');
 
 /** The `source` of an hour that a weekly block took out of a day, or that came back when it went. */
 const BY_BLOCK = 'block';
+/** The `source` of the days that the usual week was written into. */
+const FROM_WEEK = 'workingHours.saveWorkingHours';
 
 /** The table arrives with migration 0019; before that, quietly do nothing. */
 const missingTable = (error) => error?.code === '42P01'
@@ -120,22 +122,28 @@ function slotChangeRows({
 
 /**
  * The last thing written about each hour of these days: Map('2026-12-15 09:00' → { event, source }),
- * without bookings. Empty before migration 0019.
+ * without bookings. `byHand` are the days that a person made with hours of their own, and that the
+ * usual week was not written into since. Both empty before migration 0019.
  */
 async function lastSlotEvents(psychologistId, dates) {
   const last = new Map();
+  const byHand = new Set();
   let rows;
   try {
     rows = await fetchAllByIds([...dates], (part) => supabaseAdmin.from('slot_events')
-      .select('id, slot_date, slot_time, event, source, occurred_at')
+      .select('id, slot_date, slot_time, event, actor, source, occurred_at')
       .eq('psychologist_id', psychologistId).in('slot_date', part).in('event', ['created', 'opened', 'closed']).order('id'));
   } catch (error) {
-    if (missingTable(error) || error.code === 'PGRST205') return last;
+    if (missingTable(error) || error.code === 'PGRST205') return { last, byHand };
     throw error;
   }
   rows.sort((a, b) => Date.parse(a.occurred_at) - Date.parse(b.occurred_at))
-    .forEach((r) => last.set(`${r.slot_date} ${String(r.slot_time).slice(0, 5)}`, r));
-  return last;
+    .forEach((r) => {
+      last.set(`${r.slot_date} ${String(r.slot_time).slice(0, 5)}`, r);
+      if (r.source === FROM_WEEK || (r.event === 'created' && r.actor === 'system')) byHand.delete(r.slot_date);
+      else if (r.event === 'created') byHand.add(r.slot_date);
+    });
+  return { last, byHand };
 }
 
 /** Several days' changes in one write (story 12.3, CH-18): recordSlotChange for each, at once. */
@@ -195,6 +203,7 @@ module.exports = {
   recordSlotBooking,
   lastSlotEvents,
   BY_BLOCK,
+  FROM_WEEK,
   currentSlots,
   toSqlTime,
 };

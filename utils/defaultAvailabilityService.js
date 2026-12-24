@@ -2,7 +2,7 @@ const { supabaseAdmin } = require('../config/supabase');
 const { getRecurringBlocksForPsychologist, getRecurringBlocksForPsychologists, filterSlotsByRecurringBlocks, getDayOfWeekFromDate } = require('./recurringBlocksHelper');
 const { recordSlotChange, lastSlotEvents, BY_BLOCK } = require('./slotEvents');
 const { fetchAll } = require('./fetchAll');
-const { hourOf, hoursOf, tidy, isBlocked, changeDay } = require('./dayHours');
+const { hourOf, hoursOf, tidy, isBlocked, changeDay, mayComeBack } = require('./dayHours');
 // Each therapist's own weekly hours (set by admin) when they have them; the
 // 8 AM–10 PM default below otherwise.
 const { slotsForDate, loadPsychologistsForAvailability } = require('./workingHours');
@@ -404,6 +404,8 @@ const updateAllPsychologistsAvailability = async () => {
  * source 'block', and that is how it comes back when the block goes, also an hour outside the
  * therapist's usual week. An hour that was never put into the day because the block was there comes
  * back from the therapist's week. One that a person closed stays closed, and is_available is not touched.
+ * The calendar sync writes the hours of a block's own event down the same way (takeOut in
+ * utils/dayHours.js). An hour with something else in the calendar does not come back.
  */
 const followBlockChange = async (psychologistId, { gone, next, saved }) => {
   const block = saved || gone;
@@ -415,8 +417,11 @@ const followBlockChange = async (psychologistId, { gone, next, saved }) => {
   });
   const days = rows.filter((row) => block.date || getDayOfWeekFromDate(row.date) === block.day_of_week);
   if (!days.length) return { updated: 0 };
-  const last = await lastSlotEvents(psychologistId, days.map((row) => row.date));
+  const { last, byHand } = await lastSlotEvents(psychologistId, days.map((row) => row.date));
   const covers = (one, date) => (hour) => Boolean(one) && isBlocked([one], date, hour);
+
+  const dates = days.map((row) => row.date).sort();
+  let free = null; // the calendar is asked once, and only when an hour is to come back
 
   let updated = 0;
   for (const row of days) {
@@ -427,10 +432,15 @@ const followBlockChange = async (psychologistId, { gone, next, saved }) => {
       if (!day) return null;
       const have = hoursOf(day.time_slots);
       const takenOut = [...last].filter(([key, e]) => key.startsWith(`${date} `) && e.event === 'closed' && e.source === BY_BLOCK).map(([key]) => key.slice(11));
-      // Never put in: a weekly block was there, or the day is younger than the block on this date
-      const leftOut = !gone?.date || Date.parse(day.created_at) > Date.parse(gone.created_at)
+      // Never put in: a weekly block was there, or the day is younger than the block on this date.
+      // On a day that a person made, an hour that is not there was never meant to be
+      const leftOut = byHand.has(date) ? [] : !gone?.date || Date.parse(day.created_at) > Date.parse(gone.created_at)
         ? weekHours.filter((hour) => last.get(`${date} ${hour}`)?.event !== 'closed') : [];
-      const back = [...new Set([...takenOut, ...leftOut])].filter((hour) => !have.has(hour) && covers(gone, date)(hour) && !covers(next, date)(hour));
+      let back = [...new Set([...takenOut, ...leftOut])].filter((hour) => !have.has(hour) && covers(gone, date)(hour) && !covers(next, date)(hour));
+      if (back.length) {
+        free ||= await mayComeBack(psychologistId, dates[0], dates[dates.length - 1]);
+        back = back.filter((hour) => free(date, hour));
+      }
       const out = [...have].filter(covers(saved, date));
       if (!back.length && !out.length) return null;
       // Written down before they are taken out. If that fails they stay: a blocked hour is not offered anyway.
@@ -443,7 +453,7 @@ const followBlockChange = async (psychologistId, { gone, next, saved }) => {
     const back = [...hoursOf(after.time_slots)].filter((hour) => !had.has(hour));
     if (back.length) await recordSlotChange({ ...change, before: [], after: back });
   }
-  return { updated };
+  return { updated, unchecked: Boolean(free?.unchecked()) };
 };
 
 module.exports = {

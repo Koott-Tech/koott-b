@@ -8,11 +8,11 @@ const { recordSlotChange, recordSlotChanges } = require('../utils/slotEvents');
 const actorOf = (req) => {
   const role = req?.user?.role;
   if (role === 'psychologist') return 'therapist';
-  if (role === 'admin' || role === 'superadmin') return 'admin';
+  if (['admin', 'superadmin', 'hr', 'operations'].includes(role)) return 'admin'; // staff
   return 'system';
 };
 const { successResponse, errorResponse } = require('../utils/helpers');
-const { hourOf, hoursOf, changeDay, keepHidden, hiddenHours, refused } = require('../utils/dayHours');
+const { hourOf, hoursOf, changeDay, keepHidden, hiddenHours, takeOut, refused } = require('../utils/dayHours');
 const googleCalendarService = require('../utils/googleCalendarService');
 const { istWallTime, todayIst } = require('../utils/istDate');
 const dayjs = require('dayjs');
@@ -975,8 +975,7 @@ const syncGoogleCalendar = async (req, res) => {
     for (const row of changedRows.values()) {
       const taken = new Set(row.read.time_slots.filter((slot) => !row.time_slots.includes(slot)));
       try {
-        await changeDay({ psychologistId: psychologist_id, date: row.date, day: row.read }, (day) => (
-          day && day.time_slots.some((slot) => taken.has(slot)) ? { time_slots: day.time_slots.filter((slot) => !taken.has(slot)) } : null));
+        await takeOut(psychologist_id, row.read, taken, syncResult.externalEvents);
       } catch (error) {
         console.error(`Hours not closed on ${row.date}:`, error.message);
         errors.push({ event: row.date, error: error.message });

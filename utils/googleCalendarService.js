@@ -27,6 +27,18 @@ const EVENT_LIST_FIELDS = [
   ].join(',')})`,
 ].join(',');
 
+/**
+ * Did Google refuse for good, so that only connecting the calendar again helps? No permission, no such
+ * calendar, a connection that was taken back or has run out. A quota, a fault at Google or no answer
+ * passes by itself. Google says "403" for a quota too.
+ */
+function hasToBeConnectedAgain(error) {
+  const status = Number(error.response?.status ?? error.code ?? error.status);
+  const said = [error.message, ...[error.errors, error.response?.data?.error?.errors].flat().map((e) => e?.reason)].join(' ');
+  if (/rate ?limit|quota|limit ?exceeded/i.test(said)) return false;
+  return [401, 403, 404].includes(status) || /reconnect|refresh failed|invalid_grant|no refresh token/i.test(said);
+}
+
 class GoogleCalendarService {
   constructor() {
     this.calendar = google.calendar({ version: 'v3' });
@@ -200,6 +212,7 @@ class GoogleCalendarService {
       const busySlots = events.map(event => ({
         start: new Date(event.start.dateTime || event.start.date),
         end: new Date(event.end.dateTime || event.end.date),
+        allDay: !event.start.dateTime,
         title: event.summary || 'Busy',
         source: 'google_calendar',
         eventId: event.id,
@@ -220,7 +233,7 @@ class GoogleCalendarService {
         busySlots: [],
         nextSyncToken: null,
         // Whoever saves something by it has to know that nothing was read
-        failed: /reconnect|refresh failed|invalid_grant/i.test(error.message) ? 'disconnected' : 'failed'
+        failed: hasToBeConnectedAgain(error) ? 'disconnected' : 'failed'
       };
     }
   }
@@ -250,6 +263,10 @@ class GoogleCalendarService {
       // Get sync token from stored credentials if not provided
       const storedSyncToken = syncToken || psychologist.google_calendar_credentials.syncToken || null;
       
+      // Read before the calendar: a block that goes meanwhile is known when its event is still answered
+      const { getRecurringBlocksForPsychologist, withOwnBlocks } = require('./recurringBlocksHelper');
+      const blocks = await getRecurringBlocksForPsychologist(psychologist.id);
+
       const result = await this.getBusyTimeSlots(
         psychologist.google_calendar_credentials,
         startDate,
@@ -258,7 +275,7 @@ class GoogleCalendarService {
         storedSyncToken
       );
 
-      const busySlots = result.busySlots;
+      const busySlots = withOwnBlocks(result.busySlots, blocks);
       const nextSyncToken = result.nextSyncToken;
 
       // Filter logic:

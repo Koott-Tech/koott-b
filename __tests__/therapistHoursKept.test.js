@@ -158,6 +158,7 @@ describe('what the page is shown, and today\'s way of saving it', () => {
     db.fail({ table, on: 1 });
     expect((await put({ time_slots: VISIBLE })).status).toBe(500);
     expect([stored(), events()]).toEqual([ALL, []]);
+    await db.quiet(); // the calendar's own read of the blocks may still be on its way: not into the next test
   });
 
   test('an assessment hides and keeps its hour as a session does', async () => {
@@ -313,7 +314,8 @@ describe('two at once', () => {
 describe('weekly and date blocks', () => {
   const block = (time_slots) => request(app).post('/recurring-blocks').send({ day_of_week: WEEKDAY, block_entire_day: !time_slots, time_slots });
   const unblock = () => request(app).delete(`/recurring-blocks/${db.rows('psychologist_recurring_blocks')[0].id}`);
-  const without = (more = {}) => load([...LABELS, '9:00 PM'], { psychologist_recurring_blocks: [], ...more });
+  /** No block yet, and nothing in the calendar but the session: an appointment would keep its hour out. */
+  const without = (more = {}) => { busy = busy.filter((e) => e.title !== 'Dentist'); load([...LABELS, '9:00 PM'], { psychologist_recurring_blocks: [], ...more }); };
 
   test('all the hours come back, also one outside the usual week; one the therapist closed does not', async () => {
     without();

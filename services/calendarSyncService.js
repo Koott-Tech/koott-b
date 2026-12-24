@@ -1,7 +1,7 @@
 const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 const googleCalendarService = require('../utils/googleCalendarService');
-const { changeDay } = require('../utils/dayHours');
+const { takeOut } = require('../utils/dayHours');
 
 class CalendarSyncService {
   constructor() {
@@ -541,8 +541,7 @@ class CalendarSyncService {
         const read = [...availabilityMap.values()].find((day) => day.id === availabilityId);
         const taken = new Set(read.time_slots.filter((slot) => !updatedSlots.includes(slot)));
         updatePromises.push(
-          changeDay({ psychologistId: psychologist.id, date: read.date, day: read }, (day) => (
-            day && day.time_slots.some((slot) => taken.has(slot)) ? { time_slots: day.time_slots.filter((slot) => !taken.has(slot)) } : null))
+          takeOut(psychologist.id, read, taken, syncResult.externalEvents)
             .catch((error) => errors.push({ event: read.date, error: error.message }))
         );
       }

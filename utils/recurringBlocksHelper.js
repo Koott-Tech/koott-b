@@ -171,6 +171,31 @@ function filterSlotsByRecurringBlocks(timeSlots, dateStr, recurringBlocks) {
 }
 
 /**
+ * What koott-b and the live site before it (also under its first name) write into the event of a
+ * weekly or date block. "Time blocked by psychologist - …", from the time before there were blocks,
+ * is not one of them: no block belongs to it that could go, so it counts as an appointment.
+ */
+const BLOCK_TEXT = /^(Blocked|Recurring block) by psychologist( \(e\.g\. leave\))? - [^]*Synced from (Koott|Little Care)\.$/;
+
+/**
+ * Calendar events (googleCalendarService.getBusyTimeSlots) with `ownBlock`: the block it is the copy of,
+ * as a list ([] when it is known only by its text and there is no block), or null for an appointment.
+ * Known by the event id stored with the block ("<id>_…" is one of its repeats), whatever the therapist
+ * wrote into it since. By the text only when no block has its id: the block is being saved just now,
+ * or its id was never stored. Then it may be of any block. A whole day that Koott blocked is that day in India.
+ */
+function withOwnBlocks(events, blocks) {
+  const ids = blocks.flatMap((block) => String(block.google_calendar_event_id || '').split(',').map((id) => ({ id: id.trim(), block }))).filter(({ id }) => id);
+  const known = (eventId) => ids.find(({ id }) => eventId === id || String(eventId).startsWith(`${id}_`))?.block;
+  const inIndia = (time) => new Date(new Date(time).getTime() - 330 * 60000);
+  return events.map((e) => {
+    const block = known(e.eventId);
+    const ownBlock = block ? [block] : (BLOCK_TEXT.test(String(e.description || '').trim()) ? blocks : null);
+    return ownBlock && e.allDay ? { ...e, ownBlock, start: inIndia(e.start), end: inIndia(e.end) } : { ...e, ownBlock };
+  });
+}
+
+/**
  * Get day name for display (0 -> "Sunday", etc.).
  */
 function getDayName(dayOfWeek) {
@@ -185,6 +210,7 @@ module.exports = {
   getRecurringBlocksForPsychologist,
   getRecurringBlocksForPsychologists,
   filterSlotsByRecurringBlocks,
+  withOwnBlocks,
   getDayName,
   DAYS
 };

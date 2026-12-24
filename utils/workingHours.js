@@ -17,8 +17,8 @@ const { getRecurringBlocksForPsychologist, filterSlotsByRecurringBlocks } = requ
 const sessionSlots = require('./sessionSlots');
 const { bookedMinutes } = require('./sessionMeetDuration');
 
-const { recordSlotChanges, lastSlotEvents, BY_BLOCK } = require('./slotEvents');
-const { hourOf, hoursOf } = require('./dayHours');
+const { recordSlotChanges, lastSlotEvents, BY_BLOCK, FROM_WEEK } = require('./slotEvents');
+const { hourOf, hoursOf, mayComeBack, UNCHECKED } = require('./dayHours');
 const DAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const DEFAULT_WORKING_HOURS = {
   days: Object.fromEntries(DAY_KEYS.map((k) => [k, [{ start: '08:00', end: '22:00' }]])),
@@ -175,26 +175,14 @@ async function saveWorkingHours(psychologistId, input) {
   const { value, error: invalid } = normalizeWorkingHours(input);
   if (invalid) return { success: false, status: 400, message: invalid };
 
-  const { data: saved, error: saveErr } = await supabaseAdmin
-    .from('psychologists')
-    .update({ working_hours: value, updated_at: new Date().toISOString() })
-    .eq('id', psychologistId)
-    .select('id, designation');
-  if (saveErr) {
-    if (missingColumn(saveErr)) {
-      return {
-        success: false,
-        status: 409,
-        message: 'The working_hours column is missing — run backend/supabase/migrations/0006_psychologist_working_hours.sql in the Supabase SQL editor first.',
-      };
-    }
-    throw saveErr;
-  }
-  if (!saved?.length) return { success: false, status: 404, message: 'Psychologist not found' };
-  const psych = { ...saved[0], working_hours: value };
-
   const now = Date.now();
   const dates = Array.from({ length: HORIZON_DAYS + 1 }, (_, i) => istYmd(new Date(now + i * 86400000)));
+  const { data: found, error: findErr } = await supabaseAdmin.from('psychologists').select('id, designation').eq('id', psychologistId).maybeSingle();
+  if (findErr) throw findErr;
+  if (!found) return { success: false, status: 404, message: 'Psychologist not found' };
+  const psych = { ...found, working_hours: value };
+
+  const free = await mayComeBack(psychologistId, dates[0], dates[dates.length - 1]);
   const blocks = await getRecurringBlocksForPsychologist(psychologistId);
   const { data: rows, error: rowsErr } = await supabaseAdmin
     .from('availability')
@@ -217,8 +205,10 @@ async function saveWorkingHours(psychologistId, input) {
     const week = slotsForDate(psych, date);
     // A blocked hour is left out, but not taken out (and written down as closed) where the day has it:
     // it has to be there when the block goes. So a day that is only blocked is no day off either.
+    // An hour that the calendar sync took out for an appointment stays out while that is there.
     const had = hoursOf(slotsByDate.get(date));
-    const time_slots = week.filter((slot) => had.has(hourOf(slot)) || filterSlotsByRecurringBlocks([slot], date, blocks).length);
+    const time_slots = week.filter((slot) => had.has(hourOf(slot))
+      || (filterSlotsByRecurringBlocks([slot], date, blocks).length && free(date, hourOf(slot))));
     const is_available = week.length > 0;
     const id = idByDate.get(date);
     if (id) {
@@ -230,6 +220,24 @@ async function saveWorkingHours(psychologistId, input) {
       newDays.push({ date, time_slots });
     }
   }
+  // The week is saved after the days were worked out: when the calendar cannot be read, nothing is saved
+  const { data: saved, error: saveErr } = await supabaseAdmin
+    .from('psychologists')
+    .update({ working_hours: value, updated_at: new Date().toISOString() })
+    .eq('id', psychologistId)
+    .select('id');
+  if (saveErr) {
+    if (missingColumn(saveErr)) {
+      return {
+        success: false,
+        status: 409,
+        message: 'The working_hours column is missing — run backend/supabase/migrations/0006_psychologist_working_hours.sql in the Supabase SQL editor first.',
+      };
+    }
+    throw saveErr;
+  }
+  if (!saved?.length) return { success: false, status: 404, message: 'Psychologist not found' };
+
   const changes = [];
   for (const { time_slots, is_available, days } of updateGroups.values()) {
     const { error } = await supabaseAdmin
@@ -247,17 +255,17 @@ async function saveWorkingHours(psychologistId, input) {
         before: slotsByDate.get(date) || [],
         after: time_slots,
         actor: 'admin',
-        source: 'workingHours.saveWorkingHours',
+        source: FROM_WEEK,
       }));
     }
   }
   // An hour a weekly block took out, and that is no longer in the week, does not come back with the block
   if (blocks.length) {
-    const last = await lastSlotEvents(psychologistId, dates);
+    const { last } = await lastSlotEvents(psychologistId, dates);
     for (const date of dates) {
       const week = hoursOf(slotsForDate(psych, date));
       const over = [...last].filter(([key, e]) => key.startsWith(`${date} `) && e.source === BY_BLOCK && e.event === 'closed' && !week.has(key.slice(11))).map(([key]) => key.slice(11));
-      if (over.length) changes.push({ psychologistId, date, before: over, after: [], actor: 'admin', source: 'workingHours.saveWorkingHours' });
+      if (over.length) changes.push({ psychologistId, date, before: over, after: [], actor: 'admin', source: FROM_WEEK });
     }
   }
   if (changes.length) await recordSlotChanges(changes);
@@ -273,7 +281,7 @@ async function saveWorkingHours(psychologistId, input) {
         before: [],
         after: day.time_slots,
         actor: 'admin',
-        source: 'workingHours.saveWorkingHours',
+        source: FROM_WEEK,
         isNewDay: true,
       })));
     }
@@ -287,6 +295,7 @@ async function saveWorkingHours(psychologistId, input) {
     updatedDays,
     createdDays,
     conflicts,
+    ...(free.unchecked() && UNCHECKED),
   };
 }
 
