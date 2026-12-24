@@ -530,6 +530,16 @@ describe('how the money comes back is known before the client confirms', () => {
     expect(requests()).toHaveLength(0);
     expect(session(A1).status).toBe('booked');
   });
+  it('a single session paid by hand: the same words after the click', async () => {
+    seed();
+    fake.table('client_packages').length = 0;
+    fake.table('sessions').forEach((s) => Object.assign(s, { package_id: null, package_group_id: null, session_count: 1 }));
+    await update('payments', PAY, { razorpay_payment_id: null });
+    const res = await cancel(A1);
+    expect(res.body.message).toBe("Your session is cancelled. Once your cancellation is verified, we'll refund you.");
+    expect(res.body.data.refund).toEqual({ status: 'with_team' });
+    expect(requests()).toEqual([expect.objectContaining({ status: 'pending', razorpay_payment_id: null })]);
+  });
   it('another client\'s session and no id at all: not found', async () => {
     seed();
     await update('sessions', A1, { client_id: id(199) });

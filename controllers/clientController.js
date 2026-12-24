@@ -1675,7 +1675,8 @@ const cancelSession = async (req, res) => {
 
     const message = !request ? 'Your session is cancelled.'
       : refund?.status === 'sent' ? `Your session is cancelled and ₹${Number(refund.amount).toLocaleString('en-IN')} is refunded. It usually reaches your account in 5–7 working days.`
-        : 'Your session is cancelled. Our team will process your refund shortly.';
+        : request.razorpay_payment_id ? 'Your session is cancelled. Our team will process your refund shortly.'
+          : 'Your session is cancelled. Once your cancellation is verified, we\'ll refund you.'; // paid by hand, sent back by hand
     return res.json(successResponse({ outcome: 'cancelled', refund, sessionId: session.id }, message));
   } catch (error) {
     console.error('Cancel session error:', error);
