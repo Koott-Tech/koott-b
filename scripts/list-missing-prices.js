@@ -14,7 +14,7 @@
  * Reading is all it can do: every request but a table read (GET) is refused before it is sent.
  * It never asks for a client's data, or for a therapist's email or phone number.
  *
- * The rule is checkout's own, not a copy: utils/orderPrice.js (orderPrice, assessmentAmount),
+ * The rule is checkout's own, not a copy: utils/orderPrice.js (orderPrice),
  * planService.planOrderPrice and bookableTherapist.isBookable, as POST /api/payment/create-order
  * uses them. What it looks at:
  *
@@ -29,8 +29,7 @@
  *               psychiatrist_15min_price is filled in: saving their pricing makes the rows
  *   package     every active package of a therapist who takes bookings (couple ones included)
  *   plan        every plan on sale that is bought on Pricing (missing its price, sessions or validity)
- *   assessment  every published assessment. One with no price is sold at the default (₹5,000),
- *               so it is not on the list; how many there are is printed
+ *   assessment  every published assessment
  *
  * A price that checkout takes but Razorpay refuses is listed too, with its own reason: an order
  * under ₹1, counted as checkout counts it, after GST by these settings (GST_MODE, GST_RATE_PERCENT).
@@ -40,7 +39,7 @@
  *
  * The JSON: { environment, database, missing: [{ kind, id, therapist, name, reason }],
  *   checked: { therapists, packages, plans, assessments } (null: not read),
- *   assessments_at_default_price, sessions_by_package_only,
+ *   sessions_by_package_only,
  *   package_only_therapists: [{ id, therapist }], unread: [{ table, reason }] }
  *
  * Exit code: 0 nothing is missing; 1 the list is not empty; 2 it could not run, or could not read
@@ -90,7 +89,7 @@ const nameOf = (t) => `${t.first_name || ''} ${t.last_name || ''}`.replace(/\s+/
 
 /** What cannot be bought, with counts and the tables that could not be read (see the top). */
 async function missingPrices(db, { assessmentEmail }) {
-  const { orderPrice, assessmentAmount } = require('../utils/orderPrice');
+  const { orderPrice } = require('../utils/orderPrice');
   const { isBookable } = require('../utils/bookableTherapist');
   const { isPsychiatristDesignation } = require('../utils/psychiatryPackages');
   const planService = require('../services/planService');
@@ -150,14 +149,13 @@ async function missingPrices(db, { assessmentEmail }) {
     if (reason) add('plan', p.id, null, `${p.name} (${p.slug})`, reason);
   });
   assessments?.forEach((a) => {
-    const reason = why(a.assessment_price, orderPrice(assessmentAmount(a)));
+    const reason = why(a.assessment_price, orderPrice(a.assessment_price));
     if (reason) add('assessment', a.id, null, a.slug, reason);
   });
 
   return {
     missing,
     checked: { therapists: therapists?.length ?? null, packages: (therapists && packages)?.length ?? null, plans: plans?.length ?? null, assessments: assessments?.length ?? null },
-    assessments_at_default_price: (assessments || []).filter((a) => !a.assessment_price).length,
     sessions_by_package_only: byPackageOnly.length,
     package_only_therapists: byPackageOnly,
     unread,
@@ -185,7 +183,6 @@ async function main() {
     console.log(`Environment: ${environment ? `KOOTT_ENV=${environment}` : 'KOOTT_ENV is not set'}`);
     console.log(`Checked: ${n(c.therapists)} therapists taking bookings, ${n(c.packages)} active packages, ${n(c.plans)} plans on sale, ${n(c.assessments)} published assessments`);
     result.unread.forEach((u) => console.log(`COULD NOT BE READ: ${u.reason}`));
-    if (result.assessments_at_default_price) console.log(`Published assessments with no price of their own, sold at the default: ${result.assessments_at_default_price}`);
     const old = result.package_only_therapists;
     if (old.length) console.log(`The old page /online-child-psychologist/<slug> cannot sell one session with ${old.length}, who have no individual_session_price (the booking page can): ${old.map((t) => t.therapist).join(', ')}`);
     if (result.missing.length) console.log(`\nCan be chosen but not bought: ${result.missing.length}${result.unread.length ? ' (not the whole list: see above)' : ''}`);

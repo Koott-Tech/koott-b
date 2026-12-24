@@ -159,16 +159,20 @@ describe('the same rule: on the list exactly when checkout refuses', () => {
     }
     if (tooSmall) expect(new Set(missing.map((m) => m.reason))).toEqual(new Set([`the price is ${price}: Razorpay takes no order under ₹1`]));
 
-    // An assessment is reserved first, and ordered at the reservation's amount.
+    // An assessment is reserved first, and ordered at the reservation's amount. Without a price: no hold.
     const held = await asClient(request(app).post('/api/clients/assessments/reserve-slot'))
       .send({ psychologist_id: uuid(2), scheduled_date: DATE, scheduled_time: '07:00:00', assessment_slug: 'adhd' });
-    expect(held.status).toBeLessThan(300);
     const [hold] = fake.rows('assessment_sessions');
-    expect(await order({ psychologistId: uuid(2), packageId: null, assessmentSessionId: hold.id, assessmentType: 'assessment', amount: Number(hold.amount) || 1 }))
-      .toEqual(listed.has(uuid(81)) ? refused : BOUGHT);
+    if (listed.has(uuid(81)) && !tooSmall) {
+      expect([held.status, held.body.code, hold]).toEqual([400, 'PRICE_NOT_SET', undefined]);
+    } else {
+      expect(held.status).toBeLessThan(300);
+      expect(await order({ psychologistId: uuid(2), packageId: null, assessmentSessionId: hold.id, assessmentType: 'assessment', amount: Number(hold.amount) || 1 }))
+        .toEqual(tooSmall ? refused : BOUGHT);
+    }
 
     // Not vacuous: what a person would expect of this price.
-    expect(listed.size).toBe(Number(price) >= 1 ? 0 : (price === null || price === 0 || price === '' ? 9 : 9 + Number(listed.has(uuid(81)))));
+    expect(listed.size).toBe(Number(price) >= 1 ? 0 : 10);
   });
 
   test('one session sold from a package row only is not a gap; without either price it is', async () => {
@@ -225,9 +229,9 @@ describe('the same rule: on the list exactly when checkout refuses', () => {
     expect(await order({ planSlug: 'no-validity', amount: 4999 })).toEqual(REFUSED);
   });
 
-  test('an assessment with no price is sold at the default, so it is counted, not listed', async () => {
+  test('a published assessment with no price is on the list, a draft is not', async () => {
     seed({ psychologists: [], assessments: [{ id: uuid(81), slug: 'adhd', status: 'published', assessment_price: null }, { id: uuid(82), slug: 'x', status: 'draft', assessment_price: -1 }] });
-    expect(await list()).toMatchObject({ missing: [], assessments_at_default_price: 1, checked: { assessments: 1 } });
+    expect(await list()).toMatchObject({ missing: [{ kind: 'assessment', id: uuid(81), name: 'adhd' }], checked: { assessments: 1 } });
   });
 
   test('the free-assessment account is in no listing, so it is not named', async () => {

@@ -242,10 +242,7 @@ async function addSessionsToSchedule(session, paymentRowId) {
     const { data: there, error: readError } = await supabaseAdmin.from('assessment_sessions').select('id').eq('payment_id', paymentRowId).neq('id', session.id);
     if (readError) throw readError;
     if (there.length >= 2) return;
-    const [{ data: assessment }, { data: client }] = await Promise.all([
-      supabaseAdmin.from('assessments').select('assessment_price').eq('id', session.assessment_id).maybeSingle(),
-      supabaseAdmin.from('clients').select('user_id, id').eq('id', session.client_id).maybeSingle(),
-    ]);
+    const { data: client } = await supabaseAdmin.from('clients').select('user_id, id').eq('id', session.client_id).maybeSingle();
     await supabaseAdmin.from('assessment_sessions').update({ session_number: 1 }).eq('id', session.id);
     const { error } = await supabaseAdmin.from('assessment_sessions').upsert([2, 3].map((number) => ({
       id: sessionIdOf(paymentRowId, number),
@@ -256,7 +253,7 @@ async function addSessionsToSchedule(session, paymentRowId) {
       psychologist_id: null,
       scheduled_date: null,
       scheduled_time: null,
-      amount: assessment?.assessment_price || 5000,
+      amount: session.amount, // what was paid, whatever the price is by now
       currency: 'INR',
       status: 'pending',
       payment_id: paymentRowId,

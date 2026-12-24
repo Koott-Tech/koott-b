@@ -30,7 +30,7 @@ const { parseBookingFor, INVALID_CODE: BOOKING_FOR_INVALID, INVALID_MESSAGE: BOO
 const { insertSessionRow, sessionOfPayment, recordPurchase, purchasedPackage } = require('../services/sessionCreationService');
 const planService = require('../services/planService');
 const planPurchaseService = require('../services/planPurchaseService'); // story 8.2
-const { orderPrice } = require('../utils/orderPrice');
+const { orderPrice, PRICE_NOT_SET_MESSAGE } = require('../utils/orderPrice');
 const { fail } = require('../utils/envelope');
 const logger = require('../utils/logger');
 const { ADMINS, ADMIN_ROUTE_RULES } = require('../utils/staffRoles');
@@ -39,7 +39,6 @@ const auditLogger = require('../utils/auditLogger');
 const AUDIT = require('../utils/auditActions').A; // every audit action, one list (AD-20)
 
 // What a refused price says (story 12.1). The codes are what koott-f reads.
-const PRICE_NOT_SET_MESSAGE = "This session can't be booked online right now. Chat with us to book.";
 const PRICE_MISMATCH_MESSAGE = 'Payment amount does not match selected package/session price. Please refresh and try again.';
 const CASH_STAFF_ONLY_MESSAGE = 'Cash payments are recorded by Koott staff. Please pay online to book.';
 
@@ -873,7 +872,7 @@ const createPaymentOrder = async (req, res) => {
       // assessments.assessment_price.
       const { data: hold, error: holdError } = await supabaseAdmin
         .from('assessment_sessions')
-        .select('id, client_id, status, amount')
+        .select('id, client_id, status, amount, assessment_id')
         .eq('id', assessmentSessionId)
         .maybeSingle();
       if (holdError) {
@@ -886,7 +885,10 @@ const createPaymentOrder = async (req, res) => {
       if (hold.status !== 'reserved') {
         return fail(res, 409, 'This assessment time is no longer held. Please pick a time again.', 'ASSESSMENT_NOT_RESERVED');
       }
-      expectedPrice = hold.amount;
+      // Held before a missing price stopped the sale: such a hold carries an amount no one chose.
+      const { data: assessment, error: assessmentError } = await supabaseAdmin.from('assessments').select('assessment_price').eq('id', hold.assessment_id).maybeSingle();
+      if (assessmentError) return fail(res, 500, 'Failed to load assessment session');
+      expectedPrice = orderPrice(assessment?.assessment_price) === null ? null : hold.amount;
     } else if (packageId && packageId !== 'individual' && packageId !== 'null' && packageId !== 'undefined') {
       // Package booking - validate against package price
       // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
@@ -3483,19 +3485,13 @@ const createCashPayment = async (req, res) => {
 
     // Create 2 additional pending sessions (same logic as handlePaymentSuccess)
     try {
-      const { data: assessmentData } = await supabaseAdmin
-        .from('assessments')
-        .select('assessment_price')
-        .eq('id', assessmentSession.assessment_id)
-        .single();
-
       const { data: clientData } = await supabaseAdmin
         .from('clients')
         .select('user_id, id')
         .eq('id', assessmentSession.client_id)
         .single();
 
-      const assessmentPrice = assessmentData?.assessment_price || 5000;
+      const assessmentPrice = assessmentSession.amount; // what was paid, whatever the price is by now
       const actualUserId = clientData?.user_id || assessmentSession.user_id;
 
       const additionalSessions = [

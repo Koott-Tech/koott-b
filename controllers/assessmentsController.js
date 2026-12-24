@@ -3,6 +3,10 @@ const { successResponse, errorResponse } = require('../utils/helpers');
 const multer = require('multer');
 const { searchTerm, ilikeAny } = require('../utils/searchTerm');
 const { pageOf } = require('../utils/listPaging');
+const { orderPrice } = require('../utils/orderPrice');
+
+/** For the site: the price it is sold at, as a number, or null when it cannot be bought. */
+const withPrice = (row) => ({ ...row, assessment_price: orderPrice(row.assessment_price) });
 
 // List (admin)
 const getAllAssessmentsAdmin = async (req, res) => {
@@ -109,7 +113,7 @@ const getAllAssessments = async (req, res) => {
     }
 
     res.json(successResponse({
-      assessments: rows || [],
+      assessments: (rows || []).map(withPrice),
       pagination: { page, limit, total: count || 0, totalPages: Math.ceil((count || 0) / limit) }
     }, 'Assessments retrieved'));
   } catch (err) {
@@ -168,7 +172,7 @@ const getAssessmentBySlug = async (req, res) => {
     }
 
     res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
-    res.json(successResponse(data, 'Assessment retrieved'));
+    res.json(successResponse(withPrice(data), 'Assessment retrieved'));
   } catch (err) {
     console.error('Error fetching assessment by slug:', err);
     res.status(500).json(errorResponse('Failed to fetch assessment'));
@@ -204,7 +208,7 @@ const getAssessmentById = async (req, res) => {
       data.assigned_doctor_ids = [];
     }
     
-    res.json(successResponse(data, 'Assessment retrieved'));
+    res.json(successResponse(withPrice(data), 'Assessment retrieved'));
   } catch (err) {
     res.status(500).json(errorResponse('Failed to fetch assessment'));
   }

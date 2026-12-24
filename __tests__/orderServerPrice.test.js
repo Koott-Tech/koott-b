@@ -136,6 +136,28 @@ describe('a missing server price: 400 PRICE_NOT_SET before anything is made', ()
     expectNothingMade();
   });
 
+  it.each([[null], [0], ['abc']])('held earlier at an amount no one chose, the assessment priced %j: refused, nothing made', async (price) => {
+    seed();
+    fake.table('assessments')[0].assessment_price = price;
+    const res = await createOrder(assessmentBody());
+    expect([res.status, res.body.code]).toEqual([400, 'PRICE_NOT_SET']);
+    expectNothingMade();
+  });
+
+  it('what the site is told of an assessment: a number, or null when it cannot be bought', async () => {
+    seed();
+    const row = fake.table('assessments')[0];
+    row.status = 'published';
+    for (const [price, want] of [['4500.00', 4500], [0, null], [-1, null], [null, null], ['abc', null]]) {
+      row.assessment_price = price;
+      const { getAllAssessments, getAssessmentBySlug } = require('../controllers/assessmentsController');
+      const answer = async (fn, req) => { const res = { set: () => res, status: () => res, json: jest.fn() }; await fn({ query: {}, params: {}, ...req }, res); return res.json.mock.calls[0][0].data; };
+      const list = (await answer(getAllAssessments, {})).assessments[0];
+      const one = await answer(getAssessmentBySlug, { params: { slug: 'adhd' } });
+      expect([list.assessment_price, one.assessment_price]).toEqual([want, want]);
+    }
+  });
+
   it('a reservation with no amount: an assessment order is refused', async () => {
     seed({ hold: { amount: null } });
     const res = await createOrder(assessmentBody({ amount: 1 }));
