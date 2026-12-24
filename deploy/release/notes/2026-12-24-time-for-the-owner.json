@@ -1,0 +1,7 @@
+{
+  "story": "Time and Meet link only for the owner (6.1)",
+  "why": "Whoever had the number of an order could read when the session is and open its Meet link.",
+  "migrations": [],
+  "swap": "may run side by side",
+  "backIsSafe": true
+}

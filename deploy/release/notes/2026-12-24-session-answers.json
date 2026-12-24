@@ -11,7 +11,8 @@
     "order": "together"
   },
   "before": [
-    "In a database made from production: the upgrade of 2.4 has run first."
+    "In a database made from production: the upgrade of 2.4 has run first.",
+    "Therapists and staff complete no session until this release has ended: the old API takes the new form, completes the session and drops the new answers without a word."
   ],
   "after": [
     "Staff look at the sessions that scripts/count-odd-report-headings.js names.",

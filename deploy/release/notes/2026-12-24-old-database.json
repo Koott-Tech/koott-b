@@ -8,6 +8,7 @@
   "swap": "may run side by side",
   "backIsSafe": true,
   "after": [
-    "Only if somebody goes back to a version before this one after the old data has been loaded: finance's overview then shows ₹0 for the refunds of closed months from the old system, and for the shares nobody noted there. Nothing is lost, and the next version shows it right again."
+    "Only if somebody goes back to a version before this one after the old data has been loaded: finance's overview then shows ₹0 for the refunds of closed months from the old system, and for the shares nobody noted there. Nothing is lost, and the next version shows it right again.",
+    "Finance types every monthly salary; count the locked closed months first (0078)."
   ]
 }
