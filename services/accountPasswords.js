@@ -1,6 +1,7 @@
 /**
  * The passwords of accounts (story 5.10): which row a sign-in reads, whether the password is right,
- * and every way to a new one. All writes are SQL functions of migration 0065, one transaction each.
+ * and every way to a new one. All writes are SQL functions of migration 0065, one transaction each
+ * (setEmail: of 0074, on top of it).
  *
  *   findSignInAccount(email)          { table, row } the sign-in reads for this email, or null:
  *                                     psychologists, else users, else a client row from before
@@ -20,7 +21,8 @@
  *   setPassword({ account, link, code, ... }) the new password in every table, earlier sign-ins ended
  *   makeLogin(table, row, { ownWay }) a new login: { row }, { taken: table } or { error }. ownWay: a
  *                                     client's own (sign-up, booking, lead)
- *   setEmail({ account, email, roles })  a new email given by staff; the ways in from before it end
+ *   setEmail({ account, email, roles })  a new email given by staff; the ways in from before it end, a
+ *                                     connected Google account too (migration 0074)
  *   sendReset(account)                "Forgot password": a code, a link, or nothing (5 an hour)
  *   rightCode(email, code)            counts one try of an emailed code; its hash when it is right
  *   accountOfLink(token)              the account of a reset link that still works, or null
@@ -176,7 +178,7 @@ async function sendHelp({ table, row }) {
     'Your Koott password has to be changed before you can sign in with it again. Your account and everything in it are as you left them.',
     'Choose a new password here:',
     link.url,
-    `The link works once, for ${LINK_HOURS} hours. After that, use "Forgot password" on the sign-in page. You can also sign in with Google, if your account uses this email there.`,
+    `The link works once, for ${LINK_HOURS} hours. After that, use "Forgot password" on the sign-in page.`,
   ]);
 }
 
@@ -289,7 +291,7 @@ async function makeLogin(table, row, { ownWay = false } = {}) {
 
 /** A new email by staff, or nothing at all: { ok, reason: not_found | taken | role | failed }. */
 async function setEmail({ account, email, roles }) {
-  const { data, error } = await supabaseAdmin.rpc('set_account_email', {
+  const { data, error } = await supabaseAdmin.rpc('change_account_email', {
     p_table: account.table, p_id: account.row.id, p_email: email, p_roles: roles, p_cutoff: new Date().toISOString(),
   });
   if (error || !data) {

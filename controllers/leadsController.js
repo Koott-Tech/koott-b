@@ -22,7 +22,7 @@ const { pagingOf, pagedRows, paginationOf } = require('../utils/listPaging');
 const ok = (res, data, status = 200) => res.status(status).json({ success: true, data });
 // One error envelope for every failure (story 13.3, AD-10): { success: false, message, code }.
 const { fail, publicMessage } = require('../utils/envelope');
-const { searchTerm, ilikeAny } = require('../utils/searchTerm');
+const { searchTerm, ilikeAny, likeLiteral } = require('../utils/searchTerm');
 const { isValidEmail, withinEmailMax } = require('../utils/emailAddress');
 const handle = (res, e, what) => {
   if (isMissingTable(e)) return fail(res, 503, NOT_READY);
@@ -459,7 +459,7 @@ async function accessLog(req, res) {
         .like('action', 'RECORD_%').in('resource', LOGGED_RESOURCES)
         .order('timestamp', { ascending: false });
       if (LOGGED_RESOURCES.includes(req.query.resource)) q = q.eq('resource', req.query.resource);
-      if (req.query.who) q = q.ilike('user_email', `%${String(req.query.who).replace(/[%,()]/g, ' ').slice(0, 80)}%`);
+      if (req.query.who) q = q.ilike('user_email', `%${likeLiteral(searchTerm(req.query.who, { max: 80 }))}%`);
       if (req.query.record) q = q.eq('resource_id', String(req.query.record));
       if (req.query.from) q = q.gte('timestamp', new Date(req.query.from).toISOString());
       return q;

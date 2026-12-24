@@ -378,6 +378,15 @@ const GROUPS = [
     ],
   },
   {
+    answer: 'accepted as it arrives',
+    here: 'new',
+    why: 'One Google id opens one account (0074). Production holds none, and scripts/google-accounts-count.sql shows that again before the copy.',
+    differences: [
+      'unique clients (google_id) WHERE (google_id <> \'\'::text): none -> yes',
+      'unique users (google_id) WHERE (google_id <> \'\'::text): none -> yes',
+    ],
+  },
+  {
     answer: 'rule left off until the switch',
     here: 'off',
     why: 'Only the new system has it, and a row of production\'s may break it: 16 past slots do for sessions. rules.js names the rows and switches it on.',

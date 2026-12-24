@@ -11,7 +11,8 @@
  *                  email" setting on (unconfirmed user) or off (auto-confirmed email sign-up).
  *   Requirement 2  an account (users, clients or psychologists) whose stored Google id is the
  *                  subject is the one signed in, even after the Google email changed; an
- *                  account linked to a different subject is never matched by email (401).
+ *                  account is never matched by email (401), linked or not (since 23 December, parallel
+ *                  AWS story 4.2). Staff and therapists use their password, stored id or not.
  *   Requirement 3  an old Supabase user id in google_id (the removed auth fallback wrote it on
  *                  clients rows) is relinked to the Google subject only through the Supabase
  *                  user id the identity check returns (plus the same confirmed email), never
@@ -166,12 +167,15 @@ describe('requirement 2: accounts are linked by the Google subject', () => {
     expect(fake.rows('users').find((u) => u.id === journey.IDS.user).email).toBe('client@e2e.test');
   });
 
-  test('a therapist whose psychologists.google_id is the subject lands there after the email changed (failed before)', async () => {
+  test('a therapist or staff member whose google_id is the subject: refused, they use their password', async () => {
     fake.reset({ ...journey.seedPeople(), psychologists: journey.seedPeople().psychologists.map((p) => ({ ...p, google_id: GOOGLE_SUB })) });
     supabaseSays(supabaseUser('therapist.new@example.test'));
+    expect((await post(sbToken())).status).toBe(401);
+    seed();
+    fake.table('users').find((u) => u.id === ADMIN_ID).google_id = GOOGLE_SUB;
     const res = await post(sbToken());
-    expect(res.status).toBe(200);
-    expect(res.body.data.user).toMatchObject({ id: journey.IDS.therapist, role: 'psychologist' });
+    expect([res.status, sessionLine(res)]).toEqual([401, []]);
+    expect(failedAudits().map((e) => [e.details.reason, e.resourceId])).toEqual([['staff-use-their-password', journey.IDS.therapist], ['staff-use-their-password', ADMIN_ID]]);
   });
 
   test('a clients row whose google_id is the subject signs in to its users account (failed before)', async () => {
@@ -195,42 +199,28 @@ describe('requirement 2: accounts are linked by the Google subject', () => {
     expect(res.body.message).toBe(REFUSED);
     expect(sessionLine(res)).toHaveLength(0);
     expect(snapshot()).toBe(before);
-    expect(failedAudits()[0]).toMatchObject({ details: { reason: 'linked-to-another-google-account', provider: 'google' } });
+    expect(failedAudits()[0]).toMatchObject({ details: { reason: 'email-has-a-login', provider: 'google' } });
     expect(cap.text()).not.toContain(email);
   });
 });
 
-// ── First link by the confirmed Google email (story 10.4, Assumed) ────────────────────
-describe('an account the email finds with no Google id stored: the first link, once', () => {
+// ── No first link by email (parallel AWS story 4.2; story 10.4 had one) ────────────────
+describe('an account with that email and no Google id stored', () => {
   test.each([
-    ['a client', 'client@e2e.test', 'users', journey.IDS.user, 'client'],
-    ['an admin', ADMIN_EMAIL, 'users', ADMIN_ID, 'admin'],
-    ['a therapist', 'therapist@e2e.test', 'psychologists', journey.IDS.therapist, 'psychologist'],
-  ])('%s: signed in, the subject stored, later sign-ins match it after an email change (failed before this commit: 401)', async (_n, email, table, id, role) => {
+    ['a client', 'client@e2e.test', journey.IDS.user],
+    ['an admin', ADMIN_EMAIL, ADMIN_ID],
+    ['a therapist', 'therapist@e2e.test', journey.IDS.therapist],
+  ])('%s: refused, through Supabase and with an ID token, and nothing is stored', async (_n, email, id) => {
+    const before = snapshot();
     googleSays({ sub: GOOGLE_SUB, email, email_verified: true });
-    const res = await post(googleIdToken({ sub: GOOGLE_SUB }));
-    expect(res.status).toBe(200);
-    expect(res.body.data.user).toMatchObject({ id, role });
-    expect(fake.rows(table).find((r) => r.id === id).google_id).toBe(GOOGLE_SUB);
-    if (role === 'client') expect(fake.rows('clients').find((c) => c.user_id === id).google_id).toBe(GOOGLE_SUB);
-
-    googleSays({ sub: GOOGLE_SUB, email: 'changed@example.test', email_verified: true });
-    const again = await post(googleIdToken({ sub: GOOGLE_SUB }));
-    expect(again.status).toBe(200);
-    expect(again.body.data.user).toMatchObject({ id, role });
-
-    // Once: another Google account with the same email is now refused.
-    googleSays({ sub: '119999999999999999999', email, email_verified: true });
-    const other = await post(googleIdToken({ sub: '119999999999999999999' }));
-    expect(other.status).toBe(401);
-    expect(fake.rows(table).find((r) => r.id === id).google_id).toBe(GOOGLE_SUB);
-  });
-
-  test('an unconfirmed Google email never makes the first link', async () => {
-    googleSays({ sub: GOOGLE_SUB, email: ADMIN_EMAIL, email_verified: false });
-    const res = await post(googleIdToken({ sub: GOOGLE_SUB }));
-    expect(res.status).toBe(401);
-    expect(fake.rows('users').find((u) => u.id === ADMIN_ID).google_id).toBeUndefined();
+    supabaseSays(supabaseUser(email));
+    for (const token of [googleIdToken({ sub: GOOGLE_SUB }), sbToken()]) {
+      const res = await post(token);
+      expect([res.status, res.body.message, sessionLine(res)]).toEqual([401, REFUSED, []]);
+    }
+    expect(snapshot()).toBe(before);
+    expect(failedAudits().map((e) => [e.details.reason, e.resourceId])).toEqual([['email-has-a-login', id], ['email-has-a-login', id]]);
+    expect(cap.text()).not.toContain(email);
   });
 });
 
@@ -279,7 +269,19 @@ describe('requirement 3: old Supabase ids are relinked only through the Supabase
     expect(res.status).toBe(401);
     expect(res.body.message).toBe(REFUSED);
     expect(snapshot()).toBe(before);
-    expect(failedAudits()[0]).toMatchObject({ details: { reason: 'linked-to-another-google-account' } });
+    expect(failedAudits()[0]).toMatchObject({ details: { reason: 'email-has-a-login' } });
+  });
+
+  test('an old clients row whose email got a login of its own meanwhile, or that two devices reach at once', async () => {
+    seed({ clients: [oldClientRow()], users: [{ id: OTHER_SB_ID, email: OLD_EMAIL, role: 'client', is_active: true }] });
+    supabaseSays(supabaseUser(OLD_EMAIL));
+    const before = snapshot();
+    expect([(await post(sbToken())).status, snapshot()]).toEqual([401, before]);
+    seed({ clients: [oldClientRow()] });
+    const both = await Promise.all([post(sbToken()), post(sbToken())]);
+    expect(both.map((r) => r.status)).toEqual([200, 200]);
+    expect(new Set(both.map((r) => r.body.data.user.id)).size).toBe(1);
+    expect(fake.rows('users').filter((u) => u.email === OLD_EMAIL)).toHaveLength(1);
   });
 
   test('an old clients row with this Supabase id but another email is left alone', async () => {
@@ -290,11 +292,12 @@ describe('requirement 3: old Supabase ids are relinked only through the Supabase
     expect(fake.rows('clients').find((c) => c.id === OLD_CLIENT)).toMatchObject({ user_id: null, google_id: SB_ID });
   });
 
-  test('an old clients row with another Supabase id is not adopted by email', async () => {
+  test('an old clients row with another Supabase id is not adopted by email, and no second account is made', async () => {
     seed({ clients: [oldClientRow({ google_id: OTHER_SB_ID })] });
     supabaseSays(supabaseUser(OLD_EMAIL));
+    const before = fake.rows('users').length;
     const res = await post(sbToken());
-    expect(res.status).toBe(200);
+    expect([res.status, fake.rows('users').length]).toEqual([401, before]);
     expect(fake.rows('clients').find((c) => c.id === OLD_CLIENT)).toMatchObject({ user_id: null, google_id: OTHER_SB_ID });
   });
 });

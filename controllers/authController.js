@@ -333,20 +333,19 @@ const register = async (req, res) => {
  * utils/googleIdentity checks it once, and the answer is a koott-b session for the matched or
  * new account, in the same shape as the email login's (POST /api/auth/login).
  *
- * The account is found by services/googleAccountLink (story 10.4): by the Google subject
- * stored in google_id, else an old Supabase id (only as the identity check returned it),
- * else today's account by email (a therapist, else a users row), which signs in only if it
- * can be linked; an account linked to another Google id is refused. No account: a new
- * client (users + clients rows, both holding the subject). A switched-off login gets no
- * session, as with the email login. The session's user id is the one the
- * email login issues (psychologists.id, or users.id for clients and staff), so
+ * The account is found by services/googleAccountLink (story 10.4; parallel AWS 4.2): by the
+ * Google subject stored in google_id, else an old Supabase id (only as the identity check
+ * returned it). Never by its email: an address that a login, a therapist or a client row has is
+ * refused. An address nobody has: a new client (users + clients rows, both holding the subject).
+ * Staff and therapists use their password. A switched-off login gets no session, as with the
+ * email login. The session's user id is users.id, as the email login issues for a client, so
  * middleware/auth.js finds the account.
  *
  *   400  no token in the body
  *   401  the token is invalid, expired, altered, not a Google sign-in, or its email is not
- *        confirmed; or the account is linked to another Google id (one message; no
- *        account is created or changed; LOGIN_FAILED audit with the reason); or the
- *        login is switched off
+ *        confirmed; or no stored Google id opens an account and somebody has the address (one
+ *        message; no account is created or changed; LOGIN_FAILED audit with the reason); or
+ *        the login is switched off
  *   503  Google sign-in is not configured (no client id)
  *
  * With GOOGLE_SIGN_IN=direct the body is { code, state } instead, and nothing else is accepted:
@@ -357,13 +356,14 @@ const googleLogin = async (req, res) => {
   const { fail } = require('../utils/envelope');
   const { verifyGoogleIdentity, IdentityError } = require('../utils/googleIdentity');
   try {
+    const startedAtMs = Date.now();
     const body = req.body || {};
     const rawToken = typeof body.idToken === 'string' && body.idToken ? body.idToken : body.accessToken;
     if (typeof rawToken !== 'string' || !rawToken) {
       return fail(res, 400, 'Google ID token is required');
     }
 
-    const refuse = (reason, accountId) => refuseGoogle(req, res, reason, accountId);
+    const refuse = (reason, accounts) => refuseGoogle(req, res, reason, accounts);
 
     let identity;
     try {
@@ -378,7 +378,7 @@ const googleLogin = async (req, res) => {
     // can let one through (story 10.4; SB-02).
     if (identity.emailVerified !== true) return refuse('email-unverified');
 
-    return await signInGoogleIdentity(req, res, identity, { refuse });
+    return await signInGoogleIdentity(req, res, identity, { refuse, startedAtMs });
   } catch (error) {
     return googleFailed(req, res, error);
   }
@@ -395,8 +395,9 @@ const googleFailed = (req, res, error) => {
  * Every refused Google sign-in: one message, no session, a LOGIN_FAILED audit entry with the reason
  * (story 10.4). No email in the log line or the audit entry: the identity was not accepted, so its
  * email is not this person's to record. A direct sign-in keeps the reason in the audit entry only.
+ * accounts: the ids it is about. The entry stands under the first; more than one are all in its details.
  */
-const refuseGoogle = (req, res, reason, accountId = null, endpoint = '/api/auth/google-login') => {
+const refuseGoogle = (req, res, reason, accounts = [], endpoint = '/api/auth/google-login') => {
   const direct = env.GOOGLE_SIGN_IN === 'direct';
   logger.info({ event: 'auth.google-login.refused', ...(!direct && { reason }) }, 'Google sign-in refused');
   Promise.resolve(auditLogger.logAction({
@@ -405,10 +406,10 @@ const refuseGoogle = (req, res, reason, accountId = null, endpoint = '/api/auth/
     userRole: null,
     action: AUDIT.LOGIN_FAILED,
     resource: 'authentication',
-    resourceId: accountId,
+    resourceId: accounts[0] || null,
     endpoint,
     method: 'POST',
-    details: { reason, provider: 'google' },
+    details: { reason, provider: 'google', ...(accounts.length > 1 && { accounts }) },
     ip: clientIp(req),
     userAgent: (req.headers && req.headers['user-agent']) || 'Unknown',
   })).catch(() => {});
@@ -416,139 +417,56 @@ const refuseGoogle = (req, res, reason, accountId = null, endpoint = '/api/auth/
 };
 
 /**
- * The account of a checked Google identity, and its session. direct: { startedAtMs, linkTo }, for
- * GOOGLE_SIGN_IN=direct only (controllers/googleSignInController.js). There
- *   - linkTo is the signed-in client whose account the identity is linked to; else it is found;
- *   - a new login is made as every other one is (accountPasswords.makeLogin), so of two at the same
- *     moment one is made; whoever comes second looks again, once, and finds the first one's;
- *   - the session counts from the start of the request, so whatever ends sign-ins meanwhile ends it;
- *   - a picture is stored only where there is none.
+ * The account of a checked Google identity, and its session (services/googleAccountLink says which one).
+ *   - link: { userId, signedInAtMs } of the signed-in client who connects Google to their own account;
+ *   - the session counts from startedAtMs, the start of the request, so whatever ends sign-ins meanwhile
+ *     ends it too;
+ *   - with GOOGLE_SIGN_IN=direct a picture is stored only where there is none.
  */
-const signInGoogleIdentity = async (req, res, identity, { refuse, direct = null, again = false }) => {
-  const { fail } = require('../utils/envelope');
-  const secondLook = () => signInGoogleIdentity(req, res, identity, { refuse, direct, again: true });
-  const broken = (message) => fail(res, 500, direct ? GOOGLE_SIGN_IN_BROKEN : message);
-  const email = identity.email; // already trimmed and lower-cased
-  const { subject: googleId } = identity;
-  const { name, picture } = identity.profile;
+const signInGoogleIdentity = async (req, res, identity, { refuse, startedAtMs, link = null }) => {
+  const direct = env.GOOGLE_SIGN_IN === 'direct';
+  const { picture } = identity.profile;
   const { supabaseAdmin } = require('../config/supabase');
+  const { googleAccount, connectGoogle } = require('../services/googleAccountLink');
 
-  const { findGoogleAccount, matchForLink, linkGoogleAccount, LinkChanged } = require('../services/googleAccountLink');
-  let account = null; // the row the session is issued for
-  let userRole = 'client';
-  let profile = null;
+  const found = await (link ? connectGoogle(supabaseAdmin, { ...link, identity }) : googleAccount(supabaseAdmin, identity, { picture }));
+  if (found.refused) return refuse(found.refused, found.accounts);
+  const { row: account, clientRow, how } = found; // the row the session is issued for
+  if (account.is_active === false) {
+    if (direct) return refuse('switched-off', [account.id]);
+    return require('../utils/envelope').fail(res, 401, 'This login has been switched off. Please contact Koott.');
+  }
+  if (how !== 'stored') logger.info({ event: 'auth.google-login.linked', from: how }, 'Google sign-in: Google id stored on the account');
 
-  // Linked by the Google subject, never by email alone (story 10.4; AD-11).
-  const linkTo = direct && direct.linkTo;
-  const match = await (linkTo ? matchForLink(supabaseAdmin, linkTo, identity) : findGoogleAccount(supabaseAdmin, identity));
-  if (match.refused) return refuse(match.refused, match.accountId || null);
-
-  if (!match.none) {
-    if (match.row && match.row.is_active === false) {
-      if (direct) return refuse('switched-off', match.row.id);
-      return fail(res, 401, 'This login has been switched off. Please contact Koott.');
-    }
-    let linked = match;
-    if (match.link) {
-      try {
-        linked = await linkGoogleAccount(supabaseAdmin, match, identity, { picture });
-      } catch (err) {
-        if (err instanceof LinkChanged && direct && !linkTo && !again) return secondLook();
-        if (err instanceof LinkChanged) return refuse('link-changed', match.row ? match.row.id : null);
-        logger.error({ event: 'auth.google-login.link-failed', code: err && err.code }, 'Google sign-in: Google id not stored');
-        return broken('Failed to create user account');
-      }
-      logger.info({ event: 'auth.google-login.linked', from: match.link.from, kind: match.kind }, 'Google sign-in: Google id stored on the account');
-    }
-    account = linked.row;
-    if (match.kind === 'psychologist') {
-      userRole = 'psychologist';
-      profile = account;
-    } else {
-      userRole = account.role || 'client';
-      profile = account;
-      if (userRole === 'client' && linked.clientRow) {
-        const { users: _nested, ...clientFields } = withLoginEmail(linked.clientRow, account.email);
-        profile = { ...account, ...clientFields };
-      }
-    }
-    // Keep the picture on the account, as before (the Google id only changes when linked).
-    const table = userRole === 'psychologist' ? 'psychologists' : 'users';
-    const keep = direct && (!picture || account.profile_picture_url);
-    const { error: updateError } = keep ? {} : await supabaseAdmin
-      .from(table)
-      .update({ profile_picture_url: picture })
-      .eq('id', account.id);
-    if (updateError) {
-      logger.warn({ event: 'auth.google-login.update-failed', table, code: updateError.code }, 'Google sign-in: picture not saved on the account');
-    }
-  } else {
-    // A new client: a users row, then its clients row, both holding the Google subject.
-    const row = {
-      email,
-      role: 'client',
-      google_id: googleId,
-      profile_picture_url: picture,
-      created_at: new Date().toISOString(),
-    };
-    const { row: madeUser, data: storedUser, taken, error: userError } = direct
-      ? await passwords.makeLogin('users', row)
-      : await supabaseAdmin.from('users').insert(row).select().single();
-    if (taken) return again ? refuse('email-taken') : secondLook();
-    const newUser = madeUser || storedUser;
-    if (userError || !newUser) {
-      if (userError && String(userError.code || '').includes('23505')) {
-        return fail(res, 400, 'Account with this email already exists. Please try logging in instead.');
-      }
-      logger.error({ event: 'auth.google-login.create-user-failed', code: userError && userError.code }, 'Google sign-in: users row not created');
-      return broken('Failed to create user account');
-    }
-    const { data: newClient, error: createError } = await supabaseAdmin
-      .from('clients')
-      .insert({
-        user_id: newUser.id,
-        first_name: name?.split(' ')[0] || '',
-        last_name: name?.split(' ').slice(1).join(' ') || '',
-        phone_number: '+91',
-        child_name: 'Pending',
-        child_age: 1,
-        google_id: googleId,
-        created_at: new Date().toISOString(),
-      })
-      .select()
-      .single();
-    if (createError || !newClient) {
-      logger.error({ event: 'auth.google-login.create-client-failed', code: createError && createError.code }, 'Google sign-in: clients row not created');
-      await supabaseAdmin.from('users').delete().eq('id', newUser.id);
-      return broken('Failed to create client account');
-    }
-    account = newUser;
-    userRole = 'client';
-    profile = { ...newUser, ...newClient };
+  let profile = account;
+  if (clientRow) {
+    const { users: _nested, ...clientFields } = withLoginEmail(clientRow, account.email);
+    profile = { ...account, ...clientFields };
+  }
+  // Keep the picture on the account, as before (the Google id only changes when linked).
+  const keep = how === 'new' || (direct && (!picture || account.profile_picture_url));
+  const { error: updateError } = keep ? {} : await supabaseAdmin
+    .from('users')
+    .update({ profile_picture_url: picture })
+    .eq('id', account.id);
+  if (updateError) {
+    logger.warn({ event: 'auth.google-login.update-failed', code: updateError.code }, 'Google sign-in: picture not saved on the account');
   }
 
-  const token = issueSession(req, res, { userId: account.id, role: userRole, ...(direct && { issuedAtMs: direct.startedAtMs }) });
-  if (userRole === 'psychologist') {
-    require('../middleware/auth').rememberSignedIn(token, {
-      id: account.id, email: account.email, role: 'psychologist',
-      created_at: account.created_at, updated_at: account.updated_at,
-    });
-  } else if (userRole !== 'client') {
-    require('../middleware/auth').rememberSignedIn(token, account);
-  }
+  const token = issueSession(req, res, { userId: account.id, role: 'client', issuedAtMs: startedAtMs });
 
-  const ip = require('../utils/clientIp').clientIp(req);
+  const ip = clientIp(req);
   const userAgent = (req.headers && req.headers['user-agent']) || 'Unknown';
   Promise.resolve(auditLogger.logAction({
     userId: account.id,
-    userEmail: email,
-    userRole,
+    userEmail: identity.email,
+    userRole: 'client',
     action: AUDIT.LOGIN_SUCCESS,
     resource: 'authentication',
     resourceId: account.id,
     endpoint: '/api/auth/google-login',
     method: 'POST',
-    details: { role: userRole, provider: 'google', ...(direct && match.link && { linked: match.link.from }) },
+    details: { role: 'client', provider: 'google', ...(direct && how !== 'stored' && { linked: how }) },
     ip,
     userAgent,
   })).catch(() => {});
@@ -562,7 +480,7 @@ const signInGoogleIdentity = async (req, res, identity, { refuse, direct = null,
       user: {
         id: account.id,
         email: account.email,
-        role: userRole,
+        role: 'client',
         profile_picture_url: (direct && account.profile_picture_url) || picture,
         profile: require('../utils/helpers').withoutSecrets(profile),
       },

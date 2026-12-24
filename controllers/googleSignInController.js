@@ -22,7 +22,7 @@
 const env = require('../config/env');
 const attempts = require('../utils/googleSignInAttempt');
 const { verifyGoogleCode, directClient, IdentityError } = require('../utils/googleIdentity');
-const { signedInClaims, sessionToken } = require('../utils/sessionCookie');
+const { signedInClaims, sessionToken, issuedAtMs } = require('../utils/sessionCookie');
 const { firstUse } = require('../utils/accountLockout');
 const { fail } = require('../utils/envelope');
 const { successResponse } = require('../utils/helpers');
@@ -50,7 +50,7 @@ const start = async (req, res) => {
 
     if (link) {
       const claims = await signedInClaims(req);
-      if (!claims || claims.role !== 'client') return refuseGoogle(req, res, 'link-without-a-client-session', null, '/api/auth/google/start');
+      if (!claims || claims.role !== 'client') return refuseGoogle(req, res, 'link-without-a-client-session', [], '/api/auth/google/start');
     }
     const { url } = attempts.start({
       req, res, clientId: client.id, redirectUri, mode, attempt, session: link ? sessionToken(req) : null,
@@ -62,7 +62,7 @@ const start = async (req, res) => {
 };
 
 const exchange = async (req, res) => {
-  const refuse = (reason, accountId) => refuseGoogle(req, res, reason, accountId);
+  const refuse = (reason, accounts) => refuseGoogle(req, res, reason, accounts);
   try {
     const startedAtMs = Date.now();
     if (!directClient()) return fail(res, 503, NOT_AVAILABLE);
@@ -79,13 +79,13 @@ const exchange = async (req, res) => {
 
     const identity = await verifyGoogleCode({ code, codeVerifier: attempt.codeVerifier, redirectUri: attempt.redirectUri, nonce: attempt.nonce });
 
-    let linkTo = null;
+    let link = null;
     if (attempt.link) {
       const claims = await signedInClaims(req);
       if (!claims || claims.role !== 'client' || !attempts.isSession(attempt, sessionToken(req))) return refuse('link-not-this-session');
-      linkTo = claims.userId;
+      link = { userId: claims.userId, signedInAtMs: issuedAtMs(claims) };
     }
-    return await signInGoogleIdentity(req, res, identity, { refuse, direct: { startedAtMs, linkTo } });
+    return await signInGoogleIdentity(req, res, identity, { refuse, startedAtMs, link });
   } catch (error) {
     if (error instanceof IdentityError) return error.code === 'unavailable' ? fail(res, 503, NOT_AVAILABLE) : refuse(error.reason);
     return googleFailed(req, res, error);

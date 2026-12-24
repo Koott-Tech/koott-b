@@ -44,9 +44,9 @@ const PEOPLE = {
 const { IDS } = journey;
 const seed = () => {
   const p = journey.seedPeople();
-  p.users[0].email = PEOPLE.client.email;
+  Object.assign(p.users[0], { email: PEOPLE.client.email, google_id: PEOPLE.client.sub }); // she connected Google from inside
   p.users[1].email = PEOPLE.staff.email;
-  p.clients[0].email = null;
+  Object.assign(p.clients[0], { email: null, google_id: PEOPLE.client.sub });
   p.psychologists[0].email = PEOPLE.therapist.email;
   return p;
 };
@@ -224,6 +224,9 @@ describe("criterion 2: only Google's real, fresh answer signs in", () => {
     ['with rubbish for a confirmed email', { claims: { email_verified: 1 } }, 'email-unverified'],
     ['that does not say if the email is confirmed', { claims: { email_verified: undefined } }, 'email-unverified'],
     ['without an email', { claims: { email: undefined } }, 'no-email'],
+    ['with an account id that is a number', { claims: { sub: 110000000000000000001 } }, 'no-subject'],
+    ['with an account id in a list', { claims: { sub: [PEOPLE.client.sub] } }, 'no-subject'],
+    ['with an empty account id', { claims: { sub: '' } }, 'no-subject'],
   ])('an answer %s: refused', async (_n, wrong, reason) => {
     const before = accounts();
     const b = browser();
@@ -277,7 +280,7 @@ describe("criterion 2: only Google's real, fresh answer signs in", () => {
     expect(await said(await browser().exchange({ code: 'c', state: 's' }))).toEqual([401, REFUSED.message]);
     fake.failNext('users', 'select', { code: 'XX000', message: 'made-up' });
     expect(await said(await browser().signIn(PEOPLE.client))).toEqual([500, 'Google authentication failed. Please try again.']);
-    for (const [table, op] of [['rpc:make_login', 'rpc'], ['clients', 'insert']]) {
+    for (const [table, op] of [['rpc:google_new_client', 'rpc'], ['psychologists', 'select']]) {
       fake.failNext(table, op, { code: 'XX000', message: 'made-up' });
       const before = accounts();
       expect(await said(await browser().signIn({ sub: '141', email: 'not_yet@gmail.com' }))).toEqual([500, 'Google authentication failed. Please try again.']);
@@ -361,35 +364,86 @@ describe("criterion 2: only Google's real, fresh answer signs in", () => {
   });
 });
 
-describe('criterion 3: the same person gets the same account', () => {
+describe('criterion 3, and story 4.2: everyone keeps their own account', () => {
   const DAY = 86400;
-  test.each([
-    ['client', 'users', IDS.user, 'client', 30 * DAY],
-    ['therapist', 'psychologists', IDS.therapist, 'psychologist', DAY / 2],
-    ['staff', 'users', IDS.ops, 'operations', DAY / 2],
-  ])('%s: their own account twice, with the session length of the role; the Google id is stored once', async (kind, table, id, role, seconds) => {
-    const count = JSON.parse(accounts()).map((r) => r.length);
-    for (const email of [PEOPLE[kind].email, 'moved_on@elsewhere.example']) { // the second time the Google email has changed
-      const res = await browser().signIn({ ...PEOPLE[kind], email });
+  const connected = (id, sub) => { change('users', id, { google_id: sub }); };
+  const nobodyConnected = () => { change('users', IDS.user, { google_id: null }); change('clients', IDS.client, { google_id: null }); };
+
+  test('a client who connected Google: her own account twice, with a client\'s session length, also after her Google email changed', async () => {
+    const before = JSON.parse(accounts()).map((r) => r.length);
+    for (const email of [PEOPLE.client.email, 'moved_on@elsewhere.example']) {
+      const res = await browser().signIn({ ...PEOPLE.client, email });
       expect(res.status).toBe(200);
-      expect(res.body.data.user).toMatchObject({ id, role });
+      expect(res.body.data.user).toMatchObject({ id: IDS.user, role: 'client' });
       const claims = jwt.decode(journey.sessionFrom(res));
-      expect(claims.exp - claims.iat).toBe(seconds);
-      expect(row(table, id).google_id).toBe(PEOPLE[kind].sub);
+      expect(claims.exp - claims.iat).toBe(30 * DAY);
+      expect(row('users', IDS.user)).toMatchObject({ google_id: PEOPLE.client.sub, email: PEOPLE.client.email });
     }
-    expect(JSON.parse(accounts()).map((r) => r.length)).toEqual(count);
+    expect(JSON.parse(accounts()).map((r) => r.length)).toEqual(before);
   });
 
-  test('stored with capitals: the same account; a wildcard sign in an address finds only itself', async () => {
-    change('users', IDS.user, { email: 'Meera_Client@Gmail.com' });
-    expect((await browser().signIn(PEOPLE.client)).body.data.user.id).toBe(IDS.user);
-    expect(row('users', IDS.user).email).toBe('Meera_Client@Gmail.com');
-    for (const [n, email] of ['anu%@gmail.com', 'anu*@gmail.com', 'anu-therapist@gmail.com', 'an__therapist@gmail.com'].entries()) {
+  // An address opens nothing, whoever runs it: Gmail, a company that Google names, or nobody it names.
+  test.each([
+    ['client', 'users', IDS.user], ['therapist', 'psychologists', IDS.therapist], ['staff', 'users', IDS.ops],
+  ])('%s: the address alone is refused, twice, in every spelling; nothing is stored', async (_k, table, id) => {
+    nobodyConnected();
+    for (const [stored, person] of [
+      ['some_body@gmail.com', { email: 'some_body@gmail.com' }],
+      ['Some_Body@Gmail.com', { email: 'some_body@gmail.com' }],
+      [' some_body@gmail.com  ', { email: 'some_body@gmail.com' }],
+      ['some_body@gmail.com', { email: 'so.me_body@gmail.com' }],
+      ['s.o.me_body@googlemail.com', { email: 'some_body@gmail.com' }],
+      ['Sana@Firm.example', { email: 'sana@firm.example', hd: 'firm.example' }],
+      ['dev@firm.example', { email: 'dev@firm.example' }],
+    ]) {
+      change(table, id, { email: stored });
+      const before = accounts();
+      for (let n = 0; n < 2; n += 1) {
+        await refused(await browser().signIn({ sub: '126', ...person }), 'email-has-a-login', before, [person.email, '"126"']);
+        expect(failures().at(-1).resourceId).toBe(id);
+      }
+    }
+  });
+
+  test('_, % and * are characters: such an address finds only itself', async () => {
+    nobodyConnected();
+    for (const [n, email] of ['meera%@gmail.com', 'meera*@gmail.com', 'meera-client@gmail.com', '%', '*', '%@gmail.com', '_____________@gmail.com', 'anu\\_therapist@gmail.com'].entries()) {
       const res = await browser().signIn({ sub: `12${n}`, email });
       expect(res.status).toBe(200);
       expect(Object.values(IDS)).not.toContain(res.body.data.user.id);
     }
-    expect(row('psychologists', IDS.therapist).google_id).toBeUndefined();
+    expect(row('users', IDS.user).google_id).toBeNull();
+  });
+
+  test('a past contact without a login, also the only one: refused, no login is made; two of them, or two logins: refused, with every id in the audit entry', async () => {
+    const contact = '0e2e0000-0000-4000-8000-0000000000c1';
+    const other = '0e2e0000-0000-4000-8000-0000000000c2';
+    const person = { sub: '127', email: 'ravi_contact@gmail.com', name: 'Test Client' };
+    const add = (table, ...more) => fake.reset({ ...seed(), [table]: [...seed()[table], ...more] });
+    add('clients', { id: contact, user_id: null, email: 'Ravi_Contact@gmail.com ', first_name: 'Test', last_name: 'Client' });
+    await refused(await browser().signIn(person), 'email-of-a-past-contact', accounts());
+    expect(failures().at(-1)).toMatchObject({ resourceId: contact, details: { reason: 'email-of-a-past-contact', provider: 'google' } });
+    add('clients', { id: contact, user_id: null, email: person.email }, { id: other, user_id: null, email: 'ravi_Contact@gmail.com' });
+    await refused(await browser().signIn(person), 'email-on-several-accounts', accounts());
+    expect(failures().at(-1).details.accounts).toEqual([contact, other]);
+    add('users', { id: contact, email: person.email, role: 'client' }, { id: other, email: 'RAVI_contact@gmail.com', role: 'client' });
+    await refused(await browser().signIn(person), 'email-on-several-accounts', accounts());
+  });
+
+  test('an address somebody typed on the client row of another login: refused, and no second account', async () => {
+    change('clients', IDS.client, { email: 'nila_typed@gmail.com' });
+    await refused(await browser().signIn({ sub: '129', email: 'nila_typed@gmail.com' }), 'email-on-a-client-row', accounts());
+    expect(failures().at(-1).resourceId).toBe(IDS.user);
+  });
+
+  test('staff and therapists use their password, also where a Google id is stored', async () => {
+    for (const [table, id] of [['users', IDS.ops], ['psychologists', IDS.therapist]]) {
+      change(table, id, { google_id: '130' });
+      await refused(await browser().signIn({ sub: '130', email: 'nobody_else@gmail.com' }), 'staff-use-their-password', accounts());
+      change(table, id, { google_id: null });
+    }
+    change('users', IDS.user, { role: 'operations' }); // a client who connected Google, then became staff
+    await refused(await browser().signIn(PEOPLE.client), 'staff-use-their-password', accounts());
   });
 
   test('through Supabase first, then directly: one account', async () => {
@@ -404,61 +458,71 @@ describe('criterion 3: the same person gets the same account', () => {
     expect(fake.rows('users')).toHaveLength(2);
   });
 
-  test('a new person: one login and one client row, also when two arrive together; both get in', async () => {
-    const person = { sub: '110000000000000000009', email: 'new_person@gmail.com', name: 'New Person' };
+  test('a new person: one login and one client row, also when three arrive together; all get in', async () => {
+    const person = { sub: '110000000000000000009', email: 'new_person@gmail.com', name: 'New Made Person' };
     const all = await Promise.all([browser().signIn(person), browser().signIn(person), browser().signIn(person)]);
     expect(all.map((r) => r.status)).toEqual([200, 200, 200]);
     expect(new Set(all.map((r) => r.body.data.user.id)).size).toBe(1);
     expect(fake.rows('users').filter((u) => u.email === person.email)).toHaveLength(1);
-    expect(fake.rows('clients').filter((c) => c.google_id === person.sub)).toHaveLength(1);
+    expect(fake.rows('clients').filter((c) => c.google_id === person.sub)).toEqual([expect.objectContaining({ first_name: 'New', last_name: 'Made Person' })]);
   });
 
-  test('two first links at once: both reach the one account', async () => {
-    const all = await Promise.all([1, 2].map(() => browser().signIn(PEOPLE.staff)));
-    expect(all.map((r) => [r.status, r.body.data.user.id])).toEqual([[200, IDS.ops], [200, IDS.ops]]);
-  });
-
-  test('linked on another device between the two looks: theirs, also where Google does not run the address; another Google id: refused', async () => {
-    const { findGoogleAccount } = require('../services/googleAccountLink');
-    const nothing = { eq: () => ({ limit: async () => ({ data: [] }) }) };
+  test('the id is stored between the two looks: found on the second one; and it does not look for ever', async () => {
+    const person = { sub: '140', email: 'meanwhile@gmail.com' };
+    const { googleAccount } = require('../services/googleAccountLink');
     const { supabaseAdmin } = require('../config/supabase');
-    const tooEarly = { from: (t) => ({ select: (c) => { const q = supabaseAdmin.from(t).select(c); return { eq: (col, v) => (col === 'google_id' ? nothing.eq() : q.eq(col, v)) }; } }) };
-    const look = (subject, email, googleRunsEmail) => findGoogleAccount(tooEarly, { subject, email, googleRunsEmail, supabaseUserId: null });
-    change('users', IDS.ops, { google_id: PEOPLE.staff.sub });
-    for (const runs of [true, false]) expect(await look(PEOPLE.staff.sub, PEOPLE.staff.email, runs)).toMatchObject({ kind: 'user', row: { id: IDS.ops }, link: null });
-    expect(await look('119', PEOPLE.staff.email, true)).toMatchObject({ refused: 'linked-to-another-google-account' });
+    const identity = { subject: person.sub, email: person.email, supabaseUserId: null, profile: {} };
+    let asked = 0;
+    const otherDevice = { from: supabaseAdmin.from, rpc: async (...a) => { asked += 1; const made = await supabaseAdmin.rpc(...a); return made.data.ok ? { data: { ok: false, stored: true } } : made; } };
+    expect(await googleAccount(otherDevice, identity)).toMatchObject({ how: 'stored', row: { email: person.email } });
+    expect(asked).toBe(1);
+    const never = { from: supabaseAdmin.from, rpc: async () => ({ data: { ok: false, stored: true } }) };
+    expect(await googleAccount(never, { ...identity, subject: '141' })).toMatchObject({ refused: 'link-changed' });
   });
 
-  test('staff give the account another email between the look and the write: the old mailbox is not stored on it', async () => {
-    const { matchForLink, findGoogleAccount, linkGoogleAccount, LinkChanged } = require('../services/googleAccountLink');
+  test('staff change the email: the Google id of the old one ends in every table, the client row follows, and the old address is free', async () => {
+    const { setEmail } = require('../services/accountPasswords');
+    change('clients', IDS.client, { email: PEOPLE.client.email });
+    const before = await browser().signIn(PEOPLE.client);
+    expect(before.status).toBe(200);
+    const moved = await setEmail({ account: { table: 'users', row: row('users', IDS.user) }, email: 'corrected@gmail.com', roles: ['client'] });
+    expect(moved.ok).toBe(true);
+    expect([row('users', IDS.user).google_id, row('clients', IDS.client).google_id, row('clients', IDS.client).email]).toEqual([null, null, 'corrected@gmail.com']);
+    const after = await browser().signIn(PEOPLE.client); // as a new person
+    expect(after.status).toBe(200);
+    expect(after.body.data.user.id).not.toBe(IDS.user);
+    await refused(await browser().signIn({ sub: '142', email: 'corrected@gmail.com' }), 'email-has-a-login', accounts());
+  });
+
+  test.each([['her own other address', 'her_own@firm.example'], ['none', null], ['an empty one', '']])('staff change the login\'s email; the client row has %s: it stays', async (_n, email) => {
+    const { setEmail } = require('../services/accountPasswords');
+    change('clients', IDS.client, { email });
+    expect((await setEmail({ account: { table: 'users', row: row('users', IDS.user) }, email: 'corrected@gmail.com', roles: ['client'] })).ok).toBe(true);
+    expect([row('users', IDS.user).email, row('clients', IDS.client).email]).toEqual(['corrected@gmail.com', email]);
+  });
+
+  test('staff change the email between the look and the write of an old id: nothing is stored under the old one', async () => {
+    const { googleAccount } = require('../services/googleAccountLink');
     const { supabaseAdmin } = require('../config/supabase');
-    for (const [table, id, person] of [['users', IDS.user, PEOPLE.client], ['users', IDS.ops, PEOPLE.staff], ['psychologists', IDS.therapist, PEOPLE.therapist]]) {
-      for (const link of id === IDS.user ? [true, false] : [false]) {
-        fake.reset(seed());
-        const identity = { subject: person.sub, email: person.email, googleRunsEmail: true, supabaseUserId: null };
-        const match = await (link ? matchForLink(supabaseAdmin, id, identity) : findGoogleAccount(supabaseAdmin, identity)); // eslint-disable-line no-await-in-loop
-        change(table, id, { email: 'new_owner@gmail.com' });
-        await expect(linkGoogleAccount(supabaseAdmin, match, identity)).rejects.toThrow(LinkChanged); // eslint-disable-line no-await-in-loop
-        expect(row(table, id).google_id ?? null).toBeNull();
-      }
-    }
+    change('users', IDS.user, { google_id: 'sb-1' });
+    const slow = { rpc: supabaseAdmin.rpc, from: (t) => { const q = supabaseAdmin.from(t); return { select: q.select.bind(q), update: (v) => { fake.table('users').find((u) => u.id === IDS.user).email = 'new_owner@gmail.com'; return q.update(v); } }; } };
+    const found = await googleAccount(slow, { subject: '143', email: PEOPLE.client.email, supabaseUserId: 'sb-1', profile: {} });
+    expect(found.row && found.row.id).not.toBe(IDS.user);
+    expect(row('users', IDS.user).google_id).toBe('sb-1');
   });
 
-  test('a login with the same mailbox in another Gmail spelling is not doubled: refused', async () => {
-    const before = accounts();
-    await refused(await browser().signIn({ sub: '125', email: 'm.eera_client@gmail.com' }), 'email-taken', before);
+  test('a switched-off login: refused, connected or not', async () => {
+    change('users', IDS.user, { is_active: false });
+    await refused(await browser().signIn(PEOPLE.client), 'switched-off', accounts());
+    nobodyConnected();
+    await refused(await browser().signIn(PEOPLE.client), 'email-has-a-login', accounts());
   });
 
-  test.each([['client', 'users', IDS.user], ['therapist', 'psychologists', IDS.therapist], ['staff', 'users', IDS.ops]])('a switched-off login (%s): refused, before and after its first link', async (kind, table, id) => {
-    change(table, id, { is_active: false });
-    await refused(await browser().signIn(PEOPLE[kind]), 'switched-off', accounts());
-    change(table, id, { google_id: PEOPLE[kind].sub });
-    await refused(await browser().signIn(PEOPLE[kind]), 'switched-off', accounts());
-  });
-
-  test('an account that holds another Google id: refused', async () => {
-    change('users', IDS.ops, { google_id: '119' });
-    await refused(await browser().signIn(PEOPLE.staff), 'linked-to-another-google-account', accounts());
+  test('an account that holds another Google id: refused, by its address and by its client row', async () => {
+    connected(IDS.user, '119');
+    await refused(await browser().signIn(PEOPLE.client), 'linked-to-another-google-account', accounts());
+    change('clients', IDS.client, { google_id: null });
+    await refused(await browser().signIn(PEOPLE.client), 'email-has-a-login', accounts());
   });
 
   test('the session counts from the start of the request, so whatever ends sign-ins meanwhile ends it', async () => {
@@ -469,38 +533,12 @@ describe('criterion 3: the same person gets the same account', () => {
     global.fetch = async (...a) => { asked = asked || Date.now(); await new Promise((r) => { setTimeout(r, 30); }); return ask(...a); };
     expect(jwt.decode(journey.sessionFrom(await b.exchange(back))).iat_ms).toBeLessThanOrEqual(asked);
   });
-
-  describe('an address that Google does not run itself', () => {
-    const SHAPES = [
-      ['client', 'users', IDS.user, 'dev@firm.example'], ['therapist', 'psychologists', IDS.therapist, 'vinod@firm.example'], ['staff', 'users', IDS.ops, 'Sana@Firm.example'],
-    ];
-    test.each(SHAPES)('%s: no first link by email, however the answer is written', async (_k, table, id, email) => {
-      change(table, id, { email: email });
-      const before = accounts();
-      for (const hd of [undefined, '', 'evil.example', true, ['firm.example']]) {
-        await refused(await browser().signIn({ sub: '126', email: 'x' }, { wrong: { claims: { email: email.toLowerCase(), hd } } }), 'email-not-run-by-google', before);
-      }
-      const other = 'somebody@notgmail.com';
-      change(table, id, { email: other });
-      await refused(await browser().signIn({ sub: '126', email: other }), 'email-not-run-by-google', accounts());
-    });
-
-    test('a contact without a login: refused, and no second account', async () => {
-      change('clients', IDS.client, { email: 'ravi@firm.example', user_id: null });
-      await refused(await browser().signIn({ sub: '127', email: 'ravi@firm.example' }), 'email-not-run-by-google', accounts());
-    });
-
-    test('once linked, the Google id is enough', async () => {
-      change('users', IDS.user, { email: 'dev@firm.example', google_id: '128' });
-      expect((await browser().signIn({ sub: '128', email: 'dev@firm.example' })).body.data.user.id).toBe(IDS.user);
-    });
-  });
 });
 
 describe('criterion 3: linking Google from inside the account', () => {
   const DEV = { sub: '130000000000000000001', email: 'dev@firm.example' };
   const signedIn = (id = IDS.user, role = 'client') => { const b = browser(); b.hold(id, role); return b; };
-  beforeEach(() => { change('users', IDS.user, { email: 'Dev@Firm.example' }); });
+  beforeEach(() => { change('users', IDS.user, { email: 'Dev@Firm.example', google_id: null }); change('clients', IDS.client, { google_id: null }); });
 
   test("the signed-in client's own confirmed address: linked, and Google alone signs in after that", async () => {
     const res = await signedIn().signIn(DEV, { link: true });
@@ -554,10 +592,63 @@ describe('criterion 3: linking Google from inside the account', () => {
       await attempt('link-google-id-on-another-account');
       change(table, id, { google_id: null });
     }
+    change('clients', IDS.client, { google_id: DEV.sub, user_id: null });
+    await attempt('link-google-id-on-another-account');
+    change('clients', IDS.client, { google_id: null, user_id: IDS.user });
     change('users', IDS.user, { is_active: false });
     await attempt('switched-off');
     change('users', IDS.user, { is_active: true, role: 'operations' }); // the session still says client
     await attempt('link-not-a-client');
+  });
+
+  test('the same mailbox with other dots is her own; with another login or a therapist on it, it is unclear: refused. A client row of somebody else does not matter', async () => {
+    const person = { sub: '132', email: 'dev_g@gmail.com' };
+    const third = '0e2e0000-0000-4000-8000-0000000000aa';
+    const withThird = (table, more) => fake.reset({ ...Object.fromEntries(['users', 'clients', 'psychologists'].map((t) => [t, fake.rows(t)])), [table]: [...fake.rows(table).filter((r) => r.id !== third), { id: third, ...more }] });
+    change('users', IDS.user, { email: 'd.ev_g@gmail.com' });
+    withThird('users', { email: 'dev_g@gmail.com', role: 'client' });
+    await refused(await signedIn().signIn(person, { link: true }), 'link-email-on-another-account', accounts());
+    fake.reset({ ...seed(), users: seed().users.map((u) => (u.id === IDS.user ? { ...u, email: 'd.ev_g@gmail.com', google_id: null } : u)), clients: seed().clients.map((c) => ({ ...c, google_id: null })) });
+    change('psychologists', IDS.therapist, { email: 'dev_g@gmail.com' });
+    await refused(await signedIn().signIn(person, { link: true }), 'link-email-on-another-account', accounts());
+    change('psychologists', IDS.therapist, { email: PEOPLE.therapist.email });
+    withThird('clients', { email: 'dev_g@gmail.com', user_id: null });
+    expect((await signedIn().signIn(person, { link: true })).status).toBe(200);
+    expect(row('users', IDS.user)).toMatchObject({ google_id: '132', email: 'd.ev_g@gmail.com' });
+    expect(row('clients', third).google_id).toBeUndefined();
+  });
+
+  describe('a client who signs in by phone, whose login has no address', () => {
+    const NILA = { sub: '133', email: 'nila_own@gmail.com' };
+    beforeEach(() => { change('users', IDS.user, { email: '' }); });
+
+    test('an address nobody has, or that stands on her own client row: connected, and Google alone signs her in; no address is stored', async () => {
+      change('clients', IDS.client, { email: NILA.email });
+      await refused(await browser().signIn(NILA), 'email-on-a-client-row', accounts());
+      expect((await signedIn().signIn(NILA, { link: true })).status).toBe(200);
+      expect(row('users', IDS.user)).toMatchObject({ google_id: '133', email: '' });
+      expect((await browser().signIn(NILA)).body.data.user.id).toBe(IDS.user);
+    });
+
+    test.each([['users', IDS.ops], ['psychologists', IDS.therapist]])('an address in %s: refused', async (table, id) => {
+      change(table, id, { email: 'N.ila_own@Gmail.com' });
+      await refused(await signedIn().signIn(NILA, { link: true }), 'link-email-on-another-account', accounts());
+    });
+
+    test("an address on somebody else's client row, or one Google does not run: refused", async () => {
+      fake.reset({ ...Object.fromEntries(['users', 'psychologists'].map((t) => [t, fake.rows(t)])), clients: [...fake.rows('clients'), { id: '0e2e0000-0000-4000-8000-0000000000ab', user_id: null, email: NILA.email }] });
+      await refused(await signedIn().signIn(NILA, { link: true }), 'link-email-on-another-account', accounts());
+      for (const hd of [undefined, '', 'evil.example', true, ['firm.example']]) {
+        await refused(await signedIn().signIn({ sub: '134', email: 'x' }, { link: true, wrong: { claims: { email: 'nila@firm.example', hd } } }), 'link-email-not-run-by-google', accounts());
+      }
+      await refused(await signedIn().signIn({ sub: '134', email: 'nila@notgmail.com' }, { link: true }), 'link-email-not-run-by-google', accounts());
+      expect((await signedIn().signIn({ sub: '134', email: 'nila@firm.example', hd: 'firm.example' }, { link: true })).status).toBe(200);
+    });
+  });
+
+  test('her sign-ins ended while she was at Google, and this process did not hear of it: refused', async () => {
+    fake.reset({ ...Object.fromEntries(['users', 'clients', 'psychologists'].map((t) => [t, fake.rows(t)])), revoked_users: [{ user_id: IDS.user, created_at: new Date(Date.now() + 5000).toISOString() }] });
+    await refused(await signedIn().signIn(DEV, { link: true }), 'link-session-ended', accounts());
   });
 });
 
@@ -567,7 +658,7 @@ describe('criteria 4 and 5: the setting', () => {
     const started = await browser().start();
     expect([started.status, started.headers['set-cookie']]).toEqual([503, undefined]);
     expect((await browser().exchange({ code: 'c', state: 's' })).status).toBe(400);
-    jest.spyOn(require('google-auth-library').OAuth2Client.prototype, 'verifyIdToken').mockResolvedValue({ getPayload: () => ({ sub: '140', email: PEOPLE.client.email, email_verified: true }) });
+    jest.spyOn(require('google-auth-library').OAuth2Client.prototype, 'verifyIdToken').mockResolvedValue({ getPayload: () => ({ ...PEOPLE.client, email_verified: true }) });
     const res = await browser().exchange({ idToken: google.idToken(PEOPLE.client) });
     expect(res.body.data.user.id).toBe(IDS.user);
     expect(google.asked).toEqual([]);

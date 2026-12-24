@@ -372,6 +372,22 @@ const emailHolder = (email, but = [], sameTherapist = true) => {
     && (sameTherapist || n !== 'psychologists' || !sameEmail(r.email, email))
     && (n !== 'clients' || (!r.user_id && r.password_hash)))) || null;
 };
+// 0074: google_mailbox, google_address_held and google_id_stored.
+const googleMailbox = (email) => {
+  const plain = String(email || '').trim().toLowerCase();
+  const gmail = /^([^@]+)@(?:gmail|googlemail)\.com$/.exec(plain);
+  return gmail ? `${gmail[1].replace(/\./g, '')}@gmail.com` : plain;
+};
+const addressHeld = (email) => {
+  const same = (r) => googleMailbox(email) && googleMailbox(r.email) === googleMailbox(email);
+  const all = [
+    ...table('psychologists').filter(same).map((r) => ({ kind: 'therapist', id: r.id })),
+    ...table('users').filter(same).map((r) => ({ kind: 'login', id: r.id })),
+    ...table('clients').filter(same).map((r) => ({ kind: r.user_id ? 'client' : 'contact', id: r.user_id || r.id })),
+  ];
+  return all.filter((h, i) => all.findIndex((x) => x.id === h.id) === i);
+};
+const googleIdStored = (subject) => ['users', 'clients', 'psychologists'].some((t) => table(t).some((r) => r.google_id && r.google_id === subject));
 const takeTry = (key, max, ms, slide) => {
   const now = Date.now();
   let row = table('sign_in_limits').find((r) => r.key === key);
@@ -476,6 +492,57 @@ Object.assign(RPC, {
     endCodes([own.email]);
     dropRows('password_links', (r) => ids.includes(r.account_id));
     return { ok: true, ids, cutoff };
+  },
+  // 0074_everyone_keeps_their_account.sql, the plain cases.
+  change_account_email: (a) => {
+    const was = googleMailbox((table(a.p_table).find((r) => r.id === a.p_id) || {}).email);
+    const done = RPC.set_account_email(a);
+    if (!done.ok) return done;
+    [...table('users'), ...table('psychologists')].filter((r) => done.ids.includes(r.id) && r.google_id).forEach((r) => { r.google_id = null; });
+    table('clients').filter((c) => done.ids.includes(c.user_id)).forEach((c) => {
+      c.google_id = null;
+      const login = table('users').find((u) => u.id === c.user_id);
+      if (was && googleMailbox(c.email) === was && login && login.email === a.p_email.trim().toLowerCase()) c.email = login.email;
+    });
+    return done;
+  },
+  google_new_client: (a) => {
+    if (googleIdStored(a.p_subject)) return { ok: false, stored: true };
+    const held = addressHeld(a.p_email);
+    if (held.length) {
+      const why = { contact: 'email-of-a-past-contact', client: 'email-on-a-client-row' };
+      return { ok: false, accounts: held.map((h) => h.id), reason: held.length > 1 ? 'email-on-several-accounts' : why[held[0].kind] || 'email-has-a-login' };
+    }
+    const created_at = new Date().toISOString();
+    const user = {
+      id: crypto.randomUUID(), email: a.p_email.trim().toLowerCase(), role: 'client', google_id: a.p_subject, profile_picture_url: a.p_picture, is_active: true, created_at,
+    };
+    const client = {
+      id: crypto.randomUUID(), user_id: user.id, first_name: a.p_first_name || '', last_name: a.p_last_name || '', phone_number: '+91', child_name: 'Pending', child_age: 1, google_id: a.p_subject, created_at,
+    };
+    table('users').push(user);
+    table('clients').push(client);
+    return { ok: true, user: clone(user), client: clone(client) };
+  },
+  google_connect: (a) => {
+    const user = table('users').find((r) => TESTS.eq(r.id, a.p_user));
+    const own = table('clients').filter((c) => c.user_id === a.p_user);
+    const others = addressHeld(a.p_email).filter((h) => h.id !== a.p_user);
+    const mine = user && googleMailbox(user.email);
+    const reason = (() => {
+      if (!user || user.role !== 'client') return 'link-not-a-client';
+      if (user.is_active === false) return 'switched-off';
+      if (table('revoked_users').some((r) => r.user_id === a.p_user && r.created_at >= a.p_signed_in_at)) return 'link-session-ended';
+      if (user.google_id || own.some((c) => c.google_id)) return 'link-account-has-a-google-id';
+      if (googleIdStored(a.p_subject)) return 'link-google-id-on-another-account';
+      if (mine && mine !== googleMailbox(a.p_email)) return 'link-another-email';
+      if (!mine && !a.p_runs) return 'link-email-not-run-by-google';
+      return others.some((h) => !mine || ['therapist', 'login'].includes(h.kind)) ? 'link-email-on-another-account' : null;
+    })();
+    if (reason) return { ok: false, reason };
+    user.google_id = a.p_subject;
+    if (own[0]) own[0].google_id = a.p_subject;
+    return { ok: true, user: clone(user), client: clone(own[0] || null) };
   },
   claim_reset_email: (a) => {
     const account = `${a.p_table}:${a.p_id}`;

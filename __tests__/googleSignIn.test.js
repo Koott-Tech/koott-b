@@ -42,12 +42,12 @@ const googleIdToken = (claims) => fakeJwt({ iss: 'https://accounts.google.com', 
 
 const NEW_EMAIL = 'new.google.client@example.test';
 const OLD_EMAIL = 'client@e2e.test'; // journey.seedPeople's client
-/** seedPeople with a Google id stored on the client, therapist or staff row (story 10.4). */
-const seedLinked = ({ user, therapist, ops } = {}) => {
+/** seedPeople with a Google id stored on the client or therapist row (story 10.4). */
+const seedLinked = ({ user, therapist } = {}) => {
   const p = journey.seedPeople();
   fake.reset({
     ...p,
-    users: p.users.map((u) => ({ ...u, ...(u.id === journey.IDS.user && user ? { google_id: user } : {}), ...(u.id === journey.IDS.ops && ops ? { google_id: ops } : {}) })),
+    users: p.users.map((u) => ({ ...u, ...(u.id === journey.IDS.user && user ? { google_id: user } : {}) })),
     psychologists: p.psychologists.map((x) => (therapist ? { ...x, google_id: therapist } : x)),
   });
 };
@@ -158,18 +158,18 @@ describe('requirement 3: the exchange', () => {
     expect(me.body.data.user.profile.id).toBe(journey.IDS.client);
   });
 
-  test('a therapist linked to that Google id gets a therapist session', async () => {
+  test('a therapist with that Google id stored uses their password: refused (parallel AWS story 4.2)', async () => {
     seedLinked({ therapist: '1100000000009' });
     supabaseSays(supabaseUser({ email: 'therapist@e2e.test' }));
     const res = await post({ idToken: SB_TOKEN });
-    expect(res.status).toBe(200);
-    expect(res.body.data.user).toMatchObject({ id: journey.IDS.therapist, role: 'psychologist' });
+    expect(res.status).toBe(401);
+    expect(journey.sessionFrom(res)).toBeNull();
   });
 
   test('a switched-off login gets no session', async () => {
     const p = journey.seedPeople();
-    fake.reset({ ...p, users: p.users.map((u) => ({ ...u, is_active: false, google_id: '1100000000009' })).filter((u) => u.id === journey.IDS.ops) });
-    supabaseSays(supabaseUser({ email: 'ops@e2e.test' }));
+    fake.reset({ ...p, users: p.users.map((u) => ({ ...u, is_active: false, google_id: '1100000000009' })).filter((u) => u.id === journey.IDS.user) });
+    supabaseSays(supabaseUser({ email: OLD_EMAIL }));
     const res = await post({ idToken: SB_TOKEN });
     expect(res.status).toBe(401);
     expect(res.body.message).toBe('This login has been switched off. Please contact Koott.');
@@ -181,6 +181,8 @@ describe('requirement 3: the exchange', () => {
     ['an invalid Supabase token', () => supabaseSays(null), () => SB_TOKEN],
     ['a Supabase session that is not from Google', () => supabaseSays(supabaseUser({ app_metadata: { provider: 'email', providers: ['email'] }, identities: [{ provider: 'email', id: 'x', identity_data: { sub: 'x' } }] })), () => SB_TOKEN],
     ['a Google ID token Google refuses (bad signature / altered)', () => verify.mockRejectedValue(new Error('Invalid token signature (test)')), () => googleIdToken({ sub: '1', email: NEW_EMAIL })],
+    ['a Google ID token whose account id is a number', () => googleSays({ iss: 'https://accounts.google.com', sub: 1100000000001, email: NEW_EMAIL, email_verified: true }), () => googleIdToken({ sub: '1', email: NEW_EMAIL })],
+    ['a Google identity at Supabase whose account id is in a list', () => supabaseSays(supabaseUser({ identities: [{ provider: 'google', id: '1100000000009', identity_data: { sub: ['1100000000009'], email: NEW_EMAIL, email_verified: true } }] })), () => SB_TOKEN],
     ['an expired Google ID token', () => verify.mockRejectedValue(new Error('Token used too late (test)')), () => googleIdToken({ sub: '1', email: NEW_EMAIL, exp: 1 })],
     ['a Google ID token with no email', () => googleSays({ iss: 'https://accounts.google.com', sub: '1' }), () => googleIdToken({ sub: '1' })],
     ['a string that is not a token', () => supabaseSays(null), () => 'not-a-token'],

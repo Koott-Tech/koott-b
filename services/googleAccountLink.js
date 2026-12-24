@@ -1,225 +1,142 @@
 /**
- * Which account a verified Google identity signs in to (story 10.4; AD-11; SB-02).
+ * Which account a verified Google identity signs in to (story 10.4; AD-11; SB-02; parallel AWS 4.2).
  *
- *   const { findGoogleAccount, linkGoogleAccount } = require('../services/googleAccountLink');
- *   const match = await findGoogleAccount(db, identity);   // identity from utils/googleIdentity
- *   // { refused: reason, accountId }                       → the caller answers 401
- *   // { none: true }                                       → a new client account
- *   // { kind: 'psychologist' | 'user', row, clientRow, link } or { kind: 'old-client', clientRow, link }
- *   await linkGoogleAccount(db, match, identity);           // stores the subject where `link` says
+ *   const { googleAccount, connectGoogle } = require('../services/googleAccountLink');
+ *   const found = await googleAccount(db, identity, { picture });   // identity from utils/googleIdentity
+ *   const found = await connectGoogle(db, { userId, signedInAtMs, identity });
+ *   // { refused: reason, accounts: [ids] }       → the caller answers 401
+ *   // { row, clientRow, how }                    → a session for `row`, a client's login
+ *   //    how: 'stored' | 'supabase-id' | 'new' | 'account' (just connected from inside)
  *
- * Accounts are linked by the Google subject stored in `google_id`, never by email alone:
- *   1. a psychologists, users or clients row whose google_id is the subject (a clients row
- *      stands for its users account): signed in, even if the Google email changed;
- *   2. a row whose google_id is the Supabase user id the identity check returned (the old
- *      auth fallback wrote Supabase ids on the clients rows it created), with the same
- *      confirmed email: relinked to the subject, once;
- *   3. otherwise the email finds today's account (a therapist, else a users row). An account
- *      whose google_id is anything else (another subject, or a Supabase id that is not this
- *      person's) is refused, never given a second account. One with no google_id is linked
- *      to the subject, once: the first link by the confirmed Google email.
- *   4. no account with that email: a new client.
+ * An email that Google confirms never opens an account that is there already: koott-b never checked that
+ * the address on it is really that person's. Only a stored Google id opens one:
+ *   1. a users or clients row whose google_id is the Google subject (a clients row stands for its users
+ *      account), even if the Google email changed;
+ *   2. a row whose google_id is the Supabase user id the identity check returned (the old auth fallback
+ *      wrote Supabase ids on the clients rows it created), with the same confirmed email: it gets the
+ *      subject in its place, once;
+ *   3. otherwise the person is new, and gets a login and a client row, unless any therapist, login or
+ *      client row has the address, in any letter case or Gmail spelling. Then they are refused. A client
+ *      signs in the usual way and connects Google from inside: connectGoogle.
  *
- * With GOOGLE_SIGN_IN=direct (parallel AWS story 4.1; the identity then says googleRunsEmail) step 2
- * cannot occur, and step 3 is stricter: the stored email may be in any letter case, two accounts with
- * it are refused, and so is a first link when Google does not run the address itself, because
- * somebody else may own it by now. That client links from inside the account instead:
+ * Staff and therapists keep their password: Google opens no account of theirs, stored id or not.
  *
- *   const match = await matchForLink(db, userId, identity);   // the same shape: { refused } or a match
- *
- * Precedence, as the email login: psychologists, then users, then clients. Writes are
- * conditional (`google_id` still what was read), so a subject is stored once.
+ * 3 and connectGoogle are functions of migration 0074, one transaction each, under the same lock as every
+ * new login, password and email change (0065).
  */
-
-const { rowsWithEmail } = require('./accountPasswords');
+const { makeLogin } = require('./accountPasswords');
 
 const norm = (e) => (typeof e === 'string' ? e.trim().toLowerCase() : '');
+const refused = (reason, ...accounts) => ({ refused: reason, accounts });
+/** Something changed between the look and the write, perhaps by the same person on another device. */
+const changed = (reason, id) => ({ ...refused(reason, id), again: true });
+const broken = (what, error) => Object.assign(new Error(what), { code: error && error.code });
 
 /** Rows of `table` whose `col` is `value` (at most 2: more than one is ambiguous). */
 async function rowsWhere(db, table, col, value) {
   const { data, error } = await db.from(table).select('*').eq(col, value).limit(2);
-  if (error) throw Object.assign(new Error(`google account lookup failed (${table})`), { code: error.code });
+  if (error) throw broken(`google account lookup failed (${table})`, error);
   return Array.isArray(data) ? data : [];
 }
 
-/** The users row a clients row belongs to (null for an old clients-only row). */
-async function userOfClient(db, clientRow) {
-  if (!clientRow.user_id) return null;
-  const { data, error } = await db.from('users').select('*').eq('id', clientRow.user_id).maybeSingle();
-  if (error) throw Object.assign(new Error('google account lookup failed (users)'), { code: error.code });
-  return data || null;
-}
-
-/** The clients row of a client users row, or null. */
-async function clientOfUser(db, userRow) {
-  if ((userRow.role || 'client') !== 'client') return null;
-  const { data } = await db.from('clients').select('*').eq('user_id', userRow.id).maybeSingle();
-  return data || null;
-}
-
-/** The account a google_id value points at, in precedence order; or { refused } / null. */
+/** The account a google_id value points at: { row, clientRow }, { refused } or null. */
 async function byGoogleId(db, value, { sameEmail } = {}) {
-  const [psychologists, users, clients] = await Promise.all([
-    rowsWhere(db, 'psychologists', 'google_id', value),
-    rowsWhere(db, 'users', 'google_id', value),
-    rowsWhere(db, 'clients', 'google_id', value),
-  ]);
-  const ok = (email) => !sameEmail || norm(email) === sameEmail;
-  if (psychologists.length > 1 || users.length > 1) return { refused: 'google-id-on-several-accounts' };
-  const [psychologist] = psychologists.filter((p) => ok(p.email));
-  if (psychologist) return { kind: 'psychologist', row: psychologist, clientRow: null };
-  const [user] = users.filter((u) => ok(u.email));
-  if (user) return { kind: 'user', row: user, clientRow: await clientOfUser(db, user) };
+  const [psychologists, users, clients] = await Promise.all(
+    ['psychologists', 'users', 'clients'].map((t) => rowsWhere(db, t, 'google_id', value)),
+  );
+  const ok = (row) => !sameEmail || norm(row.email) === sameEmail;
+  if (psychologists.length > 1 || users.length > 1) return refused('google-id-on-several-accounts', ...[...psychologists, ...users].map((r) => r.id));
+  const [psychologist] = psychologists.filter(ok);
+  if (psychologist) return refused('staff-use-their-password', psychologist.id);
+  const [user] = users.filter(ok);
+  if (user) return { row: user, clientRow: (await rowsWhere(db, 'clients', 'user_id', user.id))[0] || null };
   for (const clientRow of clients) {
-    const owner = await userOfClient(db, clientRow);
-    if (owner && ok(owner.email)) return { kind: 'user', row: owner, clientRow };
-    if (!owner && !clientRow.user_id && ok(clientRow.email)) {
-      // An old clients-only row: adopted only if no users row has the email already
-      // (that account is found by email instead, and the old row is left as it is).
-      const email = norm(clientRow.email);
-      const taken = email ? await rowsWhere(db, 'users', 'email', email) : [];
-      if (!taken.length) return { kind: 'old-client', row: null, clientRow };
-    }
+    const [owner] = clientRow.user_id ? await rowsWhere(db, 'users', 'id', clientRow.user_id) : [];
+    if (owner && ok(owner)) return { row: owner, clientRow };
+    if (!clientRow.user_id && ok(clientRow)) return { row: null, clientRow }; // from before logins: it gets one
   }
   return null;
 }
 
 /**
- * A match found by a google_id value, checked: the account's own google_id (and its clients
- * row's) may only be empty, the subject or this person's old Supabase id. Anything else is
- * another Google account: refused, never overwritten.
+ * The account of a stored id, ready for a session. Its own google_id may only be empty, the subject or
+ * this person's old Supabase id, which the subject replaces. Anything else is another Google account:
+ * refused, never overwritten. The write is conditional: the same google_id and email as were read. So
+ * an email that staff change in this very moment leaves nothing stored under the old one.
  */
-function settle(match, identity, from, previous) {
+async function open(db, found, identity, how, picture) {
+  if (!found || found.refused) return found;
   const subject = String(identity.subject);
-  const mine = (v) => v == null || v === '' || v === subject || (identity.supabaseUserId && v === String(identity.supabaseUserId));
-  const own = match.row ? match.row.google_id : null;
-  if (!mine(own)) return { refused: 'linked-to-another-google-account', accountId: match.row.id };
-  const needs = match.kind === 'old-client'
-    || (match.row && own !== subject)
-    || (match.clientRow && match.clientRow.google_id !== subject && mine(match.clientRow.google_id));
-  return { ...match, link: needs ? { from, previous } : null };
+  if (!found.row) return giveLogin(db, found.clientRow, identity, how, picture);
+  const { row, clientRow } = found;
+  if (row.role && row.role !== 'client') return refused('staff-use-their-password', row.id);
+  const own = row.google_id || null;
+  if (own === subject) return { row, clientRow, how };
+  if (own && own !== String(identity.supabaseUserId)) return refused('linked-to-another-google-account', row.id);
+  if (row.is_active === false) return { row, clientRow, how }; // the caller refuses it: nothing is stored
+  const q = db.from('users').update({ google_id: subject }).eq('id', row.id).eq('email', row.email);
+  const { data, error } = await (own ? q.eq('google_id', own) : q.is('google_id', null)).select('id');
+  if (error) throw broken('google id not stored', error);
+  return Array.isArray(data) && data.length === 1
+    ? { row: { ...row, google_id: subject }, clientRow, how }
+    : changed('link-changed', row.id);
 }
 
-/** Step 3 of a direct sign-in: the account with this confirmed email, for its first link. */
-async function byConfirmedEmail(db, identity, email) {
-  const [psychologists, users, clients] = await Promise.all(['psychologists', 'users', 'clients'].map((t) => rowsWithEmail(t, email)));
-  const found = psychologists.length ? psychologists : users;
-  if (!found.length && !clients.length) return { none: true };
-  const [row] = found;
-  const accountId = (row || clients[0]).id;
-  // Linked in the moment since step 1: the same person on another device.
-  const linkedNow = row && row.google_id === String(identity.subject);
-  if (!identity.googleRunsEmail && !linkedNow) return { refused: 'email-not-run-by-google', accountId };
-  if (!row) return { none: true }; // only a contact holds it: a new account, as before (4.2 joins them)
-  if (found.length > 1) return { refused: 'email-on-several-accounts', accountId };
-  const kind = psychologists.length ? 'psychologist' : 'user';
-  return settle({ kind, row, clientRow: kind === 'user' ? await clientOfUser(db, row) : null }, identity, 'email', null);
-}
-
-/** The signed-in client's own account, when this Google identity may be linked to it. */
-async function matchForLink(db, userId, identity) {
-  const refused = (reason) => ({ refused: reason, accountId: userId });
-  const [row] = await rowsWhere(db, 'users', 'id', userId);
-  if (!row || row.role !== 'client') return refused('link-not-a-client');
-  const clients = await rowsWhere(db, 'clients', 'user_id', userId);
-  if (row.google_id || clients.some((c) => c.google_id)) return refused('link-account-has-a-google-id');
-  if (norm(row.email) !== identity.email) return refused('link-another-email');
-  const holders = await Promise.all(['psychologists', 'users', 'clients'].map((t) => rowsWhere(db, t, 'google_id', String(identity.subject))));
-  if (holders.some((rows) => rows.length)) return refused('link-google-id-on-another-account');
-  return { kind: 'user', row, clientRow: clients[0] || null, link: { from: 'account', previous: null } };
-}
-
-async function findGoogleAccount(db, identity) {
-  const email = norm(identity.email);
-
-  // 1. By the stored Google subject.
-  const bySubject = await byGoogleId(db, String(identity.subject));
-  if (bySubject && bySubject.refused) return bySubject;
-  if (bySubject) return settle(bySubject, identity, 'subject', null);
-
-  // 2. By the old Supabase user id, only as the identity check returned it, same email.
-  if (identity.supabaseUserId) {
-    const old = await byGoogleId(db, String(identity.supabaseUserId), { sameEmail: email });
-    if (old && !old.refused) return settle(old, identity, 'supabase-id', String(identity.supabaseUserId));
-  }
-
-  // 3. By email: today's account (a therapist, else a users row).
-  if (typeof identity.googleRunsEmail === 'boolean') return byConfirmedEmail(db, identity, email);
-  const [psychologist] = await rowsWhere(db, 'psychologists', 'email', email);
-  let found = psychologist ? { kind: 'psychologist', row: psychologist, clientRow: null } : null;
-  if (!found) {
-    const [user] = await rowsWhere(db, 'users', 'email', email);
-    if (user) found = { kind: 'user', row: user, clientRow: await clientOfUser(db, user) };
-  }
-  if (!found) return { none: true };
-  // Its google_id is not this subject (1) nor this person's Supabase id (2): another account.
-  if (found.row.google_id) return { refused: 'linked-to-another-google-account', accountId: found.row.id };
-  // No Google id stored: the first link, once, by the confirmed Google email (story 10.4,
-  // Assumed). Without it no existing account could sign in with Google. AD-11's "never by
-  // email alone" is kept by needing a Google sign-in with a confirmed email (utils/
-  // googleIdentity) and by never relinking an account that holds another Google id (above).
-  // Revert this commit to refuse it instead (reason no-google-link).
-  return settle(found, identity, 'email', null);
-}
-
-class LinkChanged extends Error {
-  constructor() { super('the account changed while it was being linked'); this.name = 'LinkChanged'; }
-}
-
-/**
- * Store the subject on the matched account where `match.link` says (google_id still the
- * value that was read, so it is written once). An old clients-only row gets a users row
- * (role client) and is joined to it. Returns the account row the session is for.
- */
-async function linkGoogleAccount(db, match, identity, { picture } = {}) {
+/** A client row from before that holds this person's id and has no login: it gets one. */
+async function giveLogin(db, clientRow, identity, how, picture) {
   const subject = String(identity.subject);
-  const { link } = match;
-  const stillWas = (q, previous) => (previous == null ? q.is('google_id', null) : q.eq('google_id', previous));
-  // Chosen by its email (always so with the direct sign-in): staff may give the account another one
-  // between the read and the write, and the old mailbox must not open it then.
-  const sameEmail = (q) => (typeof identity.googleRunsEmail === 'boolean' ? q.eq('email', match.row.email) : q);
-
-  if (match.kind === 'old-client') {
-    const { clientRow } = match;
-    const { data: newUser, error } = await db.from('users').insert({
-      email: norm(clientRow.email),
-      role: 'client',
-      google_id: subject,
-      profile_picture_url: picture || null,
-      created_at: new Date().toISOString(),
-    }).select().single();
-    if (error || !newUser) throw Object.assign(new Error('google account link failed (users)'), { code: error && error.code });
-    const previous = clientRow.google_id || null;
-    const { data: joined, error: joinError } = await stillWas(
-      db.from('clients').update({ user_id: newUser.id, google_id: subject }).eq('id', clientRow.id).is('user_id', null),
-      previous,
-    ).select();
-    if (joinError || !Array.isArray(joined) || joined.length !== 1) {
-      await db.from('users').delete().eq('id', newUser.id);
-      throw new LinkChanged();
-    }
-    return { row: newUser, clientRow: { ...clientRow, user_id: newUser.id, google_id: subject } };
+  const { row, taken, error } = await makeLogin('users', {
+    email: norm(clientRow.email) || norm(identity.email), role: 'client', google_id: subject, profile_picture_url: picture || null, created_at: new Date().toISOString(),
+  });
+  if (taken) return changed('email-has-a-login', clientRow.id);
+  if (error || !row) throw broken('google account link failed (users)', error);
+  const { data: joined, error: joinError } = await db.from('clients').update({ user_id: row.id, google_id: subject })
+    .eq('id', clientRow.id).is('user_id', null).eq('google_id', clientRow.google_id)
+    .select();
+  if (joinError || !Array.isArray(joined) || joined.length !== 1) {
+    await db.from('users').delete().eq('id', row.id);
+    return changed('link-changed', clientRow.id);
   }
-
-  const table = match.kind === 'psychologist' ? 'psychologists' : 'users';
-  const own = match.row.google_id || null;
-  if (link && own !== subject) {
-    const { data: written, error } = await stillWas(
-      sameEmail(db.from(table).update({ google_id: subject }).eq('id', match.row.id)), own,
-    ).select('id');
-    // Someone else linked it between the read and the write: not this person's to take.
-    if (error || !Array.isArray(written) || written.length !== 1) throw new LinkChanged();
-  }
-  let { clientRow } = match;
-  if (link && clientRow && clientRow.google_id !== subject) {
-    const previous = clientRow.google_id || null;
-    // A clients row holding another Google id is left alone; only empty or this person's old id.
-    if (previous == null || previous === (identity.supabaseUserId && String(identity.supabaseUserId))) {
-      await stillWas(db.from('clients').update({ google_id: subject }).eq('id', clientRow.id), previous);
-      clientRow = { ...clientRow, google_id: subject };
-    }
-  }
-  return { row: { ...match.row, google_id: subject }, clientRow };
+  return { row, clientRow: joined[0], how };
 }
 
-module.exports = { findGoogleAccount, matchForLink, linkGoogleAccount, LinkChanged };
+/** Who somebody without a stored id is: a new client, or nobody we may let in. */
+async function newClient(db, identity, picture) {
+  const words = String(identity.profile.name || '').split(' ');
+  const { data, error } = await db.rpc('google_new_client', {
+    p_subject: String(identity.subject), p_email: norm(identity.email), p_first_name: words[0], p_last_name: words.slice(1).join(' '), p_picture: picture || null,
+  });
+  if (error && error.code === '23505') return { again: true }; // the same person, stored by another way in this moment
+  if (error || !data) throw broken('new google client not made', error);
+  if (data.ok) return { row: data.user, clientRow: data.client, how: 'new' };
+  return data.stored ? { again: true } : refused(data.reason, ...(data.accounts || []));
+}
+
+async function look(db, identity, picture) {
+  const stored = await open(db, await byGoogleId(db, String(identity.subject)), identity, 'stored', picture);
+  if (stored) return stored;
+  // Only as the identity check returned it, and with the same email.
+  const old = identity.supabaseUserId
+    ? await open(db, await byGoogleId(db, String(identity.supabaseUserId), { sameEmail: norm(identity.email) }), identity, 'supabase-id', picture)
+    : null;
+  return old || newClient(db, identity, picture);
+}
+
+async function googleAccount(db, identity, { picture } = {}) {
+  const first = await look(db, identity, picture);
+  const { again, ...found } = first.again ? await look(db, identity, picture) : first; // once more, not for ever
+  return found.row || found.refused ? found : refused('link-changed');
+}
+
+/** Store the Google id on the signed-in client's own account; 0074 says when. */
+async function connectGoogle(db, { userId, signedInAtMs, identity }) {
+  const { data, error } = await db.rpc('google_connect', {
+    p_user: userId, p_subject: String(identity.subject), p_email: norm(identity.email),
+    p_runs: identity.googleRunsEmail === true, p_signed_in_at: new Date(signedInAtMs || 0).toISOString(),
+  });
+  if (error && error.code === '23505') return refused('link-google-id-on-another-account', userId);
+  if (error || !data) throw broken('google id not stored on the account', error);
+  return data.ok ? { row: data.user, clientRow: data.client, how: 'account' } : refused(data.reason, userId);
+}
+
+module.exports = { googleAccount, connectGoogle };

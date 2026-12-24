@@ -157,6 +157,7 @@ describe.each(NAMES)('sign-in: %s', (kind) => {
     const mail = mockSendEmail.mock.calls[0][0];
     expect(mail.to).toBe(email);
     expect(`${mail.subject} ${mail.text} ${mail.html}`.toLowerCase()).not.toContain(known.toLowerCase());
+    expect(mail.text).not.toMatch(/google/i); // it opens no account by its email
     expect(JSON.stringify(mockAudit)).not.toContain(known);
   });
 

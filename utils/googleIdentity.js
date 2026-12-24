@@ -69,6 +69,9 @@ const unverifiedIssuer = (token) => {
   return typeof iss === 'string' ? iss : null;
 };
 
+/** Google's account id is text. A number would be rounded, and a list compared as something else: neither counts. */
+const isSubject = (sub) => typeof sub === 'string' && sub !== '';
+
 const normEmail = (e) => (typeof e === 'string' && e.trim() ? e.trim().toLowerCase() : null);
 
 async function fromGoogleIdToken(token) {
@@ -83,10 +86,10 @@ async function fromGoogleIdToken(token) {
   } catch {
     throw new IdentityError('invalid', 'google-id-token');
   }
-  if (!payload || !payload.sub) throw new IdentityError('invalid', 'google-id-token');
+  if (!payload || !isSubject(payload.sub)) throw new IdentityError('invalid', 'google-id-token');
   return {
     provider: 'google',
-    subject: String(payload.sub),
+    subject: payload.sub,
     email: normEmail(payload.email),
     emailVerified: payload.email_verified === true || payload.email_verified === 'true',
     supabaseUserId: null,
@@ -123,11 +126,11 @@ async function fromSupabaseToken(token) {
   if (!viaGoogle) throw new IdentityError('invalid', 'not-google-sign-in');
   const data = google.identity_data || {};
   const subject = data.sub || google.provider_id || google.id;
-  if (!subject) throw new IdentityError('invalid', 'no-subject');
+  if (!isSubject(subject)) throw new IdentityError('invalid', 'no-subject');
   const meta = user.user_metadata || {};
   return {
     provider: 'google',
-    subject: String(subject),
+    subject,
     email: normEmail(data.email),
     emailVerified: !!user.email_confirmed_at && (data.email_verified === true || data.email_verified === 'true'),
     supabaseUserId: user.id ? String(user.id) : null,
@@ -217,13 +220,13 @@ async function verifyGoogleCode({ code, codeVerifier, redirectUri, nonce }) {
     throw new IdentityError('invalid', 'google-id-token');
   }
   if (!nonce || claims.nonce !== nonce) throw new IdentityError('invalid', 'nonce');
-  if (!claims.sub) throw new IdentityError('invalid', 'no-subject');
+  if (!isSubject(claims.sub)) throw new IdentityError('invalid', 'no-subject');
   const email = normEmail(claims.email);
   if (!email) throw new IdentityError('invalid', 'no-email');
   if (claims.email_verified !== true && claims.email_verified !== 'true') throw new IdentityError('invalid', 'email-unverified');
   return {
     provider: 'google',
-    subject: String(claims.sub),
+    subject: claims.sub,
     email,
     emailVerified: true,
     googleRunsEmail: runByGoogle(email, claims.hd),
