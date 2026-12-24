@@ -8,6 +8,7 @@ const http = require('http');
 
 const seen = [];
 const packages = Array.from({ length: 3000 }, (_, i) => ({ id: `row-${i}`, session_count: 1, package_type: 'made-up', description: 'x'.repeat(100) }));
+const therapist = { id: 'made-up', shown_on_site: true, is_active: true };
 const eventPage = { slug: 'made-up-event', content: { cms_data: { sessionJoinUrl: 'https://example.invalid/join', hero: { title: 'Made up' } } } };
 
 const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
@@ -23,6 +24,7 @@ async function answer(req, res) {
   seen.push(entry);
 
   let body = [];
+  if (path === '/psychologists' && req.method === 'GET') body = [therapist]; // on the site, or koott-b answers 404 at once
   if (path === '/packages') { await wait(6000); body = packages; } // the slow request
   if (path === '/rpc/analytics_claim_outbox') await wait(8000); // the running job
   if (path === '/leads' && req.method === 'GET') await wait(4000); // work after an answer

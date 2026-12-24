@@ -42,7 +42,7 @@ const missingFiles = (names) => IN_IMAGE.filter((f) => !names.includes(`app/${f}
 
 const PATTERNS = {
   'private key': /-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----\s*[A-Za-z0-9+/]{40}/,
-  'AWS key': /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/,
+  'AWS key': /\b(?!AKIAIOSFODNN7EXAMPLE\b)(?:AKIA|ASIA)[0-9A-Z]{16}\b/, // the one Amazon's own documentation prints
   'Razorpay key': /\brzp_(?:live|test)_[A-Za-z0-9]{10,}/,
   'signed token': /\beyJ[A-Za-z0-9_-]{15,}\.eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}/,
   'Google key': /\bAIza[0-9A-Za-z_-]{35}\b|\bGOCSPX-[A-Za-z0-9_-]{20,}/,

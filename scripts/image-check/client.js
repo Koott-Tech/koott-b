@@ -48,7 +48,7 @@ const connects = () => new Promise((resolve) => {
     await wait(25);
   }
   const s = await slow;
-  const rows = s.text ? JSON.parse(s.text).data.packages.length : 0;
+  const rows = s.status === 200 ? JSON.parse(s.text).data.packages.length : 0;
   console.log(JSON.stringify({
     slow: { status: s.status, error: s.error, complete: s.complete, rows, bytes: (s.text || '').length, connection: s.connection, at: s.at },
     answered: { status: answered.status, text: answered.status === 200 ? undefined : answered.text, at: answered.at },
