@@ -157,7 +157,8 @@ describe('the plan', () => {
     s.w.procs.length = 0;
     const p = await s.ask();
     expect(p.problems).toEqual([]);
-    expect(p.back).toMatchObject({ safe: false, decides: 'the founder' });
+    expect(p).toMatchObject({ newStarted: true, back: { safe: false, decides: 'the founder' } });
+    expect(page(p)).toMatch(/nothing, bookings are paused.*\n[^]*Bookings are paused already[^]*If something is wrong, it does NOT go back by itself/);
     await expect(back(s.w.ctx(), { approvedBy: 'Maya' })).rejects.toThrow(/the founder decides/);
   });
 

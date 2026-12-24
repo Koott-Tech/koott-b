@@ -210,6 +210,8 @@ async function plan({ target, records, apiRepo, siteRepo, api, site, notOnStagin
     stopOldFirst: meaning.stopOldFirst,
     // What was not safe to go back over stays so until a release is good.
     back: meaning.back.safe && stopped ? stopped.back : meaning.back,
+    // Bookings are paused since a release whose new API had started. This one takes that over with it.
+    newStarted: Boolean(stopped),
     notes: inForce.map((n) => n.note),
     differ,
     siteBuild: settings.siteBuild || null,
@@ -221,7 +223,8 @@ async function plan({ target, records, apiRepo, siteRepo, api, site, notOnStagin
 function page(p) {
   if (p.problems.length) return ['# This release cannot go out', '', 'Nothing was changed. What is missing:', '', ...p.problems.map((x) => `- ${x}`), ''].join('\n');
   const list = (title, items) => (items.length ? ['', `## ${title}`, '', ...items.map((x) => `- ${x}`)] : []);
-  const was = (app) => (p.previous ? p.previous.images[app].commit.slice(0, 7) : 'nothing');
+  const paused = p.newStarted;
+  const was = (app) => (paused ? (app === 'api' ? 'nothing, bookings are paused' : 'open for reading only') : p.previous ? p.previous.images[app].commit.slice(0, 7) : 'nothing');
   return [
     `# Release to ${p.environment}`, '',
     '| | Runs now | Will run | Last change |', '|---|---|---|---|',
@@ -232,12 +235,12 @@ function page(p) {
       ...(p.stopOldFirst ? ['No refunds by hand from the approval until the release has ended.'] : []),
     ])]),
     ...list('What happens after your approval', [
-      'Nothing more is asked. Bookings are paused for a short time, most often under a minute. The site stays open for reading, but for a few seconds while it changes itself.',
+      `Nothing more is asked. ${paused ? 'Bookings are paused already, and open again when this release is good.' : 'Bookings are paused for a short time, most often under a minute.'} The site stays open for reading, but for a few seconds while it changes itself.`,
       p.stopOldFirst ? 'The old API and the old jobs stop completely before the new ones start. For this release that is a must: old and new together could sell one time twice.' : 'The old API and the old jobs stop before the new ones start.',
       ...(p.pause ? ['The old API stops already before the database is changed, so the pause is longer than usual.'] : []),
       p.order === 'site first' ? 'The site changes first, then the API.' : 'The API changes first, then the site.',
       p.back.safe ? (p.previous ? 'If something is wrong, the versions that run now are put back without anybody acting, within 5 minutes.' : 'There is no version before this one. If something is wrong, everything is stopped.')
-        : `If something is wrong after the new API has started, it does NOT go back by itself. Bookings stay paused, and ${p.back.decides} decides. Why: ${p.back.why}`,
+        : `If something is wrong${paused ? '' : ' after the new API has started'}, it does NOT go back by itself. Bookings stay paused, and ${p.back.decides} decides. Why: ${p.back.why}`,
       'A change to the database is never taken back.',
     ]),
     ...list('Changes to the database', p.unknownDatabase ? [`This is the first release here, so it is not known which of the ${p.migrations.length} changes the database has. It takes those that are missing.`] : p.migrations.length ? p.migrations : ['None.']),
@@ -260,7 +263,7 @@ function newRelease(p, { kind, approvedBy, now }) {
   return {
     id: `${at.slice(0, 19).replace(/[-:]/g, '').replace('T', '-')}-${p.images.api.commit.slice(0, 7)}-${p.images.site.commit.slice(0, 7)}`,
     kind, environment: p.environment, approvedBy, startedAt: at, state: 'running', images: p.images, previous: p.previous, migrations: p.migrations || [], ask: p.ask || null,
-    order: p.order || 'api first', pause: Boolean(p.pause), back: p.back, said: p.said, siteBuild: p.siteBuild || null, steps: [],
+    order: p.order || 'api first', pause: Boolean(p.pause), back: p.back, said: p.said, siteBuild: p.siteBuild || null, newStarted: Boolean(p.newStarted), steps: [],
   };
 }
 
@@ -325,9 +328,9 @@ async function back(ctx, { to, approvedBy, decidedBy }) {
   if (!approvedBy) { say('Nothing was changed. To do it: the same command with --approved-by <name>.'); return null; }
   const p = {
     environment: target.environment, images: chosen.images, said: decidedBy ? { decidedBy } : {},
-    previous: stopped ? null : current, back: { safe: true }, siteBuild: chosen.siteBuild,
+    // From a stop there is nothing safe to return to: if this fails too, it is a stop again, with the same reason.
+    previous: current, back: stopped ? stopped.back : { safe: true }, newStarted: Boolean(stopped), siteBuild: chosen.siteBuild,
   };
-  // From a stopped pair there is nothing safe to return to: if this fails too, all stays stopped.
   return begin(ctx, newRelease(p, { kind: 'back', approvedBy, now }), (await records.lastTurn()).n);
 }
 

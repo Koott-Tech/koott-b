@@ -100,6 +100,24 @@ describe('where going back is not safe', () => {
     expect(ending(r).code).toBe(3);
     expect(ending(r).lines.join(' ')).toMatch(/BOOKINGS ARE PAUSED.*It could refund twice.*the founder decides/);
   });
+  it.each([
+    ['a corrected release fails at its database change', async (plan) => { w.database = 'fails'; return run(w.ctx(), plan, 'Maya'); }],
+    ['a corrected release is killed and undone', async (plan) => { w.killAt = w.calls + 25; await run(w.ctx(), plan, 'Maya').catch(() => {}); w.revive(); return finish(w.ctx(), { approvedBy: 'Ravi', undo: true }); }],
+    ['going back, once decided, fails as well', async () => { w.behave[OLD.api.id] = { unhealthy: true }; return back(w.ctx(), { approvedBy: 'Maya', decidedBy: 'the founder' }); }],
+  ])('the old API never starts by itself after a stop: %s', async (_, next) => {
+    world({ behave: { 'sha256:api-new': { unhealthy: true } } });
+    w.files.set('releases/20261201-000000-old', JSON.stringify({ id: '20261201-000000-old', kind: 'release', state: 'good', images: OLD, runningNow: OLD, back: { safe: true }, steps: [] }));
+    await run(w.ctx(), w.plan({ back: UNSAFE }), 'Maya');
+    w.time += 60000; w.log.length = 0;
+    const r = await next(w.plan({ commits: { api: LATER.api.commit, site: LATER.site.commit }, images: LATER, back: UNSAFE, newStarted: true, turn: 1 }));
+    expect(r.state).toBe('waiting for a decision');
+    expect([w.present('api'), w.present('jobs')]).toEqual([[], []]);
+    expect(ending(r)).toMatchObject({ code: 3, lines: [expect.stringMatching(/^Stopped: /), expect.stringMatching(/^BOOKINGS ARE PAUSED/), expect.stringMatching(/^the founder decides/)] });
+    expect(ending(r).lines.join()).not.toMatch(/old version ran/);
+    // And the next one still knows it.
+    w.time += 60000;
+    await expect(back(w.ctx(), { approvedBy: 'Maya' })).rejects.toThrow(/not safe/);
+  });
   it('before the new API has started it still goes back', async () => {
     world({ behave: { 'sha256:site-new': { dies: 0 } } });
     const r = await run(w.ctx(), w.plan({ back: UNSAFE, order: 'site first' }), 'Maya');

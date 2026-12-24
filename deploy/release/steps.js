@@ -17,7 +17,8 @@
  *   good                      all is new
  *   not changed               it failed while the old version was still serving; that one goes on
  *   went back                 the previous three run again
- *   waiting for a decision    a note says going back is not safe: API and jobs stay stopped
+ *   waiting for a decision    a note says going back is not safe: API and jobs stay stopped. The next
+ *                             release begins with r.newStarted, so when it fails too this holds again
  *   nothing runs              it failed, and there was nothing before it
  *   needs a person            going back failed too. `finish` tries it again
  * While it runs: running, going back.
