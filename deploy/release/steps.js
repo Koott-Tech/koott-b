@@ -1,0 +1,261 @@
+/**
+ * The steps of a release after its approval (story 9.2, steps 4 to 10), the same for this Mac and
+ * for AWS. It knows no Docker and no AWS: only a target (targets/index.js), the record and a clock.
+ *
+ *   database, jobs stop, API, site, pages, jobs start, watch, done
+ *
+ * What it rests on:
+ *   - halt() is the only place that stops something and launch() the only one that starts something.
+ *     launch() first asks whether anything is left of the old one, and starts nothing until the answer
+ *     is "nothing". So there are never two APIs and never two job processes.
+ *   - Every step looks at what is there before it acts, and what runs carries the name of the release
+ *     that started it. So a release that died is finished by doing all steps again.
+ *   - The record says what is about to happen before it happens.
+ *   - Every wait has a limit.
+ *
+ * How a release ends (state):
+ *   good                      all is new
+ *   not changed               it failed while the old version was still serving; that one goes on
+ *   went back                 the previous three run again
+ *   waiting for a decision    a note says going back is not safe: API and jobs stay stopped
+ *   nothing runs              it failed, and there was nothing before it
+ *   needs a person            going back failed too. `finish` tries it again
+ * While it runs: running, going back.
+ */
+const crypto = require('crypto');
+const { Lost, mask } = require('./record');
+
+const SECOND = 1000;
+const LIMITS = {
+  database: 15 * 60 * SECOND,
+  stop: 45 * SECOND, // it gets 30 to finish what it had begun
+  healthy: 90 * SECOND,
+  pages: 90 * SECOND,
+  watch: 90 * SECOND, // longer than the minute after which a bad version may fall over
+  poll: SECOND,
+  watchPoll: 5 * SECOND,
+};
+/** Going back has 5 minutes for all of it: stop 45, API 60, site 45 + 60, jobs 60. */
+const BACK_HEALTHY = 60 * SECOND;
+const NAMES = { api: 'the API', site: 'the site', jobs: 'the jobs process' };
+const FINISHED = ['good', 'not changed', 'went back', 'waiting for a decision', 'nothing runs'];
+
+const sleepFor = (ms) => new Promise((r) => { setTimeout(r, ms); });
+const imageOf = (images, app) => (app === 'site' ? images.site : images.api);
+
+/** The addresses of therapists or posts in koott-b's answer, whatever it is wrapped in. */
+function slugsIn(text, key) {
+  let body;
+  try { body = JSON.parse(text); } catch (_) { return []; }
+  for (const box of [body?.data, body?.message, body]) if (Array.isArray(box?.[key])) return box[key].map((x) => x.slug).filter(Boolean);
+  return [];
+}
+
+function createSteps({ target, records, turn, say, now = Date.now, sleep = sleepFor }) {
+  const limits = { ...LIMITS, ...target.limits };
+  const change = async (fn) => { await turn.check(); return fn(); };
+  const seconds = (from) => Math.round((now() - from) / SECOND);
+
+  async function step(r, name, fn) {
+    await turn.check();
+    const at = now();
+    const entry = { step: name, at: new Date(at).toISOString() };
+    r.steps.push(entry);
+    r.step = name;
+    await records.save(r);
+    say(`${name} ...`);
+    await fn();
+    entry.seconds = seconds(at);
+    say(`${name}: done after ${entry.seconds} s`);
+  }
+
+  /** Asks until fn gives something. fn may throw to end it early. */
+  async function until(fn, ms, why) {
+    const end = now() + ms;
+    for (;;) {
+      const v = await fn();
+      if (v) return v;
+      if (now() >= end) throw new Error(`${why} within ${ms / SECOND} s`);
+      await sleep(limits.poll);
+    }
+  }
+
+  async function halt(app) {
+    if (!(await target.running(app))) return;
+    await change(() => target.stop(app));
+    await until(async () => !(await target.running(app)), limits.stop, `${NAMES[app]} did not end`);
+  }
+
+  const isFrom = (found, label) => Boolean(found && found.alive && found.release === label);
+
+  async function launch(r, app, images, label, healthyMs = limits.healthy) {
+    if (!isFrom(await target.running(app), label)) {
+      await halt(app); // also what is left of a start that was cut off
+      // A site that starts while no API answers shows errors on its price and therapist pages.
+      if (app === 'site') await until(() => target.healthy('api'), healthyMs, 'the site was not started: the API did not answer');
+      await change(() => target.start(app, imageOf(images, app), label));
+    }
+    await until(() => isUp(app, images, label), healthyMs, `${NAMES[app]} did not become healthy`);
+  }
+
+  /** Healthy, the image that was built, and it names its commit. A process that ended is not waited for. */
+  async function isUp(app, images, label) {
+    const found = await target.running(app);
+    const image = imageOf(images, app);
+    if (!found) throw new Error(`${NAMES[app]} is gone`);
+    if (!found.alive) throw new Error(`${NAMES[app]} stopped by itself${found.said ? ` (${found.said})` : ''}`);
+    if (found.id !== image.id || found.release !== label) throw new Error(`${NAMES[app]} is not the image of this release`);
+    if (!(await target.healthy(app))) return false;
+    if (app === 'jobs') return true;
+    const { status, text } = await target.ask(app, '/health');
+    if (status !== 200) return false;
+    let commit;
+    try { commit = JSON.parse(text).commit; } catch (_) { /* said below */ }
+    if (commit !== image.commit.slice(0, 7)) throw new Error(`${NAMES[app]} names the commit ${String(commit).slice(0, 12)} and not ${image.commit.slice(0, 7)}`);
+    return true;
+  }
+
+  async function database(r) {
+    const done = await change(() => target.task(r.images.api, ['node', 'scripts/migrate.js', ...(target.environment === 'production' ? ['--allow-production'] : [])], { ms: limits.database }));
+    if (done.code !== 0) throw new Error(`the database changes did not go in: ${done.out.trim().split('\n').slice(-3).join(' ')}`);
+    if (!r.ask) return;
+    const loaded = await change(() => target.task(r.images.api, ['node', 'scripts/release-task.js', 'knows', r.ask], { ms: 2 * 60 * SECOND }));
+    if (loaded.code !== 0) throw new Error(loaded.out.trim().split('\n').at(-1));
+  }
+
+  /** The home page lists therapists, the posts are listed, and no log keeps Google's one-time code. */
+  async function pages(r) {
+    if (r.kind === 'release') {
+      const told = await change(() => target.task(r.images.api, ['node', 'scripts/release-task.js', 'refresh'], { ms: 60 * SECOND }));
+      if (told.code !== 0) throw new Error(told.out.trim().split('\n').at(-1));
+    }
+    const lists = async (path, slugs, base) => { const { status, text } = await target.ask('site', path); return status === 200 && slugs.some((s) => text.includes(`${base}${encodeURIComponent(s)}`)); };
+    const therapists = slugsIn((await target.ask('api', '/api/public/psychologists')).text, 'psychologists');
+    await until(() => lists('/', therapists, '/service-page/'), limits.pages, 'the home page lists no therapist');
+    // A site that search engines may not list has an empty sitemap, on purpose.
+    const [where, what] = target.indexed ? ['/sitemap.xml', 'the sitemap'] : ['/blog', 'the blog page'];
+    const posts = slugsIn((await target.ask('api', '/api/blogs?limit=50')).text, 'blogs');
+    await until(() => lists(where, posts, '/post/'), limits.pages, `${what} lists no post`);
+
+    const code = `made-up-${crypto.randomBytes(8).toString('hex')}`;
+    await target.ask('site', `/auth/callback?code=${code}`);
+    await sleep(2 * SECOND);
+    for (const app of ['site', 'api']) if ((await target.logs(app)).includes(code)) throw new Error(`the log of ${NAMES[app]} keeps the one-time code of a Google sign-in`);
+  }
+
+  async function watch(r) {
+    const end = now() + limits.watch;
+    const bad = { api: 0, site: 0, jobs: 0 };
+    while (now() < end) {
+      for (const app of Object.keys(bad)) {
+        bad[app] = (await isUp(app, r.images, r.id)) ? 0 : bad[app] + 1;
+        if (bad[app] === 3) throw new Error(`${NAMES[app]} stopped being healthy`);
+      }
+      await sleep(limits.watchPoll);
+    }
+  }
+
+  /** All steps. Done again after a stop half way, each finds what is already done. */
+  async function forward(r) {
+    const isMine = async (app) => isFrom(await target.running(app), r.id);
+    const release = r.kind === 'release';
+    const stopJobs = () => step(r, 'The old jobs stop', async () => { if (!(await isMine('jobs'))) await halt('jobs'); });
+    const stopApi = async () => {
+      if (await isMine('api')) return;
+      r.pausedAt = r.pausedAt || now();
+      await records.save(r);
+      await halt('api');
+    };
+    if (release && !r.pause) await step(r, 'The database changes', () => database(r));
+    await stopJobs();
+    if (release && r.pause) {
+      await step(r, 'The old API stops, because the database change would break it', stopApi);
+      await step(r, 'The database changes', () => database(r));
+    }
+    const site = () => step(r, 'The site changes', () => launch(r, 'site', r.images, r.id));
+    if (r.order === 'site first') await site();
+    await step(r, 'The old API stops and the new one starts', async () => {
+      await stopApi();
+      r.newStarted = true; // from here on the new code may have written something
+      await records.save(r);
+      await launch(r, 'api', r.images, r.id);
+      if (r.pauseSeconds === undefined && r.pausedAt) r.pauseSeconds = seconds(r.pausedAt);
+    });
+    if (r.order !== 'site first') await site();
+    await step(r, 'The pages are drawn again and looked at', () => pages(r));
+    await step(r, 'The new jobs start', () => launch(r, 'jobs', r.images, r.id));
+    await step(r, `All three are watched for ${limits.watch / SECOND} s`, () => watch(r));
+    await end(r, 'good', r.images);
+  }
+
+  async function end(r, state, runningNow) {
+    r.state = state;
+    r.runningNow = runningNow;
+    r.endedAt = new Date(now()).toISOString();
+    await records.save(r);
+    await turn.end();
+  }
+
+  async function back(r) {
+    const failedAt = now();
+    const label = `${r.id}-back`;
+    const old = async (app) => {
+      const found = await target.running(app);
+      // Never touched by this release: it goes on as it is.
+      const untouched = found && found.alive && found.release !== r.id;
+      if (!untouched) await launch(r, app, r.previous.images, label, BACK_HEALTHY);
+    };
+    const stopNew = (apps) => Promise.all(apps.map(async (app) => { if (!isFrom(await target.running(app), label) && ((await target.running(app)) || {}).release === r.id) await halt(app); }));
+
+    if (r.newStarted && !r.back.safe) {
+      await step(r, 'The new API and jobs stop. Bookings are paused', () => stopNew(['jobs', 'api']));
+      return end(r, 'waiting for a decision', null);
+    }
+    if (!r.previous) {
+      await step(r, 'The new version stops. There was none before it', () => stopNew(['jobs', 'api', 'site']));
+      return end(r, 'nothing runs', null);
+    }
+    await step(r, 'The new version stops', () => stopNew(['jobs', 'api']));
+    await step(r, 'The previous API', () => old('api'));
+    await step(r, 'The previous site', () => old('site'));
+    await step(r, 'The previous jobs', () => old('jobs'));
+    r.backSeconds = seconds(failedAt);
+    return end(r, r.touched ? 'went back' : 'not changed', r.previous.images);
+  }
+
+  async function goBack(r, reason) {
+    if (r.state !== 'going back') {
+      r.touched = r.steps.some((s) => s.step === 'The old jobs stop');
+      Object.assign(r, { state: 'going back', reason: mask(reason) });
+      await records.save(r);
+    }
+    say(`Not good: ${r.reason}. ${r.newStarted && !r.back.safe ? 'Going back is not safe.' : 'Going back.'}`);
+    // Once more, because a hiccup must not leave Koott closed.
+    for (let i = 1; ; i += 1) {
+      try { await back(r); return r; } catch (err) {
+        if (err instanceof Lost) throw err;
+        say(`Going back did not work: ${err.message}.`);
+        if (i < 2) continue;
+        r.state = 'needs a person';
+        r.backFailed = mask(err.message);
+        await records.save(r);
+        await turn.leave();
+        return r;
+      }
+    }
+  }
+
+  /** A new release, or one that stopped half way. Resolves with the record once it has ended. */
+  async function run(r, { undo } = {}) {
+    if (r.state === 'needs a person') r.state = 'going back';
+    if (r.state === 'going back') return goBack(r);
+    if (undo) return goBack(r, undo);
+    try { await forward(r); return r; } catch (err) {
+      if (err instanceof Lost) throw err;
+      return goBack(r, err.message);
+    }
+  }
+  return { run };
+}
+
+module.exports = { createSteps, LIMITS, FINISHED, slugsIn };

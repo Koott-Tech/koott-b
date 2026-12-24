@@ -1,0 +1,52 @@
+/**
+ * Where a release goes. A target is an object with these methods and nothing the steps need to know
+ * about Docker or AWS (story 9.2). It works only on what is there: what is missing is an error, it
+ * never makes a cluster, a role, a store or a service.
+ *
+ *   ready()                 what is missing or not right, in words: []. Asks for the sign-in too
+ *   checks(app, commit)     { ok: true | false | null, said }; null: nobody was asked
+ *   settings(app)           { NAME: value } as stored, for 'api' (the jobs read the same) and 'site'
+ *   runningSettings(app)    the same as the running version has them, or null
+ *   copyRuns()              whether the database copy runs, in either direction
+ *   build(app, commit)      { ref, id }: the image and its fingerprint. An image that is there is taken.
+ *                           ref never holds the image store's address: records are masked and public
+ *   imageId(ref)            the fingerprint, or null when there is no such image
+ *   running(app)            null only when nothing of it is left, also nothing that is still stopping.
+ *                           Else { id, release, alive, said }: the image's fingerprint, the release given
+ *                           to start(), and alive: false once it ended by itself or was told to stop
+ *   start(app, image, release)   only when running(app) is null. Must itself fail when one is there
+ *   stop(app)               tells it to stop, with 30 seconds to finish. May be called again
+ *   healthy(app)            its own health check: true | false. Never throws, nor does ask()
+ *   ask(app, path)          { status, text }; status 0: no answer
+ *   task(image, args)       { code, out }: a one-off from koott-b's image, inside the network, one at a time
+ *   logs(app)               its log since it started
+ *
+ *   environment, branch     which, and the git name of the release branch (origin/… on GitHub)
+ *   indexed                 whether search engines may list this site: only then has it a sitemap
+ *   store                   for record.js      stagingStore   staging's, for production only
+ *   limits                  its own times, where they differ from steps.js
+ *   overlaps                true for a way of releasing that lets old and new run together. None does
+ */
+const METHODS = ['ready', 'checks', 'settings', 'runningSettings', 'copyRuns', 'build', 'imageId', 'running', 'start', 'stop', 'healthy', 'ask', 'task', 'logs'];
+const TARGETS = { local: './local', staging: './aws', production: './aws' };
+
+const { Refused } = require('../record');
+
+/** Without an approval in this very call, a target can only be looked at. */
+function lookOnly(target) {
+  const no = async () => { throw new Refused('Nobody has approved this, so nothing may be changed.'); };
+  return { ...target, start: no, stop: no, task: (image, args) => (args.includes('--status') ? target.task(image, args) : no()) };
+}
+
+function openTarget(environment, { approvedBy, ...options } = {}) {
+  if (!Object.hasOwn(TARGETS, environment || '')) throw new Refused(`Say which environment: --target ${Object.keys(TARGETS).join('|')}`);
+  let make;
+  try { make = require(TARGETS[environment]); } catch (err) {
+    if (err.code !== 'MODULE_NOT_FOUND' || !err.message.includes(TARGETS[environment])) throw err;
+    throw new Refused(`Releasing to ${environment} is not built yet.`);
+  }
+  const target = make(environment, options);
+  return approvedBy ? target : lookOnly(target);
+}
+
+module.exports = { METHODS, TARGETS, openTarget, lookOnly };

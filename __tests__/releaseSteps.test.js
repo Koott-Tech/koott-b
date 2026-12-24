@@ -1,0 +1,252 @@
+/**
+ * Story 9.2: the steps of a release against a made-up place with its own clock
+ * (support/releaseWorld.cjs). What matters most is checked in every test's end: never two APIs or two
+ * jobs processes, not even while one is still stopping.
+ */
+const { run, back, finish, ending } = require('../deploy/release/release');
+const { openTarget, lookOnly, METHODS } = require('../deploy/release/targets');
+const { createWorld, OLD, NEW, LATER } = require('./support/releaseWorld.cjs');
+
+const UNSAFE = { safe: false, why: 'It could refund twice.', decides: 'the founder' };
+let w;
+const world = (options) => { w = createWorld(options); return w; };
+const runs = () => ['api', 'site', 'jobs'].map((app) => w.serving(app).join('+') || '-');
+const PAIR = (p) => [p.api.id, p.site.id, p.api.id];
+const swaps = () => w.log.filter((l) => /^(start|stop) /.test(l));
+afterEach(() => { expect(w.broken).toEqual([]); });
+
+describe('a good release', () => {
+  it('goes in the order of the story, and all three are new', async () => {
+    world();
+    const r = await run(w.ctx(), w.plan(), 'Maya');
+    expect(r).toMatchObject({ state: 'good', approvedBy: 'Maya', images: NEW, previous: { images: OLD } });
+    expect(w.log).toEqual(['task scripts/migrate.js', 'task scripts/release-task.js knows x', 'stop jobs', 'stop api', 'start api api-new', 'stop site', 'start site site-new',
+      'task scripts/release-task.js refresh', 'start jobs api-new']);
+    expect(runs()).toEqual(PAIR(NEW));
+    expect(r.pauseSeconds).toBeLessThan(60);
+    expect(ending(r).code).toBe(0);
+  });
+  it('changes the site first when a note says so, and stops the API before the database change when one asks for that', async () => {
+    world();
+    await run(w.ctx(), w.plan({ order: 'site first' }), 'Maya');
+    expect(swaps()).toEqual(['stop jobs', 'stop site', 'start site site-new', 'stop api', 'start api api-new', 'start jobs api-new']);
+    expect(w.broken).toEqual([]);
+    world();
+    await run(w.ctx(), w.plan({ pause: true }), 'Maya');
+    expect(w.log.slice(0, 3)).toEqual(['stop jobs', 'stop api', 'task scripts/migrate.js']);
+  });
+  it('the first one of all has nothing to stop', async () => {
+    world({ first: true });
+    expect((await run(w.ctx(), w.plan(), 'Maya')).state).toBe('good');
+    expect(swaps()).toEqual(['start api api-new', 'start site site-new', 'start jobs api-new']);
+  });
+});
+
+describe('a bad release goes back by itself', () => {
+  it.each([
+    ['a site that does not start', { 'sha256:site-new': { dies: 0 } }, /the site stopped by itself/],
+    ['an API that answers unhealthy', { 'sha256:api-new': { unhealthy: true } }, /the API did not become healthy within 90 s/],
+    ['an API that names another commit', { 'sha256:api-new': { says: 'fffffff' } }, /names the commit fffffff/],
+    ['an API that falls over after a minute', { 'sha256:api-new': { dies: 60000 } }, /the API stopped by itself|the jobs process stopped by itself/],
+    ['a home page without therapists', { 'sha256:site-new': { empty: true } }, /the home page lists no therapist/],
+  ])('%s', async (_, behave, why) => {
+    world({ behave });
+    const r = await run(w.ctx(), w.plan(), 'Maya');
+    expect(r.state).toBe('went back');
+    expect(r.reason).toMatch(why);
+    expect(runs()).toEqual(PAIR(OLD));
+    expect(r.backSeconds).toBeLessThan(300);
+    expect(ending(r)).toMatchObject({ code: 2, lines: [expect.stringMatching(/^Went back: /)] });
+  });
+  it('jobs that do not start', async () => {
+    world();
+    const { start } = w.target;
+    w.target.start = async (app, i, r) => { await start(app, i, r); if (app === 'jobs' && i === NEW.api) w.present('jobs').at(-1).stopAt = w.time; };
+    const r = await run(w.ctx(), w.plan(), 'Maya');
+    expect(r.state).toBe('went back');
+    expect(r.reason).toMatch(/the jobs process stopped by itself|gone/);
+    expect(runs()).toEqual(PAIR(OLD));
+  });
+  it.each(['fails', 'not loaded'])('a database change that %s: the old version is never touched', async (database) => {
+    world();
+    w.database = database;
+    const r = await run(w.ctx(), w.plan({ back: UNSAFE }), 'Maya');
+    expect(r.state).toBe('not changed');
+    expect(swaps()).toEqual([]);
+    expect(runs()).toEqual(PAIR(OLD));
+  });
+  it('an old API that never ends: no second one is started, and a person is called', async () => {
+    world({ stopMs: 1e9 });
+    const r = await run(w.ctx(), w.plan(), 'Maya');
+    expect(r.state).toBe('needs a person');
+    expect(w.log.filter((l) => l.startsWith('start'))).toEqual([]);
+    expect(ending(r).code).toBe(3);
+  });
+  it('the first one of all: nothing is left running', async () => {
+    world({ first: true, behave: { 'sha256:site-new': { dies: 0 } } });
+    expect((await run(w.ctx(), w.plan(), 'Maya')).state).toBe('nothing runs');
+    expect(runs()).toEqual(['-', '-', '-']);
+  });
+});
+
+describe('where going back is not safe', () => {
+  it('bookings stay paused once the new API has started, and it says who decides', async () => {
+    world({ behave: { 'sha256:api-new': { unhealthy: true } } });
+    const r = await run(w.ctx(), w.plan({ back: UNSAFE }), 'Maya');
+    expect(r.state).toBe('waiting for a decision');
+    expect(w.log).not.toContain('start api api-old');
+    expect(w.present('api')).toEqual([]);
+    expect(w.present('jobs')).toEqual([]);
+    expect(ending(r).code).toBe(3);
+    expect(ending(r).lines.join(' ')).toMatch(/BOOKINGS ARE PAUSED.*It could refund twice.*the founder decides/);
+  });
+  it('before the new API has started it still goes back', async () => {
+    world({ behave: { 'sha256:site-new': { dies: 0 } } });
+    const r = await run(w.ctx(), w.plan({ back: UNSAFE, order: 'site first' }), 'Maya');
+    expect(r.state).toBe('went back');
+    expect(runs()).toEqual(PAIR(OLD));
+  });
+});
+
+describe('a run that is killed', () => {
+  // Every call the program makes, before and after the call had its effect.
+  const everywhere = async ({ behave = {}, plan = {}, undo }) => {
+    world({ behave });
+    await run(w.ctx(), w.plan(plan), 'Maya');
+    const total = w.calls;
+    const ends = {};
+    for (const killAfter of [false, true]) {
+      for (let n = 1; n <= total; n += 1) {
+        world({ behave });
+        Object.assign(w, { killAt: n, killAfter });
+        await run(w.ctx(), w.plan(plan), 'Maya').catch(() => {});
+        w.revive();
+        const where = `killed ${killAfter ? 'after' : 'before'} call ${n} of ${total}`;
+        const r = await finish(w.ctx(), { approvedBy: 'Ravi', undo });
+        expect([where, w.broken]).toEqual([where, []]);
+        if (r) expect([where, r.finishedBy]).toEqual([where, ['Ravi']]);
+        const state = r ? r.state : 'nothing to finish';
+        ends[state] = (ends[state] || 0) + 1;
+        const wanted = { good: NEW, 'went back': OLD, 'not changed': OLD }[state];
+        if (wanted) expect([where, state, runs()]).toEqual([where, state, PAIR(wanted)]);
+        if (state === 'waiting for a decision') expect([where, w.present('api').length, w.present('jobs').length]).toEqual([where, 0, 0]);
+        // Killed before it began or after it ended: one whole version runs, or bookings are paused as the record says.
+        if (!r) expect([where, [PAIR(OLD), PAIR(NEW), ...(plan.back ? [['-', OLD.site.id, '-']] : [])].map(String).includes(String(runs()))]).toEqual([where, true]);
+        expect(await finish(w.ctx(), { approvedBy: 'Ravi' })).toBeNull();
+      }
+    }
+    return ends;
+  };
+  it('at any point: finish ends it', async () => {
+    const ends = await everywhere({});
+    expect(Object.keys(ends).sort()).toEqual(['good', 'nothing to finish']);
+    expect(ends.good).toBeGreaterThan(100);
+  });
+  it('at any point: finish --undo puts the old three back', async () => {
+    const ends = await everywhere({ undo: true });
+    expect(Object.keys(ends).sort()).toEqual(['not changed', 'nothing to finish', 'went back']);
+  });
+  it('at any point of a bad release, also while it goes back', async () => {
+    const ends = await everywhere({ behave: { 'sha256:site-new': { dies: 0 } } });
+    expect(Object.keys(ends).sort()).toEqual(['nothing to finish', 'went back']);
+  });
+  it('at any point, where going back is not safe', async () => {
+    const ends = await everywhere({ behave: { 'sha256:api-new': { unhealthy: true } }, plan: { back: UNSAFE } });
+    expect(Object.keys(ends).sort()).toEqual(['nothing to finish', 'waiting for a decision']);
+  });
+  it('and wakes up again after another took over: it changes nothing more', async () => {
+    world();
+    const { sleep } = w;
+    let other;
+    const ctx = w.ctx();
+    ctx.sleep = async (ms) => {
+      if (!other && w.log.includes('stop api')) { w.time += 5 * 60000; other = await finish(w.ctx(), { approvedBy: 'Ravi' }); w.mark = w.log.length; }
+      await sleep(ms);
+    };
+    await expect(run(ctx, w.plan(), 'Maya')).rejects.toThrow(/taken over/);
+    expect(other.state).toBe('good');
+    expect(w.log.length).toBe(w.mark);
+    expect(runs()).toEqual(PAIR(NEW));
+  });
+});
+
+describe('only one at a time', () => {
+  it('two started together: one runs, the other is refused', async () => {
+    world();
+    const [one, two] = await Promise.allSettled([run(w.ctx(), w.plan(), 'Maya'), run(w.ctx(), w.plan(), 'Ravi')]);
+    expect([one.status, two.status].sort()).toEqual(['fulfilled', 'rejected']);
+    expect(w.log.filter((l) => l.startsWith('start api'))).toHaveLength(1);
+  });
+  it('one that lives is not finished by another, and a plan from before another release is refused', async () => {
+    world();
+    Object.assign(w, { killAt: 40 });
+    await run(w.ctx(), w.plan(), 'Maya').catch(() => {});
+    w.dead = false; w.killAt = null;
+    await expect(finish(w.ctx(), { approvedBy: 'Ravi' })).rejects.toThrow(/may still be running/);
+    await expect(run(w.ctx(), w.plan(), 'Ravi')).rejects.toThrow(/Only one runs at a time/);
+    w.revive();
+    await expect(run(w.ctx(), w.plan(), 'Ravi')).rejects.toThrow(/stopped half way/);
+    await finish(w.ctx(), { approvedBy: 'Ravi' });
+    await expect(run(w.ctx(), w.plan(), 'Ravi')).rejects.toThrow(/another release after this plan/);
+  });
+  it('refuses other images, and a plan with problems', async () => {
+    world();
+    await expect(run(w.ctx(), w.plan({ images: { ...NEW, api: { ...NEW.api, id: 'sha256:other' } } }), 'Maya')).rejects.toThrow(/not there any more/);
+    await expect(run(w.ctx(), w.plan({ problems: ['x'] }), 'Maya')).rejects.toThrow(/not ready/);
+    expect(w.log).toEqual([]);
+  });
+});
+
+describe('going back by choice', () => {
+  const two = async (more) => {
+    world();
+    const ids = [(await run(w.ctx(), w.plan(), 'Maya')).id];
+    w.time += 60000;
+    const previous = { release: ids[0], images: NEW };
+    ids.push((await run(w.ctx(), w.plan({ commits: { api: LATER.api.commit, site: LATER.site.commit }, images: LATER, previous, turn: 1, ...more }), 'Maya')).id);
+    w.time += 60000;
+    w.log.length = 0;
+    return ids;
+  };
+  it('runs the pair before it, without the database and without building', async () => {
+    const [first] = await two();
+    expect(await back(w.ctx(), {})).toBeNull();
+    expect(w.log).toEqual([]);
+    const r = await back(w.ctx(), { approvedBy: 'Maya' });
+    expect(r).toMatchObject({ kind: 'back', state: 'good', images: NEW });
+    expect(w.log.filter((l) => l.startsWith('task'))).toEqual([]);
+    expect(runs()).toEqual(PAIR(NEW));
+    await expect(back(w.ctx(), { to: first, approvedBy: 'Maya' })).rejects.toThrow(/is what runs now/);
+    await expect(back(w.ctx(), { to: 'made-up', approvedBy: 'Maya' })).rejects.toThrow(/no such release/);
+  });
+  it('over a release that is not safe to go back over: only with the name of who decided', async () => {
+    await two({ back: UNSAFE });
+    await expect(back(w.ctx(), { approvedBy: 'Maya' })).rejects.toThrow(/not safe.*the founder decides/);
+    expect(w.log).toEqual([]);
+    const r = await back(w.ctx(), { approvedBy: 'Maya', decidedBy: 'the founder' });
+    expect(r).toMatchObject({ state: 'good', said: { decidedBy: 'the founder' } });
+  });
+});
+
+describe('a target', () => {
+  it('has every method, on this Mac too, and changes nothing without an approval', async () => {
+    world();
+    expect(METHODS.filter((m) => typeof w.target[m] !== 'function')).toEqual([]);
+    const fs = require('fs'); const os = require('os'); const path = require('path');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'koott-target-'));
+    fs.writeFileSync(path.join(dir, 's.json'), JSON.stringify({ name: 'x', network: 'x', folder: dir, ports: {}, env: { api: {}, site: {}, jobs: {} } }));
+    const local = openTarget('local', { stack: path.join(dir, 's.json') });
+    fs.rmSync(dir, { recursive: true });
+    expect(METHODS.filter((m) => typeof local[m] !== 'function')).toEqual([]);
+    const looks = lookOnly(w.target);
+    await expect(looks.start('api')).rejects.toThrow(/Nobody has approved/);
+    await expect(looks.stop('api')).rejects.toThrow(/Nobody has approved/);
+    await expect(looks.task(OLD.api, ['node', 'scripts/migrate.js'])).rejects.toThrow(/Nobody has approved/);
+    await looks.task(OLD.api, ['node', 'scripts/migrate.js', '--status']);
+  });
+  it('is only the one that the call names', () => {
+    world();
+    expect(() => openTarget(undefined)).toThrow(/Say which environment/);
+    expect(() => openTarget('demo')).toThrow(/Say which environment/);
+  });
+});

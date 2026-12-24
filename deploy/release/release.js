@@ -1,0 +1,377 @@
+#!/usr/bin/env node
+/**
+ * One release of koott-b and koott-f together (story 9.2; README.md says it at length).
+ *
+ *   node deploy/release/release.js plan   --target local|staging|production --api <commit> --site <commit>
+ *                                         [--not-on-staging <reason>]
+ *   node deploy/release/release.js build  --target … --plan <file>
+ *   node deploy/release/release.js run    --target … --plan <file> --approved-by <name>
+ *   node deploy/release/release.js back   --target … [--to <release>] --approved-by <name> [--decided-by <name>]
+ *   node deploy/release/release.js finish --target … --approved-by <name> [--undo]
+ *
+ *   --api-repo, --site-repo   the two checkouts, with their history (this folder; ../koott-f)
+ *   --out <folder>            where plan writes plan.json and page.md (deploy/release/.out)
+ *   --stack <file>            local only: the containers to release into (targets/local.js)
+ *
+ * plan and build change nothing in the environment. run, back and finish ask nothing: the approval is
+ * the name in that call, and nothing waits for an answer after it.
+ *
+ * Exit 0: good. 1: refused, nothing was changed. 2: the previous version runs. 3: somebody has to
+ * decide or act, and the last lines say who.
+ */
+const fs = require('fs');
+const path = require('path');
+const { execFileSync } = require('child_process');
+const { parseArgs } = require('util');
+const names = require('./names');
+const notesOf = require('./notes');
+const settingsOf = require('./settings');
+const env = require('../../config/env');
+const { records: openRecords, mask, Refused, Lost } = require('./record');
+const { createSteps, FINISHED } = require('./steps');
+const { openTarget } = require('./targets');
+
+const ROOT = path.resolve(__dirname, '../..');
+const KEEP = 5;
+const MIGRATIONS = 'supabase/migrations/';
+
+// ── The two repositories ─────────────────────────────────────────────────────────
+function gitOf(repo) {
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', maxBuffer: 1e8, stdio: ['ignore', 'pipe', 'pipe'] });
+  const lines = (...args) => git(...args).split('\n').filter(Boolean);
+  const holds = (older, newer) => { try { git('merge-base', '--is-ancestor', older, newer); return true; } catch (_) { return false; } };
+  return {
+    /** The whole name, or null. Never a branch or a tag: those can move between the plan and the build. */
+    commit(name) { if (!/^[0-9a-f]{7,40}$/.test(name || '')) return null; try { return git('rev-parse', '--verify', '--quiet', `${name}^{commit}`).trim(); } catch (_) { return null; } },
+    subject: (commit) => git('log', '-1', '--format=%s', commit).trim(),
+    holds,
+    files: (commit, folder) => lines('ls-tree', '-r', '--name-only', commit, folder),
+    read: (commit, file) => git('show', `${commit}:${file}`),
+    changed: (a, b, ...more) => lines('diff', '--name-only', a, b, ...more),
+  };
+}
+
+// ── What is there now ────────────────────────────────────────────────────────────
+/** What the last release left: { release, images } | null, and why the pair is stopped when it is. */
+async function whatRuns(target, records) {
+  const history = (await records.history()).filter((r) => FINISHED.includes(r.state));
+  const last = history[0];
+  if (!last || last.state === 'nothing runs') return { previous: null, history };
+  if (last.state === 'waiting for a decision') return { previous: last.previous, stopped: last, history };
+  const problems = [];
+  for (const app of ['api', 'site', 'jobs']) {
+    const found = await target.running(app);
+    const wanted = app === 'site' ? last.runningNow.site : last.runningNow.api;
+    if (!found || !found.alive) problems.push(`Now, before the release, nothing runs as ${app}. Going back would not lead to a working version. Somebody has to look first.`);
+    else if (found.id !== wanted.id) problems.push(`What runs as ${app} is not what the last release started. Somebody changed it by hand.`);
+  }
+  return { previous: { release: last.id, images: last.runningNow }, history, problems };
+}
+
+async function nobodyElse(records) {
+  const open = await records.unfinished();
+  if (!open) return;
+  throw new Refused(open.alive
+    ? `The release ${open.id} is running. Only one runs at a time.`
+    : `The release ${open.id} stopped half way. First end it: release.js finish, or finish --undo.`);
+}
+
+/** Names that are missing or wrong, in words, for both apps. Never a value. */
+async function settingProblems(target, siteRepo) {
+  const [api, site] = [await target.settings('api'), await target.settings('site')];
+  const say = (app, found) => found.map((p) => `Setting ${p.name} of ${app}: ${p.problem}.`);
+  if (target.environment === 'local') return { api, site, problems: say('koott-b', env.check(api)), notices: [] };
+  const list = await import(require('url').pathToFileURL(path.join(siteRepo, 'deploy/release/settings.mjs')));
+  return {
+    api, site, notices: settingsOf.notices(target.environment, api).map((n) => n.notice),
+    problems: [
+      ...say('koott-b', settingsOf.problems(target.environment, api)), ...say('the site', list.problems(target.environment, 'run', site)),
+      ...say('the site', settingsOf.pairProblems(api, list.SETTINGS.filter((s) => s.when === 'run'), site)),
+    ],
+  };
+}
+
+// ── plan ─────────────────────────────────────────────────────────────────────────
+/** Steps 1 and 2. Reads everything, changes nothing, and names all that is missing at once. */
+async function plan({ target, records, apiRepo, siteRepo, api, site, notOnStaging }) {
+  await nobodyElse(records);
+  const missing = await target.ready();
+  if (missing.length) return { problems: missing }; // nothing more can be asked
+  const problems = [];
+  const git = { api: gitOf(apiRepo), site: gitOf(siteRepo) };
+  const commits = {};
+  const said = {};
+  for (const [app, given, repo] of [['api', api, 'koott-b'], ['site', site, 'koott-f']]) {
+    const commit = git[app].commit(given);
+    if (!commit) { problems.push(`There is no commit ${mask(given || '(none given)')} in ${repo}. Give 7 or more characters of a commit's own name.`); continue; }
+    commits[app] = commit;
+    if (!git[app].holds(commit, target.branch)) problems.push(`The commit ${commit.slice(0, 7)} of ${repo} is not on the release branch ${target.branch}.`);
+    const checks = await target.checks(app, commit);
+    said[app] = checks.said;
+    if (checks.ok === false) problems.push(`The checks of ${commit.slice(0, 7)} in ${repo} are not green: ${checks.said}.`);
+  }
+  const { previous, stopped, problems: hand = [] } = await whatRuns(target, records);
+  problems.push(...hand);
+  const settings = await settingProblems(target, siteRepo);
+  problems.push(...settings.problems);
+  if (!commits.api || !commits.site) return { problems };
+
+  if (target.environment === 'production') {
+    const passed = (await openRecords(target.stagingStore).history()).some((r) => r.kind === 'release' && r.state === 'good' && r.images.api.commit === commits.api && r.images.site.commit === commits.site);
+    if (!passed && !notOnStaging) problems.push('These two commits never passed together on staging. To release them all the same, say why: --not-on-staging "<reason>".');
+    if (passed) said.staging = 'both passed together on staging';
+    else if (notOnStaging) said.staging = `NOT tried on staging. The reason given: ${notOnStaging}`;
+  }
+
+  // The database changes. Without a koott-b that ran here before, nothing can be asked inside the network.
+  const sql = git.api.files(commits.api, MIGRATIONS).filter((f) => f.endsWith('.sql'));
+  let applied = null;
+  if (previous) {
+    const { out } = await target.task(previous.images.api, ['node', 'scripts/migrate.js', '--status', ...(target.environment === 'production' ? ['--allow-production'] : [])]);
+    const rows = [...out.matchAll(/^(?:applied|replaced|CHANGED|MISSING)\s+(\S+\.sql)/gm)].map((m) => m[1]);
+    if (/^\d+ recorded, \d+ pending/m.test(out)) applied = new Set(rows);
+    else problems.push('The database did not say which changes it has.');
+  }
+  const waiting = sql.filter((f) => !applied || !applied.has(path.basename(f))).map((f) => ({ name: path.basename(f, '.sql'), sql: git.api.read(commits.api, f) }));
+
+  // The notes: those added since the version that runs, and those that name a waiting change.
+  const files = git.api.files(commits.api, notesOf.FOLDER).filter((f) => f.endsWith('.json'));
+  const from = previous && git.api.commit(previous.images.api.commit);
+  if (previous && !from) problems.push('The commit that runs now is not in this copy of koott-b, so nobody can say what changed since. Fetch the whole history.');
+  const added = from ? git.api.changed(from, commits.api, '--diff-filter=AM', '--', notesOf.FOLDER) : files;
+  const every = files.map((file) => {
+    let note;
+    try { note = JSON.parse(git.api.read(commits.api, file)); } catch (_) { problems.push(`The note ${path.basename(file)} is not JSON.`); note = null; }
+    return { file: path.basename(file), path: file, note };
+  }).filter((n) => n.note);
+  const named = new Set(every.flatMap((n) => n.note.migrations || []));
+  const inForce = every.filter((n) => added.includes(n.path) || (n.note.migrations || []).some((m) => waiting.some((w) => w.name === m)));
+  // An old note that was only corrected does not speak for a new change.
+  if (from && !git.api.changed(from, commits.api, '--diff-filter=A', '--', notesOf.FOLDER).length && git.api.changed(from, commits.api).some(notesOf.runs)) {
+    problems.push('koott-b changed and nobody wrote a note about it. Add one in deploy/release/notes that says "stop old first" or "may run side by side".');
+  }
+  const meaning = notesOf.together(inForce, { waiting, named });
+  problems.push(...meaning.problems);
+  for (const { note } of inForce) {
+    const needs = note.site?.needs;
+    if (needs && !git.site.holds(needs, commits.site)) problems.push(`${note.story}: the site's commit ${commits.site.slice(0, 7)} does not hold ${needs.slice(0, 7)}, which this koott-b needs.`);
+    for (const name of note.settings || []) {
+      const [where, key, values] = name.startsWith('site:') ? ['the site', name.slice(5), settings.site] : ['koott-b', name, settings.api];
+      if (!String(values[key] || '').trim()) problems.push(`Setting ${key} of ${where} must be set first (${note.story}).`);
+    }
+  }
+  if (target.overlaps && meaning.stopOldFirst) problems.push('This release must stop the old version first, and this way of releasing lets old and new run together.');
+  if (waiting.length && await target.copyRuns()) {
+    const { GROUPS } = require('../../scripts/production-upgrade/answers');
+    const { copiedTables } = require('../../scripts/production-upgrade/check');
+    notesOf.unansweredForTheCopy(waiting, { copied: copiedTables(), answers: GROUPS })
+      .forEach((what) => problems.push(`The database copy is running, and ${what}. Story 2.4's list has no answer for that, so it could stop the copy or the way back.`));
+  }
+
+  const running = { api: previous && await target.runningSettings('api'), site: previous && await target.runningSettings('site') };
+  const differ = ['api', 'site'].flatMap((app) => (running[app] ? settingsOf.differences(running[app], settings[app]).map((d) => ({ ...d, app })) : []));
+  return {
+    problems: [...new Set(problems)],
+    environment: target.environment,
+    commits,
+    subjects: { api: git.api.subject(commits.api), site: git.site.subject(commits.site) },
+    said,
+    previous,
+    turn: (await records.lastTurn()).n,
+    migrations: waiting.map((m) => m.name),
+    unknownDatabase: !applied,
+    ask: notesOf.newThing(waiting),
+    // The very first time there is no API yet that a site could ask.
+    order: previous && !stopped ? meaning.order : 'api first',
+    pause: meaning.pause,
+    stopOldFirst: meaning.stopOldFirst,
+    // What was not safe to go back over stays so until a release is good.
+    back: meaning.back.safe && stopped ? stopped.back : meaning.back,
+    notes: inForce.map((n) => n.note),
+    differ,
+    notices: settings.notices,
+  };
+}
+
+/** The page a person approves, in Markdown and in plain words. */
+function page(p) {
+  if (p.problems.length) return ['# This release cannot go out', '', 'Nothing was changed. What is missing:', '', ...p.problems.map((x) => `- ${x}`), ''].join('\n');
+  const list = (title, items) => (items.length ? ['', `## ${title}`, '', ...items.map((x) => `- ${x}`)] : []);
+  const was = (app) => (p.previous ? p.previous.images[app].commit.slice(0, 7) : 'nothing');
+  return [
+    `# Release to ${p.environment}`, '',
+    '| | Runs now | Will run | Last change |', '|---|---|---|---|',
+    `| koott-b (API and jobs) | ${was('api')} | ${p.commits.api.slice(0, 7)} | ${p.subjects.api.replace(/\|/g, '/')} |`,
+    `| koott-f (site) | ${was('site')} | ${p.commits.site.slice(0, 7)} | ${p.subjects.site.replace(/\|/g, '/')} |`,
+    ...list('Before you approve', [...new Set([
+      ...p.notes.flatMap((n) => n.before || []), ...p.notices,
+      ...(p.stopOldFirst ? ['No refunds by hand from the approval until the release has ended.'] : []),
+    ])]),
+    ...list('What happens after your approval', [
+      'Nothing more is asked. Bookings are paused for a short time, most often under a minute. The site stays open for reading, but for a few seconds while it changes itself.',
+      p.stopOldFirst ? 'The old API and the old jobs stop completely before the new ones start. For this release that is a must: old and new together could sell one time twice.' : 'The old API and the old jobs stop before the new ones start.',
+      ...(p.pause ? ['The old API stops already before the database is changed, so the pause is longer than usual.'] : []),
+      p.order === 'site first' ? 'The site changes first, then the API.' : 'The API changes first, then the site.',
+      p.back.safe ? (p.previous ? 'If something is wrong, the versions that run now are put back without anybody acting, within 5 minutes.' : 'There is no version before this one. If something is wrong, everything is stopped.')
+        : `If something is wrong after the new API has started, it does NOT go back by itself. Bookings stay paused, and ${p.back.decides} decides. Why: ${p.back.why}`,
+      'A change to the database is never taken back.',
+    ]),
+    ...list('Changes to the database', p.unknownDatabase ? [`This is the first release here, so it is not known which of the ${p.migrations.length} changes the database has. It takes those that are missing.`] : p.migrations.length ? p.migrations : ['None.']),
+    ...list('Settings that differ from the running version', p.differ.map((d) => `${d.name} (${d.app === 'site' ? 'site' : 'koott-b'}): ${d.change}${d.from !== undefined || d.to !== undefined ? `, from "${d.from || 'not set'}" to "${d.to || 'not set'}"` : ''}`)),
+    ...list('What the changes need', p.notes.map((n) => `${n.story}: ${n.why}`)),
+    ...list('Afterwards, by a person', [...new Set(p.notes.flatMap((n) => n.after || []))]),
+    ...list('Checked', [`koott-b: ${p.said.api}`, `koott-f: ${p.said.site}`, ...(p.said.staging ? [p.said.staging] : [])]), '',
+  ].join('\n');
+}
+
+// ── build, run, back, finish ─────────────────────────────────────────────────────
+async function build({ target, plan: p }) {
+  const images = {};
+  for (const app of ['api', 'site']) images[app] = { ...(await target.build(app, p.commits[app])), commit: p.commits[app] };
+  return { ...p, images };
+}
+
+function newRelease(p, { kind, approvedBy, now }) {
+  const at = new Date(now()).toISOString();
+  return {
+    id: `${at.slice(0, 19).replace(/[-:]/g, '').replace('T', '-')}-${p.images.api.commit.slice(0, 7)}-${p.images.site.commit.slice(0, 7)}`,
+    kind, environment: p.environment, approvedBy, startedAt: at, state: 'running', images: p.images, previous: p.previous, migrations: p.migrations || [], ask: p.ask || null,
+    order: p.order || 'api first', pause: Boolean(p.pause), back: p.back, said: p.said, steps: [],
+  };
+}
+
+async function hasImages(target, images) {
+  for (const app of ['api', 'site']) if ((await target.imageId(images[app].ref)) !== images[app].id) throw new Refused(`The image of ${app} is not there any more, or is not the one that was built.`);
+}
+
+async function begin(ctx, r, turnNumber) {
+  const { target, records, say, now, sleep } = ctx;
+  await records.save(r).catch((err) => { throw new Refused(`The record cannot be written, so nothing was begun: ${err.message}`); });
+  const turn = await records.take(r.id, turnNumber);
+  say(`Release ${r.id}, approved by ${r.approvedBy}`);
+  return createSteps({ target, records, turn, say, now, sleep }).run(r);
+}
+
+async function run(ctx, p, approvedBy) {
+  const { target, records, now, siteRepo } = ctx;
+  if (p.environment !== target.environment) throw new Refused(`This plan is for ${p.environment}, not for ${target.environment}.`);
+  if (p.problems.length || !p.images) throw new Refused('This plan is not ready to run: it has problems, or its images were not built.');
+  await nobodyElse(records);
+  if ((await records.lastTurn()).n !== p.turn) throw new Refused('There was another release after this plan was made. Make a new plan, so that what you approve is what happens.');
+  for (const app of ['api', 'site']) if (p.images[app].commit !== p.commits[app]) throw new Refused('The images are not of the commits of this plan.');
+  await hasImages(target, p.images);
+  if (p.previous) await hasImages(target, p.previous.images);
+  const wrong = [...(await target.ready()), ...((await whatRuns(target, records)).problems || []), ...(await settingProblems(target, siteRepo)).problems];
+  if (wrong.length) throw new Refused(`Something changed since the plan:\n${wrong.map((w) => `- ${w}`).join('\n')}`);
+  return begin(ctx, newRelease(p, { kind: 'release', approvedBy, now }), p.turn);
+}
+
+const samePair = (a, b) => Boolean(a && b) && a.api.id === b.api.id && a.site.id === b.site.id;
+
+/** Runs a pair that was good before. Without a name of who approves it only says what it would do. */
+async function back(ctx, { to, approvedBy, decidedBy }) {
+  const { target, records, say, now } = ctx;
+  await nobodyElse(records);
+  const missing = await target.ready();
+  if (missing.length) throw new Refused(missing.join('\n'));
+  const { previous: current, stopped, history, problems = [] } = await whatRuns(target, records);
+  if (problems.length) throw new Refused(problems.join('\n'));
+  const good = history.filter((r) => r.kind === 'release' && r.state === 'good')
+    .filter((r, i, all) => all.findIndex((x) => samePair(x.images, r.images)) === i).slice(0, KEEP);
+  const at = stopped ? -1 : good.findIndex((r) => samePair(r.images, current?.images));
+  const wanted = to ? good.findIndex((r) => r.id === to) : at + 1;
+  const chosen = good[wanted];
+  if (!chosen) throw new Refused(`There is no such release to go back to. These can be chosen: ${good.filter((_, i) => i !== at).map((r) => r.id).join(', ') || 'none'}.`);
+  if (wanted === at) throw new Refused(`${chosen.id} is what runs now.`);
+  await hasImages(target, chosen.images);
+  const over = [...(stopped ? [stopped] : []), ...good.slice(Math.max(at, 0), Math.max(wanted, 0))].filter((r) => !r.back.safe);
+  if (over.length && !decidedBy) throw new Refused(`Going back over ${over.map((r) => r.id).join(', ')} is not safe: ${over.map((r) => r.back.why).join(' ')} ${[...new Set(over.map((r) => r.back.decides))].join(' and ')} decides. Whoever decided is named with --decided-by.`);
+  say(`Back to ${chosen.id}: koott-b ${chosen.images.api.commit.slice(0, 7)}, koott-f ${chosen.images.site.commit.slice(0, 7)}. Nothing is built, and the database stays as it is.`);
+  if (!approvedBy) { say('Nothing was changed. To do it: the same command with --approved-by <name>.'); return null; }
+  const p = {
+    environment: target.environment, images: chosen.images, said: decidedBy ? { decidedBy } : {},
+    previous: stopped ? null : current, back: { safe: true },
+  };
+  // From a stopped pair there is nothing safe to return to: if this fails too, all stays stopped.
+  return begin(ctx, newRelease(p, { kind: 'back', approvedBy, now }), (await records.lastTurn()).n);
+}
+
+async function finish(ctx, { approvedBy, undo }) {
+  const { target, records, say, now, sleep } = ctx;
+  const missing = await target.ready();
+  if (missing.length) throw new Refused(missing.join('\n'));
+  const open = await records.unfinished();
+  if (!open) { say('Every release here has ended. There is nothing to finish.'); return null; }
+  if (open.alive) throw new Refused(`The release ${open.id} may still be running: it gave a sign of life less than two minutes ago.`);
+  const r = await records.release(open.id);
+  const turn = await records.take(open.id, open.turn);
+  r.finishedBy = [...(r.finishedBy || []), approvedBy];
+  say(`The release ${r.id} stopped at: ${r.step || 'its beginning'}. ${undo ? 'It is undone.' : 'It goes on from there.'}`);
+  return createSteps({ target, records, turn, say, now, sleep }).run(r, { undo: undo && `undone by ${approvedBy}` });
+}
+
+/** The last lines, and the exit code. */
+function ending(r) {
+  if (!r) return { code: 0, lines: [] };
+  const pause = r.pauseSeconds === undefined ? '' : ` Bookings were paused for ${r.pauseSeconds} s.`;
+  switch (r.state) {
+    case 'good': return { code: 0, lines: [`Good. koott-b ${r.images.api.commit.slice(0, 7)} and koott-f ${r.images.site.commit.slice(0, 7)} run.${pause}`] };
+    case 'not changed': return { code: 2, lines: [`Not released: ${r.reason}. The old version ran all the time.`] };
+    case 'went back': return { code: 2, lines: [`Went back: ${r.reason}. The previous three run again, ${r.backSeconds} s after it was noticed.`] };
+    case 'waiting for a decision': return { code: 3, lines: [`Stopped: ${r.reason}.`, `BOOKINGS ARE PAUSED. Going back is not safe: ${r.back.why}`, `${r.back.decides} decides: either a corrected release (plan, build, run), or back with --decided-by.`] };
+    case 'nothing runs': return { code: 3, lines: [`Stopped: ${r.reason}. There was no version before this one, so nothing runs.`] };
+    default: return { code: 3, lines: [`KOOTT MAY BE CLOSED. ${r.reason}. Going back failed too: ${r.backFailed}.`, 'Look at it, then: release.js finish.'] };
+  }
+}
+
+async function main(argv, { say = (line) => console.log(mask(line)), open = openTarget, now = Date.now, sleep } = {}) {
+  const text = { type: 'string' };
+  try {
+    const { values: v, positionals: [what, ...more] } = parseArgs({ args: argv, allowPositionals: true, options: {
+      target: text, api: text, site: text, plan: text, to: text, out: text, stack: text, 'approved-by': text, 'decided-by': text, 'not-on-staging': text, 'api-repo': text, 'site-repo': text, undo: { type: 'boolean' },
+    } });
+    if (!['plan', 'build', 'run', 'back', 'finish'].includes(what) || more.length) throw new Refused('Say what to do: plan, build, run, back or finish.');
+    const approvedBy = (v['approved-by'] || '').trim();
+    if (['run', 'finish'].includes(what) && !approvedBy) throw new Refused('Say who approved it: --approved-by <name>.');
+    const apiRepo = path.resolve(v['api-repo'] || ROOT);
+    const siteRepo = path.resolve(v['site-repo'] || path.join(ROOT, '../koott-f'));
+    const target = open(v.target, { approvedBy: ['run', 'back', 'finish'].includes(what) ? approvedBy : '', stack: v.stack, apiRepo, siteRepo });
+    const ctx = { target, records: openRecords(target.store, { now }), say, now, sleep, apiRepo, siteRepo };
+
+    if (what === 'plan') {
+      const p = await plan({ ...ctx, api: v.api, site: v.site, notOnStaging: v['not-on-staging'] });
+      const out = path.resolve(v.out || path.join(__dirname, '.out'));
+      fs.mkdirSync(out, { recursive: true });
+      const written = mask(page(p));
+      fs.writeFileSync(path.join(out, 'page.md'), written);
+      fs.writeFileSync(path.join(out, 'plan.json'), JSON.stringify(p, null, 2));
+      say(written);
+      return p.problems.length ? 1 : 0;
+    }
+    if (what === 'build' || what === 'run') {
+      if (!v.plan) throw new Refused('Say which plan: --plan <file>.');
+      const p = JSON.parse(fs.readFileSync(v.plan, 'utf8'));
+      if (what === 'build') {
+        if (p.problems.length || p.environment !== target.environment) throw new Refused('This plan is not ready, or is for another environment.');
+        const built = await build({ target, plan: p });
+        fs.writeFileSync(v.plan, JSON.stringify(built, null, 2));
+        say(`Built. koott-b: ${built.images.api.id}. koott-f: ${built.images.site.id}.`);
+        return 0;
+      }
+      const { code, lines } = ending(await run(ctx, p, approvedBy));
+      lines.forEach((l) => say(l));
+      return code;
+    }
+    const { code, lines } = ending(what === 'back' ? await back(ctx, { to: v.to, approvedBy, decidedBy: v['decided-by'] }) : await finish(ctx, { approvedBy, undo: v.undo }));
+    lines.forEach((l) => say(l));
+    return code;
+  } catch (err) {
+    if (err instanceof Lost) { say(err.message); return 3; }
+    say(err instanceof Refused || err.code?.startsWith?.('ERR_PARSE_ARGS') ? err.message : `It stopped: ${err.stack}`);
+    return 1;
+  }
+}
+
+if (require.main === module) main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
+
+module.exports = { main, plan, page, run, back, finish, ending };
