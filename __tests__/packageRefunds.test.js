@@ -84,6 +84,7 @@ const session = (sid) => fake.rows('sessions').find((s) => s.id === sid);
 const cancel = (sid) => asClient(request(app).put(`/api/clients/sessions/${sid}/cancel`)).send({});
 const staffCancel = (sid) => asAdmin(request(app).patch(`/api/admin/sessions/${sid}/cancel-refund`)).send({});
 const left = async () => (await asClient(request(app).get('/api/clients/packages'))).body.data.clientPackages[0].remaining_sessions_for_booking;
+const nextNumber = async () => (await asClient(request(app).get('/api/clients/packages'))).body.data.clientPackages[0].next_session_number;
 const update = (table, rid, values) => require('../config/supabase').supabaseAdmin.from(table).update(values).eq('id', rid);
 /** What the site is told before the client confirms. */
 const told = async (sid) => (await asClient(request(app).get(`/api/clients/sessions/${sid}/refund`))).body.data?.refund;
@@ -286,10 +287,17 @@ describe('criterion 4: refunded or bookable, not both', () => {
     seed();
     await cancel(A2);
     await reject(requests()[0].id);
-    expect(await left()).toBe(1);
+    expect([await left(), await nextNumber()]).toEqual([1, 2]);
     expect((await next()).status).toBe(200);
     expect(fake.rows('sessions').at(-1)).toMatchObject({ package_group_id: PURCHASE, package_session_number: 2, status: 'booked' });
-    expect(await left()).toBe(0);
+    expect([await left(), await nextNumber()]).toEqual([0, null]);
+  });
+  it('an older session that names no purchase: no number is told', async () => {
+    seed();
+    await cancel(A2);
+    await reject(requests()[0].id);
+    await update('sessions', A1, { package_group_id: null, package_session_number: null });
+    expect([await left(), await nextNumber()]).toEqual([1, null]);
   });
   it('`give_back`: it can be booked again', async () => {
     process.env.PACKAGE_SESSION_REFUND = 'give_back';

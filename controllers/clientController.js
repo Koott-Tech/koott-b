@@ -3390,7 +3390,7 @@ const getClientPackages = async (req, res) => {
     // It throws when they cannot be read: no counts and no length without them.
     const allPackageSessionsForCount = await require('../utils/fetchAll').fetchAll(() => supabaseAdmin
       .from('sessions')
-      .select('id, package_id, package_group_id, status, package_cancel_rule, session_type, scheduled_date, scheduled_time')
+      .select('id, package_id, package_group_id, status, package_cancel_rule, session_type, scheduled_date, scheduled_time, package_session_number')
       .eq('client_id', clientId)
       .not('package_id', 'is', null)
       .order('id'));
@@ -3400,9 +3400,10 @@ const getClientPackages = async (req, res) => {
     // grouping existed) still count against the oldest purchase of their plan.
     // A cancelled session whose refund is open or sent is `lost`: not to be booked again (story 5.8).
     const { withPlaces, OFF } = require('../utils/packageRefunds');
-    const nothing = () => ({ completed: 0, booked: 0, lost: 0 });
+    const nothing = () => ({ completed: 0, booked: 0, lost: 0, sessions: [] });
     const tally = (map, key, session) => {
       map[key] = map[key] || nothing();
+      map[key].sessions.push(session);
       if (session.status === 'completed') map[key].completed += 1;
       else if (session.uses_place) map[key][[...OFF, 'refunded'].includes(session.status) ? 'lost' : 'booked'] += 1;
     };
@@ -3505,6 +3506,9 @@ const getClientPackages = async (req, res) => {
           sessionsOf(pkg, [...allPackageSessionsForCount, ...(looseSessions || [])])),
         completed_sessions: completedSessions,
         remaining_sessions: remainingSessionsForDisplay, // For display: sessions left to complete
+        // The number the next booking gets: the lowest free one, not "how many so far, and one more". Null when
+        // nothing is left, for a single session or a plan, and beside older sessions that name no purchase.
+        next_session_number: remainingSessionsForBooking > 0 && totalSessions > 1 && !planId && !legacy.sessions.length ? freeNumber(own.sessions, totalSessions) : null,
         remaining_sessions_for_booking: remainingSessionsForBooking, // For booking logic: sessions left to book (calculated from completed + booked)
         status: remainingSessionsForDisplay === 0 ? 'completed' : (pkg.status || 'active'),
         currency: pkg.currency || 'INR', // Default to INR (can be enhanced to fetch from payment later)

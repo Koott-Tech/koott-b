@@ -225,7 +225,7 @@ describe('the client books a place that staff gave back, in a package booked all
 
   it('free, in its group, with the number that was free, and the account shows none left', async () => {
     seedPack();
-    expect((await packages())[0]).toMatchObject({ remaining_sessions_for_booking: 1, completed_sessions: 2, session_minutes: 50 });
+    expect((await packages())[0]).toMatchObject({ remaining_sessions_for_booking: 1, next_session_number: 2, completed_sessions: 2, session_minutes: 50 });
     const res = await again(day(6), '15:00', { psychologist_id: T2 });
     await settle();
     expect([res.status, res.body.data?.packageInfo]).toEqual([200, { totalSessions: 3, completedSessions: 2, remainingSessions: 0 }]);
