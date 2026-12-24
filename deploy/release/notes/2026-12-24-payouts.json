@@ -1,0 +1,20 @@
+{
+  "story": "Payouts to therapists (5.5)",
+  "why": "The older site sends a receipt before the payout is marked as paid, leaves out no-shows, and can send a part of a price as the whole. So the site has to be new before the API is.",
+  "migrations": [
+    "0061_settle_therapist_payout"
+  ],
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "site": {
+    "needs": "c58963cc",
+    "order": "site first"
+  },
+  "before": [
+    "Finance makes no payout until the release has ended."
+  ],
+  "after": [
+    "Finance and staff close or reload every page of the site that was open. An old page can still save a session without its way of payment.",
+    "Before the first payout, finance signs off the list of scripts/finance-check/amounts-too-high.sql."
+  ]
+}

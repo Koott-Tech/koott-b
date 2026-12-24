@@ -1,0 +1,9 @@
+{
+  "story": "WhatsApp messages are written down (7.1)",
+  "why": "Without this change a job fails every 5 minutes, and a client can get one message twice.",
+  "migrations": [
+    "0073_whatsapp_messages"
+  ],
+  "swap": "may run side by side",
+  "backIsSafe": true
+}

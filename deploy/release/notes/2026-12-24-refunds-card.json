@@ -1,0 +1,11 @@
+{
+  "story": "Refunds that are being checked (5.8)",
+  "why": "Clients are told that a refund is being checked. A site without the new card would tell them that they have no refund at all. koott-b ee578e5 and e36e0e1 go out only with it.",
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "site": {
+    "needs": null,
+    "needsWhy": "It is the commit of koott-f that adds the \"being checked\" card to Refunds. Write it here when it is there.",
+    "order": "together"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "story": "The job form, and one salary line per person (5.6)",
+  "why": "Without this change no job can be saved.",
+  "migrations": [
+    "0075_job_form_and_salary_person_rule"
+  ],
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "before": [
+    "No two people on the salary list share an employee number. If two do, the change stops and names the number."
+  ]
+}

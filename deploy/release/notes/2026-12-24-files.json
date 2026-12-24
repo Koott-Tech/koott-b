@@ -1,0 +1,9 @@
+{
+  "story": "Files in two places (3.1)",
+  "why": "A list of files that are missing in one of the two stores. Nothing uses it until STORAGE_MODE is switched.",
+  "migrations": [
+    "0072_file_repairs"
+  ],
+  "swap": "may run side by side",
+  "backIsSafe": true
+}

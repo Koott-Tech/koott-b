@@ -1,0 +1,12 @@
+{
+  "story": "Changes of the therapist list reach the site (1.2)",
+  "why": "A plain Postgres cannot call the site by itself, so the jobs process does it every 20 seconds.",
+  "migrations": [
+    "0059_listing_changes_outbox"
+  ],
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "after": [
+    "Say where the notice goes: scripts/setListingWebhook.js."
+  ]
+}

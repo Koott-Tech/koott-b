@@ -1,0 +1,17 @@
+{
+  "story": "Daily tools of operations (5.3)",
+  "why": "Without these changes staff can make no booking by hand, no record and no undo, and cannot book the next session of a package without a plan.",
+  "migrations": [
+    "0071_daily_tools",
+    "0079_next_session_without_plan"
+  ],
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "site": {
+    "needs": "f439dda6",
+    "order": "together"
+  },
+  "before": [
+    "Packages whose sessions are in pieces get one group by hand: scripts/count-packages-without-plan.js names them."
+  ]
+}

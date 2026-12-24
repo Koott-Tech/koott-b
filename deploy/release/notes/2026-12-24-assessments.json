@@ -1,0 +1,13 @@
+{
+  "story": "Assessments (5.1)",
+  "why": "Without this change no assessment form is stored.",
+  "migrations": [
+    "0060_assessment_submissions_one_shape"
+  ],
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "oldWorks": "The column that becomes required is filled for every row there is. The version from before the public assessments writes no row here.",
+  "before": [
+    "Before the jobs are switched on (LIVE_JOBS), look at the waiting assessment reports: all of them go to staff at once, also those of tests."
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "story": "The database can take what production holds (2.4)",
+  "why": "Amounts get as many digits as in production. For a moment up to ten tables are locked, so choose a quiet hour. Without 0068 the public list of therapists fails.",
+  "migrations": [
+    "0066_money_as_wide_as_production",
+    "0067_ready_for_production_rows",
+    "0068_psychologists_shown_on_site"
+  ],
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "oldWorks": "0066 only makes amounts wider, so nothing stored changes and the running version reads them as before. 0067 changes nothing but a database that started as production's and is still empty.",
+  "before": [
+    "In a database made from production: these three have run before the copy."
+  ],
+  "after": [
+    "Staff mark every therapist who should be seen: scripts/shown-therapists.js lists them."
+  ]
+}

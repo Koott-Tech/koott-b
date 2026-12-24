@@ -1,0 +1,14 @@
+{
+  "story": "Refunds and bookings are safe against two at once (5.8)",
+  "why": "With the old and the new version running together, two clients can pay for one time, and two sessions can overlap. In a trial that happened in 4 to 11 of 50 tries.",
+  "migrations": [
+    "0063_refund_and_booking_guards"
+  ],
+  "swap": "stop old first",
+  "backIsSafe": false,
+  "backWhy": "The older version does not know a refund whose outcome is unknown. It could send the same refund a second time.",
+  "decides": "the founder",
+  "before": [
+    "Tell operations and finance that no refund is made by hand during the release."
+  ]
+}

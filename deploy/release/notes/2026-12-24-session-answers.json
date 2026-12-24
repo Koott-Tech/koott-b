@@ -1,0 +1,20 @@
+{
+  "story": "Answers after a session, and the therapists' sheets (5.2)",
+  "why": "The new form for completing a session needs its columns.",
+  "migrations": [
+    "0070_session_answers_and_therapist_sheets"
+  ],
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "site": {
+    "needs": "085fb58c",
+    "order": "together"
+  },
+  "before": [
+    "In a database made from production: the upgrade of 2.4 has run first."
+  ],
+  "after": [
+    "Staff look at the sessions that scripts/count-odd-report-headings.js names.",
+    "Writing to the Google Sheets stays off (SHEET_WRITING) until the old site has stopped writing to them."
+  ]
+}

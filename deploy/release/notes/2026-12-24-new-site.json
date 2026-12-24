@@ -1,0 +1,44 @@
+{
+  "story": "The new site and its API (epics 1 to 16)",
+  "why": "The two apps were changed together in many places: the sign-in cookie, private notes and files, enquiries, payments in cash, plans. One without the other signs everybody out, or shows errors. Everybody signs in once more afterwards.",
+  "migrations": [
+    "0038_admin_inbox_seen",
+    "0039_admin_saved_views",
+    "0040_users_last_active_at",
+    "0041_psychologist_slug_seo",
+    "0042_wix_content_backup",
+    "0043_google_oauth_tokens",
+    "0044_slot_locks_columns",
+    "0045_email_verifications_otp_hash",
+    "0046_rls_everywhere_and_function_execute_revoked",
+    "0047_plans",
+    "0048_therapist_voice_expertise_reviews",
+    "0049_pack_validity_gst_booking_for",
+    "0050_blog_topics_job_team_event_registration",
+    "0051_manual_booking_request_key",
+    "0052_coupon_redeem_function",
+    "0053_plan_purchases",
+    "0054_psychologist_qualifications",
+    "0055_more_concerns",
+    "0056_therapist_listing_priority_concerns_kinds_tags",
+    "0057_psychologist_faqs",
+    "0058_psychologist_demo_reviews"
+  ],
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "site": {
+    "needs": "c58963cc",
+    "order": "together"
+  },
+  "before": [
+    "Every therapist and package on sale has a price: scripts/list-missing-prices.js names those without one.",
+    "Coupon codes are in capital letters without spaces around them. Another code stops working.",
+    "The folders for session files and payment proofs are private."
+  ],
+  "after": [
+    "An admin connects the Google accounts for video calls and the calendar again.",
+    "Send one booking to a test address: the email with its picture, the video link and the calendar entry.",
+    "Staff fill in sessions, validity and price of each plan. Until then a plan cannot be bought.",
+    "Never run the seeds with made-up reviews and profiles on production."
+  ]
+}

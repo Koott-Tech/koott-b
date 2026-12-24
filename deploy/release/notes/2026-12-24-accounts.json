@@ -1,0 +1,12 @@
+{
+  "story": "Everyone keeps their account (4.2)",
+  "why": "Without this change a first sign-in with Google fails, and staff cannot change an email address.",
+  "migrations": [
+    "0074_everyone_keeps_their_account"
+  ],
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "before": [
+    "Nobody's Google account may stand on two people. If one does, the change stops and says how many: scripts/google-accounts-count.sql."
+  ]
+}

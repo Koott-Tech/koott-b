@@ -1,0 +1,12 @@
+{
+  "story": "Blog posts keep their ids from the old site (8.2)",
+  "why": "Each post gets an empty column for the id it had on koott.in.",
+  "migrations": [
+    "0062_blog_wix_post_id"
+  ],
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "after": [
+    "Load the content again, then compare the ids: scripts/wix-backup/load.js and check-ids.js."
+  ]
+}
