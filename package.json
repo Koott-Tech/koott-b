@@ -11,6 +11,7 @@
     "dev": "nodemon server.js",
     "env:example": "node scripts/env-example.js",
     "settings": "node deploy/release/settings.js",
+    "release": "node deploy/release/release.js",
     "check:migrations": "node scripts/check-migrations.js",
     "check:production-commits": "node scripts/check-production-commits.js",
     "migrate": "node scripts/migrate.js",
