@@ -161,6 +161,30 @@ describe('the plan', () => {
     expect((await build()).images.api.id).toBe('sha256:api-old');
   });
 
+  it.each([['api', 'koott-b'], ['site', 'koott-f']])('an older commit is going back, not a release (%s)', async (app, name) => {
+    const s = setUp();
+    const newer = s[app].commit();
+    const last = JSON.parse(s.w.files.get('releases/r0'));
+    const older = s.from[app];
+    const nowRuns = (commit) => { const images = { ...last.images, [app]: { ...last.images[app], commit } }; s.w.files.set('releases/r0', JSON.stringify({ ...last, images, runningNow: images })); };
+    nowRuns(newer);
+    expect((await s.ask({ [app]: older })).problems).toEqual([expect.stringMatching(new RegExp(`${older.slice(0, 7)} of ${name} does not hold ${newer.slice(0, 7)}, which runs now.*use \`back\``))]);
+    expect((await s.ask()).problems).toEqual([]); // the same again, for a setting, may go out
+    nowRuns('f'.repeat(40));
+    expect((await s.ask()).problems).toEqual([expect.stringMatching(new RegExp(`of ${name} that runs now \\(fffffff\\) is not in this copy.*Fetch the whole history`))]);
+  });
+
+  it('after a stop the old version cannot come back as a release', async () => {
+    const s = setUp();
+    const last = JSON.parse(s.w.files.get('releases/r0'));
+    const bad = s.api.commit();
+    s.w.files.set('releases/r1', JSON.stringify({ ...last, id: 'r1', state: 'waiting for a decision', images: { ...last.images, api: { ref: 'x/bad', id: 'sha256:bad', commit: bad } }, previous: { release: 'r0', images: last.images }, runningNow: null, back: { safe: false, why: 'It could refund twice.', decides: 'the founder' } }));
+    s.w.procs.length = 0;
+    expect((await s.ask({ api: s.from.api })).problems).toEqual([expect.stringMatching(/does not hold .*which the stopped release brought.*use `back`/)]);
+    s.api.commit();
+    expect((await s.ask()).problems).toEqual([]);
+  });
+
   it('is refused when somebody changed by hand what runs', async () => {
     const s = setUp();
     s.w.procs.find((p) => p.app === 'api').id = 'sha256:other';

@@ -184,7 +184,14 @@ async function plan({ target, records, apiRepo, siteRepo, api, site, notOnStagin
   // The notes: those added since the version that runs, and those that name a waiting change.
   const files = git.api.files(commits.api, notesOf.FOLDER).filter((f) => f.endsWith('.json'));
   const from = previous && git.api.commit(previous.images.api.commit);
-  if (previous && !from) problems.push('The commit that runs now is not in this copy of koott-b, so nobody can say what changed since. Fetch the whole history.');
+  // An older commit would go out as a release with nothing new to say, also over one that is not safe to go
+  // back over. After a stop what counts is the release that stopped: else the old version came back this way.
+  const ran = stopped ? stopped.images : previous?.images;
+  for (const [app, repo] of ran ? [['api', 'koott-b'], ['site', 'koott-f']] : []) {
+    const [is, short] = [git[app].commit(ran[app].commit), ran[app].commit.slice(0, 7)];
+    if (!is || (app === 'api' && !from)) problems.push(`The commit of ${repo} that runs now (${short}) is not in this copy, so nobody can say what changed since. Fetch the whole history.`);
+    else if (!git[app].holds(is, commits[app])) problems.push(`The commit ${commits[app].slice(0, 7)} of ${repo} does not hold ${short}, which ${stopped ? 'the stopped release brought' : 'runs now'}. That would be going back: use \`back\`, which knows what is not safe.`);
+  }
   const added = from ? git.api.changed(from, commits.api, '--diff-filter=AM', '--', notesOf.FOLDER) : files;
   const every = files.map((file) => {
     let note;
