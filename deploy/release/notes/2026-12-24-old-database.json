@@ -1,0 +1,13 @@
+{
+  "story": "The old database is copied into the new one (2.1)",
+  "why": "While the old system leads, only the copy may write in the tables it fills. A copied row gets no value the old system never had: an amount nobody knows stays empty and is never 0. The recent bookings on finance's overview say when the session is and what Koott keeps.",
+  "migrations": [
+    "0077_only_the_copy_writes",
+    "0078_no_made_up_values_for_copied_rows"
+  ],
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "after": [
+    "Only if somebody goes back to a version before this one after the old data has been loaded: finance's overview then shows ₹0 for the refunds of closed months from the old system, and for the shares nobody noted there. Nothing is lost, and the next version shows it right again."
+  ]
+}

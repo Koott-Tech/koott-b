@@ -74,7 +74,7 @@ function newThing(files) {
 
 /**
  * While the database copy runs, a change to a copied table could stop it or the way back, so
- * story 2.4's list (scripts/production-upgrade/answers.js) must have an answer for it.
+ * answers.js or newColumns.js in scripts/production-upgrade must have an answer for it.
  */
 function unansweredForTheCopy(files, { copied, answers }) {
   const known = answers.flatMap((g) => g.differences);

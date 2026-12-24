@@ -8,6 +8,7 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 const { plan, page, run, back, main } = require('../deploy/release/release');
 const notes = require('../deploy/release/notes');
+const { NEW_COLUMNS } = require('../scripts/production-upgrade/newColumns');
 const { mask, masked, fileStore, records, Refused } = require('../deploy/release/record');
 const { createWorld, NEW } = require('./support/releaseWorld.cjs');
 
@@ -120,6 +121,8 @@ describe('the plan', () => {
     expect((await s.ask()).problems).toEqual([]);
     s.w.target.copyRuns = async () => true;
     expect((await s.ask()).problems).toEqual([expect.stringMatching(/copy is running, and 0002_more changes sessions.brand_new/)]);
+    // A column koott-b's newColumns.js has an answer for is none of its problems.
+    expect(notes.unansweredForTheCopy([{ name: 'x', sql: 'alter table public.clients add column time_zone text;' }], { copied: ['clients'], answers: [{ differences: Object.keys(NEW_COLUMNS) }] })).toEqual([]);
   });
 
   it('production takes only a pair that passed on staging, or a reason', async () => {

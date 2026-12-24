@@ -163,9 +163,10 @@ async function plan({ target, records, apiRepo, siteRepo, api, site, notOnStagin
   if (target.overlaps && meaning.stopOldFirst) problems.push('This release must stop the old version first, and this way of releasing lets old and new run together.');
   if (waiting.length && await target.copyRuns()) {
     const { GROUPS } = require('../../scripts/production-upgrade/answers');
+    const { NEW_COLUMNS } = require('../../scripts/production-upgrade/newColumns');
     const { copiedTables } = require('../../scripts/production-upgrade/check');
-    notesOf.unansweredForTheCopy(waiting, { copied: copiedTables(), answers: GROUPS })
-      .forEach((what) => problems.push(`The database copy is running, and ${what}. Story 2.4's list has no answer for that, so it could stop the copy or the way back.`));
+    notesOf.unansweredForTheCopy(waiting, { copied: copiedTables(), answers: [...GROUPS, { differences: Object.keys(NEW_COLUMNS) }] })
+      .forEach((what) => problems.push(`The database copy is running, and ${what}. Neither scripts/production-upgrade/answers.js nor newColumns.js has an answer for that, so it could stop the copy or the way back.`));
   }
 
   const running = { api: previous && await target.runningSettings('api'), site: previous && await target.runningSettings('site') };
