@@ -84,7 +84,7 @@ function createAws(environment = 'staging', { stopMs = 40000, startMs = 20000, b
     'ecs describe-tasks': ({ tasks }) => ({ tasks: w.tasks.filter((t) => tasks.includes(t.taskArn)).map(shown), failures: tasks.filter((a) => !w.tasks.some((t) => t.taskArn === a)).map((a) => ({ arn: a, reason: 'MISSING' })) }),
     'ecs update-service': ({ service, taskDefinition, desiredCount }) => {
       const s = w.services[service];
-      if (taskDefinition) s.taskDefinition = taskDefinition;
+      if (taskDefinition) { s.taskDefinition = taskDefinition; w.toldBefore = w.toldBefore !== false && w.params.get(`/koott/${environment}/running/${service.split('-').at(-1)}`)?.at(-1).Value === taskDefinition; }
       if (desiredCount !== undefined) s.desiredCount = desiredCount;
       w.log.push(`${service.split('-').at(-1)} wants ${s.desiredCount}`);
       w.scheduler();
@@ -92,6 +92,7 @@ function createAws(environment = 'staging', { stopMs = 40000, startMs = 20000, b
     },
     'ecs run-task': ({ taskDefinition, overrides, networkConfiguration }) => {
       if (!networkConfiguration) refuse('InvalidParameterException');
+      w.taskNetwork = networkConfiguration.awsvpcConfiguration.subnets[0];
       const args = overrides.containerOverrides[0].command;
       w.log.push(`task ${args.slice(1).join(' ')}`);
       const oneOff = w.oneOff(args);
@@ -100,6 +101,13 @@ function createAws(environment = 'staging', { stopMs = 40000, startMs = 20000, b
     },
     'ecs stop-task': ({ task }) => { const t = w.tasks.find((x) => x.taskArn === task); t.stopAt = w.time; w.log.push('task stopped'); return { task: shown(t) }; },
     'ssm get-parameters-by-path': ({ Path, WithDecryption }) => (WithDecryption && role() !== n.deployRole ? refuse('AccessDeniedException') : { Parameters: [...w.params.values()].map((v) => v.at(-1)).filter((p) => p.Name.startsWith(`${Path}/`)).map((p) => (p.Type === 'SecureString' && !(WithDecryption && role() === n.deployRole) ? { ...p, Value: 'AQICAH-sealed' } : p)) }),
+    'ssm put-parameter': ({ Name, Value, Type, Overwrite }) => {
+      if (role() !== n.deployRole || !Name.startsWith(`/koott/${environment}/running/`)) refuse('AccessDeniedException');
+      const [, , , app, name] = Name.split('/');
+      if (w.params.has(Name) && !Overwrite) refuse('ParameterAlreadyExists');
+      w.param(app, name, Value, Type, w.time);
+      return { Version: w.params.get(Name).length };
+    },
     'ssm get-parameter-history': ({ Name }) => ({ Parameters: w.params.get(Name).map((p) => (p.Type === 'SecureString' ? { ...p, Value: 'AQICAH-sealed' } : p)) }),
     'ecr describe-repositories': ({ repositoryNames }) => ({ repositories: repositoryNames.map((r) => ({ repositoryName: r, repositoryUri: `${ACCOUNT}.dkr.ecr.ap-south-1.amazonaws.com/${r}` })) }),
     'ecr describe-images': ({ repositoryName, imageIds }) => { const d = w.images.get(`${repositoryName}:${imageIds[0].imageTag}`); return d ? { imageDetails: [{ imageDigest: d, imageManifestMediaType: w.listed ? 'application/vnd.oci.image.index.v1+json' : 'application/vnd.oci.image.manifest.v1+json' }] } : refuse('ImageNotFoundException'); },
@@ -129,7 +137,7 @@ function createAws(environment = 'staging', { stopMs = 40000, startMs = 20000, b
   w.old = start;
   for (const app of ['api', 'jobs', 'site']) {
     const td = w.define(n.services[app], app, `${ACCOUNT}.dkr.ecr.ap-south-1.amazonaws.com/x@${app === 'site' ? start.site : start.api}`, { dockerLabels: { 'koott.release': '20261201-000000-old' }, secrets: [{ name: 'GOOGLE_SIGN_IN', valueFrom: 'x' }, { name: 'JWT_SECRET', valueFrom: 'x' }] });
-    w.services[n.services[app]] = { serviceName: n.services[app], status: 'ACTIVE', desiredCount: 1, taskDefinition: td, availabilityZoneRebalancing: 'DISABLED', deploymentConfiguration: { minimumHealthyPercent: 0, maximumPercent: 100, deploymentCircuitBreaker: { enable: true, rollback: false } }, networkConfiguration: { awsvpcConfiguration: { subnets: ['subnet-x'] } } };
+    w.services[n.services[app]] = { serviceName: n.services[app], status: 'ACTIVE', desiredCount: 1, taskDefinition: td, availabilityZoneRebalancing: 'DISABLED', deploymentConfiguration: { minimumHealthyPercent: 0, maximumPercent: 100, deploymentCircuitBreaker: { enable: true, rollback: false } }, networkConfiguration: { awsvpcConfiguration: { subnets: [`subnet-${app}`] } } };
     begin(n.services[app], td, { from: w.time - 3600000 });
   }
   w.define(n.task, 'task', 'x@sha256:none');

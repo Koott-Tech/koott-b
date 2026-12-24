@@ -45,6 +45,7 @@ module.exports = {
   aws: (environment) => ({
     region: 'ap-south-1',
     cluster: `koott-${environment}`,
+    /** Each is also the name of its task definition's family: the release makes the next version from the newest there. */
     services: { api: `koott-${environment}-api`, jobs: `koott-${environment}-jobs`, site: `koott-${environment}-site` },
     task: `koott-${environment}-task`, // the family of one-off tasks: koott-b's image with another command
     containers: { api: 'api', jobs: 'jobs', site: 'site', task: 'task' },
@@ -64,6 +65,11 @@ module.exports = {
      *   database-copy               on while the database copy runs in either direction, else off
      */
     values: ['site-address', 'api-address', 'site-front', 'api-front', 'database-copy'],
+    /**
+     * /koott/<environment>/running/<api|jobs|site>, plain values the release writes: which version of the task
+     * definition the service gets. The set-up takes it from there, so that a change of it leaves the version alone.
+     */
+    running: 'running',
     /** One JSON per release. It needs "write only when it is not there" (S3: If-None-Match). */
     records: `koott-${environment}-releases`,
   }),

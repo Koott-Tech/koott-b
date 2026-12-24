@@ -180,6 +180,33 @@ describe('an approved release', () => {
     expect([...w.files.values()].join()).not.toMatch(new RegExp(`${ACCOUNT}|amazonaws`));
   });
 
+  it('says which version each service gets before it gets it, also when it goes back', async () => {
+    const { w, ctx, planned } = setUp({ behave: { 'sha256:site-new': { unhealthy: true } } });
+    expect((await run(ctx('asha'), await planned(), 'asha')).state).toBe('went back');
+    expect(w.toldBefore).toBe(true);
+    for (const app of ['api', 'jobs', 'site']) expect(w.params.get(`/koott/staging/running/${app}`).at(-1)).toMatchObject({ Type: 'String', Value: w.services[w.n.services[app]].taskDefinition });
+    // The version's name holds the account's number: it is for AWS only.
+    expect(JSON.stringify([w.lines, [...w.files.values()]])).not.toContain('task-definition');
+  });
+
+  it('runs the one-off tasks in the network of the jobs, which may reach the database', async () => {
+    const { w, ctx, images: i } = setUp();
+    await ctx('asha').target.task(i.api, ['node', 'x']);
+    expect(w.taskNetwork).toBe('subnet-jobs');
+  });
+
+  it('takes a change of the set-up along: the next version is made from the newest of the family', async () => {
+    const { w, ctx, planned } = setUp();
+    const p = await planned();
+    const newer = w.definitions.get(w.define(w.n.services.api, 'api', 'x', {}));
+    newer.memory = '4096';
+    const { target } = ctx('asha');
+    expect((await target.running('api')).id).toBe(w.old.api); // nothing changes by itself
+    await run(ctx('asha'), p, 'asha');
+    const runs = w.definitions.get(w.services[w.n.services.api].taskDefinition);
+    expect([runs.memory, runs.containerDefinitions[0].image.split('@')[1]]).toEqual(['4096', p.images.api.id]);
+  });
+
   it.each([
     ['never healthy', { unhealthy: true }, 'did not become healthy'],
     ['keeps the code of a Google sign-in in its log', { keepsCode: true }, 'keeps the one-time code'],

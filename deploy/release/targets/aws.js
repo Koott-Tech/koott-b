@@ -99,7 +99,9 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
 
   // ── What runs ────────────────────────────────────────────────────────────────
   const definitions = new Map();
+  /** One version by its ARN, or the newest one by the family's name. Only the first never changes, so only that is kept. */
   async function definition(arn) {
+    if (!arn.startsWith('arn:')) return (await call('ecs', 'describe-task-definition', { taskDefinition: arn })).taskDefinition;
     if (!definitions.has(arn)) definitions.set(arn, (await call('ecs', 'describe-task-definition', { taskDefinition: arn })).taskDefinition);
     return definitions.get(arn);
   }
@@ -146,9 +148,13 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
 
   const wanted = (app, more) => call('ecs', 'update-service', { cluster: n.cluster, service: nameOf[app], ...more });
 
-  /** A new version of a task definition: another image, and every setting that is stored now. */
-  async function register(from, app, image, label) {
-    const base = await definition(from);
+  /**
+   * A new version of a task definition: another image, and every setting that is stored now. Made from the
+   * newest version of its family, not from the one that runs: a change of the set-up (story 9.1) adds a
+   * version there, and arrives with the next release.
+   */
+  async function register(family, app, image, label) {
+    const base = await definition(family);
     const { repositories } = await call('ecr', 'describe-repositories', { repositoryNames: [imageName(app)] });
     const secrets = (await stored(settingsApp(app))).map((p) => ({ name: p.name, valueFrom: p.Name }));
     const own = new Set(secrets.map((x) => x.name));
@@ -213,6 +219,7 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
         if (d.minimumHealthyPercent !== 0 || d.maximumPercent !== 100 || s.availabilityZoneRebalancing === 'ENABLED' || s.desiredCount > 1) return `The service ${nameOf[app]} is set up so that two could run at once. It must be 0 and 100 percent, one task, without zone rebalancing.`;
         if (d.deploymentCircuitBreaker?.rollback) return `The service ${nameOf[app]} goes back by itself, alone. The release does that for all three together, so its own must be off.`;
         containerOf(await definition(s.taskDefinition), app);
+        containerOf(await definition(nameOf[app]), app); // the newest one, which the next version is made from
         return null;
       });
     }
@@ -308,7 +315,9 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
 
     async start(app, image, release) {
       if (await running(app)) throw new Error(`${app} was not started: one is still there`);
-      const taskDefinition = await register((await service(app)).taskDefinition, app, image, release);
+      const taskDefinition = await register(nameOf[app], app, image, release);
+      // Before the service gets it: the set-up reads this, and so never puts an old version back.
+      await call('ssm', 'put-parameter', { Name: storedAt(environment, n.running, app), Value: taskDefinition, Type: 'String', Overwrite: true });
       // First the new version while none is wanted, then one. So AWS never has an old one to start.
       await wanted(app, { taskDefinition, desiredCount: 0 });
       await wanted(app, { desiredCount: 1 });
@@ -331,7 +340,8 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
       if (taskArns.length && !(await allEnded(taskArns))) return { code: null, out: '', why: 'an earlier one-off task still runs' };
 
       const taskDefinition = await register(n.task, 'task', image, 'one-off');
-      const { networkConfiguration } = await service('api');
+      // The network of the jobs: they talk to the database. The API does not, and has no door to it.
+      const { networkConfiguration } = await service('jobs');
       const { tasks, failures } = await call('ecs', 'run-task', {
         cluster: n.cluster, taskDefinition, count: 1, launchType: 'FARGATE', networkConfiguration, clientToken: crypto.randomUUID(),
         overrides: { containerOverrides: [{ name: n.containers.task, command: args }] },
