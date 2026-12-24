@@ -6,7 +6,8 @@
  *
  *   node deploy/local-aws/releaseProof.js good    the first release, then one with a database change
  *                                                 (REAL_SITE=<image> of koott-f: with the real site)
- *   node deploy/local-aws/releaseProof.js bad     the four bad releases of criterion 5, in turn
+ *   node deploy/local-aws/releaseProof.js bad     the four bad releases of criterion 5, in turn; then a corrected
+ *                                                 release that fails too while bookings are paused
  *   node deploy/local-aws/releaseProof.js back    going back by choice, and where that is not safe
  *   node deploy/local-aws/releaseProof.js killed  the program is killed at two moments; finish, finish --undo
  *
@@ -66,7 +67,15 @@ function derived(app, sha, from, { lines = [], files = {} } = {}) {
   const ref = `${name}/${app}:${sha.slice(0, 12)}`;
   images.add(ref);
   docker('build', '--quiet', '--tag', ref, at);
+  ours(ref, sha);
   return ref;
+}
+/** Writes down an image that this proof made, as `build` does: else release.js refuses one it finds. */
+function ours(ref, sha) {
+  const id = docker('image', 'inspect', '--format', '{{.Id}}', ref);
+  const at = path.join(folder, 'records', 'images');
+  fs.mkdirSync(at, { recursive: true });
+  fs.writeFileSync(path.join(at, `${id.replace(':', '-')}.json`), JSON.stringify({ ref, commit: sha }));
 }
 const standInSite = (sha, is = '') => derived('site', sha, apiImage, { files: { 'site.cjs': fs.readFileSync(path.join(__dirname, 'releaseSite.cjs'), 'utf8') }, lines: ['COPY site.cjs /app/site.cjs', `ENV SITE_IS=${is}`, 'CMD ["node", "site.cjs"]'] });
 let apiImage;
@@ -261,6 +270,7 @@ async function prepare() {
   images.add(apiImage);
   console.log('     building koott-b ...');
   docker('build', '--quiet', '--tag', apiImage, '--build-arg', `GIT_COMMIT=${first}`, apiRepo);
+  ours(apiImage, first);
 
   // api.razorpay.com and Google are this Mac's stand-ins, by their real names.
   const pass = `const net=require('net');for(const [from,to] of [[443,${ports.outside}],[8080,${ports.nearby}]])net.createServer((a)=>{const b=net.connect(to,'host.docker.internal');const end=()=>{a.destroy();b.destroy();};a.on('error',end).on('close',end).pipe(b);b.on('error',end).on('close',end).pipe(a);}).listen(from,'0.0.0.0');`;
@@ -286,7 +296,7 @@ const parts = {
     const api = withChange({ swap: 'stop old first' });
     const real = process.env.REAL_SITE;
     const site = real ? JSON.parse(docker('image', 'inspect', '--format', '{{json .Config.Labels}}', real))['org.opencontainers.image.revision'] : siteCommits[9];
-    if (real) { const ref = `${name}/site:${site.slice(0, 12)}`; images.add(ref); docker('tag', real, ref); } else standInSite(site);
+    if (real) { const ref = `${name}/site:${site.slice(0, 12)}`; images.add(ref); docker('tag', real, ref); ours(ref, site); } else standInSite(site);
     const r = await release(api, site);
     console.log(r.page.replace(/^/gm, '     > '));
     const done = record();
@@ -325,6 +335,26 @@ const parts = {
       check(r.code === 2 && /^Went back: /m.test(r.text) && why.test(done.reason), `${what}: exit ${r.code}, "${done.reason}"`, r.text.slice(-1500));
       check(done.backSeconds < 300 && same(await now(), old), `the previous three run again after ${done.backSeconds} s, the whole run took ${r.seconds} s`, await now());
     }
+
+    // A release that is not safe to go back over stops, and the corrected one fails at its database change.
+    const unsafe = commit({ [`${NOTES}/2026-12-26-proof.json`]: note({ swap: 'stop old first', backIsSafe: false, backWhy: 'It could send a refund twice.', decides: 'the founder' }) }, 'not safe to go back over');
+    derived('api', unsafe, apiImage, { files: { 'fall.cjs': "if (process.argv[1].endsWith('server.js')) process.exit(1);\n" }, lines: ['COPY fall.cjs /app/fall.cjs', 'CMD ["node", "-r", "/app/fall.cjs", "server.js"]'] });
+    standInSite(siteCommits[5]);
+    const sql = "do $$ begin raise exception 'employee number 4711 is there twice'; end $$;\n";
+    const corrected = commit({ [`supabase/migrations/${MIGRATION}.sql`]: sql, [`${NOTES}/2026-12-27-proof.json`]: note({ migrations: [MIGRATION] }) }, 'corrected, and its database change fails');
+    derived('api', corrected, apiImage, { files: { m: sql }, lines: [`COPY m /app/supabase/migrations/${MIGRATION}.sql`] });
+    const paused = async () => { const [api, site, jobs] = await now(); return api === null && jobs === null && site !== null; };
+    const stopped = await release(unsafe, siteCommits[5]);
+    check(stopped.code === 3 && await paused(), `a release that is not safe to go back over: exit ${stopped.code}, bookings are paused`, stopped.text.slice(-1500));
+    const count = lives.filter((l) => l.app !== 'site').length;
+    const again = await release(corrected, siteCommits[5]);
+    await sleep(1000);
+    check(again.code === 3 && record().state === 'waiting for a decision' && await paused() && lives.filter((l) => l.app !== 'site').length === count, `the corrected one fails at the database: exit ${again.code}, "${record().reason}"; no API and no jobs process was started`, [await now(), again.text.slice(-1500)]);
+    check(/BOOKINGS ARE PAUSED/.test(again.text) && /the founder decides/.test(again.text) && !/old version ran|previous three run/.test(again.text), 'its last lines say that bookings are paused and who decides, and nothing about an old version that runs');
+    const kept = fs.readdirSync(path.join(folder, 'records', 'failed-tasks')).map((f) => fs.readFileSync(path.join(folder, 'records', 'failed-tasks', f), 'utf8')).join('');
+    check(again.text.includes(`${MIGRATION} failed`) && !/4711/.test(again.text + JSON.stringify(record())) && /4711/.test(kept), 'the failed change is named; what it said about a row stands in the file only');
+    const decided = await call('back', '--approved-by', 'a-made-up-name', '--decided-by', 'founder');
+    check(decided.code === 0 && same(await now(), old), `once the founder has decided, the old three run again: exit ${decided.code}`, [await now(), decided.text.slice(-1500)]);
     await nobodyLost(client);
   },
 
@@ -350,7 +380,7 @@ const parts = {
     check(stopped.code === 3 && /BOOKINGS ARE PAUSED/.test(stopped.text) && /the founder decides/.test(stopped.text) && after[0] === null && after[2] === null && after[1] !== null, `where going back is not safe: exit ${stopped.code}, no API, no jobs, the site can be read`, [after, stopped.text.slice(-1500)]);
     const no = await call('back', '--approved-by', 'a-made-up-name');
     check(no.code === 1 && /not safe/.test(no.text) && (await now())[0] === null, 'going back all the same is refused without the name of who decided', no.text);
-    const decided = await call('back', '--approved-by', 'a-made-up-name', '--decided-by', 'the-founder');
+    const decided = await call('back', '--approved-by', 'a-made-up-name', '--decided-by', 'founder');
     check(decided.code === 0 && same(await now(), seven(first, siteCommits[10], first)), `and done with it: exit ${decided.code}`, [await now(), decided.text.slice(-1500)]);
     await nobodyLost(client);
   },
