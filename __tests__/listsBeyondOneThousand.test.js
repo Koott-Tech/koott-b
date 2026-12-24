@@ -113,6 +113,17 @@ describe('criterion 3: packages, labels and a therapist\'s own figures', () => {
     expect(mostIds(db.requests)).toBeLessThanOrEqual(100);
   });
 
+  test('1,200 packages without a plan: a line each, a plan bought on the site left out', async () => {
+    const own = (i, more) => ({ id: uuid(`alone ${i}`), client_id: CLIENT, psychologist_id: THERAPIST.Asha, package_id: null, package_group_id: null, session_type: 'package', session_count: 7, status: 'booked', created_at: '2026-12-01T00:00:00Z', ...more });
+    const all = Array.from({ length: 1201 }, (_, i) => own(i, i === 1200 ? { package_group_id: uuid('site plan') } : {}));
+    db.load({ ...packages(), sessions: all, client_packages: [{ id: uuid('site plan'), plan_id: uuid('plan') }] });
+    const { packages: list } = (await call(admin.getPackagesWithRemainingSessions)).body.data;
+    expect(new Set(list.map((p) => p.session_id)).size).toBe(1200);
+    expect(list).toHaveLength(1200);
+    expect(list[0]).toMatchObject({ package_id: null, package: { remaining_sessions: 6, can_book_next: true } });
+    expect(mostIds(db.requests)).toBeLessThanOrEqual(100);
+  });
+
   test('the A and B labels of the 100 clients with two packages', async () => {
     db.load(packages());
     const { labels } = (await call(admin.getPackageLabels)).body.data;

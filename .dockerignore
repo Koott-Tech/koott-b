@@ -33,6 +33,7 @@
 !scripts/closeKnownPasswords.js
 !scripts/check-upload-limits.js
 !scripts/count-odd-report-headings.js
+!scripts/count-packages-without-plan.js
 !scripts/releaseMetaQueue.js
 !scripts/production-upgrade/answers.js
 !scripts/production-upgrade/check.js

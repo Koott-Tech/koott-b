@@ -638,7 +638,7 @@ describe('the length of a package’s next session (h4, h7)', () => {
     fake.table('sessions').forEach((s) => { s.package_group_id = null; });
     expect((await mine()).body.data.clientPackages[0].session_minutes).toBe(80);
     expect((await detail(A1)).next_session_minutes).toBe(80);
-    Object.assign(session(A1), { package_id: null });
+    Object.assign(session(A1), { package_id: null, package_group_id: null, session_count: 1 });
     expect((await detail(A1)).next_session_minutes).toBeNull();
   });
   it('the sessions cannot be read: the request fails, never a row without a length', async () => {

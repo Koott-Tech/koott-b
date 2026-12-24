@@ -65,6 +65,11 @@ async function therapistsForRequest(req) {
     const { data } = await supabaseAdmin.from('sessions').select('psychologist_id').eq('id', sessionId).maybeSingle();
     ids.push(data?.psychologist_id);
   }
+  // Book next for a package without a plan names a session of it (story 5.3).
+  if (b.session_id && !b.package_id) {
+    const { data } = await supabaseAdmin.from('sessions').select('psychologist_id').eq('id', b.session_id).maybeSingle();
+    ids.push(data?.psychologist_id);
+  }
   const packageId = b.package_id;
   if (packageId && !b.psychologist_id) {
     // client_packages id (client "book remaining session") or packages id (admin "book next")

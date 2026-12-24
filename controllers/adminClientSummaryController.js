@@ -27,7 +27,7 @@
 const { supabaseAdmin } = require('../config/supabase');
 const { UUID_RE } = require('../utils/staffRoles');
 const { ACTIVE_SESSION_STATUSES } = require('../utils/sessionSlots');
-const { deriveSessionCount } = require('../services/packageService');
+const { deriveSessionCount, packagesWithoutPlan, maybeSplit } = require('../services/packageService');
 const { withPlaces } = require('../utils/packageRefunds');
 const { logAccess } = require('../utils/accessLog');
 const { findClientByAnyId, clientTimelineData } = require('./leadsController');
@@ -54,17 +54,39 @@ const sessionOut = (s) => ({
 const packageName = (cp) => cp.package?.name
   || String(cp.package?.package_type || cp.package_type || 'Package').replace(/_/g, ' ');
 
-/** The client's package purchases with how many sessions each has used. */
+/**
+ * The client's package purchases with how many sessions each has used. One that staff sold without a
+ * plan has `sessionId`: a session of it, which Book next takes in place of a plan (session_id), and
+ * `maybeSplit` when it may be a piece of another line (Book next asks first).
+ */
 async function packagesOf(clientId, all) {
   const { data, error } = await supabaseAdmin.from('client_packages')
-    .select('id, package_id, package_type, session_count, total_sessions, status, purchased_at, created_at, package:packages(name, package_type, session_count, psychologist:psychologists(first_name, last_name)), psychologist:psychologists(first_name, last_name)')
+    .select('id, package_id, plan_id, package_type, session_count, total_sessions, status, purchased_at, created_at, package:packages(name, package_type, session_count, psychologist:psychologists(first_name, last_name)), psychologist:psychologists(first_name, last_name)')
     .eq('client_id', clientId)
     .order('purchased_at', { ascending: false })
     .limit(50);
   if (error) throw error;
   const rows = data || [];
-  const sessions = rows.length ? await withPlaces(all) : [];
-  return rows.map((cp) => {
+  const loose = packagesWithoutPlan(all.map((s) => ({ ...s, client_id: clientId })).sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || ''))));
+  const sessions = rows.length || loose.length ? await withPlaces(all) : [];
+  const split = await maybeSplit(loose);
+  const used = (list) => list.filter((s) => s.uses_place).length;
+  const last = (list) => list[list.length - 1];
+  const alone = loose.filter((p) => !rows.some((cp) => cp.id === p.id)).map((p) => {
+    const taken = used(sessions.filter((s) => p.sessions.some((x) => x.id === s.id)));
+    return {
+      id: p.id,
+      name: `Package (${p.session_count} sessions)`,
+      used: taken,
+      total: p.session_count,
+      therapistName: fullName(last(p.sessions).psychologist),
+      status: taken >= p.session_count ? 'completed' : 'active',
+      purchasedAt: p.sessions[0].booking_created_at || p.sessions[0].created_at || null,
+      sessionId: last(p.sessions).id,
+      maybeSplit: split.has(p.id),
+    };
+  });
+  return [...rows.map((cp) => {
     // A purchase's sessions carry its id as package_group_id (services/packageService.js).
     // Older sessions without a group fall back to the catalog plan, when it is the only purchase of it.
     let mine = sessions.filter((s) => s.package_group_id === cp.id);
@@ -74,13 +96,14 @@ async function packagesOf(clientId, all) {
     return {
       id: cp.id,
       name: packageName(cp),
-      used: mine.filter((s) => s.uses_place).length,
+      used: used(mine),
       total: deriveSessionCount(cp, 0) || null,
       therapistName: fullName(cp.psychologist) || fullName(cp.package?.psychologist), // old purchases name only the package
       status: cp.status || null,
       purchasedAt: cp.purchased_at || cp.created_at || null,
+      ...(!cp.package_id && !cp.plan_id && mine.length ? { sessionId: (last(loose.find((p) => p.id === cp.id)?.sessions || mine)).id } : {}),
     };
-  });
+  }), ...alone].sort((a, b) => String(b.purchasedAt || '').localeCompare(String(a.purchasedAt || '')));
 }
 
 async function clientSummary(req, res) {

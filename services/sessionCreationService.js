@@ -13,7 +13,7 @@
 const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 const { recordSlotBooking } = require('../utils/slotEvents');
-const { assertClientPackageHasAvailableSlot, ensureClientPackageRecord } = require('./packageService');
+const { assertClientPackageHasAvailableSlot, ensureClientPackageRecord, deriveSessionCount } = require('./packageService');
 const { updateSlotLockStatus } = require('./slotLockService');
 const { paidSessionFields, readPaymentWith0049 } = require('../utils/paidSessionFields');
 const meetLinkService = require('../utils/meetLinkService');
@@ -94,6 +94,8 @@ async function insertSessionRow(row, { paidBy = null, select = '*', source = 'se
           ? { code: 'NO_PLACE', message: 'This package has no remaining sessions.' }
           : claim.reason === 'purchase_refunded'
             ? { code: 'PACKAGE_REFUNDED', message: PACKAGE_REFUNDED }
+          : claim.reason === 'package_changed'
+            ? { code: 'PACKAGE_CHANGED', message: 'This package was changed just now. Please try again.' }
           : claim.reason === 'payment_used'
             ? { code: 'PAYMENT_USED', message: 'This payment already has its session.' }
           : claim.reason === 'payment_refunding'
@@ -132,6 +134,18 @@ async function insertSessionRow(row, { paidBy = null, select = '*', source = 'se
 
 /** The package a payment bought, or null for a single session. */
 const purchasedPackage = (payment) => (payment.package_id && !['null', 'undefined', 'individual'].includes(payment.package_id) ? payment.package_id : null);
+
+/**
+ * The type of a session whose payment names none. Never empty: the lists leave out a session without
+ * a type. A plan of one session is no package: the therapist's share of it is a single session's.
+ */
+async function typeOfPaidSession(packageId) {
+  if (!packageId) return 'Individual Session';
+  const { data, error } = await supabaseAdmin.from('packages').select('package_type, session_count').eq('id', packageId).maybeSingle();
+  if (error) throw error;
+  if (/couple/i.test(data?.package_type || '')) return 'couple';
+  return data && deriveSessionCount(data) <= 1 ? 'Individual Session' : 'Package Session';
+}
 
 /** The session a payment was used for, wherever it is now, or null. */
 async function sessionOfPayment(paymentId) {
@@ -318,14 +332,7 @@ const createSessionFromSlotLock = async (slotLock, { paidAt = null, razorpayPaym
       sessionData.package_id = paymentRecord.package_id;
     }
 
-    // Set session_type from payment record, or determine from package_id
-    if (paymentRecord.session_type) {
-      sessionData.session_type = paymentRecord.session_type;
-    } else if (paymentRecord.package_id && paymentRecord.package_id !== 'null' && paymentRecord.package_id !== 'undefined' && paymentRecord.package_id !== 'individual') {
-      sessionData.session_type = 'Package Session';
-    } else {
-      sessionData.session_type = 'Individual Session';
-    }
+    sessionData.session_type = paymentRecord.session_type || await typeOfPaidSession(sessionData.package_id);
 
     if (sessionData.package_id) {
       const { data: pkgForQuota, error: pkgQuotaErr } = await supabaseAdmin
@@ -1047,5 +1054,6 @@ module.exports = {
   sessionOfPayment,
   recordPurchase,
   purchasedPackage,
+  typeOfPaidSession,
   enqueueMeetLinkCreation
 };

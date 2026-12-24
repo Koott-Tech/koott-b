@@ -408,12 +408,108 @@ const purchaseToBookNext = async ({ clientId, packageId, groupId = null }) => {
   return data?.[0] || null;
 };
 
+/** The sessions of one package among `rows`: its group, and its first one while that has none yet. */
+const inGroup = (group) => (s) => (s.package_group_id ? s.package_group_id === group : s.id === group);
+
+/** The packages without a plan among `rows`: [{ id, session_count, sessions }], each purchase on its own. */
+const packagesWithoutPlan = (rows) => {
+  const byGroup = new Map();
+  (rows || []).filter((s) => !s.package_id).forEach((s) => {
+    const id = s.package_group_id || s.id;
+    byGroup.set(id, [...(byGroup.get(id) || []), s]);
+  });
+  return [...byGroup].map(([id, sessions]) => ({ id, sessions, session_count: Math.max(...sessions.map((s) => Number(s.session_count) || 0)) }))
+    .filter((p) => p.session_count > 1);
+};
+
+/**
+ * Among packages without a plan (packagesWithoutPlan), those that may be one package in pieces: a
+ * session in no group beside another one of the same client, therapist, kind and size. Map: the
+ * package's id → the other sessions. Nobody can tell from the rows, so nothing is joined here.
+ * Rows need client_id and psychologist_id.
+ */
+const maybeSplit = async (packages) => {
+  const alone = packages.filter((p) => p.sessions.length === 1 && !p.sessions[0].package_group_id);
+  const alike = (list, key) => {
+    const by = new Map();
+    list.forEach((s) => { const k = key(s); by.set(k, [...(by.get(k) || []), s]); });
+    return [...by.values()].filter((l) => l.length > 1);
+  };
+  const whose = (s) => `${s.client_id}|${s.psychologist_id}|${Number(s.session_count)}`;
+  const near = alike(alone.map((p) => p.sessions[0]), whose).flat();
+  const typed = near.length ? await withCoupleType(near) : [];
+  return new Map(alike(typed, (s) => `${whose(s)}|${s.session_type === 'couple'}`)
+    .flatMap((l) => l.map((s) => [s.id, l.filter((x) => x.id !== s.id)])));
+};
+
+/** The other sessions that may belong to the same package as this one, for Book next: usually none. */
+const otherPieces = async (session) => {
+  if (session.package_group_id) return [];
+  const { data, error } = await supabaseAdmin.from('sessions')
+    .select('id, client_id, psychologist_id, package_id, package_group_id, session_type, session_count, status, scheduled_date, scheduled_time')
+    .eq('client_id', session.client_id).is('package_id', null).order('scheduled_date', { ascending: true });
+  if (error) throw error;
+  return (await maybeSplit(packagesWithoutPlan((data || []).filter((s) => s.session_type !== 'free_assessment')))).get(session.id) || [];
+};
+
+/** The same rows, with session_type `couple` on every session of a couple's package: an old Wix one says it elsewhere. */
+const withCoupleType = async (rows) => {
+  const { markCoupleSessions, isCoupleSession } = require('../utils/sessionCommission');
+  await markCoupleSessions(supabaseAdmin, rows);
+  return rows.map((s) => (isCoupleSession(s) ? { ...s, session_type: 'couple' } : s));
+};
+
+/**
+ * The purchase of a session that staff sold without a plan (sizes the therapist does not offer), in
+ * the shape of purchaseToBookNext and with its `sessions`. Its id is the group; a first session
+ * without a group is `first`, and its own id is the group from the next session on (0079). Null for a single
+ * session and for a plan bought on the site: that one has its own rules, and the client books from it.
+ */
+const purchaseWithoutPlan = async (session) => {
+  if (!session?.id || session.package_id || !session.client_id) return null;
+  if (!session.package_group_id && !(Number(session.session_count) > 1)) return null;
+  const id = session.package_group_id || session.id;
+  const read = async (query) => { const { data, error } = await query; if (error) throw error; return data; };
+  const [row, near] = await Promise.all([
+    read(supabaseAdmin.from('client_packages').select('id, plan_id, session_count, total_sessions').eq('id', id).maybeSingle()),
+    read(supabaseAdmin.from('sessions').select(`${PLACE_COLUMNS}, client_id, package_id, package_group_id, package_session_number, session_count, scheduled_date, scheduled_time, session_type`)
+      .or(`package_group_id.eq.${id},id.eq.${id}`).eq('client_id', session.client_id)),
+  ]);
+  if (row?.plan_id) return null;
+  const sessions = (near || []).filter(inGroup(id));
+  const total = deriveSessionCount(row, 0) || Math.max(0, ...sessions.map((s) => Number(s.session_count) || 0));
+  if (!(total > 1)) return null;
+  return {
+    id, client_id: session.client_id, session_count: total,
+    package: { id: null, package_type: null, psychologist_id: session.psychologist_id },
+    first: sessions.find((s) => !s.package_group_id)?.id || null,
+    sessions: await withPlaces(await withCoupleType(sessions)),
+  };
+};
+
+/**
+ * The same for the client's own booking, from the purchase in the account (staff booked all its
+ * sessions at once, and one was given back). Its latest session names the therapist. Null when it
+ * has no session left to go by.
+ */
+const purchaseWithoutPlanOf = async (clientPackage) => {
+  const { data, error } = await supabaseAdmin.from('sessions').select('id, client_id, psychologist_id, package_id, package_group_id, session_count')
+    .eq('package_group_id', clientPackage.id).eq('client_id', clientPackage.client_id).is('package_id', null)
+    .order('created_at', { ascending: false }).order('package_session_number', { ascending: false }).limit(1);
+  if (error) throw error;
+  return data?.[0] ? purchaseWithoutPlan(data[0]) : null;
+};
+
 /**
  * How long Book next makes the next session of this session's package, or null when it belongs to
  * none that has a session left.
  */
 const nextMinutesFor = async (session) => {
-  if (!session?.package_id || !session.client_id) return null;
+  if (!session?.client_id) return null;
+  if (!session.package_id) {
+    const own = await purchaseWithoutPlan(session);
+    return own && own.sessions.filter((s) => s.uses_place).length < own.session_count ? nextSessionMinutes(null, own.sessions) : null;
+  }
   const purchase = await purchaseToBookNext({ clientId: session.client_id, packageId: session.package_id, groupId: session.package_group_id });
   let pkg = purchase?.package;
   let sessions;
@@ -451,6 +547,12 @@ module.exports = {
   sessionsOf,
   readSessionsOf,
   purchaseToBookNext,
+  packagesWithoutPlan,
+  purchaseWithoutPlan,
+  purchaseWithoutPlanOf,
+  maybeSplit,
+  otherPieces,
+  withCoupleType,
   nextMinutesFor,
   countSessionsTowardClientPackageQuota,
   assertClientPackageHasAvailableSlot

@@ -79,6 +79,19 @@ const setup = () => {
 beforeEach(() => { queries = []; respond = {}; logAccess.mockClear(); });
 
 describe('GET /admin/clients/:id/summary', () => {
+  it('packages that staff sold without a plan: a line each, with the session that Book next takes', async () => {
+    setup();
+    const own = (n, more = {}) => ({ id: id(n), package_id: null, package_group_id: null, session_count: 7, session_type: 'package', status: 'booked', scheduled_date: day(n - 200), scheduled_time: '10:00:00', created_at: `2026-11-0${n - 200}T00:00:00Z`, psychologist: psych, ...more });
+    respond.sessions = { data: [own(203, { package_group_id: id(201) }), own(202), own(201, { package_group_id: id(201) }), own(204, { session_count: 1 }), own(205, { package_group_id: id(60) }), own(206, { package_group_id: id(61) })] };
+    respond.client_packages = { data: [{ id: id(60), package_id: null, plan_id: id(62), session_count: 7, status: 'active', purchased_at: '2026-11-05' }, { id: id(61), package_id: null, plan_id: null, session_count: 7, status: 'active', purchased_at: '2026-11-06' }] };
+    const r = res();
+    await clientSummary({ params: { id: USER_ID }, user: OPS }, r);
+    expect(r.body.data.packages.map((p) => [p.id, p.used, p.total, p.sessionId ?? null])).toEqual([
+      [id(61), 1, 7, id(206)], [id(60), 1, 7, null], [id(202), 1, 7, id(202)], [id(201), 2, 7, id(203)],
+    ]);
+    expect(r.body.data.packages[3]).toMatchObject({ name: 'Package (7 sessions)', therapistName: 'Anu R', status: 'active' });
+  });
+
   it('returns the whole drawer bundle for a users.id', async () => {
     setup();
     const r = res();

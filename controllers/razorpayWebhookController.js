@@ -19,7 +19,7 @@ const { recordRazorpayFee } = require('../utils/paymentChannel');
 const { getRazorpayConfig, verifyWebhookSignature } = require('../config/razorpay');
 const { getSlotLockByOrderId, updateSlotLockStatus } = require('../services/slotLockService');
 const { classifyFailedAttempt } = require('../utils/paymentAttempts');
-const { createSessionFromSlotLock, insertSessionRow, sessionOfPayment, recordPurchase, purchasedPackage } = require('../services/sessionCreationService');
+const { createSessionFromSlotLock, insertSessionRow, sessionOfPayment, recordPurchase, purchasedPackage, typeOfPaidSession } = require('../services/sessionCreationService');
 const { unpaidSessionOf, paidAtOf, reasonNotToBook, financeHasIt, FINANCE_DECIDES, forSession, leaveToStaff, isAssessmentPayment } = require('../utils/paidForStaff');
 const { getMeetEventDurationMinutes } = require('../utils/sessionMeetDuration');
 const { readPaymentWith0049 } = require('../utils/paidSessionFields');
@@ -1003,8 +1003,7 @@ const handleLegacyPaymentDirect = async (paymentRecord, paymentId, amount, paidA
     if (paymentRecord.package_id && paymentRecord.package_id !== 'null' && paymentRecord.package_id !== 'undefined' && paymentRecord.package_id !== 'individual') {
       sessionData.package_id = paymentRecord.package_id;
     }
-    // Never empty: the lists leave out a session without a type.
-    sessionData.session_type = paymentRecord.session_type || (sessionData.package_id ? 'Package Session' : 'Individual Session');
+    sessionData.session_type = paymentRecord.session_type || await typeOfPaidSession(sessionData.package_id);
 
     const { data: session, error: sessionError } = await insertSessionRow(sessionData, {
       paidBy: paymentRecord,

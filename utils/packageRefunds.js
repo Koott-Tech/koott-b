@@ -166,4 +166,19 @@ function freeNumber(sessions, total) {
   return used.length + 1;
 }
 
-module.exports = { packageOf, ruleFor, cancelPackageSession, shareOf, isPlaceUsed, withPlaces, freeNumber, PLACE_COLUMNS, OFF };
+/** { session id: number } for the sessions that use a place and have no number: the lowest free ones, the first by date first. */
+function missingNumbers(sessions) {
+  const used = sessions.filter((s) => s.uses_place);
+  const taken = new Set(used.map((s) => Number(s.package_session_number)).filter((n) => n > 0));
+  const at = (s) => `${s.scheduled_date || '9999'} ${s.scheduled_time || ''} ${s.id}`;
+  const numbers = {};
+  let n = 1;
+  used.filter((s) => !(Number(s.package_session_number) > 0)).sort((a, b) => at(a).localeCompare(at(b))).forEach((s) => {
+    while (taken.has(n)) n += 1;
+    taken.add(n);
+    numbers[s.id] = n;
+  });
+  return numbers;
+}
+
+module.exports = { packageOf, ruleFor, cancelPackageSession, shareOf, isPlaceUsed, withPlaces, freeNumber, missingNumbers, PLACE_COLUMNS, OFF };

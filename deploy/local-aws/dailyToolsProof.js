@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Proves on a real Postgres what 0071 and services/staffBookings.js promise (story 5.3, criteria 2 to 4
- * and 7 to 12), with two programs at the same moment and a program killed at every write:
+ * and 7 to 12) and what 0079 promises (Book next without a plan), with two programs at the same moment and a program killed at every write:
  *
  *   node deploy/local-aws/dailyToolsProof.js            plain Postgres, about three minutes
  *   node deploy/local-aws/dailyToolsProof.js supabase   the same on Supabase's image
@@ -68,7 +68,7 @@ function child() {
   const ADMIN = 'controllers/adminController';
   const HANDLERS = {
     manual: [ADMIN, 'createManualBooking'], 'manual-package': [ADMIN, 'createManualPackageBooking'], 'record-only': [ADMIN, 'createRecordOnlyBooking'], 'record-only-package': [ADMIN, 'createRecordOnlyPackage'],
-    edit: [ADMIN, 'updateSession'], next: [ADMIN, 'bookPackageNextSession'], newClient: [ADMIN, 'createUser'],
+    edit: [ADMIN, 'updateSession'], cancel: ['controllers/sessionController', 'cancelRefundSession'], next: [ADMIN, 'bookPackageNextSession'], byClient: ['controllers/clientController', 'bookRemainingSession'], packages: [ADMIN, 'getPackagesWithRemainingSessions'], newClient: [ADMIN, 'createUser'],
     list: ['controllers/sessionController', 'getAllSessions'], one: ['controllers/sessionController', 'getSessionById'], financeOne: ['controllers/financeController', 'getSessionDetails'], money: ['controllers/financeController', 'getDoctorFinanceProfile'], commission: ['controllers/financeController', 'updateSessionCommission'],
   };
   const call = (name, req) => new Promise((resolve, reject) => {
@@ -629,12 +629,145 @@ async function prove(which, before = null) {
       say(JSON.stringify(ends) === JSON.stringify([[0, 'sent', 1], [1, 'sent', 1], [2, 'unclear', 1], [3, 'already-sent', 1]]), 'criterion 4, killed after each write: sent later, or someone is told; never two reports', ends);
     }
 
+    // ── Book next for a package without a plan (0079) ──
+    {
+      const next = (session, d, time = '11:00', more = {}) => ['next', { user: staff, body: { session_id: session, scheduled_date: istDay(d), scheduled_time: time, ...more } }];
+      const sale = async (t, more = {}) => (await one.run(...form('manual', t, uuid(), { session_type: 'package_7', amount: 7000, ...more }))).body.data.id;
+      const rowsOf = (t) => q('select id, package_group_id as g, package_session_number as n, price::float as price, status, session_count as size, package_id from sessions where psychologist_id = $1 order by created_at, scheduled_date', [t]);
+      const numbers = (rows) => rows.map((r) => r.n).sort().join();
+      const statuses = (answers) => answers.map((a) => a.status).sort().join();
+      const race = async (n, what, expected, run) => {
+        const bad = [];
+        for (let i = 0; i < n; i += 1) { const got = await run(i); if (got !== expected) bad.push(got); }
+        say(!bad.length, `${what}, ${n} times at the same moment: ${expected}`, bad.slice(0, 3));
+      };
+
+      await race(ROUNDS, 'a package of 7 without a plan, its first session in no group: two next sessions', '200,200 | places 1,2,3 | 1 group, the first one | paid 7000, priced 7000 | 2 sets', async (i) => {
+        const t = await therapist();
+        const first = await sale(t);
+        await settled();
+        const from = told.length;
+        const answers = await both('sessions', next(first, 12), next(first, 14), i);
+        await settled();
+        const [rows, k, s] = [await rowsOf(t), await kept(t), setsOf(from)];
+        const groups = new Set(rows.map((r) => r.g));
+        return `${statuses(answers)} | places ${numbers(rows)} | ${groups.size} group, ${groups.has(first) ? 'the first one' : 'another'} | paid ${k.paid}, priced ${rows.reduce((x, r) => x + r.price, 0)} | ${[s.events, s.emails, s.toClient, s.toTherapist].every((c) => c === 2) ? '2 sets' : JSON.stringify(s)}`;
+      });
+      await race(ROUNDS, 'one time for both', '200,409 | places 1,2', async (i) => {
+        const t = await therapist();
+        const first = await sale(t);
+        const answers = await both('sessions', next(first, 12), next(first, 12, '11:30'), i);
+        return `${statuses(answers)} | places ${numbers(await rowsOf(t))}`;
+      });
+      await race(ROUNDS, 'one place left', '200,400 | places 1,2,3', async (i) => {
+        const t = await therapist();
+        const first = await sale(t, { session_type: 'package_3', amount: 3000 });
+        await one.run(...next(first, 12));
+        const answers = await both('sessions', next(first, 14), next(first, 16), i);
+        const again = await one.run(...next(first, 18));
+        return `${statuses(answers)}${again.status === 400 ? '' : ` then ${again.status}`} | places ${numbers(await rowsOf(t))}`;
+      });
+      await race(ROUNDS, 'a second purchase of the same size by the same client, said to be its own', '200,200 | 1,2 and 1,2 | 2 lines, 5 left on each', async (i) => {
+        const t = await therapist();
+        const [a, b] = [await sale(t), await sale(t, { scheduled_date: istDay(11) })];
+        const answers = await both('sessions', next(a, 14, '11:00', { separate_package: true }), next(b, 16, '11:00', { separate_package: true }), i);
+        const rows = await rowsOf(t);
+        const lines = (await one.run('packages', { user: staff })).body.data.packages.filter((p) => p.psychologist_id === t);
+        return `${statuses(answers)} | ${numbers(rows.filter((r) => r.g === a))} and ${numbers(rows.filter((r) => r.g === b))} | ${lines.length} lines, ${[...new Set(lines.map((l) => l.package.remaining_sessions))]} left on each`;
+      });
+      // Rows of the old system: no other way to have them than to write them.
+      const older = (t, id, n, more = {}) => insert('sessions', { id, client_id: clientId, psychologist_id: t, session_type: 'package', session_count: 5, status: 'completed', scheduled_date: istDay(-20 + n), scheduled_time: '10:00', price: n === 1 ? 5000 : 0, ...more });
+      await race(ROUNDS, 'an old group without numbers', '200,200 | places 1,2,3,4 | by date', async (i) => {
+        const [t, x, y] = [await therapist(), uuid(), uuid()];
+        await older(t, x, 1, { package_group_id: x });
+        await older(t, y, 2, { package_group_id: x });
+        const answers = await both('sessions', next(y, 12), next(x, 14), i);
+        const rows = await rowsOf(t);
+        return `${statuses(answers)} | places ${numbers(rows)} | ${rows.find((r) => r.id === x).n === 1 && rows.find((r) => r.id === y).n === 2 ? 'by date' : 'mixed'}`;
+      });
+      await race(ROUNDS, 'two old sessions in no group, and nobody said whether they are one package', '409 PACKAGE_MAYBE_SPLIT,409 PACKAGE_MAYBE_SPLIT | 2 sessions, 0 in a group', async () => {
+        const [t, x, y] = [await therapist(), uuid(), uuid()];
+        await older(t, x, 1);
+        await older(t, y, 2);
+        const answers = await Promise.all([one.run(...next(x, 12)), two.run(...next(y, 14))]); // nothing is written, so nothing to hold
+        const rows = await rowsOf(t);
+        return `${answers.map((a) => `${a.status} ${a.body.code}`).join()} | ${rows.length} sessions, ${rows.filter((r) => r.g).length} in a group`;
+      });
+      await race(ROUNDS, 'the client books the one place given back in a package booked all at once', '200,400 | places 1,2,3 | paid once, priced once', async (i) => {
+        const t = await therapist();
+        for (const d of [12, 13]) await insert('availability', { psychologist_id: t, date: istDay(d), time_slots: '["11:00 AM","12:00 PM"]' });
+        const group = (await one.run(...form('manual-package', t, uuid()))).body.data.package_group_id;
+        const second = (await rowsOf(t)).find((r) => r.n === 2).id;
+        await one.run('edit', { user: staff, params: { sessionId: second }, body: { status: 'cancelled' } });
+        const mine = (d) => ['byClient', { user: { id: uuid(), client_id: clientId, role: 'client' }, body: { package_id: group, scheduled_date: istDay(d), scheduled_time: '11:00' } }];
+        const answers = await both('sessions', mine(12), mine(13), i);
+        await settled();
+        const [rows, k] = [await rowsOf(t), await kept(t)];
+        const live = rows.filter((r) => r.status !== 'cancelled');
+        return `${statuses(answers)} | places ${numbers(live)} | ${k.paid === 3000 ? 'paid once' : k.paid}, ${rows.reduce((x, r) => x + r.price, 0) === 3000 ? 'priced once' : 'priced again'}${live.every((r) => r.g === group && r.package_id === null) ? '' : ' in another group'}`;
+      });
+      {
+        const [t, x, y, z] = [await therapist(), uuid(), uuid(), uuid()];
+        for (const [i, id] of [x, y].entries()) await older(t, id, i + 1);
+        await older(t, z, 3, { package_group_id: z, session_count: 2 });
+        await older(t, uuid(), 4, { package_group_id: z, session_count: 2 });
+        const said = [];
+        const code = await require('../../scripts/count-packages-without-plan').run({ argv: [], env: { KOOTT_ENV: 'local', DATABASE_URL: db.DATABASE_URL }, Client, out: (l) => said.push(l) });
+        const lines = [x, y, z].map((id) => said.find((l) => l.startsWith(id))?.slice(38) || 'not listed');
+        const [open] = said.slice(-2);
+        const listed = (await one.run('packages', { user: staff })).body.data.packages.filter((p) => p.package.source === 'grouped' && p.package.can_book_next).length;
+        say(code === 0 && lines.join() === '1 of 5 used, stands alone beside another one,1 of 5 used, stands alone beside another one,not listed' && open.startsWith(`${listed} packages`), `the count for production agrees with the staff list: ${open}`, { code, lines, open, listed });
+      }
+      {
+        const [t, x] = [await therapist(), uuid()];
+        await older(t, x, 1);
+        await q('insert into payments (id, session_id, client_id, psychologist_id, amount, status, transaction_id) values ($1, $2, $3, $4, 5000, $5, $6)', [uuid(), x, clientId, t, 'refunded', `old-${x}`]);
+        const gone = await one.run(...next(x, 12));
+        const [row] = await rowsOf(t);
+        say(gone.body.code === 'PACKAGE_REFUNDED' && row.g === null && row.n === null, 'all its money went back: refused, and the group written before that is undone', [gone, row]);
+      }
+      {
+        // Money, expected before the run: ₹7,000 for 7; the client's first session pays ₹500, each later one ₹400.
+        const [t, user, fresh] = [await therapist(), uuid(), uuid()];
+        await insert('users', { id: user, email: `${user}@example.invalid`, password_hash: 'x', role: 'client' });
+        await insert('clients', { id: fresh, user_id: user, first_name: 'Nila', last_name: 'Example', phone_number: '+12025550102', child_name: 'x', child_age: 0 });
+        await insert('doctor_commissions', { psychologist_id: t, commission_amounts: '{}', doctor_commission_packages: JSON.stringify({ package_7_first_session: 2900, package_7_followup: 2800 }) });
+        const totals = async () => { const s = (await one.run('money', { user: finance, params: { psychologistId: t } })).body.data.summary; return [s.gross_revenue, s.doctor_earnings, s.company_earnings].join('/'); };
+        const first = await sale(t, { client_id: fresh });
+        const seen = [await totals()];
+        const second = (await one.run(...next(first, 12))).body.data.session.id;
+        seen.push(await totals());
+        const off = await one.run('cancel', { user: staff, params: { sessionId: second } });
+        seen.push(off.status, await totals());
+        const [request] = await q('select amount_paid::float as paid, amount_suggested::float as share, status from refund_requests where session_id = $1', [second]);
+        seen.push([request?.paid, request?.share, request?.status].join('/'));
+        const third = await one.run(...next(first, 14));
+        seen.push(third.body.data?.session?.package_session_number, third.body.data?.packageInfo?.remainingSessions);
+        const want = ['7000/500/6500', '7000/900/6100', 200, '7000/500/6500', '7000/1000/pending', 3, 4];
+        say(JSON.stringify(seen) === JSON.stringify(want), `the sale counts once; sale/therapist/Koott, then one session cancelled by staff (Cancel & refund) for its seventh, and the next one gets place 3: ${seen.join(', ')}`, { seen, want });
+      }
+      {
+        const t = await therapist();
+        const record = (status, d, time) => one.run(...form('record-only', t, uuid(), { status, scheduled_date: istDay(d), scheduled_time: time, meet_link: 'https://meet.example.com/a' }));
+        const [over, coming] = [await record('completed', 12, '11:00'), await record('booked', 12, '11:00')];
+        const taken = [await record('booked', 12, '11:30'), await one.run(...form('manual', t, uuid(), { scheduled_date: istDay(12), scheduled_time: '10:30' }))];
+        say([over, coming, ...taken].map((r) => r.status).join() === '400,201,409,409', 'a record of a coming session: not as completed; as Booked it holds its time against a record and a booking', [over, coming, ...taken]);
+        await race(ROUNDS, 'a record of a coming session and a booking of the same time', '201,409 | 1 session', async (i) => {
+          const u = await therapist();
+          const at = { scheduled_date: istDay(12), scheduled_time: '11:00' };
+          const answers = await both('sessions', form('record-only', u, uuid(), { status: 'booked', ...at }), form('manual', u, uuid(), at), i);
+          return `${statuses(answers)} | ${(await rowsOf(u)).length} session`;
+        });
+      }
+    }
+
     // ── the migration ──
     {
       const count = async () => (await q('select (select count(*) from sessions)::int as s, (select count(*) from manual_booking_requests)::int as r, (select count(*) from daily_report_sends)::int as d'))[0];
       const before = await count();
       await main.query(fs.readFileSync(path.join(ROOT, 'supabase/migrations/0071_daily_tools.sql'), 'utf8'));
-      say(JSON.stringify(await count()) === JSON.stringify(before), '0071 again on the filled database changes nothing');
+      await main.query(fs.readFileSync(path.join(ROOT, 'supabase/migrations/0079_next_session_without_plan.sql'), 'utf8'));
+      say(JSON.stringify(await count()) === JSON.stringify(before), '0071 and 0079 again on the filled database change nothing');
       for (const role of ['anon', 'authenticated']) {
         const denied = await holder.query('begin').then(() => holder.query(`set local role ${role}`)).then(() => holder.query('select 1 from daily_report_sends')).then(() => false, (e) => e.code === '42501');
         await holder.query('rollback');
@@ -642,7 +775,9 @@ async function prove(which, before = null) {
         await holder.query('rollback');
         const noForget = await holder.query('begin').then(() => holder.query(`set local role ${role}`)).then(() => holder.query('select forget_old_rate(gen_random_uuid())')).then(() => false, (e) => e.code === '42501');
         await holder.query('rollback');
-        say(denied && noCall && noForget, `${role} can neither read the new table nor call the new functions`);
+        const noNext = await holder.query('begin').then(() => holder.query(`set local role ${role}`)).then(() => holder.query("select claim_next_session(gen_random_uuid(), current_date, current_date, '{}', '{}', now(), '{}', '{}')")).then(() => false, (e) => e.code === '42501');
+        await holder.query('rollback');
+        say(denied && noCall && noForget && noNext, `${role} can neither read the new table nor call the new functions`);
       }
     }
     const leaks = fs.existsSync(outside) ? fs.readFileSync(outside, 'utf8').trim() : '';

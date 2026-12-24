@@ -14,7 +14,8 @@
  *                                                'purchase_refunded' (that payment went back) or
  *                                                'session_changed' (moved or cancelled meanwhile) or
  *                                                'payment_used', 'payment_refunding' (a new session with a
- *                                                payment that has its session, or whose money goes back)
+ *                                                payment that has its session, or whose money goes back) or
+ *                                                'package_changed' (0079: read the package again)
  *   Throws when the times cannot be read or written: never "free" by mistake.
  *
  *   moveSession(session, patch, { ignore, was, minutes })   claimTime for a session that is there already
@@ -61,7 +62,8 @@ async function claimTime({ psychologistId, date, time, minutes, ignore = () => f
     const busy = await readBusy(psychologistId, from, to);
     const conflicts = overlapsIn(busy.filter((b) => !ignore(b)), { date, time, minutes });
     if (conflicts.length) return { ok: false, conflicts };
-    const { data, error } = await supabaseAdmin.rpc('claim_therapist_time', {
+    // The next session of a package without a plan puts that package in order in the same step (0079).
+    const { data, error } = await supabaseAdmin.rpc(write.numbers ? 'claim_next_session' : 'claim_therapist_time', {
       p_therapist: psychologistId,
       p_from: from,
       p_to: to,

@@ -271,6 +271,24 @@ function guards({ table, insert, stamp = nowIso, keep = () => false }) {
       return { ok: true, row: clone(row) };
     },
 
+    // 0079: the package put in order and its next session booked, all or nothing.
+    claim_next_session: (a) => {
+      const { first, numbers, ...w } = a.p_write;
+      const before = clone(table('sessions').map(({ id, package_group_id: g, package_session_number: n }) => ({ id, package_group_id: g ?? null, package_session_number: n ?? null })));
+      const refuse = (out) => { before.forEach((b) => Object.assign(find('sessions', b.id), b)); return out; };
+      const changed = { ok: false, reason: 'package_changed' };
+      const own = first && find('sessions', first);
+      if (own && !own.package_group_id) own.package_group_id = w.group;
+      if (first && !same(own?.package_group_id, w.group)) return refuse(changed);
+      const rows = () => table('sessions').filter((s) => s.package_group_id && same(s.package_group_id, w.group));
+      rows().forEach((s) => { if (s.package_session_number == null && numbers?.[s.id]) s.package_session_number = numbers[s.id]; });
+      const used = (except) => F.package_places_used({ p_group: w.group, p_except: except });
+      if (rows().some((s) => s.package_session_number === w.row.package_session_number && used(null) > used(s.id))) return refuse(used(null) >= w.total ? { ok: false, reason: 'no_place' } : changed);
+      if (table('payments').some((p) => p.status === 'refunded' && !String(p.notes || '').startsWith('No-show reschedule fee') && rows().some((s) => same(s.id, p.session_id || '')))) return refuse({ ok: false, reason: 'purchase_refunded' });
+      const out = F.claim_therapist_time({ ...a, p_write: w });
+      return out.ok ? out : refuse(out);
+    },
+
     forget_old_rate: (a) => {
       const rows = table('commission_history');
       const old = rows.filter((r) => r.session_id === a.p_session_id && String(r.payment_status || '').toLowerCase() !== 'paid' && !/MANUAL_COMMISSION_EDIT|\|SEQ:/.test(r.notes || ''));

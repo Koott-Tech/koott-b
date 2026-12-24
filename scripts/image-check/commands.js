@@ -16,6 +16,7 @@ const COMMANDS = {
   'scripts/setListingWebhook.js': 'before opening: where the listing notice goes; without pg_net the worker sends it',
   'scripts/closeKnownPasswords.js': 'before opening: closes passwords that can be guessed (5.10)',
   'scripts/check-upload-limits.js': 'the day before: folders too small for the files koott-b takes (5.9)',
+  'scripts/count-packages-without-plan.js': 'the days before: packages without a plan with sessions left (5.3)',
   'scripts/count-odd-report-headings.js': 'the days before, on the copied database (5.2)',
   'scripts/shown-therapists.js': 'after the copy: who is shown on the site (2.4)',
   'scripts/releaseMetaQueue.js': 'after sending to Meta is switched on: the purchases held since, 7 days at most',

@@ -19,8 +19,8 @@ const {
 const { answeredBusy, takePlace } = require('../utils/passwordHash');
 const { newPasswordErrors, newPasswordErrorsFor, findSignInAccount, makeLogin } = require('../services/accountPasswords');
 const { setByStaff, setEmailByStaff, higherRole, HIGHER_ROLE } = require('./staffPasswordController');
-const { deriveSessionCount, findOpenPurchase, countSessionsInPurchase, packageLabel, comparePurchases, COUNTS_TOWARD_PACKAGE, sessionsOf, purchaseToBookNext, assertClientPackageHasAvailableSlot } = require('../services/packageService');
-const { withPlaces, freeNumber, PLACE_COLUMNS } = require('../utils/packageRefunds');
+const { deriveSessionCount, findOpenPurchase, countSessionsInPurchase, packageLabel, comparePurchases, COUNTS_TOWARD_PACKAGE, sessionsOf, purchaseToBookNext, packagesWithoutPlan, purchaseWithoutPlan, maybeSplit, otherPieces, withCoupleType, assertClientPackageHasAvailableSlot } = require('../services/packageService');
+const { withPlaces, freeNumber, missingNumbers, PLACE_COLUMNS } = require('../utils/packageRefunds');
 const availabilityService = require('../utils/availabilityCalendarService');
 const { bookedMinutes, nextSessionType, nextSessionMinutes } = require('../utils/sessionMeetDuration');
 const { minutesOf } = require('../utils/bookingGuard');
@@ -183,6 +183,7 @@ const escapeLike = (str) => {
 const staffBookings = require('../services/staffBookings');
 const { readEmergencyContact, emergencyContactFor, withoutEmergencyContact } = require('../utils/emergencyContact');
 const { startsInPast, quiet: quietPast } = require('../utils/pastStart');
+const { UUID_RE } = require('../utils/staffRoles');
 /** The columns of a session that starts in the past: nobody is reminded of it. */
 const pastFields = (row) => (startsInPast(row) ? { reminder_sent: true, notified_at: new Date().toISOString() } : {});
 
@@ -1042,6 +1043,11 @@ const createRecordOnlyBooking = staffBookings.once('record-only', singleAnswer('
       );
     }
     const scheduledTimeNormalized = timePart;
+
+    // A coming session that was arranged elsewhere may be recorded, but not as over.
+    if (/^(completed|no[-_ ]?show)$/i.test(String(bodyStatus || '').trim()) && !startsInPast({ scheduled_date, scheduled_time: scheduledTimeNormalized })) {
+      return fail(res, 400, 'This session has not happened yet. Choose Booked, or pick the day it took place.', 'SESSION_NOT_YET_HELD');
+    }
 
     const paymentReceivedDate = payment_received_date || new Date().toISOString().slice(0, 10);
 
@@ -4604,11 +4610,38 @@ const getPsychologistCalendarEvents = async (req, res) => {
 };
 
 // Book next package session (admin only) - for clients who prefer admin to book remaining sessions
-const bookPackageNextSession = async (req, res) => {
+// Without package_id, session_id names a session of the package: one that staff sold without a plan
+// has no package to name. Therapist, client, size and type are then the stored session's.
+const bookPackageNextSession = async (req, res, _next, tries = 0) => {
   try {
-    const { client_id, package_id, package_group_id, scheduled_date, scheduled_time } = req.body;
+    const { scheduled_date, scheduled_time, session_id } = req.body;
+    let { client_id, package_id, package_group_id } = req.body;
+    let withoutPlan = null;
+    let others = [];
 
-    if (!client_id || !package_id || !scheduled_date || !scheduled_time) {
+    if (!package_id && session_id && scheduled_date && scheduled_time) {
+      const { data: known, error: knownError } = UUID_RE.test(String(session_id))
+        ? await supabaseAdmin.from('sessions').select('id, client_id, psychologist_id, package_id, package_group_id, session_count').eq('id', session_id).maybeSingle()
+        : { data: null, error: null };
+      if (knownError) throw knownError;
+      if (!known) return fail(res, 404, 'Session not found.', 'SESSION_NOT_FOUND');
+      ({ client_id, package_id, package_group_id } = known);
+      if (!package_id) {
+        withoutPlan = await purchaseWithoutPlan(known);
+        if (!withoutPlan) return fail(res, 400, 'This session is not part of a package that staff book from.', 'NOT_A_PACKAGE');
+        others = await otherPieces(known);
+        if (others.length && req.body.separate_package !== true) {
+          return fail(res, 409, 'This client has more sessions of a package of this size with this therapist, and nothing says whether they are one package or several. Please check what the client bought. If this session is a package of its own, confirm that and book again. If they belong together, have them joined first.', {
+            code: 'PACKAGE_MAYBE_SPLIT',
+            other_sessions: others.map((s) => ({ session_id: s.id, scheduled_date: s.scheduled_date, scheduled_time: s.scheduled_time, status: s.status })),
+          });
+        }
+      }
+    }
+
+    if (withoutPlan) {
+      // Everything it needs was read with it.
+    } else if (!client_id || !package_id || !scheduled_date || !scheduled_time) {
       return res.status(400).json(
         errorResponse('Missing required fields: client_id, package_id, scheduled_date, scheduled_time')
       );
@@ -4617,7 +4650,7 @@ const bookPackageNextSession = async (req, res) => {
     // Which purchase? The one the clicked session belongs to (package_group_id = purchase id);
     // otherwise the client's oldest purchase of this plan that still has a free slot. (A
     // .maybeSingle() on client + plan errored as soon as a client bought the plan twice.)
-    let clientPackage = await purchaseToBookNext({ clientId: client_id, packageId: package_id, groupId: package_group_id });
+    let clientPackage = withoutPlan || await purchaseToBookNext({ clientId: client_id, packageId: package_id, groupId: package_group_id });
 
     // Fallback: if still no client_packages, derive from packages + sessions and create record
     if (!clientPackage) {
@@ -4713,7 +4746,7 @@ const bookPackageNextSession = async (req, res) => {
     // sessions of the plan (never another purchase's grouped sessions — merging every session
     // of the plan into one group is what put two packages under one label).
     const purchaseGroupId = clientPackage.id;
-    let { data: packageSessions } = await supabaseAdmin
+    let { data: packageSessions } = withoutPlan ? { data: withoutPlan.sessions } : await supabaseAdmin
       .from('sessions')
       .select(`${PLACE_COLUMNS}, package_group_id, package_session_number, scheduled_date, scheduled_time, session_type`)
       .eq('package_group_id', purchaseGroupId);
@@ -4820,10 +4853,16 @@ const bookPackageNextSession = async (req, res) => {
     const { data: session, error: sessionError } = await insertSessionRow(sessionData, {
       source: 'bookPackageNextSession',
       bookedBy: 'staff',
-      place: { group: purchaseGroupId, total: totalSessionsCount },
+      place: {
+        group: purchaseGroupId, total: totalSessionsCount,
+        ...(withoutPlan ? { first: withoutPlan.first, numbers: missingNumbers(packageSessions) } : {}),
+      },
     });
 
     if (sessionError) {
+      // Another one of this package was booked meanwhile, and nothing was written: read it again.
+      if (sessionError.code === 'PACKAGE_CHANGED' && tries < 5) return bookPackageNextSession(req, res, _next, tries + 1);
+      if (sessionError.code === 'PACKAGE_CHANGED') return fail(res, 409, 'This package was changed just now. Please try again.', 'PACKAGE_CHANGED');
       if (sessionError.code === 'PACKAGE_REFUNDED') return fail(res, 409, require('../utils/bookingGuard').PACKAGE_REFUNDED, 'PACKAGE_REFUNDED');
       if (sessionError.code === 'NO_PLACE') return res.status(400).json(errorResponse('No remaining sessions in this package'));
       if (sessionError.code === '23505' || sessionError.message?.includes('unique') || sessionError.message?.includes('duplicate')) {
@@ -4835,6 +4874,8 @@ const bookPackageNextSession = async (req, res) => {
         errorResponse('Failed to create session')
       );
     }
+
+    if (others.length) await auditLogger.logRequest(req, AUDIT.PACKAGE_CONFIRMED_SEPARATE, 'session', session_id, { other_sessions: others.map((s) => s.id), booked: session.id });
 
     const totalSessions = deriveSessionCount(clientPackage);
     // Remaining = package size − this purchase's live sessions (now including the new one).
@@ -4992,12 +5033,12 @@ const getPackagesWithRemainingSessions = async (req, res) => {
   try {
     // Pull sessions that are either:
     //  • Linked to a real packages-table entry (package_id IS NOT NULL), or
-    //  • Grouped package sessions with no packages-table row (admin manual packages),
-    //    identified by session_type='package' with session_count > 1
+    //  • Sessions of a package that staff sold without a plan: known by their group, or, for a
+    //    first session that stands alone, by session_count > 1
     const sessions = await fetchAll(() => supabaseAdmin
       .from('sessions')
       .select('id, client_id, psychologist_id, package_id, package_group_id, session_type, session_count, status, package_cancel_rule, scheduled_date, scheduled_time, price, created_at')
-      .or('package_id.not.is.null,session_type.eq.package')
+      .or('package_id.not.is.null,package_group_id.not.is.null,session_count.gt.1')
       .neq('session_type', 'free_assessment')
       .order('id'), { order: [['created_at']] });
 
@@ -5013,27 +5054,30 @@ const getPackagesWithRemainingSessions = async (req, res) => {
         const key = `pkg_${s.client_id}_${s.package_id}`;
         if (!byKey[key]) byKey[key] = { kind: 'real', client_id: s.client_id, package_id: s.package_id, psychologist_id: s.psychologist_id, sessions: [] };
         byKey[key].sessions.push(s);
-        return;
-      }
-      // Grouped package with no packages-table row: only count if session_count > 1
-      if (s.session_type === 'package' && Number(s.session_count) > 1) {
-        // Group by client + psychologist + package_group_id (falls back to session_count
-        // so pre-group_id rows still collapse into one entry rather than one per session).
-        const groupId = s.package_group_id || `count_${s.session_count}`;
-        const key = `grp_${s.client_id}_${s.psychologist_id}_${groupId}`;
-        if (!byKey[key]) byKey[key] = {
-          kind: 'grouped',
-          client_id: s.client_id,
-          psychologist_id: s.psychologist_id,
-          package_id: null,
-          session_count: s.session_count,
-          plan_name: null,
-          group_id: groupId,
-          sessions: [],
-        };
-        byKey[key].sessions.push(s);
       }
     });
+    // Without a plan: one line per purchase. A plan bought on the site is not staff's to book from.
+    const withoutPlan = packagesWithoutPlan(sessions.filter((s) => s.client_id));
+    const boughtOnSite = new Set((await fetchAllByIds(withoutPlan.map((p) => p.id), (part) => supabaseAdmin
+      .from('client_packages').select('id, plan_id').in('id', part).order('id'))).filter((p) => p.plan_id).map((p) => p.id));
+    const typed = new Map((await withCoupleType(withoutPlan.flatMap((p) => p.sessions))).map((s) => [s.id, s]));
+    withoutPlan.filter((p) => !boughtOnSite.has(p.id)).forEach((p) => {
+      const last = p.sessions[p.sessions.length - 1];
+      byKey[`grp_${p.id}`] = {
+        kind: 'grouped',
+        client_id: last.client_id,
+        psychologist_id: last.psychologist_id,
+        package_id: null,
+        session_count: p.session_count,
+        plan_name: null,
+        group_id: last.package_group_id,
+        purchase: p.id,
+        session_id: last.id, // Book next names this one; its therapist takes the next session
+        sessions: p.sessions.map((s) => typed.get(s.id)),
+      };
+    });
+
+    const split = await maybeSplit(withoutPlan);
 
     // Only look up real packages (skip grouped entries, which have package_id = null)
     const packageIds = [...new Set(Object.values(byKey).filter(p => p.kind === 'real').map(p => p.package_id))];
@@ -5147,6 +5191,8 @@ const getPackagesWithRemainingSessions = async (req, res) => {
           psychologist_id: psychId,
           package_id: null,
           package_group_id: entry.group_id,
+          session_id: entry.session_id,
+          maybe_split: split.has(entry.purchase), // Book next asks first: this may be a piece of another line
           client: client || { id: entry.client_id, first_name: '', last_name: '' },
           psychologist: psychologist || { id: psychId, first_name: '', last_name: '' },
           package: {
