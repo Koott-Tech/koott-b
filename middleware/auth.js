@@ -1,5 +1,4 @@
 const env = require('../config/env');
-const jwt = require('jsonwebtoken');
 const supabaseAdmin = require('../config/supabase').supabaseAdmin;
 const tokenRevocationService = require('../utils/tokenRevocation');
 const { globalCache } = require('../utils/cache');
@@ -8,7 +7,7 @@ const { setUser } = require('../utils/observability');
 const logger = require('../utils/logger');
 const { saysInOrder } = require('../utils/linearText');
 const { withLoginEmail } = require('../utils/helpers');
-const { readCookie, bearerToken, issuedAtMs } = require('../utils/sessionCookie');
+const { readCookie, bearerToken, issuedAtMs, verifySession } = require('../utils/sessionCookie');
 
 // The signed-in user behind a backend JWT, remembered briefly. Resolving it was a chain
 // of sequential queries on every request (~2 s from far-off regions). revokeUserTokens
@@ -104,10 +103,9 @@ const verifyToken = async (req, res, next) => {
 
     let decoded;
     try {
-      // Only HS256: no algorithm confusion (e.g. 'none').
-      decoded = jwt.verify(token, env.JWT_SECRET, { algorithms: ['HS256'] });
+      decoded = verifySession(req, token);
     } catch (backendJwtError) {
-      // Expired, altered or not koott-b's. Only koott-b's own session signs a request in
+      // Expired, altered, not koott-b's, or made for the other address. Only koott-b's own session signs a request in
       // (story 10.1; AD-11): Google sign-in is exchanged at POST /api/auth/google-login.
       debugAuth({ reason: backendJwtError && backendJwtError.name }, 'Session did not verify');
       return UNAUTHORIZED(res, 'Invalid token', 'Token verification failed');

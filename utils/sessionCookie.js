@@ -3,7 +3,7 @@
  * sets, read first; `Authorization: Bearer` still accepted after it, for tests and scripts.
  * The cookie is read here without a package (no cookie-parser).
  *
- *   COOKIE_NAME                      'koott_session'
+ *   cookieName()                     SESSION_COOKIE_NAME, else 'koott_session'
  *   sessionLifeMs(role)              30 days for a client, 12 hours for every other role
  *   sessionToken(req)                the cookie's token, else the Bearer token, else null
  *   wantsRemember(req)               body.rememberMe !== false ("Remember me", on when absent)
@@ -12,16 +12,20 @@
  *                                    cookie and returns the token (never put it in a body)
  *   setSessionCookie(res, token, { role, remember })
  *   clearSessionCookie(res)
+ *   verifySession(req, token)        the claims of a session of koott-b's, made for the address of
+ *                                    this request; throws on any other. The one check of a session
  *   signedInClaims(req)              { userId, role, ... } of a valid, unrevoked session, else
  *                                    null: for routes where signing in is optional
  *
  * The cookie: HttpOnly; SameSite=Lax; Path=/; Secure when NODE_ENV=production; Domain from
- * SESSION_COOKIE_DOMAIN (host-only when unset). "Remember me" on: Max-Age = the session's
- * life; off: no Max-Age, so it ends with the browser (the token's own life is the same).
+ * SESSION_COOKIE_DOMAIN (host-only when unset), or with SITE_ADDRESSES from the entry of the request
+ * (utils/sites, parallel AWS story 8.1); the session then also names its site, and is refused on
+ * the other. "Remember me" on: Max-Age = the session's life; off: no Max-Age, so it ends with the browser (the token's own life is the same).
  */
 const env = require('../config/env');
+const { siteOf, siteAddress } = require('./sites');
 
-const COOKIE_NAME = 'koott_session';
+const cookieName = () => (env.SESSION_COOKIE_NAME || '').trim() || 'koott_session';
 const CLIENT_SESSION_MS = 30 * 24 * 60 * 60 * 1000;
 const STAFF_SESSION_MS = 12 * 60 * 60 * 1000;
 
@@ -39,7 +43,7 @@ const trimmed = (text) => { // not a pattern: /[ \t]+$/ takes 100 ms for a heade
 };
 
 /** One cookie's value from the Cookie header, or null. The first one of that name wins. */
-function readCookie(req, name = COOKIE_NAME) {
+function readCookie(req, name = cookieName()) {
   const header = req && req.headers && req.headers.cookie;
   if (typeof header !== 'string' || !header) return null;
   for (const part of header.split(';')) {
@@ -66,9 +70,12 @@ const sessionToken = (req) => readCookie(req) || bearerToken(req);
 
 const hasSessionCookie = (req) => !!readCookie(req);
 
-function cookieOptions() {
+/** `res`: the answer the cookie goes on; its request says which address it is for. */
+function cookieOptions(res) {
   const options = { httpOnly: true, sameSite: 'lax', path: '/', secure: env.NODE_ENV === 'production' };
-  if (env.SESSION_COOKIE_DOMAIN) options.domain = env.SESSION_COOKIE_DOMAIN;
+  const site = siteOf(res.req);
+  const domain = site ? site.cookie : env.SESSION_COOKIE_DOMAIN;
+  if (domain) options.domain = domain;
   return options;
 }
 
@@ -78,18 +85,18 @@ const wantsRemember = (req) => {
 };
 
 function setSessionCookie(res, token, { role, remember = true } = {}) {
-  const options = cookieOptions();
+  const options = cookieOptions(res);
   if (remember) options.maxAge = sessionLifeMs(role);
-  res.cookie(COOKIE_NAME, token, options);
+  res.cookie(cookieName(), token, options);
 }
 
 function clearSessionCookie(res) {
-  res.clearCookie(COOKIE_NAME, cookieOptions());
+  res.clearCookie(cookieName(), cookieOptions(res));
 }
 
 function issueSession(req, res, { userId, role, issuedAtMs } = {}) {
   const { generateToken } = require('./helpers');
-  const token = generateToken(userId, role, issuedAtMs ? { issuedAtMs } : undefined);
+  const token = generateToken(userId, role, { ...(issuedAtMs && { issuedAtMs }), site: siteAddress(req) });
   setSessionCookie(res, token, { role, remember: wantsRemember(req) });
   return token;
 }
@@ -101,12 +108,20 @@ function issuedAtMs(claims) {
   return Number.isFinite(claims.iat) ? claims.iat * 1000 : null;
 }
 
+function verifySession(req, token) {
+  // Only HS256: no algorithm confusion (e.g. 'none').
+  const claims = require('jsonwebtoken').verify(token, env.JWT_SECRET, { algorithms: ['HS256'] });
+  const site = siteAddress(req);
+  if (site && claims.site !== site) throw new Error('A session of another address');
+  return claims;
+}
+
 /** Claims of the request's session when it verifies and is not revoked; else null. */
 async function signedInClaims(req) {
   const token = sessionToken(req);
   if (!token) return null;
   try {
-    const claims = require('jsonwebtoken').verify(token, env.JWT_SECRET, { algorithms: ['HS256'] });
+    const claims = verifySession(req, token);
     const userId = claims && (claims.userId || claims.id);
     if (!userId) return null;
     const revocation = require('./tokenRevocation');
@@ -119,7 +134,7 @@ async function signedInClaims(req) {
 }
 
 module.exports = {
-  COOKIE_NAME,
+  cookieName,
   CLIENT_SESSION_MS,
   STAFF_SESSION_MS,
   sessionLifeMs,
@@ -133,5 +148,6 @@ module.exports = {
   clearSessionCookie,
   issueSession,
   issuedAtMs,
+  verifySession,
   signedInClaims,
 };

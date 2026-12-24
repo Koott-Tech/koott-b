@@ -156,6 +156,11 @@ const SETTINGS = Object.freeze([
   S('Frontend', 'CONTACT_RELAY_SECRET', 'string', { secret: true, doc: "Secret koott-f's server sends in x-koott-relay with its calls, the same value there, 32 characters or more: the rate limits then count its visitors and not the site as one. Needed in production" }),
   S('Frontend', 'USE_IMAGE_PROXY', 'flag', { default: false, doc: 'on: image URLs are rewritten to the /api/images proxy' }),
 
+  // ── Two addresses (parallel AWS story 8.1; utils/sites.js) ────────────────────
+  S('Two addresses', 'SITE_ADDRESSES', 'string', { doc: 'The sites this API serves, each with its own API name and sign-in: main <site> <api> <cookie domain>, portal <site> <api> <cookie domain>. The same value as in koott-f. With it ALLOWED_ORIGINS, SESSION_COOKIE_DOMAIN, GOOGLE_OAUTH_REDIRECT_URI and RAZORPAY_SUCCESS_URL / _FAILURE_URL are not used, and FRONTEND_URL is the main site. Unset: one address, from those settings' }),
+  S('Two addresses', 'SITE_CALL_SECRET', 'string', { secret: true, doc: "Secret koott-f's server sends with its calls inside the network, to say which address a page was opened on; the same value there, 32 visible characters or more" }),
+  S('Two addresses', 'SESSION_COOKIE_NAME', 'string', { doc: 'Name of the session cookie, the same value as in koott-f; one of its own for each environment. Unset: koott_session' }),
+
   // ── Payments ───────────────────────────────────────────────────────────────────
   S('Payments', 'RAZORPAY_USE_PRODUCTION', 'flag', { default: false, doc: 'on: live Razorpay keys (real payments); off: test keys' }),
   S('Payments', 'RAZORPAY_TEST_KEY_ID', 'string', { doc: 'Razorpay test-mode key id' }),
@@ -687,6 +692,9 @@ function whatsappProblems(source = process.env) {
   return problems;
 }
 
+/** The addresses of SITE_ADDRESSES and what goes with them (parallel AWS story 8.1). */
+const siteProblems = (source) => require('../utils/sites').siteProblems(source);
+
 /** Every missing or invalid setting, and everything the guards refuse. */
 function check(source = process.env) {
   const problems = [];
@@ -694,6 +702,7 @@ function check(source = process.env) {
   SETTINGS.forEach((def) => {
     const raw = source[def.name];
     if (isUnset(raw)) {
+      if (def.name === 'ALLOWED_ORIGINS' && !isUnset(source.SITE_ADDRESSES)) return; // the list says it
       if (def.required && !(allOwn && SUPABASE_REQUIRED.includes(def.name))) problems.push({ name: def.name, problem: 'required, not set' });
       return;
     }
@@ -703,7 +712,7 @@ function check(source = process.env) {
   if (!(read('LOCAL_SERVICE_HOSTS', source) || []).every(isServiceName)) {
     problems.push({ name: 'LOCAL_SERVICE_HOSTS', problem: 'takes container names only: one word each, no dots, no IP addresses' });
   }
-  return problems.concat(missingKeyProblems(source), knownPasswordProblems(source), googleSignInProblems(source), whatsappProblems(source), fileStoreProblems(source), dataProblems(source), bypassProblems(source));
+  return problems.concat(missingKeyProblems(source), knownPasswordProblems(source), googleSignInProblems(source), whatsappProblems(source), fileStoreProblems(source), dataProblems(source), bypassProblems(source), siteProblems(source));
 }
 
 /** One line naming every problem (names and reasons only, never a value). */

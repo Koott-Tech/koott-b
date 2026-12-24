@@ -102,11 +102,14 @@ const requestIdMiddleware = require('./middleware/requestId');
 app.use(requestIdMiddleware);
 // Every failure body leaves as { success: false, message, code } (utils/envelope.js, AD-10).
 app.use(envelopeMiddleware);
+// With SITE_ADDRESSES: which address the request belongs to, or its refusal, before CORS, cookies
+// and bodies (utils/sites.js, parallel AWS story 8.1). Without it nothing happens here.
+const { ownPairsOnly, allowedOrigins } = require('./utils/sites');
+app.use(ownPairsOnly);
 
 // CORS: Handle preflight OPTIONS first so response always has Access-Control-* headers
 // (Other middleware may return errors without CORS headers, causing "No 'Access-Control-Allow-Origin'" in browser)
 // Use same ALLOWED_ORIGINS as CSRF middleware: set in production (e.g. Render) as comma-separated list
-const ALLOWED_ORIGINS = env.ALLOWED_ORIGINS || []; // required (config/env.js): no built-in origin
 const ALLOWED_HEADERS = [
   'Content-Type', 'Authorization', 'X-Requested-With', 'Origin', 'Accept',
   'x-posthog-distinct-id', 'x-posthog-session-id', 'x-posthog-token', 'x-posthog-window-id',
@@ -118,7 +121,7 @@ app.use((req, res, next) => {
   // Credentials (the session cookie) only for a listed origin (story 10.2, AD-12): an
   // unlisted one gets neither Allow-Origin nor Allow-Credentials.
   res.setHeader('Vary', 'Origin');
-  if (ALLOWED_ORIGINS.includes(origin)) {
+  if (allowedOrigins(req).includes(origin)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Credentials', 'true');
   }

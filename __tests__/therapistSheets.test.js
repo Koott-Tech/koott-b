@@ -319,6 +319,7 @@ describe('criterion 10: only one system writes', () => {
 describe('criterion 12: connecting the company account', () => {
   test.each(['', 'https://www.googleapis.com/auth/calendar', 'openid  email'])('GOOGLE_SCOPES="%s": calendar and drive.file are always asked for', (scopes) => {
     process.env.GOOGLE_SCOPES = scopes;
+    process.env.JWT_SECRET ||= 'made-up-secret-of-the-tests-0123456789';
     const url = new URL(require('../utils/googleOAuthClient').authUrl({ state: 'signed' }));
     delete process.env.GOOGLE_SCOPES;
     const asked = url.searchParams.get('scope').split(' ');

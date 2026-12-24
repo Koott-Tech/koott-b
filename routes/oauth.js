@@ -16,6 +16,7 @@ const express = require('express');
 const env = require('../config/env');
 const { authUrl, exchangeCode, calendar, COMPANY_ACCOUNTS } = require('../utils/googleOAuthClient');
 const oauthState = require('../utils/oauthState');
+const { siteOf, siteAddress } = require('../utils/sites');
 const { fail } = require('../utils/envelope');
 const logger = require('../utils/logger');
 const AUDIT = require('../utils/auditActions').A;
@@ -39,8 +40,8 @@ router.get('/oauth2/url', authenticateToken, requireAdmin, (req, res) => {
     return fail(res, 503, 'Google is not configured on the server');
   }
   try {
-    const state = oauthState.sign({ userId: req.user.id, purpose: oauthState.PURPOSES.COMPANY_GOOGLE, account });
-    return res.json({ url: authUrl({ state }) });
+    const state = oauthState.sign({ userId: req.user.id, purpose: oauthState.PURPOSES.COMPANY_GOOGLE, account, site: siteAddress(req) });
+    return res.json({ url: authUrl({ state, site: siteOf(req) }) });
   } catch (error) {
     logger.error({ event: 'oauth.company.url-failed', err: error }, 'Company Google connect: URL not built');
     return fail(res, 500, 'Failed to generate auth URL');
@@ -63,7 +64,7 @@ router.get('/oauth2/callback', async (req, res) => {
   try {
     if (req.query.error) return fail(res, 400, 'Google sign-in was not completed');
     const code = typeof req.query.code === 'string' ? req.query.code : '';
-    const state = oauthState.verify(typeof req.query.state === 'string' ? req.query.state : '', { purpose: oauthState.PURPOSES.COMPANY_GOOGLE });
+    const state = oauthState.verify(typeof req.query.state === 'string' ? req.query.state : '', { purpose: oauthState.PURPOSES.COMPANY_GOOGLE, site: siteAddress(req) });
     if (!code) return fail(res, 400, 'Missing authorization code');
     if (!state || !COMPANY_ACCOUNTS.includes(state.account)) return fail(res, 400, STATE_REFUSED, 'OAUTH_STATE_INVALID');
     const admin = await activeAdmin(state.userId, state.expiresAt - oauthState.TTL_MS);
@@ -71,7 +72,7 @@ router.get('/oauth2/callback', async (req, res) => {
     if (!googleConfigured()) return fail(res, 503, 'Google is not configured on the server');
 
     try {
-      await exchangeCode(code, state.account);
+      await exchangeCode(code, state.account, { state: req.query.state, site: siteOf(req) });
     } catch (error) {
       // Google's error code only (e.g. invalid_grant): never the code or a token.
       const reason = error && error.code === 'TOKENS_NOT_SAVED' ? 'not-saved' : String(error?.response?.data?.error || 'exchange-failed').slice(0, 40);

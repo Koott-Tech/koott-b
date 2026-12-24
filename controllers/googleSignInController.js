@@ -8,7 +8,7 @@
  *     200 { user } and the session cookie, as every other sign-in
  *
  *   400  something is missing or not allowed (a return address must be, letter for letter, one of
- *        GOOGLE_SIGN_IN_RETURN_URLS)
+ *        GOOGLE_SIGN_IN_RETURN_URLS; with SITE_ADDRESSES one of this address's own)
  *   401  refused: one message for every reason. The reason stands in the audit entry only
  *   503  not set up, or GOOGLE_SIGN_IN is not direct
  *
@@ -19,7 +19,7 @@
  * link: true links Google to the account of the signed-in client who starts. The attempt belongs to
  * that very session: without it, or in another one, the exchange refuses.
  */
-const env = require('../config/env');
+const { ownReturnPages } = require('../utils/sites');
 const attempts = require('../utils/googleSignInAttempt');
 const { verifyGoogleCode, directClient, IdentityError } = require('../utils/googleIdentity');
 const { signedInClaims, sessionToken, issuedAtMs } = require('../utils/sessionCookie');
@@ -42,7 +42,7 @@ const start = async (req, res) => {
     const client = directClient();
     if (!client) return fail(res, 503, NOT_AVAILABLE);
     const { redirectUri, mode, attempt, link } = req.body || {};
-    const allowed = text(redirectUri) && (env.GOOGLE_SIGN_IN_RETURN_URLS || []).includes(redirectUri)
+    const allowed = text(redirectUri) && ownReturnPages(req).includes(redirectUri)
       && MODES.includes(mode)
       && (unset(attempt) ? mode === 'page' : text(attempt) && ATTEMPT.test(attempt))
       && (unset(link) || typeof link === 'boolean');
@@ -71,7 +71,7 @@ const exchange = async (req, res) => {
     if (!unset(idToken) || !unset(accessToken)) return refuse('token-instead-of-code');
     if (!text(code) || !text(state)) return fail(res, 400, 'Google sign-in could not be completed. Please try again.');
 
-    const attempt = attempts.check({ req, state, redirectUris: env.GOOGLE_SIGN_IN_RETURN_URLS || [] });
+    const attempt = attempts.check({ req, state, redirectUris: ownReturnPages(req) });
     if (attempt.refused) return refuse(attempt.refused);
     // Used up before Google is asked, for every koott-b process: whatever comes of it, it was the one time.
     if (!(await firstUse('google-attempt', attempt.id, REMEMBERED_MS))) return refuse('state-used-before');

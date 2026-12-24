@@ -42,7 +42,7 @@ beforeEach(() => {
   fake = require('./support/fakeSupabase.cjs');
   ['GOOGLE_REFRESH_TOKEN', 'GOOGLE_OAUTH_ACCESS_TOKEN', 'GOOGLE_OAUTH_REFRESH_TOKEN', 'GOOGLE_OAUTH_EXPIRY_DATE', 'GOOGLE_SERVICE_ACCOUNT_JSON']
     .forEach((k) => delete process.env[k]);
-  Object.assign(process.env, { GOOGLE_CLIENT_ID: 'client-id.test', GOOGLE_CLIENT_SECRET: 'client-secret-test' });
+  Object.assign(process.env, { GOOGLE_CLIENT_ID: 'client-id.test', GOOGLE_CLIENT_SECRET: 'client-secret-test', JWT_SECRET: 'made-up-secret-of-the-tests-0123456789' });
   jest.spyOn(console, 'log').mockImplementation(() => {});
   jest.spyOn(console, 'warn').mockImplementation(() => {});
   jest.spyOn(console, 'error').mockImplementation(() => {});
@@ -104,7 +104,7 @@ describe('calendar account tokens (googleOAuthClient)', () => {
   it('exchangeCode stores the new tokens in the table', async () => {
     fake.reset({});
     const { exchangeCode } = require('../utils/googleOAuthClient');
-    await exchangeCode('one-time-code');
+    await exchangeCode('one-time-code', 'calendar', { state: 'signed' });
     expect(fake.rows(TABLE)).toEqual([expect.objectContaining({ account: 'calendar', access_token: 'code-access-token', refresh_token: 'code-refresh-token', expiry_date: 42 })]);
     noFileWritten();
   });

@@ -5,15 +5,14 @@
  * private-notes for 15 minutes. Nothing goes in the body and koott-f keeps nothing (10.2's
  * rule: no token in the browser).
  *
- *   COOKIE_NAME      'koott_notes_unlock'
+ *   cookieName()     'koott_notes_unlock'; with SESSION_COOKIE_NAME set, that name and _notes
  *   UNLOCK_MS        15 minutes (a constant, no setting)
  *   issueNotesUnlock(req, res, therapistId)   sets the cookie; returns its expiry (ms)
  *   hasValidNotesUnlock(req, therapistId)     true only for this therapist and this login
  *   clearNotesUnlock(res)                     logout clears it
  *
  * The cookie: HttpOnly; SameSite=Lax; Path=/api/psychologists; Max-Age 900; Secure when
- * NODE_ENV=production; Domain from SESSION_COOKIE_DOMAIN, as koott_session
- * (utils/sessionCookie). Its value is a JWT signed with a key derived from JWT_SECRET for
+ * NODE_ENV=production; Domain as koott_session's (utils/sessionCookie). Its value is a JWT signed with a key derived from JWT_SECRET for
  * this purpose only (so it can never pass as a session), holding the therapist id, a hash of
  * the login's session token, and the expiry. A new login (after a logout, or as someone
  * else) has another token, so an old unlock no longer matches: the password is asked again.
@@ -24,7 +23,7 @@ const jwt = require('jsonwebtoken');
 const env = require('../config/env');
 const { readCookie, sessionToken, cookieOptions } = require('./sessionCookie');
 
-const COOKIE_NAME = 'koott_notes_unlock';
+const cookieName = () => { const own = (env.SESSION_COOKIE_NAME || '').trim(); return own ? `${own}_notes` : 'koott_notes_unlock'; };
 const UNLOCK_MS = 15 * 60 * 1000;
 const COOKIE_PATH = '/api/psychologists';
 const PURPOSE = 'notes_unlock';
@@ -34,7 +33,7 @@ const signingKey = () => crypto.createHmac('sha256', String(env.JWT_SECRET)).upd
 /** A login's id: a hash of its session token (the token itself never goes in the cookie). */
 const loginIdOf = (token) => (token ? crypto.createHash('sha256').update(String(token)).digest('base64url').slice(0, 32) : null);
 
-const unlockCookieOptions = () => ({ ...cookieOptions(), path: COOKIE_PATH });
+const unlockCookieOptions = (res) => ({ ...cookieOptions(res), path: COOKIE_PATH });
 
 function issueNotesUnlock(req, res, therapistId) {
   const sid = loginIdOf(sessionToken(req));
@@ -42,12 +41,12 @@ function issueNotesUnlock(req, res, therapistId) {
     algorithm: 'HS256',
     expiresIn: Math.floor(UNLOCK_MS / 1000),
   });
-  res.cookie(COOKIE_NAME, value, { ...unlockCookieOptions(), maxAge: UNLOCK_MS });
+  res.cookie(cookieName(), value, { ...unlockCookieOptions(res), maxAge: UNLOCK_MS });
   return Date.now() + UNLOCK_MS;
 }
 
 function hasValidNotesUnlock(req, therapistId) {
-  const value = readCookie(req, COOKIE_NAME);
+  const value = readCookie(req, cookieName());
   if (!value || !therapistId) return false;
   try {
     const claims = jwt.verify(value, signingKey(), { algorithms: ['HS256'] });
@@ -59,7 +58,7 @@ function hasValidNotesUnlock(req, therapistId) {
 }
 
 function clearNotesUnlock(res) {
-  res.clearCookie(COOKIE_NAME, unlockCookieOptions());
+  res.clearCookie(cookieName(), unlockCookieOptions(res));
 }
 
-module.exports = { COOKIE_NAME, UNLOCK_MS, COOKIE_PATH, issueNotesUnlock, hasValidNotesUnlock, clearNotesUnlock };
+module.exports = { cookieName, UNLOCK_MS, COOKIE_PATH, issueNotesUnlock, hasValidNotesUnlock, clearNotesUnlock };

@@ -27,6 +27,9 @@
  * number still creates one. None of these bypass settings can start against a production
  * Supabase project (config/env.js, PRODUCTION_SUPABASE_REFS).
  *
+ * TWO ADDRESSES (parallel AWS story 8.1) — `site` is where the code was asked for: it is in the
+ * code's hash and in the token, so neither works on the other address. null: one address.
+ *
  * CHANNELS — /send takes channel 'whatsapp' (default) or 'sms'. SMS has no provider
  * yet: test numbers and the testing phase take the test code as usual, and any
  * other number gets 503 SMS_UNAVAILABLE.
@@ -38,6 +41,7 @@ const jwt = require('jsonwebtoken');
 const { parsePhoneNumberFromString } = require('libphonenumber-js');
 const { supabaseAdmin } = require('../config/supabase');
 const whatsapp = require('./whatsapp');
+const { tiedTo } = require('./sites');
 
 const CODE_TTL_MINUTES = 5;
 const MAX_ATTEMPTS = 5;
@@ -71,7 +75,7 @@ const fail = (status, message, extra = {}) => ({ ok: false, status, message, ...
 
 const CHANNELS = ['whatsapp', 'sms'];
 
-async function sendCode(rawPhone, rawChannel = 'whatsapp') {
+async function sendCode(rawPhone, rawChannel = 'whatsapp', site = null) {
   const channel = rawChannel == null || rawChannel === '' ? 'whatsapp' : String(rawChannel).toLowerCase();
   if (!CHANNELS.includes(channel)) return fail(400, 'Please choose WhatsApp or SMS.');
   const phone = normalizePhone(rawPhone);
@@ -136,7 +140,7 @@ async function sendCode(rawPhone, rawChannel = 'whatsapp') {
   const expiresAt = new Date(Date.now() + CODE_TTL_MINUTES * 60 * 1000).toISOString();
   const { data: row, error: insertError } = await supabaseAdmin
     .from('phone_verifications')
-    .insert({ phone, code_hash: hashCode(phone, code), expires_at: expiresAt })
+    .insert({ phone, code_hash: hashCode(phone, tiedTo(site, code)), expires_at: expiresAt })
     .select('id')
     .single();
   if (insertError) {
@@ -162,7 +166,8 @@ async function sendCode(rawPhone, rawChannel = 'whatsapp') {
   };
 }
 
-async function verifyCode(rawPhone, rawCode) {
+async function verifyCode(rawPhone, rawCode, site = null) {
+  const proven = { purpose: TOKEN_PURPOSE, ...(site && { site }) };
   const phone = normalizePhone(rawPhone);
   const code = String(rawCode || '').replace(/\D/g, '');
   if (!phone) return fail(400, 'Please enter a valid mobile number.');
@@ -170,12 +175,12 @@ async function verifyCode(rawPhone, rawCode) {
   if (isTestNumber(phone)) {
     if (code !== testCode()) return fail(400, 'That code does not match. Retry again.');
     console.warn(`⚠️  OTP bypass accepted for test number ${phone}`);
-    return { ok: true, phone, token: jwt.sign({ purpose: TOKEN_PURPOSE, phone }, secret(), { expiresIn: TOKEN_TTL }) };
+    return { ok: true, phone, token: jwt.sign({ ...proven, phone }, secret(), { expiresIn: TOKEN_TTL }) };
   }
   if (anyNumber()) {
     if (code !== testCode()) return fail(400, 'That code does not match. Retry again.');
     // Not proof the person holds the number: marked, so it opens no existing account (10.3).
-    return { ok: true, phone, dummy: true, token: jwt.sign({ purpose: TOKEN_PURPOSE, phone, dummy: true }, secret(), { expiresIn: TOKEN_TTL }) };
+    return { ok: true, phone, dummy: true, token: jwt.sign({ ...proven, phone, dummy: true }, secret(), { expiresIn: TOKEN_TTL }) };
   }
 
   if (code.length !== 6) return fail(400, 'Please enter the 6-digit code.');
@@ -206,7 +211,7 @@ async function verifyCode(rawPhone, rawCode) {
     .select('id');
   if (!counted || !counted.length) return fail(400, 'We could not check the code just now. Please try again.');
 
-  const matches = crypto.timingSafeEqual(Buffer.from(row.code_hash, 'hex'), Buffer.from(hashCode(phone, code), 'hex'));
+  const matches = crypto.timingSafeEqual(Buffer.from(row.code_hash, 'hex'), Buffer.from(hashCode(phone, tiedTo(site, code)), 'hex'));
   if (!matches) {
     const left = MAX_ATTEMPTS - row.attempts - 1;
     return fail(400, left > 0
@@ -219,7 +224,7 @@ async function verifyCode(rawPhone, rawCode) {
     .update({ verified_at: new Date().toISOString() })
     .eq('id', row.id);
 
-  const token = jwt.sign({ purpose: TOKEN_PURPOSE, phone }, secret(), { expiresIn: TOKEN_TTL });
+  const token = jwt.sign({ ...proven, phone }, secret(), { expiresIn: TOKEN_TTL });
   return { ok: true, phone, token };
 }
 
@@ -228,12 +233,12 @@ function isDummyToken(token) {
   try { return jwt.verify(token, secret())?.dummy === true; } catch (_) { return false; }
 }
 
-/** The verified E.164 number inside a token from verifyCode, or null. */
-function phoneFromToken(token) {
+/** The verified E.164 number inside a token from verifyCode on this site, or null. */
+function phoneFromToken(token, site = null) {
   if (!token) return null;
   try {
     const payload = jwt.verify(token, secret());
-    return payload?.purpose === TOKEN_PURPOSE ? payload.phone : null;
+    return payload?.purpose === TOKEN_PURPOSE && (!site || payload.site === site) ? payload.phone : null;
   } catch (_) {
     return null;
   }

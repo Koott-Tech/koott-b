@@ -13,7 +13,13 @@
  *                                (routes/oauth.js: /oauth2/url → /oauth2/callback); `account`
  *                                is 'meet' or 'calendar'
  *
- * Format: base64url(JSON { u, p, a?, e, n }) "." base64url(HMAC-SHA256). The key is derived
+ * codeVerifier(state) and codeChallenge(state) tie Google's code to the state it was asked with
+ * (PKCE, S256; parallel AWS story 8.1). The verifier is worked out from the state with a key only
+ * koott-b has, so nothing is stored, and whoever sees the state cannot make it. A code that leaked
+ * from another connection is refused by Google, also with a good state of the caller's own.
+ * `site` in sign and verify: the address where it began, the only one where it can end (utils/sites).
+ *
+ * Format: base64url(JSON { u, p, a?, s?, e, n }) "." base64url(HMAC-SHA256). The key is derived
  * from JWT_SECRET (config/env.js) with a fixed label, so it is never the login tokens' key and
  * a state is not a JWT: it can never be used as a session, nor a session as a state.
  * verify() answers null for anything missing, malformed, altered, expired, for another
@@ -24,6 +30,7 @@ const env = require('../config/env');
 
 const TTL_MS = 10 * 60 * 1000;
 const KEY_LABEL = 'koott-oauth-state:v1';
+const VERIFIER_LABEL = 'koott-oauth-verifier:v1';
 const PURPOSES = Object.freeze({
   THERAPIST_CALENDAR: 'therapist-calendar',
   COMPANY_GOOGLE: 'company-google',
@@ -31,25 +38,29 @@ const PURPOSES = Object.freeze({
 
 const b64 = (buf) => Buffer.from(buf).toString('base64url');
 
-function key() {
+function key(label = KEY_LABEL) {
   const secret = env.JWT_SECRET;
   if (!secret) throw new Error('oauthState: JWT_SECRET is not set');
-  return crypto.createHmac('sha256', secret).update(KEY_LABEL).digest();
+  return crypto.createHmac('sha256', secret).update(label).digest();
 }
 
 const mac = (body) => b64(crypto.createHmac('sha256', key()).update(body).digest());
 
+const codeVerifier = (state) => b64(crypto.createHmac('sha256', key(VERIFIER_LABEL)).update(String(state)).digest());
+const codeChallenge = (state) => b64(crypto.createHash('sha256').update(codeVerifier(state)).digest());
+
 /** A signed state for userId and purpose (account: the company flow's 'meet' | 'calendar'). */
-function sign({ userId, purpose, account, now = Date.now(), ttlMs = TTL_MS }) {
+function sign({ userId, purpose, account, site, now = Date.now(), ttlMs = TTL_MS }) {
   if (!userId || !Object.values(PURPOSES).includes(purpose)) throw new Error('oauthState.sign: userId and a known purpose are required');
   const payload = { u: String(userId), p: purpose, e: now + ttlMs, n: b64(crypto.randomBytes(12)) };
   if (account) payload.a = String(account);
+  if (site) payload.s = site;
   const body = b64(JSON.stringify(payload));
   return `${body}.${mac(body)}`;
 }
 
 /** The state's contents when it is good for this purpose (and user), else null. */
-function verify(state, { purpose, userId, now = Date.now() } = {}) {
+function verify(state, { purpose, userId, site, now = Date.now() } = {}) {
   try {
     if (typeof state !== 'string' || state.length > 1024) return null;
     const [body, sig, extra] = state.split('.');
@@ -61,10 +72,11 @@ function verify(state, { purpose, userId, now = Date.now() } = {}) {
     if (!p || typeof p !== 'object' || p.p !== purpose || !p.u) return null;
     if (typeof p.e !== 'number' || p.e <= now) return null;
     if (userId !== undefined && String(userId) !== p.u) return null;
+    if (site && p.s !== site) return null;
     return { userId: p.u, purpose: p.p, account: p.a || null, expiresAt: p.e };
   } catch {
     return null;
   }
 }
 
-module.exports = { sign, verify, PURPOSES, TTL_MS };
+module.exports = { sign, verify, codeVerifier, codeChallenge, PURPOSES, TTL_MS };

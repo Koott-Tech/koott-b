@@ -15,8 +15,9 @@ const { clientIp } = require('../utils/clientIp');
 const auditLogger = require('../utils/auditLogger');
 const sessionManager = require('../utils/sessionManager');
 // Every login sets the koott_session cookie; no answer body carries the token (story 10.2, AD-12).
-const { issueSession, clearSessionCookie, sessionToken } = require('../utils/sessionCookie');
+const { issueSession, clearSessionCookie, sessionToken, verifySession } = require('../utils/sessionCookie');
 const { clearNotesUnlock } = require('../utils/notesUnlock');
+const { siteAddress } = require('../utils/sites');
 const logger = require('../utils/logger');
 
 // User registration
@@ -815,7 +816,7 @@ const sendPasswordResetOTP = async (req, res) => {
 
     const account = await passwords.findSignInAccount(email);
     if (account && account.row.is_active !== false) {
-      passwords.afterAnswer(res, () => passwords.sendReset(account));
+      passwords.afterAnswer(res, () => passwords.sendReset(account, siteAddress(req)));
     }
 
     res.json(
@@ -856,18 +857,18 @@ const resetPassword = async (req, res) => {
     // Before the code is used up, and by what was typed: this says nothing about the account.
     if (refused(passwords.newPasswordErrors(newPassword, token ? [] : [email]))) return undefined;
 
-    const account = token ? await passwords.accountOfLink(token) : await passwords.findSignInAccount(email);
+    const account = token ? await passwords.accountOfLink(token, siteAddress(req)) : await passwords.findSignInAccount(email);
     const invalid = () => res.status(400).json(token
       ? errorResponse(RESET_LINK_INVALID, 'RESET_LINK_INVALID')
       // One answer, whatever is wrong with the code or the email: it says nothing about the account.
       : errorResponse('Invalid or expired OTP', 'INVALID_OTP'));
     const place = takePlace(res); // first: a full line costs no try of a code
     // Codes are kept under the address Koott has, which the typed one may write differently.
-    const code = token ? null : await passwords.rightCode(account ? account.row.email : email.trim().toLowerCase(), otp);
+    const code = token ? null : await passwords.rightCode(account ? account.row.email : email.trim().toLowerCase(), otp, siteAddress(req));
     if (!account || (!token && !code)) return invalid();
     if (refused(await passwords.newPasswordErrorsFor(account, newPassword))) return undefined;
 
-    const set = await passwords.setPassword({ account, link: token || null, code, password: newPassword, reason: 'password_reset', place });
+    const set = await passwords.setPassword({ account, link: token || null, code, password: newPassword, reason: 'password_reset', place, site: siteAddress(req) });
     if (!set.ok) {
       return ['link', 'code'].includes(set.reason)
         ? invalid()
@@ -923,13 +924,12 @@ function auditSessionsRevoked(req, userId, role, reason) {
  */
 const logout = async (req, res) => {
   try {
-    const jwt = require('jsonwebtoken');
     const tokenRevocationService = require('../utils/tokenRevocation');
     const token = sessionToken(req);
     let claims = null;
     if (token) {
       try {
-        claims = jwt.verify(token, env.JWT_SECRET, { algorithms: ['HS256'] });
+        claims = verifySession(req, token);
       } catch (_) {
         claims = null; // expired or not ours: nothing to revoke
       }

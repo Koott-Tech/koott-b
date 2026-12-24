@@ -11,7 +11,6 @@
 const env = require('../config/env');
 const express = require('express');
 const { fewValues } = require('../middleware/bodyLimits');
-const jwt = require('jsonwebtoken');
 const rateLimit = require('express-rate-limit');
 const { authenticateToken } = require('../middleware/auth');
 const analytics = require('../analytics/analytics.service');
@@ -40,7 +39,7 @@ function optionalUserId(req) {
   const token = require('../utils/sessionCookie').sessionToken(req); // cookie, else Bearer (story 10.2)
   if (!token) return null;
   try {
-    const payload = jwt.verify(token, env.JWT_SECRET, { algorithms: ['HS256'] });
+    const payload = require('../utils/sessionCookie').verifySession(req, token);
     return payload?.role === 'client' ? payload.userId : null;
   } catch (_) {
     return null;

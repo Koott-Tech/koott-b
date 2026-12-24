@@ -71,19 +71,20 @@ const RAZORPAY_CONFIG = {
   }
 };
 
-// Get current environment config
-const getRazorpayConfig = () => {
+// Get current environment config. site: the request's address (utils/sites), where its payment
+// returns to; none: the settings below, as with one address
+const getRazorpayConfig = (site = null) => {
   // Read from environment variable (defaults to test mode for safety)
   // Set RAZORPAY_USE_PRODUCTION=true in .env to enable live payments
   const isProduction = env.RAZORPAY_USE_PRODUCTION;
   
   // Get fresh frontend URL each time (not cached)
-  const frontendBaseUrl = getFrontendUrl();
+  const frontendBaseUrl = site || getFrontendUrl();
   
   const config = {
     ...(isProduction ? RAZORPAY_CONFIG.production : RAZORPAY_CONFIG.test),
-    successUrl: env.RAZORPAY_SUCCESS_URL || `${frontendBaseUrl}/payment/success`,
-    failureUrl: env.RAZORPAY_FAILURE_URL || `${frontendBaseUrl}/payment/failure`
+    successUrl: (!site && env.RAZORPAY_SUCCESS_URL) || `${frontendBaseUrl}/payment/success`,
+    failureUrl: (!site && env.RAZORPAY_FAILURE_URL) || `${frontendBaseUrl}/payment/failure`
   };
   
   console.log('🔧 Razorpay Environment:', isProduction ? 'PRODUCTION (LIVE PAYMENTS)' : 'TEST MODE (SAFE FOR TESTING)');

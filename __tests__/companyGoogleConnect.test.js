@@ -152,7 +152,7 @@ describe('the connect writes only that account, with an audit entry, and logs no
     let res;
     const out = await watch(async () => { res = await callback({ code: CODE, state }); });
     expect(res.status).toBe(200);
-    expect(getToken).toHaveBeenCalledWith(CODE);
+    expect(getToken).toHaveBeenCalledWith({ code: CODE, codeVerifier: oauthState.codeVerifier(state) });
     expect(row(account)).toMatchObject({ access_token: TOKENS.access_token, refresh_token: TOKENS.refresh_token });
     expect(row(other)).toEqual(OLD_ROWS.find((r) => r.account === other));
 

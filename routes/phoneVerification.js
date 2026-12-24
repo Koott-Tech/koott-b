@@ -27,6 +27,7 @@
 const env = require('../config/env');
 const express = require('express');
 const { signedInClaims, setSessionCookie, wantsRemember } = require('../utils/sessionCookie');
+const { siteAddress } = require('../utils/sites');
 const rateLimit = require('express-rate-limit');
 const { answeredBusy } = require('../utils/passwordHash');
 const { sendCode, verifyCode, phoneFromToken, isDummyToken } = require('../utils/phoneVerification');
@@ -76,7 +77,7 @@ const reply = (res, result) => {
 
 router.post('/send', limiter(10), async (req, res) => {
   try {
-    reply(res, await sendCode(req.body?.phone, req.body?.channel));
+    reply(res, await sendCode(req.body?.phone, req.body?.channel, siteAddress(req)));
   } catch (error) {
     console.error('❌ phone-verification/send:', error.message);
     res.status(500).json({ success: false, message: 'We could not send a code just now. Please try again.' });
@@ -85,13 +86,14 @@ router.post('/send', limiter(10), async (req, res) => {
 
 router.post('/verify', limiter(20), async (req, res) => {
   try {
-    const result = await verifyCode(req.body?.phone, req.body?.code);
+    const result = await verifyCode(req.body?.phone, req.body?.code, siteAddress(req));
     if (!result.ok) return reply(res, result);
 
     const account = await afterVerified(result.phone, {
       signedInUserId: await signedInClientUserId(req),
       psychologistId: uuidOrNull(req.body?.psychologistId),
       dummy: result.dummy === true,
+      site: siteAddress(req),
     });
     if (account.ok === false) return reply(res, account);
     // A verified number is a lead: remember which visit it came from (not awaited).
@@ -105,7 +107,7 @@ router.post('/verify', limiter(20), async (req, res) => {
 
 router.post('/create-account', limiter(10), async (req, res) => {
   try {
-    const phone = phoneFromToken(req.body?.phoneToken);
+    const phone = phoneFromToken(req.body?.phoneToken, siteAddress(req));
     if (!phone) {
       return res.status(400).json({
         success: false, code: 'PHONE_NOT_VERIFIED', message: 'Please verify your mobile number again.'
@@ -133,6 +135,7 @@ router.post('/create-account', limiter(10), async (req, res) => {
       yearOfBirth: req.body?.yearOfBirth,
       psychologistId: uuidOrNull(req.body?.psychologistId),
       dummy: isDummyToken(req.body?.phoneToken),
+      site: siteAddress(req),
     });
     if (result.refused) return reply(res, result.refused);
     if (result.invalid === 'age') {

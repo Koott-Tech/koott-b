@@ -9,12 +9,13 @@ const crypto = require('crypto');
  * `iat_ms` is the issue time in milliseconds, so a per-user cutoff (password change or reset,
  * utils/tokenRevocation.revokeUserTokens) can tell a session issued just after it from one
  * issued just before, inside the same second. `jti` makes two logins in one second differ,
- * so logging one out never ends the other. utils/sessionCookie carries it to the browser.
+ * so logging one out never ends the other. `site`, with SITE_ADDRESSES only: the address it was made
+ * for (utils/sites). utils/sessionCookie carries it to the browser.
  */
-const generateToken = (userId, role, { issuedAtMs = Date.now() } = {}) => {
+const generateToken = (userId, role, { issuedAtMs = Date.now(), site = null } = {}) => {
   const { sessionLifeMs } = require('./sessionCookie');
   return jwt.sign(
-    { userId, role, iat: Math.floor(issuedAtMs / 1000), iat_ms: issuedAtMs, jti: crypto.randomUUID() },
+    { userId, role, iat: Math.floor(issuedAtMs / 1000), iat_ms: issuedAtMs, jti: crypto.randomUUID(), ...(site && { site }) },
     env.JWT_SECRET,
     { algorithm: 'HS256', expiresIn: Math.floor(sessionLifeMs(role) / 1000) }
   );

@@ -1,0 +1,39 @@
+{
+  "about": "SITE_ADDRESSES, for both apps (story 8.1): koott-b's reader takes and refuses the same lists. `names` is what the message must contain, the entry's number with it.",
+  "good": [
+    {
+      "what": "two local names",
+      "value": "main http://www.koott.localhost:3000 http://api.koott.localhost:5001 koott.localhost, portal http://mykoott.localhost:3000 http://api.mykoott.localhost:5001 mykoott.localhost"
+    },
+    {
+      "what": "https, the other order, line breaks and a deeper cookie domain",
+      "value": "portal https://portal.example https://api.portal.example portal.example,\n  main https://www.shop.staging.example https://api.staging.example staging.example"
+    }
+  ],
+  "bad": [
+    { "what": "a missing part", "value": "main https://www.one.example https://api.one.example, portal https://two.example https://api.two.example two.example", "names": ["entry 1", "four parts"] },
+    { "what": "a comma missing between the entries", "value": "main https://www.one.example https://api.one.example one.example portal https://two.example https://api.two.example two.example", "names": ["entry 1", "has 8"] },
+    { "what": "a comma at the end", "value": "main https://www.one.example https://api.one.example one.example, portal https://two.example https://api.two.example two.example,", "names": ["entry 3", "empty"] },
+    { "what": "quotes that became part of the value", "value": "\"main https://www.one.example https://api.one.example one.example, portal https://two.example https://api.two.example two.example\"", "names": ["entry 1", "must start with"] },
+    { "what": "only one entry", "value": "main https://www.one.example https://api.one.example one.example", "names": ["\"portal\" entry is missing"] },
+    { "what": "the same word twice", "value": "main https://www.one.example https://api.one.example one.example, main https://two.example https://api.two.example two.example", "names": ["entry 2", "already a \"main\""] },
+    { "what": "a repeated site", "value": "main https://www.one.example https://api.one.example one.example, portal https://www.one.example https://api.two.example two.example", "names": ["entry 2", "www.one.example"] },
+    { "what": "a repeated API", "value": "main https://www.one.example https://api.one.example one.example, portal https://two.example https://api.one.example two.example", "names": ["entry 2", "api.one.example"] },
+    { "what": "one name for the site and its API", "value": "main https://www.one.example https://www.one.example one.example, portal https://two.example https://api.two.example two.example", "names": ["entry 1", "there twice"] },
+    { "what": "an API at the site's twin", "value": "main https://www.one.example https://one.example one.example, portal https://two.example https://api.two.example two.example", "names": ["entry 1", "one.example is there twice"] },
+    { "what": "a site and an API with no shared cookie domain", "value": "main https://www.one.example https://api.other.example one.example, portal https://two.example https://api.two.example two.example", "names": ["entry 1", "API api.other.example is not under"] },
+    { "what": "a cookie domain that is only the end of the name's letters", "value": "main https://www.one.example https://api.one.example one.example, portal https://mytwo.example https://api.two.example two.example", "names": ["entry 2", "site mytwo.example is not under"] },
+    { "what": "co.in as cookie domain", "value": "main https://www.one.co.in https://api.one.co.in co.in, portal https://two.example https://api.two.example two.example", "names": ["entry 1", "\"co.in\""] },
+    { "what": "a whole ending as cookie domain", "value": "main https://www.one.example https://api.one.example example, portal https://two.localhost https://api.two.localhost two.localhost", "names": ["entry 1", "\"example\""] },
+    { "what": "a shared host as cookie domain", "value": "main https://www.one.example https://api.one.example one.example, portal https://two.duckdns.org https://api.duckdns.org duckdns.org", "names": ["entry 2", "duckdns.org"] },
+    { "what": "one cookie domain inside the other", "value": "main https://www.one.example https://api.one.example one.example, portal https://two.one.example https://api.two.one.example two.one.example", "names": ["entry 2", "would share cookies"] },
+    { "what": "plain http outside this Mac", "value": "main http://www.one.example http://api.one.example one.example, portal https://two.example https://api.two.example two.example", "names": ["entry 1", "must use https"] },
+    { "what": "http beside https", "value": "main http://www.one.localhost https://api.one.localhost one.localhost, portal https://two.example https://api.two.example two.example", "names": ["entry 1", "both use https"] },
+    { "what": "a path on the API", "value": "main https://www.one.example https://api.one.example/api one.example, portal https://two.example https://api.two.example two.example", "names": ["entry 1", "no path"] },
+    { "what": "a slash at the end", "value": "main https://www.one.example/ https://api.one.example one.example, portal https://two.example https://api.two.example two.example", "names": ["entry 1", "no slash"] },
+    { "what": "a name with no scheme", "value": "main www.one.example https://api.one.example one.example, portal https://two.example https://api.two.example two.example", "names": ["entry 1", "not an address"] },
+    { "what": "a cookie domain with a dot in front", "value": "main https://www.one.example https://api.one.example .one.example, portal https://two.example https://api.two.example two.example", "names": ["entry 1", "only a name"] },
+    { "what": "a number for a name", "value": "main https://10.0.0.1 https://10.0.0.2 0.0.1, portal https://two.example https://api.two.example two.example", "names": ["entry 1", "not one owner's"] },
+    { "what": "addresses that differ by port alone", "value": "main http://www.one.localhost:3000 http://www.one.localhost:5001 one.localhost, portal http://two.localhost:3000 http://api.two.localhost:5001 two.localhost", "names": ["entry 1", "there twice"] }
+  ]
+}

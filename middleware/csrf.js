@@ -1,4 +1,5 @@
 const env = require('../config/env');
+const sites = require('../utils/sites');
 /**
  * CSRF Protection Middleware
  * 
@@ -23,7 +24,7 @@ const validateCSRF = (req, res, next) => {
   }
 
   // Get allowed origins from environment
-  const allowedOrigins = env.ALLOWED_ORIGINS || [];
+  const allowedOrigins = sites.allowedOrigins(req);
 
   if (allowedOrigins.length === 0) {
     if (env.NODE_ENV === 'production') {
@@ -114,7 +115,7 @@ const isListedOrigin = (value, allowedOrigins) => {
  * Every write that carries the session cookie must come from a listed origin (story 10.2,
  * requirement 5; AD-12). A POST, PUT, PATCH or DELETE with the koott_session cookie and an
  * Origin not in ALLOWED_ORIGINS gets 403; with no Origin, its Referer must be listed; with
- * neither, 403. Without the cookie nothing changes here: a Bearer caller (tests, scripts)
+ * neither, 403. With SITE_ADDRESSES the one listed origin is the request's own site (utils/sites). Without the cookie nothing changes here: a Bearer caller (tests, scripts)
  * carries its own credential, which a browser never attaches for another site. Mounted
  * app-wide in server.js, before the routes.
  */
@@ -124,7 +125,7 @@ const requireListedOriginForSessionCookie = (req, res, next) => {
   const p = req.path || '';
   if (p === '/api/payment/webhook' || p.startsWith('/api/payment/webhook/')) return next();
 
-  const allowedOrigins = env.ALLOWED_ORIGINS || [];
+  const allowedOrigins = sites.allowedOrigins(req);
   const origin = req.headers.origin;
   const listed = origin ? isListedOrigin(origin, allowedOrigins) : isListedOrigin(req.headers.referer, allowedOrigins);
   if (listed) return next();

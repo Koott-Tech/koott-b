@@ -80,7 +80,7 @@ test('connect with the matching state: the calendar is connected as before', asy
   const res = await connect({ state });
   expect(res.status).toBe(200);
   expect(res.body.success).toBe(true);
-  expect(getToken).toHaveBeenCalledWith('one-time-code (test)');
+  expect(getToken).toHaveBeenCalledWith({ code: 'one-time-code (test)', codeVerifier: oauthState.codeVerifier(state) });
   expect(stored()).toMatchObject({ access_token: 'fake-access', refresh_token: 'fake-refresh', oauth_email: 'calendar-owner@example.test' });
 });
 

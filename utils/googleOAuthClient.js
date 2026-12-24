@@ -4,6 +4,7 @@ const { google } = require('googleapis');
 // GOOGLE_SERVICE_ACCOUNT_JSON, the calendar account's OAuth tokens from the database.
 const { loadServiceAccount, hasServiceAccount } = require('./googleServiceAccount');
 const tokenStore = require('./googleTokenStore');
+const oauthState = require('./oauthState');
 
 /**
  * Ensures the service account calendar timezone is set to IST
@@ -173,38 +174,42 @@ function createMockCalendarClient() {
 /**
  * The company account connect flow (story 10.1; routes/oauth.js): an admin connects the
  * company Meet account ('meet', utils/meetLinkService.js) or calendar account ('calendar').
- * Its redirect is GOOGLE_OAUTH_REDIRECT_URI (<api>/api/oauth2/callback), from config/env.js.
+ * Its redirect is GOOGLE_OAUTH_REDIRECT_URI (<api>/api/oauth2/callback), from config/env.js; with
+ * SITE_ADDRESSES the same path on the API of `site`, the request's entry (utils/sites).
  */
 const COMPANY_ACCOUNTS = Object.freeze(['meet', 'calendar']);
 // Always asked for, whatever GOOGLE_SCOPES adds: both accounts make calendar events with Meet links,
 // and drive.file opens the therapists' sheets this client made (story 5.2).
 const COMPANY_SCOPES = ['calendar', 'calendar.events', 'drive.file'].map((s) => `https://www.googleapis.com/auth/${s}`);
 
-function companyConnectClient() {
-  return new google.auth.OAuth2(env.GOOGLE_CLIENT_ID, env.GOOGLE_CLIENT_SECRET, env.GOOGLE_OAUTH_REDIRECT_URI);
+function companyConnectClient(site) {
+  return new google.auth.OAuth2(env.GOOGLE_CLIENT_ID, env.GOOGLE_CLIENT_SECRET, site ? `${site.api}/api/oauth2/callback` : env.GOOGLE_OAUTH_REDIRECT_URI);
 }
 
 /** The Google consent URL for the company account, carrying the caller's signed state. */
-function authUrl({ state } = {}) {
+function authUrl({ state, site = null } = {}) {
   if (!state) throw new Error('authUrl: a signed state is required');
   const more = (env.GOOGLE_SCOPES || '').split(/\s+/).filter(Boolean);
-  return companyConnectClient().generateAuthUrl({
+  return companyConnectClient(site).generateAuthUrl({
     access_type: 'offline',
     prompt: 'consent',
     scope: [...new Set([...COMPANY_SCOPES, ...more])],
     state,
+    code_challenge: oauthState.codeChallenge(state),
+    code_challenge_method: 'S256',
   });
 }
 
 /**
- * Exchange the callback's code and store the tokens in that account's google_oauth_tokens
+ * Exchange the callback's code, given for this state, and store the tokens in that account's google_oauth_tokens
  * row only (never a file). The Meet account goes through meetLinkService so the running
  * process uses the new tokens at once. Throws when Google refuses the code or the row is not
  * written; the error never holds the code or a token.
  */
-async function exchangeCode(code, account = 'calendar') {
+async function exchangeCode(code, account, { state, site = null } = {}) {
+  if (!state) throw new Error('exchangeCode: the signed state is required');
   if (!COMPANY_ACCOUNTS.includes(account)) throw new Error(`exchangeCode: unknown account ${account}`);
-  const { tokens } = await companyConnectClient().getToken(code);
+  const { tokens } = await companyConnectClient(site).getToken({ code, codeVerifier: oauthState.codeVerifier(state) });
   const saved = account === 'meet'
     ? await require('./meetLinkService').storeOAuthTokens(tokens)
     : await tokenStore.save(account, tokens);

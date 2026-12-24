@@ -39,6 +39,12 @@ function contentTypeForFilename(filename) {
   return map[ext] || 'application/octet-stream';
 }
 
+/** A key that leaves its bucket, however often its dots and slashes are encoded: no such picture. */
+function climbsOut(key) {
+  const plain = key.replace(/%(?:25)*2e/gi, '.').replace(/%(?:25)*(?:2f|5c)|\\/gi, '/');
+  return path.posix.normalize(plain).split('/')[0] === '..';
+}
+
 async function serveImage(req, res) {
   try {
     let rel = req.path || '';
@@ -56,6 +62,8 @@ async function serveImage(req, res) {
     if (!objectKey) {
       return res.status(400).json({ error: 'Object key required' });
     }
+
+    if (climbsOut(objectKey)) return res.status(404).end();
 
     if (REDIRECTED_BUCKETS.has(bucket)) {
       // No file and no public cache: the key goes on as it came (still encoded).

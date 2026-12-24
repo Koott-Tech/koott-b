@@ -2,6 +2,7 @@ const env = require('../config/env');
 const express = require('express');
 const { publicMessage, fail } = require('../utils/envelope');
 const oauthState = require('../utils/oauthState');
+const { siteAddress } = require('../utils/sites');
 const { OAuth2Client } = require('google-auth-library');
 const { google } = require('googleapis');
 const { supabaseAdmin } = require('../config/supabase');
@@ -23,8 +24,14 @@ const CALENDAR_SCOPES = [
 /** The answer to a missing, altered, expired or another account's state (story 10.1). */
 const CONNECT_EXPIRED = 'This Google Calendar connection has expired or was started from another account. Please connect again.';
 
-/** Only our own callback page may receive the code: http(s)://<host>/auth/google-calendar/callback */
-const isCalendarCallback = (uri) => {
+/** Google itself refused this code: too old, used before, or given for another connection. */
+const CODE_REFUSED = 'Google did not accept this connection. Please connect the calendar again.';
+/** Only that. Any other refusal (our client id, the return address) or no answer is a fault of ours or theirs. */
+const isCodeRefused = (error) => error?.response?.data?.error === 'invalid_grant';
+
+/** Only our own callback page may receive the code: http(s)://<host>/auth/google-calendar/callback, with SITE_ADDRESSES the one of `site` alone */
+const isCalendarCallback = (uri, site) => {
+  if (site) return uri === `${site}/auth/google-calendar/callback`;
   try {
     const u = new URL(String(uri || ''));
     return /^https?:$/.test(u.protocol) && u.pathname === '/auth/google-calendar/callback' && !u.search && !u.hash;
@@ -43,22 +50,26 @@ router.get('/auth-url', authenticateToken, requirePsychologist, (req, res) => {
   if (!GOOGLE_CLIENT_ID || !GOOGLE_CLIENT_SECRET) {
     return res.status(503).json({ success: false, message: 'Google Calendar is not configured on the server (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET).' });
   }
-  if (!isCalendarCallback(redirectUri)) {
+  if (!isCalendarCallback(redirectUri, siteAddress(req))) {
     return res.status(400).json({ success: false, message: 'redirect_uri must be <site>/auth/google-calendar/callback' });
   }
+  const state = oauthState.sign({ userId: req.user.id, purpose: oauthState.PURPOSES.THERAPIST_CALENDAR, site: siteAddress(req) });
   const url = new OAuth2Client(GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, redirectUri).generateAuthUrl({
     access_type: 'offline',
     prompt: 'consent',
     include_granted_scopes: true,
     scope: CALENDAR_SCOPES,
-    state: oauthState.sign({ userId: req.user.id, purpose: oauthState.PURPOSES.THERAPIST_CALENDAR }),
+    state,
+    code_challenge: oauthState.codeChallenge(state),
+    code_challenge_method: 'S256',
   });
   return res.json({ success: true, data: { url } });
 });
 
 // Connect Google Calendar: { code, state, redirect_uri }. The state must be the one
 // /auth-url signed for this therapist, unexpired (story 10.1); anything else is refused with
-// 400 before the code is exchanged, and nothing is stored.
+// 400 before the code is exchanged, and nothing is stored. Google itself refuses a code that was not
+// given for this state (utils/oauthState codeVerifier).
 router.post('/connect', authenticateToken, requirePsychologist, async (req, res) => {
   try {
     const { code, state, redirect_uri } = req.body;
@@ -71,7 +82,8 @@ router.post('/connect', authenticateToken, requirePsychologist, async (req, res)
       });
     }
 
-    if (!oauthState.verify(state, { purpose: oauthState.PURPOSES.THERAPIST_CALENDAR, userId: psychologist_id })) {
+    const site = siteAddress(req);
+    if (!oauthState.verify(state, { purpose: oauthState.PURPOSES.THERAPIST_CALENDAR, userId: psychologist_id, site }) || (site && !isCalendarCallback(redirect_uri, site))) {
       return fail(res, 400, CONNECT_EXPIRED, 'OAUTH_STATE_INVALID');
     }
 
@@ -82,7 +94,7 @@ router.post('/connect', authenticateToken, requirePsychologist, async (req, res)
       redirect_uri || GOOGLE_REDIRECT_URI
     );
 
-    const { tokens } = await oAuth2Client.getToken(code);
+    const { tokens } = await oAuth2Client.getToken({ code, codeVerifier: oauthState.codeVerifier(state) });
 
     // Fetch the Google account email that authorised the OAuth so we can store it.
     // This is used later to correctly identify the calendar owner vs the notification email.
@@ -128,6 +140,10 @@ router.post('/connect', authenticateToken, requirePsychologist, async (req, res)
     });
 
   } catch (error) {
+    if (isCodeRefused(error)) {
+      console.warn('Google refused the code of a calendar connection (invalid_grant)');
+      return fail(res, 400, CODE_REFUSED, 'GOOGLE_CODE_REFUSED');
+    }
     console.error('Error connecting Google Calendar:', error);
     res.status(500).json({
       success: false,

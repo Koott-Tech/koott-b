@@ -26,6 +26,8 @@
  *   sendReset(account)                "Forgot password": a code, a link, or nothing (5 an hour)
  *   rightCode(email, code)            counts one try of an emailed code; its hash when it is right
  *   accountOfLink(token)              the account of a reset link that still works, or null
+ *                                     `site`, last in these three and in setPassword: the address where
+ *                                     it was asked for, the only one where it works (utils/sites)
  */
 const crypto = require('crypto');
 const env = require('../config/env');
@@ -38,6 +40,7 @@ const tokenRevocation = require('../utils/tokenRevocation');
 const emailCodes = require('../utils/emailVerificationService');
 const limits = require('../utils/accountLockout');
 const logger = require('../utils/logger');
+const { tiedTo, linksSite } = require('../utils/sites');
 
 const LINK_HOURS = 24;
 const RESET_EMAILS_PER_HOUR = 5;
@@ -144,7 +147,7 @@ function afterAnswer(res, fn) {
   else setImmediate(run);
 }
 
-const linkHash = (token) => crypto.createHmac('sha256', `${env.JWT_SECRET}:password-link`).update(String(token)).digest('hex');
+const linkHash = (token, site) => crypto.createHmac('sha256', `${env.JWT_SECRET}:password-link`).update(tiedTo(site, String(token))).digest('hex');
 
 async function refusedKnownPassword({ table, row }) {
   if (!isClosed(row.password_hash)) {
@@ -170,7 +173,7 @@ async function refusedKnownPassword({ table, row }) {
  * The link's secret stands after the #, which browsers send to no server.
  */
 async function sendHelp({ table, row }) {
-  const link = newLink();
+  const link = newLink(linksSite());
   const { data: mine, error } = await supabaseAdmin.rpc('claim_password_help', { p_table: table, p_id: row.id, p_link: link.hash, p_expires: link.expires });
   if (error) throw error;
   if (!mine) return;
@@ -182,11 +185,11 @@ async function sendHelp({ table, row }) {
   ]);
 }
 
-function newLink() {
+function newLink(site) {
   const token = crypto.randomBytes(32).toString('base64url');
   return {
-    hash: linkHash(token),
-    url: new URL(`/login#reset=${token}`, env.FRONTEND_URL).href,
+    hash: linkHash(token, site),
+    url: new URL(`/login#reset=${token}`, site || env.FRONTEND_URL).href,
     expires: new Date(Date.now() + LINK_HOURS * 60 * 60 * 1000).toISOString(),
   };
 }
@@ -207,13 +210,13 @@ async function sendLink(row, url, subject, text) {
 }
 
 /** "Forgot password". What is sent, if anything, is decided in the database (claim_reset_email). */
-async function sendReset({ table, row }) {
+async function sendReset({ table, row }, site = null) {
   const code = emailCodes.generateOTP();
-  const link = newLink();
+  const link = newLink(site);
   const role = table === 'psychologists' ? 'psychologist' : table === 'clients' ? 'client' : row.role;
   const { data: kind, error } = await supabaseAdmin.rpc('claim_reset_email', {
     p_table: table, p_id: row.id, p_email: row.email, p_role: role,
-    p_code: emailCodes.hashOTP(row.email, code), p_code_ms: CODE_MS, p_max_tries: CODE_TRIES,
+    p_code: emailCodes.hashOTP(row.email, tiedTo(site, code)), p_code_ms: CODE_MS, p_max_tries: CODE_TRIES,
     p_link: link.hash, p_link_expires: link.expires, p_max_emails: RESET_EMAILS_PER_HOUR,
   });
   if (error) throw error;
@@ -229,17 +232,17 @@ async function sendReset({ table, row }) {
   if (!kind) logger.info({ event: 'auth.forgot-password.enough' }, 'No further reset email for this account within the hour');
 }
 
-async function rightCode(email, code) {
-  const hash = emailCodes.hashOTP(email, String(code || '').trim());
+async function rightCode(email, code, site = null) {
+  const hash = emailCodes.hashOTP(email, tiedTo(site, String(code || '').trim()));
   const { data, error } = await supabaseAdmin.rpc('use_reset_code', { p_email: email, p_code: hash, p_max_tries: CODE_TRIES });
   if (error) throw Object.assign(new Error('Reset code not checked'), { code: error.code });
   return data === true ? hash : null;
 }
 
-async function accountOfLink(token) {
+async function accountOfLink(token, site = null) {
   if (typeof token !== 'string' || !/^[\w-]{43}$/.test(token)) return null;
   const { data, error } = await supabaseAdmin.from('password_links').select('account_table, account_id')
-    .eq('token_hash', linkHash(token)).gt('expires_at', new Date().toISOString()).maybeSingle();
+    .eq('token_hash', linkHash(token, site)).gt('expires_at', new Date().toISOString()).maybeSingle();
   if (error) throw Object.assign(new Error('Reset link lookup failed'), { code: error.code });
   return data ? accountById(data.account_table, data.account_id) : null;
 }
@@ -252,7 +255,7 @@ async function accountOfLink(token) {
  *   place        in the line for passwords, taken before a code was tried or anything stored
  *   roles        given by staff: only when every login that changes has one of these roles
  */
-async function setPassword({ account, link = null, code = null, password, reason, checked = false, roles = null, place }) {
+async function setPassword({ account, link = null, code = null, password, reason, checked = false, roles = null, place, site = null }) {
   const hash = await passwordHash.hash(password, place);
   const { data, error } = await supabaseAdmin.rpc('set_account_password', {
     p_table: account.table,
@@ -262,7 +265,7 @@ async function setPassword({ account, link = null, code = null, password, reason
     p_cutoff: new Date().toISOString(),
     p_check: checked,
     p_expected: checked ? account.row.password_hash : null,
-    p_link: link ? linkHash(link) : null,
+    p_link: link ? linkHash(link, site) : null,
     p_code: code,
     p_roles: roles,
   });

@@ -1009,7 +1009,7 @@ const createPaymentOrder = async (req, res) => {
       }
     }
 
-    const razorpayConfig = getRazorpayConfig();
+    const razorpayConfig = getRazorpayConfig(require('../utils/sites').siteAddress(req));
     const razorpay = getRazorpayInstance();
     
     // Validate Razorpay config
@@ -1111,7 +1111,7 @@ const createPaymentOrder = async (req, res) => {
     // (therapist-profile, online-child-psychologist) that have no code step are live.
     const { phoneVerificationToken } = req.body;
     if (!assessmentSessionId && (phoneVerificationToken || env.REQUIRE_PHONE_OTP)) {
-      const verifiedPhone = phoneFromToken(phoneVerificationToken);
+      const verifiedPhone = phoneFromToken(phoneVerificationToken, require('../utils/sites').siteAddress(req));
       if (!verifiedPhone || verifiedPhone !== normalizePhone(clientPhone)) {
         return res.status(400).json({
           success: false,

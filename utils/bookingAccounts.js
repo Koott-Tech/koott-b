@@ -49,11 +49,11 @@ async function findClientByPhone(e164) {
 }
 
 /** Same session payload as POST /api/auth/login for a client. */
-function signIn(client) {
+function signIn(client, site) {
   // A freshly inserted users row carries password_hash — never send it to the browser.
   const { user: { password_hash, ...user }, ...clientFields } = client;
   return {
-    token: generateToken(user.id, 'client'),
+    token: generateToken(user.id, 'client', { site }),
     user: {
       id: user.id,
       email: user.email,
@@ -127,10 +127,11 @@ const NEEDS_REAL_CODE = Object.freeze({
  *   { found: true, auth, name }  — signed in to the account holding the number
  *   { attached: true }            — number added to the signed-in client
  *   { found: false }              — new visitor, kept as a lead
+ *   site: the address the session is for (utils/sites)
  *   { ok: false, status, message } on a conflict, or (dummy: the testing-phase code) when
  *                                  the number already has an account: NEEDS_REAL_CODE
  */
-async function afterVerified(phone, { signedInUserId = null, psychologistId = null, dummy = false } = {}) {
+async function afterVerified(phone, { signedInUserId = null, psychologistId = null, dummy = false, site = null } = {}) {
   if (signedInUserId) {
     const { data: me } = await supabaseAdmin
       .from('clients').select('id, first_name, last_name').eq('user_id', signedInUserId).maybeSingle();
@@ -164,7 +165,7 @@ async function afterVerified(phone, { signedInUserId = null, psychologistId = nu
       status: 'account', client_id: client.id, psychologist_id: psychologistId, verified_at: now(),
       existing_account: true, name, email: client.user.email
     });
-    return { found: true, auth: signIn(client), name };
+    return { found: true, auth: signIn(client, site), name };
   }
 
   saveLead(phone, { status: 'verified', psychologist_id: psychologistId, verified_at: now() });
@@ -195,7 +196,7 @@ function resolveAge({ age, yearOfBirth } = {}) {
  * meanwhile, NEEDS_REAL_CODE instead of signing in (story 10.3).
  */
 async function createAccount({
-  phone, name, email, age, emergency, gender, yearOfBirth, psychologistId, dummy = false,
+  phone, name, email, age, emergency, gender, yearOfBirth, psychologistId, dummy = false, site = null,
 }) {
   const cleanEmail = String(email).trim().toLowerCase();
   const cleanName = String(name).trim().slice(0, 120);
@@ -216,7 +217,7 @@ async function createAccount({
   if (holder && dummy) return { refused: { ...NEEDS_REAL_CODE } };
   if (holder) {
     saveLead(phone, { ...leadDetails, status: 'account', client_id: holder.id, existing_account: true });
-    return { auth: signIn(holder), created: false };
+    return { auth: signIn(holder, site), created: false };
   }
 
   const { data: emailOwner } = await supabaseAdmin
@@ -291,7 +292,7 @@ async function createAccount({
     }).catch((e) => console.warn('⚠️ New-user admin email failed:', e.message));
   }
 
-  return { auth: signIn({ ...client, user }), created: true };
+  return { auth: signIn({ ...client, user }, site), created: true };
 }
 
 module.exports = { findClientByPhone, afterVerified, createAccount, saveLead, markLeadBooked, resolveAge, MIN_AGE, MAX_AGE, NEEDS_REAL_CODE };
