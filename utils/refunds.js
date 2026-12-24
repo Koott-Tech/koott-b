@@ -51,6 +51,19 @@ const clientMaySee = (r) => r.package_rule !== 'staff'
   || (r.status === 'failed' && Boolean(r.razorpay_refund_id));
 
 /**
+ * The client cancelled a session of a pack and read that the refund follows once it is verified. Until
+ * staff send or refuse it, or the session is booked again, this is what they see of it: never an
+ * amount, a reason or who decides. Never a request that clientMaySee shows.
+ */
+const isVerifying = (r) => !clientMaySee(r) && ['pending', 'failed'].includes(r.status)
+  && r.source === 'client' && Boolean(r.payment_id) && Boolean(r.session) && !LIVE.includes(r.session.status);
+const beingVerified = ({ id, session_id, created_at, razorpay_payment_id, session: s }) => ({
+  id, session_id, created_at,
+  refund: razorpay_payment_id ? 'after_check' : 'by_hand', // the words of refundOnCancel
+  session: { id: s.id, scheduled_date: s.scheduled_date, scheduled_time: s.scheduled_time, session_type: s.session_type, psychologist: s.psychologist || null },
+});
+
+/**
  * Open a refund request for a cancelled session (or return the open one).
  * @param {object} p
  * @param {string} p.sessionId
@@ -145,4 +158,4 @@ async function hasOpenRefund(clientId) {
   return Boolean(data?.length);
 }
 
-module.exports = { hasOpenRefund, refundOnCancel, createRefundRequest, paymentForSession, sessionAmount, isNoShowFee, clientMaySee, OPEN, rupees };
+module.exports = { hasOpenRefund, refundOnCancel, createRefundRequest, paymentForSession, sessionAmount, isNoShowFee, clientMaySee, isVerifying, beingVerified, OPEN, rupees };

@@ -1,6 +1,6 @@
 const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
-const { clientMaySee } = require('../utils/refunds');
+const { clientMaySee, isVerifying, beingVerified } = require('../utils/refunds');
 const { publicMessage } = require('../utils/envelope');
 const {
   deriveSessionCount,
@@ -5096,18 +5096,18 @@ const switchTherapist = async (req, res) => {
  * fields those screens draw, not the whole record.
  */
 /** Without what only decides whether it is shown; a package request's reason is for staff. */
-const clientRefund = ({ package_rule: rule, razorpay_refund_id: _refundId, ...r }) => ({ ...r, reason: rule ? null : r.reason });
+const clientRefund = ({ package_rule: rule, razorpay_refund_id: _refundId, razorpay_payment_id: _paymentId, source: _source, ...r }) => ({ ...r, reason: rule ? null : r.reason });
 
 const getClientRefunds = async (req, res) => {
   try {
     const clientId = await resolveClientIdForRequest(req);
-    if (!clientId) return res.json(successResponse({ refunds: [] }));
+    if (!clientId) return res.json(successResponse({ refunds: [], verifying: [] }));
 
     const { data, error } = await supabaseAdmin
       .from('refund_requests')
       .select(`
         id, session_id, payment_id, status, currency, amount_paid, amount_suggested, amount_refunded,
-        reason, failure_reason, created_at, updated_at, decided_at, refunded_at, package_rule, razorpay_refund_id,
+        reason, failure_reason, created_at, updated_at, decided_at, refunded_at, package_rule, razorpay_refund_id, razorpay_payment_id, source,
         session:sessions(
           id, scheduled_date, scheduled_time, session_type, status, amount, price,
           coupon_code, discount_amount, booking_created_at,
@@ -5121,7 +5121,10 @@ const getClientRefunds = async (req, res) => {
       console.error('Error fetching client refunds:', error);
       return res.status(500).json(errorResponse('Failed to fetch refunds'));
     }
-    return res.json(successResponse({ refunds: await withPaymentMethod((data || []).filter(clientMaySee).map(clientRefund), clientId) }));
+    return res.json(successResponse({
+      refunds: await withPaymentMethod((data || []).filter(clientMaySee).map(clientRefund), clientId),
+      verifying: (data || []).filter(isVerifying).map(beingVerified),
+    }));
   } catch (error) {
     console.error('Error getting client refunds:', error);
     return res.status(500).json(errorResponse('Internal server error while fetching refunds'));

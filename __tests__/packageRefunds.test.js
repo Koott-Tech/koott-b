@@ -87,6 +87,8 @@ const left = async () => (await asClient(request(app).get('/api/clients/packages
 const update = (table, rid, values) => require('../config/supabase').supabaseAdmin.from(table).update(values).eq('id', rid);
 /** What the site is told before the client confirms. */
 const told = async (sid) => (await asClient(request(app).get(`/api/clients/sessions/${sid}/refund`))).body.data?.refund;
+/** Both lists of the client's Refunds page. */
+const bothLists = async () => (await asClient(request(app).get('/api/clients/refunds'))).body.data;
 const refund = (rid, amount) => asOps(request(app).post(`/api/refunds/${rid}/refund`)).send({ amount });
 const byHand = (rid, amount) => asOps(request(app).post(`/api/refunds/${rid}/manual`)).send({ amount, note: 'bank transfer' });
 const reject = (rid) => asOps(request(app).post(`/api/refunds/${rid}/reject`)).send({ note: 'late' });
@@ -546,5 +548,67 @@ describe('how the money comes back is known before the client confirms', () => {
     const ask = (sid) => asClient(request(app).get(`/api/clients/sessions/${sid}/refund`));
     expect((await ask(A1)).status).toBe(404);
     expect((await ask('x')).status).toBe(404);
+  });
+});
+
+describe('a refund that is being verified has a list of its own', () => {
+  const shown = async () => { const b = await bothLists(); return [b.refunds.length, b.verifying.length]; };
+  it('after the client cancels: the session, the day and which words, and nothing about money or who decides', async () => {
+    seed();
+    expect(await bothLists()).toEqual({ refunds: [], verifying: [] });
+    await cancel(A2);
+    const { refunds, verifying } = await bothLists();
+    expect(refunds).toEqual([]);
+    expect(verifying).toEqual([{
+      id: requests()[0].id, session_id: A2, created_at: requests()[0].created_at, refund: 'after_check',
+      session: { id: A2, scheduled_date: session(A2).scheduled_date, scheduled_time: session(A2).scheduled_time, session_type: 'Package Session', psychologist: expect.anything() },
+    }]);
+  });
+  it('paid by hand: the other words', async () => {
+    seed();
+    await update('payments', PAY, { razorpay_payment_id: null });
+    await cancel(A1);
+    expect((await bothLists()).verifying).toEqual([expect.objectContaining({ session_id: A1, refund: 'by_hand' })]);
+  });
+  it('sent, by Razorpay or by hand: it moves to the refunds', async () => {
+    seed();
+    await cancel(A1);
+    await cancel(A2);
+    expect(await shown()).toEqual([0, 2]);
+    await refund(requests()[0].id, 1300);
+    expect(await shown()).toEqual([1, 1]);
+    await byHand(requests()[1].id, 1300);
+    expect(await shown()).toEqual([2, 0]);
+  });
+  it('refused: it is gone', async () => {
+    seed();
+    await cancel(A1);
+    await reject(requests()[0].id);
+    expect(await shown()).toEqual([0, 0]);
+  });
+  it('the session is booked again: it is gone', async () => {
+    seed();
+    await cancel(A1);
+    await update('sessions', A1, { status: 'booked' });
+    expect(await shown()).toEqual([0, 0]);
+  });
+  it('Razorpay did not take it: the client still waits', async () => {
+    seed();
+    await cancel(A1);
+    await update('refund_requests', requests()[0].id, { status: 'failed' });
+    expect(await shown()).toEqual([0, 1]);
+  });
+  it('nothing was promised: staff cancelled it, or no payment is known. And never another client\'s', async () => {
+    seed();
+    await staffCancel(A1);
+    expect(await shown()).toEqual([0, 0]);
+    seed();
+    fake.table('payments').length = 0;
+    await cancel(A1);
+    expect(await shown()).toEqual([0, 0]);
+    seed();
+    await cancel(A1);
+    await update('refund_requests', requests()[0].id, { client_id: id(199) });
+    expect(await shown()).toEqual([0, 0]);
   });
 });
