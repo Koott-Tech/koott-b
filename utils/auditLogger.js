@@ -150,6 +150,19 @@ function rowOf(entry) {
   };
 }
 
+/**
+ * A log line never names a private file (parallel AWS story 3.1, criterion 7). For these resources the
+ * file's key is the resource_id and stands in the endpoint: when the row cannot be written, the lines
+ * say the folder only, and of the database's error its code, because its text can repeat the row.
+ */
+const PRIVATE_FILES = Object.freeze(['session_attachment', 'payment_proof']);
+function forLog(entry) {
+  if (!PRIVATE_FILES.includes(entry.resource)) return entry;
+  const [before, folder, ...file] = String(entry.endpoint || '').split('/'); // "/<folder>/<key>", see routes/files.js
+  return { ...entry, resource_id: '[file]', endpoint: before === '' && file.length ? `/${folder}/[file]` : '[file]' };
+}
+const errorForLog = (entry, error) => (PRIVATE_FILES.includes(entry.resource) ? { code: error?.code || error?.name || 'unknown' } : error);
+
 class AuditLogger {
   /**
    * Log an admin action
@@ -224,7 +237,7 @@ class AuditLogger {
               action,
               user_email: userEmail,
               user_role: userRole,
-              endpoint,
+              endpoint: forLog(auditLog).endpoint,
               ip_address: ip,
               reason: 'user_id is null (failed authentication attempt)'
             });
@@ -235,15 +248,16 @@ class AuditLogger {
           // Table might not exist - this is a critical security issue
           if (error.code === '42P01') { // Table doesn't exist
             console.error('🚨 CRITICAL: audit_logs table not found! Run migration: create_audit_logs_table.sql');
-            writeRedacted(console.error, '🚨 Audit log (console only, redacted):', auditLog);
+            writeRedacted(console.error, '🚨 Audit log (console only, redacted):', forLog(auditLog));
             // Don't throw - allow request to continue, but log critical error
             // In production, you might want to send alert to monitoring system
             return { success: false, error: 'Audit logs table not found', fallbackLogged: true };
           } else {
             // Other database errors - log and alert
-            console.error('🚨 CRITICAL: Failed to write audit log:', error.message || error);
-            writeRedacted(console.error, '🚨 Audit log (console only, redacted):', auditLog);
-            writeRedacted(console.error, '🚨 Error details (redacted):', error);
+            const shown = errorForLog(auditLog, error);
+            console.error('🚨 CRITICAL: Failed to write audit log:', shown.message || shown);
+            writeRedacted(console.error, '🚨 Audit log (console only, redacted):', forLog(auditLog));
+            writeRedacted(console.error, '🚨 Error details (redacted):', shown);
             // Consider sending alert to monitoring system
             return { success: false, error: error.message || 'Failed to write audit log', fallbackLogged: true };
           }
@@ -254,9 +268,10 @@ class AuditLogger {
         }
       } catch (dbError) {
         // Critical error - log and alert
-        console.error('🚨 CRITICAL: Exception writing audit log:', dbError.message || dbError);
-        writeRedacted(console.error, '🚨 Audit log (console only, redacted):', auditLog);
-        writeRedacted(console.error, '🚨 Error details (redacted):', dbError);
+        const shown = errorForLog(auditLog, dbError);
+        console.error('🚨 CRITICAL: Exception writing audit log:', shown.message || shown);
+        writeRedacted(console.error, '🚨 Audit log (console only, redacted):', forLog(auditLog));
+        writeRedacted(console.error, '🚨 Error details (redacted):', shown);
         // In production, send alert to monitoring system
         // Don't throw - allow request to continue, but ensure monitoring is aware
         return { success: false, error: dbError.message || 'Exception writing audit log', fallbackLogged: true };

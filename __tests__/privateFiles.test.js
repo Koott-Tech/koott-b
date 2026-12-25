@@ -85,6 +85,45 @@ async function eventually(test) {
   for (let i = 0; i < 50 && !test(); i += 1) await new Promise((r) => { setTimeout(r, 10); }); // eslint-disable-line no-await-in-loop
 }
 
+describe('the opening cannot be written down: the file opens, and no log line names it (parallel AWS story 3.1)', () => {
+  const { supabaseAdmin } = require('../config/supabase');
+  afterEach(() => jest.restoreAllMocks());
+  /** What Postgres and PostgREST say can repeat the row. */
+  const failure = (code, key) => ({ code, message: `refused: "${key}" (user_id)`, details: `Failing row contains (x, ${key})` });
+  const cells = Object.keys(KEY).flatMap((bucket) => ['57014', '42P01', '23502', 'thrown'].map((code) => [bucket, code]));
+  test.each(cells)('%s, %s', async (bucket, code) => {
+    const key = KEY[bucket];
+    const said = [];
+    ['log', 'info', 'warn', 'error'].forEach((m) => jest.spyOn(console, m).mockImplementation((...a) => { said.push(require('util').format(...a)); }));
+    [process.stdout, process.stderr].forEach((out) => jest.spyOn(out, 'write').mockImplementation((t) => { said.push(String(t)); return true; }));
+    const from = supabaseAdmin.from.bind(supabaseAdmin);
+    let row;
+    jest.spyOn(supabaseAdmin, 'from').mockImplementation((table) => (table !== 'audit_logs' ? from(table) : {
+      insert: async ([r]) => {
+        row = r;
+        if (code === 'thrown') throw Object.assign(new Error(`no answer for ${key}`), { code: 'ECONNRESET' });
+        return { error: failure(code, key) };
+      },
+    }));
+    const res = await as('get', `/api/files/${bucket}/${key}`, 'operations');
+    jest.restoreAllMocks();
+    expect(res.status).toBe(302);
+    expect(row).toMatchObject({ resource_id: key, endpoint: `/${bucket}/${key}` }); // the row itself is as before
+    const text = said.join('\n');
+    expect(text).toContain(`/${bucket}/[file]`); // it is still said, with its folder
+    expect(text).not.toContain(key.slice(0, key.indexOf('.')));
+  });
+
+  test('another record keeps its id in the log', async () => {
+    const said = [];
+    jest.spyOn(console, 'error').mockImplementation((...a) => { said.push(a.join(' ')); });
+    fake.failNext('audit_logs', 'insert', { code: '57014', message: 'made up' });
+    await require('../utils/auditLogger').logAction({ userRole: 'admin', action: A.UPDATE_USER_ROLE, resource: 'user', resourceId: id(1), endpoint: `/users/${id(1)}` });
+    expect(said.join('\n')).toContain(`"resource_id": "${id(1)}"`);
+    expect(said.join('\n')).toContain('audit log: made up');
+  });
+});
+
 describe('GET /api/files/:bucket/:key', () => {
   test.each(Object.keys(ALLOWED))('%s: signed out → 401, no-store', async (bucket) => {
     const res = await as('get', `/api/files/${bucket}/${KEY[bucket]}`);
