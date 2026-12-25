@@ -144,6 +144,10 @@ const JOBS = Object.freeze([
     () => require('./fileRepairJob').runFileRepair(),
     { reportAfter: 10, doc: 'With STORAGE_MODE=both: copies files one store missed, and finishes deletes (every minute)' }),
 
+  job('client-erasure', '45 */2 * * * *',
+    () => require('./clientErasureJob').runClientErasure(),
+    { reportAfter: 10, doc: 'Removes the files, calendar entries and Google Sheet rows of deleted clients (every 2 minutes)' }),
+
   job('whatsapp-record', '*/5 * * * *',
     () => require('../utils/whatsapp/record').tidyRecord(),
     { reportAfter: 3, doc: 'Marks WhatsApp messages left without an answer as not known, for staff, and deletes lines older than 90 days (every 5 minutes)' }),

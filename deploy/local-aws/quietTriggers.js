@@ -18,6 +18,7 @@ const QUIET = Object.freeze({
   psychologists_expertise_text: 'leaves the text as it arrives', // 0067
   session_sheet_changed: 'marks no session as to be written to a Google Sheet again', // 0070
   sessions_became_couple_package: 'drops no amount of the old system', // 0071
+  zz_client_erased_guard: 'refuses and empties no copied row', // 0080
   copy_refuses_writes: 'lets the copy through', // 0077
 });
 /** Triggers on tables the copy never fills. */

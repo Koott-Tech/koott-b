@@ -312,7 +312,7 @@ const CLIENT_COLS = 'id, user_id, first_name, last_name, child_name, email, phon
 
 async function searchClients(q) {
   const [byClient, byUser] = await Promise.all([
-    supabaseAdmin.from('clients').select(CLIENT_COLS).or(clientFilter(q))
+    supabaseAdmin.from('clients').select(CLIENT_COLS).is('erased_at', null).or(clientFilter(q))
       .order('created_at', { ascending: false }).limit(SEARCH_LIMIT * 4),
     // The login email lives on users; clients.email is often empty.
     supabaseAdmin.from('users').select('id, email').eq('role', 'client').ilike('email', likePattern(q))

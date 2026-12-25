@@ -45,6 +45,17 @@ async function make(fields) {
   return createTask(fields, { type: 'system' });
 }
 
+/** Rows about clients, without those of a deleted client: there is nobody to call (story 5.8). */
+async function withClient(rows) {
+  const ids = [...new Set((rows || []).map((r) => r.client_id).filter(Boolean))];
+  if (!ids.length) return rows || [];
+  let gone;
+  try {
+    gone = new Set((await fetchAllByIds(ids, (part) => supabaseAdmin.from('clients').select('id').in('id', part).not('erased_at', 'is', null).order('id'))).map((c) => c.id));
+  } catch { return rows; } // a database before 0080
+  return rows.filter((r) => !gone.has(r.client_id));
+}
+
 const warnedMissing = new Set();
 async function safe(name, fn) {
   try {
@@ -87,7 +98,7 @@ async function cancelledSessions(ops) {
   const { data } = await supabaseAdmin.from('sessions').select('id, client_id, scheduled_date, scheduled_time')
     .in('status', ['cancelled', 'canceled']).gte('updated_at', new Date(Date.now() - 2 * 864e5).toISOString()).gte('scheduled_date', today).limit(100);
   let n = 0;
-  for (const s of data || []) {
+  for (const s of await withClient(data)) {
     if (await make({
       title: `Reschedule the client ${clientRef(s.client_id)} — session on ${s.scheduled_date} was cancelled`,
       assignee_type: 'team', assignee_id: ops.id, priority: 'high', deadline: inHours(24),
@@ -110,7 +121,7 @@ async function renewals(ops) {
   const used = (p) => sessions.some((s) => s.client_id === p.client_id && !['cancelled', 'canceled'].includes(s.status)
     && (s.package_group_id === p.id || (p.package_id && s.package_id === p.package_id)));
   let n = 0;
-  for (const p of packages.filter((x) => used(x) || istDay(new Date(x.created_at)) >= since)) {
+  for (const p of await withClient(packages.filter((x) => used(x) || istDay(new Date(x.created_at)) >= since))) {
     if (await make({
       title: `Renewal call: client ${clientRef(p.client_id)} has 1 session left`,
       assignee_type: 'team', assignee_id: ops.id, priority: 'normal', deadline: inHours(72),
@@ -125,7 +136,7 @@ async function missedSessions(ops) {
     .eq('status', 'no_show').gte('updated_at', new Date(Date.now() - 2 * 864e5).toISOString()).limit(100);
   let n = 0;
   const { notify } = require('../controllers/tasksController');
-  for (const s of data || []) {
+  for (const s of await withClient(data)) {
     const t = await make({
       title: `Check in with client ${clientRef(s.client_id)} — missed the session on ${s.scheduled_date}`,
       assignee_type: 'team', assignee_id: ops.id, priority: 'high', deadline: inHours(24),
@@ -142,7 +153,7 @@ async function missedSessions(ops) {
 async function quietClients(ops) {
   const day = addDays(istDay(), -30);
   const { data: done } = await supabaseAdmin.from('sessions').select('client_id').eq('status', 'completed').eq('scheduled_date', day).limit(200);
-  const ids = [...new Set((done || []).map((s) => s.client_id).filter(Boolean))];
+  const ids = [...new Set((await withClient(done)).map((s) => s.client_id).filter(Boolean))];
   // Which of these clients have any session after that day: one read for all of them
   // (was a count per client; "any row" is the same test as count > 0).
   const bookedSince = new Set();
@@ -174,7 +185,7 @@ async function failedPayments(ops) {
   // One task per client per day, however many times they retried checkout — and none
   // when they paid successfully afterwards.
   const latest = new Map();
-  (data || []).forEach((p) => {
+  (await withClient(data)).forEach((p) => {
     if (!p.client_id) return;
     const prev = latest.get(p.client_id);
     if (!prev || new Date(p.created_at) > new Date(prev.created_at)) latest.set(p.client_id, p);

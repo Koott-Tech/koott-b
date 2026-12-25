@@ -31,6 +31,7 @@ const ANSWERED = [
   ['client_packages', E, 'plan_id payment_id expires_at plan_therapist_types', 'plans are the new system\'s only'],
   ['clients', F, 'gender', 'from sex, when it is one of the words the profile offers'],
   ['clients', E, 'time_zone phone_verified_at emergency_contact year_of_birth preferred_language', 'never asked there. An age is no year of birth'],
+  ['clients', E, 'erased_at', '0080: nobody of the old system was deleted here. A date would empty the client'],
   ['clients', D, 'reminder_whatsapp reminder_email', 'yes: the old system reminds everybody'],
   ['commission_history', E, 'company_revenue net_company_revenue', 'money: not held there. koott-b shows Koott\'s share from commission_amount and session_amount of the same row'],
   ['commission_history', E, 'session_date', 'read from the session'],

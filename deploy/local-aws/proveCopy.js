@@ -538,6 +538,21 @@ async function triggers(w) {
       const made = await w.run(['repair', 'sessions', key]);
       return made.code === 0 && byChange === 1 && (await unpaid()) === 1 && (await count(fresh, 'public.sessions', `id = '${key}' and session_count = 3`)) === 1 && byHand(becomes, [key, 4], async () => (await unpaid()) === 0);
     },
+    // One function on all its tables: shown on two of them, the client and what a client paid.
+    zz_client_erased_guard: async (t) => {
+      if (!['clients', 'payments'].includes(t)) return true;
+      const key = idOf('payments', 7);
+      const { client_id: client } = (await fresh.query('select client_id from public.payments where id = $1', [key])).rows[0];
+      const row = t === 'clients' ? client : key;
+      const column = t === 'clients' ? 'child_name' : 'notes';
+      const erased = (at) => fresh.query(`begin; set local session_replication_role = replica; update public.clients set erased_at = ${at} where id = '${client}'; commit`);
+      await erased('now()');
+      try {
+        await old.query(`update public."${t}" set ${column} = 'Made up' where id = $1`, [row]);
+        await arrived(t, row, `${column} = 'Made up'`);
+        return await byHand(`update public."${t}" set ${column} = 'Again' where id = $1`, [row], async () => count(fresh, `public."${t}"`, `id = '${row}' and ${column} is null`));
+      } finally { await erased('null'); }
+    },
     copy_refuses_writes: async (t) => {
       const said3 = [];
       for (const sql of [`update public."${t}" set "${keyColumn(t)}" = "${keyColumn(t)}" where false`, `delete from public."${t}" where false`, `insert into public."${t}" select * from public."${t}" where false`]) said3.push(await refusedBy(fresh, sql));

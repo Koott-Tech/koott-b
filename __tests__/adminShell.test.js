@@ -15,7 +15,7 @@ const chain = (table) => {
     return { data: null, error: null, count: null, ...(out || {}) };
   };
   const q = {};
-  ['select', 'eq', 'neq', 'in', 'not', 'or', 'ilike', 'gte', 'lte', 'lt', 'order', 'limit', 'upsert'].forEach((m) => {
+  ['select', 'eq', 'neq', 'is', 'in', 'not', 'or', 'ilike', 'gte', 'lte', 'lt', 'order', 'limit', 'upsert'].forEach((m) => {
     q[m] = (...args) => { rec.calls.push([m, ...args]); return q; };
   });
   q.then = (resolve, reject) => Promise.resolve(answer()).then(resolve, reject);
@@ -198,6 +198,7 @@ describe('GET /admin/search', () => {
     const r = res();
     await c.search({ user: ADMIN, query: { q: 'Asha Menon' } }, r);
     expect(r.statusCode).toBe(200);
+    expect(callsOf('clients', 'is')[0]).toEqual(['is', 'erased_at', null]); // a deleted client is not found (story 5.8)
     const d = r.body.data;
     expect(d.clients).toEqual([{ id: id(10), userId: id(20), label: 'Asha Menon', sublabel: '+919800000000 · asha@example.com', href: `/admin/users?open=${id(10)}` }]);
     expect(d.bookings).toEqual([{ id: id(30), clientId: id(10), label: 'Asha Menon with Irene Cherian', sublabel: '2026-12-08 · 10:30 · booked', href: `/admin/bookings?open=${id(30)}` }]);

@@ -123,175 +123,7 @@ const deleteUser = async (req, res) => {
       return refuseClientRecord(res);
     }
 
-    // Store user info for audit log before deletion
-    const deletedUserRole = user.role;
-    const deletedUserEmail = user.email;
-
-    // If client, delete all related data first
-    if (user.role === 'client') {
-      // Find client record (for new system, client.id != user.id)
-      const { data: clientRecord } = await supabaseAdmin
-        .from('clients')
-        .select('id')
-        .eq('user_id', userId)
-        .maybeSingle();
-
-      // Explicitly handle null clientRecord
-      if (!clientRecord) {
-        console.error(`❌ Client record not found for user_id: ${userId}`);
-        return res.status(404).json(
-          errorResponse('Client profile not found for this user')
-        );
-      }
-
-      const clientId = clientRecord.id;
-
-      if (await require('../utils/refunds').hasOpenRefund(clientId)) {
-        return require('../utils/envelope').fail(res, 409, 'A refund of this client is still open. Decide it first (Refunds), then delete the account.', 'REFUND_OPEN');
-      }
-      console.log(`🗑️  Deleting all related data for client_id: ${clientId}`);
-
-      // Validate clientId format before proceeding
-      const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-      if (!clientId || !uuidRegex.test(clientId)) {
-        return res.status(400).json(errorResponse('Invalid client ID format'));
-      }
-
-      // Use RPC function for atomic transaction-based cascade delete
-      // Falls back to sequential deletes if RPC doesn't exist
-      const { data: rpcResult, error: rpcError } = await supabaseAdmin.rpc('delete_client_cascade', {
-        p_client_id: clientId
-      });
-
-      if (rpcError) {
-        if (rpcError.code === '42883') {
-          // Function doesn't exist - fallback to sequential deletes
-          console.warn('⚠️ delete_client_cascade RPC function not found; falling back to non-atomic deletes. Run the DB migration or contact DBA to create this function.');
-          
-          // Fallback: sequential deletes (not atomic, but better than nothing)
-          // 1. Delete messages (via conversations)
-          const { data: conversations, error: conversationsError } = await supabaseAdmin
-            .from('conversations')
-            .select('id')
-            .eq('client_id', clientId);
-
-          if (conversationsError) {
-            console.error('❌ Error fetching conversations:', conversationsError);
-            return res.status(500).json(errorResponse('Failed to fetch conversations for deletion'));
-          }
-
-          if (conversations && conversations.length > 0) {
-            const conversationIds = conversations.map(c => c.id);
-            const { error: messagesDeleteError } = await supabaseAdmin
-              .from('messages')
-              .delete()
-              .in('conversation_id', conversationIds);
-            if (messagesDeleteError) {
-              console.error('❌ Error deleting messages:', messagesDeleteError);
-              return res.status(500).json(errorResponse('Failed to delete messages'));
-            }
-          }
-
-          // 2. Delete conversations
-          const { error: conversationsDeleteError } = await supabaseAdmin
-            .from('conversations')
-            .delete()
-            .eq('client_id', clientId);
-          if (conversationsDeleteError) {
-            console.error('❌ Error deleting conversations:', conversationsDeleteError);
-            return res.status(500).json(errorResponse('Failed to delete conversations'));
-          }
-
-          // 3. Delete receipts (via sessions)
-          const { data: sessions, error: sessionsError } = await supabaseAdmin
-            .from('sessions')
-            .select('id')
-            .eq('client_id', clientId);
-
-          if (sessionsError) {
-            console.error('❌ Error fetching sessions:', sessionsError);
-            return res.status(500).json(errorResponse('Failed to fetch sessions for deletion'));
-          }
-
-          if (sessions && sessions.length > 0) {
-            const sessionIds = sessions.map(s => s.id);
-            const { error: receiptsDeleteError } = await supabaseAdmin
-              .from('receipts')
-              .delete()
-              .in('session_id', sessionIds);
-            if (receiptsDeleteError) {
-              console.error('❌ Error deleting receipts:', receiptsDeleteError);
-              return res.status(500).json(errorResponse('Failed to delete receipts'));
-            }
-          }
-
-          // 4. Delete payments
-          const { error: paymentsDeleteError } = await supabaseAdmin
-            .from('payments')
-            .delete()
-            .eq('client_id', clientId);
-          if (paymentsDeleteError) {
-            console.error('❌ Error deleting payments:', paymentsDeleteError);
-            return res.status(500).json(errorResponse('Failed to delete payments'));
-          }
-
-          // 5. Delete sessions
-          const { error: sessionsDeleteError } = await supabaseAdmin
-            .from('sessions')
-            .delete()
-            .eq('client_id', clientId);
-          if (sessionsDeleteError) {
-            console.error('❌ Error deleting sessions:', sessionsDeleteError);
-            return res.status(500).json(errorResponse('Failed to delete sessions'));
-          }
-
-          // 6. Delete assessment sessions
-          const { error: assessmentSessionsDeleteError } = await supabaseAdmin
-            .from('assessment_sessions')
-            .delete()
-            .eq('client_id', clientId);
-          if (assessmentSessionsDeleteError) {
-            console.error('❌ Error deleting assessment sessions:', assessmentSessionsDeleteError);
-            return res.status(500).json(errorResponse('Failed to delete assessment sessions'));
-          }
-
-          // 7. Delete free assessments
-          const { error: freeAssessmentsDeleteError } = await supabaseAdmin
-            .from('free_assessments')
-            .delete()
-            .eq('client_id', clientId);
-          if (freeAssessmentsDeleteError) {
-            console.error('❌ Error deleting free assessments:', freeAssessmentsDeleteError);
-            return res.status(500).json(errorResponse('Failed to delete free assessments'));
-          }
-
-          // 8. Delete client packages
-          const { error: clientPackagesDeleteError } = await supabaseAdmin
-            .from('client_packages')
-            .delete()
-            .eq('client_id', clientId);
-          if (clientPackagesDeleteError) {
-            console.error('❌ Error deleting client packages:', clientPackagesDeleteError);
-            return res.status(500).json(errorResponse('Failed to delete client packages'));
-          }
-
-          // 9. Delete client profile
-          const { error: clientDeleteError } = await supabaseAdmin.from('clients').delete().eq('id', clientId);
-          if (clientDeleteError) {
-            console.error('❌ Error deleting client:', clientDeleteError);
-            return res.status(500).json(errorResponse('Failed to delete client profile'));
-          }
-          console.log(`   ✅ Deleted client profile (sequential mode)`);
-        } else {
-          // Other RPC error
-          console.error('❌ Error calling delete_client_cascade RPC:', rpcError);
-          return res.status(500).json(errorResponse('Failed to delete client data'));
-        }
-      } else {
-        // RPC succeeded
-        console.log(`   ✅ Deleted client profile and all related data (atomic transaction)`);
-      }
-    }
+    if (user.role === 'client') return await require('../utils/deleteClientAccount')(req, res, user);
 
     // Delete user account
     const { error } = await supabaseAdmin
@@ -310,8 +142,8 @@ const deleteUser = async (req, res) => {
 
     // SECURITY FIX: Audit log user deletion (with error handling for resilience)
     auditLogger.logRequest(req, AUDIT.DELETE_USER, 'user', userId, {
-      target_user_email: deletedUserEmail,
-      target_user_role: deletedUserRole,
+      target_user_email: user.email,
+      target_user_role: user.role,
       deleted_by: req.user.id,
       deleted_by_email: req.user.email
     }).catch(err => {
@@ -387,7 +219,7 @@ const getPlatformAnalytics = async (req, res) => {
       return error ? { data: null, error } : { data: data.reduce((total, s) => total + (parseFloat(s.price || 0) || 0), 0), error: null };
     })();
     let psychologistsCountQuery = supabaseAdmin.from('psychologists').select('*', { count: 'exact', head: true });
-    let clientsCountQuery = supabaseAdmin.from('clients').select('*', { count: 'exact', head: true });
+    let clientsCountQuery = supabaseAdmin.from('clients').select('*', { count: 'exact', head: true }).is('erased_at', null);
 
     // Apply date filtering if provided
     // Note: totalRevenueQuery uses RPC with date parameters, so no need to chain filters

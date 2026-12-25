@@ -116,6 +116,24 @@ describe('which sessions', () => {
     expect(task().status).toBe('done');
   });
 
+  it('not: ₹0 that finance typed, also when ₹0 is what the page showed: it is saved, and nothing is due or paid', async () => {
+    const [, second] = await sevens();
+    const single = await sell('individual', day(-2), { amount: 1000, psychologist_id: T2, scheduled_time: '15:00' }); // no rates at all
+    await held(single);
+    await daily();
+    expect(tasks().map((t) => t.status)).toEqual(['todo', 'todo']);
+    const before = fake.rows('commission_history').length;
+    await type(single, 1000, 0);
+    expect(fake.rows('commission_history')).toHaveLength(before + 1);
+    expect(fake.rows('commission_history').at(-1)).toMatchObject({ session_id: single, session_amount: 1000, commission_amount: 1000, payment_status: 'pending', notes: 'MANUAL_COMMISSION_EDIT' });
+    expect(row(single)).toMatchObject({ price: 1000, therapist_commission: 0 });
+    await daily();
+    expect(tasks().map((t) => t.status).sort()).toEqual(['done', 'todo']);
+    expect((await require('../services/clientErasure').nothingDue(IDS.client)).ids).toContain(single);
+    expect(JSON.stringify(await require('../services/payouts').listPending({ psychologistId: T2, from: day(-30), to: day(0) }))).not.toMatch(/"(doctor_wallet|amount_due|total_doctor_wallet)":[1-9]/);
+    expect(second).toBeTruthy();
+  });
+
   it('not: a rate that is really ₹0', async () => {
     await rates({ commission_amounts: { individual: 400 }, doctor_commission_packages: { package_7_first_session: 0, package_7_followup: 0, couple_session: 0 } });
     const first = await sell('package_7', day(-3));

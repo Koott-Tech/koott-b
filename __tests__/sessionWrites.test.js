@@ -39,8 +39,6 @@ it('sees a write past the guard', () => {
 const NAMED = {
   'controllers/adminController.js': [
     ['sessions update fields', 'when emails and WhatsApp messages went out'],
-    ['sessions delete', 'a client is deleted with everything of theirs; refused while a refund is open'],
-    ['assessment_sessions delete', 'the same'],
     ['sessions update retryData', 'the meeting’s link after a guarded move, and only while the session is still so'],
   ],
   'controllers/assessmentBookingController.js': [
@@ -59,7 +57,6 @@ const NAMED = {
   ],
   'controllers/razorpayWebhookController.js': Array(2).fill(["sessions update { status: 'refunded'", 'the whole payment was refunded in Razorpay’s dashboard']),
   'controllers/sessionController.js': [['sessions update updates', 'the meeting’s link after a guarded transfer, and only while the session is still so']],
-  'controllers/superadminController.js': [['sessions delete', 'a client is deleted with everything of theirs; refused while a refund is open'], ['assessment_sessions delete', 'the same']],
   'services/assessmentSessionService.js': [
     ['assessment_sessions update payload', 'the meeting’s link'],
     ["assessment_sessions update { status: 'booked', payment_id: pa", 'paid online: its time was claimed when it was reserved, and only while it is still reserved'],

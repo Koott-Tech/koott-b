@@ -1305,7 +1305,7 @@ const getClientOptions = async (req, res) => {
         phone_number,
         email,
         user:users(email)${words.map((_, i) => `, w${i}:users(id)`).join('')}
-      `);
+      `).is('erased_at', null);
       words.forEach((word, i) => {
         query = query.ilike(`w${i}.email`, `%${likeLiteral(word)}%`)
           .or(`${ilikeAny(['first_name', 'last_name', 'email'], word)},w${i}.not.is.null`);
@@ -3409,10 +3409,12 @@ const updateSessionCommission = async (req, res) => {
     // follow the price and the rate.
     const asShown = !sequenceOverride && sessionAmount === shown.amount && effectiveCompany === shown.koott;
     const wasPaid = isPaidCommission(existing);
+    // ₹0 only because no rate was found: typed, it is a decision and is saved (services/shareMissingTasks.js asks for it).
+    const zeroDecided = asShown && doctorWallet === 0 && money.noRate(session);
     // An amount typed before that never reached the session's price (the server stopped in
     // between): sent again it is as shown, and the price is saved now.
     const priceBehind = asShown && !inPackage && isManualCommission(money.history(session)) && Number(session.price) !== sessionAmount;
-    if (asShown && !priceBehind && (!payoutStatusToSet || (wasPaid && payoutStatusToSet === 'paid'))) {
+    if (asShown && !priceBehind && !zeroDecided && (!payoutStatusToSet || (wasPaid && payoutStatusToSet === 'paid'))) {
       return res.json(successResponse({
         session_id: sessionId, session_amount: shown.amount, commission_amount: shown.koott, doctor_wallet: shown.therapist,
       }, 'Commission updated successfully'));

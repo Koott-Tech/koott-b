@@ -18,6 +18,7 @@ const EXPECTED = [
   'assessment-reports', // story 5.1
   'therapist-sheets', // story 5.2
   'whatsapp-record', // story 7.1
+  'client-erasure', // story 5.8
 ];
 
 describe('the registry', () => {

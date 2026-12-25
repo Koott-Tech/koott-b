@@ -3,7 +3,6 @@ const auditLogger = require('../utils/auditLogger');
 const { supabaseAdmin } = require('../config/supabase');
 const { publicMessage, fail } = require('../utils/envelope');
 const { clientRecordsOf, refuseClientRecord } = require('../utils/clientRecord');
-const logger = require('../utils/logger');
 const { parseValidityDays } = require('../utils/packageValidity');
 const { isHttpsUrl } = require('../utils/helpers');
 const { voiceIntroUrlInput, concernLinesInput } = require('../utils/voiceIntro');
@@ -1291,7 +1290,8 @@ const getAllUsers = async (req, res) => {
         query = query.or(searchTerms.join(','));
       }
 
-      query = query.range(offset, offset + limit - 1).order('created_at', { ascending: false }).order('id');
+      // A deleted client's row stays for the money only (story 5.8).
+      query = query.is('erased_at', null).range(offset, offset + limit - 1).order('created_at', { ascending: false }).order('id');
 
       const { data, error, count } = await query;
 
@@ -1638,7 +1638,7 @@ const getPlatformStats = async (req, res) => {
 
     // Count clients & psychologists unchanged (lifetime); session metrics respect date range when provided.
     const [clientsCount, psychologistsCount, sessionsCountAgg] = await Promise.all([
-      supabaseAdmin.from('clients').select('id', { count: 'exact', head: true }),
+      supabaseAdmin.from('clients').select('id', { count: 'exact', head: true }).is('erased_at', null),
       supabaseAdmin.from('psychologists').select('id', { count: 'exact', head: true }),
       start_date || end_date ? scopedSessions : sessionsNoFreeSelect(),
     ]);
@@ -3119,217 +3119,11 @@ const deleteUser = async (req, res) => {
       );
     }
 
-    // The client record, whatever the role is now. A failed read is an error, and not "no
-    // record": nothing has been deleted yet.
-    const { ids: clientIds, othersRecord } = await clientRecordsOf(supabaseAdmin, userId);
-    if (user.role !== 'client' && clientIds.length) return refuseClientRecord(res);
+    if (user.role === 'client') return await require('../utils/deleteClientAccount')(req, res, user);
 
-    // If client, delete all related data first
-    let clientId = null;
-    if (user.role === 'client') {
-      if (clientIds.length > 1) {
-        throw new Error('This user has more than one client record, nothing was deleted');
-      }
-      [clientId] = clientIds;
-      if (!clientId) {
-        logger.warn({ event: 'user.delete.no-client-record', userId, othersRecord }, 'Deleting a client user with no client record');
-        // Rows kept under the user's own id (old system) go too, unless that id is another
-        // user's record: that client's rows are not ours to delete.
-        clientId = othersRecord ? null : userId;
-      }
-    }
-
-    if (clientId) {
-      if (await require('../utils/refunds').hasOpenRefund(clientId)) {
-        return require('../utils/envelope').fail(res, 409, 'A refund of this client is still open. Decide it first (Refunds), then delete the account.', 'REFUND_OPEN');
-      }
-      console.log(`🗑️  Deleting all related data for client_id: ${clientId}`);
-
-      // 1. Delete messages (via conversations)
-      const { data: conversations, error: convErr } = await supabaseAdmin
-        .from('conversations')
-        .select('id')
-        .eq('client_id', clientId);
-
-      if (convErr) {
-        console.error('Delete client cascade: fetch conversations error:', convErr);
-        throw new Error(`Failed to fetch conversations for cascade delete: ${convErr.message}`);
-      }
-
-      if (conversations && conversations.length > 0) {
-        const conversationIds = conversations.map(c => c.id);
-        const { error: msgDelErr } = await supabaseAdmin
-          .from('messages')
-          .delete()
-          .in('conversation_id', conversationIds);
-        if (msgDelErr) {
-          console.error('Delete client cascade: delete messages error:', msgDelErr);
-          throw new Error(`Failed to delete messages: ${msgDelErr.message}`);
-        }
-        console.log(`   ✅ Deleted messages from ${conversations.length} conversation(s)`);
-      }
-
-      // 2. Delete conversations
-      const { error: convDelErr } = await supabaseAdmin
-        .from('conversations')
-        .delete()
-        .eq('client_id', clientId);
-      if (convDelErr) {
-        console.error('Delete client cascade: delete conversations error:', convDelErr);
-        throw new Error(`Failed to delete conversations: ${convDelErr.message}`);
-      }
-      console.log(`   ✅ Deleted conversations`);
-
-      // 3. Delete receipts (via sessions) and then sessions + payments.
-      // IMPORTANT: sessions has a foreign key to payments (sessions.payment_id → payments.id),
-      // so we must delete sessions BEFORE deleting payments to avoid FK violations.
-      const { data: sessions, error: sessFetchErr } = await supabaseAdmin
-        .from('sessions')
-        .select('id')
-        .eq('client_id', clientId);
-
-      if (sessFetchErr) {
-        console.error('Delete client cascade: fetch sessions error:', sessFetchErr);
-        throw new Error(`Failed to fetch sessions for cascade delete: ${sessFetchErr.message}`);
-      }
-
-      if (sessions && sessions.length > 0) {
-        const sessionIds = sessions.map(s => s.id);
-
-        // Delete commission_history linked to these sessions
-        const { error: commDelErr } = await supabaseAdmin
-          .from('commission_history')
-          .delete()
-          .in('session_id', sessionIds);
-        if (commDelErr) {
-          console.error('Delete client cascade: delete commission_history error:', commDelErr);
-          throw new Error(`Failed to delete commission history: ${commDelErr.message}`);
-        }
-        console.log(`   ✅ Deleted commission history for ${sessions.length} session(s)`);
-
-        const { error: recDelErr } = await supabaseAdmin
-          .from('receipts')
-          .delete()
-          .in('session_id', sessionIds);
-        if (recDelErr) {
-          console.error('Delete client cascade: delete receipts error:', recDelErr);
-          throw new Error(`Failed to delete receipts: ${recDelErr.message}`);
-        }
-        console.log(`   ✅ Deleted receipts for ${sessions.length} session(s)`);
-
-        // Delete sessions (must happen before deleting payments due to FK constraint)
-        const { error: sessDelErr } = await supabaseAdmin
-          .from('sessions')
-          .delete()
-          .eq('client_id', clientId);
-        if (sessDelErr) {
-          console.error('Delete client cascade: delete sessions error:', sessDelErr);
-          throw new Error(`Failed to delete sessions: ${sessDelErr.message}`);
-        }
-        console.log(`   ✅ Deleted sessions`);
-      }
-
-      // Delete slot locks for this client
-      const { error: slotDelErr } = await supabaseAdmin
-        .from('slot_locks')
-        .delete()
-        .eq('client_id', clientId);
-      if (slotDelErr) {
-        console.error('Delete client cascade: delete slot_locks error:', slotDelErr);
-        throw new Error(`Failed to delete slot locks: ${slotDelErr.message}`);
-      }
-      console.log(`   ✅ Deleted slot locks`);
-
-      // 5. Delete payments (after sessions so FK sessions_payment_id_fkey is not violated)
-      const { error: payDelErr } = await supabaseAdmin
-        .from('payments')
-        .delete()
-        .eq('client_id', clientId);
-      if (payDelErr) {
-        console.error('Delete client cascade: delete payments error:', payDelErr);
-        throw new Error(`Failed to delete payments: ${payDelErr.message}`);
-      }
-      console.log(`   ✅ Deleted payments`);
-
-      // 6. Delete assessment sessions
-      const { error: assSessDelErr } = await supabaseAdmin
-        .from('assessment_sessions')
-        .delete()
-        .eq('client_id', clientId);
-      if (assSessDelErr) {
-        console.error('Delete client cascade: delete assessment_sessions error:', assSessDelErr);
-        throw new Error(`Failed to delete assessment sessions: ${assSessDelErr.message}`);
-      }
-      console.log(`   ✅ Deleted assessment sessions`);
-
-      // 7. Delete free assessments
-      const { error: freeAssDelErr } = await supabaseAdmin
-        .from('free_assessments')
-        .delete()
-        .eq('client_id', clientId);
-      if (freeAssDelErr) {
-        console.error('Delete client cascade: delete free_assessments error:', freeAssDelErr);
-        throw new Error(`Failed to delete free assessments: ${freeAssDelErr.message}`);
-      }
-      console.log(`   ✅ Deleted free assessments`);
-
-      // 8. Delete client packages
-      const { error: pkgDelErr } = await supabaseAdmin
-        .from('client_packages')
-        .delete()
-        .eq('client_id', clientId);
-      if (pkgDelErr) {
-        console.error('Delete client cascade: delete client_packages error:', pkgDelErr);
-        throw new Error(`Failed to delete client packages: ${pkgDelErr.message}`);
-      }
-      console.log(`   ✅ Deleted client packages`);
-
-      // 9. Delete client profile
-      // IDs are UUIDs; use them directly in parameterized filters.
-      const { error: deleteProfileError1 } = await supabaseAdmin
-        .from('clients')
-        .delete()
-        .eq('id', clientId);
-      
-      // Also try deleting by user_id if different from id
-      if (clientId !== userId) {
-        const { error: deleteProfileError2 } = await supabaseAdmin
-          .from('clients')
-          .delete()
-          .eq('user_id', userId);
-        
-        const deleteProfileError = deleteProfileError1 || deleteProfileError2;
-
-        if (deleteProfileError) {
-          console.error('Delete client profile error:', deleteProfileError);
-          return res.status(500).json(
-            errorResponse('Failed to delete client profile')
-          );
-        }
-      } else {
-        // If IDs are the same, only one delete was needed
-        if (deleteProfileError1) {
-          console.error('Delete client profile error:', deleteProfileError1);
-          return res.status(500).json(
-            errorResponse('Failed to delete client profile')
-          );
-        }
-      }
-      console.log(`   ✅ Deleted client profile`);
-    }
-
-    // Delete notifications for this user (uses user_id = users.id)
-    if (user.role === 'client') {
-      const { error: notifDelErr } = await supabaseAdmin
-        .from('notifications')
-        .delete()
-        .eq('user_id', userId);
-      if (notifDelErr) {
-        console.error('Delete client cascade: delete notifications error:', notifDelErr);
-        throw new Error(`Failed to delete notifications: ${notifDelErr.message}`);
-      }
-      console.log(`   ✅ Deleted notifications`);
-    }
+    // A client record of someone with a staff role. A failed read is an error, and not "no record":
+    // nothing has been deleted yet.
+    if ((await clientRecordsOf(supabaseAdmin, userId)).ids.length) return refuseClientRecord(res);
 
     // Staff records that point at this login (migration 0021): teams, profile, notifications.
     // Tasks they gave or got stay, as history.

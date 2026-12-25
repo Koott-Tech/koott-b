@@ -66,6 +66,7 @@ describe('schedules in IST, whatever TZ the server has', () => {
       'assessment-reports': '2026-12-11T10:01:00.000Z', // every minute (story 5.1)
       'therapist-sheets': '2026-12-11T10:55:00.000Z', // 16:25 IST, at 25 past the IST hour (story 5.2)
       'listing-refresh': '2026-12-11T10:00:20.000Z', // every 20 seconds
+      'client-erasure': '2026-12-11T10:00:45.000Z', // every 2 minutes (story 5.8)
       'file-repair': '2026-12-11T10:00:30.000Z', // every minute (parallel AWS story 3.1)
     });
   });

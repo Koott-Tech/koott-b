@@ -12,6 +12,7 @@ jest.mock('../jobs/recoveryJob', () => ({ runRecoveryJob: jest.fn() }));
 jest.mock('../jobs/auditLogsCleanupJob', () => ({ runAuditLogsCleanup: jest.fn() }));
 jest.mock('../jobs/listingRefreshJob', () => ({ runListingRefresh: jest.fn() }));
 jest.mock('../jobs/fileRepairJob', () => ({ runFileRepair: jest.fn() }));
+jest.mock('../jobs/clientErasureJob', () => ({ runClientErasure: jest.fn() }));
 jest.mock('../jobs/dailyCrawlerJob', () => ({ runDailyCrawler: jest.fn() }));
 jest.mock('../services/autoTasksService', () => ({ runAutoTasks: jest.fn() }));
 jest.mock('../services/sessionCreationService', () => ({ sweepUnfinishedBookings: jest.fn() }));
@@ -51,6 +52,7 @@ const WIRING = {
   'daily-report-check': ['../services/dailyBookingReport', 'checkDailyBookingReport'],
   'assessment-reports': ['../services/assessmentReportService', 'sendWaitingReports'],
   'therapist-sheets': ['../services/therapistSheets', 'writeWaitingSessions'],
+  'client-erasure': ['../jobs/clientErasureJob', 'runClientErasure'],
   'whatsapp-record': ['../utils/whatsapp/record', 'tidyRecord'],
 };
 

@@ -1069,7 +1069,8 @@
     "CREATE UNIQUE INDEX assessment_sessions_pkey ON public.assessment_sessions USING btree (id)"
    ],
    "triggers": [
-    "CREATE TRIGGER trg_assessment_sessions_updated_at BEFORE UPDATE ON public.assessment_sessions FOR EACH ROW EXECUTE FUNCTION set_updated_at()"
+    "CREATE TRIGGER trg_assessment_sessions_updated_at BEFORE UPDATE ON public.assessment_sessions FOR EACH ROW EXECUTE FUNCTION set_updated_at()",
+    "CREATE TRIGGER zz_client_erased_guard BEFORE INSERT OR UPDATE ON public.assessment_sessions FOR EACH ROW EXECUTE FUNCTION client_erased_guard('refuse')"
    ],
    "rls": true
   },
@@ -3195,7 +3196,9 @@
    "unique": [
     "CREATE UNIQUE INDEX booking_attribution_pkey ON public.booking_attribution USING btree (payment_id)"
    ],
-   "triggers": null,
+   "triggers": [
+    "CREATE TRIGGER zz_client_erased_guard BEFORE INSERT OR UPDATE ON public.booking_attribution FOR EACH ROW EXECUTE FUNCTION client_erased_guard('strip')"
+   ],
    "rls": true
   },
   "booking_leads": {
@@ -3345,7 +3348,9 @@
     "CREATE UNIQUE INDEX booking_leads_phone_key ON public.booking_leads USING btree (phone)",
     "CREATE UNIQUE INDEX booking_leads_pkey ON public.booking_leads USING btree (id)"
    ],
-   "triggers": null,
+   "triggers": [
+    "CREATE TRIGGER zz_client_erased_guard BEFORE INSERT OR UPDATE OF client_id ON public.booking_leads FOR EACH ROW EXECUTE FUNCTION client_erased_guard('refuse')"
+   ],
    "rls": true
   },
   "careers": {
@@ -3621,6 +3626,177 @@
    ],
    "rls": true
   },
+  "client_erasure_work": {
+   "kind": "r",
+   "columns": [
+    {
+     "name": "id",
+     "type": "bigint",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": "a",
+     "collation": null
+    },
+    {
+     "name": "client_id",
+     "type": "uuid",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "kind",
+     "type": "text",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "what",
+     "type": "jsonb",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "tries",
+     "type": "integer",
+     "notNull": true,
+     "default": "0",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "next_try_at",
+     "type": "timestamp with time zone",
+     "notNull": true,
+     "default": "now()",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "needs_person",
+     "type": "boolean",
+     "notNull": true,
+     "default": "false",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "reason",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "created_at",
+     "type": "timestamp with time zone",
+     "notNull": true,
+     "default": "now()",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    }
+   ],
+   "constraints": [
+    {
+     "name": "client_erasure_work_kind_check",
+     "type": "c",
+     "def": "CHECK ((kind = ANY (ARRAY['file'::text, 'folder'::text, 'calendar'::text, 'sheet'::text])))"
+    },
+    {
+     "name": "client_erasure_work_kind_what_key",
+     "type": "u",
+     "def": "UNIQUE (kind, what)"
+    },
+    {
+     "name": "client_erasure_work_pkey",
+     "type": "p",
+     "def": "PRIMARY KEY (id)"
+    }
+   ],
+   "unique": [
+    "CREATE UNIQUE INDEX client_erasure_work_kind_what_key ON public.client_erasure_work USING btree (kind, what)",
+    "CREATE UNIQUE INDEX client_erasure_work_pkey ON public.client_erasure_work USING btree (id)"
+   ],
+   "triggers": null,
+   "rls": true
+  },
+  "client_erasures": {
+   "kind": "r",
+   "columns": [
+    {
+     "name": "client_id",
+     "type": "uuid",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "user_id",
+     "type": "uuid",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "erased_by",
+     "type": "uuid",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "erased_at",
+     "type": "timestamp with time zone",
+     "notNull": true,
+     "default": "now()",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "finished_at",
+     "type": "timestamp with time zone",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    }
+   ],
+   "constraints": [
+    {
+     "name": "client_erasures_pkey",
+     "type": "p",
+     "def": "PRIMARY KEY (client_id)"
+    }
+   ],
+   "unique": [
+    "CREATE UNIQUE INDEX client_erasures_pkey ON public.client_erasures USING btree (client_id)"
+   ],
+   "triggers": null,
+   "rls": true
+  },
   "client_packages": {
    "kind": "r",
    "columns": [
@@ -3718,7 +3894,7 @@
      "name": "purchased_at",
      "type": "timestamp with time zone",
      "notNull": false,
-     "default": "now()",
+     "default": "\nCASE\n    WHEN (current_setting('session_replication_role'::text) = 'replica'::text) THEN NULL::timestamp with time zone\n    ELSE now()\nEND",
      "generated": null,
      "identity": null,
      "collation": null
@@ -3870,7 +4046,8 @@
     "CREATE UNIQUE INDEX client_packages_pkey ON public.client_packages USING btree (id)"
    ],
    "triggers": [
-    "CREATE TRIGGER trg_client_packages_updated_at BEFORE UPDATE ON public.client_packages FOR EACH ROW EXECUTE FUNCTION set_updated_at()"
+    "CREATE TRIGGER trg_client_packages_updated_at BEFORE UPDATE ON public.client_packages FOR EACH ROW EXECUTE FUNCTION set_updated_at()",
+    "CREATE TRIGGER zz_client_erased_guard BEFORE INSERT OR UPDATE ON public.client_packages FOR EACH ROW EXECUTE FUNCTION client_erased_guard('refuse')"
    ],
    "rls": true
   },
@@ -4146,6 +4323,15 @@
      "generated": null,
      "identity": null,
      "collation": null
+    },
+    {
+     "name": "erased_at",
+     "type": "timestamp with time zone",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
     }
    ],
    "constraints": [
@@ -4161,10 +4347,12 @@
     }
    ],
    "unique": [
+    "CREATE UNIQUE INDEX clients_google_id_key ON public.clients USING btree (google_id) WHERE (google_id <> ''::text)",
     "CREATE UNIQUE INDEX clients_pkey ON public.clients USING btree (id)"
    ],
    "triggers": [
-    "CREATE TRIGGER trg_clients_updated_at BEFORE UPDATE ON public.clients FOR EACH ROW EXECUTE FUNCTION set_updated_at()"
+    "CREATE TRIGGER trg_clients_updated_at BEFORE UPDATE ON public.clients FOR EACH ROW EXECUTE FUNCTION set_updated_at()",
+    "CREATE TRIGGER zz_client_erased_guard BEFORE INSERT OR UPDATE ON public.clients FOR EACH ROW EXECUTE FUNCTION client_erased_guard('strip')"
    ],
    "rls": true
   },
@@ -4416,7 +4604,8 @@
     "CREATE UNIQUE INDEX commission_history_session_uniq ON public.commission_history USING btree (session_id)"
    ],
    "triggers": [
-    "CREATE TRIGGER trg_commission_history_updated_at BEFORE UPDATE ON public.commission_history FOR EACH ROW EXECUTE FUNCTION set_updated_at()"
+    "CREATE TRIGGER trg_commission_history_updated_at BEFORE UPDATE ON public.commission_history FOR EACH ROW EXECUTE FUNCTION set_updated_at()",
+    "CREATE TRIGGER zz_client_erased_guard BEFORE INSERT OR UPDATE ON public.commission_history FOR EACH ROW EXECUTE FUNCTION client_erased_guard('strip')"
    ],
    "rls": true
   },
@@ -4620,7 +4809,8 @@
     "CREATE UNIQUE INDEX conversations_pkey ON public.conversations USING btree (id)"
    ],
    "triggers": [
-    "CREATE TRIGGER trg_conversations_updated_at BEFORE UPDATE ON public.conversations FOR EACH ROW EXECUTE FUNCTION set_updated_at()"
+    "CREATE TRIGGER trg_conversations_updated_at BEFORE UPDATE ON public.conversations FOR EACH ROW EXECUTE FUNCTION set_updated_at()",
+    "CREATE TRIGGER zz_client_erased_guard BEFORE INSERT ON public.conversations FOR EACH ROW EXECUTE FUNCTION client_erased_guard('refuse')"
    ],
    "rls": true
   },
@@ -5205,7 +5395,9 @@
    "unique": [
     "CREATE UNIQUE INDEX coupon_redemptions_pkey ON public.coupon_redemptions USING btree (id)"
    ],
-   "triggers": null,
+   "triggers": [
+    "CREATE TRIGGER zz_client_erased_guard BEFORE INSERT OR UPDATE ON public.coupon_redemptions FOR EACH ROW EXECUTE FUNCTION client_erased_guard('strip')"
+   ],
    "rls": true
   },
   "coupons": {
@@ -7376,7 +7568,8 @@
     "CREATE UNIQUE INDEX free_assessments_pkey ON public.free_assessments USING btree (id)"
    ],
    "triggers": [
-    "CREATE TRIGGER trg_free_assessments_updated_at BEFORE UPDATE ON public.free_assessments FOR EACH ROW EXECUTE FUNCTION set_updated_at()"
+    "CREATE TRIGGER trg_free_assessments_updated_at BEFORE UPDATE ON public.free_assessments FOR EACH ROW EXECUTE FUNCTION set_updated_at()",
+    "CREATE TRIGGER zz_client_erased_guard BEFORE INSERT ON public.free_assessments FOR EACH ROW EXECUTE FUNCTION client_erased_guard('refuse')"
    ],
    "rls": true
   },
@@ -8316,7 +8509,9 @@
     "CREATE UNIQUE INDEX leads_pkey ON public.leads USING btree (id)",
     "CREATE UNIQUE INDEX leads_source_source_ref_key ON public.leads USING btree (source, source_ref)"
    ],
-   "triggers": null,
+   "triggers": [
+    "CREATE TRIGGER zz_client_erased_guard BEFORE INSERT OR UPDATE OF client_id ON public.leads FOR EACH ROW EXECUTE FUNCTION client_erased_guard('refuse')"
+   ],
    "rls": true
   },
   "listing_changes": {
@@ -8807,7 +9002,7 @@
      "name": "refund_total",
      "type": "numeric(12,2)",
      "notNull": false,
-     "default": "0",
+     "default": "\nCASE\n    WHEN (current_setting('session_replication_role'::text) = 'replica'::text) THEN NULL::integer\n    ELSE 0\nEND",
      "generated": null,
      "identity": null,
      "collation": null
@@ -9221,6 +9416,83 @@
    "triggers": [
     "CREATE TRIGGER trg_notifications_updated_at BEFORE UPDATE ON public.notifications FOR EACH ROW EXECUTE FUNCTION set_updated_at()"
    ],
+   "rls": true
+  },
+  "old_system_handover": {
+   "kind": "r",
+   "columns": [
+    {
+     "name": "only_row",
+     "type": "boolean",
+     "notNull": true,
+     "default": "true",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "opened_at",
+     "type": "timestamp with time zone",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "razorpay_held",
+     "type": "numeric(12,2)",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "razorpay_held_by",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "razorpay_held_at",
+     "type": "timestamp with time zone",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    }
+   ],
+   "constraints": [
+    {
+     "name": "old_system_handover_check",
+     "type": "c",
+     "def": "CHECK ((((razorpay_held IS NULL) = (razorpay_held_by IS NULL)) AND ((razorpay_held IS NULL) = (razorpay_held_at IS NULL))))"
+    },
+    {
+     "name": "old_system_handover_only_row_check",
+     "type": "c",
+     "def": "CHECK (only_row)"
+    },
+    {
+     "name": "old_system_handover_pkey",
+     "type": "p",
+     "def": "PRIMARY KEY (only_row)"
+    },
+    {
+     "name": "old_system_handover_razorpay_held_check",
+     "type": "c",
+     "def": "CHECK ((razorpay_held >= (0)::numeric))"
+    }
+   ],
+   "unique": [
+    "CREATE UNIQUE INDEX old_system_handover_pkey ON public.old_system_handover USING btree (only_row)"
+   ],
+   "triggers": null,
    "rls": true
   },
   "packages": {
@@ -10247,7 +10519,8 @@
    ],
    "triggers": [
     "CREATE TRIGGER payments_analytics_enqueue AFTER INSERT OR UPDATE OF status ON public.payments FOR EACH ROW EXECUTE FUNCTION analytics_enqueue_payment()",
-    "CREATE TRIGGER trg_payments_updated_at BEFORE UPDATE ON public.payments FOR EACH ROW EXECUTE FUNCTION set_updated_at()"
+    "CREATE TRIGGER trg_payments_updated_at BEFORE UPDATE ON public.payments FOR EACH ROW EXECUTE FUNCTION set_updated_at()",
+    "CREATE TRIGGER zz_client_erased_guard BEFORE INSERT OR UPDATE ON public.payments FOR EACH ROW EXECUTE FUNCTION client_erased_guard('refuse')"
    ],
    "rls": true
   },
@@ -11583,6 +11856,7 @@
     }
    ],
    "unique": [
+    "CREATE UNIQUE INDEX psychologists_google_id_key ON public.psychologists USING btree (google_id) WHERE (google_id <> ''::text)",
     "CREATE UNIQUE INDEX psychologists_pkey ON public.psychologists USING btree (id)",
     "CREATE UNIQUE INDEX psychologists_slug_key ON public.psychologists USING btree (slug) WHERE (slug IS NOT NULL)"
    ],
@@ -11751,7 +12025,8 @@
     "CREATE UNIQUE INDEX receipts_receipt_number_key ON public.receipts USING btree (receipt_number)"
    ],
    "triggers": [
-    "CREATE TRIGGER trg_receipts_updated_at BEFORE UPDATE ON public.receipts FOR EACH ROW EXECUTE FUNCTION set_updated_at()"
+    "CREATE TRIGGER trg_receipts_updated_at BEFORE UPDATE ON public.receipts FOR EACH ROW EXECUTE FUNCTION set_updated_at()",
+    "CREATE TRIGGER zz_client_erased_guard BEFORE INSERT OR UPDATE ON public.receipts FOR EACH ROW EXECUTE FUNCTION client_erased_guard('strip')"
    ],
    "rls": true
   },
@@ -12152,7 +12427,9 @@
     "CREATE UNIQUE INDEX refund_requests_pkey ON public.refund_requests USING btree (id)",
     "CREATE UNIQUE INDEX refund_requests_razorpay_refund_id_key ON public.refund_requests USING btree (razorpay_refund_id)"
    ],
-   "triggers": null,
+   "triggers": [
+    "CREATE TRIGGER zz_client_erased_guard BEFORE INSERT OR UPDATE ON public.refund_requests FOR EACH ROW EXECUTE FUNCTION client_erased_guard('strip')"
+   ],
    "rls": true
   },
   "revoked_tokens": {
@@ -12434,7 +12711,9 @@
    "unique": [
     "CREATE UNIQUE INDEX safety_alerts_pkey ON public.safety_alerts USING btree (id)"
    ],
-   "triggers": null,
+   "triggers": [
+    "CREATE TRIGGER zz_client_erased_guard BEFORE INSERT ON public.safety_alerts FOR EACH ROW EXECUTE FUNCTION client_erased_guard('refuse')"
+   ],
    "rls": true
   },
   "schema_migrations": {
@@ -13564,7 +13843,8 @@
    "triggers": [
     "CREATE TRIGGER session_sheet_changed BEFORE UPDATE ON public.sessions FOR EACH ROW WHEN ((((old.status IS DISTINCT FROM new.status) OR (old.completion_date IS DISTINCT FROM new.completion_date) OR (old.psychologist_id IS DISTINCT FROM new.psychologist_id)) AND ((old.status = 'completed'::text) OR (new.status = 'completed'::text) OR (old.sheet_synced_at IS NOT NULL)))) EXECUTE FUNCTION session_sheet_changed()",
     "CREATE TRIGGER sessions_became_couple_package AFTER UPDATE OF session_type, session_count ON public.sessions FOR EACH ROW WHEN (((new.session_type ~* 'couple|cpl'::text) AND (new.session_count > 1) AND ((COALESCE(old.session_type, ''::text) !~* 'couple|cpl'::text) OR (old.session_count IS DISTINCT FROM new.session_count)))) EXECUTE FUNCTION sessions_became_couple_package()",
-    "CREATE TRIGGER trg_sessions_updated_at BEFORE UPDATE ON public.sessions FOR EACH ROW EXECUTE FUNCTION set_updated_at()"
+    "CREATE TRIGGER trg_sessions_updated_at BEFORE UPDATE ON public.sessions FOR EACH ROW EXECUTE FUNCTION set_updated_at()",
+    "CREATE TRIGGER zz_client_erased_guard BEFORE INSERT OR UPDATE ON public.sessions FOR EACH ROW EXECUTE FUNCTION client_erased_guard('refuse')"
    ],
    "rls": true
   },
@@ -13935,7 +14215,8 @@
     "CREATE UNIQUE INDEX slot_locks_pkey ON public.slot_locks USING btree (id)"
    ],
    "triggers": [
-    "CREATE TRIGGER trg_slot_locks_updated_at BEFORE UPDATE ON public.slot_locks FOR EACH ROW EXECUTE FUNCTION set_updated_at()"
+    "CREATE TRIGGER trg_slot_locks_updated_at BEFORE UPDATE ON public.slot_locks FOR EACH ROW EXECUTE FUNCTION set_updated_at()",
+    "CREATE TRIGGER zz_client_erased_guard BEFORE INSERT ON public.slot_locks FOR EACH ROW EXECUTE FUNCTION client_erased_guard('refuse')"
    ],
    "rls": true
   },
@@ -15796,6 +16077,7 @@
    ],
    "unique": [
     "CREATE UNIQUE INDEX users_email_key ON public.users USING btree (email)",
+    "CREATE UNIQUE INDEX users_google_id_key ON public.users USING btree (google_id) WHERE (google_id <> ''::text)",
     "CREATE UNIQUE INDEX users_pkey ON public.users USING btree (id)"
    ],
    "triggers": [
@@ -16236,6 +16518,16 @@
    "volatile": "v"
   },
   {
+   "name": "change_account_email",
+   "args": "p_table text, p_id uuid, p_email text, p_roles text[], p_cutoff timestamp with time zone",
+   "returns": "jsonb",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "v"
+  },
+  {
    "name": "change_session",
    "args": "p_id uuid, p_patch jsonb, p_was jsonb, p_delete boolean DEFAULT false",
    "returns": "jsonb",
@@ -16306,6 +16598,86 @@
    "volatile": "v"
   },
   {
+   "name": "client_erased_guard",
+   "args": "",
+   "returns": "trigger",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "v"
+  },
+  {
+   "name": "client_erasure_reasons",
+   "args": "p_client uuid, p_nothing_due uuid[]",
+   "returns": "jsonb",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "s"
+  },
+  {
+   "name": "client_json_of",
+   "args": "p_json jsonb",
+   "returns": "jsonb",
+   "definer": false,
+   "config": null,
+   "volatile": "i"
+  },
+  {
+   "name": "client_json_only",
+   "args": "p_json jsonb, p_keys text[]",
+   "returns": "jsonb",
+   "definer": false,
+   "config": null,
+   "volatile": "i"
+  },
+  {
+   "name": "client_kept_columns",
+   "args": "",
+   "returns": "jsonb",
+   "definer": false,
+   "config": null,
+   "volatile": "i"
+  },
+  {
+   "name": "client_reference_only",
+   "args": "p_text text",
+   "returns": "text",
+   "definer": false,
+   "config": null,
+   "volatile": "i"
+  },
+  {
+   "name": "client_row_stripped",
+   "args": "p_table text, p_row jsonb",
+   "returns": "jsonb",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "i"
+  },
+  {
+   "name": "client_sessions_left",
+   "args": "p_client uuid",
+   "returns": "integer",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "s"
+  },
+  {
+   "name": "client_text_columns",
+   "args": "",
+   "returns": "jsonb",
+   "definer": false,
+   "config": null,
+   "volatile": "i"
+  },
+  {
    "name": "close_known_password",
    "args": "p_table text, p_id uuid, p_expected text, p_closed text, p_cutoff timestamp with time zone",
    "returns": "boolean",
@@ -16329,6 +16701,16 @@
    "name": "end_sign_ins",
    "args": "p_ids uuid[], p_reason text, p_cutoff timestamp with time zone",
    "returns": "void",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "v"
+  },
+  {
+   "name": "erase_client",
+   "args": "p_user uuid, p_client uuid, p_by uuid, p_nothing_due uuid[]",
+   "returns": "jsonb",
    "definer": false,
    "config": [
     "search_path=public"
@@ -16387,6 +16769,66 @@
     "search_path=public"
    ],
    "volatile": "v"
+  },
+  {
+   "name": "google_address_held",
+   "args": "p_email text, p_but uuid DEFAULT NULL::uuid",
+   "returns": "TABLE(kind text, account_id uuid)",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "s"
+  },
+  {
+   "name": "google_connect",
+   "args": "p_user uuid, p_subject text, p_email text, p_runs boolean, p_signed_in_at timestamp with time zone",
+   "returns": "jsonb",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "v"
+  },
+  {
+   "name": "google_id_stored",
+   "args": "p_subject text",
+   "returns": "boolean",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "s"
+  },
+  {
+   "name": "google_mailbox",
+   "args": "p_email text",
+   "returns": "text",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "i"
+  },
+  {
+   "name": "google_new_client",
+   "args": "p_subject text, p_email text, p_first_name text, p_last_name text, p_picture text DEFAULT NULL::text",
+   "returns": "jsonb",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "v"
+  },
+  {
+   "name": "json_without_person",
+   "args": "p_json jsonb, p_pattern text, p_others text[] DEFAULT NULL::text[]",
+   "returns": "jsonb",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "i"
   },
   {
    "name": "keep_session_work",
@@ -16537,6 +16979,14 @@
    "volatile": "s"
   },
   {
+   "name": "name_key",
+   "args": "p_name text",
+   "returns": "text",
+   "definer": false,
+   "config": null,
+   "volatile": "i"
+  },
+  {
    "name": "notify_listing_changed",
    "args": "",
    "returns": "trigger",
@@ -16586,6 +17036,14 @@
     "search_path=public"
    ],
    "volatile": "v"
+  },
+  {
+   "name": "person_pattern",
+   "args": "p_emails text[], p_phones text[], p_names text[]",
+   "returns": "text",
+   "definer": false,
+   "config": null,
+   "volatile": "i"
   },
   {
    "name": "purchase_refunded",
@@ -16803,6 +17261,16 @@
    "volatile": "v"
   },
   {
+   "name": "text_without_person",
+   "args": "p_text text, p_pattern text, p_others text[]",
+   "returns": "text",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "i"
+  },
+  {
    "name": "use_reset_code",
    "args": "p_email text, p_code text, p_max_tries integer",
    "returns": "boolean",
@@ -16811,6 +17279,14 @@
     "search_path=public"
    ],
    "volatile": "v"
+  },
+  {
+   "name": "word_marks",
+   "args": "",
+   "returns": "text",
+   "definer": false,
+   "config": null,
+   "volatile": "i"
   }
  ]
 }

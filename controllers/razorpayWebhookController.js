@@ -465,6 +465,15 @@ const processPaymentCapturedUnlocked = async (payload, eventId, skipSignatureChe
       };
     }
 
+    // The client was deleted meanwhile (story 5.8): nothing is booked. Finance decides about the money, once.
+    if (await require('../services/clientErasure').isErased(paymentRecord.client_id)) {
+      if (!['pending', 'failed'].includes(paymentRecord.status)) return { success: true, message: 'Payment already processed', alreadyProcessed: true, closed: true };
+      return await leaveToStaff({
+        payment: paymentRecord, razorpayPaymentId: paymentId, amountInr: amount / 100, paidAt: paidAtOf(paymentRecord, payment),
+        details: 'This client\'s account was deleted before the payment arrived, so nothing was booked. Please send the money back in Razorpay.',
+      });
+    }
+
     // A plan bought on Pricing (story 8.2, requirement 5): no slot, no session. The plan is
     // granted once per payment however often this runs (planPurchaseService, 0053's unique link).
     if (paymentRecord.plan_id) {

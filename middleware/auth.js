@@ -34,7 +34,7 @@ const AUTH_USER_TTL_MS = 60 * 1000;
 const AUTH_COLUMNS = Object.freeze({
   psychologists: 'id, email, is_active, created_at, updated_at',
   users: 'id, email, name, role, phone_number, profile_picture_url, google_id, is_active, created_at, updated_at, last_active_at',
-  clients: 'id, user_id, first_name, last_name, email, phone_number, child_name, child_age, client_message, google_id, terms_accepted, therapy_agreement_accepted, created_at, updated_at, time_zone, phone_verified_at, age, emergency_contact, gender, year_of_birth, preferred_language, reminder_whatsapp, reminder_email',
+  clients: 'id, user_id, first_name, last_name, email, phone_number, child_name, child_age, client_message, google_id, terms_accepted, therapy_agreement_accepted, created_at, updated_at, time_zone, phone_verified_at, age, emergency_contact, gender, year_of_birth, preferred_language, reminder_whatsapp, reminder_email, erased_at',
 });
 const fellBack = new Set();
 
@@ -180,7 +180,7 @@ const verifyToken = async (req, res, next) => {
     if (!user && decoded.role === 'client') {
       const { data: clientOnly } = await authLookup('clients', (cols) =>
         supabaseAdmin.from('clients').select(cols).eq('id', userId).is('user_id', null).maybeSingle());
-      if (clientOnly) {
+      if (clientOnly && !clientOnly.erased_at) { // a deleted client keeps a row, and no way in
         req.user = withoutPasswordHash({ ...clientOnly, role: 'client', client_id: clientOnly.id });
         globalCache.set(cacheKey, req.user, AUTH_USER_TTL_MS);
         return next();

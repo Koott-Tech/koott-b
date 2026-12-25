@@ -3,6 +3,7 @@
  * follow-up): the payout pages show ₹0 and "not due", so nobody would see that somebody goes unpaid.
  *
  *   missing({ since })   those sessions, by today's rows: [{ id, psychologist_id, month, what }]
+ *   missingOf(rows)      the same among these session rows (services/clientErasure.js asks it for one client)
  *   run(finance)         one task for Finance per therapist and month, part of the automatic tasks
  *
  * Counted: work the payout pages pay for (completed, and a no-show), that was paid for and not given
@@ -152,4 +153,4 @@ async function run(finance) {
   return made;
 }
 
-module.exports = { run, missing };
+module.exports = { run, missing, missingOf };
