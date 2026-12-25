@@ -1,0 +1,18 @@
+{
+  "story": "Deleting a client keeps the money and forgets the person (5.8)",
+  "why": "Payments and receipts stay without the name, everything else of the client is deleted in one step of the database. The older version knows nothing of deleted clients: it would list them, and could delete payments the old way.",
+  "migrations": [
+    "0080_delete_client"
+  ],
+  "swap": "may run side by side",
+  "backIsSafe": false,
+  "backWhy": "Once a client was deleted, the older version still lists the empty record as a client and does not know that it is gone. Nothing of the deleted person comes back. As long as nobody was deleted, going back is safe.",
+  "decides": "the founder",
+  "before": [
+    "Tell staff to delete no client while the release runs. The site's window says that payments and receipts stay, and only the new koott-b does that."
+  ],
+  "after": [
+    "Before the first client is deleted on production: the switch from the old database has ended, and its table production_upgrade.taken_out is dropped.",
+    "After any new copy from the old database: delete the clients in client_erasures again."
+  ]
+}
