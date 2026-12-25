@@ -1,0 +1,6 @@
+{
+  "story": "Therapists see their own notices (5.9)",
+  "why": "The list was asked for by the wrong id and was empty for everybody. Older notices appear at once, unread. The older site shows them too; its button for more of them comes with koott-f's next version. Nothing has to be done before or after.",
+  "swap": "may run side by side",
+  "backIsSafe": true
+}

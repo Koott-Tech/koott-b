@@ -1,0 +1,6 @@
+{
+  "story": "A certificate takes only public files along (3.2)",
+  "why": "The address of an event's materials is typed by an admin. One that named a private folder would have sent a client's file to the participants. Nothing has to be done before or after.",
+  "swap": "may run side by side",
+  "backIsSafe": true
+}
