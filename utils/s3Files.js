@@ -29,6 +29,7 @@ const DEFAULT_CACHE = '3600';
 
 const problem = (message, statusCode) => Object.assign(new Error(message), { name: 'StorageError', statusCode });
 const notFound = () => problem('Object not found', '404');
+const notThere = (err) => { if (err.statusCode === '404') return null; throw problem('File storage did not answer', undefined); };
 const answer = (data) => ({ data, error: null });
 const refused = (error) => ({ data: null, error });
 
@@ -147,8 +148,9 @@ function createS3Files({ s3, privateBucket, publicBucket, mediaUrl, isPrivate, i
           ...(!upsert && { IfNoneMatch: '*' }),
         }, signal);
       } catch (err) {
-        // The library tries again after a lost answer, and then finds its own first try.
-        const own = err.statusCode === '409' && (await head(at, signal).catch(() => null))?.Metadata?.save === save;
+        // The library tries again after a lost answer, and then finds its own first try. When S3 does not say whose
+        // file it is, nothing is known: that is no "exists already", or a saved file would be in no list.
+        const own = err.statusCode === '409' && (await head(at, signal).catch(notThere))?.Metadata?.save === save;
         if (!own) throw err;
       }
       return { path: cleanKey(key), fullPath: `${folder}/${cleanKey(key)}` };

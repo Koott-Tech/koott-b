@@ -1,0 +1,6 @@
+{
+  "story": "The name of a private file stays out of the log, also when its audit entry cannot be saved (3.1)",
+  "why": "Opening a payment proof or an attachment of a session is written down, and so is a request that was refused. When that entry could not be saved, the whole of it went to the log, with the file's name. The log now says only the folder, and of the database's error only its code. The saved entries are unchanged. An upload whose answer Amazon's store loses twice is now put on the list of files to repair; that matters only once STORAGE_MODE is switched. Nothing has to be done before.",
+  "swap": "may run side by side",
+  "backIsSafe": true
+}

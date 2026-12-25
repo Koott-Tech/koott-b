@@ -81,6 +81,19 @@ test('a second try after a lost answer is not "exists already"; someone else’s
   expect((await put(files, 'manual-bookings', 'a')).error).toMatchObject({ statusCode: '409' });
 });
 
+test.each([['no answer', undefined], ['a refusal', '403']])('whose file it is, S3 does not say (%s): that is not "exists already"', async (what, statusCode) => {
+  const { s3, files } = setUp();
+  const send = s3.send; let saved = false;
+  s3.send = async (name, input, o) => {
+    if (name === 'HeadObject' && saved) throw Object.assign(new Error('made up'), statusCode ? { statusCode, $metadata: { httpStatusCode: 403 } } : {});
+    if (name === 'PutObject') { await send(name, input, o); saved = true; }
+    return send(name, input, o);
+  };
+  const { error } = await put(files, 'manual-bookings', 'a');
+  expect(error).toBeTruthy();
+  expect(error.statusCode).toBeUndefined(); // a caller with two stores then writes the file down as a miss
+});
+
 test('a list goes on past one page, sorts and cuts as asked, and shows inner folders', async () => {
   const { s3, files } = setUp();
   s3.state.pageSize = 2;

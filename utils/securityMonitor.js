@@ -11,6 +11,15 @@ function getSupabaseAdmin() {
   return _supabaseAdmin;
 }
 
+/** A file's address names the file, which a log line never does (parallel AWS story 3.1): its folder is enough. */
+const FILE_ADDRESS = /(\/api\/files\/[^/?#"]*)\/[^"]*/i;
+const lineOf = (entry) => {
+  const url = entry.url && String(entry.url).replace(FILE_ADDRESS, '$1/[file]');
+  return JSON.stringify({ ...entry, url, event_data: { ...entry.event_data, ...(url ? { url } : {}) } }, null, 2);
+};
+/** The database's text can repeat the row. */
+const codeOf = (error) => error?.code || error?.name || 'unknown';
+
 class SecurityMonitor {
   constructor() {
     this.metrics = {
@@ -131,8 +140,8 @@ class SecurityMonitor {
             }
           } else {
             // Other database errors - log but don't break
-            console.error('🚨 Failed to write security log to database:', error);
-            console.error('🚨 Security log (console only):', JSON.stringify(logEntry, null, 2));
+            console.error('🚨 Failed to write security log to database:', codeOf(error));
+            console.error('🚨 Security log (console only):', lineOf(logEntry));
           }
         } else {
           // Only log in non-production to reduce noise
@@ -142,8 +151,8 @@ class SecurityMonitor {
         }
       })
       .catch((err) => {
-        console.error('🚨 Exception writing security log:', err);
-        console.error('🚨 Security log (console only):', JSON.stringify(logEntry, null, 2));
+        console.error('🚨 Exception writing security log:', codeOf(err));
+        console.error('🚨 Security log (console only):', lineOf(logEntry));
       });
 
     // Console warning for critical events
