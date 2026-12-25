@@ -74,7 +74,7 @@ five rules off. Postgres copies the rows of 37 tables, and every later change:
 While the copied tables are closed, a delete in a new-only table that a copied one links to (such as
 `assessments`) is refused too, also when no row points at the deleted one.
 The settings are at the top of `sides.js`; the other commands are for when it stops. The new server's
-admin first runs `grant pg_create_subscription to koott_owner`.
+admin first runs `node scripts/database-copy/rights.js`, once, after `upgrade.js`.
 `node deploy/local-aws/proveCopy.js main` (and `clashes`, `lost`, `full`, `pause`, `supabase`) proves it;
 `node deploy/local-aws/practiceCopy.js` keeps a pair running, with a failure to practise on.
 `node deploy/local-aws/oldMoneyProof.js` compares every finance figure of the live site's own code, taken

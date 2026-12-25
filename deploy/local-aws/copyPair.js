@@ -9,7 +9,9 @@
  *
  * The logins are what a hosted database gives, never a superuser: the old side's `postgres_like`
  * may make roles, stream changes and pass row security, as Supabase's `postgres`; the new side's
- * koott_owner is what scripts/bootstrap-database.js makes, plus pg_create_subscription.
+ * koott_owner is what scripts/bootstrap-database.js makes, plus what scripts/database-copy/rights.js gives.
+ * As on AWS, the new server's log leaves out DETAIL and CONTEXT, and the commands get no COPY_LOG. Its address
+ * is `logSetting`, for the proofs that read it all the same.
  * With oldImage 'supabase' the old side is Supabase's own server, and the login its own `postgres`.
  */
 const crypto = require('crypto');
@@ -22,6 +24,7 @@ const { scramVerifier } = require('../../scripts/bootstrap-database');
 const bootstrap = require('../../scripts/bootstrap-database');
 const migrate = require('../../scripts/migrate');
 const copy = require('../../scripts/database-copy/copy');
+const rights = require('../../scripts/database-copy/rights');
 const { NAME } = require('../../scripts/database-copy/sides');
 const upgradeStep = (n) => require(`../../scripts/production-upgrade/${n}`);
 
@@ -84,7 +87,8 @@ async function start({ name, ports, size = SMALL, limitMb = 256, oldImage = 'pla
   // adminSql is for psql: its first line makes the role when it is missing.
   await freshAdmin.query('create role koott_admin');
   await freshAdmin.query(adminSql(word.admin).split('\n').slice(1).join('\n'));
-  await freshAdmin.query('grant pg_create_subscription to koott_admin with admin option'); // as the RDS master user is expected to hold it
+  // As the RDS master user is expected to hold them.
+  await freshAdmin.query('grant pg_create_subscription to koott_admin with admin option');
   const quiet = () => {};
   const must = async (what, code, lines) => { if (code) throw new Error(`${what}: ${lines.join('\n')}`); };
   for (const db of ['koott', 'fresh']) {
@@ -96,7 +100,7 @@ async function start({ name, ports, size = SMALL, limitMb = 256, oldImage = 'pla
     KOOTT_ENV: 'local', LOCAL_SERVICE_HOSTS: `${name}-old-link`,
     OLD_DATABASE_URL: supabase ? url('postgres', word.old, ports.old, 'postgres') : url('postgres_like', word.oldOwner, ports.old, oldDb),
     DATABASE_URL: owner('koott'), FRESH_DATABASE_URL: owner('fresh'),
-    COPY_LOGIN_URL: `postgresql://${NAME}:${word.copy}@${name}-old-link:5432/${oldDb}`, COPY_LOG: `container:${name}-new`,
+    COPY_LOGIN_URL: `postgresql://${NAME}:${word.copy}@${name}-old-link:5432/${oldDb}`,
   };
   const step = async (what, database, argv = []) => {
     const lines = [];
@@ -113,6 +117,9 @@ async function start({ name, ports, size = SMALL, limitMb = 256, oldImage = 'pla
 
   const old = await open(oldSuper.replace(/\/postgres$/, `/${oldDb}`));
   const fresh = await open(freshSuper.replace(/\/postgres$/, '/koott'));
+  await fresh.query("alter system set log_error_verbosity = 'terse'"); // not in the start command, which a proof could not change
+  await fresh.query('select pg_reload_conf()');
+  await fresh.query('grant execute on function pg_catalog.pg_replication_origin_progress(text, boolean) to koott_admin'); // as the RDS master user is expected to hold it
   const rows = await fill(old, size);
   let api = null;
   if (rest) {
@@ -125,7 +132,14 @@ async function start({ name, ports, size = SMALL, limitMb = 256, oldImage = 'pla
   return {
     name, env, old, fresh, rows, api, open, step, owner, secrets: Object.values(word),
     superuser: { old: oldSuper.replace(/\/postgres$/, `/${oldDb}`), fresh: freshSuper.replace(/\/postgres$/, '/koott') },
-    grantSubscription: () => freshAdmin.query('set role koott_admin; grant pg_create_subscription to koott_owner; reset role'),
+    logSetting: `container:${name}-new`,
+    /** What the new server's admin does once, with its own command. */
+    giveRights: async () => {
+      const lines = [];
+      const code = await rights.run({ argv: [], env: { ...env, ADMIN_DATABASE_URL: url('koott_admin', word.admin, ports.fresh, 'koott') }, out: (l) => lines.push(l) });
+      if (code) throw new Error(`rights: ${lines.join('\n')}`);
+      return lines.join('\n');
+    },
     /** One command of the copy, as its person runs it. */
     copy: async (argv, more = {}) => {
       const lines = [];
@@ -134,7 +148,7 @@ async function start({ name, ports, size = SMALL, limitMb = 256, oldImage = 'pla
     },
     log: () => { const r = spawnSync('docker', ['logs', `${name}-new`], { encoding: 'utf8', timeout: 60000, maxBuffer: 1 << 28 }); return r.stdout + r.stderr; },
     oldLog: () => { const r = spawnSync('docker', ['logs', `${name}-old`], { encoding: 'utf8', timeout: 60000, maxBuffer: 1 << 28 }); return r.stdout + r.stderr; },
-    server: (action, side) => docker([action, ...(action === 'start' ? [] : ['-t', '20']), `${name}-${side}`]),
+    server: (action, side) => docker([action, ...(['start', 'kill'].includes(action) ? [] : ['-t', '20']), `${name}-${side}`]),
     cut: () => docker(['network', 'disconnect', link, `${name}-old`]),
     mend: () => docker(['network', 'connect', '--alias', `${name}-old-link`, link, `${name}-old`]),
     close: async () => { await Promise.all(clients.map((c) => c.end().catch(() => {}))); remove(name); },

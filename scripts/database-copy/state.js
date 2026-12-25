@@ -4,12 +4,15 @@
  *
  *   look({ old, fresh, log })   { state, words, held, … }; old or fresh is null when unreachable
  *
+ * Why it stopped is found without the server's log (stuck.js). COPY_LOG, where one can be read, is asked
+ * only when that finds nothing.
+ *
  * state   none       no copy: neither side has anything of it
  *         loading    the first load goes on
  *         healthy    everything the old side had when the look began has arrived
  *         behind     changes are still on their way, and it moves or has only just begun to wait
  *         clash      it stopped at a row; `trouble` says where
- *         stopped    switched off by copy.js stop, or it cannot go on and the log does not say why
+ *         stopped    switched off by copy.js stop, or it cannot go on and nothing says why; `at` says where
  *         apart      one side is not there, or they do not reach each other
  *         lost       the old side threw waiting changes away. Only copy.js again helps
  *         partly     something of the copy is left on one side: copy.js remove
@@ -17,6 +20,7 @@
 const { NAME, TABLES, PRODUCTION_COLUMNS, PRODUCTION_TABLES, pause } = require('./sides');
 const { readLog, troubles, rowOf, inTheWay } = require('./clash');
 const { transactionAt, lsnNumber } = require('./changes');
+const { findOut } = require('./stuck');
 const { gate } = require('./writes');
 const { unrepaired } = require('./notes');
 
@@ -52,11 +56,11 @@ async function news(old, fresh) {
   };
 }
 
-/** The trouble that still stands, with the row it is about; or null. */
-async function standing({ old, fresh, log, slot, loading }) {
+/** The trouble in the log that still stands, with the row it is about; or null. `at`: where the copy stands, when that is known. */
+async function standing({ old, fresh, log, slot, loading, at }) {
   const all = troubles(readLog(log));
   // It still stands when the slot has not passed it, or the table's first load is not done.
-  const found = all.filter((t) => (t.lsn ? slot?.confirmed && lsnNumber(slot.confirmed) <= lsnNumber(t.lsn) : t.first ? loading.includes(t.table) : true)).at(-1);
+  const found = all.filter((t) => !at || !t.lsn || lsnNumber(t.lsn) === lsnNumber(at.lsn)).filter((t) => (t.lsn ? slot?.confirmed && lsnNumber(slot.confirmed) <= lsnNumber(t.lsn) : t.first ? loading.includes(t.table) : true)).at(-1);
   if (!found) return null;
   const { key, ...trouble } = found;
   if (found.table && old && !['away', 'login', 'lost'].includes(found.kind)) {
@@ -95,9 +99,7 @@ async function look({ old, fresh, log, waitMs = 13000, stepMs = 500 }) {
   let now = first;
   let working = 0;
   let looks = 0;
-  const trouble = async () => {
-    try { return await standing({ old, fresh, log, slot: now.old.slot, loading: now.fresh.loading }); } catch (err) { return { kind: 'unread', why: err }; }
-  };
+  let failing = false;
   for (const end = Date.now() + waitMs; ;) {
     if (!now.fresh.loading.length && now.old.slot?.confirmed && lsnNumber(now.old.slot.confirmed) >= target) return is('healthy', { loading: [] });
     looks += 1;
@@ -105,19 +107,31 @@ async function look({ old, fresh, log, waitMs = 13000, stepMs = 500 }) {
     if (now.fresh.loading.length && !now.fresh.errors) return is('loading');
     if (Date.now() > end) break;
     await pause(stepMs);
+    const errors = now.fresh.errors;
     now = { old: await readOld(old), fresh: await readNew(fresh) };
+    if (now.fresh?.errors > errors) failing = true;
     if (!now.fresh || !now.fresh.on || !now.old.slot) return look({ old, fresh, log, waitMs, stepMs });
   }
   report.loading = now.fresh.loading;
   report.held = Number(now.old.slot.held);
-  const why = await trouble();
-  const failing = now.fresh.errors > first.fresh.errors;
+  // Without one error there is nothing it could have stopped at.
+  let found = { at: null, trouble: null };
+  let why = null;
+  try {
+    if (now.fresh.errors) found = await findOut({ old, fresh });
+  } catch (err) { why = { kind: 'unread', why: err }; }
+  if (found.trouble) return is('clash', { trouble: found.trouble });
+  if (log) {
+    try { why = await standing({ old, fresh, log, slot: now.old.slot, loading: now.fresh.loading, at: found.at }) || why; } catch (err) { why ||= { kind: 'unread', why: err }; }
+  }
   if (why?.kind === 'lost') return is('lost');
   if (why && !['away', 'login', 'unread'].includes(why.kind)) return is('clash', { trouble: why });
   // Working all the time and no new error: it is only slow.
   if (!failing && working >= looks * 0.8) return is(now.fresh.loading.length ? 'loading' : 'behind');
   if (why?.kind === 'away' || why?.kind === 'login') return is('apart', { trouble: why });
-  return is('stopped', { trouble: why });
+  // Never there, and no error either: it does not even get to the old side.
+  if (!why && !failing) return is('apart', { trouble: { kind: 'away', unsure: true } });
+  return is('stopped', { trouble: why, at: found.at });
 }
 
 module.exports = { look, news, readOld, readNew, unrepaired };

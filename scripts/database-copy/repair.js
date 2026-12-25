@@ -15,7 +15,8 @@ const { NAME, TABLES, PRODUCTION_COLUMNS, Say, q, keyColumn, pause } = require('
 const { readOld, readNew, look } = require('./state');
 const { unrepaired, forget } = require('./notes');
 const { quietly, inOne } = require('./writes');
-const { transactionAt, lsnNumber } = require('./changes');
+const { transactionAt, lsnNumber, lsnText } = require('./changes');
+const { appliedTo, standsAt } = require('./stuck');
 const { compare, columnsOf, isTime } = require('./compare');
 const { WHOLE_TIME } = require('../production-upgrade/times');
 
@@ -39,6 +40,34 @@ async function arrived({ old, fresh }, ms = 60000) {
   }
 }
 
+/**
+ * Lets the copy get past the transactions in front of this one that change nothing on the new side, and note it.
+ * Needed, because Postgres forgets which transaction to skip as soon as it has applied another one. That same
+ * forgetting is a write, so it notes how far it came: each time one of them is behind it for good. The position
+ * given here is inside a commit, where no transaction can begin or end one: so nothing is ever skipped by it,
+ * also if one of them turned out to be a change that counts.
+ */
+async function passThose({ old, fresh, out }, lsn, patience = 90000) {
+  const set = (to) => fresh.query(`alter subscription ${NAME} skip (lsn = ${to})`);
+  let [before, end, touched] = [null, 0, false];
+  try {
+    for (; ; await pause(500)) {
+      const { applied, transaction, passed } = await standsAt({ old, fresh });
+      if (transaction?.lsn !== lsn) throw new Say('the copy no longer stands at this transaction. Nothing was skipped. Look again with copy.js status');
+      if (!passed.length) return;
+      if (before === null) out(`${passed.length} transaction(s) in front of it only change rows the new side does not have. The copy passes over them first, which takes up to 10 seconds for each.`);
+      if (applied !== before) [before, end] = [applied, Date.now() + patience];
+      if (Date.now() > end) throw new Say(`the copy does not get past the transaction ${passed[0].lsn} in front of it, though that one changes nothing here. Nothing was skipped. Call the builder`);
+      if ((await readNew(fresh))?.skip !== '0/0') continue;
+      // 22023: the copy got past it between the look and this, so the position is behind it. Look again.
+      try { await set(`'${lsnText(lsnNumber(passed[0].lsn) + 1n)}'`); touched = true; } catch (err) { if (err.code !== '22023') throw err; }
+    }
+  } catch (err) {
+    if (touched) await set('none').catch(() => {});
+    throw err;
+  }
+}
+
 async function skip(ctx) {
   const { old, fresh, argv, out, log } = ctx;
   const s = await look({ old, fresh, log });
@@ -46,6 +75,7 @@ async function skip(ctx) {
     throw new Say(s.trouble?.first ? 'it stopped during the first load, where there is no transaction to pass over. Correct the row in the old system, or take the row that is in the way out' : 'the copy has not stopped at a clash, so there is nothing to skip');
   }
   const { lsn } = s.trouble;
+  // The table and the row are known here. A stop nobody can explain may be no transaction's fault, so none is dropped for it.
   const transaction = await transactionAt(old, lsn);
   if (!transaction) throw new Say('the transaction is no longer waiting. Look again with copy.js status');
   const seen = new Map();
@@ -60,6 +90,7 @@ async function skip(ctx) {
     return 1;
   }
   const by = whoOf(argv);
+  await passThose(ctx, transaction.lsn);
   // Written down and skipped together, or neither.
   await inOne(fresh, async () => {
     for (const c of changes) {
@@ -69,7 +100,7 @@ async function skip(ctx) {
   });
   for (const end = Date.now() + 40000; ; await pause(500)) {
     const { slot } = await readOld(old);
-    if (slot && lsnNumber(slot.confirmed) > lsnNumber(lsn)) break;
+    if (lsnNumber(await appliedTo(fresh)) >= lsnNumber(transaction.end) || (slot && lsnNumber(slot.confirmed) > lsnNumber(lsn))) break;
     if (Date.now() > end) throw new Say('it is written down, but the copy has not passed it after 40 seconds. Look with copy.js status');
   }
   out(`Skipped, and written down: ${changes.length} row(s) are not repaired. Next: copy.js repair`);
@@ -88,7 +119,15 @@ async function repairRow({ old, fresh }, table, id, keepFor = null) {
   const key = keyColumn(table);
   const before = await readRow(old, table, id, [key]);
   await arrived({ old, fresh });
-  return quietly(fresh, table, async () => {
+  try {
+    return await quietly(fresh, table, make, { links: true });
+  } catch (err) {
+    // One refused row, which stays as it was, must not stop the repair of the others. Only its code: a message can hold a value.
+    if (!/^(22|23|54)/.test(err.code || '')) throw err;
+    throw Object.assign(new Say(`${table} ${id}: ${err.code === '23503' ? 'with it a row would belong to one that the new side does not have (code 23503). Repair that other one first' : `the new side refuses what the old side holds (code ${err.code}). Staff correct it there first`}`), { refused: true });
+  }
+
+  async function make() {
     // The table is held, so a change the copy brings now waits, and is applied on top of this.
     const row = await readRow(old, table, id, columns);
     // A row that is new since then still comes by the copy, and would clash with ours.
@@ -102,7 +141,8 @@ async function repairRow({ old, fresh }, table, id, keepFor = null) {
     }
     const cut = columns.filter((c) => isTime(table, c) && row[c] !== null && !new RegExp(WHOLE_TIME).test(row[c]));
     if (cut.length) throw new Say(`${table} ${id}: ${cut.join(', ')} still holds something that is not HH:MM on the old side. Staff correct it there first`);
-    const types = new Map((await fresh.query('select attname::text as c, format_type(atttypid, atttypmod) as type from pg_attribute where attrelid = $1::regclass and attnum > 0 and not attisdropped', [`public.${q(table)}`])).rows.map((r) => [r.c, r.type]));
+    // Without the length: a cast to varchar(60) cuts a longer text and says nothing; storing it is refused.
+    const types = new Map((await fresh.query('select attname::text as c, format_type(atttypid, -1) as type from pg_attribute where attrelid = $1::regclass and attnum > 0 and not attisdropped', [`public.${q(table)}`])).rows.map((r) => [r.c, r.type]));
     const lacks = columns.filter((c) => !types.has(c));
     if (lacks.length) throw new Say(`the new side has no column ${table}.${lacks[0]}. First: copy.js add-column ${table}.${lacks[0]}`);
     const values = columns.map((c) => row[c]);
@@ -112,7 +152,7 @@ async function repairRow({ old, fresh }, table, id, keepFor = null) {
       ? `update public.${q(table)} set ${columns.map((c, i) => `${q(c)} = $${i + 1}::${types.get(c)}`).join(', ')} where ${q(key)}::text = $${columns.length + 1}`
       : `insert into public.${q(table)} (${[...columns, ...none].map(q).join(', ')}) values (${[...columns.map((c, i) => `$${i + 1}::${types.get(c)}`), ...none.map(() => 'null')].join(', ')})`, there ? [...values, id] : values);
     return there ? 'made as on the old side' : 'added, as on the old side';
-  }, { links: true });
+  }
 }
 
 /** A table that was emptied in a skipped transaction: every row of it that is not the same now. It says how many first. */
@@ -131,7 +171,15 @@ async function repairTable(ctx, table) {
     return null;
   }
   const by = ids.length ? whoOf(ctx.argv) : null;
-  for (const id of ids) await repairRow(ctx, table, id, by);
+  let refused = 0;
+  for (const id of ids) {
+    try { await repairRow(ctx, table, id, by); } catch (err) {
+      if (!err.refused) throw err;
+      refused += 1;
+      ctx.out(`NOT repaired: ${err.message}`);
+    }
+  }
+  if (refused) { ctx.out(`${ids.length - refused} row(s) of ${table} are as on the old side now, ${refused} not. Then the same command again.`); return null; }
   return `${t.missing.length} row(s) added, ${t.differ.length} changed and ${t.extra.length} deleted, as on the old side`;
 }
 

@@ -7,6 +7,8 @@ const path = require('path');
 const { readTransactions, lsnNumber, lsnText } = require('../scripts/database-copy/changes');
 const { troubles, rowOf } = require('../scripts/database-copy/clash');
 const { words, exitCode } = require('../scripts/database-copy/words');
+const { standsAt, findOut } = require('../scripts/database-copy/stuck');
+const rights = require('../scripts/database-copy/rights');
 const { warning, behind } = require('../scripts/database-copy/waiting');
 const { problems, connectionText, oldAsCopy, leave, safeError, TABLES, PRODUCTION_COLUMNS } = require('../scripts/database-copy/sides');
 const { PAIRS, owned, steps } = require('../scripts/database-copy/fillIn');
@@ -24,6 +26,7 @@ const n = (size, value) => { const b = Buffer.alloc(size); if (size === 8) b.wri
 const text = (s) => Buffer.from(`${s}\0`);
 const tuple = (...values) => Buffer.concat([n(2, values.length), ...values.map((v) => (v === null ? Buffer.from('n') : v === undefined ? Buffer.from('u') : Buffer.concat([Buffer.from('t'), n(4, Buffer.byteLength(v)), Buffer.from(v)])))]);
 const begin = (lsn) => Buffer.concat([Buffer.from('B'), n(8, lsnNumber(lsn)), n(8, 0), n(4, 7)]);
+const commit = (lsn, end) => Buffer.concat([Buffer.from('C'), n(1, 0), n(8, lsnNumber(lsn)), n(8, lsnNumber(end)), n(8, 0)]);
 const relation = (id, table, columns) => Buffer.concat([Buffer.from('R'), n(4, id), text('public'), text(table), Buffer.from('d'), n(2, columns.length), ...columns.flatMap((c, i) => [n(1, i === 0 ? 1 : 0), text(c), n(4, 25), n(4, 0xffffffff)])]);
 const row = (what, id, ...parts) => Buffer.concat([Buffer.from(what), n(4, id), ...parts.map((p) => (typeof p === 'string' ? Buffer.from(p) : p))]);
 
@@ -31,7 +34,7 @@ describe('what waits in the slot', () => {
   const read = readTransactions([
     begin('0/1A2B3C'), relation(9, 'users', ['id', 'email']),
     row('I', 9, 'N', tuple(ID, EMAIL)), row('U', 9, 'N', tuple(ID, undefined)), row('U', 9, 'K', tuple('old-id', null), 'N', tuple('new-id', null)),
-    row('D', 9, 'K', tuple(ID, null)), Buffer.concat([Buffer.from('T'), n(4, 1), n(1, 0), n(4, 9)]), Buffer.from('C'),
+    row('D', 9, 'K', tuple(ID, null)), Buffer.concat([Buffer.from('T'), n(4, 1), n(1, 0), n(4, 9)]), commit('0/1A2B3C', '0/1A2B70'),
     begin('1/0'), row('I', 9, 'N', tuple('b', 'x')),
   ]);
 
@@ -40,6 +43,12 @@ describe('what waits in the slot', () => {
       ['0/1A2B3C', [`added users ${ID}`, `changed users ${ID}`, 'deleted users old-id', 'changed users new-id', `deleted users ${ID}`, 'emptied users *']],
       ['1/0', ['added users b']],
     ]);
+  });
+
+  it('is known by where its commit begins and where it ends, and a changed id by both ids', () => {
+    expect([read[0].lsn, read[0].end]).toEqual(['0/1A2B3C', '0/1A2B70']);
+    expect(read[0].changes.filter((c) => c.moved || c.was).map((c) => [c.does, c.id, c.was, c.moved])).toEqual([['deleted', 'old-id', undefined, true], ['changed', 'new-id', 'old-id', undefined]]);
+    expect([read[0].changes[0].columns, read[0].changes.at(-1).together]).toEqual([['id', 'email'], ['users']]);
   });
 
   it('a value Postgres left out as unchanged is not taken for empty', () => {
@@ -98,6 +107,122 @@ describe('why the copy stopped, from the log', () => {
   });
 });
 
+describe('where the copy stands, without a log', () => {
+  const one = (k, id) => [begin(`0/${k}00`), relation(9, 'users', ['id', 'email']), row('I', 9, 'N', tuple(id, EMAIL)), commit(`0/${k}00`, `0/${k}30`)];
+  /** A slot that holds the transactions 0/100, 0/200 and 0/300, and a new side that applied up to `applied`, which may move on. */
+  const sides = (...applied) => {
+    const asked = [];
+    return { asked,
+      old: { query: async (_, [, most]) => { asked.push(most); const all = [...one(1, 'a'), ...one(2, 'b'), ...one(3, 'c')]; return { rows: all.slice(0, most === null ? all.length : Math.ceil(most / 4) * 4).map((data) => ({ data })) }; } },
+      fresh: { query: async (sql) => {
+        if (/copy_applied_to/.test(sql)) return { rows: [{ at: applied.length > 1 ? applied.shift() : applied[0] }] };
+        return { rows: [], rowCount: 0 };
+      } } };
+  };
+
+  it.each([['0/0', '0/100'], ['0/130', '0/200'], ['0/200', '0/200'], ['0/230', '0/300']])('applied up to %s: the first one that ends after it is %s', async (applied, lsn) => {
+    const { transaction } = await standsAt(sides(applied));
+    expect(transaction.lsn).toBe(lsn);
+  });
+
+  it('none that ends after it: then none is named, and only as much is read as is needed', async () => {
+    expect((await standsAt(sides('0/330'))).transaction).toBeNull();
+    const near = sides('0/0');
+    await standsAt(near);
+    expect(near.asked).toEqual([1]);
+  });
+
+  it('a large transaction that is passed over does not hide the one behind it, though both reads end after it', async () => {
+    const all = [begin('0/100'), relation(9, 'users', ['id', 'email']), ...Array.from({ length: 150 }, (_, i) => row('U', 9, 'N', tuple(`gone${i}`, 'short'))), commit('0/100', '0/130'), ...one(2, 'b')];
+    const old = { query: async (_, [, most]) => ({ rows: (most === null || most > 153 ? all : all.slice(0, 153)).map((data) => ({ data })) }) }; // a limit is kept only between transactions
+    const fresh = { query: async (sql) => {
+      if (/copy_applied_to/.test(sql)) return { rows: [{ at: '0/0' }] };
+      if (/has_table_privilege/.test(sql)) return { rows: [{ state: 'r', keyed: true, may: true, columns: ['id', 'email'] }] };
+      return { rows: [], rowCount: 0 };
+    } };
+    const s = await standsAt({ old, fresh });
+    expect([s.transaction?.lsn, s.passed.length]).toEqual(['0/200', 1]);
+  });
+
+  it('status says the place also when the reason is not known, and not more than position, number and tables', () => {
+    expect(words(report({ state: 'stopped', trouble: null, at: { lsn: '0/200', tables: ['users', 'clients'], changes: 3 } }))).toContain('It stands at the transaction 0/200 of the old side: 3 change(s), in users, clients.');
+  });
+
+  it('when it went on while it was looked at, nothing is named', async () => {
+    expect(await findOut(sides('0/130', '0/230'))).toEqual({ at: null, trouble: null });
+    expect((await findOut(sides('0/130'))).at).toEqual({ lsn: '0/200', tables: ['users'], changes: 1, passed: 0 });
+  });
+
+  describe('a transaction that changes nothing on the new side is passed over, and leaves no trace', () => {
+    const HERE = { state: 'r', keyed: true, may: true, columns: ['id', 'email'] };
+    const relationOf = relation(9, 'users', ['id', 'email']);
+    const change = (id) => row('U', 9, 'N', tuple(id, 'short'));
+    const gone = (id) => row('D', 9, 'K', tuple(id, null));
+    /** Transactions 0/100, 0/200, … of these changes; the new side has the row 'here', and refuses the value 'long'. */
+    const pair = (transactions, here = HERE) => ({
+      old: { query: async () => ({ rows: transactions.flatMap((changes, i) => [begin(`0/${i + 1}00`), relationOf, ...changes, commit(`0/${i + 1}00`, `0/${i + 1}30`)]).map((data) => ({ data })) }) },
+      fresh: { query: async (sql, params) => {
+        if (/copy_applied_to/.test(sql)) return { rows: [{ at: '0/0' }] };
+        if (/has_table_privilege/.test(sql)) return { rows: here ? [here] : [] };
+        if (/= any\(\$1::text\[\]\)/.test(sql)) return { rowCount: params[0].includes('here') ? 1 : 0 };
+        if (/insert into pg_temp\."values of/.test(sql) && params.includes('long')) throw Object.assign(new Error('x'), { code: '22001' });
+        return { rows: [], rowCount: 0 };
+      } },
+    });
+    const place = async (transactions, here) => { const s = await standsAt(pair(transactions, here)); return [s.transaction?.lsn ?? null, s.passed.map((t) => t.lsn)]; };
+    const REFUSED = [row('I', 9, 'N', tuple('new', 'long'))];
+
+    it('changes and deletes of rows that are not there, and no changes at all', async () => {
+      expect(await place([[change('a')], [gone('a'), change('b')], [], [row('U', 9, 'K', tuple('a', null), 'N', tuple('b', 'long'))], REFUSED])).toEqual(['0/500', ['0/100', '0/200', '0/300', '0/400']]);
+    });
+
+    it.each([
+      ['a change to a row that is there', [change('here')]],
+      ['a delete of a row that is there', [gone('here')]],
+      ['one row that is there among others that are not', [change('a'), change('here'), change('b')]],
+      ['a row that gets a new id and is there', [row('U', 9, 'K', tuple('here', null), 'N', tuple('b', 'x'))]],
+      ['an added row', [row('I', 9, 'N', tuple('new', 'x'))]],
+      ['an added row after a change of it', [change('new'), row('I', 9, 'N', tuple('new', 'x'))]],
+      ['an emptied table', [Buffer.concat([Buffer.from('T'), n(4, 1), n(1, 0), n(4, 9)])]],
+      ['a value that does not fit, for Postgres reads it before it looks for the row', [row('U', 9, 'N', tuple('a', 'long'))]],
+    ])('never %s', async (_, changes) => {
+      expect(await place([[change('a')], changes, REFUSED])).toEqual(['0/200', ['0/100']]);
+    });
+
+    it.each([
+      ['the table is not there', null], ['a column is not there', { ...HERE, columns: ['id'] }], ['its first load goes on', { ...HERE, state: 's' }],
+      ['the row cannot be looked for by its key', { ...HERE, keyed: false }], ['its owner may not write', { ...HERE, may: false }],
+    ])('and nothing when %s', async (_, here) => {
+      expect(await place([[change('a')], REFUSED], here)).toEqual(['0/100', []]);
+    });
+
+    it('a table the subscription does not have: whatever it is', async () => {
+      expect(await place([REFUSED, [change('here')]], { ...HERE, state: null })).toEqual([null, ['0/100', '0/200']]);
+    });
+
+    it('when only such wait and it stands all the same, the first is the place and the reason is not known', async () => {
+      expect(await findOut(pair([[change('a')], [change('b')]]))).toEqual({ at: { lsn: '0/100', tables: ['users'], changes: 1, passed: 0 }, trouble: null });
+    });
+
+    it('status says how many wait in front of the place', () => {
+      expect(words(report({ state: 'stopped', trouble: null, at: { lsn: '0/200', tables: ['users'], changes: 1, passed: 2 } })).join()).toMatch(/In front of it wait 2 transaction/);
+    });
+  });
+
+  it.each(['42883', '3F000', '42501'])('without the right to ask (%s) it guesses nothing and names the command', async (code) => {
+    const { old } = sides('0/0');
+    await expect(standsAt({ old, fresh: { query: async () => { throw Object.assign(new Error('x'), { code }); } } })).rejects.toThrow(/rights\.js/);
+  });
+
+  it('the admin\'s command refuses a wrong address or a strange word before it connects, and gives nothing wide', async () => {
+    const lines = [];
+    const refused = (argv, more) => rights.run({ argv, env: { KOOTT_ENV: 'local', ...more }, out: (l) => lines.push(l), Client: class { constructor() { throw new Error('connected'); } } });
+    expect([await refused([]), await refused(['--all'], { ADMIN_DATABASE_URL: 'postgresql://a:made-up-word@127.0.0.1/koott' }), await refused([], { ADMIN_DATABASE_URL: 'postgresql://a:made-up-word@db.example.com/koott' })]).toEqual([2, 2, 2]);
+    expect(lines.join('\n')).not.toMatch(/made-up-word/);
+    expect(fs.readFileSync(path.join(__dirname, '..', 'scripts', 'database-copy', 'rights.js'), 'utf8')).not.toMatch(/grant (rds_superuser|pg_read_all|all )/);
+  });
+});
+
 // ── What is said ─────────────────────────────────────────────────────────────────────────────
 const report = (more) => ({ state: 'healthy', held: 2048, keep: 64 * 1048576, loading: [], news: { tables: [], gone: [], goneColumns: [], columns: [] }, gate: { off: [] }, unrepaired: [], ...more });
 
@@ -108,7 +233,7 @@ describe('status', () => {
     healthy: [report(), 0], loading: [report({ state: 'loading', loading: ['users'] }), 3], behind: [report({ state: 'behind' }), 3],
     'the same id': [report({ state: 'clash', trouble: { kind: 'rule', sameId: true, table: 'users', id: ID } }), 1],
     ...Object.fromEntries(['rule', 'value', 'size', 'empty', 'check', 'column', 'table', 'emptied', 'other'].map((kind) => [`clash: ${kind}`, [report({ state: 'clash', trouble: { kind, table: 'users', id: ID } }), 1]])),
-    'by hand': [report({ state: 'stopped', byHand: true }), 1], 'no reason': [report({ state: 'stopped', trouble: null }), 1], apart: [report({ state: 'apart', missing: 'new' }), 1],
+    'by hand': [report({ state: 'stopped', byHand: true }), 1], 'a place without a reason': [report({ state: 'stopped', trouble: null, at: { lsn: '0/200', tables: ['users'], changes: 1 } }), 1], 'cut or not let in': [report({ state: 'apart', trouble: { kind: 'away', unsure: true } }), 1], 'no reason': [report({ state: 'stopped', trouble: null }), 1], apart: [report({ state: 'apart', missing: 'new' }), 1],
     lost: [report({ state: 'lost' }), 1], partly: [report({ state: 'partly' }), 1],
     'rows not repaired': [report({ unrepaired: [{ table: 'users', id: ID, does: 'added' }] }), 1],
     'a new table': [report({ news: { tables: ['gift_cards'], gone: [], goneColumns: [], columns: [] } }), 1], 'a new column': [report({ news: { tables: [], gone: [], goneColumns: [], columns: ['users.nickname'] } }), 1],

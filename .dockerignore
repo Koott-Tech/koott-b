@@ -48,9 +48,11 @@
 !scripts/database-copy/fillIn.js
 !scripts/database-copy/notes.js
 !scripts/database-copy/repair.js
+!scripts/database-copy/rights.js
 !scripts/database-copy/sides.js
 !scripts/database-copy/start.js
 !scripts/database-copy/state.js
+!scripts/database-copy/stuck.js
 !scripts/database-copy/waiting.js
 !scripts/database-copy/words.js
 !scripts/database-copy/writes.js

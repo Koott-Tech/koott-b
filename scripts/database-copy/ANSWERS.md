@@ -14,7 +14,7 @@ For the person on duty. Postgres copies every change of the old database into th
 
 ## Where to begin
 
-**The settings.** Every command needs `OLD_DATABASE_URL`, `DATABASE_URL` and, to read why the copy stopped, `COPY_LOG`; `start` and `again` need `COPY_LOGIN_URL` too. The top of `scripts/database-copy/sides.js` says what each is. On AWS the task has them. Anywhere else they come from a file the builder gives you, one `NAME='value'` on each line, with the quotes. Load it once in each new terminal window, then stay in that window:
+**The settings.** Every command needs `OLD_DATABASE_URL` and `DATABASE_URL`; `start` and `again` need `COPY_LOGIN_URL` too. The top of `scripts/database-copy/sides.js` says what each is. On AWS the one-off task has them, and every command on this page runs there. Anywhere else they come from a file the builder gives you, one `NAME='value'` on each line, with the quotes. Load it once in each new terminal window, then stay in that window:
 
     set -a; . <the file>; set +a
 
@@ -86,11 +86,13 @@ Two more things can happen:
 Such as a word in a time. The copy cannot take this change, so it must pass over it.
 
 1. `node scripts/database-copy/copy.js skip` lists **everything** that would be passed over. It is one whole transaction of the old side and can hold more rows than the one with the bad value.
-2. Copy the line it prints at the end, with your initials: `node scripts/database-copy/copy.js skip --yes=<number it printed> --by=AB`. The rows are written down as "not repaired".
+2. Copy the line it prints at the end, with your initials: `node scripts/database-copy/copy.js skip --yes=<number it printed> --by=AB`. The rows are written down as "not repaired". From here the copy runs on, so steps 3 and 4 can wait until the morning.
 3. Ask staff to correct the value in the old system. Give them the table, the id and the column.
-4. `node scripts/database-copy/copy.js repair` puts every row that was passed over right, with what the old side has now. If it says a row still holds something wrong, do step 3 and run it again.
+4. `node scripts/database-copy/copy.js repair` puts every row that was passed over right, with what the old side has now. A row that the new side still refuses is named as NOT repaired and the others are done; do step 3 for it and run it again.
 
 Until every row is repaired, status says NOT EQUAL and names them. If the copy stops again at a later change of the same row, do the same again.
+
+Other changes of a row that was passed over do not stop the copy. If some of them wait in front of the next bad value, `skip` says how many and lets the copy get past them first. That takes up to 10 seconds for each. If you stop the command meanwhile, nothing is lost: run it again.
 
 **During the first load** there is nothing to skip. Do step 3; the copy goes on by itself within about 10 seconds.
 
@@ -147,22 +149,13 @@ Otherwise `node scripts/database-copy/copy.js remove` takes it all away and look
 
 ### 10. Stopped, and the reason is not known
 
-Postgres writes the reason only into the new server's log. Without that log status cannot tell a clash (answers 1 to 5) or a cut line (answer 6) from anything else: it says STOPPED and that the log could not be read. That the copy stands still, how much the old side holds and how long the first change waits are right all the same.
+Nobody needs the server's log for these answers. Status finds out by itself where the copy stands and why, from the two databases. When it says that the reason is not known, no row that waits explains it.
 
-1. If status says the server log could not be read, COPY_LOG is wrong, or this machine may not read the log. **koott-b's image on AWS cannot: it has no `aws` command.** Then a person runs status from their own computer. It needs the `aws` command, their own AWS sign-in with the rights `rds:DescribeDBLogFiles` and `rds:DownloadDBLogFilePortion`, and a way to both databases (the same settings as on AWS; the new database through the tunnel the builder set up):
+1. If status says that this login may not ask how far the new side has come: the new server's admin runs `node scripts/database-copy/rights.js` once. Then run status again.
+2. Otherwise wait a minute and run status once more. An answer with a number from 1 to 6 may stand there now.
+3. If it still says STOPPED, call the builder. Give them the line "It stands at the transaction …": the position and the tables, nothing else. `skip` refuses here, and that is right: the transaction may be a good booking, and the reason something else.
 
-       aws sts get-caller-identity
-       COPY_LOG=rds:<instance> node scripts/database-copy/copy.js status
-
-   The first line says who is signed in. The second reads the log itself and prints no part of it. The answers it names, `skip` and `take-out` too, are then run from there in the same way, because they read the log as well.
-
-   Or take the newest file by hand, in the RDS console (the database, "Logs & events") or with
-
-       aws rds describe-db-log-files --db-instance-identifier <instance>
-       aws rds download-db-log-file-portion --db-instance-identifier <instance> --log-file-name <the newest> --output text > <where you save it>
-
-   and run status with `COPY_LOG=file:<where you saved it>`. Delete the file afterwards; it can hold personal data.
-2. If the log was read and does not say why, call the builder.
+For the builder: where the server's log can be read, `COPY_LOG=container:<name>`, `rds:<instance>` or `file:<path>` lets status look there too, when it has found nothing itself. On AWS the log leaves out the table and the position on purpose, so it does not help there. No part of the log is printed. A file that was downloaded is deleted afterwards; it can hold personal data.
 
 ### 11. A table the copy does not send
 
@@ -211,6 +204,8 @@ At the switch the new site may only write when nothing is missing. `open` change
 The whole order at the switch: the old side is closed, so that it refuses every write; the last changes arrive and `status` says HEALTHY, `stop`, `fill-in --last`, `compare`, `rules.js --on`, what Razorpay holds looked up (answer 17), `open`, and when everybody is content, `remove`.
 
 **After the switch, and before the first client is deleted on the new system:** `production_upgrade.taken_out` keeps whole rows that were taken out of the new side, so personal data, and a deletion does not reach them. Staff look at its rows; then the owner of the database runs `drop table if exists production_upgrade.taken_out;` by hand. No command does that. `remove` and `status` say PERSONAL DATA until it is gone.
+
+After `remove`, the server's admin also takes back the right that only the copy needed: `revoke pg_create_subscription from koott_owner;`. No command does that either.
 
 ### 15. `remove` says that rows never reached the new side
 

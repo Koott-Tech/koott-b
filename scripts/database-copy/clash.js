@@ -1,5 +1,6 @@
 /**
- * Why the copy stopped, from the new database's own log (story 2.1, criterion 6).
+ * Why the copy stopped, from the new database's own log (story 2.1, criterion 6): for when stuck.js finds
+ * nothing, and for the proofs, which compare the two.
  *
  * Postgres writes the reason only there: the line, the column and the value, which can be an
  * email. So the log is read here and nothing of it is printed: only the table, the kind of

@@ -5,6 +5,7 @@
  *
  *   node deploy/local-aws/proveCopy.js main       criteria 1 to 5, 8 and 9, on a small set
  *   node deploy/local-aws/proveCopy.js clashes    criterion 6: every way it stops, with its answer
+ *   node deploy/local-aws/proveCopy.js nolog      criterion 6: where and why, exactly, with no log at all
  *   node deploy/local-aws/proveCopy.js lost       criterion 7 with a small limit; restarts, a cut line
  *   node deploy/local-aws/proveCopy.js full       criterion 1 at production's size, with bookings
  *                                                 during the first load, and how long it took
@@ -12,6 +13,8 @@
  *   node deploy/local-aws/proveCopy.js supabase   the old side on Supabase's own server and login
  *
  * Equal means every value of every column of every copied table (scripts/database-copy/compare.js).
+ * As on AWS the new server's log is short and the commands do not get it. At each clash the proof itself
+ * then has the server write the long form once, and what the commands found must be what stands there.
  * All that the commands print is kept, and at the end searched for passwords and for what rows say.
  * Exit 0 when all pass.
  */
@@ -28,9 +31,12 @@ const { id } = require('./productionRows');
 const { compare } = require('../../scripts/database-copy/compare');
 const { TABLES, PRODUCTION_COLUMNS, keyColumn, NAME } = require('../../scripts/database-copy/sides');
 const { readStructure } = require('../../scripts/production-upgrade/structure');
+const { findOut, standsAt } = require('../../scripts/database-copy/stuck');
+const { readLog, troubles, rowOf } = require('../../scripts/database-copy/clash');
+const { transactionAt, waitingUpTo, lsnNumber } = require('../../scripts/database-copy/changes');
 
 const { until, sleep } = pairs;
-const PORTS = { main: 55471, clashes: 55474, lost: 55477, full: 55480, pause: 55486, supabase: 55489 };
+const PORTS = { main: 55471, clashes: 55474, lost: 55477, full: 55480, pause: 55486, supabase: 55489, nolog: 55491 };
 let passed = 0;
 let failed = 0;
 const said = []; // everything a command printed
@@ -49,13 +55,36 @@ async function world(part, more = {}) {
   const go = async (argv, env) => { const r = await run(argv, env); if (r.code !== 0) throw new Error(`${argv.join(' ')}: ${r.text}`); return r; };
   const healthy = (ms = 60000) => until('a healthy copy', async () => (await run(['status'])).code === 0, ms, 500);
   const equal = async (what) => {
-    const r = await compare(pair);
+    const r = await compare(w); // its connections now: a proof may have started a server anew
     const wrong = r.tables.filter((t) => t.missing.length || t.extra.length || t.differ.length);
     const said2 = await run(['compare']);
     return check(r.equal && r.tables.length === TABLES.length && said2.code === 0, `${what}: equal, ${r.tables.reduce((n, t) => n + t.rows[0], 0)} rows, ${r.tables.reduce((n, t) => n + t.rows[0] * t.columns, 0)} values in ${r.tables.length} tables`, [wrong.map((t) => [t.table, t.missing.slice(0, 3), t.extra.slice(0, 3), t.differ.slice(0, 3)]), said2.text]);
   };
-  const begin = async () => { await pair.grantSubscription(); const r = await go(['start']); await healthy(120000); return r; };
-  return { ...pair, run, go, healthy, equal, begin };
+  const begin = async () => { await pair.giveRights(); const r = await go(['start']); await healthy(120000); return r; };
+  const w = { ...pair, run, go, healthy, equal, begin };
+  return w;
+}
+
+/**
+ * What the commands find without the log is what Postgres itself writes there: the same table, reason,
+ * row and position. For that the server writes the long form for a moment.
+ */
+async function asInLog(w, what) {
+  const [old, owner] = [await w.open(w.env.OLD_DATABASE_URL), await w.open(w.env.DATABASE_URL)];
+  await w.fresh.query("alter system set log_error_verbosity = 'default'");
+  await w.fresh.query('select pg_reload_conf()');
+  try {
+    const { at, trouble } = await findOut({ old, fresh: owner });
+    const written = await until('the long form in the log', async () => troubles(readLog(w.logSetting)).filter((t) => (at ? t.lsn && lsnNumber(t.lsn) === lsnNumber(at.lsn) : t.first)).at(-1), 60000, 500);
+    const row = await rowOf(written, written.lsn ? await transactionAt(old, written.lsn) : null, old);
+    const inLog = { kind: written.kind, table: written.table, column: written.column, rule: written.rule, columns: written.columns, id: row };
+    const wrong = trouble ? Object.entries(inLog).filter(([k, v]) => v !== null && v !== undefined && JSON.stringify(trouble[k]) !== JSON.stringify(v)) : [['nothing found', inLog]];
+    check(!wrong.length, `6: ${what}: without the log the same is found as stands in it (${[at ? `position ${at.lsn}` : 'the first load', inLog.kind, inLog.table, inLog.column, inLog.rule].filter(Boolean).join(', ')})`, [wrong, trouble && { ...trouble }]);
+  } finally {
+    await w.fresh.query("alter system set log_error_verbosity = 'terse'");
+    await w.fresh.query('select pg_reload_conf()');
+    await Promise.all([old.end(), owner.end()]);
+  }
 }
 
 /** Bookings as the old system takes them, until told to stop: { made, failed, stop }. */
@@ -111,8 +140,10 @@ async function main() {
       const now = await added(old);
       check(r.code !== 0 && pattern.test(r.text) && same(now, before.added) && (await count(fresh, 'pg_subscription')) === 0, `9: ${what}`, [r, now]);
     };
-    await refusals('start is refused until the new server\'s admin gave the right to make a subscription', ['start'], /grant pg_create_subscription to koott_owner/);
-    await w.grantSubscription();
+    await refusals('start is refused until the new server\'s admin gave the right to make a subscription', ['start'], /may not make a subscription\. The new server's admin runs once: node scripts\/database-copy\/rights\.js/);
+    await fresh.query('grant pg_create_subscription to koott_owner');
+    await refusals('and until it gave the right to ask how far the copy has come', ['start'], /may not ask how far the new side has come.*rights\.js/);
+    await w.giveRights();
     await refusals('start is refused without the fresh database for check.js', ['start'], /FRESH_DATABASE_URL is not set/, { FRESH_DATABASE_URL: '' });
     await w.step('rules', env.DATABASE_URL, ['--on']);
     await refusals('start is refused while the five rules are on', ['start'], /rule\(s\) that a production row may break are on/);
@@ -773,10 +804,11 @@ async function clashes() {
   const w = await world('clashes');
   try {
     const { old, fresh, run, go } = w;
-    const say = async (what, pattern, code = 1) => {
+    const say = async (what, pattern, code = 1, { log = true } = {}) => {
       const s = await until(`"${what}" to be reported`, async () => { const r = await run(['status']); return pattern.test(r.text) ? r : null; }, 90000, 500);
       check(s.code === code, `6: status reports: ${what}`, s.text);
       show('status:', s.text);
+      if (log && /STOPPED AT A CLASH/.test(s.text)) await asInLog(w, what);
       return s.text;
     };
     /** Writes on the new side behind the copy's back, as somebody with a superuser's hand would. */
@@ -785,7 +817,7 @@ async function clashes() {
     const answer = async (argv) => { const r = await run(argv); show(`copy.js ${argv.join(' ')}`, r.text); return r; };
 
     // During the first load: a row in the way, and a word in a time that came in after the look.
-    await w.grantSubscription();
+    await w.giveRights();
     await go(['start']);
     await w.healthy();
     await w.equal('6: at the beginning');
@@ -797,11 +829,12 @@ async function clashes() {
     await more(old, 'users', 7001, 7001);
     await old.query('commit');
     const stuckFrom = Date.now();
-    let text = await say('a row with the same id', /STOPPED AT A CLASH/);
+    let text = await say('a row with the same id', /STOPPED AT A CLASH/, 1, { log: false }); // its seconds are measured here
     const atFirst = secondsIn(text);
     await sleep(3000);
     const stillStuck = await run(['status']);
     check(about(atFirst, stuckFrom) && atFirst > 0 && secondsIn(stillStuck.text) >= atFirst + 3 && about(secondsIn(stillStuck.text), stuckFrom), 'alarm: stuck at a clash, it grows although the copy tries again and again', [text, stillStuck.text]);
+    await asInLog(w, 'a row with the same id');
     check(text.includes(`Table: users. Row: ${same1}. Kind: a row with the same id`) && /Answer: 1 /.test(text), '6a: table, id, kind and answer 1', text);
     check((await run(['take-out', 'users', idOf('users', 2), '--yes', '--by=AB'])).code === 1 && /It stays/.test(said.at(-1)), '6a: another copied row cannot be taken out by mistake', said.at(-1));
     check((await answer(['take-out', 'users', same1])).code === 1 && (await count(fresh, 'public.users', `id = '${same1}'`)) === 1, '6a: without a yes nothing is taken out');
@@ -993,13 +1026,180 @@ async function clashes() {
   } finally { await ending(w); }
 }
 
+// ── Criterion 6 without a log: where it stands, exactly, and why ──────────────────────────────
+async function nolog() {
+  const w = await world('nolog');
+  try {
+    const { run, go } = w;
+    let { old } = w;
+    await w.begin();
+    const position = async () => (await old.query('select pg_current_wal_insert_lsn()::text as at')).rows[0].at;
+    /** Does something on the old side in one transaction; answers between which positions it lies. */
+    const once = async (work) => { const from = await position(); await old.query('begin'); await work(); await old.query('commit'); return [from, await position()]; };
+    const lies = (lsn, [from, to]) => lsnNumber(lsn) > lsnNumber(from) && lsnNumber(lsn) < lsnNumber(to);
+    const behind = async (sql, params) => { await w.fresh.query('begin'); await w.fresh.query('set local session_replication_role = replica'); await w.fresh.query(sql, params); await w.fresh.query('commit'); };
+    const stopped = async (pattern) => until(`status to say ${pattern}`, async () => { const r = await run(['status']); return pattern.test(r.text) ? r : null; }, 90000, 500);
+    const stands = async () => { const [a, b] = [await w.open(w.env.OLD_DATABASE_URL), await w.open(w.env.DATABASE_URL)]; try { return await standsAt({ old: a, fresh: b }); } finally { await Promise.all([a.end(), b.end()]); } };
+
+    // Several wait; the first ones arrive and are not confirmed, then one is refused, then good ones follow.
+    await go(['stop']);
+    await behind("insert into public.users (id, email, role) values ($1, 'in-the-way@example.invalid', 'client')", [idOf('users', 7003)]);
+    const good = [];
+    for (const n of [7001, 7002]) good.push(await once(() => more(old, 'users', n, n)));
+    const bad = await once(() => more(old, 'users', 7003, 7003));
+    for (const n of [7004, 7005, 7006]) await once(() => more(old, 'users', n, n));
+    // It tries again only after a minute, so that the state right after the refusal can be looked at.
+    await w.fresh.query("alter system set wal_retrieve_retry_interval = '60s'");
+    await w.fresh.query('select pg_reload_conf()');
+    check(/the first change that waits was refused/.test((await go(['resume'])).text), '6: resume says when the first change is refused again at once', said.at(-1));
+    const arrivedNot = async () => [await count(w.fresh, 'public.users', `id in ('${idOf('users', 7001)}', '${idOf('users', 7002)}')`), await count(w.fresh, 'public.users', `id in ('${idOf('users', 7004)}', '${idOf('users', 7005)}', '${idOf('users', 7006)}')`)];
+    const exact = async (when) => {
+      const s = await stopped(/STOPPED AT A CLASH/);
+      const waiting = await waitingUpTo(old, null);
+      const { transaction } = await stands();
+      const told = /--yes=(\S+)/.exec((await run(['skip'])).text)?.[1];
+      const ahead = waiting.filter((t) => good.some((g) => lies(t.lsn, g))).length;
+      check(s.text.includes(`Table: users. Row: ${idOf('users', 7003)}. Kind: a row with the same id`) && lies(transaction.lsn, bad) && told === transaction.lsn && same(await arrivedNot(), [2, 0]), `6: ${when}: of ${waiting.length} waiting transactions it names the one that was refused, though ${ahead} in front of it arrived and were not confirmed`, [s.text, transaction.lsn, bad, told, await arrivedNot()]);
+      return ahead;
+    };
+    check((await exact('several wait')) > 0, '6: so the first one in the slot would have been the wrong one: a good row dropped');
+    await w.fresh.query('alter system reset wal_retrieve_retry_interval');
+    await w.fresh.query('select pg_reload_conf()');
+    await exact('while it tries again and again');
+    await asInLog(w, 'several wait');
+    w.server('kill', 'new');
+    w.server('start', 'new');
+    w.fresh = await until('the new server', () => w.open(w.superuser.fresh));
+    await exact('after the new server was killed and started again');
+    w.server('kill', 'old');
+    w.server('start', 'old');
+    old = await until('the old server', () => w.open(w.superuser.old));
+    w.old = old;
+    await exact('after the old one was killed and started again');
+    check((await run(['skip', `--yes=${good[0][1]}`, '--by=AB'])).code === 1 && (await count(w.fresh, 'production_upgrade.skipped_rows')) === 0, '6: another position is not skipped');
+
+    // A look leaves nothing behind.
+    const traces = async () => (await w.fresh.query("select (select count(*)::int from pg_class) as things, (select json_agg(json_build_object(sequencename, last_value) order by sequencename) from pg_sequences where schemaname = 'public') as numbers")).rows[0];
+    const [t1, f1] = [await traces(), await countsOf(w.fresh, TABLES)];
+    await run(['status']);
+    check(same([await traces(), await countsOf(w.fresh, TABLES)], [t1, f1]), '6: status changes nothing on the new side: no table is left, no row changed and no number used up');
+
+    // Passed over, exactly that one, and nothing else.
+    const lsn = (await stands()).transaction.lsn;
+    await go(['skip', `--yes=${lsn}`, '--by=AB']);
+    await until('the later ones', async () => same(await arrivedNot(), [2, 3]));
+    check((await w.fresh.query('select row_id from production_upgrade.skipped_rows')).rows.map((x) => x.row_id).join() === idOf('users', 7003), '6: skipped without the log: only that transaction, and the three behind it arrived');
+    await go(['repair']);
+    await w.healthy(90000);
+    await w.equal('6: after a skip and a repair without the log');
+
+    // The other causes. Each is put right on the new side, and the copy goes on by itself.
+    const [one, two] = [idOf('clients', 5), idOf('clients', 6)];
+    const category = idOf('expense_categories', 77);
+    const causes = [
+      ['an empty value the new side does not allow', "update public.clients set location = coalesce(location, 'Made up'); alter table public.clients alter column location set not null", () => old.query('update public.clients set location = null where id = $1', [one]),
+        `Table: clients. Row: ${one}. Kind: a value is empty`, 'Column: clients.location', 'alter table public.clients alter column location drop not null'],
+      ['a value a rule of the new side does not allow', "alter table public.clients add constraint made_up_rule check (location <> 'Nowhere') not valid", () => old.query("update public.clients set location = 'Nowhere' where id = $1", [one]),
+        `Table: clients. Row: ${one}. Kind: a value is not one the new side allows`, 'Rule: made_up_rule', 'alter table public.clients drop constraint made_up_rule'],
+      ['a value that is too long', 'alter table public.expense_categories alter column name type varchar(60)', () => old.query('insert into public.expense_categories (id, name) values ($1, $2)', [category, 'x'.repeat(61)]),
+        `Table: expense_categories. Row: ${category}. Kind: a value is too long`, 'Column: expense_categories.name', 'alter table public.expense_categories alter column name type text'],
+      ['a value that may be there once, whatever its capitals', `update public.clients set location = 'TWICE' where id = '${two}'; create unique index made_up_once on public.clients (lower(location)) where lower(location) = 'twice'`, () => old.query("update public.clients set location = 'Twice' where id = $1", [one]),
+        `Table: clients. Row: ${one}. Kind: another row`, `In the way on the new side: clients ${two}`, 'drop index public.made_up_once'],
+      ['a row whose id changes to one that is there', `insert into public.expense_categories (id, name) values ('${idOf('expense_categories', 78)}', 'Made up, in the way')`, () => old.query('update public.expense_categories set id = $1 where id = $2', [idOf('expense_categories', 78), category]),
+        `Table: expense_categories. Row: ${idOf('expense_categories', 78)}. Kind: a row with the same id`, 'Answer: 1 ', `delete from public.expense_categories where id = '${idOf('expense_categories', 78)}'`],
+      ['a table the new side does not have', 'alter table public.expense_categories rename to made_up_name', () => old.query("update public.expense_categories set name = 'Made-up change' where id = $1", [idOf('expense_categories', 78)]),
+        'Table: expense_categories.', 'Kind: the new side does not have the table', 'alter table public.made_up_name rename to expense_categories'],
+    ];
+    for (const [n, [what, before, does, first, second, after]] of causes.entries()) {
+      await behind(before);
+      const where = await once(async () => { await more(old, 'users', 7100 + n, 7100 + n); await does(); });
+      const s = await stopped(/STOPPED AT A CLASH/);
+      check(s.text.includes(first) && s.text.includes(second) && lies((await stands()).transaction.lsn, where), `6: ${what}: table, row and reason, and the right transaction`, s.text);
+      await asInLog(w, what);
+      await behind(after);
+      await w.healthy(90000);
+      // What was changed on the new side only to make the case.
+      const { tables } = await compare({ old, fresh: w.fresh });
+      for (const t of tables) for (const x of [...t.missing, ...t.differ, ...t.extra]) await go(['repair', t.table, x]);
+    }
+    await w.equal('6: after all of them');
+
+    // Changes of a row that was passed over: they change nothing on the new side, and Postgres notes nothing for them.
+    const [lost1, lost2] = [idOf('expense_categories', 801), idOf('expense_categories', 802)];
+    const name = (id, to) => old.query('update public.expense_categories set name = $1 where id = $2', [to, id]);
+    const long = (id) => old.query('insert into public.expense_categories (id, name) values ($1, $2)', [id, 'x'.repeat(61)]);
+    const skipIt = async () => { const { transaction } = await stands(); return [transaction.lsn, (await go(['skip', `--yes=${transaction.lsn}`, '--by=AB'])).text]; };
+    await behind('alter table public.expense_categories alter column name type varchar(60)');
+    const refused = [await once(() => long(lost1))];
+    await stopped(/STOPPED AT A CLASH/);
+    await once(() => name(lost1, 'Made up, put right'));
+    await once(async () => { await name(lost1, 'Made up, once more'); await name(lost1, 'Made up, and again'); });
+    refused.push(await once(() => long(lost2)));
+    refused.push(await once(() => name(lost1, 'y'.repeat(61)))); // the row is not there, and Postgres refuses it all the same
+    await once(() => more(old, 'users', 7020, 7020));
+    const skipped = [(await skipIt())[0]];
+    const second = await stopped(new RegExp(`Row: ${lost2}\\. Kind: a value is too long`));
+    const at2 = await stands();
+    check(lies(at2.transaction.lsn, refused[1]) && at2.passed.length === 2, '6: after a skip, two later changes of the skipped row are stepped over, and the next refused one is named', [second.text, at2.transaction.lsn, refused, at2.passed.length]);
+    await asInLog(w, 'behind two changes that change nothing');
+    const [lsn2, text2] = await skipIt();
+    skipped.push(lsn2);
+    check(/2 transaction\(s\) in front of it/.test(text2), '6: skip lets the copy get past those two first', text2);
+    const third = await stopped(new RegExp(`Row: ${lost1}\\. Kind: a value is too long`));
+    check(lies((await stands()).transaction.lsn, refused[2]) && /Column: expense_categories\.name/.test(third.text), '6: a value that does not fit is not stepped over, though its row is not there: Postgres refuses it before it looks', third.text);
+    await asInLog(w, 'a change of a row that is not there');
+    skipped.push((await skipIt())[0]);
+    await until('the good one behind them', async () => (await count(w.fresh, 'public.users', `id = '${idOf('users', 7020)}'`)) === 1);
+    const noted = (await w.fresh.query("select array_agg(distinct lsn::text) as l from production_upgrade.skipped_rows where table_name = 'expense_categories' and repaired_at is null")).rows[0].l;
+    check(same([...noted].sort(), [...skipped].sort()) && skipped.every((x, i) => lies(x, refused[i])), '6: written down are the three refused ones and no other', [noted, skipped, refused]);
+    await behind('alter table public.expense_categories alter column name type text');
+    await go(['repair']);
+    await w.healthy(90000);
+    await w.equal('6: after the three skips and a repair');
+    // A change that still has to arrive is never stepped over.
+    await go(['stop']);
+    await behind('delete from public.expense_categories where id = $1', [lost2]);
+    await once(() => name(lost2, 'Made up, nothing to change'));
+    const real = await once(() => name(lost1, 'Made up, a real change'));
+    await once(() => old.query('delete from public.expense_categories where id = $1', [lost2]));
+    const at4 = await stands();
+    check(lies(at4.transaction.lsn, real) && at4.passed.length === 1, '6: a change to a row that is there is where the copy stands, behind one that changes nothing', at4);
+    await go(['resume']);
+    await w.healthy(90000);
+    await w.equal('6: and it arrives');
+
+    // Something no row explains: the place is said, the reason not, and nothing is dropped for it.
+    await w.fresh.query("create function public.made_up_stop() returns trigger language plpgsql as $$ begin raise exception 'made up'; end $$; create trigger made_up_stop before insert on public.users for each row execute function public.made_up_stop(); alter table public.users enable always trigger made_up_stop");
+    const odd = await once(() => more(old, 'users', 7010, 7010));
+    const s = await stopped(/^STOPPED\. /m);
+    const at = /It stands at the transaction (\S+) of the old side: 1 change\(s\), in users\./.exec(s.text);
+    check(s.code === 1 && at && lies(at[1], odd) && /The reason is not known/.test(s.text) && /Answer: 10 /.test(s.text), '6: a reason no row explains: status names the transaction and its table, and says that the reason is not known', s.text);
+    show('status, reason not known:', s.text);
+    check((await run(['skip'])).code === 1 && (await run(['skip', `--yes=${at?.[1]}`, '--by=AB'])).code === 1 && (await count(w.fresh, 'public.users', `id = '${idOf('users', 7010)}'`)) === 0 && (await count(w.fresh, 'production_upgrade.skipped_rows', 'repaired_at is null')) === 0, '6: and skip drops nothing for a reason nobody knows', said.at(-1));
+    // Without the right to ask, it guesses nothing.
+    await w.fresh.query('revoke execute on function production_upgrade.copy_applied_to() from koott_owner');
+    const blind = await stopped(/may not ask how far the new side has come/);
+    check(blind.code === 1 && /rights\.js/.test(blind.text) && !/It stands at/.test(blind.text) && (await run(['skip'])).code === 1, '6: without the right to ask the position, status says so and names the command, and skip does nothing', blind.text);
+    await w.giveRights();
+    await w.fresh.query('drop trigger made_up_stop on public.users; drop function public.made_up_stop()');
+    await w.healthy(90000);
+    await w.equal('6: it went on by itself');
+
+    // The rights are no wider than that.
+    const owner = await w.open(w.env.DATABASE_URL);
+    const may = async (sql) => refusedBy(owner, sql);
+    const wide = [await may("select pg_replication_origin_progress('x', false)"), await may("select pg_replication_origin_advance('x', '0/1')"), await may('select * from pg_replication_origin_status')];
+    check(wide.every((x) => /^42501/.test(x)) && /^42501/.test(await (async () => { await w.fresh.query('begin; set local role service_role'); const x = await refusedBy(w.fresh, 'select production_upgrade.copy_applied_to()'); await w.fresh.query('rollback'); return x; })()), '9: koott_owner may ask that one position and move none, and the API\'s role not even that', wide);
+  } finally { await ending(w); }
+}
+
 // ── A clash during the first load, a pause past the limit, restarts, a cut line ───────────────
 async function lost() {
   const w = await world('lost', { limitMb: 64 });
   try {
     const { old, fresh, run, go } = w;
     // The first load meets a word in a time that was written after start had looked.
-    await w.grantSubscription();
+    await w.giveRights();
     await go(['start']);
     await go(['stop']);
     await go(['remove']);
@@ -1011,6 +1211,7 @@ async function lost() {
     const stuck = await until('the clash', async () => { const r = await run(['status']); return /STOPPED AT A CLASH/.test(r.text) ? r : null; }, 90000);
     show('status:', stuck.text);
     check(/during the first load/.test(stuck.text) && stuck.text.includes(`Table: sessions. Row: ${idOf('sessions', 3)}.`) && /Column: sessions.scheduled_time/.test(stuck.text) && !/evening/.test(stuck.text), '6: a clash in the first load names the table, the row and the column', stuck.text);
+    await asInLog(w, 'a clash in the first load');
     check(secondsIn(stuck.text) === null, 'alarm: during the first load there is no line', stuck.text);
     check((await run(['skip'])).code === 1 && /during the first load/.test(said.at(-1)), '6: there is nothing to skip then', said.at(-1));
     // Half loaded: whatever is done with the copy, the site does not get it.
@@ -1104,7 +1305,7 @@ async function full() {
     const { old, fresh, go, run } = w;
     const size = (await old.query('select pg_size_pretty(pg_database_size(current_database())) as s')).rows[0].s;
     console.log(`     ${w.rows} made-up rows, ${size}`);
-    await w.grantSubscription();
+    await w.giveRights();
     const writer = await w.open(w.superuser.old);
     let begun = null;
     let [changed, refunded] = [0, 0];
@@ -1266,7 +1467,7 @@ async function ending(w) {
   } finally { await w.close(); }
 }
 
-const PARTS = { main, clashes, lost, full, pause, supabase };
+const PARTS = { main, clashes, nolog, lost, full, pause, supabase };
 async function begin(part) {
   if (!PARTS[part]) { console.error(`Usage: node deploy/local-aws/proveCopy.js ${Object.keys(PARTS).join(' | ')}`); process.exit(2); }
   const started = Date.now();

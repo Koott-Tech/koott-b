@@ -74,7 +74,7 @@ async function start(number, file) {
   if (fs.existsSync(file)) throw new Error('that file is there already. Name a new one');
   const pair = await pairs.start({ name: NAME, ports: PORTS, limitMb: 64 });
   try {
-    await pair.grantSubscription();
+    await pair.giveRights();
     const begun = await pair.copy(['start']);
     if (begun.code) throw new Error(begun.text);
     await healthy(pair.copy);

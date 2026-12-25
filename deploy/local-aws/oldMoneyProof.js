@@ -151,7 +151,7 @@ async function main() {
       const alike = Map.groupBy(list, (r) => Object.keys(r).sort().join());
       for (const group of alike.values()) await old.query(seed.toSql({ [table]: group }));
     }
-    await p.grantSubscription();
+    await p.giveRights();
     await go(['start']);
     await pairs.until('the copy', async () => (await copy(['status'])).code === 0, 120000, 1000);
     await go(['fill-in']);

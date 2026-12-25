@@ -14,9 +14,10 @@
  *                      own login, koott_copy, and the password start gives it. Always the direct
  *                      address: Postgres cannot copy through a pooler, of either kind. A hosted
  *                      database needs ?sslmode=require (or verify-full) at the end
- *   COPY_LOG           where the new database's server log is: container:<name>, rds:<instance>
- *                      (through the aws command, which koott-b's image does not have) or file:<path>
- *                      (a log that was downloaded)
+ *   COPY_LOG           not needed: stuck.js finds out where and why the copy stopped. Where the new
+ *                      database's server log can be read, status looks there when it found nothing:
+ *                      container:<name>, rds:<instance> (through the aws command, which koott-b's
+ *                      image does not have) or file:<path> (a log that was downloaded)
  *   FRESH_DATABASE_URL a database made by the migrations alone, for scripts/production-upgrade/check.js
  *
  * TLS. Postgres reads COPY_LOGIN_URL, and to it `require` means encrypted, whoever answers. Node reads

@@ -33,11 +33,13 @@ function words(s) {
   if (s.state === 'stopped' && s.byHand) { lines.push('STOPPED by hand (copy.js stop). The old side keeps every change until it goes on.'); answer(9); }
   if (s.state === 'stopped' && !s.byHand) {
     lines.push('STOPPED. The copy tries again and again and does not get on.');
-    lines.push(t?.kind === 'unread' ? `The reason is not known: ${safeError(t.why)}.` : 'The log does not say why.');
+    lines.push(t?.kind === 'unread' ? `The reason is not known: ${safeError(t.why)}.` : 'The reason is not known: no row that waits explains it.');
+    if (s.at) lines.push(`It stands at the transaction ${s.at.lsn} of the old side: ${s.at.changes} change(s), in ${s.at.tables.join(', ')}.`);
+    if (s.at?.passed) lines.push(`In front of it wait ${s.at.passed} transaction(s) that only change rows the new side does not have. The copy should pass over them.`);
     answer(10);
   }
   if (s.state === 'apart') {
-    lines.push(s.missing ? `PROBLEM. The ${s.missing} database could not be reached.` : t?.kind === 'login' ? 'PROBLEM. The old database does not let the copy in.' : 'PROBLEM. The new database does not reach the old one.');
+    lines.push(s.missing ? `PROBLEM. The ${s.missing} database could not be reached.` : t?.kind === 'login' ? 'PROBLEM. The old database does not let the copy in.' : t?.unsure ? 'PROBLEM. The new database does not reach the old one, or is not let in.' : 'PROBLEM. The new database does not reach the old one.');
     lines.push('Nothing is lost while the old side has room for the waiting changes. The copy goes on by itself when both are there.');
     answer(6);
   }

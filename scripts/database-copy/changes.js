@@ -34,7 +34,7 @@ function readMessage(data, relations) {
   };
   const what = String.fromCharCode(data[0]);
   if (what === 'B') return { what, lsn: lsnText(int64()), at: Date.UTC(2000, 0, 1) + Number(int64()) / 1000 };
-  if (what === 'C') return { what };
+  if (what === 'C') { int8(); int64(); return { what, end: lsnText(int64()) }; }
   if (what === 'R') {
     const id = int32();
     const schema = word();
@@ -52,7 +52,7 @@ function readMessage(data, relations) {
     let before = null;
     if (what === 'U' && kind !== 'N') { before = row; kind = String.fromCharCode(int8()); row = tuple(relation); }
     const idOf = (r) => relation.key.map((k) => r[k]).join(' ');
-    return { what, table: relation.table, id: idOf(row), row, ...(before && idOf(before) !== idOf(row) ? { was: idOf(before) } : {}) };
+    return { what, table: relation.table, id: idOf(row), row, columns: relation.columns, ...(before && idOf(before) !== idOf(row) ? { was: idOf(before) } : {}) };
   }
   if (what === 'T') {
     const n = int32();
@@ -64,17 +64,23 @@ function readMessage(data, relations) {
 
 const DOES = { I: 'added', U: 'changed', D: 'deleted', T: 'emptied' };
 
-/** Messages → [{ lsn, at, changes: [{ does, table, id, row }] }], one for each transaction. */
+/**
+ * Messages → [{ lsn, end, at, changes: [{ does, table, id, row, columns }] }], one for each transaction.
+ * `lsn` is where its commit begins, by which Postgres names it ("finished at"); `end` is where the commit
+ * ends, which the new side notes when it has applied it. A row whose id changed also counts as a deleted one:
+ * that change has `moved`, and the other `was`. `together`: the tables emptied in the same go.
+ */
 function readTransactions(messages) {
   const relations = new Map();
   const out = [];
   for (const data of messages) {
     const m = readMessage(data, relations);
     if (m.what === 'B') out.push({ lsn: m.lsn, at: m.at, changes: [] });
-    else if (m.what === 'T') m.tables.forEach((table) => out.at(-1).changes.push({ does: DOES.T, table, id: '*', row: {} }));
+    else if (m.what === 'T') m.tables.forEach((table) => out.at(-1).changes.push({ does: DOES.T, table, id: '*', row: {}, columns: [], together: m.tables }));
+    else if (m.what === 'C') out.at(-1).end = m.end;
     else if (DOES[m.what]) {
-      if (m.was) out.at(-1).changes.push({ does: DOES.D, table: m.table, id: m.was, row: {} });
-      out.at(-1).changes.push({ does: DOES[m.what], table: m.table, id: m.id, row: m.row });
+      if (m.was) out.at(-1).changes.push({ does: DOES.D, table: m.table, id: m.was, row: {}, columns: m.columns, moved: true });
+      out.at(-1).changes.push({ does: DOES[m.what], table: m.table, id: m.id, row: m.row, columns: m.columns, ...(m.was ? { was: m.was } : {}) });
     }
   }
   return out;

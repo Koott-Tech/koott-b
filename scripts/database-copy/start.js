@@ -14,6 +14,7 @@
  */
 const { Query } = require('pg');
 const { NAME, TABLES, PRODUCTION_COLUMNS, Say, q, literal, pause, login, connectionText, oldAsCopy, connect, leave, safeError } = require('./sides');
+const { appliedTo } = require('./stuck');
 const { readOld, readNew } = require('./state');
 const { close, gate, inOne } = require('./writes');
 const { noted, note, forget, opening, forgetOpening, keptAside } = require('./notes');
@@ -48,7 +49,8 @@ async function newSideReady({ fresh, env, argv, out }) {
   if (!env.FRESH_DATABASE_URL) throw new Say('FRESH_DATABASE_URL is not set. scripts/production-upgrade/check.js needs a database made by the migrations alone');
   await must((say) => structureCheck.run({ argv: pass, env, out: say }), 'scripts/production-upgrade/check.js does not pass', out);
   const { rows: [may] } = await fresh.query("select pg_has_role(current_user, 'pg_create_subscription', 'usage') as yes, has_database_privilege(current_database(), 'create') as here");
-  if (!may.yes || !may.here) throw new Say('this login may not make a subscription. The new server\'s admin runs once: grant pg_create_subscription to koott_owner');
+  if (!may.yes || !may.here) throw new Say('this login may not make a subscription. The new server\'s admin runs once: node scripts/database-copy/rights.js');
+  await appliedTo(fresh); // refused now, not on the day the copy stops
 }
 
 async function oldSideReady({ old, env, argv, out }) {
@@ -194,14 +196,22 @@ async function start(ctx) {
     await old.query('select pg_drop_replication_slot($1)', [NAME]);
     throw err.code === '08006' || err.code === '08001' ? new Say('the new database\'s server could not reach the old one at COPY_LOGIN_URL. The slot was taken away again; the publication and the login are left: correct the address and start again, or copy.js remove') : err;
   }
-  await begun(old);
+  await begun(ctx);
   out(`The copy has started: ${TABLES.length} tables. The old side now has the publication, the slot and the login ${NAME}, and keeps every change until the new side has it.`);
   return 0;
 }
 
-/** The new server really is connected to this old one, and not to another. */
-async function begun(old, ms = 40000) {
-  for (const end = Date.now() + ms; Date.now() < end; await pause(300)) if ((await readOld(old)).slot?.active) return;
+/**
+ * The new server really is connected to this old one, and not to another. When the first change that waits
+ * is refused at once, it is there for a moment only: then the count of errors tells, which grows only
+ * after it has connected.
+ */
+async function begun({ old, fresh, out }, ms = 40000) {
+  const before = (await readNew(fresh))?.errors || 0;
+  for (const end = Date.now() + ms; Date.now() < end; await pause(300)) {
+    if ((await readOld(old)).slot?.active) return;
+    if (((await readNew(fresh))?.errors || 0) > before) { out('It is connected, but the first change that waits was refused. Look with copy.js status'); return; }
+  }
   throw new Say('the copy was set up, but the new server did not connect to the old one within 40 seconds. Look with copy.js status');
 }
 
@@ -239,7 +249,7 @@ async function resume({ old, fresh, out }) {
   await forget(fresh, 'stopped', 'compared');
   await oldLeads({ fresh, out });
   await fresh.query(`alter subscription ${NAME} enable`);
-  await begun(old);
+  await begun({ old, fresh, out });
   out('It goes on from where it stopped.');
   return 0;
 }
