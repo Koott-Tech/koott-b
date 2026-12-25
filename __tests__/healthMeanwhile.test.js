@@ -5,8 +5,8 @@
  * Then the requests that work on a password, which passes every check and is hashed: twenty one after
  * another, and twenty at once.
  *
- * The real server.js on the in-memory database. A form gets nearly 100 KB in every text field it reads,
- * made of the signs that patterns stop at. A slow pattern is slow at every try and a busy machine is
+ * The real server.js on the in-memory database. A form gets nearly 100 KB in the text fields it reads
+ * (an assessment as much as its own limit), made of the signs that patterns stop at. A slow pattern is slow at every try and a busy machine is
  * not, so a form that goes over is asked once more.
  */
 jest.mock('dotenv', () => ({ config: () => ({ parsed: {} }) }));
@@ -25,17 +25,43 @@ const { PLACES, seed } = require('./support/emailPlaces.cjs');
 const { fill } = require('./support/slowPatterns.cjs');
 const passwordPlaces = require('./support/passwordPlaces.cjs');
 
+const KB = 1024;
+const scale = (n) => Object.fromEntries(Array.from({ length: n }, (_, i) => [i + 1, 1]));
+const ANSWERS = { 'big-five': () => scale(44), 'dass-21': () => scale(21), 'kalyana-raman': () => Array.from({ length: 10 }, () => ['a', 'b', 'c']) };
+let keys = 0;
+const assessment = (slug) => ({
+  request_key: `00000000-0000-4000-8000-${String(keys += 1).padStart(12, '0')}`,
+  name: 'Test Person', email: 'person@example.test', phone: '9876543210', dob: '1990-05-03', sex: 'Other',
+  consent: { agreed: true, agreedAt: '2026-12-22T10:00:00.000Z' }, answers: ANSWERS[slug](), ...(slug === 'kalyana-raman' ? { partner: 'A' } : {}),
+});
+/** In turn: every field of the person long, then one answer; the third is the longest that is stored. */
+const longAssessment = (slug, max) => (i) => {
+  const body = assessment(slug);
+  const long = SIGNS[i % SIGNS.length];
+  const room = max - KB - Buffer.byteLength(JSON.stringify(body));
+  if (i % 3 === 0) ['name', 'email', 'phone', 'dob', 'sex'].forEach((k) => { body[k] = long(Math.floor(room / 5)); });
+  else if (i % 3 === 1) body.answers = Array.isArray(body.answers) ? [[long(room), 'b', 'c'], ...body.answers.slice(1)] : { ...body.answers, 1: long(room) };
+  else if (Array.isArray(body.answers)) body.answers = body.answers.map((three) => three.map(() => long(5000)));
+  return body;
+};
+const ASSESSMENTS = Object.fromEntries(Object.entries({ 'big-five': 16 * KB, 'dass-21': 16 * KB, 'kalyana-raman': 512 * KB })
+  .map(([slug, max]) => [`assessment ${slug}`, { path: `/api/assessment-reports/${slug}`, long: longAssessment(slug, max), statuses: [200, 400] }]));
+
 const FORMS = {
   ...Object.fromEntries(Object.entries(PLACES).filter(([, p]) => !p.role)),
   'visit counter': { path: '/api/analytics/events', body: () => ({ events: [{ name: 'page_view', url: 'x', referrer: 'x', props: { a: 'x' } }], visitor_id: 'x', session_id: 'x' }) },
   'forgotten password': { path: '/api/auth/forgot-password', body: (email) => ({ email }) },
   'sign in with Google': { path: '/api/auth/google-login', body: () => ({ credential: 'x', access_token: 'x' }) },
   'check of a phone number': { path: '/api/phone-verification/send', body: () => ({ phone: 'x', countryCode: 'x' }) },
+  // The code first: it is the one field that is long while the number is a right one.
+  'code of a phone number': { path: '/api/phone-verification/verify', body: () => ({ code: 'x', phone: '9876543210', psychologistId: 'x' }), statuses: [400] },
+  ...ASSESSMENTS,
 };
 /** Long everywhere: the form's own fields, and the free text such forms have. */
 const FREE_TEXT = ['message', 'notes', 'cover_note', 'background', 'source', 'page'];
 const SIGNS = [(n) => `m@${fill('.', n - 3)}@`, (n) => fill('1 ', n), (n) => fill('<', n), (n) => `a${fill(' ', n - 2)}a`];
 const longBody = (form, i) => {
+  if (form.long) return form.long(i);
   const body = form.body('m@example.com');
   // The address takes all of it, with the rest as a visitor fills it in; or every field has a share.
   const only = i % 3 === 0 ? ['email', ...Object.keys(body)].find((k) => typeof body[k] === 'string') : null;
@@ -96,6 +122,8 @@ it.each(Object.entries(FORMS))('%s', async (name, form) => {
   if (ms > 100) ({ ms, statuses } = await round(form));
   worst[name] = Math.round(ms);
   expect(statuses.filter((s) => s >= 500)).toEqual([]);
+  // Read by the form itself, not turned away before it (too large, too many); each kind of answer came.
+  if (form.statuses) expect([...new Set(statuses)].sort()).toEqual(form.statuses);
   expect(ms).toBeLessThanOrEqual(100);
 });
 
