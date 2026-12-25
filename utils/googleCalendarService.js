@@ -123,6 +123,7 @@ class GoogleCalendarService {
       // If syncToken provided, use incremental sync (only changes)
       if (syncToken) {
         requestParams.syncToken = syncToken;
+        delete requestParams.orderBy; // Google answers 400 to an order together with a sync token
       } else {
         // Full sync: use time range
         requestParams.timeMin = timeMin.toISOString();
@@ -139,9 +140,9 @@ class GoogleCalendarService {
     } catch (error) {
       console.error('Error fetching calendar events:', error);
       
-      // Handle sync token expiration (410 error) - need full sync
-      if (error.code === 410) {
-        console.warn('⚠️ Sync token expired, falling back to full sync');
+      // The sync token has expired (410), or Google does not take it with this request (400): read all.
+      if (syncToken && [400, 410].includes(Number(error.code))) {
+        console.warn(`⚠️ Google refused the sync token (${error.code}), falling back to full sync`);
         // Validate and normalize timeMin/timeMax before retry
         const safeTimeMin = timeMin && timeMin instanceof Date ? timeMin : new Date(Date.now() - 365 * 24 * 60 * 60 * 1000); // 1 year ago
         const safeTimeMax = timeMax && timeMax instanceof Date ? timeMax : new Date(); // Now
