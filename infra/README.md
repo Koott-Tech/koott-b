@@ -90,7 +90,8 @@ None of this has been done, and none of it is part of the check. `cdk` stands fo
   - `OLD_DATABASE_URL` stored under `/koott/<env>/task/`: the address of Supabase's **session pooler**, port 5432 (not 6543). It answers over IPv4, and the tasks have no IPv6. Only the one-off task reads that place, never the API, the jobs or the site.
   - `COPY_LOGIN_URL` in the same place: Supabase's **direct** address. The new database itself uses it, for its subscription. That address has only IPv6, so it needs `databaseCopyWayOut`.
   - **to try first, on staging**: whether an RDS server gets out over IPv6 for a subscription at all. If not, Supabase's paid IPv4 add-on is the way, and buying it is the user's decision.
-  - the line `copy.behind` (below). koott-b does not write it yet. Without it the alarm `copy-behind` rings all the time.
+  - a released koott-b that writes the line `copy.behind` (since `fdce7f1`). An older one leaves the alarm `copy-behind` ringing all the time.
+  - an answer for a copy that stopped. The database's log leaves out DETAIL and CONTEXT, because a refused row with a client's answers would stand there. `copy.js` reads the table, the row and the position from just these lines, so here it cannot say what stopped the copy, and `skip` has no position. There is also no way for a person into the network, so nobody can run it from their own computer. To be solved in koott-b before the first copy.
   - in production: a step of the user's. Nobody else switches it on there.
   - a release after each deploy that changes the one-off task. Such a deploy makes a new version of the task without a released image, and every look fails until the next release. For the same reason a release names the version of the set-up on its page, and refuses when it changed after that.
   - in production the command carries `--allow-production`, which koott-b otherwise leaves to the user alone. `status` changes nothing.
@@ -115,7 +116,7 @@ While `namesOn` is off, these are the outputs `ApiAddress` and `SiteAddress` of 
 
 ## Alarms that count lines of koott-b
 
-- `copy-behind` counts the lines `{"event":"copy.behind","seconds":<number>}` that `copy.js status` is to write into the log of the one-off task. It does **not write it yet**: that has to be in koott-b, and released, before `databaseCopy` goes on. Only with `databaseCopy`.
+- `copy-behind` counts the lines `{"event":"copy.behind","seconds":<number>}` that `copy.js status` writes last, into the log of the one-off task. There is no line when it is not known, so the alarm waits for three looks without one. Only with `databaseCopy`.
 - `files-to-repair` counts `{"event":"files.waiting","count":<number>}` in the log of the jobs, also when the number is 0. Only with `filesInBoth`.
 
 If koott-b does not write such a line yet when the setting goes on, the alarm rings: silence counts as a problem.
