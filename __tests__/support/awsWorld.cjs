@@ -59,7 +59,7 @@ function createAws(environment = 'staging', { stopMs = 40000, startMs = 20000, b
     }
   });
   const shown = (t) => ({
-    taskArn: t.taskArn, taskDefinitionArn: t.taskDefinitionArn, createdAt: iso(t.from), startedAt: iso(t.from + startMs), lastStatus: stateOf(t), desiredStatus: t.stopAt === null ? 'RUNNING' : 'STOPPED',
+    taskArn: t.taskArn, group: t.group || `family:${definitionOf(t.taskDefinitionArn).family}`, taskDefinitionArn: t.taskDefinitionArn, createdAt: iso(t.from), startedAt: iso(t.from + startMs), lastStatus: stateOf(t), desiredStatus: t.stopAt === null ? 'RUNNING' : 'STOPPED',
     healthStatus: t.service && w.serving(Object.keys(n.services).find((k) => n.services[k] === t.service)).includes(t) ? 'HEALTHY' : 'UNKNOWN',
     containers: [{ name: definitionOf(t.taskDefinitionArn).containerDefinitions[0].name, ...(t.oneOff && stateOf(t) === 'STOPPED' ? { exitCode: t.oneOff.code } : {}) }],
   });

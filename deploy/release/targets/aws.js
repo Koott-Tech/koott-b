@@ -161,7 +161,10 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
   async function register(family, app, image, label) {
     const base = await definition(family);
     const { repositories } = await call('ecr', 'describe-repositories', { repositoryNames: [imageName(app)] });
-    const secrets = (await stored(settingsApp(app))).map((p) => ({ name: p.name, valueFrom: p.Name }));
+    // What stands under /koott/<environment>/task/ is for one-off tasks alone, such as the login of the old
+    // database for the copy: the API and the jobs never get it.
+    const all = new Map([...await stored(settingsApp(app)), ...(app === 'task' ? await stored('task') : [])].map((p) => [p.name, p]));
+    const secrets = [...all.values()].map((p) => ({ name: p.name, valueFrom: p.Name }));
     const own = new Set(secrets.map((x) => x.name));
     const mine = containerOf(base, app);
     const changed = { ...mine, image: `${repositories[0].repositoryUri}@${image.id}`, secrets, environment: (mine.environment || []).filter((e) => !own.has(e.name)), dockerLabels: { ...mine.dockerLabels, [LABEL]: label } };
@@ -277,7 +280,7 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
     /** AWS counts from 1 again when one is removed and stored anew, so the time belongs to it. */
     async settingVersions() {
       const of = async (where, app) => (await stored(where)).map((p) => ({ app, name: p.name, version: `${p.Version}, ${p.LastModifiedDate}`, sealed: p.Type === 'SecureString' }));
-      return [...await of('api', 'koott-b'), ...await of('site', 'the site'), ...await of('release', 'the release')];
+      return [...await of('api', 'koott-b'), ...await of('site', 'the site'), ...await of('task', 'one-off tasks'), ...await of('release', 'the release')];
     },
 
     /** As they were when the task that runs now was started: it read them then, and only then. */
@@ -338,13 +341,15 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
     },
 
     async task(image, args, { ms = 120 * SECOND } = {}) {
-      const end = now() + ms;
+      let end = now() + ms;
       const look = async (arns) => (await call('ecs', 'describe-tasks', { cluster: n.cluster, tasks: arns })).tasks;
       const allEnded = async (arns) => { for (;;) { const tasks = await look(arns); if (tasks.length === arns.length && tasks.every((t) => t.lastStatus === 'STOPPED')) return tasks; if (now() >= end) return null; await sleep(3 * SECOND); } };
       // One that a stopped release left behind may still be changing the database: it ends first.
       const { taskArns } = await call('ecs', 'list-tasks', { cluster: n.cluster, family: n.task, desiredStatus: 'RUNNING' });
-      if (taskArns.length && !(await allEnded(taskArns))) return { code: null, out: '', why: 'an earlier one-off task still runs' };
+      const theirs = taskArns.length ? (await look(taskArns)).filter((t) => t.group !== n.copyLook).map((t) => t.taskArn) : [];
+      if (theirs.length && !(await allEnded(theirs))) return { code: null, out: '', why: 'an earlier one-off task still runs' };
 
+      end = now() + ms; // the wait was not its own time
       const taskDefinition = await register(n.task, 'task', image, 'one-off');
       const networkConfiguration = taskNetwork(await values());
       if (!networkConfiguration) return { code: null, out: '', why: 'the set-up has not written the network of a one-off task' };

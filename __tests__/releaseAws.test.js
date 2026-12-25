@@ -198,6 +198,29 @@ describe('an approved release', () => {
     expect(await ctx('asha').target.task(i.api, ['node', 'x'])).toMatchObject({ code: null, why: expect.stringMatching(/has not written the network/) });
   });
 
+  it('gives what is stored for one-off tasks to them alone', async () => {
+    const { w, ctx, images: i } = setUp();
+    w.param('task', 'OLD_DATABASE_URL', 'postgres://old', 'SecureString');
+    const { target } = ctx('asha');
+    await target.task(i.api, ['node', 'x']);
+    await target.stop('api'); for (let n = 0; n < 60 && await target.running('api'); n += 1) await w.sleep(1000);
+    await target.start('api', i.api, 'r');
+    const secrets = (family) => [...w.definitions.values()].filter((d) => d.family === family).at(-1).containerDefinitions[0].secrets.map((x) => x.valueFrom);
+    expect(secrets(w.n.task)).toContain('/koott/staging/task/OLD_DATABASE_URL');
+    expect(secrets(w.n.services.api).join()).not.toContain('/task/');
+    expect(secrets(w.n.services.api).length).toBeGreaterThan(5);
+  });
+
+  it('does not wait for the look at the database copy, and a wait for another task is not its own time', async () => {
+    const { w, ctx, images: i } = setUp();
+    const { target } = ctx('asha');
+    const other = (more) => w.begin(null, w.define(w.n.task, 'task', 'x@sha256:none'), { from: w.time - 60000, oneOff: { code: 0, out: '' }, ...more });
+    other({ group: w.n.copyLook });
+    expect(await target.task(i.api, ['node', 'x'])).toMatchObject({ code: 0 });
+    other({ stopAt: w.time + 100000 });
+    expect(await target.task(i.api, ['node', 'y'], { ms: 101000 })).toMatchObject({ code: 0 });
+  });
+
   it('raises no alarm for a good release', async () => {
     const { w, ctx, planned } = setUp();
     expect(await close(ctx('asha'), await run(ctx('asha'), await planned(), 'asha'))).toBe(0);
