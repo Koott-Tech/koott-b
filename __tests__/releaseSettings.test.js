@@ -21,7 +21,7 @@ const PRODUCTION = {
   SITE_ADDRESSES: 'main https://www.site.example https://api.site.example site.example, portal https://portal.example https://api.portal.example portal.example',
   SITE_CALL_SECRET: KEY, FRONTEND_URL: 'https://www.site.example', FRONTEND_REVALIDATE_URL: 'https://www.site.example/api/revalidate', SESSION_COOKIE_DOMAIN: '',
   INTERAKT_API_KEY: KEY, COMPANY_ADMIN_EMAIL: 'a@example.com', OPERATIONS_WHATSAPP_NUMBER: '910000000000', DAILY_REPORT_RECIPIENTS: 'a@example.com',
-  DAILY_REPORT_ALERT_RECIPIENTS: 'a@example.com', ASSESSMENT_REPORT_EMAIL: 'a@example.com',
+  DAILY_REPORT_ALERT_RECIPIENTS: 'a@example.com', ASSESSMENT_REPORT_EMAIL: 'a@example.com', SHARE_TASKS_SINCE: '2027-01-31',
 };
 const names = (found) => found.map((p) => p.name);
 

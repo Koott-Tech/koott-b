@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Proves on a real Postgres what 0071 and services/staffBookings.js promise (story 5.3, criteria 2 to 4
- * and 7 to 12) and what 0079 promises (Book next without a plan), with two programs at the same moment and a program killed at every write:
+ * and 7 to 12) and what 0079 promises (Book next without a plan) and services/shareMissingTasks.js (sessions without a share), with two programs at the same moment and a program killed at every write:
  *
  *   node deploy/local-aws/dailyToolsProof.js            plain Postgres, about three minutes
  *   node deploy/local-aws/dailyToolsProof.js supabase   the same on Supabase's image
@@ -79,6 +79,7 @@ function child() {
     check: async ({ date }) => ({ body: await at('services/dailyBookingReport').checkDailyBookingReport({ date }) }),
     gather: async ({ date }) => { const r = await at('services/dailyBookingReport').gather(date); return { body: { today: r.today.groups.flatMap((g) => g.slots.map((s) => s.id)), past: r.past.groups.flatMap((g) => g.slots.map((s) => s.id)) } }; },
     lostWork: async () => ({ body: await at('services/staffBookings').finishLostWork() }),
+    shareTasks: async () => ({ body: await at('services/shareMissingTasks').run(await at('utils/people').teamByName('Finance')) }),
     repair: async ({ id }) => ({ body: await at('services/sessionMeetRepairService').regenerateSessionMeet(id) }),
   };
   process.on('message', async (m) => {
@@ -147,7 +148,7 @@ async function prove(which, before = null) {
     const program = async (root = before || ROOT) => {
       const p = fork(__filename, ['--program'], {
         env: {
-          PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: os.tmpdir(), TZ: 'UTC', NODE_ENV: 'development', KOOTT_ENV: 'local', LIVE_JOBS: 'off', EMAILS_OFF: 'on', PROOF_ROOT: root,
+          PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: os.tmpdir(), TZ: 'UTC', NODE_ENV: 'development', KOOTT_ENV: 'local', LIVE_JOBS: 'off', EMAILS_OFF: 'on', PROOF_ROOT: root, SHARE_TASKS_SINCE: istDay(-60),
           DATABASE_URL: db.DATABASE_URL, DATABASE_API_URL: db.DATABASE_API_URL, DATABASE_API_KEY: db.DATABASE_API_KEY, ...(process.env.SHOW && { SHOW: '1' }),
           STORAGE_URL: `http://127.0.0.1:${run.ports.nowhere}`, STORAGE_KEY: 'proof-only', AUTH_URL: `http://127.0.0.1:${run.ports.nowhere}`, AUTH_KEY: 'proof-only', JWT_SECRET: 'proof-only', FRONTEND_URL: `http://localhost:${run.ports.site}`,
           RAZORPAY_TEST_KEY_ID: 'rzp_test_proof', RAZORPAY_TEST_KEY_SECRET: 'proof-only', RAZORPAY_TEST_WEBHOOK_SECRET: 'proof-only',
@@ -310,6 +311,40 @@ async function prove(which, before = null) {
         }
       }
       say(!bad.length && stops > 15, `killed after each write (${stops} stops, 3 forms): nothing or all is there, the form sent again shows the one booking, no message twice (${lost} noted but not sent)`, bad.slice(0, 3));
+    }
+
+    // ── sessions held without a share ──
+    {
+      const tasksOf = async (t) => q("select * from tasks where auto_key like 'no_share:' || $1 || ':%' order by auto_key", [t]);
+      const counted = (rows) => rows.reduce((n, r) => n + (r.status === 'todo' ? parseInt(r.title, 10) : 0), 0);
+      const bad = [];
+      let last;
+      for (let i = 0; i < ROUNDS; i += 1) {
+        const t = await therapist();
+        const sold = await one.run(...form('record-only-package', t, uuid()));
+        const [a, b] = await both('tasks', ['shareTasks'], ['shareTasks'], i);
+        const rows = await tasksOf(t);
+        const ids = await idsOf(t);
+        const [{ events }] = await q("select count(*)::int as events from task_events where action = 'created' and task_id = any($1)", [rows.map((r) => r.id)]);
+        if (sold.status !== 200 || [a, b].some((r) => r.status === 0) || events !== rows.length || counted(rows) !== 3 || !ids.every((id) => rows.some((r) => r.details.includes(id)))) bad.push({ sold: sold.body, a, b, rows });
+        last = { t, ids };
+      }
+      say(!bad.length, `a package of 3 sold and held without a rate, the job twice at the same moment, ${ROUNDS} rounds: its sessions are in one task a month, made once`, bad[0]);
+      const typed = await one.run('commission', { user: finance, method: 'PUT', params: { sessionId: last.ids[0] }, body: { session_amount: 900, commission_amount: 900, doctor_wallet: 0 } });
+      await one.run('shareTasks');
+      const after = await tasksOf(last.t);
+      say(typed.status === 200 && counted(after) === 2, 'a ₹0 that finance typed is not counted any more', [typed, after]);
+      await insert('doctor_commissions', { psychologist_id: last.t, commission_amounts: JSON.stringify({ individual: 400 }), doctor_commission_packages: JSON.stringify({ package_3_first_session: 1800, package_3_followup: 1800 }) });
+      await Promise.all([one.run('shareTasks'), two.run('shareTasks')]);
+      const closed = await tasksOf(last.t);
+      say(closed.length > 0 && closed.every((r) => r.status === 'done' && r.completed_at), 'the rate is added: its tasks close by themselves', closed);
+      const many = await therapist();
+      await q(`insert into sessions (client_id, psychologist_id, session_type, session_count, price, status, scheduled_date, scheduled_time)
+        select $1, $2, 'package', 3, 0, 'completed', $3::date + (i % 50), make_time((i / 50) % 24, 0, 0) from generate_series(0, 1149) i`, [clientId, many, istDay(-55)]);
+      const ran = await two.run('shareTasks');
+      const rows = await tasksOf(many);
+      say(ran.status !== 0 && counted(rows) === 1150 && rows.every((r) => r.details.length < 10000), '1,150 such sessions: every one is counted', [ran, rows.map((r) => r.title)]);
+      await q("delete from sessions where psychologist_id = $1", [many]);
     }
 
     // ── criterion 9: a new client with their record ──

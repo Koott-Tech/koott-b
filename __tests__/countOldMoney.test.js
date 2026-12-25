@@ -26,7 +26,7 @@ const count = async (api, months = MONTHS) => {
 };
 
 test('it counts each kind, with ids, and names the months that differ, with both figures', async () => {
-  const { code, text } = await count({ sessions: async () => 3, figures: async () => WORKED_OUT });
+  const { code, text } = await count({ sessions: async () => 3, figures: async () => WORKED_OUT, shares: async () => [{ id: 'no-share' }] });
   expect(code).toBe(0);
   expect(text).toMatch(/^closed by hand: 1 of 3 past month\(s\) are locked: 2026-09$/m);
   expect(text).toMatch(/^refund total: 2 of 3 past month\(s\) have none/m);
@@ -35,6 +35,7 @@ test('it counts each kind, with ids, and names the months that differ, with both
   expect(text).toMatch(/^typed by hand: 0 /m);
   expect(text).toMatch(/2026-09 \(locked\): total_company_commission 0 stored, 400 worked out; total_doctor_wallet 0 stored, 600 worked out; net_profit 1000 stored, 400 worked out; payout_received 0 stored, 600 worked out$/m);
   expect(text).toMatch(/^stored and worked out: 1 of 3 past month\(s\) differ/m);
+  expect(text).toMatch(/^without a share: 1 held and paid .*: no-share$/m);
 });
 
 test.each([
@@ -45,4 +46,11 @@ test.each([
   expect(code).toBe(1);
   expect(text).toMatch(says);
   expect(text).not.toMatch(/differ by a rupee|secret/);
+});
+
+test('sessions without a share are counted without a past month too, and a failure there is said', async () => {
+  const api = { sessions: async () => 3, shares: async () => [] };
+  expect(await count(api, [])).toMatchObject({ code: 0, text: expect.stringMatching(/there is no past month\nwithout a share: 0 /) });
+  const { code, text } = await count({ ...api, shares: async () => { throw new Error('key=abc'); } }, []);
+  expect([code, /^without a share: NOT COUNTED/m.test(text), /abc/.test(text)]).toEqual([1, true, false]);
 });

@@ -48,6 +48,12 @@ function storedAmount(ch) {
   return amount;
 }
 
+/** What the sheet says for a couple's session, or null when it says nothing. */
+const coupleRateOf = (dc) => {
+  const sheet = dc.doctor_commission_packages && typeof dc.doctor_commission_packages === 'object' ? dc.doctor_commission_packages : {};
+  return sheet.couple_session ?? sheet.cpl_session ?? dc.doctor_commission_individual ?? null;
+};
+
 /**
  * @param {object} session  - The session row (must include session_type, price,
  *                            package_id, session_count, package_session_number,
@@ -58,9 +64,13 @@ function storedAmount(ch) {
  * @param {boolean}     [opts.isFirstSession] - true → first-session rate,
  *                                              false → follow-up rate,
  *                                              undefined → legacy fallback
- * @returns {number}        - doctor_wallet in rupees (≥ 0)
+ * @returns {{ amount: number, noRate: boolean }}
+ *   amount   doctor_wallet in rupees (≥ 0)
+ *   noRate   it is ₹0 only because the rate sheet has no rate for this session. False for a rate
+ *            that is 0, an amount set by hand, a settled row and a single session without a price
  */
-function computeSessionDoctorWallet(session, dc, ch, opts) {
+function sessionShare(session, dc, ch, opts) {
+  const share = (amount, noRate = false) => ({ amount, noRate });
   const s = session || {};
   const totalSessions = Math.max(1, parseInt(s.session_count, 10) || 1);
   const isCouple = isCoupleSession(s);
@@ -85,7 +95,11 @@ function computeSessionDoctorWallet(session, dc, ch, opts) {
     // price, as below. Settled rows and amounts set by hand count as they stand.
     const companyAmt = sessionAmt > 0 && !isPackage && !isPaidCommission(ch) && !isManualCommission(ch) ? Math.max(0, recorded) : recorded;
     // To the paisa, as recorded: a rounded figure here differed from what was then paid.
-    return Math.max(0, Math.round((sessionAmt - companyAmt) * 100) / 100);
+    const amount = Math.max(0, Math.round((sessionAmt - companyAmt) * 100) / 100);
+    if (amount > 0 || isPaidCommission(ch) || isManualCommission(ch)) return share(amount);
+    // The system wrote all of it to Koott: without a rate that day, also when there is one by now.
+    const byRate = sessionShare({ ...s, therapist_commission: null }, dc, null, opts);
+    return share(amount, byRate.noRate || byRate.amount > 0);
   }
 
   // ── 2. therapist_commission (manually set by admin) ──────────────────────
@@ -96,11 +110,11 @@ function computeSessionDoctorWallet(session, dc, ch, opts) {
   // e.g. a ₹1,000/session 9-pack paid ₹1,000/9 = ₹111, and a ₹100 3-pack paid ₹33.
   const tc = parseFloat(s.therapist_commission);
   if (!isNaN(tc) && tc > 0) {
-    return Math.round(tc);
+    return share(Math.round(tc));
   }
 
   // ── 3. doctor_commissions rates ──────────────────────────────────────────
-  if (!dc) return 0;
+  if (!dc) return share(0, true);
 
   if (isPackage) {
     const pkgPackages = (dc.doctor_commission_packages && typeof dc.doctor_commission_packages === 'object')
@@ -131,6 +145,7 @@ function computeSessionDoctorWallet(session, dc, ch, opts) {
     }, null);
 
     let totalPackageCommission = parseFloat(pickTotal(orderedKeys) ?? 0);
+    const noRate = pickTotal(orderedKeys) == null && !(isCouple && coupleRateOf(dc) != null);
 
     /**
      * Per-session split.
@@ -163,11 +178,11 @@ function computeSessionDoctorWallet(session, dc, ch, opts) {
       // A first-rate session exists only in the client's first package, and only at position 1.
       const useFirstRate = isFirst === true && positionIsFirst;
       const chosen = useFirstRate ? firstPerSession : followupPerSession;
-      if (Number.isFinite(chosen) && chosen >= 0) return Math.max(0, Math.round(chosen));
+      if (Number.isFinite(chosen) && chosen >= 0) return share(Math.max(0, Math.round(chosen)));
     }
 
     if ((!totalPackageCommission || totalPackageCommission <= 0) && isCouple) {
-      const couplePerSession = parseFloat(pkgPackages.couple_session ?? pkgPackages.cpl_session ?? dc.doctor_commission_individual ?? 0);
+      const couplePerSession = parseFloat(coupleRateOf(dc) ?? 0);
       if (Number.isFinite(couplePerSession) && couplePerSession > 0) {
         totalPackageCommission = couplePerSession * totalSessions;
       }
@@ -180,7 +195,8 @@ function computeSessionDoctorWallet(session, dc, ch, opts) {
       );
       totalPackageCommission = Math.max(0, parseFloat(s.price) - companyCommission);
     }
-    return Math.max(0, Math.round(totalPackageCommission / totalSessions));
+    const amount = Math.max(0, Math.round(totalPackageCommission / totalSessions));
+    return share(amount, !amount && noRate);
   }
 
   // A single session sold below the therapist's rate pays its price, so that Koott's share is
@@ -191,16 +207,12 @@ function computeSessionDoctorWallet(session, dc, ch, opts) {
 
   // Non-package: couple session
   if (isCouple) {
-    const pkgPackages = (dc.doctor_commission_packages && typeof dc.doctor_commission_packages === 'object')
-      ? dc.doctor_commission_packages : {};
-    const coupleRate = parseFloat(
-      pkgPackages.couple_session ?? pkgPackages.cpl_session ?? dc.doctor_commission_individual ?? 0
-    );
-    if (coupleRate > 0) return price > 0 ? Math.min(coupleRate, price) : coupleRate;
+    const coupleRate = parseFloat(coupleRateOf(dc) ?? 0);
+    if (coupleRate > 0) return share(price > 0 ? Math.min(coupleRate, price) : coupleRate);
   }
 
   // Non-package individual: must have positive price
-  if (price <= 0) return 0;
+  if (price <= 0) return share(0);
 
   // When the caller knows whether this is a first or follow-up session, pick
   // the matching rate directly. Otherwise fall back to the legacy chain which
@@ -215,13 +227,18 @@ function computeSessionDoctorWallet(session, dc, ch, opts) {
     // Legacy fallback (isFirstSession not provided)
     indRate = parseFloat(dc.doctor_commission_first_session || dc.doctor_commission_followup || 0);
   }
-  if (indRate > 0) return Math.min(indRate, price);
+  if (indRate > 0) return share(Math.min(indRate, price));
 
   // Fallback: session price − individual company commission
   const pkgAmts = (dc.commission_amounts && typeof dc.commission_amounts === 'object') ? dc.commission_amounts : {};
   const companyInd = parseFloat(pkgAmts.individual ?? dc.commission_amount_individual ?? 0);
-  return Math.max(0, price - companyInd);
+  const amount = Math.max(0, price - companyInd);
+  const noRate = (dc.doctor_commission_first_session ?? dc.doctor_commission_followup ?? (isCouple ? coupleRateOf(dc) : null)) == null;
+  return share(amount, !amount && noRate);
 }
+
+/** The therapist's share alone, in rupees (≥ 0). */
+const computeSessionDoctorWallet = (session, dc, ch, opts) => sessionShare(session, dc, ch, opts).amount;
 
 /* ------------------------------------------------------------------------------------
  * First-session rate: who gets it (one rule for every finance screen and for payouts)
@@ -364,6 +381,7 @@ async function resolveFirstSessionFlags(supabaseAdmin, sessions) {
 
 module.exports = {
   computeSessionDoctorWallet,
+  sessionShare,
   NOT_ASSESSMENT,
   isCoupleSession,
   markCoupleSessions,

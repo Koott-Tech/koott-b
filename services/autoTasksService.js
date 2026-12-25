@@ -18,6 +18,7 @@
  *   blog post not updated for 6 months          → Review this post           Marketing team         (daily)
  *   an event is 3 days away                     → Send reminders, confirm    Marketing team (+ Ops) (daily)
  *   a client cancels a paid session             → Process the refund         Finance team
+ *   a held session has no therapist's share     → Set the missing rate       Finance team          (daily; services/shareMissingTasks.js)
  *   the month ends                              → Run payouts; check receipts Finance team          (1st)
  *
  * Plus deadline reminders: a notification the day before and on the day.
@@ -480,6 +481,7 @@ async function runAutoTasks({ daily = null } = {}) {
         ['events', 'events', () => eventsSoon(mkt, ops)],
         ['documents', 'documents', async () => expiringDocuments(await teamByName('HR'))],
         ['monthEnd', 'month end', () => monthEnd(finance)],
+        ['noShare', 'sessions without a share', () => require('./shareMissingTasks').run(finance)],
       ]);
       out.leadsBookedDaily = await safe('leads that booked (3 days)', () => leadsThatBooked(72));
     }

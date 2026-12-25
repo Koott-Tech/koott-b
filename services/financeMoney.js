@@ -20,6 +20,7 @@
  *   money.ledger(s)           the row as it is stored, whoever's it is
  *   money.payee(s)            the therapist it counts for: whoever was paid, else the session's own
  *   money.countsFor(s, id)   it counts for that therapist (always, without an id)
+ *   money.noRate(s)           the therapist's share is ₹0 only because no rate was found for it
  *   money.packageType(s)      'package_3', 'couple_package_3' …, or null when not a package
  *
  * Every read is whole or it throws: a missing rate, ledger row or package would otherwise come
@@ -30,7 +31,7 @@
 const { supabaseAdmin } = require('../config/supabase');
 const { fetchAll, fetchAllByIds } = require('../utils/fetchAll');
 const {
-  computeSessionDoctorWallet, resolveFirstSessionFlags, isPackageSessionLike, isCoupleSession,
+  computeSessionDoctorWallet, sessionShare, resolveFirstSessionFlags, isPackageSessionLike, isCoupleSession,
   markCoupleSessions, isManualCommission, isPaidCommission, isEmptyRow, storedAmount, COUPLE,
 } = require('../utils/sessionCommission');
 
@@ -160,7 +161,8 @@ async function loadSessionMoney(input) {
     const chosen = /\|SEQ:(first|followup)/.exec(String(historyOf(s)?.notes || ''));
     return chosen ? chosen[1] === 'first' : flags.isFirstSession(s);
   };
-  const therapist = (s) => r2(computeSessionDoctorWallet(s, rateOf(s), historyOf(s), { isFirstSession: isFirst(s) }));
+  const shareOf = (s) => sessionShare(s, rateOf(s), historyOf(s), { isFirstSession: isFirst(s) });
+  const therapist = (s) => r2(shareOf(s).amount);
   /** What the rates alone give, for a session whose own amounts were replaced by hand. */
   const byRate = (s) => r2(computeSessionDoctorWallet({ ...s, therapist_commission: null }, rateOf(s), null, { isFirstSession: flags.isFirstSession(s) }));
 
@@ -241,7 +243,7 @@ async function loadSessionMoney(input) {
     return { amount: r2(amount), therapist: share, koott: r2(amount - share) };
   };
 
-  return { history: historyOf, ledger, payee, countsFor, isFirst, isClientFirst: (s) => flags.firstSessionIds.has(s.id), isPackageFirst: (s) => isPackageSessionLike(s) && flags.isFirstSession(s), therapist, koott, line, packageType, rate: rateOf };
+  return { history: historyOf, ledger, payee, countsFor, isFirst, isClientFirst: (s) => flags.firstSessionIds.has(s.id), isPackageFirst: (s) => isPackageSessionLike(s) && flags.isFirstSession(s), therapist, noRate: (s) => shareOf(s).noRate, koott, line, packageType, rate: rateOf };
 }
 
 module.exports = {

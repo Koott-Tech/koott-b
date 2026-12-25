@@ -293,6 +293,7 @@ const SETTINGS = Object.freeze([
   S('Jobs', 'LIVE_JOBS', 'flag', { who: 'fixed in code', needed: BOTH, tell: { off: 'no job runs: no reminders, no reports, no clean-up' }, default: false, doc: 'on: the worker (node worker.js) runs the jobs that write data or message people; off (laptop, CI): it skips them. Set on only where this worker is the one system running jobs against its database (AD-22)' }),
   S('Jobs', 'BOOKING_SWEEPER', 'flag', { who: 'fixed in code', needed: [], default: true, doc: 'off: the worker skips the booking sweeper (it finishes bookings whose after-booking work was lost) even with LIVE_JOBS=on' }),
   S('Jobs', 'AUTO_TASKS', 'flag', { who: 'the Koott team', needed: [], default: true, doc: 'off: the worker skips the automatic staff tasks even with LIVE_JOBS=on' }),
+  S('Jobs', 'SHARE_TASKS_SINCE', 'string', { who: 'the Koott team', needed: ['production'], doc: 'The day this system opened, as 2027-01-31. Finance gets a task for sessions held from that day (IST) whose therapist has no share because no rate was found; unset: no such task' }),
   S('Jobs', 'SECURITY_LOG_RETENTION_DAYS', 'int', { who: 'fixed in code', needed: [], default: 90, min: 1, max: 3650, doc: 'Days security logs are kept' }),
   S('Jobs', 'AUDIT_LOG_RETENTION_DAYS', 'int', { who: 'fixed in code', needed: [], default: 30, min: 1, max: 3650, doc: 'Days general audit-log entries are kept (the weekly audit-logs-cleanup job; AD-20)' }),
   S('Jobs', 'AUDIT_LOG_PROTECTED_RETENTION_DAYS', 'int', { who: 'fixed in code', needed: [], default: 365, min: 1, max: 3650, doc: 'Days protected audit-log entries are kept: booking, role and access, clinical reads, money, sign-in, settings (utils/auditActions.js; AD-20)' }),
@@ -723,6 +724,9 @@ function check(source = process.env) {
   });
   if (!(read('LOCAL_SERVICE_HOSTS', source) || []).every(isServiceName)) {
     problems.push({ name: 'LOCAL_SERVICE_HOSTS', problem: 'takes container names only: one word each, no dots, no IP addresses' });
+  }
+  if (!isUnset(source.SHARE_TASKS_SINCE) && !require('../utils/istDate').isYmd(String(source.SHARE_TASKS_SINCE).trim())) {
+    problems.push({ name: 'SHARE_TASKS_SINCE', problem: 'must be a day, as 2027-01-31' });
   }
   return problems.concat(missingKeyProblems(source), knownPasswordProblems(source), googleSignInProblems(source), whatsappProblems(source), fileStoreProblems(source), dataProblems(source), bypassProblems(source), siteProblems(source));
 }

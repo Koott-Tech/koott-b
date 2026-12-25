@@ -18,6 +18,9 @@
  *   stored and worked out   past months whose stored figures are not what koott-b works out today. This
  *                      asks the database's API with koott-b's own settings (DATABASE_API_URL and its
  *                      key, else SUPABASE_URL), by the same code as the dashboard. Reading only
+ *   without a share    held and paid sessions whose therapist gets ₹0 only because no rate was found, by
+ *                      the same code as finance's task about them (services/shareMissingTasks.js). That
+ *                      task leaves out sessions from before SHARE_TASKS_SINCE, so these are only here
  *
  * Exit code: 0 everything was counted, whatever the numbers; 1 something could not be.
  */
@@ -35,7 +38,7 @@ const nameOf = (m) => `${m.year}-${String(m.month).padStart(2, '0')}${m.snapshot
 const some = (ids) => (ids.length > 100 ? `${ids.slice(0, 100).join(', ')} and ${ids.length - 100} more` : ids.join(', '));
 const amount = (v) => (v === null || v === undefined ? 'not known' : String(Math.round(Number(v) * 100) / 100));
 
-/** koott-b's own sum for one month, and how many sessions its API sees: { figures(month), sessions() }. */
+/** koott-b's own sum for one month, and how many sessions its API sees: { figures(month), sessions(), shares() }. */
 function ownCode() {
   const { readOnly } = require('./list-missing-prices');
   global.fetch = readOnly(global.fetch);
@@ -44,6 +47,7 @@ function ownCode() {
   const { lastDayOfMonthYmd } = require('../utils/istDate');
   return {
     figures: async ({ year, month }) => (await computeDashboard({ from: `${year}-${String(month).padStart(2, '0')}-01`, to: lastDayOfMonthYmd(year, month) })).figures,
+    shares: () => require('../services/shareMissingTasks').missing(),
     sessions: async () => { const { count, error } = await supabaseAdmin.from('sessions').select('id', { count: 'exact', head: true }); if (error) throw error; return count; },
   };
 }
@@ -64,11 +68,11 @@ const run = (options) => runCommand({ ...options, name: 'count-old-money' }, asy
   const { rows: [{ n }] } = await client.query('select count(*)::int as n from public.sessions');
   await client.query('rollback'); // not held open while the API reads
 
-  if (!months.length) { out('stored and worked out: there is no past month'); return 0; }
+  let what = 'stored and worked out';
   try {
     const own = api();
     const seen = await own.sessions();
-    if (seen !== n) { out(`stored and worked out: NOT COUNTED. koott-b's settings lead to another database than DATABASE_URL (${seen} sessions there, ${n} here)`); return 1; }
+    if (seen !== n) { out(`stored and worked out, without a share: NOT COUNTED. koott-b's settings lead to another database than DATABASE_URL (${seen} sessions there, ${n} here)`); return 1; }
     let other = 0;
     for (const m of months) {
       const now = await own.figures(m);
@@ -77,11 +81,14 @@ const run = (options) => runCommand({ ...options, name: 'count-old-money' }, asy
       other += 1;
       out(`  ${nameOf(m)}: ${differ.map(([k, c]) => `${c} ${amount(m[c])} stored, ${amount(now[k])} worked out`).join('; ')}`);
     }
-    out(`stored and worked out: ${other} of ${months.length} past month(s) differ by a rupee or more`);
+    out(months.length ? `stored and worked out: ${other} of ${months.length} past month(s) differ by a rupee or more` : 'stored and worked out: there is no past month');
+    what = 'without a share';
+    const shares = await own.shares();
+    out(`${what}: ${shares.length} held and paid session(s) give the therapist ₹0 because no rate was found${shares.length ? `: ${some(shares.map((s) => s.id))}` : ''}`);
     return 0;
   } catch (err) {
     // An address or a key can be part of such a message.
-    out(`stored and worked out: NOT COUNTED. koott-b's own reading failed (${err.code || err.name})`);
+    out(`${what}: NOT COUNTED. koott-b's own reading failed (${err.code || err.name})`);
     return 1;
   }
 });
