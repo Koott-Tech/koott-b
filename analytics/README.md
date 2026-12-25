@@ -118,7 +118,8 @@ because no ad spend is imported.
   advertising consent, never on condition or blog pages, automatic events off.
   Off until `NEXT_PUBLIC_META_PIXEL_ENABLED=true`.
 - **Conversions API** (`providers/meta.js`): one Purchase per verified Razorpay
-  payment (advertising consent only), event_id `purchase_<payment id>`, hashed
+  payment (advertising consent only; not when the money goes back, not after
+  consent was withdrawn), event_id `purchase_<payment id>`, hashed
   email/phone, fbp/fbc, IP and user agent, INR value — nothing clinical. While
   `META_CAPI_ENABLED` isn't `true`, each is prepared and held in
   `analytics_outbox` (provider `meta`, status `skipped`). After switching on:

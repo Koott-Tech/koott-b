@@ -382,6 +382,13 @@ async function run(ctx) {
   check(took < 60 && world.site.length === refreshes + 1 && world.site[refreshes].secret === made.revalidate, `an edit reaches koott-b's own /api/internal/listing-changed, and koott-f hears once, ${took.toFixed(1)} s later${which === 'plain' ? ', with two workers on the same clock' : ', by pg_net'}`, `${world.site.length - refreshes} calls`);
   check(JSON.stringify(shown.body).includes('Clinical Psychologist') && (await count('listing_changes')) === 0 && hookCalls() === hooksBefore + 1, 'the public list shows it, and no change is left waiting');
 
+  // Story 6.1: they all accepted advertising, and one of those whose payment stands took it back since.
+  const paidNow = (await q("select payment_id from analytics_outbox where status = 'pending' and event_name = 'payment_completed'")).map((r) => r.payment_id);
+  const stand = (await q("select id from payments p where id = any($1) and status = 'success' and not exists (select 1 from refund_requests r where r.payment_id = p.id and r.status <> 'rejected' and r.amount_suggested >= r.amount_paid) order by exists (select 1 from refund_requests r where r.payment_id = p.id), id", [paidNow])).map((r) => r.id);
+  // One session of a package cancelled: part of the money goes back, the purchase was one all the same.
+  const inPart = (await q("select payment_id from refund_requests where payment_id = any($1) and status <> 'rejected' and amount_suggested < amount_paid", [stand])).map((r) => r.payment_id);
+  await q('update booking_attribution set consent_advertising = true, anonymous_id = payment_id where payment_id = any($1)', [paidNow]);
+  await q("insert into consent_records (anonymous_id, analytics, advertising, version) values ($1, true, false, 'v2')", [stand[0]]);
   const waiting = await count("analytics_outbox where status = 'pending'");
   const holdClaim = world.holdAt('POST', 'rpc/analytics_claim_outbox', 'before');
   const jobOne = job('analytics-outbox', tap);
@@ -394,6 +401,8 @@ async function run(ctx) {
   const jobTwo = await jobSecond;
   check(!secondEndedFirst && stillWaiting && jobTwo.code === 0 && /another worker is running it/.test(jobTwo.text), 'while one worker runs analytics-outbox, a second is told so, touches nothing and waits for it', jobTwo.text.slice(-400));
   check(jobDone.code === 0 && waiting > 0 && (await count("analytics_outbox where provider = 'internal' and status <> 'sent'")) === 0 && (await count("analytics_events where event_name = 'booking_completed'")) > 0, `the first finishes the ${waiting} waiting rows, read and written`, jobDone.text.slice(-400));
+  const forMeta = (await q("select payment_id from analytics_outbox where provider = 'meta' and payment_id = any($1) order by payment_id", [paidNow])).map((r) => r.payment_id);
+  check(stand.length > 1 && inPart.length > 0 && !inPart.includes(stand[0]) && paidNow.length > stand.length && same(forMeta, stand.slice(1).sort()), `of ${paidNow.length} payments, a Purchase is prepared for the ${stand.length - 1} that stand: ${inPart.length} of them given back in part, none that went back whole, none without the consent any more`, { paidNow, stand, inPart, forMeta });
   for (const w of workers) w.child.kill('SIGTERM');
   await Promise.all(workers.map((w) => w.exit));
   check(workers.every((w) => w.code === 0), 'both workers stop cleanly on SIGTERM', workers.map((w) => [w.code, w.signal]));

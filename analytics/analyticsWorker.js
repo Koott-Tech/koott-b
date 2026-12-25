@@ -13,6 +13,10 @@
  * Meta: each verified payment (with advertising consent) also prepares a
  * Purchase row for provider 'meta'. It is held — status 'skipped', reason in
  * last_error — until META_CAPI_ENABLED=true (see providers/meta.js).
+ *
+ * Whether a Purchase may go is asked twice, when it is prepared and when it is sent, because it can
+ * wait up to 7 days (story 6.1): not when the money went back or is about to, and not when the visitor
+ * has withdrawn advertising since. Such a row says "Not sent: ..." and is never released again.
  */
 
 const settings = require('../config/env');
@@ -51,8 +55,32 @@ function ctxFromAttribution(ba) {
   };
 }
 
+/** A refund of the whole payment that staff have not refused. Part of it back is still a purchase. */
+const wholeRefund = (r) => r.status !== 'rejected'
+  && (r.amount_paid === null || Number(r.amount_refunded ?? r.amount_suggested ?? r.amount_paid) >= Number(r.amount_paid));
+
+/**
+ * Why this payment's Purchase must never go to Meta, or null. A look-up that fails throws: the row is
+ * tried again later, and nothing goes out unasked.
+ */
+async function neverForMeta(paymentId, payment = null) {
+  const read = async (query) => { const { data, error } = await query; if (error) throw error; return data; };
+  const p = payment || await read(supabaseAdmin.from('payments').select('id, status').eq('id', paymentId).maybeSingle());
+  if (p?.status !== 'success') return 'Not sent: the payment does not stand any more';
+  // An automatic refund that Razorpay refused leaves the payment as paid; its request says what it is.
+  const refunds = await read(supabaseAdmin.from('refund_requests').select('status, amount_paid, amount_suggested, amount_refunded').eq('payment_id', paymentId));
+  if ((refunds || []).some(wholeRefund)) return 'Not sent: the money went back, or is about to';
+  const visit = await read(supabaseAdmin.from('booking_attribution').select('anonymous_id, consent_advertising').eq('payment_id', paymentId).maybeSingle());
+  if (!visit?.consent_advertising) return 'Not sent: no consent to advertising';
+  const [last] = visit.anonymous_id
+    ? await read(supabaseAdmin.from('consent_records').select('advertising').eq('anonymous_id', visit.anonymous_id).order('recorded_at', { ascending: false }).order('id', { ascending: false }).limit(1))
+    : [];
+  return last && !last.advertising ? 'Not sent: the visitor has withdrawn advertising since' : null;
+}
+
 /** Queue (or hold) the Meta Purchase for a verified payment. Only with advertising consent. */
 async function prepareMetaPurchase(p, ba) {
+  if (!ba?.consent_advertising || await neverForMeta(p.id, p)) return;
   const { data: contact } = p.client_id
     ? await supabaseAdmin.from('clients').select('email, phone_number').eq('id', p.client_id).maybeSingle()
     : { data: null };
@@ -132,8 +160,9 @@ async function processBatch() {
       let note = null;
       if (row.provider === 'internal') status = await handleInternal(row);
       else if (row.provider === 'meta') {
-        const reason = meta.holdReason();
-        if (reason) { status = 'skipped'; note = reason; } // switched off since it was queued
+        const never = await neverForMeta(row.payment_id);
+        const reason = never || meta.holdReason();
+        if (reason) { status = 'skipped'; note = reason; } // decided or switched off since it was queued
         else { await meta.send(row.payload); status = 'sent'; }
       } else status = 'skipped';
       await supabaseAdmin.from('analytics_outbox')
@@ -173,4 +202,4 @@ async function purge() {
 
 // Scheduled in jobs/registry.js as `analytics-outbox` (every minute) and `analytics-purge`
 // (03:20 IST), in `node worker.js` (story 13.4b). ANALYTICS_OUTBOX_ENABLED=off keeps both off.
-module.exports = { processBatch, purge, describePayment };
+module.exports = { processBatch, purge, describePayment, neverForMeta };

@@ -37,6 +37,7 @@ const ORDER = 'order_Owner00001';
 const TIME = { scheduledDate: '2026-12-29', scheduledTime: '11:00:00' };
 const LINK = 'https://meet.google.com/made-up-one';
 
+const PUBLIC = { id: 'pay-1', status: 'success', amount: 1500, currency: 'INR', paidAt: '2026-12-24T10:01:00.000Z' };
 const seed = ({ lock = true, client = IDS.client, link = LINK, session = true } = {}) => {
   const people = journey.seedPeople();
   people.users.push({ id: OTHER_USER, email: 'other@e2e.test', role: 'client', is_active: true }, { id: ADMIN, email: 'admin@e2e.test', role: 'admin', is_active: true });
@@ -45,7 +46,7 @@ const seed = ({ lock = true, client = IDS.client, link = LINK, session = true } 
   fake.reset({
     ...people,
     sessions: session ? [{ id: SESSION, ...slot, status: 'booked', google_meet_link: link, session_type: 'individual', package_id: null }] : [],
-    payments: [{ id: 'pay-1', razorpay_order_id: ORDER, client_id: client, psychologist_id: IDS.therapist, session_id: session ? SESSION : null, status: 'success', amount: 1500, created_at: '2026-12-24T10:00:00.000Z', razorpay_params: { notes: TIME } }],
+    payments: [{ id: 'pay-1', razorpay_order_id: ORDER, client_id: client, psychologist_id: IDS.therapist, session_id: session ? SESSION : null, status: 'success', amount: 1500, created_at: '2026-12-24T10:00:00.000Z', completed_at: '2026-12-24T10:01:00.000Z', razorpay_params: { notes: TIME } }],
     slot_locks: lock ? [{ id: 'lock-1', order_id: ORDER, ...slot, status: session ? 'SESSION_CREATED' : 'PAYMENT_SUCCESS' }] : [],
   });
 };
@@ -89,7 +90,7 @@ describe.each([['with its slot', true], ['without one', false]])('a booking %s',
     expect(JSON.stringify(body)).not.toMatch(/2026-12-29|11:00|meet\.google/);
     // Nothing else changed.
     expect(body).toEqual({ ...full, data: { ...full.data, session: body.data.session, slotDetails: body.data.slotDetails } });
-    expect(body.data).toMatchObject({ status: 'COMPLETED', payment: { id: 'pay-1', status: 'success', amount: 1500 } });
+    expect(body.data).toMatchObject({ status: 'COMPLETED', payment: PUBLIC });
   });
 });
 
@@ -97,6 +98,14 @@ it('the owner sees null while the link is being made', async () => {
   seed({ link: null });
   expect((await ask(owner())).body.data.session).toMatchObject({ ...TIME, meetLink: null });
   expect((await ask()).body.data.session).not.toHaveProperty('meetLink');
+});
+
+it('the payment says its currency and when it was paid, with and without a session, and never "completed_at"', async () => {
+  for (const session of [true, false]) {
+    seed({ session });
+    const { payment } = (await ask()).body.data;
+    expect(payment).toEqual(PUBLIC);
+  }
 });
 
 it('before the session is there, a guest gets no time either', async () => {

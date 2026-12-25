@@ -43,6 +43,14 @@ const isOwner = async (req, payment) => {
   }
 };
 
+/**
+ * The payment, for the page after paying and for counting it (story 6.1). `paidAt` is what lets an old
+ * link go uncounted; it is not called `completed_at`, a name the result page already reacts to.
+ */
+const paymentFor = (payment) => ({
+  id: payment.id, status: payment.status, amount: payment.amount, currency: payment.currency || 'INR', paidAt: payment.completed_at || null,
+});
+
 /** What everybody else may see: the time and the Meet link are left out, not null. */
 const withoutTime = (part) => {
   if (!part) return part;
@@ -93,7 +101,7 @@ const getBookingStatusByOrderId = async (req, res) => {
     const slotLockLookup = getSlotLockByOrderId(orderId); // runs alongside the payment lookup
     const { data: paymentRecord, error: paymentError } = await supabaseAdmin
       .from('payments')
-      .select('id, status, amount, session_id, created_at, completed_at, psychologist_id, client_id, razorpay_params, razorpay_response')
+      .select('id, status, amount, currency, session_id, created_at, completed_at, psychologist_id, client_id, razorpay_params, razorpay_response')
       .eq('razorpay_order_id', orderId)
       .maybeSingle();
 
@@ -168,11 +176,7 @@ const getBookingStatusByOrderId = async (req, res) => {
           slotLockStatus: null, // No slot lock
           message,
           failureReason: overallStatus === 'FAILED' ? failureReasonOf(paymentRecord) : null,
-          payment: {
-            id: paymentRecord.id,
-            status: paymentRecord.status,
-            amount: paymentRecord.amount
-          },
+          payment: paymentFor(paymentRecord),
           session: session ? {
             id: session.id,
             status: session.status,
@@ -400,11 +404,7 @@ const getBookingStatusByOrderId = async (req, res) => {
           overallStatus === 'FAILED' || overallStatus === 'EXPIRED'
             ? failureReasonOf(paymentRecord)
             : null,
-        payment: paymentRecord ? {
-          id: paymentRecord.id,
-          status: paymentRecord.status,
-          amount: paymentRecord.amount
-        } : null,
+        payment: paymentRecord ? paymentFor(paymentRecord) : null,
         session: sessionResponse,
         slotDetails: {
           psychologistId: slotLock.psychologist_id,
