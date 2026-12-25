@@ -22,7 +22,7 @@ const QUIET = Object.freeze({
   copy_refuses_writes: 'lets the copy through', // 0077
 });
 /** Triggers on tables the copy never fills. */
-const ELSEWHERE = Object.freeze(['coupons_set_updated_at']); // 0003; and trg_<table>_updated_at on the Wix backup (0042)
+const ELSEWHERE = Object.freeze(['coupons_set_updated_at', 'client_erasures_work']); // 0003, 0085; and trg_<table>_updated_at on the Wix backup (0042)
 
 /** trg_clients_updated_at → trg_updated_at. */
 const kindOf = (name) => name.replace(/^trg_.+_updated_at$/, 'trg_updated_at');
