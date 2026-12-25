@@ -167,6 +167,21 @@ test('scripts/backfill-package-commissions.js: only what nobody recorded, and as
   expect(now.slice(3).map((h) => [h.session_id, h.session_amount - h.commission_amount])).toEqual([[s.sessions[0].id, 1100], [s.sessions[1].id, 800]]);
 });
 
+test('the same with more than 1,000 sessions, which the database never gives at once', async () => {
+  const s = server(Array.from({ length: 1102 }, () => ({})));
+  const byId = [...s.db.rows('sessions')].sort((a, b) => (a.id < b.id ? -1 : 1));
+  const open = byId.slice(-2).map((x) => x.id); // on the second page
+  s.db.table('commission_history').push(...byId.slice(0, -2).map((x, n) => ({ id: id(`row ${n}`), session_id: x.id, psychologist_id: HEMA.id, session_amount: 2500, commission_amount: 1600, payment_status: 'pending', notes: null })));
+  const said = jest.spyOn(console, 'log').mockImplementation(() => {});
+  said.mockClear();
+  jest.isolateModules(() => { require('../scripts/backfill-package-commissions'); });
+  for (let i = 0; i < 5000 && !said.mock.calls.some(([t]) => /=== Done/.test(t)); i += 1) await new Promise(setImmediate);
+  const words = said.mock.calls.flat().join('\n');
+  expect(words).toMatch(/Found 1102 completed/);
+  expect(words).toMatch(/skipping\): 1100/);
+  expect(s.db.rows('commission_history').slice(1100).map((h) => h.session_id).sort()).toEqual(open);
+});
+
 describe('finance\'s rate page', () => {
   const therapist = async (s) => (await call(s.finance.getCommissions, { query: { listOnly: 'true' } })).data.commissions[0];
   const save = (s, doctor_commission_packages) => call(s.finance.updateCommissionRate, { params: { psychologistId: HEMA.id }, body: { commission_amounts: { individual: 400 }, doctor_commission_packages } });

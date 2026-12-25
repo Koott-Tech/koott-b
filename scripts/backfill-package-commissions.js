@@ -14,6 +14,7 @@
  */
 
 const { supabaseAdmin } = require('../config/supabase');
+const { fetchAll, fetchAllByIds } = require('../utils/fetchAll');
 const { calculateAndRecordCommission } = require('../services/commissionCalculationService');
 
 const DRY_RUN = process.argv.includes('--dry-run');
@@ -22,25 +23,24 @@ async function main() {
   console.log(`\n=== Package Commission Backfill ${DRY_RUN ? '[DRY RUN]' : ''} ===\n`);
 
   // 1. Fetch all completed package sessions
-  const { data: sessions, error: sessErr } = await supabaseAdmin
+  // Page by page: the database gives at most 1,000 rows at once, and does not say that there are more
+  const sessions = await fetchAll(() => supabaseAdmin
     .from('sessions')
-    .select('id, psychologist_id, client_id, package_id, price, status, scheduled_date')
+    .select('id, package_id, scheduled_date')
     .not('package_id', 'is', null)
-    .eq('status', 'completed');
-
-  if (sessErr) throw sessErr;
+    .eq('status', 'completed')
+    .order('id'));
   console.log(`Found ${sessions.length} completed package sessions.`);
 
   // 2. Fetch existing commission_history rows for these sessions
   const sessionIds = sessions.map(s => s.id);
-  const { data: histories, error: histErr } = await supabaseAdmin
+  const histories = await fetchAllByIds(sessionIds, (part) => supabaseAdmin
     .from('commission_history')
-    .select('session_id')
-    .in('session_id', sessionIds);
+    .select('id, session_id')
+    .in('session_id', part)
+    .order('id'));
 
-  if (histErr) throw histErr;
-
-  const recorded = new Set((histories || []).map(h => h.session_id));
+  const recorded = new Set(histories.map(h => h.session_id));
   const toSkip = sessions.filter(s => recorded.has(s.id));
   const toProcess = sessions.filter(s => !recorded.has(s.id));
 
