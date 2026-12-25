@@ -70,7 +70,12 @@ const NO_REPORTS = ['api', 'jobs', 'site'];
  * The look at the database copy, while `databaseCopy` is on (copyWatch.js). `actNow`: the exit code of
  * `copy.js status` that means: the old side holds too much, or for too long.
  */
-const COPY = { minutes: 5, actNow: 4, command: (environment) => ['node', 'scripts/database-copy/copy.js', 'status', ...(environment === 'production' ? ['--allow-production'] : [])] };
+const ofCopy = (command) => (environment) => ['node', 'scripts/database-copy/copy.js', command, ...(environment === 'production' ? ['--allow-production'] : [])];
+const COPY = {
+  minutes: 5, actNow: 4, command: ofCopy('status'),
+  // 03:30 in India, where nobody books. `same`: its exit code when both sides hold the same.
+  compareAt: 'cron(0 22 * * ? *)', same: 0, compare: ofCopy('compare'),
+};
 
 /**
  * The alarms. `silence`: what no figures at all mean. For a task, the copy and the repair list it is a
@@ -86,7 +91,7 @@ const watchOf = (settings) => ({
   ...WATCH,
   ...(settings.filesInBoth && { 'files-to-repair': 'bad' }),
   // A look that did not start says nothing: that is copy-behind's to notice, so the other one stays quiet.
-  ...(settings.databaseCopy && { 'copy-behind': 'bad', 'copy-act-now': 'fine' }),
+  ...(settings.databaseCopy && { 'copy-behind': 'bad', 'copy-act-now': 'fine', 'copy-compare': 'bad' }),
 });
 
 /** Warnings of a budget, in percent of its amount. */

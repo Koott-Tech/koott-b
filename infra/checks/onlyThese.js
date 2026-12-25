@@ -155,17 +155,25 @@ function onlyThese({ world, templates, settings, names, wrong }) {
   const [subnet, group] = ['<network/Tasks1Subnet>', '<network/TaskGroup>'];
   if (notes.length !== 1 || notes[0].props.Type !== 'String' || notes[0].props.Name !== `/koott/${settings.environment}/release/task-network` || say(notes[0].props.Value, notes[0]) !== `${subnet} ${group} ${address}`) wrong('release', notes[0] || 'services', 'must write down one thing, task-network: subnet, group and public address of a one-off task');
   if (settings.databaseCopy) {
-    const [look] = of('AWS::Scheduler::Schedule');
-    const t = look && say(look.props.Target, look);
-    const p = t?.EcsParameters;
-    const c = (ok, why) => { if (!ok) wrong('copy', look || 'watch', why); };
-    c(of('AWS::Scheduler::Schedule').length === 1 && look.props.State === 'ENABLED' && look.props.ScheduleExpression === `rate(${COPY.minutes} minutes)`, `must look at the database copy every ${COPY.minutes} minutes`);
-    c(t?.Input === JSON.stringify({ containerOverrides: [{ name: names.containers.task, command: COPY.command(settings.environment) }] }), 'must run copy.js status and nothing else');
-    c(p?.TaskDefinitionArn === `arn:<partition>:ecs:ap-south-1:<account>:task-definition/${names.task}` && p?.TaskCount === 1, 'must start one, of the newest version of the one-off task');
-    c(same(p?.NetworkConfiguration?.AwsvpcConfiguration) === same({ AssignPublicIp: address, SecurityGroups: [group], Subnets: [subnet] }), 'must run in the network of the one-off task');
-    c(t?.RoleArn === '<watch/CopyLookRole>' && !p?.EnableExecuteCommand, 'must start with its own small role');
-    const told = of('AWS::Events::Rule').find((r) => r.id === 'CopySaidActNow');
-    c(same(told?.props.EventPattern?.detail) === same({ group: [p?.Group], lastStatus: ['STOPPED'], containers: { exitCode: [COPY.actNow] } }), `nobody notices the exit code ${COPY.actNow}`);
+    const looks = of('AWS::Scheduler::Schedule');
+    const env = settings.environment;
+    if (looks.length !== 2) wrong('copy', 'watch', `starts ${looks.length} things about the database copy, and must start two`);
+    for (const [id, command, when, own, rule, code] of [
+      ['CopyLook', COPY.command(env), `rate(${COPY.minutes} minutes)`, names.copyLook, 'CopySaidActNow', COPY.actNow], ['CopyEachNight', COPY.compare(env), 'cron(0 22 * * ? *)', names.copyCompare, 'CopySaidSame', COPY.same],
+    ]) {
+      const look = looks.find((x) => x.id === id);
+      const t = look && say(look.props.Target, look);
+      const p = t?.EcsParameters;
+      const c = (ok, why) => { if (!ok) wrong('copy', look || 'watch', why); };
+      c(look?.props.State === 'ENABLED' && look.props.ScheduleExpression === when, `must run copy.js ${command[2]} at ${when}`);
+      c(t?.Input === JSON.stringify({ containerOverrides: [{ name: names.containers.task, command }] }), `must run copy.js ${command[2]} and nothing else`);
+      c(p?.TaskDefinitionArn === `arn:<partition>:ecs:ap-south-1:<account>:task-definition/${names.task}` && p?.TaskCount === 1, 'must start one, of the newest version of the one-off task');
+      c(same(p?.NetworkConfiguration?.AwsvpcConfiguration) === same({ AssignPublicIp: address, SecurityGroups: [group], Subnets: [subnet] }), 'must run in the network of the one-off task');
+      c(t?.RoleArn === '<watch/CopyLookRole>' && !p?.EnableExecuteCommand, 'must start with its own small role');
+      const told = of('AWS::Events::Rule').find((r) => r.id === rule);
+      c(p?.Group === own && same(told?.props.EventPattern?.detail) === same({ group: [own], lastStatus: ['STOPPED'], containers: { exitCode: [code] } }), `nobody notices the exit code ${code}`);
+    }
+    const c = (ok, why) => { if (!ok) wrong('copy', 'watch', why); };
     c(of('AWS::Logs::MetricFilter').some((f) => f.props.LogGroupName === `/koott/${settings.environment}/task` && JSON.stringify(f.props.MetricTransformations).includes('CopyBehindSeconds')), 'nobody counts how far the copy is behind');
   }
 }

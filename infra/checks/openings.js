@@ -117,7 +117,7 @@ module.exports = [
 
   // The look at the database copy
   ...[
-    ['nobody looks at the database copy', /every 5 minutes/, (t) => { of(t, 'AWS::Scheduler::Schedule')[0].Properties.State = 'DISABLED'; }],
+    ['nobody looks at the database copy', /must run copy\.js status at rate/, (t) => { of(t, 'AWS::Scheduler::Schedule')[0].Properties.State = 'DISABLED'; }],
     ['the look at the copy runs another command', /copy.js status/, (t) => { const x = of(t, 'AWS::Scheduler::Schedule')[0].Properties.Target; x.Input = x.Input.replace('status', 'again'); }],
     ['the look at the copy runs an old version', /newest version/, (t) => { const p = of(t, 'AWS::Scheduler::Schedule')[0].Properties.Target.EcsParameters; p.TaskDefinitionArn = JSON.parse(words(p.TaskDefinitionArn).replace('-task"', '-task:1"')); }],
     ['nobody notices "act now"', /exit code 4/, (t) => { of(t, 'AWS::Events::Rule').find((r) => words(r).includes('exitCode')).Properties.EventPattern.detail.containers.exitCode = [1]; }],
@@ -127,6 +127,9 @@ module.exports = [
   ['the look at the copy may hand out the role of the API', 'roles', /CopyLookRole.*not on its list: iam:PassRole/, (t) => give(scheduled(t), 'iam:PassRole', 'arn:aws:iam::x:role/api'), (s) => s.databaseCopy],
   ['any service may take on the role of the look', 'who', /CopyLookRole.*not on its list/, (t) => { scheduled(t).AssumeRolePolicyDocument.Statement[0].Principal.Service = 'events.amazonaws.com'; }, (s) => s.databaseCopy],
   ['silence of the copy counts as fine', 'alarms', /silence as a problem/, (t) => { alarm(t, 'copy-behind').TreatMissingData = 'notBreaching'; }, (s) => s.databaseCopy],
+  ['the nightly comparison is gone', 'copy', /must run copy.js compare at/, (t) => { const s = stackOf(t, 'AWS::Scheduler::Schedule'); delete s.Resources.CopyEachNight; }, (s) => s.databaseCopy],
+  ['a comparison that found differences counts as a good one', 'copy', /nobody notices the exit code 0/, (t) => { stackOf(t, 'AWS::Scheduler::Schedule').Resources.CopySaidSame.Properties.EventPattern.detail.containers.exitCode = [0, 1]; }, (s) => s.databaseCopy],
+  ['a night without a comparison counts as fine', 'alarms', /silence as a problem/, (t) => { alarm(t, 'copy-compare').TreatMissingData = 'notBreaching'; }, (s) => s.databaseCopy],
   ['the alarm "act now" is gone', 'alarms', /copy-act-now is missing/, (t) => dropAlarm(t, 'copy-act-now'), (s) => s.databaseCopy],
   ['the look at the copy goes on without the copy', 'kinds', /Scheduler::Schedule is not on the list/, (t) => { stackOf(t, 'AWS::SNS::Topic').Resources.Left = { Type: 'AWS::Scheduler::Schedule', Properties: {} }; }, (s) => !s.databaseCopy],
   ['the alarm of the copy rings without a copy', 'alarms', /copy-behind is there although/, (t, s) => { const x = structuredClone(of(t, 'AWS::CloudWatch::Alarm')[0]); x.Properties.AlarmName = `koott-${s.environment}-copy-behind`; stackOf(t, 'AWS::SNS::Topic').Resources.Left = x; }, (s) => !s.databaseCopy],

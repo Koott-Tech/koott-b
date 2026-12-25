@@ -72,6 +72,12 @@ for (const [what, more] of Object.entries(variants)) {
   look(real[what].templates, settings, names).forEach((p) => wrong.push(`${what}: ${p.rule}: ${p.at} ${p.why}`));
   front(real[what].templates, settings).forEach((w) => wrong.push(`${what}: ${w}`));
 }
+// The comparison each night: 26 hours without one good answer, silence included, and never less than a day.
+for (const [what, { settings, templates }] of Object.entries(real)) {
+  if (!settings.databaseCopy) continue;
+  const p = templates[`${names.prefix}-watch`].Resources.CopyCompare?.Properties || {};
+  if (JSON.stringify([p.Namespace, p.MetricName, p.Dimensions, p.Statistic, p.ComparisonOperator, p.Threshold, p.Period, p.EvaluationPeriods, p.TreatMissingData]) !== JSON.stringify(['AWS/Events', 'MatchedEvents', [{ Name: 'RuleName', Value: { Ref: 'CopySaidSame' } }], 'Sum', 'LessThanThreshold', 1, 3600, 26, 'breaching'])) wrong.push(`${what}: the alarm copy-compare does not ring for a night without a good comparison`);
+}
 const handed = (t) => JSON.stringify(Object.values(t).flatMap((x) => Object.values(x.Outputs || {}).map((o) => o.Export?.Name).filter(Boolean)).sort());
 Object.keys(flips).filter((f) => handed(real[f].templates) !== handed(real['as set'].templates)).forEach((f) => wrong.push(`${f} changes what one stack uses of another, so it could not be switched back`));
 // Switched on or off, the new doors come before the old ones go.

@@ -54,6 +54,7 @@ module.exports = {
     once: `koott-${environment}-once`, // the family of tasks that a person starts from a Mac (once.js), never a release
     /** The set-up looks at the database copy every five minutes (infra, databaseCopy). It only reads, so a release does not wait for it. */
     copyLook: `koott-${environment}-copy-status`, // the group of those tasks
+    copyCompare: `koott-${environment}-copy-compare`, // the comparison of each night. A release waits for it: a change of the tables would spoil its answer
     containers: { api: 'api', jobs: 'jobs', site: 'site', task: 'task' },
     images: { api: 'koott-b', site: 'koott-f' },
     /**

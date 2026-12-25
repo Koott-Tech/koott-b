@@ -144,13 +144,15 @@ function world(settings) {
   for (const [into, id, filter] of [[M, 'budget', { CostFilters: { TagKeyValue: [`user:koott:environment$${e}`] } }], [K, 'accountBudget', {}]]) add(into, id, 'AWS::Budgets::Budget', { Budget: { ...filter, CostTypes: { IncludeCredit: false } }, NotificationsWithSubscribers: BUDGET.map(([NotificationType, Threshold]) => ({ Notification: { NotificationType, Threshold, ComparisonOperator: 'GREATER_THAN' }, Subscribers: ['AlarmEmail', 'SecondAlarmEmail'].map((who) => ({ SubscriptionType: 'EMAIL', Address: { Ref: who } })) })) });
 
   if (settings.databaseCopy) {
-    const [name, here] = [names.copyLook, (x) => join('arn:', ref('AWS::Partition'), ':ecs:ap-south-1:', ref('AWS::AccountId'), `:${x}`)];
+    const here = (x) => join('arn:', ref('AWS::Partition'), ':ecs:ap-south-1:', ref('AWS::AccountId'), `:${x}`);
     add(A, 'CopyLookRole', 'AWS::IAM::Role', { AssumeRolePolicyDocument: doc(...letIn['watch/CopyLookRole']), Policies: own('watch/CopyLookRole') });
-    add(A, 'CopyLook', 'AWS::Scheduler::Schedule', { State: 'ENABLED', ScheduleExpression: `rate(${COPY.minutes} minutes)`, Target: {
-      RoleArn: arn('CopyLookRole'), Input: JSON.stringify({ containerOverrides: [{ name: names.containers.task, command: COPY.command(e) }] }),
-      EcsParameters: { TaskDefinitionArn: here(`task-definition/${names.task}`), TaskCount: 1, Group: name, NetworkConfiguration: { AwsvpcConfiguration: { Subnets: [oneOff[0]], SecurityGroups: [oneOff[1]], AssignPublicIp: address } } },
-    } });
-    add(A, 'CopySaidActNow', 'AWS::Events::Rule', { EventPattern: { detail: { group: [name], lastStatus: ['STOPPED'], containers: { exitCode: [COPY.actNow] } } } });
+    for (const [id, name, ScheduleExpression, command, rule, code] of [['CopyLook', names.copyLook, `rate(${COPY.minutes} minutes)`, COPY.command(e), 'CopySaidActNow', COPY.actNow], ['CopyEachNight', names.copyCompare, COPY.compareAt, COPY.compare(e), 'CopySaidSame', COPY.same]]) {
+      add(A, id, 'AWS::Scheduler::Schedule', { State: 'ENABLED', ScheduleExpression, Target: {
+        RoleArn: arn('CopyLookRole'), Input: JSON.stringify({ containerOverrides: [{ name: names.containers.task, command }] }),
+        EcsParameters: { TaskDefinitionArn: here(`task-definition/${names.task}`), TaskCount: 1, Group: name, NetworkConfiguration: { AwsvpcConfiguration: { Subnets: [oneOff[0]], SecurityGroups: [oneOff[1]], AssignPublicIp: address } } },
+      } });
+      add(A, rule, 'AWS::Events::Rule', { EventPattern: { detail: { group: [name], lastStatus: ['STOPPED'], containers: { exitCode: [code] } } } });
+    }
     add(A, 'CopyBehindLines', 'AWS::Logs::MetricFilter', { LogGroupName: `/koott/${e}/task`, FilterPattern: 'copy.behind', MetricTransformations: [{ MetricName: 'CopyBehindSeconds' }] });
   }
 

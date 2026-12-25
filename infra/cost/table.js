@@ -21,7 +21,9 @@ const figuresOf = (s) => FIGURES + (s.filesInBoth ? 1 : 0) + (s.databaseCopy ? 1
 /** The alarm for a release that went back looks at two figures, and Amazon counts each. */
 const alarmsOf = (s) => Object.keys(watchOf(s)).length + 1;
 /** Amazon counts a minute at least for each one-off task that starts. */
-const looksCost = (s) => ((HOURS / COPY.minutes) * (taskCost(s.task) + HOURS * price('address'))) / HOURS;
+const oneOffHour = (s) => taskCost(s.task) / HOURS + price('address');
+const COMPARE_MINUTES = 5; // a guess: the most that story 2.2 allows
+const looksCost = (s) => ((HOURS / COPY.minutes) + (HOURS / 24) * (COMPARE_MINUTES / 60)) * oneOffHour(s);
 const services = Object.keys(TASKS).filter((app) => TASKS[app].service);
 const says = { site: 'The site', api: 'The API', jobs: 'The jobs process', rest: 'The database API' };
 
@@ -38,7 +40,7 @@ function lines(s) {
     s.wayOut === 'NAT gateway' ? ['Way out: one NAT gateway and its address', HOURS * (price('nat') + price('address')), true] : [`Public addresses, for going out only: ${services.length} (${services.map((a) => says[a].replace('The', 'the')).join(', ')})`, services.length * HOURS * price('address')],
     [`Files, app images and logs (${use.filesGb}, ${use.imagesGb} and ${use.logsGb} GB)`, use.filesGb * price('filesGb') + use.imagesGb * price('imagesGb') + use.logsGb * price('logsGb'), true],
     ['Alarms, the key of the secrets, the database\'s password, names inside the network', alarmsOf(s) * price('alarm') + figuresOf(s) * price('metric') + price('key') + price('secret') + price('zone')],
-    ...(s.databaseCopy ? [[`The look at the database copy, every ${COPY.minutes} minutes for a minute`, looksCost(s), true]] : []),
+    ...(s.databaseCopy ? [[`The look at the database copy, every ${COPY.minutes} minutes for a minute, and the comparison each night`, looksCost(s), true]] : []),
     ...(s.floodLimit ? [['Flood limit in front of the site and the API', 2 * price('wafEach') + price('wafMillion'), true]] : []),
   ];
 }
@@ -52,7 +54,7 @@ function choices(s) {
     ['A standby database in the second zone', more({ standby: true }), 'When the database server fails, the second one takes over in a minute or two. Without it: some time without bookings while Amazon starts another'],
     ['A NAT gateway instead of public addresses', more({ wayOut: 'NAT gateway' }), `One layer of protection more: the servers have no public address at all. Plus $${price('natGb')} for each GB. The public addresses fall away`],
     ['A flood limit in front of the site and the API', more({ floodLimit: 1000 }), `Stops one visitor who asks for thousands of pages. Plus $${price('wafMillion')} for each million requests; one million is counted`],
-    ['The look at the database copy and its alarms, while the copy runs', more({ databaseCopy: true, filesInBoth: true }), 'Somebody is told when the copy falls behind, when the old database holds too much for it, and when files wait for repair'],
+    ['The look at the database copy, the comparison each night and their alarms, while the copy runs', more({ databaseCopy: true, filesInBoth: true }), 'Somebody is told when the copy falls behind, when the two databases are not the same or were not compared, when the old database holds too much for it, and when files wait for repair'],
     ['The way out for the database copy', 0, 'Free (an outgoing gateway for IPv6). Only what the database sends is paid, a few cents'],
   ];
 }

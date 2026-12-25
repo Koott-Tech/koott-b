@@ -43,7 +43,7 @@ Staging and production together: **$196** a month (₹18,200), about $98 for the
 | A standby database in the second zone | $33 (₹3,090) | When the database server fails, the second one takes over in a minute or two. Without it: some time without bookings while Amazon starts another |
 | A NAT gateway instead of public addresses | $30 (₹2,780) | One layer of protection more: the servers have no public address at all. Plus $0.056 for each GB. The public addresses fall away |
 | A flood limit in front of the site and the API | $15 (₹1,410) | Stops one visitor who asks for thousands of pages. Plus $0.6 for each million requests; one million is counted |
-| The look at the database copy and its alarms, while the copy runs | $2.69 (₹250) | Somebody is told when the copy falls behind, when the old database holds too much for it, and when files wait for repair |
+| The look at the database copy, the comparison each night and their alarms, while the copy runs | $2.82 (₹260) | Somebody is told when the copy falls behind, when the two databases are not the same or were not compared, when the old database holds too much for it, and when files wait for repair |
 | The way out for the database copy | nothing | Free (an outgoing gateway for IPv6). Only what the database sends is paid, a few cents |
 
 CloudFront is free up to 1,000 GB and 10 million requests a month; above that a GB costs $0.109 in India. The free amounts of alarms and logs are not taken off. Certificates, plain settings, budgets and warnings by email are free too. One-off tasks during a release cost less than a cent.

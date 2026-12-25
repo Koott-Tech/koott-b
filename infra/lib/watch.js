@@ -47,7 +47,7 @@ module.exports = function watch(stack, x) {
   for (const app of ['api', 'jobs']) count(`WhatsappFailedLines${cap(app)}`, app, 'WhatsAppFailed', '{ $.event = "whatsapp.refused" || $.event = "whatsapp.not-known" || $.event = "whatsapp.record-failed" }');
   if (s.filesInBoth) count('FilesToRepairLines', 'jobs', 'FilesToRepair', '{ $.event = "files.waiting" && $.count = * }', '$.count');
   if (s.databaseCopy) count('CopyBehindLines', 'task', 'CopyBehindSeconds', '{ $.event = "copy.behind" && $.seconds = * }', '$.seconds');
-  const actNow = s.databaseCopy && copyWatch(stack, x);
+  const copy = s.databaseCopy && copyWatch(stack, x);
 
   // AWS says when it gave up starting a service. A release that went back for another reason has to say so
   // itself, as a figure (README.md); the alarm counts both.
@@ -69,7 +69,11 @@ module.exports = function watch(stack, x) {
     'database-processor': over({ namespace: 'AWS/RDS', metricName: 'CPUUtilization', dimensions: ofDatabase, statistic: 'Average', threshold: 80, period: 5 * MINUTE, for: 3, says: 'The database works at 80 % for 15 minutes' }),
     'database-connections': over({ namespace: 'AWS/RDS', metricName: 'DatabaseConnections', dimensions: ofDatabase, statistic: 'Maximum', threshold: Math.floor(connectionsOf(s.database) * 0.7), period: 5 * MINUTE, for: 2, says: '70 % of the connections that the database allows' }),
     'copy-behind': over({ namespace: own, metricName: 'CopyBehindSeconds', statistic: 'Maximum', threshold: 300, period: 5 * MINUTE, for: 3, says: 'The database copy is 5 minutes behind, or says nothing: scripts/database-copy/ANSWERS.md' }),
-    ...(actNow && { 'copy-act-now': over({ namespace: 'AWS/Events', metricName: 'MatchedEvents', dimensions: [{ name: 'RuleName', value: actNow.ref }], statistic: 'Sum', threshold: 1, period: 15 * MINUTE, for: 1, says: 'ACT NOW: the live database keeps too much for the copy, or for too long. scripts/database-copy/ANSWERS.md, 16' }) }),
+    ...(copy && {
+      'copy-act-now': over({ namespace: 'AWS/Events', metricName: 'MatchedEvents', dimensions: [{ name: 'RuleName', value: copy.actNow.ref }], statistic: 'Sum', threshold: 1, period: 15 * MINUTE, for: 1, says: 'ACT NOW: the live database keeps too much for the copy, or for too long. scripts/database-copy/ANSWERS.md, 16' }),
+      // An hour each, because AWS lets only such an alarm look back over more than a day.
+      'copy-compare': under({ namespace: 'AWS/Events', metricName: 'MatchedEvents', dimensions: [{ name: 'RuleName', value: copy.same.ref }], statistic: 'Sum', threshold: 1, period: 60 * MINUTE, for: 26, says: 'For 26 hours no comparison said that both databases are the same: it said something else, or it did not run. scripts/database-copy/ANSWERS.md, 13' }),
+    }),
     'files-to-repair': over({ namespace: own, metricName: 'FilesToRepair', statistic: 'Minimum', threshold: 1, period: 15 * MINUTE, for: 2, says: 'Files wait for repair for half an hour, or nobody counts them' }),
     'whatsapp-failed': over({ namespace: own, metricName: 'WhatsAppFailed', statistic: 'Sum', threshold: 3, period: 60 * MINUTE, for: 1, says: '3 WhatsApp messages failed in an hour' }),
     'release-went-back': over({ threshold: 1, for: 1, says: 'A release went back, or AWS gave up starting a service', metrics: [

@@ -36,7 +36,7 @@ Only the program `cdk` itself looks for a sign-in. The check takes that away fro
 | `koott-<env>-limit` | the flood limit, in us-east-1; only with `floodLimit` |
 | `koott-<env>-front` | CloudFront |
 | `koott-<env>-front-log` | its log, in us-east-1: AWS takes it nowhere else |
-| `koott-<env>-watch` | the alarms; with `databaseCopy` also the look at the copy every 5 minutes |
+| `koott-<env>-watch` | the alarms; with `databaseCopy` also the look at the copy every 5 minutes and the comparison each night |
 | `koott-<env>-access` | the two roles of a release, and the right to read the reports of the file copy, attached to nobody |
 
 The names of the parts in the code are their identity. A renamed part is replaced: a database with a new name is an empty database.
@@ -98,7 +98,7 @@ None of this has been done, and none of it is part of the check. `cdk` stands fo
 
 - **`namesOn`**: needs both certificates. Making the database, `migrate` and filling it work with it off. Switch it on after that and before anybody signs in: change `settings/<env>.json`, then deploy network, services (`BalancerCertificate`) and front (`FrontCertificate`), in this order. That touches CloudFront's doors to the load balancer, its two listeners and the CloudFronts, and the check fails when it would touch anything else. For some minutes nothing answers. Do it before real clients are there. The doors of both positions have groups of their own, because Amazon's list of CloudFront fits into a group only once; so it works in both directions without asking AWS for more.
 - **`databaseCopyWayOut`**: AWS gives a running database its IPv6 address, and refuses it for a new one. So deploy with it off, and switch it on when the database is there. The database may stop for a short time.
-- **`databaseCopy`**, while the copy of story 2.1 runs: every 5 minutes AWS starts `copy.js status` as a one-off task, always with the image that was released last. Two alarms: `copy-behind` (5 minutes behind, or three looks said nothing, also because they did not start) and `copy-act-now` (exit code 4: the old database holds too much for the copy). Switch it on once `copy.js status` says HEALTHY, and after a first release: while the copy still catches up it writes no line, and the silence would ring. Off before `copy.js open`. It needs:
+- **`databaseCopy`**, while the copy of story 2.1 runs: every 5 minutes AWS starts `copy.js status` as a one-off task, always with the image that was released last, and at 03:30 in India `copy.js compare`. Three alarms: `copy-behind` (5 minutes behind, or three looks said nothing, also because they did not start), `copy-act-now` (exit code 4: the old database holds too much for the copy) and `copy-compare` (for 26 hours no comparison ended with exit code 0: it found a difference, could not compare, or did not run). `copy-compare` rings from the day it is switched on until the first good night. Switch the setting on once `copy.js status` says HEALTHY, and after a first release: while the copy still catches up it writes no line, and the silence would ring. Off before `copy.js open`. It needs:
   - `OLD_DATABASE_URL` stored under `/koott/<env>/task/`: the address of Supabase's **session pooler**, port 5432 (not 6543). It answers over IPv4, and the tasks have no IPv6. Only the one-off task reads that place, never the API, the jobs or the site.
   - `COPY_LOGIN_URL` in the same place: Supabase's **direct** address. The new database itself uses it, for its subscription. That address has only IPv6, so it needs `databaseCopyWayOut`.
   - **to try first, on staging**: whether an RDS server gets out over IPv6 for a subscription at all. If not, Supabase's paid IPv4 add-on is the way, and buying it is the user's decision.
@@ -169,7 +169,8 @@ Only a real account shows these. Each has to be tried on staging first.
 - That ECS names our account (`aws:SourceAccount`) when it takes on the role a task **works** with, as Amazon describes. The roles that **start** a task do not ask for it, because Amazon does not describe it there.
 - That an RDS server gets out over IPv6 for a subscription (see `databaseCopy`).
 - That S3 refuses the prepare role a record that is there already, and a write without `If-None-Match`.
-- That the schedule starts the newest version of the one-off task, and that exit code 4 rings.
+- That the schedule starts the newest version of the one-off task, that exit code 4 rings, and that `copy-compare` goes quiet after a good night and rings after one without a comparison.
+- That the comparison fits into the size of the one-off task (`task` in the settings), with the whole database.
 - That a role from `scripts/bootstrap-database.js` gets past row security without a superuser.
 - That S3 refuses a private file without a link, with a changed link and with an old one.
 - That a large upload that waits 60 seconds gets through, and that koott-b sees the visitor's real address behind two proxies.
