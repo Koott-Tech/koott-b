@@ -1,7 +1,7 @@
 /**
  * Story 9.2: the steps of a release against a made-up place with its own clock
  * (support/releaseWorld.cjs). What matters most is checked in every test's end: never two APIs or two
- * jobs processes, not even while one is still stopping.
+ * jobs processes, and never the API of one version beside the jobs of another, not even while one is still stopping.
  */
 const { run, back, finish, ending } = require('../deploy/release/release');
 const { openTarget, lookOnly, METHODS } = require('../deploy/release/targets');

@@ -1,6 +1,6 @@
 {
   "story": "The work after a paid booking is saved and done once (7.3)",
-  "why": "Meet links, calendar entries, emails and WhatsApp messages of a booking were lost when a program stopped, and two programs could send them twice. Without the change of the database the job that finishes them fails each time it runs.",
+  "why": "Meet links, calendar entries, emails and WhatsApp messages of a booking were lost when a program stopped, and two programs could send them twice. Without the change of the database the job that finishes them fails each time it runs. The jobs of two versions never run together: the old ones do not see the new list of open work, and could send a message twice.",
   "migrations": [
     "0076_session_work"
   ],
@@ -8,6 +8,6 @@
   "backIsSafe": true,
   "after": [
     "Send one booking to a test address: one calendar entry, its link and its emails, each once.",
-    "After going back: the older version does not see work that was still open. Look at the bookings of the last hour without a video link."
+    "After going back: the older version does not see work that was still open. Look at the bookings of the last hour without a video link or without their emails."
   ]
 }

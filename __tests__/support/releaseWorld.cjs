@@ -1,7 +1,7 @@
 /**
  * A made-up place to release into (story 9.2): processes that start, answer, fall over and take time
  * to stop, a clock that jumps, and a log of every call. `world.broken` collects each moment at which
- * two of one kind were there. `world.killAt = n` ends the releasing program at its nth call, before or
+ * two of one kind were there, or the API and the jobs of two versions. `world.killAt = n` ends the releasing program at its nth call, before or
  * after the call had its effect; world.revive() is the next program on the same place.
  */
 const { records } = require('../../deploy/release/record');
@@ -49,6 +49,9 @@ function createWorld({ behave = {}, first = false, stopMs = 4000 } = {}) {
     running: effect(null, async (app) => { const p = present(app).at(-1); return p ? { id: p.id, release: p.release, alive: alive(p), said: alive(p) ? '' : 'exit 1' } : null; }),
     start: effect((app, i) => `start ${app} ${i.id.slice(7)}`, async (app, i, release) => {
       if (present(app).length) w.broken.push(`two of ${app} at ${w.time}`);
+      // The old jobs do not know work that the new API saves, and could send a message twice (7.3).
+      const other = { api: 'jobs', jobs: 'api' }[app];
+      if (other && present(other).some((p) => p.id !== i.id)) w.broken.push(`${app} ${i.id} started beside ${other} of another version`);
       if (app === 'site' && !w.serving('api').length) w.broken.push('a site started while no API answered');
       w.procs.push({ app, id: i.id, release, from: w.time, stopAt: null });
     }),
