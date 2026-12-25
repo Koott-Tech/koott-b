@@ -2,7 +2,12 @@ const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 const googleCalendarService = require('../utils/googleCalendarService');
 const { takesOut, daysBetween } = require('../utils/dayHours');
-const { SYNC_RULES, keptToken } = require('../utils/calendarSyncToken');
+const { SYNC_RULES, keptToken, readBefore } = require('../utils/calendarSyncToken');
+
+/** Only while the calendar is still connected as this run read it. By its time: a token in the filter would stand in the request's address, which logs keep. */
+const sameLogin = ({ google_calendar_credentials: { connected_at: at } }, query) => (at
+  ? query.eq('google_calendar_credentials->>connected_at', at)
+  : query.is('google_calendar_credentials->>connected_at', null).not('google_calendar_credentials', 'is', null));
 
 class CalendarSyncService {
   constructor() {
@@ -58,7 +63,7 @@ class CalendarSyncService {
         if (lastSync && lastSync > fiveMinutesAgo) {
           const minutesSinceSync = Math.floor((now - lastSync) / (60 * 1000));
           skipped.push({
-            psychologist: `${psychologist.first_name} ${psychologist.last_name}`,
+            psychologist: psychologist.id,
             reason: `Synced ${minutesSinceSync} minutes ago`
           });
           return false;
@@ -77,10 +82,10 @@ class CalendarSyncService {
             this.lastSyncTimes.set(psychologist.id, now);
             return { success: true, result };
           } catch (error) {
-            console.error(`❌ Error syncing calendar for ${psychologist.first_name} ${psychologist.last_name}:`, error.message);
+            console.error(`❌ Error syncing calendar for psychologist ${psychologist.id}:`, error.message);
             return { 
               success: false, 
-              psychologist: `${psychologist.first_name} ${psychologist.last_name}`,
+              psychologist: psychologist.id,
               error: error.message,
               needsPerson: Boolean(error.needsPerson)
             };
@@ -156,10 +161,10 @@ class CalendarSyncService {
     
     if (!syncResult.success) {
       // The events that could be read close their hours, whatever is wrong with another
-      if (syncResult.externalEvents?.length) await this.processSyncResult(psychologist, syncResult);
+      if (syncResult.externalEvents?.length || syncResult.forPeople) await this.takeOver(psychologist, syncResult);
       // Handle sync token expiration (410 error) - clear token and retry with full sync
       if (syncResult.error && (syncResult.error.includes('410') || syncResult.error.includes('Sync token'))) {
-        console.warn(`⚠️ Sync token expired for ${psychologist.first_name} ${psychologist.last_name}, clearing token and doing full sync`);
+        console.warn(`⚠️ Sync token expired for psychologist ${psychologist.id}, clearing token and doing full sync`);
         
         // Clear sync token from credentials
         try {
@@ -167,10 +172,10 @@ class CalendarSyncService {
           delete clearedCredentials.syncToken;
           
           // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
-          const { data: clearData, error: clearError, count } = await supabaseAdmin
+          const { data: clearData, error: clearError, count } = await sameLogin(psychologist, supabaseAdmin
             .from('psychologists')
             .update({ google_calendar_credentials: clearedCredentials })
-            .eq('id', psychologist.id)
+            .eq('id', psychologist.id))
             .select('id');
           
           if (clearError) {
@@ -205,7 +210,7 @@ class CalendarSyncService {
         
         // Use retry result
         if (!retryResult.success) {
-          if (retryResult.externalEvents?.length) await this.processSyncResult(psychologist, retryResult);
+          if (retryResult.externalEvents?.length || retryResult.forPeople) await this.takeOver(psychologist, retryResult);
           throw Object.assign(new Error(retryResult.error), { needsPerson: retryResult.needsPerson });
         }
         
@@ -215,7 +220,7 @@ class CalendarSyncService {
       
       // Handle token expiration gracefully
       if (syncResult.error && syncResult.error.includes('expired')) {
-        console.warn('⚠️ Google Calendar sync skipped due to expired tokens for psychologist:', psychologist.email);
+        console.warn('⚠️ Google Calendar sync skipped due to expired tokens for psychologist:', psychologist.id);
         console.warn('💡 Psychologist needs to reconnect Google Calendar in settings');
         return {
           success: true,
@@ -233,22 +238,27 @@ class CalendarSyncService {
   /**
    * Closes the hours the events take, then keeps Google's sync token. Only in that order: Google tells of
    * a change once, so with the token kept first, an hour that could not be closed stayed on sale.
+   * The first time with live jobs on it also marks the calendar as read (closedDaysSince in
+   * utils/calendarSyncToken.js), with or without a token, and also when an event had no times.
+   * Only while the login is still the one this run read: when it was removed or connected anew meanwhile,
+   * nothing is kept, and the next sync does it.
    */
   async takeOver(psychologist, syncResult) {
     const done = await this.processSyncResult(psychologist, syncResult);
-    if (!syncResult.nextSyncToken || done.notSaved) return done;
+    const marks = env.LIVE_JOBS === true && syncResult.recorded && !readBefore(psychologist.google_calendar_credentials);
+    if (done.notSaved || !(syncResult.nextSyncToken || marks)) return done;
+    const now = new Date().toISOString();
     // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
-    const { error } = await supabaseAdmin
+    const { error } = await sameLogin(psychologist, supabaseAdmin
       .from('psychologists')
       .update({
         google_calendar_credentials: {
           ...psychologist.google_calendar_credentials,
-          syncToken: syncResult.nextSyncToken,
-          syncRules: SYNC_RULES,
-          lastSyncAt: new Date().toISOString()
+          ...(syncResult.nextSyncToken && { syncToken: syncResult.nextSyncToken, syncRules: SYNC_RULES, lastSyncAt: now }),
+          ...(marks && { closedDaysSince: now })
         }
       })
-      .eq('id', psychologist.id);
+      .eq('id', psychologist.id));
     if (error) {
       console.error(`❌ Failed to store the sync token for psychologist ${psychologist.id}:`, error.message);
       throw error;
@@ -521,9 +531,9 @@ class CalendarSyncService {
     }
     
     // OPTIMIZATION: Batch update all availability records at once
+    const takeOut = takesOut(psychologist.id, syncResult.externalEvents, psychologist.google_calendar_credentials);
     if (updatesToApply.size > 0) {
       const updatePromises = [];
-      const takeOut = takesOut(psychologist.id, syncResult.externalEvents);
       for (const [availabilityId, updatedSlots] of updatesToApply.entries()) {
         // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
         // Only the hours the events took: one that someone else put into the day meanwhile stays
@@ -540,9 +550,10 @@ class CalendarSyncService {
       
       if (blockedSlots.length > 0) {
         // Summary log only (no verbose details)
-        console.log(`✅ Blocked ${blockedSlots.length} time slot(s) across ${updatesToApply.size} date(s) for ${psychologist.first_name} ${psychologist.last_name}`);
+        console.log(`✅ Blocked ${blockedSlots.length} time slot(s) across ${updatesToApply.size} date(s) for psychologist ${psychologist.id}`);
       }
     }
+    syncResult.recorded = await takeOut.record(); // for takeOver
 
     return {
       psychologistId: psychologist.id,

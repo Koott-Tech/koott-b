@@ -19,6 +19,7 @@ const EXPECTED = [
   'therapist-sheets', // story 5.2
   'whatsapp-record', // story 7.1
   'client-erasure', // story 5.8
+  'closed-day-notices', // parallel AWS story 5.12
 ];
 
 describe('the registry', () => {

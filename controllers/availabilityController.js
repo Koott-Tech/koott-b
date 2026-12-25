@@ -833,7 +833,7 @@ const syncGoogleCalendar = async (req, res) => {
       const eventEndIST = toIST(event.end);
 
       if (!eventStartIST || !eventEndIST) {
-        return { skip: `⚠️ Could not convert event "${event.title}" to IST` };
+        return { skip: `⚠️ Could not convert an event of psychologist ${psychologist_id} to IST` };
       }
 
       const eventDate = eventStartIST.dateStr;
@@ -841,7 +841,7 @@ const syncGoogleCalendar = async (req, res) => {
       const normalizedEventTime = normalizeTimeTo24Hour(eventTime);
 
       if (!normalizedEventTime) {
-        return { skip: `⚠️ Could not normalize event time: ${eventTime} for event ${event.title}` };
+        return { skip: `⚠️ Could not normalize event time ${eventTime} of psychologist ${psychologist_id}` };
       }
 
       // Calculate event duration in minutes from midnight in IST
@@ -964,7 +964,7 @@ const syncGoogleCalendar = async (req, res) => {
 
     // Each changed day written once, without the hours the events took. An hour that someone else put
     // into the day meanwhile stays.
-    const takeOut = takesOut(psychologist_id, syncResult.externalEvents);
+    const takeOut = takesOut(psychologist_id, syncResult.externalEvents, psychologist.google_calendar_credentials);
     for (const row of changedRows.values()) {
       const taken = new Set(row.read.time_slots.filter((slot) => !row.time_slots.includes(slot)));
       try {
@@ -974,6 +974,7 @@ const syncGoogleCalendar = async (req, res) => {
         errors.push({ event: row.date, error: error.message });
       }
     }
+    await takeOut.record();
 
     if (!syncResult.success) {
       return res.status(500).json(

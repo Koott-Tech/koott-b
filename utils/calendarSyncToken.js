@@ -9,4 +9,13 @@ const SYNC_RULES = 2;
 /** The token to go on from, or null: read all. */
 const keptToken = (credentials) => (credentials?.syncRules === SYNC_RULES && credentials.syncToken) || null;
 
-module.exports = { SYNC_RULES, keptToken };
+/**
+ * closedDaysSince: when a sync with live jobs on had first read this calendar whole and written its closed
+ * days down (story 5.12). Until then a day that it closes is quiet (utils/closedDays.js). It does not hang
+ * on Google's token, which may never come. It lies with the login, so connecting again wipes it; code
+ * that saves the login anew takes it along with keptMark.
+ */
+const readBefore = (credentials) => Boolean(credentials?.closedDaysSince);
+const keptMark = (credentials) => (readBefore(credentials) ? { closedDaysSince: credentials.closedDaysSince } : {});
+
+module.exports = { SYNC_RULES, keptToken, readBefore, keptMark };

@@ -210,7 +210,7 @@ function builder(name) {
   q.maybeSingle = () => { st.mode = 'maybe'; return q; };
   q.insert = (payload) => { st.op = 'insert'; st.payload = payload; return q; };
   q.update = (payload) => { st.op = 'update'; st.payload = payload; return q; };
-  q.upsert = (payload, opts = {}) => { st.op = 'upsert'; st.payload = payload; st.onConflict = opts.onConflict || 'id'; return q; };
+  q.upsert = (payload, opts = {}) => { st.op = 'upsert'; st.payload = payload; st.onConflict = opts.onConflict || 'id'; st.leaveExisting = Boolean(opts.ignoreDuplicates); return q; };
   q.delete = () => { st.op = 'delete'; return q; };
   const answer = () => { open += 1; return gate().then(() => new Promise((resolve) => { setImmediate(() => { try { resolve(run(name, st)); } catch (error) { resolve({ data: null, count: null, error: { code: error.code || 'TEST', message: error.message } }); } }); })).finally(() => { open -= 1; }); };
   q.then = (ok, no) => answer().then(ok, no);
@@ -271,8 +271,9 @@ function run(name, st) {
       return { data: null, count: null, error: { code: '23505', message: 'duplicate key value violates unique constraint "commission_history_session_uniq"' } };
     }
     const keys = String(st.onConflict || '').split(',').filter(Boolean);
-    hits = (Array.isArray(st.payload) ? st.payload : [st.payload]).map((item) => {
+    hits = (Array.isArray(st.payload) ? st.payload : [st.payload]).flatMap((item) => {
       const held = st.op === 'upsert' && rows.find((r) => keys.every((k) => String(r[k]) === String(item[k])));
+      if (held && st.leaveExisting) return []; // on conflict do nothing: it is not returned
       if (held) return Object.assign(held, clone(item));
       const row = { id: crypto.randomUUID(), created_at: new Date().toISOString(), ...clone(item) };
       rows.push(row);

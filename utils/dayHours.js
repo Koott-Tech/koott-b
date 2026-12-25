@@ -216,13 +216,20 @@ const UNCHECKED = { calendar_synced: false, calendar_error: 'Hours were opened w
  * copy of its block takes stays: the block hides it, and it is there when the block goes, also when
  * that happens during the sync. A copy that lies on another hour (it was moved, or the block is being
  * saved just now) takes it out, written down as taken out by a block; if that fails the hour stays.
+ *
+ * Both syncs call `record()` when all days are done: it writes down the days that are closed now
+ * (utils/closedDays.js), also when no hour was taken. It never fails, and answers whether it did.
+ * `credentials`: those the calendar was read with.
  */
-function takesOut(psychologistId, events) {
+function takesOut(psychologistId, calendarEvents, credentials) {
+  const events = calendarEvents.map((e) => ({ ...e, start: new Date(e.start).getTime(), end: new Date(e.end).getTime() })); // worked out once
   const calendar = eventsByDay(events);
   const appointments = eventsByDay(events.filter((e) => !e.ownBlock));
-  return (read, taken) => {
+  const changed = [];
+  const record = () => require('./closedDays').recordClosedDays(psychologistId, events, changed, credentials);
+  return Object.assign(async (read, taken) => {
     const goes = (slot) => taken.has(slot) && (!hourOf(slot) || calendar.closes(read.date, hourOf(slot)));
-    return changeDay({ psychologistId, date: read.date, day: read }, async (day) => {
+    const day = await changeDay({ psychologistId, date: read.date, day: read }, async (day) => {
       let out = (day?.time_slots || []).filter(goes);
       const byBlock = out.filter((slot) => hourOf(slot) && !appointments.takes(read.date, hourOf(slot)));
       if (byBlock.length && (await recordSlotChange({ psychologistId, date: read.date, before: byBlock, after: [], source: BY_BLOCK })).error) {
@@ -230,7 +237,9 @@ function takesOut(psychologistId, events) {
       }
       return out.length ? { time_slots: day.time_slots.filter((slot) => !out.includes(slot)) } : null;
     });
-  };
+    if (day.after !== day.before) changed.push({ date: read.date, ...day });
+    return day;
+  }, { record });
 }
 
 /**
@@ -261,4 +270,4 @@ function refused(res, error) {
   return true;
 }
 
-module.exports = { hourOf, hoursOf, tidy, bookedAndBlocked, calendarEvents, eventsByDay, isBlocked, changeDay, keepHidden, hiddenBy, hiddenHours, mayComeBack, UNCHECKED, takesOut, daysBetween, refused };
+module.exports = { hourOf, hoursOf, tidy, bookedAndBlocked, calendarEvents, eventsByDay, ymdAt, isBlocked, changeDay, keepHidden, hiddenBy, hiddenHours, mayComeBack, UNCHECKED, takesOut, daysBetween, refused };

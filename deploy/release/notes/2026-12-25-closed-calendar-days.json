@@ -1,0 +1,12 @@
+{
+  "story": "Therapists are told when their calendar closes a day (5.12)",
+  "why": "When an event in a therapist's Google Calendar closes a whole day, Koott writes that down: the day and a one-way code of the event, never what the event says. The therapist is told from that. Without the change of the database the hours are closed as before, and only the message is missing.",
+  "migrations": [
+    "0091_closed_calendar_days"
+  ],
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "after": [
+    "Enter a whole-day event for a test therapist and wait for the calendar sync: calendar_closed_days has one row for that day."
+  ]
+}

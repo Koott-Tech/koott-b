@@ -21,7 +21,6 @@ const FOLDERS = ['controllers', 'services', 'utils', 'routes', 'jobs', 'middlewa
 const FILES = ['server.js', 'worker.js'];
 /** Not read yet, and why. Take an entry away once its lines are clean. */
 const TO_DO = {
-  'services/calendarSyncService.js': 'its lines change with the calendar sync itself (story 5.12)',
   // Being changed in other work at the same time (story 5.9): read them once that is in.
   'utils/calendarEntry.js': 'other work',
   'services/sessionWork.js': 'other work',

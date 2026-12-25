@@ -4,6 +4,7 @@ const { publicMessage, fail } = require('../utils/envelope');
 const { privateNotesOf } = require('../utils/privateNotes');
 const completion = require('../services/sessionCompletion');
 const { recordSlotBooking } = require('../utils/slotEvents');
+const { keptMark } = require('../utils/calendarSyncToken');
 const { attachPaymentChannel } = require('../utils/paymentChannel');
 const { 
   successResponse, 
@@ -274,6 +275,7 @@ const bookSession = async (req, res) => {
           .from('psychologists')
           .update({
             google_calendar_credentials: {
+              ...keptMark(psychologistDetails.google_calendar_credentials),
               access_token: meetData._refreshedTokens.access_token,
               refresh_token: meetData._refreshedTokens.refresh_token,
               expiry_date: meetData._refreshedTokens.expiry_date

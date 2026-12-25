@@ -104,6 +104,11 @@ const JOBS = Object.freeze([
     () => require('../services/autoTasksService').runAutoTasks(),
     { switch: 'AUTO_TASKS', reportAfter: 3, doc: 'Creates the automatic staff tasks (every 15 minutes)' }),
 
+  // Not at the minutes of calendar-sync, so that it seldom finds an event half written down.
+  job('closed-day-notices', '3-59/5 * * * *',
+    () => require('../services/closedDayNotices').sendClosedDayNotices(),
+    { reportAfter: 3, doc: 'Tells therapists that their Google Calendar closed days, soon after and the evening before, and Operations about sessions booked on them (every 5 minutes)' }),
+
   job('booking-sweeper', '*/2 * * * *',
     async () => {
       // Each on its own: a fault in one does not keep the other from its bookings.

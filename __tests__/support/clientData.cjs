@@ -386,6 +386,8 @@ const NOT_CLIENT = {
   blog_post_categories: 'blog_id category_id position',
   blog_topics: 'id slug label sort_order created_at updated_at',
   blogs: 'id slug title excerpt content structured_content content_images featured_image_url author_id author_name status tags categories read_time_minutes seo_title seo_description focus_keyword meta_keywords canonical_url view_count created_at updated_at published_at author_slug source_url modified_at verified_by_slug is_editors_pick key_points wix_post_id',
+  calendar_closed_days: 'psychologist_id closed_date event_code several repeats first_day last_day ends_on quiet closed_at',
+  calendar_closed_notices: 'id psychologist_id event_code kind about_day first_day last_day until_day session_ids skipped created_at notice_at task_at claimed_by claimed_at sending_at sent_at failed_at', // ids of sessions, no person
   careers: 'id slug title description location employment_type min_experience_years max_experience_years status content created_at updated_at seo_title seo_description published_at source_url team short_description department experience_level application_email application_url is_remote is_featured responsibilities requirements benefits',
   client_erasure_work: 'id client_id kind what tries next_try_at needs_person reason created_at', // ids and file names, until the work is done
   client_erasures: 'client_id user_id erased_by erased_at finished_at', // ids of deleted clients

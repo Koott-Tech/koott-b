@@ -59,6 +59,7 @@ describe('schedules in IST, whatever TZ the server has', () => {
       'calendar-sync': '2026-12-11T10:15:00.000Z', // every 15 minutes
       'auto-tasks': '2026-12-11T10:15:00.000Z', // every 15 minutes
       'slot-lock-cleanup': '2026-12-11T10:10:00.000Z', // every 10 minutes
+      'closed-day-notices': '2026-12-11T10:03:00.000Z', // every 5 minutes, at 3, 8, … (parallel AWS story 5.12)
       'whatsapp-record': '2026-12-11T10:05:00.000Z', // every 5 minutes
       'booking-recovery': '2026-12-11T10:05:00.000Z', // every 5 minutes
       'booking-sweeper': '2026-12-11T10:02:00.000Z', // every 2 minutes

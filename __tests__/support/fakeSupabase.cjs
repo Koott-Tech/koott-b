@@ -36,6 +36,8 @@ const DEFAULTS = {
 // Unique keys the code relies on (from the migrations): an insert that repeats one answers
 // 23505 as Postgres does, so a claim-by-insert guard can be tested.
 const UNIQUE = {
+  notifications: ['id'], // the primary key: a notice with an id of its own is made once (story 5.12)
+  calendar_closed_notices: ['id', 'psychologist_id,event_code,kind,about_day'], // story 5.12: one row per message
   manual_booking_requests: ['request_key'], // 0051_manual_booking_request_key.sql (story 12.1)
   client_packages: ['payment_id'], // 0053_plan_purchases.sql (story 8.2): one plan purchase per payment
   assessment_submissions: ['request_key'], // 0060_assessment_submissions_one_shape.sql (story 5.1)
@@ -250,7 +252,10 @@ function run(name, st) {
 
   if (st.op === 'insert' || st.op === 'upsert') {
     const items = Array.isArray(st.payload) ? st.payload : [st.payload];
-    const clash = st.op === 'insert' && (UNIQUE[name] || []).find((col) => items.some((item) => item[col] != null && t.some((r) => TESTS.eq(r[col], item[col]))));
+    const clash = st.op === 'insert' && (UNIQUE[name] || []).find((key) => {
+      const cols = key.split(',');
+      return items.some((item) => cols.every((col) => item[col] != null) && t.some((r) => cols.every((col) => TESTS.eq(r[col], item[col]))));
+    });
     if (clash) return { data: null, error: { code: '23505', message: `duplicate key value violates unique constraint "${name}_${clash}_key"` }, count: null };
     items.forEach((item) => {
       const keys = String(st.onConflict || 'id').split(',').map((k) => k.trim());

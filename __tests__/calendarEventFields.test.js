@@ -75,7 +75,7 @@ describe('calendar sync asks Google for the fields it reads', () => {
     expect(calls).toHaveLength(1);
     const { fields } = calls[0];
     expect(fields).toBe(
-      'nextSyncToken,nextPageToken,items(id,status,summary,description,location,start,end,updated,hangoutLink,conferenceData,creator/email,extendedProperties/private,source/title,transparency,attendees(self,responseStatus),eventType)',
+      'nextSyncToken,nextPageToken,items(id,status,summary,description,location,start,end,updated,hangoutLink,conferenceData,creator/email,extendedProperties/private,source/title,transparency,attendees(self,responseStatus),eventType,recurringEventId)',
     );
     expect(fields).not.toMatch(/reminders|organizer|recurrence/);
     expect(askedOfPeople(fields)).toEqual([]);

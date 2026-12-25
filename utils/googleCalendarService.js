@@ -18,6 +18,7 @@ const { keptToken } = require('./calendarSyncToken');
  *   transparency, attendees(self,responseStatus)   closesOnlyEnds below. Never an attendee's name,
  *                                              address or comment: those are clients'
  *   eventType                                  isAppointment (publicHoliday.js)
+ *   recurringEventId                           closedDays.js: one that repeats is told about once
  *   nextSyncToken, nextPageToken               incremental sync
  *
  * A field a reader needs must be added here, or it arrives undefined. A name Google does not
@@ -30,6 +31,7 @@ const EVENT_LIST_FIELDS = [
     'id', 'status', 'summary', 'description', 'location', 'start', 'end', 'updated',
     'hangoutLink', 'conferenceData', 'creator/email', 'extendedProperties/private', 'source/title',
     'transparency', 'attendees(self,responseStatus)', 'eventType',
+    'recurringEventId',
   ].join(',')})`,
 ].join(',');
 
@@ -252,6 +254,8 @@ class GoogleCalendarService {
         title: event.summary || 'Busy',
         source: 'google_calendar',
         eventId: event.id,
+        repeats: Boolean(event.recurringEventId),
+        seriesId: event.recurringEventId || null, // the same for all repeats of one event
         hangoutsLink: event.hangoutsLink || null, // Google Meet link
         conferenceData: event.conferenceData || null, // Conference data (includes Meet links)
         location: event.location || null,

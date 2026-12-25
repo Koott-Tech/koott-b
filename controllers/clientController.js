@@ -27,6 +27,7 @@ const { bookedMinutes, getMeetEventDurationMinutes, nextSessionType } = require(
 const { freeNumber, missingNumbers } = require('../utils/packageRefunds');
 const { sessionStart } = require('../utils/sessionCancel');
 const { addDaysYmd, todayIst } = require('../utils/istDate');
+const { keptMark } = require('../utils/calendarSyncToken');
 const userInteractionLogger = require('../utils/userInteractionLogger');
 const { ensureBookableTherapist } = require('../utils/bookableTherapist');
 const { hasExpertise } = require('../utils/expertiseText');
@@ -1186,6 +1187,7 @@ const bookSession = async (req, res) => {
           .from('psychologists')
           .update({
             google_calendar_credentials: {
+              ...keptMark(psychologistDetails.google_calendar_credentials),
               access_token: meetData._refreshedTokens.access_token,
               refresh_token: meetData._refreshedTokens.refresh_token,
               expiry_date: meetData._refreshedTokens.expiry_date
@@ -4121,6 +4123,7 @@ const bookSessionWithCredit = async (req, res) => {
           .from('psychologists')
           .update({
             google_calendar_credentials: {
+              ...keptMark(psychologistDetails.google_calendar_credentials),
               access_token: meetData._refreshedTokens.access_token,
               refresh_token: meetData._refreshedTokens.refresh_token,
               expiry_date: meetData._refreshedTokens.expiry_date
