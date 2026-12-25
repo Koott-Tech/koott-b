@@ -53,7 +53,9 @@ const writeReport = ({ message, ...parts }) => [
 ].filter(Boolean).join('\n\n');
 
 const linesOf = (text) => str(text).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-const LINE = /^-\s*\[(.*?)\]:\s*(\S.*)$/;
+// (?=.*$) looks once whether the rest is one line. Without it each `]:` of a long text with a line
+// separator (U+2028) in it read on to that separator: 0.9 s at 40,000 characters (story 5.9).
+const LINE = /^-\s*\[(?=.*$)(.*?)\]:\s*(\S.*)$/;
 const attachmentsOf = (parts) => linesOf(parts.attachments).map((l) => LINE.exec(l)).filter(Boolean)
   .map(([, filename, url]) => ({ filename, url: url.trim() }));
 
