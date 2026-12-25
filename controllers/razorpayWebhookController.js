@@ -32,6 +32,7 @@ const { escapeHtml } = require('../utils/escapeHtml');
  * 
  * Webhook events we handle:
  * - payment.captured: Payment successful, create session
+ * - order.paid: the same payment once more; handled the same way, once
  * - payment.failed: one attempt failed; recorded only, the order stays open for retry
  * 
  * @param {Object} req - Express request
@@ -117,8 +118,8 @@ const handleRazorpayWebhook = async (req, res) => {
     });
 
     // Handle different event types
-    if (event === 'payment.captured') {
-      return await handlePaymentCaptured(payload, eventId, res);
+    if (event === 'payment.captured' || (event === 'order.paid' && payload?.payment?.entity?.status === 'captured')) {
+      return await handlePaymentCaptured(payload, eventId, res, event);
     } else if (event === 'payment.failed') {
       return await handlePaymentFailed(payload, eventId, res);
     } else if (event === 'payment.refunded' && !payload?.refund?.entity) {
@@ -384,7 +385,8 @@ const processPaymentCapturedUnlocked = async (payload, eventId, skipSignatureChe
       console.error('❌ Payment data missing in webhook payload');
       return {
         success: false,
-        message: 'Payment data missing'
+        message: 'Payment data missing',
+        noRow: true
       };
     }
 
@@ -402,10 +404,11 @@ const processPaymentCapturedUnlocked = async (payload, eventId, skipSignatureChe
     });
 
     if (!orderId || !paymentId) {
-      console.error('❌ Missing order_id or payment_id');
+      console.log('ℹ️ Missing order_id or payment_id');
       return {
         success: false,
-        message: 'Missing order_id or payment_id'
+        message: 'Missing order_id or payment_id',
+        noRow: true
       };
     }
 
@@ -455,13 +458,15 @@ const processPaymentCapturedUnlocked = async (payload, eventId, skipSignatureChe
     }
 
     // Get payment record by order ID (always exists)
-    const { data: paymentRecord } = await paymentRecordLookup;
+    const { data: paymentRecord, error: paymentRecordError } = await paymentRecordLookup;
+    if (paymentRecordError) throw paymentRecordError; // not the same as no row
 
     if (!paymentRecord) {
-      console.error('❌ Payment record not found for order:', orderId);
+      console.log('ℹ️ No payment here for order:', orderId);
       return {
         success: false,
-        message: 'Payment record not found'
+        message: 'Payment record not found',
+        noRow: true
       };
     }
 
@@ -772,18 +777,19 @@ const processPaymentCapturedUnlocked = async (payload, eventId, skipSignatureChe
  * @param {string} eventId - Event ID for logging
  * @param {Object} res - Express response
  */
-const handlePaymentCaptured = async (payload, eventId, res) => {
+const handlePaymentCaptured = async (payload, eventId, res, event = 'payment.captured') => {
   const result = await processPaymentCaptured(payload, eventId, false);
+  // Of another site on the same Razorpay account, or its row is still to come
+  if (result.noRow) return res.status(200).json(await require('../services/unknownPayments').noticeWithoutRow(event, payload));
+  return res.status(isSettled(result) ? 200 : 500).json(result);
+};
 
+/** Is nothing left to do for this payment by a repeated notice? */
+const isSettled = (result) =>
   // A refunded "paid after the time was taken" is finished, one without an answer yet is settled
   // by the refund-check job, and one that staff closed or have a task for is theirs; a 500 would
   // make Razorpay retry.
-  if (result.success || result.closed || (result.error === 'SLOT_ALREADY_BOOKED' && (result.refunded || result.refundUnknown))) {
-    return res.status(200).json(result);
-  } else {
-    return res.status(500).json(result);
-  }
-};
+  Boolean(result.success || result.closed || (result.error === 'SLOT_ALREADY_BOOKED' && (result.refunded || result.refundUnknown)));
 
 /**
  * Handle payment.refunded event
@@ -1083,6 +1089,7 @@ const handleLegacyPayment = async (paymentRecord, paymentId, amount, res) => {
 module.exports = {
   handleRazorpayWebhook,
   processPaymentCaptured, // Export for manual triggers
+  isSettled,
   refundTakenSlot,
   finishTakenSlot,
   takenSlotRequest,

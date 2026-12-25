@@ -30,6 +30,7 @@ const DEFAULTS = {
   assessment_submissions: { email_attempts: 0, email_error: null, emailed_at: null, email_sent_to: [] }, // 0060
   tasks: { updated_at: new Date(0).toISOString() }, // 0006: now(), here one that is told apart from a later one
   phone_verifications: { attempts: 0, verified_at: null }, // 0009
+  get unknown_payments() { const now = new Date().toISOString(); return { first_seen_at: now, last_seen_at: now, ended_at: null, ended: null }; }, // 0090
 };
 
 // Unique keys the code relies on (from the migrations): an insert that repeats one answers

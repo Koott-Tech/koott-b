@@ -361,6 +361,12 @@ const MIXED = {
     find: 'the client\'s sessions',
     how: 'Holds a session\'s number only. A session that stands in a therapist\'s Google Sheet is marked, and its row there is written again without the person.',
   },
+  unknown_payments: {
+    change: '',
+    rest: 'razorpay_payment_id razorpay_order_id amount_paise paid_at is_ours first_seen_at last_seen_at ended_at ended',
+    find: 'Razorpay\'s order number, the same as on the client\'s payment',
+    how: 'Nothing changes: Razorpay\'s numbers, the amount and the times, which stay in payments too. No name, address, phone or note is ever written there.',
+  },
   job_applications: {
     change: '',
     rest: 'id career_id career_title name email phone resume_url linkedin_url cover_note stage notes created_at updated_at interview_at interviewer',

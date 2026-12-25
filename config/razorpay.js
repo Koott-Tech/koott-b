@@ -119,6 +119,12 @@ const getRazorpayInstance = () => {
   });
 };
 
+// The receipt on an order of koott-b, and of the old system, which makes it in the same way. The one
+// Razorpay account is also used by the public Wix site and by payment links: their orders have another
+// receipt or none. Any payment can have an order number, so that alone proves nothing.
+// Until February 2026 the old system's receipts ended in up to nine letters and digits.
+const OUR_RECEIPT = /^TXN_\d{13}_(?:[0-9a-f]{16}|[0-9a-z]{1,9})$/;
+
 // Generate transaction ID (receipt ID for Razorpay)
 const generateTransactionId = () => {
   // Use cryptographically secure randomness
@@ -170,6 +176,7 @@ module.exports = {
   getRazorpayConfig,
   getRazorpayInstance,
   generateTransactionId,
+  OUR_RECEIPT,
   verifyPaymentSignature,
   verifyWebhookSignature
 };

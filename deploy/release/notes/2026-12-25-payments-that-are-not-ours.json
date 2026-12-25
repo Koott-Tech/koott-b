@@ -1,0 +1,16 @@
+{
+  "story": "Razorpay's notices about payments that are not of this website (7.3)",
+  "why": "Koott has one Razorpay account for several sites, and Razorpay sends every notice to every webhook. koott-b answered 500 to payments it does not know; Razorpay repeats those for 24 hours and then switches the webhook off, for our payments too. Now a payment that is not ours gets 200 and a line in the log. One that may be ours is kept, the job booking-recovery looks again until its order is there, and after 2 hours (a day, when Razorpay does not say whose it is) Finance gets one task. Without the change of the database only a payment that may be ours still gets 500.",
+  "migrations": [
+    "0090_unknown_payments"
+  ],
+  "swap": "may run side by side",
+  "backIsSafe": false,
+  "backWhy": "The older version answers 500 to every payment of another site again, so Razorpay can switch the webhook off within a day. It also looks at nothing in unknown_payments. Before going back: look up each open line there (ended_at is null) in Razorpay and book it or send it back by hand. After it: look at the webhook in Razorpay's dashboard each day.",
+  "decides": "the founder",
+  "after": [
+    "Only for the move to AWS: switch the webhook of the new address on at the opening, not before. While the copy holds the tables closed, a payment whose row is here gets 500.",
+    "In the log, a payment made on the other site gives one line razorpay.not-ours, and Razorpay's dashboard shows 200 for that notice.",
+    "select * from unknown_payments where ended_at is null: empty, or each line younger than a day."
+  ]
+}

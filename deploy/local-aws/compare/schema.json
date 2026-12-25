@@ -15904,6 +15904,114 @@
    "triggers": null,
    "rls": true
   },
+  "unknown_payments": {
+   "kind": "r",
+   "columns": [
+    {
+     "name": "razorpay_payment_id",
+     "type": "text",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "razorpay_order_id",
+     "type": "text",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "amount_paise",
+     "type": "bigint",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "paid_at",
+     "type": "timestamp with time zone",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "is_ours",
+     "type": "boolean",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "first_seen_at",
+     "type": "timestamp with time zone",
+     "notNull": true,
+     "default": "now()",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "last_seen_at",
+     "type": "timestamp with time zone",
+     "notNull": true,
+     "default": "now()",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "ended_at",
+     "type": "timestamp with time zone",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "ended",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    }
+   ],
+   "constraints": [
+    {
+     "name": "unknown_payments_check",
+     "type": "c",
+     "def": "CHECK (((ended IS NULL) = (ended_at IS NULL)))"
+    },
+    {
+     "name": "unknown_payments_ended_check",
+     "type": "c",
+     "def": "CHECK ((ended = ANY (ARRAY['handled'::text, 'foreign'::text, 'sent back'::text, 'told'::text])))"
+    },
+    {
+     "name": "unknown_payments_pkey",
+     "type": "p",
+     "def": "PRIMARY KEY (razorpay_payment_id)"
+    }
+   ],
+   "unique": [
+    "CREATE UNIQUE INDEX unknown_payments_pkey ON public.unknown_payments USING btree (razorpay_payment_id)"
+   ],
+   "triggers": null,
+   "rls": true
+  },
   "user_sessions": {
    "kind": "r",
    "columns": [
@@ -16636,7 +16744,7 @@
   },
   {
    "name": "claim_therapist_time",
-   "args": "p_therapist uuid, p_from date, p_to date, p_session_statuses text[], p_lock_statuses text[], p_now timestamp with time zone, p_seen text[], p_write jsonb",
+   "args": "p_therapist uuid, p_from date, p_to date, p_session_statuses text[], p_lock_statuses text[], p_now timestamp with time zone, p_seen text[], p_write jsonb, p_work jsonb",
    "returns": "jsonb",
    "definer": false,
    "config": [
@@ -16646,7 +16754,7 @@
   },
   {
    "name": "claim_therapist_time",
-   "args": "p_therapist uuid, p_from date, p_to date, p_session_statuses text[], p_lock_statuses text[], p_now timestamp with time zone, p_seen text[], p_write jsonb, p_work jsonb",
+   "args": "p_therapist uuid, p_from date, p_to date, p_session_statuses text[], p_lock_statuses text[], p_now timestamp with time zone, p_seen text[], p_write jsonb",
    "returns": "jsonb",
    "definer": false,
    "config": [
