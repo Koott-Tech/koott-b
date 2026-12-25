@@ -113,7 +113,7 @@ const daysFrom = (first, last) => { const all = []; for (let d = first; d <= las
  */
 function google() {
   const calendars = new Map(); // access token → { events: Map(id → event), problem, noToken, meanwhile }
-  const world = { shift: 0, asked: 0 };
+  const world = { shift: 0, asked: 0, goneOn: 0, refused: 0 };
   const now = () => Date.now() + world.shift;
   const of = (who) => { if (!calendars.has(who)) calendars.set(who, { events: new Map(), problem: null }); return calendars.get(who); };
   const pick = (event, fields) => Object.fromEntries(Object.entries(event).filter(([k]) => fields.has(k)).map(([k, v]) => {
@@ -136,6 +136,11 @@ function google() {
     if (problem === 410) calendar.problem = null; // the others stay: Google's library asks again by itself
     await calendar.meanwhile?.();
     if (problem === 410 && q.get('syncToken')) return [410, { error: { code: 410, message: 'Sync token is no longer valid, a full sync is required.' } }];
+    // Google's own rule (events.list, "syncToken"): these may not go along with a token.
+    if (q.get('syncToken')) {
+      world.goneOn += 1;
+      if (['orderBy', 'timeMin', 'timeMax', 'q', 'updatedMin'].some((k) => q.has(k))) { world.refused += 1; return [400, { error: { code: 400, message: 'Bad Request' } }]; }
+    }
     if (problem && problem !== 410) return [problem, { error: { code: problem, message: 'Google says no' } }];
     const fields = new Map([...q.get('fields').match(/items\((.*)\)$/)[1].matchAll(/([a-zA-Z]+)(?:\/\w+|\(([^)]*)\))?/g)].map((m) => [m[1], m[2] || '']));
     const start = (e) => Date.parse(e.start?.dateTime || `${e.start?.date}T00:00:00+05:30`);
@@ -665,6 +670,8 @@ async function prove(s, db, { mail, calendar, container, parts }) {
     db.on('error', () => {});
     await db.connect();
     await prove(s, db, { mail, calendar, container: `${run.name}-db-1`, parts: asked.length ? asked : PARTS });
+    // koott-b reads all after a refusal, so a refused request would show nowhere else.
+    if (calendar.world.goneOn) is(calendar.world.refused, 0, `Google took all ${calendar.world.goneOn} requests that went on from a token`);
     const tried = fs.existsSync(outside) ? fs.readFileSync(outside, 'utf8') : '';
     is(tried, '', 'no process tried to reach anything outside this Mac');
   } catch (err) {
