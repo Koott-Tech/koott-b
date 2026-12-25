@@ -14,6 +14,7 @@ const eventPage = { slug: 'made-up-event', content: { cms_data: { sessionJoinUrl
 const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
 
 const booking = { id: 'made-up-session', payment_id: 'made-up-payment', status: 'cancelled', notified_at: null };
+const work = { id: 'made-up-work', session_id: booking.id, kind: 'booked', steps: {} }; // what is left to do for it
 
 async function answer(req, res) {
   const path = req.url.replace(/^\/rest\/v1/, '').split('?')[0];
@@ -29,8 +30,10 @@ async function answer(req, res) {
   if (path === '/rpc/analytics_claim_outbox') await wait(8000); // the running job
   if (path === '/leads' && req.method === 'GET') await wait(4000); // work after an answer
   if (path === '/event_pages') body = [eventPage];
+  if (req.socket.localPort === 3001 && path === '/session_work') body = [work];
+  if (req.socket.localPort === 3001 && path.startsWith('/rpc/')) body = path === '/rpc/take_session_work' ? { ok: true, work: [work] } : true;
   if (req.socket.localPort === 3001 && req.method === 'GET') {
-    if (path === '/sessions' && /[?&]id=eq\./.test(req.url)) await wait(3000); // the first step after the job
+    if (path === '/sessions' && /[?&]id=eq\./.test(req.url)) await wait(3000); // the booking's first step
     if (path === '/sessions') body = [booking];
     if (path === '/payments') body = [{ id: booking.payment_id }];
   }

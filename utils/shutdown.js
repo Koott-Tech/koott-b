@@ -9,6 +9,8 @@
  *
  *   exitWhenIdle({ code: 0, limitMs });        // worker.js, once its jobs are done; --run too
  *
+ *   askToStop(); stopAsked()                   // long work asks this before it takes up the next piece
+ *
  * The API, on the first signal (later ones change nothing):
  *   1. the listener closes at once, so a new connection is refused and traffic moves away;
  *   2. connections with no request on them are closed;
@@ -28,7 +30,14 @@ const logger = require('./logger');
 
 const SHUTDOWN_GRACE_MS = 25 * 1000;
 
-/** Exit with `code` once the event loop has nothing left, or with `limitCode` after limitMs. */
+let asked = false;
+const askToStop = () => { asked = true; };
+const stopAsked = () => asked;
+
+/**
+ * Exit with `code` once the event loop has nothing left, or with `limitCode` after limitMs. `code` may
+ * be a function, asked at the end.
+ */
 function exitWhenIdle({ code = 0, limitCode = code, limitMs = SHUTDOWN_GRACE_MS, log = logger, proc = process } = {}) {
   const from = Date.now();
   const timer = setTimeout(() => {
@@ -38,7 +47,7 @@ function exitWhenIdle({ code = 0, limitCode = code, limitMs = SHUTDOWN_GRACE_MS,
   timer.unref(); // it must not itself keep the process alive
   proc.once('beforeExit', () => {
     log.info({ event: 'shutdown.done', ms: Date.now() - from }, 'Stopped: nothing left to do');
-    proc.exit(code);
+    proc.exit(typeof code === 'function' ? code() : code);
   });
 }
 
@@ -74,6 +83,7 @@ function createShutdown({ graceMs = SHUTDOWN_GRACE_MS, log = logger, proc = proc
   function stop(signal) {
     if (stopping) return;
     stopping = true;
+    askToStop();
     log.info({ event: 'api.stop', signal, inFlight: answers.size }, `API stopping (${signal})`);
     exitWhenIdle({ limitMs: graceMs, log, proc });
     if (!server) return;
@@ -92,4 +102,4 @@ function createShutdown({ graceMs = SHUTDOWN_GRACE_MS, log = logger, proc = proc
   return { watch, stop, onSignals, stopping: () => stopping };
 }
 
-module.exports = { createShutdown, exitWhenIdle, SHUTDOWN_GRACE_MS };
+module.exports = { createShutdown, exitWhenIdle, askToStop, stopAsked, SHUTDOWN_GRACE_MS };

@@ -10,7 +10,6 @@
  * - Handles race conditions gracefully
  */
 
-const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 const { recordSlotBooking } = require('../utils/slotEvents');
 const { assertClientPackageHasAvailableSlot, ensureClientPackageRecord, deriveSessionCount } = require('./packageService');
@@ -21,7 +20,13 @@ const { bookedMinutes } = require('../utils/sessionMeetDuration');
 const { claimTime, minutesOf, PACKAGE_REFUNDED } = require('../utils/bookingGuard');
 const { ACTIVE_SESSION_STATUSES } = require('../utils/sessionSlots');
 const { istWallTime } = require('../utils/istDate');
+const { eventIdOf } = require('../utils/calendarEventId');
+const { withWork, openWork, endOf, isBegun, NOTHING_SAVED, LEASE_S } = require('./sessionWork');
+const { stopAsked } = require('../utils/shutdown');
 const emailService = require('../utils/emailService');
+const emailDownTask = require('./emailDownTask');
+const { tellNotDone, tellNotKnown } = require('./bookingEmailTask');
+const logger = require('../utils/logger');
 const userInteractionLogger = require('../utils/userInteractionLogger');
 const {
   buildKoottSessionDescription,
@@ -50,6 +55,8 @@ const {
  *     `place` { group, total }: also only while that purchase has a session left (code
  *     NO_PLACE) and its payment did not go back (code PACKAGE_REFUNDED). `record`: a session that already happened is noted without the guard;
  *   - `booked_by` (story 5.3): who booked it. The client, unless `bookedBy` says 'staff';
+ *   - `work` (story 7.3): what follows the booking ({ kind: 'booked' }), saved with the session in one
+ *     step, so that a stop loses none of it (services/sessionWork.js);
  *   - the retry without session_mode / session_place: a database before migration 0033 answers
  *     42703 for those columns, and the row is written again without them (only when the row has
  *     one of them), so a booking never fails over the answer to one screen;
@@ -69,10 +76,11 @@ const {
  * @param {{group:string,total:number}} [options.place]  the purchase it takes a session of
  * @param {boolean} [options.record]      staff noting something that already happened
  * @param {string} [options.bookedBy='website']  'staff' when they booked it (Book next)
+ * @param {{kind:string}} [options.work]  what follows the booking
  * @param {string} [options.source]       which path is writing (for the log line only)
  * @returns {Promise<{ data: Object|null, error: Object|null, uniqueViolation: boolean }>}
  */
-async function insertSessionRow(row, { paidBy = null, select = '*', source = 'session insert', ignoreClientId = null, place = null, record = false, bookedBy = 'website' } = {}) {
+async function insertSessionRow(row, { paidBy = null, select = '*', source = 'session insert', ignoreClientId = null, place = null, record = false, bookedBy = 'website', work = null } = {}) {
   const past = () => istWallTime(row.scheduled_date, row.scheduled_time) < new Date();
   const guarded = row.psychologist_id && row.scheduled_date && row.scheduled_time
     && ACTIVE_SESSION_STATUSES.includes(row.status) && !(record && past());
@@ -86,6 +94,7 @@ async function insertSessionRow(row, { paidBy = null, select = '*', source = 'se
         minutes: await minutesOf(values),
         ignore: (b) => Boolean(ignoreClientId) && b.source === 'checkout_hold' && b.clientId === ignoreClientId,
         write: { table: 'sessions', row: values, ...(place || {}) },
+        work,
       });
       if (claim.ok) return { data: claim.row, error: null };
       return {
@@ -381,6 +390,7 @@ const createSessionFromSlotLock = async (slotLock, { paidAt = null, razorpayPaym
       paidBy: paymentRecord,
       source: 'createSessionFromSlotLock',
       ignoreClientId: slotLock.client_id,
+      work: { kind: 'booked' },
     });
 
     if (!sessionError && session) {
@@ -532,12 +542,12 @@ const createSessionFromSlotLock = async (slotLock, { paidAt = null, razorpayPaym
  * request so the client sees "booked" at once.
  *
  * - Up to CONCURRENCY bookings at a time (one slow Google call doesn't hold the rest).
- * - Each step writes its marker on the session (google_meet_link, email_sent_at,
- *   whatsapp_sent_at) and is skipped when the marker is already there, so a retry, or
- *   the sweeper below picking a booking up again, never sends anything twice.
- * - notified_at is set when a booking's work is finished. The sweeper
- *   (sweepUnfinishedBookings) re-queues recent website bookings without it, so work lost
- *   to a restart or a crash still happens.
+ * - The work is a line in session_work, written with the session. One program at a time has it
+ *   (services/sessionWork.js): this queue, the worker's sweeper or a one-off run.
+ * - Nothing is made twice by a retry: the calendar event has an id of its own, each email is noted
+ *   before it leaves, and each WhatsApp message has its line in 7.1's record.
+ * - The line stays open until all is done, or the session's time has come. The sweeper
+ *   (sweepUnfinishedBookings) goes on with what a stop or a fault left open.
  */
 const CONCURRENCY = 3;
 class MeetLinkCreationQueue {
@@ -551,7 +561,7 @@ class MeetLinkCreationQueue {
 
   /**
    * Add job to queue
-   * @param {Object} jobData - Job data
+   * @param {Object} jobData - Job data; `once`: a try that fails is not repeated here
    */
   async enqueue(jobData) {
     const id = jobData?.session?.id;
@@ -582,17 +592,26 @@ class MeetLinkCreationQueue {
 
   async runJob(job) {
     try {
-      await this.processJob(job);
+      const outcome = await this.processJob(job);
       if (job.session?.id) this.inFlight.delete(job.session.id);
-      job.resolve();
+      job.resolve(outcome);
     } catch (error) {
-      if (job.retries < this.maxRetries) {
+      if (error?.code === 'WORK_LOST') {
+        this.inFlight.delete(job.session?.id);
+        job.resolve('busy');
+      } else if (job.retries < this.maxRetries && !job.once && !stopAsked()) {
         job.retries++;
         console.log(`⚠️ After-booking work failed for session ${job.session?.id}, retrying (${job.retries}/${this.maxRetries}):`, error?.message || error);
         setTimeout(() => { this.queue.push(job); this.processQueue(); }, this.retryDelay * job.retries);
       } else {
-        // Left for the sweeper (notified_at is still empty).
-        console.error('❌ After-booking work failed after retries; the sweeper will try again:', error?.message || error);
+        // The emails wait for the link: this program sends them itself when that time is over, should
+        // no sweeper run. After a stop the sweeper does.
+        if (error?.holdUntil && !job.once && !stopAsked()) {
+          setTimeout(() => this.enqueue({ slotLock: job.slotLock, session: job.session, paymentRecord: job.paymentRecord })
+            .catch(() => {}), Math.max(error.holdUntil - Date.now(), 0) + 1000).unref?.();
+        }
+        // Left for the sweeper (its line in session_work is still open).
+        console.error('❌ After-booking work failed; the sweeper will try again:', job.session?.id, error?.message || error);
         if (job.session?.id) this.inFlight.delete(job.session.id);
         job.reject(error);
       }
@@ -602,27 +621,63 @@ class MeetLinkCreationQueue {
   /**
    * Process a single job
    * @param {Object} job - Job to process
+   * @returns {Promise<string>} 'done', 'finished' (by somebody else) or 'busy' (somebody else has it)
    */
   async processJob(job) {
-    const { slotLock, session, paymentRecord } = job;
+    const out = await withWork(job.session.id, (hold) => this.doWork(job, hold));
+    if (out.done) return 'done';
+    if (out.reason !== 'none') return out.reason;
+    // Booked on a database without migration 0076.
+    await this.doWork(job, NOTHING_SAVED);
+    return 'done';
+  }
 
-    // What is already done for this booking (a retry or the sweeper may be here again).
-    const { data: state } = await supabaseAdmin
+  async doWork(job, hold) {
+    const { session, paymentRecord } = job;
+
+    // What is already done for this booking (a retry or the sweeper may be here again), and when and
+    // with whom it is now.
+    const { data: state, error: stateError } = await supabaseAdmin
       .from('sessions')
-      .select('status, google_meet_link, google_calendar_event_id, email_sent_at, email_error, whatsapp_sent_at, notified_at')
+      .select('status, client_id, psychologist_id, scheduled_date, scheduled_time, google_meet_link, google_calendar_event_id, email_sent_at, email_error, whatsapp_sent_at, whatsapp_error, notified_at')
       .eq('id', session.id)
       .maybeSingle();
-    if (!state) return; // session deleted
-    if (state.notified_at) return; // finished earlier
-    if (['cancelled', 'canceled', 'refunded'].includes(String(state.status || '').toLowerCase())) {
+    if (stateError) throw stateError;
+    if (!state) return hold.end('gone');
+    if (state.notified_at) return hold.end('done'); // finished earlier
+    if (OVER.includes(String(state.status || '').toLowerCase())) {
       await markSession(session.id, { notified_at: new Date().toISOString() });
-      return;
+      return hold.end('cancelled');
     }
+    const { client_id, psychologist_id, scheduled_date, scheduled_time } = state;
+    const slotLock = { ...job.slotLock, client_id, psychologist_id, scheduled_date, scheduled_time };
+    const start = istWallTime(scheduled_date, scheduled_time);
 
-    // Which copies of the booking email are still to go. The job knows it too, for a try that
-    // follows one whose mark could not be written.
-    const copies = { ...copiesOf(state), ...job.copies };
+    // Which copies of the booking email are still to go. What the database says counts; the job's own
+    // memory only for a copy this job itself began, when the note of how that ended was not written.
+    const step = (who) => `email:${who}`;
+    const noted = Object.fromEntries(COPIES.map((who) => [who, hold.line.steps[step(who)]]).filter(([, how]) => how));
+    const own = COPIES.filter((who) => job.copies?.[who] && (!noted[who] || noted[who] === job.began?.[who]));
+    const stopped = COPIES.filter((who) => isBegun(noted[who]) && !own.includes(who));
+    if (stopped.length) {
+      // A program stopped while these were going out. Staff first: noted, nobody would ask again.
+      await tellNotKnown(session.id, stopped);
+      for (const who of stopped) { await hold.note(step(who), NOT_KNOWN); noted[who] = NOT_KNOWN; }
+    }
+    const copies = { ...copiesOf(state), ...noted };
+    for (const who of own) {
+      copies[who] = job.copies[who];
+      if (isBegun(noted[who]) && copies[who] !== TO_SEND) await hold.note(step(who), copies[who]);
+    }
     const owed = COPIES.filter((who) => copies[who] === TO_SEND);
+    // Noted in the work, and stopped before the session said so.
+    if (Object.keys(noted).length && !(await markSession(session.id, marksOf(copies, state)))) throw new Error('The session could not be marked');
+    if (start <= new Date()) {
+      logger.warn({ event: 'booking-work.past', session: session.id }, 'The session has begun before its link and messages were done');
+      const missing = missingAtStart(copies, state);
+      if (missing.length) await tellNotDone(session.id, missing);
+      return hold.end('past');
+    }
 
     // Client and psychologist details for Meet link, emails, and WhatsApp (together)
     const [{ data: clientDetails, error: clientError }, { data: psychologistDetails, error: psychologistError }] = await Promise.all([
@@ -706,6 +761,7 @@ class MeetLinkCreationQueue {
     const DISABLE_AUTO_GOOGLE_MEET_ON_BOOKING = false;
     let meetLink = state.google_meet_link || null;
     let meetEventId = state.google_calendar_event_id || null;
+    let linkMayCome = false; // no link yet, but a later try may well give one
 
     // Create Google Meet link
     // Handle client name: prefer child_name, but skip if it's "Pending" or empty
@@ -729,7 +785,8 @@ class MeetLinkCreationQueue {
       startTime: slotLock.scheduled_time,
       endTime: endTime,
       clientEmail: clientEmail || null,
-      psychologistEmail: psychologistDetails.email || null
+      psychologistEmail: psychologistDetails.email || null,
+      eventId: eventIdOf({ ...slotLock, id: session.id })
     };
 
     // Get psychologist OAuth tokens if available
@@ -751,12 +808,14 @@ class MeetLinkCreationQueue {
     } else if (meetLink) {
       // Made on an earlier attempt: never a second calendar event.
     } else {
+      await hold.check();
       const meetResult = await meetLinkService.generateSessionMeetLink(meetSessionData, userAuth);
+      linkMayCome = !meetResult.meetLink && Boolean(meetResult.unclear || (meetResult.success && meetResult.eventId));
 
       if (meetResult.success && meetResult.meetLink) {
         meetLink = meetResult.meetLink;
         meetEventId = meetResult.eventId || null;
-        const { error: updateError } = await supabaseAdmin
+        const { data: saved, error: updateError } = await supabaseAdmin
           .from('sessions')
           .update({ 
             google_meet_link: meetResult.meetLink,
@@ -764,8 +823,16 @@ class MeetLinkCreationQueue {
             google_meet_start_url: meetResult.meetLink,
             google_calendar_event_id: meetResult.eventId || null
           })
-          .eq('id', session.id);
+          .eq('id', session.id)
+          .eq('psychologist_id', psychologist_id).eq('scheduled_date', scheduled_date).eq('scheduled_time', scheduled_time)
+          .not('status', 'in', `(${OVER.join(',')})`)
+          .select('id');
         
+        if (!updateError && !saved?.length) {
+          // Moved or cancelled while Google made it: this event is not the session's.
+          if (meetResult.eventId) await meetLinkService.deleteCalendarEvent(meetResult.eventId, userAuth);
+          throw new Error('The session was changed while its Meet link was made');
+        }
         if (updateError) {
           console.error('❌ Error updating session with meet link:', updateError);
           throw new Error(`Failed to update session with meet link: ${updateError.message}`);
@@ -803,6 +870,15 @@ class MeetLinkCreationQueue {
         });
         // Don't throw - fallback link is acceptable
       }
+    }
+
+    // No message goes out without the link while it can still be made. After HOLD_MAIL_MS, or an hour
+    // before the session, a client who paid hears by email that the booking stands; WhatsApp, which
+    // carries the link, goes on waiting.
+    const holdUntil = Math.min(Date.parse(hold.line.created_at) + HOLD_MAIL_MS, start.getTime() - SOON_MS);
+    if (linkMayCome && Date.now() < holdUntil) {
+      await markSession(session.id, { whatsapp_error: WAITING, ...(owed.length ? { email_error: marksOf(copies, state).email_error } : {}) });
+      throw Object.assign(new Error('No Meet link yet (Google Calendar)'), { holdUntil });
     }
 
     // Generate receipt before sending emails (only needed for the emails)
@@ -873,45 +949,52 @@ class MeetLinkCreationQueue {
         clientTimeZone,
         clientPhone: clientDetails.phone_number || null,
         sendOnly: owed,
-        own: 'if that is within two days of the booking'
+        own: 'if that is before the session',
+        begin: async (who) => {
+          const mine = await hold.begin(step(who));
+          if (mine) job.began = { ...job.began, [who]: hold.line.steps[step(who)] };
+          return mine;
+        },
+        ended: async (who, how) => {
+          copies[who] = how;
+          job.copies = { ...job.copies, [who]: how };
+          // Staff hear of an unclear one from the task about the mail server; that is written first.
+          if (how === NOT_KNOWN) await emailDownTask.settled();
+          await hold.note(step(who), how);
+        }
       });
       console.log('📧 Booking emails:', emailResult?.success ? 'sent' : 'failed', emailResult?.clientEmailError || '');
       // Only what the mail server took counts as sent. A copy that certainly never left goes out
       // with a later try (here, then the sweeper); one that may have arrived is never sent again.
+      await hold.check(); // another program took over: it reads what was noted, and goes on
       Object.assign(copies, emailResult?.copies);
-      job.copies = copies;
       if (COPIES.some((who) => copies[who] === TO_SEND)) mailWaits = new Error('A booking email could not be sent yet');
       await markSession(session.id, marksOf(copies, state));
     } catch (emailError) {
       console.error('❌ Booking emails failed:', emailError?.message || emailError);
-      throw emailError; // retried (nothing was marked as sent)
+      throw emailError; // retried: each copy knows whether it went
     }
 
     // The WhatsApp templates carry the Meet link, so they need one.
     if (!meetLink) {
-      // Google said no (quota, outage): the emails are out; the booking stays open, so
-      // the retries here and then the sweeper (every 2 min, for 2 days) try the Meet link
-      // again and send the WhatsApp once it exists.
+      // Google said no (no account connected, a refused login): the emails are out without a link;
+      // the booking stays open, so the retries here and then the sweeper (every 2 minutes, until the
+      // session) try the Meet link again and send the WhatsApp once it exists.
       console.warn('⚠️ No Meet link yet for session', session.id, '— WhatsApp waits; will retry');
-      await markSession(session.id, { whatsapp_error: 'waiting for the Meet link' });
+      await markSession(session.id, { whatsapp_error: WAITING });
       throw new Error('No Meet link yet (Google Calendar)');
     }
     if (state.whatsapp_sent_at) {
       if (mailWaits) throw mailWaits;
-      await markSession(session.id, { notified_at: new Date().toISOString() });
-      return;
+      return finishWork(session.id, hold);
     }
-    // Claim the WhatsApp step first, so two servers can never both send it.
-    const { data: claimed } = await supabaseAdmin
-      .from('sessions').update({ whatsapp_sent_at: new Date().toISOString() })
-      .eq('id', session.id).is('whatsapp_sent_at', null).select('id');
-    if (!claimed || !claimed.length) {
-      if (mailWaits) throw mailWaits;
-      await markSession(session.id, { notified_at: new Date().toISOString() });
-      return;
-    }
+    // Not marked before it is sent: a stop in between would lose the message. 7.1's record has a line
+    // before each request, so it knows which of the two went, and a repeat sends only the other.
+    await hold.check();
+    let later = false; // one certainly did not go, and may go in a moment
     const waErrors = [];
     const whatsapp = require('../utils/whatsapp');
+    const mayGoLater = (r) => Boolean(r?.later || r?.reason === 'no_record');
     const describe = (r) => (r?.success ? 'sent' : r?.unknown ? r.reason : `not sent (${r?.reason || r?.error?.message || r?.error || 'unknown'})`);
 
     if (clientDetails.phone_number) {
@@ -926,6 +1009,7 @@ class MeetLinkCreationQueue {
         });
         console.log('📱 Client booking WhatsApp:', describe(r));
         if (!r?.success) waErrors.push(`client: ${describe(r)}`);
+        if (mayGoLater(r)) later = true;
       } catch (waError) {
         console.error('❌ Client booking WhatsApp failed:', waError?.message || waError);
         waErrors.push(`client: ${waError?.message || waError}`);
@@ -945,6 +1029,7 @@ class MeetLinkCreationQueue {
         });
         console.log('📱 Therapist booking WhatsApp:', describe(r));
         if (!r?.success) waErrors.push(`therapist: ${describe(r)}`);
+        if (mayGoLater(r)) later = true;
       } catch (waError) {
         console.error('❌ Therapist booking WhatsApp failed:', waError?.message || waError);
         waErrors.push(`therapist: ${waError?.message || waError}`);
@@ -952,12 +1037,21 @@ class MeetLinkCreationQueue {
     } else {
       console.log('ℹ️ Therapist has no phone number — skipping therapist WhatsApp');
     }
-    await markSession(session.id, {
-      ...(mailWaits ? {} : { notified_at: new Date().toISOString() }), // else the booking stays open
-      whatsapp_error: waErrors.length ? waErrors.join('; ').slice(0, 500) : null,
-    });
+    const whatsappError = waErrors.length ? waErrors.join('; ').slice(0, 500) : null;
+    if (later) {
+      await markSession(session.id, { whatsapp_error: whatsappError });
+      throw new Error('A WhatsApp message could not be sent yet');
+    }
+    if (!(await markSession(session.id, { whatsapp_sent_at: new Date().toISOString(), whatsapp_error: whatsappError }))) throw new Error('The session could not be marked');
     if (mailWaits) throw mailWaits;
+    return finishWork(session.id, hold);
   }
+}
+
+/** All is done: the session says so, and then its work is closed. */
+async function finishWork(sessionId, hold) {
+  if (!(await markSession(sessionId, { notified_at: new Date().toISOString() }))) throw new Error('The session could not be marked');
+  return hold.end('done');
 }
 
 /**
@@ -967,11 +1061,24 @@ class MeetLinkCreationQueue {
  */
 const COPIES = ['client', 'therapist', 'staff'];
 const TO_SEND = 'not sent yet';
-const STATES = [TO_SEND, 'sent', 'may have arrived', 'refused', 'no address'];
+const NOT_KNOWN = 'may have arrived';
+const STATES = [TO_SEND, 'sent', NOT_KNOWN, 'refused', 'no address'];
+const WAITING = 'waiting for the Meet link';
+/** How long the booking emails wait for a Meet link that Google may still give. */
+const HOLD_MAIL_MS = 30 * 60 * 1000;
+/** A session that starts sooner than this waits for no link: its emails go at once. */
+const SOON_MS = 60 * 60 * 1000;
+/** Such a session needs no link and no messages any more. */
+const OVER = ['cancelled', 'canceled', 'refunded'];
 function copiesOf({ email_sent_at: sentAt, email_error: error }) {
   const noted = new Map(String(error || '').split('; ').map((part) => part.split(': ')));
   const known = COPIES.some((who) => STATES.includes(noted.get(who)));
   return Object.fromEntries(COPIES.map((who) => [who, known ? noted.get(who) || 'sent' : sentAt ? 'sent' : TO_SEND]));
+}
+/** What was still missing when the session began: 'client' or 'therapist' heard nothing, 'link'. */
+function missingAtStart(copies, state) {
+  const heard = (who) => ['sent', NOT_KNOWN].includes(copies[who]) || (state.whatsapp_sent_at && !String(state.whatsapp_error || '').includes(`${who}: `));
+  return [...['client', 'therapist'].filter((who) => !heard(who)), ...(state.google_meet_link ? [] : ['link'])];
 }
 function marksOf(copies, { email_sent_at: sentAt }) {
   const clean = copies.client === 'sent' && COPIES.every((who) => ['sent', 'no address'].includes(copies[who]));
@@ -981,14 +1088,16 @@ function marksOf(copies, { email_sent_at: sentAt }) {
   };
 }
 
-/** Write markers on a session (never throws). */
+/** Write markers on a session (never throws). False: not written. */
 async function markSession(sessionId, fields) {
   try {
     const { error } = await supabaseAdmin.from('sessions').update(fields).eq('id', sessionId);
-    if (error) console.warn('⚠️ Could not mark session', sessionId, error.message);
+    if (!error) return true;
+    console.warn('⚠️ Could not mark session', sessionId, error.message);
   } catch (e) {
     console.warn('⚠️ Could not mark session', sessionId, e?.message || e);
   }
+  return false;
 }
 
 // Singleton instance
@@ -1006,45 +1115,66 @@ const enqueueMeetLinkCreation = ({ slotLock, session, paymentRecord }) => {
   return meetLinkQueue.enqueue({ slotLock, session, paymentRecord });
 };
 
-/**
- * Re-queue recent website bookings whose after-booking work never finished (no
- * notified_at), e.g. the server restarted with jobs waiting. Bookings younger than
- * 2 minutes are left to the live queue; older than 2 days are left alone.
- */
-// Bookings from before this release never got the markers (their messages went out
-// without them), so they are left alone: the sweeper would send them a second time.
-const SWEEP_SINCE = Date.parse(env.BOOKING_SWEEP_SINCE || '2026-11-11T13:30:00Z');
+/** A booking younger than this is still with the program that booked it. */
+const LEAVE_MS = 60 * 1000;
+/** How long one run takes up bookings. `node worker.js --run` has 10 minutes for everything. */
+const SWEEP_MS = 7 * 60 * 1000;
+const LOOK_AGAIN_MS = 5 * 1000;
 
-async function sweepUnfinishedBookings({ onlyIds = null } = {}) {
-  const now = Date.now();
-  const since = Math.max(now - 2 * 864e5, Number.isFinite(SWEEP_SINCE) ? SWEEP_SINCE : now);
-  let q = supabaseAdmin
-    .from('sessions')
-    .select('id, client_id, psychologist_id, scheduled_date, scheduled_time, status, payment_id, created_at, session_type, duration_minutes, emergency_contact')
-    .eq('source', 'website')
-    .is('notified_at', null)
-    .not('payment_id', 'is', null)
-    .gte('created_at', new Date(since).toISOString())
-    .lte('created_at', new Date(now - 2 * 60e3).toISOString())
-    .order('created_at', { ascending: true })
-    .limit(25);
-  if (Array.isArray(onlyIds)) q = q.in('id', onlyIds); // tests: their own rows only
-  const { data: rows, error } = await q;
-  if (error) {
-    console.warn('⚠️ Booking sweeper:', error.message);
-    return 0;
+/**
+ * The booking-sweeper job: goes on with the work of every booking that is not done, e.g. because a
+ * program was stopped, and ends when all of it is done, or has failed. What another program has now is
+ * looked at again until that one is done, or has let go. A booking that failed is tried again by the
+ * next run, until its session begins. Bookings from before migration 0076 have no work saved, and get nothing.
+ *
+ * Throws when the database cannot be read; `success: false` when a booking is not done.
+ */
+async function sweepUnfinishedBookings({ onlyIds = null, leaveMs = LEAVE_MS, againMs = LOOK_AGAIN_MS } = {}) {
+  const until = Date.now() + SWEEP_MS;
+  let left = [...new Set((await openWork({ olderThanMs: leaveMs })).map((w) => w.session_id))]
+    .filter((id) => !Array.isArray(onlyIds) || onlyIds.includes(id)); // tests: their own rows only
+  const found = left.length;
+  let failed = 0;
+  // Longer than a stopped program can keep a booking.
+  const waitUntil = Date.now() + (LEASE_S + 30) * 1000;
+  while (left.length) {
+    const busy = [];
+    const one = async () => {
+      while (left.length && Date.now() < until && !stopAsked()) {
+        const id = left.shift();
+        try {
+          if (await finishOne(id) === 'busy') busy.push(id);
+        } catch (error) {
+          failed += 1;
+          logger.warn({ event: 'booking-sweeper.not-done', session: id, code: error?.code, message: error?.message }, 'The work of a booking is not done; the next run tries again');
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: CONCURRENCY }, one));
+    if (left.length || !busy.length || Date.now() > waitUntil || stopAsked()) { left.push(...busy); break; }
+    await new Promise((resolve) => { setTimeout(resolve, againMs); });
+    left = busy;
   }
-  let queued = 0;
-  for (const s of rows || []) {
-    const { data: paymentRecord } = await supabaseAdmin
-      .from('payments').select('id, amount, package_id, transaction_id, razorpay_params').eq('id', s.payment_id).maybeSingle();
-    if (!paymentRecord) continue;
-    const slotLock = { id: `sweep:${s.id}`, client_id: s.client_id, psychologist_id: s.psychologist_id, scheduled_date: s.scheduled_date, scheduled_time: s.scheduled_time };
-    meetLinkQueue.enqueue({ slotLock, session: s, paymentRecord }).catch(() => {});
-    queued += 1;
+  const notDone = failed + left.length;
+  if (found) console.log(`🧹 Booking sweeper: ${found - notDone} of ${found} unfinished booking(s) done`);
+  return { success: !notDone, found, notDone, ...(notDone ? { reason: `${notDone} of ${found} bookings not done` } : {}) };
+}
+
+/** The work of one session, in this program's queue. As processJob answers; throws when it failed. */
+async function finishOne(sessionId) {
+  const { data: s, error } = await supabaseAdmin.from('sessions')
+    .select('id, client_id, psychologist_id, scheduled_date, scheduled_time, status, payment_id, created_at, session_type, duration_minutes, emergency_contact').eq('id', sessionId).maybeSingle();
+  if (error) throw error;
+  if (!s) {
+    const out = await endOf(sessionId, 'gone');
+    return out.done ? 'done' : out.reason;
   }
-  if (queued) console.log(`🧹 Booking sweeper: re-queued ${queued} booking(s) whose confirmations had not finished`);
-  return queued;
+  const { data: paymentRecord, error: paymentError } = await supabaseAdmin
+    .from('payments').select('id, amount, package_id, transaction_id, razorpay_params').eq('id', s.payment_id).maybeSingle();
+  if (paymentError) throw paymentError;
+  if (!paymentRecord) throw new Error('The payment of this booking is missing');
+  const slotLock = { id: `sweep:${s.id}`, client_id: s.client_id, psychologist_id: s.psychologist_id, scheduled_date: s.scheduled_date, scheduled_time: s.scheduled_time };
+  return (await meetLinkQueue.enqueue({ slotLock, session: s, paymentRecord, once: true })) || 'busy';
 }
 
 module.exports = {

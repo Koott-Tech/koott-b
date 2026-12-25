@@ -2401,6 +2401,7 @@ const rescheduleSession = async (req, res) => {
         startDate: new_date,
         startTime: newTime24Hour,
         endTime: addMinutesToTime(newTime24Hour, sessionMinutes),
+        eventId: require('../utils/calendarEventId').eventIdOf(updatedSession), // the booking's work, still running, finds this event
         clientEmail: clientDetails?.email,
         psychologistEmail: psychologistDetails?.email,
         attendees: []
@@ -2474,6 +2475,15 @@ const rescheduleSession = async (req, res) => {
             if (!linkError && !linked?.length && meetResult.eventId) {
               await meetLinkService.deleteCalendarEvent(meetResult.eventId, userAuth);
               return;
+            }
+            // The session has its new event, so the one at the old time goes: it would keep the hour
+            // taken in the therapist's calendar and stay in the client's. Google tells nobody of it. The
+            // booking may have made it a moment ago without saving it: its id follows from the booking.
+            if (!linkError) {
+              const { eventIdOf } = require('../utils/calendarEventId');
+              const old = new Set([session, updatedSession].flatMap((s) => String(s.google_calendar_event_id || '').split(',')).map((eid) => eid.trim()).filter(Boolean));
+              old.add(eventIdOf(session)).delete(meetResult.eventId);
+              await require('../utils/pastStart').dropOldEvent([...old].join(','), session.psychologist_id);
             }
       } else {
             console.log('⚠️ Using existing Meet link as fallback');

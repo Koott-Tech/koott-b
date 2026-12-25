@@ -20,6 +20,9 @@
  */
 const logger = require('../utils/logger');
 
+/** A Postgres that is frozen, or a network that swallows everything, is an error after this long. */
+const ANSWER_MS = 10 * 1000;
+
 function createPgLock({ connectionString, untilExit = false, Client = require('pg').Client, log = logger }) {
   let client = null;
   let connecting = null;
@@ -33,7 +36,7 @@ function createPgLock({ connectionString, untilExit = false, Client = require('p
     if (client) return client;
     if (connecting) return connecting;
     connecting = (async () => {
-      const c = new Client({ connectionString, application_name: 'koott-worker' });
+      const c = new Client({ connectionString, application_name: 'koott-worker', connectionTimeoutMillis: ANSWER_MS, query_timeout: ANSWER_MS });
       c.on('error', (err) => {
         log.error({ event: 'job.lock-connection', err }, 'Job lock connection lost; every lock it held is released');
         drop(c);
@@ -56,8 +59,14 @@ function createPgLock({ connectionString, untilExit = false, Client = require('p
 
   async function acquire([space, key]) {
     const c = await connection();
-    const { rows } = await c.query('select pg_try_advisory_lock($1::int, $2::int) as locked', [space, key]);
-    return rows[0] && rows[0].locked === true;
+    try {
+      const { rows } = await c.query('select pg_try_advisory_lock($1::int, $2::int) as locked', [space, key]);
+      return rows[0] && rows[0].locked === true;
+    } catch (err) {
+      // It may have been given after all: closing the connection frees it.
+      drop(c);
+      throw err;
+    }
   }
 
   async function release([space, key]) {

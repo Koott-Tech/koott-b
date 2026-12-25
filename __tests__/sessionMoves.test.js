@@ -367,6 +367,49 @@ const seedWith = (tables, more = []) => {
   return require('../config/supabase').supabaseAdmin.from('packages').insert([...older, ...more]);
 };
 
+describe('a client’s move leaves one calendar event (story 7.3)', () => {
+  const google = require('../utils/meetLinkService');
+  const { eventIdOf } = require('../utils/calendarEventId');
+  const gone = () => google.deleteCalendarEvent.mock.calls.map(([event, , opts]) => [event, opts]);
+  const until = async (ready) => { for (let i = 0; i < 200 && !ready(); i += 1) await new Promise((r) => { setTimeout(r, 5); }); };
+  const first = eventIdOf(booked(S1, 'individual', '08:00:00'));
+  const made = { success: true, meetLink: 'https://meet.google.com/new-abcd-efg', eventId: 'newevent1' };
+  beforeEach(() => { google.deleteCalendarEvent.mockReset().mockResolvedValue({ success: true }); google.generateSessionMeetLink.mockReset().mockResolvedValue(made); });
+  afterEach(() => { google.deleteCalendarEvent.mockReset().mockResolvedValue({ success: true }); google.generateSessionMeetLink.mockReset().mockResolvedValue({ success: true }); });
+
+  it.each([
+    ['the one saved on the session', { google_calendar_event_id: 'old1, old2' }, ['old1', 'old2', first]],
+    ['one the booking made and had not saved', {}, [first]],
+  ])('%s goes once the new one is saved, and Google tells nobody', async (_n, more, expected) => {
+    seed({ sessions: [booked(S1, 'individual', '08:00:00', more)] });
+    google.deleteCalendarEvent.mockImplementation(async () => { expect(session(S1).google_calendar_event_id).toBe('newevent1'); return { success: true }; });
+    expect((await move(S1, '11:00:00')).status).toBe(200);
+    await until(() => gone().length >= expected.length);
+    expect(gone()).toEqual(expected.map((e) => [e, { quiet: true }]));
+    expect(session(S1)).toMatchObject({ scheduled_time: '11:00:00', google_calendar_event_id: 'newevent1' });
+    expect(google.generateSessionMeetLink.mock.calls[0][0].eventId).toBe(eventIdOf(session(S1))); // the booking's work asks for the same one
+  });
+
+  it('no new event: the old one stays, because its link is still the session’s', async () => {
+    seed({ sessions: [booked(S1, 'individual', '08:00:00', { google_calendar_event_id: 'old1' })] });
+    google.generateSessionMeetLink.mockResolvedValue({ success: false, error: 'made up' });
+    expect((await move(S1, '11:00:00')).status).toBe(200);
+    await until(() => google.generateSessionMeetLink.mock.calls.length);
+    await new Promise((r) => { setTimeout(r, 50); });
+    expect(gone()).toEqual([]);
+    expect(session(S1).google_calendar_event_id).toBe('old1');
+  });
+
+  it('cancelled while the new one was made: the new one goes, by its own id only', async () => {
+    seed({ sessions: [booked(S1, 'individual', '08:00:00', { google_calendar_event_id: 'old1' })] });
+    google.generateSessionMeetLink.mockImplementation(async () => { fake.table('sessions').find((s) => s.id === S1).status = 'cancelled'; return made; });
+    expect((await move(S1, '11:00:00')).status).toBe(200);
+    await until(() => gone().length);
+    await new Promise((r) => { setTimeout(r, 50); });
+    expect(gone().map(([e]) => e)).toEqual(['newevent1']);
+  });
+});
+
 describe('each length, on every way to move (koott-f’s review, f1, f3, f4, f6)', () => {
   it.each(ways)('%s: a child’s 90 minutes do not go to 11:00 with another at 12:00, and do to 10:20', async (_n, { go, to }) => {
     const rows = () => ({ sessions: [booked(S1, 'cs_init_child', '08:00:00', { scheduled_date: NEXT }), booked(S2, 'individual', '12:00:00', { client_id: CLIENT2, psychologist_id: to })] });

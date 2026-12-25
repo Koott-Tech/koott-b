@@ -6,14 +6,11 @@
  *                               whatever the server's TZ; at start it runs only
  *                               the jobs marked atStart (the daily booking report)
  *   node worker.js --run <name> runs that one job once, under its lock and the live-jobs
- *                               rule, waits for work it left running (at most 10 minutes),
- *                               and exits: 0 when it ran or was skipped, 1 when it failed,
- *                               was not finished in time, or the name is unknown (the known
- *                               names are listed)
- *
- * Until story 7.3 is in, stop the worker before `node worker.js --run booking-sweeper`, because
- * beside a busy worker it can send a client the same message twice: the worker gives up the
- * job's lock while the bookings it queued are still being finished.
+ *                               rule. When a worker is running it just now, it waits for that
+ *                               first. Exits 0 when its work is done, or the job is switched off
+ *                               here (one line says so); 1 when it failed, could not reach
+ *                               Postgres for its lock, was stopped or not finished within 10
+ *                               minutes, or the name is unknown (the known names are listed)
  *
  * Live jobs (all but listing-refresh: they write data or message people) run only with LIVE_JOBS=on;
  * off by default, as on a laptop and in CI (jobs/runner.js).
@@ -39,16 +36,16 @@ const { JOBS, TIMEZONE, byName } = require('./jobs/registry');
 const { createRunner } = require('./jobs/runner');
 const { createPgLock } = require('./jobs/lock');
 const { serveScheduleHealth } = require('./jobs/scheduleHealth');
-const { exitWhenIdle, SHUTDOWN_GRACE_MS } = require('./utils/shutdown');
+const { exitWhenIdle, askToStop, stopAsked, SHUTDOWN_GRACE_MS } = require('./utils/shutdown');
 
 /** How long a stopping worker waits for Postgres to close the lock connection. */
 const LOCK_END_MS = 2 * 1000;
 
-/**
- * How long `--run` waits for work its job left running. The longest is booking-sweeper's: 25
- * bookings, three at a time, each with a Meet link, an email, WhatsApp and up to three retries.
- */
+/** How long `--run` may take, from its start to the end of all it began. */
 const RUN_LIMIT_MS = 10 * 60 * 1000;
+
+/** How often `--run` looks whether the worker that has the job is done with it. */
+const LOCK_AGAIN_MS = 3 * 1000;
 
 /**
  * Problems with the settings, for the worker (names and reasons only, never a value): the
@@ -103,6 +100,7 @@ function startWorker({ jobs = JOBS, cron = require('node-cron'), lock = defaultL
   let stopping = null;
   const shutdown = (signal) => {
     if (stopping) return stopping;
+    askToStop();
     const limit = Date.now() + SHUTDOWN_GRACE_MS;
     const leave = exit || ((code) => exitWhenIdle({ code, limitMs: Math.max(0, limit - Date.now()), log }));
     log.info({ event: 'worker.stop', signal }, `Worker stopping (${signal})`);
@@ -123,16 +121,21 @@ function runArg(argv) {
 }
 
 /** `node worker.js --run <name>`: the exit code, once the job itself has returned. */
-async function runOnce(name, { jobs = JOBS, lock = defaultLock(), runner = createRunner({ lock }), log = logger } = {}) {
+async function runOnce(name, { againMs = LOCK_AGAIN_MS, limitMs = RUN_LIMIT_MS, jobs = JOBS, lock = defaultLock(), runner = createRunner({ lock }), log = logger } = {}) {
   const job = jobs.find((j) => j.name === name);
   if (!job) {
     const known = jobs.map((j) => j.name);
     log.error({ event: 'worker.run', known }, `No job named "${name}". Known jobs: ${known.join(', ')}`);
     return 1;
   }
+  const until = Date.now() + limitMs;
   try {
-    const res = await runner.run(job);
-    return res.status === 'failed' ? 1 : 0;
+    let res = await runner.run(job);
+    while (res.reason === 'locked' && Date.now() + againMs < until && !stopAsked()) {
+      await new Promise((r) => { setTimeout(r, againMs); });
+      res = await runner.run(job);
+    }
+    return res.status === 'failed' || ['locked', 'lock-error'].includes(res.reason) ? 1 : 0;
   } finally {
     if (lock) await lock.end();
   }
@@ -154,8 +157,19 @@ async function main(argv = process.argv.slice(2), exit = (code) => process.exit(
   require('./utils/mailServer').warnIfUnverified();
   process.on('unhandledRejection', observability.handleUnhandledRejection);
   if (name !== null) {
-    const code = await runOnce(name, { lock: defaultLock({ untilExit: true }) });
-    return exitWhenIdle({ code, limitCode: 1, limitMs: RUN_LIMIT_MS });
+    let code = 1; // until the job says otherwise
+    const end = (limitMs) => exitWhenIdle({ code: () => code, limitCode: 1, limitMs });
+    end(RUN_LIMIT_MS);
+    let stopping = false;
+    ['SIGTERM', 'SIGINT'].forEach((signal) => process.on(signal, () => {
+      if (stopping) return;
+      stopping = true;
+      logger.info({ event: 'worker.stop', signal }, `Job run stopping (${signal})`);
+      askToStop();
+      end(SHUTDOWN_GRACE_MS);
+    }));
+    code = await runOnce(name, { lock: defaultLock({ untilExit: true }) });
+    return undefined;
   }
   process.on('uncaughtException', (err) => observability.handleUncaughtException(err));
   require('./services/assessmentReportService').reportSetup();

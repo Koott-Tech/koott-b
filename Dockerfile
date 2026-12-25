@@ -9,10 +9,8 @@
 #   a new server  node scripts/bootstrap-database.js   one-off, once, before the migrations
 #   prices      node scripts/list-missing-prices.js    one-off, only reads; exit 1 means that
 #                                              something on sale has no price, not a crash
-#   one job     node worker.js --run <name>    one-off. Until story 7.3 is in, stop the worker
-#                                              before `node worker.js --run booking-sweeper`,
-#                                              because beside a busy worker it can send a client
-#                                              the same message twice
+#   one job     node worker.js --run <name>    one-off, also beside a running worker; exit 0 means
+#                                              that its work is done
 #
 # - Settings come from the environment only (config/env.js). None is in the image, except
 #   NODE_ENV=production, with which koott-b does not start until KOOTT_ENV is set.

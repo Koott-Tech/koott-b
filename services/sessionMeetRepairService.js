@@ -7,6 +7,7 @@ const { addMinutesToTime } = require('../utils/helpers');
 const { minutesOf } = require('../utils/bookingGuard');
 const { startsInPast } = require('../utils/pastStart');
 const { emergencyContactFor } = require('../utils/emergencyContact');
+const { eventIdOf } = require('../utils/calendarEventId');
 const {
   buildKoottSessionDescription,
   buildKoottSessionTitle,
@@ -40,7 +41,7 @@ async function findExistingSessionEvent({ session, userAuth, clientEmail, client
     const startMs = istWallTime(session.scheduled_date, session.scheduled_time || '00:00').getTime();
     if (!Number.isFinite(startMs)) return null;
     const { google } = require('googleapis');
-    const auth = new google.auth.OAuth2(env.GOOGLE_CLIENT_ID, env.GOOGLE_CLIENT_SECRET);
+    const auth = new google.auth.OAuth2({ clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET, transporterOptions: { timeout: 25 * 1000 } });
     auth.setCredentials(userAuth);
     const { data } = await google.calendar({ version: 'v3', auth }).events.list({
       calendarId: 'primary',
@@ -108,6 +109,7 @@ async function regenerateSessionMeet(sessionId) {
     clientEmail: clientEmail || null,
     psychologistEmail: psychologistDetails.email || null,
     calendarOwnerEmail: oauthEmail || psychologistDetails.email || null,
+    eventId: eventIdOf(session),
   };
   const creds = psychologistDetails.google_calendar_credentials;
   const userAuth = { access_token: creds.access_token, refresh_token: creds.refresh_token, expiry_date: creds.expiry_date };

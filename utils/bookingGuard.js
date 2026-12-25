@@ -7,7 +7,8 @@
  * (0063, claim_therapist_time). Refused, the times are read again and decided again. So it holds
  * between two clients in one program, and between the API and the worker.
  *
- *   claimTime({ psychologistId, date, time, minutes, ignore, write })
+ *   claimTime({ psychologistId, date, time, minutes, ignore, write, work })
+ *     work: what follows this session, saved in the same step (0076; services/sessionWork.js)
  *     → { ok: true, row }                        written
  *     → { ok: false, conflicts: [busy entry] }   the time is taken, nothing written
  *     → { ok: false, reason }                    'no_place' (its package has no session left) or
@@ -55,15 +56,14 @@ const { readBusy, overlapsIn, hhmm, toMinutes, ACTIVE_SESSION_STATUSES, ACTIVE_L
 // Each new reading means somebody else's booking for this therapist landed in between.
 const MAX_READS = 12;
 
-async function claimTime({ psychologistId, date, time, minutes, ignore = () => false, write }) {
+async function claimTime({ psychologistId, date, time, minutes, ignore = () => false, write, work = null }) {
   const [from, to] = [addDaysYmd(date, -1), addDaysYmd(date, 1)];
   for (let i = 0; i < MAX_READS; i += 1) {
     const now = new Date().toISOString();
     const busy = await readBusy(psychologistId, from, to);
     const conflicts = overlapsIn(busy.filter((b) => !ignore(b)), { date, time, minutes });
     if (conflicts.length) return { ok: false, conflicts };
-    // The next session of a package without a plan puts that package in order in the same step (0079).
-    const { data, error } = await supabaseAdmin.rpc(write.numbers ? 'claim_next_session' : 'claim_therapist_time', {
+    const args = {
       p_therapist: psychologistId,
       p_from: from,
       p_to: to,
@@ -72,7 +72,15 @@ async function claimTime({ psychologistId, date, time, minutes, ignore = () => f
       p_now: now,
       p_seen: busy.map((b) => b.key),
       p_write: write,
-    });
+    };
+    // The next session of a package without a plan puts that package in order in the same step (0079).
+    // It saves no work yet: nothing asks for both.
+    const claim = write.numbers ? 'claim_next_session' : 'claim_therapist_time';
+    let { data, error } = await supabaseAdmin.rpc(claim, work ? { ...args, p_work: work } : args);
+    if (work && error?.code === 'PGRST202') {
+      console.warn('[bookingGuard] the work after this booking is not saved: run migration 0076');
+      ({ data, error } = await supabaseAdmin.rpc(claim, args));
+    }
     if (isTwin(error, write)) return { ok: false, conflicts: [twin({ date, time, minutes })] };
     if (error) throw error;
     if (data?.ok || data?.reason !== 'changed') return data || { ok: false, reason: 'no_answer' };

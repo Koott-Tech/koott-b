@@ -37,23 +37,18 @@ const NOT_SENT = () => Object.assign(new Error('certificate'), { notSent: true, 
 const MAY_HAVE_LEFT = () => Object.assign(new Error('Connection closed'), { notSent: false, mayHaveLeft: true, refused: false });
 const REFUSED = () => Object.assign(new Error('550'), { notSent: true, mayHaveLeft: false, refused: true });
 
+const line = (more) => ({ id: id(7), session_id: id(1), kind: 'booked', name: `booked:${id(1)}`, steps: {}, tries: 0, created_at: new Date(Date.now() - 5 * 60e3).toISOString(), finished_at: null, ...more });
+
 let answers; // address → error maker, while it fails
 let sent;
 let tried;
-let retries; // the queue's later tries, run by hand
-const realSetTimeout = global.setTimeout;
 
 beforeEach(() => {
   answers = {};
   sent = [];
   tried = [];
-  retries = [];
   jest.clearAllMocks();
   ['log', 'warn', 'error'].forEach((m) => jest.spyOn(console, m).mockImplementation(() => {}));
-  jest.spyOn(global, 'setTimeout').mockImplementation((fn, ms, ...a) => {
-    if (String(fn).includes('this.queue.push(job)')) { retries.push(fn); return 0; }
-    return realSetTimeout(fn, ms, ...a);
-  });
   emailService.transporter = {}; // a login is set; `post` stands in for the rest
   jest.spyOn(emailService, 'post').mockImplementation(async (mail, about) => {
     tried.push({ to: mail.to, about });
@@ -71,18 +66,16 @@ beforeEach(() => {
     users: [{ id: id(5), email: CLIENT, role: 'client' }],
     psychologists: [{ id: id(3), first_name: 'Anil', last_name: 'Test', email: THERAPIST, phone: '+910000000002' }],
     payments: [{ id: id(4), amount: 1500, razorpay_params: {} }],
+    session_work: [line()],
+    teams: [{ id: id(9), name: 'Operations' }],
   });
 });
 afterEach(() => jest.restoreAllMocks());
 
 const session = () => fake.rows('sessions')[0];
 const quiet = async () => { for (let i = 0; i < 60; i += 1) await new Promise((r) => { setImmediate(r); }); };
-/** One pass of the sweeper, with the three later tries of its queue. */
-async function pass() {
-  await sweepUnfinishedBookings({ onlyIds: [id(1)] });
-  await quiet();
-  while (retries.length) { retries.shift()(); await quiet(); }
-}
+/** One run of the sweeper. */
+const pass = () => sweepUnfinishedBookings({ onlyIds: [id(1)] });
 
 it('all goes well: three emails, marked, finished', async () => {
   await pass();
@@ -111,7 +104,7 @@ it('names the kind and the session of each email, and that it goes out by itself
   await pass();
   expect(tried.map((t) => t.about)).toEqual([
     'Booking email to the client', 'Booking email to the therapist', 'Booking email to staff',
-  ].map((kind) => ({ kind, id: id(1), own: expect.stringContaining('two days') })));
+  ].map((kind) => ({ kind, id: id(1), own: expect.stringContaining('before the session') })));
 });
 
 it.each(Object.keys(WHO))('only the email to the %s failed: only that one is sent again', async (who) => {
@@ -149,7 +142,7 @@ it('one may have arrived and one did not leave: only the second goes again', asy
   expect(session()).toMatchObject({ email_sent_at: null, notified_at: expect.any(String), email_error: 'client: may have arrived; therapist: sent; staff: sent' });
 });
 
-it('the mark could not be written: the next try of the same job does not send a second time', async () => {
+it('the mark on the session could not be written: the next try does not send a second time', async () => {
   answers[THERAPIST] = NOT_SENT;
   fake.failNext('sessions', 'update', { code: '57P01', message: 'away' });
   await pass();

@@ -292,7 +292,6 @@ const SETTINGS = Object.freeze([
   // ── Jobs ───────────────────────────────────────────────────────────────────────
   S('Jobs', 'LIVE_JOBS', 'flag', { who: 'fixed in code', needed: BOTH, tell: { off: 'no job runs: no reminders, no reports, no clean-up' }, default: false, doc: 'on: the worker (node worker.js) runs the jobs that write data or message people; off (laptop, CI): it skips them. Set on only where this worker is the one system running jobs against its database (AD-22)' }),
   S('Jobs', 'BOOKING_SWEEPER', 'flag', { who: 'fixed in code', needed: [], default: true, doc: 'off: the worker skips the booking sweeper (it finishes bookings whose after-booking work was lost) even with LIVE_JOBS=on' }),
-  S('Jobs', 'BOOKING_SWEEP_SINCE', 'string', { who: 'fixed in code', needed: [], default: '2026-11-11T13:30:00Z', doc: 'The sweeper leaves bookings older than this instant alone' }),
   S('Jobs', 'AUTO_TASKS', 'flag', { who: 'the Koott team', needed: [], default: true, doc: 'off: the worker skips the automatic staff tasks even with LIVE_JOBS=on' }),
   S('Jobs', 'SECURITY_LOG_RETENTION_DAYS', 'int', { who: 'fixed in code', needed: [], default: 90, min: 1, max: 3650, doc: 'Days security logs are kept' }),
   S('Jobs', 'AUDIT_LOG_RETENTION_DAYS', 'int', { who: 'fixed in code', needed: [], default: 30, min: 1, max: 3650, doc: 'Days general audit-log entries are kept (the weekly audit-logs-cleanup job; AD-20)' }),

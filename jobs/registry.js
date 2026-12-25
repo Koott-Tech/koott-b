@@ -114,7 +114,7 @@ const JOBS = Object.freeze([
       if (failed) throw failed.reason;
       return website.value;
     },
-    { switch: 'BOOKING_SWEEPER', doc: 'Finishes the Meet link, email and WhatsApp of website and staff bookings whose after-booking work was lost (every 2 minutes)' }),
+    { switch: 'BOOKING_SWEEPER', reportAfter: 3, doc: 'Finishes the Meet link, email and WhatsApp of website and staff bookings whose after-booking work was lost (every 2 minutes)' }),
 
   job('assessment-reports', '* * * * *',
     () => require('../services/assessmentReportService').sendWaitingReports(),

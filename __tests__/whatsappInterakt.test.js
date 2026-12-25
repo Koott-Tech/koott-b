@@ -71,13 +71,13 @@ describe('the default settings change nothing', () => {
 describe('what an answer means', () => {
   const personal = '{"result":false,"message":"Meera Test +919000000001 is not on WhatsApp"}';
   const NO = [
-    ['a refusal', () => ({ status: 400, body: personal }), 'http_400'],
-    ['a 2xx that says no', () => ({ status: 200, body: personal }), 'http_200_result_false'],
-    ['too busy', () => ({ status: 429, body: '<html>slow down</html>' }), 'http_429'],
+    ['a refusal', () => ({ status: 400, body: personal }), 'http_400', {}],
+    ['a 2xx that says no', () => ({ status: 200, body: personal }), 'http_200_result_false', {}],
+    ['too busy', () => ({ status: 429, body: '<html>slow down</html>' }), 'http_429', { later: true }], // it may go in a moment
   ];
-  test.each(NO)('%s: tried three times, then refused', async (_, answer, reason) => {
+  test.each(NO)('%s: tried three times, then refused', async (_, answer, reason, more) => {
     wire.answer = answer;
-    expect(await confirm()).toEqual({ success: false, error: { result: false, message: `WhatsApp message not taken (${reason})` } });
+    expect(await confirm()).toEqual({ success: false, ...more, error: { result: false, message: `WhatsApp message not taken (${reason})` } });
     expect(wire.requests).toHaveLength(3);
     expect(lines()).toMatchObject([{ state: 'refused', reason, tries: 3, sender: 'interakt', subject: 'session:501' }]);
   });

@@ -283,13 +283,12 @@ const held = `select count(*) from pg_locks where locktype = 'advisory' and gran
 async function runOnce() {
   const name = named('run');
   await start(name, { args: LIMITS, settings: { ...SETTINGS, SUPABASE_URL: `http://${STANDIN}:3001`, LIVE_JOBS: 'on' }, run: ['node', 'worker.js', '--run', 'booking-sweeper'] });
-  const done = async () => (await events(name)).find((e) => e.job === 'booking-sweeper' && e.event === 'job.done');
-  await until('the job to return', done);
+  await until('the job to work on its booking', async () => (await seen()).some((r) => r.path === '/sessions'));
   const locks = await sql(held);
-  const end = await exited(name, Date.parse((await done()).time));
+  const end = await exited(name, Date.now());
   const write = (await seen()).find((r) => r.path === '/sessions' && r.method === 'PATCH');
-  check('--run waits for the booking its job queued, under the lock, then exits 0', end.code === 0 && write && locks === '1' && await sql(held) === '0',
-    `${locks} lock held; ${write ? 'the last write was made' : 'no write'}; ${end.text}, counted from the job's return`);
+  check('--run finishes the booking of its job, under the lock, then exits 0', end.code === 0 && write && locks === '1' && await sql(held) === '0',
+    `${locks} lock held; ${write ? 'the last write was made' : 'no write'}; ${end.text}, counted from the booking's first step`);
 }
 
 async function worker() {

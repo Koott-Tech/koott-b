@@ -261,19 +261,23 @@ class EmailService {
 
       // Each copy is on its own: one that fails is REPORTED back to the caller (not silently
       // swallowed), says nothing about the others and doesn't stop them. `sendOnly` (a repeat of
-      // this booking's emails) names the copies still to send.
+      // this booking's emails) names the copies still to send. `begin(who)` is asked right before a
+      // copy leaves, and may say no; `ended(who, state)` hears how it went (services/sessionWork.js).
       const copies = {};
       const due = (who) => !sessionData.sendOnly || sessionData.sendOnly.includes(who);
       const sent = async (who, send) => {
+        if (sessionData.begin && !(await sessionData.begin(who))) return 'begun by another program';
+        let failed = null;
         try {
           await send();
           copies[who] = 'sent';
-          return null;
         } catch (e) {
           copies[who] = copyState(e);
           console.error(`❌ Booking email to the ${who} FAILED:`, e?.message || e);
-          return e?.message || String(e);
+          failed = e?.message || String(e);
         }
+        if (sessionData.ended) await sessionData.ended(who, copies[who]);
+        return failed;
       };
       let clientEmailSent = false;
       let clientEmailError = null;

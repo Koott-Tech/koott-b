@@ -132,15 +132,16 @@ function google() {
       // Named after what it is, not in turn: koott-b makes several at once, in any order. `made` has
       // every event asked for, so one made twice for a session shows there.
       const name = crypto.createHash('sha256').update(JSON.stringify([body?.summary, body?.start])).digest('hex').slice(0, 12);
+      if (body?.id && events.has(body.id)) return [409, { error: { code: 409, message: 'The requested identifier already exists.' } }];
       made.push(name);
       const link = `https://meet.google.com/flow-${name}`;
-      const event = { ...body, id: `flowevent${name}`, status: 'confirmed', htmlLink: `https://www.google.com/calendar/event?eid=${name}`, hangoutLink: link, organizer: { email: 'calendar@example.invalid' }, conferenceData: { entryPoints: [{ entryPointType: 'video', uri: link }], createRequest: { ...body?.conferenceData?.createRequest, status: { statusCode: 'success' } } } };
+      const event = { ...body, id: body?.id || `flowevent${name}`, status: 'confirmed', htmlLink: `https://www.google.com/calendar/event?eid=${name}`, hangoutLink: link, organizer: { email: 'calendar@example.invalid' }, conferenceData: { entryPoints: [{ entryPointType: 'video', uri: link }], createRequest: { ...body?.conferenceData?.createRequest, status: { statusCode: 'success' } } } };
       events.set(event.id, event);
       return [200, event];
     }
-    if (!id) return [200, { items: [...events.values()] }];
+    if (!id) return [200, { items: [...events.values()].filter((e) => e.status !== 'cancelled') }];
     if (!events.has(id)) return [404, { error: { code: 404, message: 'Not Found' } }];
-    if (method === 'DELETE') { events.delete(id); return [204, null]; }
+    if (method === 'DELETE') { events.get(id).status = 'cancelled'; return [204, null]; } // its id stays taken
     if (method === 'PATCH' || method === 'PUT') events.set(id, { ...events.get(id), ...body, id });
     return [200, events.get(id)];
   }

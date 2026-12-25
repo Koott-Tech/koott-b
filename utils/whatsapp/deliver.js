@@ -8,6 +8,8 @@
  * and new:
  *   { success: false, unknown: true, reason }     it may have arrived: do not send it again
  *   repeated: true                                this event already had its message; nothing went out now
+ *   later: true                                   the sender was busy or away: it certainly did not go,
+ *                                                 and may go when tried later
  */
 const crypto = require('crypto');
 const logger = require('../logger');
@@ -87,7 +89,7 @@ async function deliver(message) {
   }
   await record.finish(mine.id, 'refused', { reason });
   log('error', 'refused', { line: mine.id, reason }, 'WhatsApp message not taken');
-  return { success: false, error: { result: false, message: `WhatsApp message not taken (${reason})` } };
+  return { success: false, ...(outcome === 'refused' ? {} : { later: true }), error: { result: false, message: `WhatsApp message not taken (${reason})` } };
 }
 
 module.exports = { deliver };

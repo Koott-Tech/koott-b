@@ -15,6 +15,29 @@ const DEBUG_MEET = env.DEBUG_MEET;
 const log = (...args) => DEBUG_MEET && console.log(...args);
 const logError = (...args) => console.error(...args); // Always log errors
 
+/**
+ * Did the call end without a clear answer (no answer, or a fault on Google's side)? Then it may have
+ * worked, and trying again makes sense. Google's own "no" (a 4xx) is clear, and so is a setting that is wrong.
+ */
+const statusOf = (error) => Number(error?.response?.status || error?.status || error?.code) || 0;
+const NO_ANSWER = /^(E(CONN\w+|TIMEDOUT|SOCKET\w*|PIPE|NOTFOUND|AI_AGAIN|HOSTUNREACH|NETUNREACH)|ERR_STREAM_PREMATURE_CLOSE|UND_ERR\w+)$/;
+function isUnclear(error) {
+  const status = statusOf(error);
+  if (status) return status >= 500 || [408, 429].includes(status);
+  return NO_ANSWER.test(String(error?.code || error?.cause?.code || '')) || /socket hang up|premature close|timed? ?out|aborted|fetch failed/i.test(String(error?.message || ''));
+}
+
+/**
+ * Google's calls end: each after CALL_MS, and making a link with an id of its own after LINK_MS in all,
+ * below the 90 seconds a program has a booking (services/sessionWork.js). No answer by then is unclear.
+ */
+const CALL_MS = 25 * 1000;
+const LINK_MS = 75 * 1000;
+const transporterOptions = { timeout: CALL_MS };
+const oauthClient = () => new google.auth.OAuth2({
+  clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET, redirectUri: GOOGLE_OAUTH_REDIRECT_URI, transporterOptions,
+});
+
 class MeetLinkService {
   constructor() {
     this.oauth2Client = null;
@@ -136,17 +159,37 @@ class MeetLinkService {
   }
 
   /**
+   * Makes the event. With sessionData.eventId it is made once however often this runs: Google refuses
+   * an id it has, and the event that is there is taken. A deleted event keeps its id for ever, so the
+   * next one gets the id with a number after it.
+   */
+  async insertEvent(calendar, { event, eventId, ...params }) {
+    if (!eventId) return calendar.events.insert({ ...params, requestBody: event });
+    for (let n = 0; n < 20; n += 1) {
+      const id = n ? `${eventId}${n}` : eventId;
+      const { createRequest } = event.conferenceData;
+      try {
+        return await calendar.events.insert({ ...params, requestBody: { ...event, id, conferenceData: { createRequest: { ...createRequest, requestId: id } } } });
+      } catch (error) {
+        if (statusOf(error) !== 409) throw error;
+      }
+      const found = await calendar.events.get({ calendarId: params.calendarId, eventId: id }).catch((error) => {
+        if (![404, 410].includes(statusOf(error))) throw error;
+        return { data: { status: 'cancelled' } };
+      });
+      if (found.data.status !== 'cancelled') return found;
+    }
+    throw new Error('Every id of this calendar event is used up');
+  }
+
+  /**
    * Refresh OAuth token using refresh token (using modern getAccessToken instead of deprecated refreshAccessToken)
    */
   async refreshOAuthToken(refreshToken) {
     try {
       log('🔄 Refreshing OAuth token...');
       
-      const oauth2Client = new google.auth.OAuth2(
-        env.GOOGLE_CLIENT_ID,
-        env.GOOGLE_CLIENT_SECRET,
-        GOOGLE_OAUTH_REDIRECT_URI
-      );
+      const oauth2Client = oauthClient();
 
       oauth2Client.setCredentials({
         refresh_token: refreshToken
@@ -193,6 +236,7 @@ class MeetLinkService {
       }
       return {
         success: false,
+        unclear: isUnclear(error),
         error: error.message
       };
     }
@@ -256,11 +300,7 @@ class MeetLinkService {
   async companyCalendar() {
     const token = await this.getValidOAuthToken();
     if (!token) return null;
-    const client = new google.auth.OAuth2(
-      env.GOOGLE_CLIENT_ID,
-      env.GOOGLE_CLIENT_SECRET,
-      GOOGLE_OAUTH_REDIRECT_URI
-    );
+    const client = oauthClient();
     client.setCredentials({ access_token: token, refresh_token: this.oauthTokens?.refreshToken });
     return google.calendar({ version: 'v3', auth: client });
   }
@@ -301,6 +341,7 @@ class MeetLinkService {
         return null;
       }
 
+      this.tokenUnclear = false; // the last refresh got no clear answer: it may work in a moment
       const now = Date.now();
       const expiryTime = this.oauthTokens.expiryDate;
       
@@ -322,6 +363,7 @@ class MeetLinkService {
             log('✅ Token refreshed and saved');
           } else {
             log('❌ Token refresh failed, will use service account fallback');
+            this.tokenUnclear = Boolean(refreshResult.unclear);
             return null;
           }
         } else {
@@ -342,11 +384,7 @@ class MeetLinkService {
       log('🔄 Creating Meet link with OAuth token via Calendar API...');
       
       // Create OAuth2 client
-      const oauth2Client = new google.auth.OAuth2(
-        env.GOOGLE_CLIENT_ID,
-        env.GOOGLE_CLIENT_SECRET,
-        GOOGLE_OAUTH_REDIRECT_URI
-      );
+      const oauth2Client = oauthClient();
 
       // If userAuth is provided, check if token needs refresh and set refresh token
       let accessToken = oauthToken;
@@ -506,16 +544,17 @@ class MeetLinkService {
         return `${maskedLocal}@${domain}`;
       };
       log('   👥 Attendees:', dedupedAttendees.length > 0 ? `${dedupedAttendees.length} attendee(s)` : 'None');
-      const createdEvent = await calendar.events.insert({
+      const createdEvent = await this.insertEvent(calendar, {
         calendarId: 'primary',
-        resource: event,
+        event,
+        eventId: sessionData.eventId,
         conferenceDataVersion: 1,
         // Send calendar invites to all attendees so they get the event and notifications (client, psychologist, admin, meet.koott)
         sendUpdates: 'all'
       });
 
       log('✅ Real Meet link created with OAuth via Calendar API');
-      const meetLink = createdEvent.data.conferenceData?.entryPoints?.[0]?.uri;
+      const meetLink = createdEvent.data.conferenceData?.entryPoints?.[0]?.uri || this.extractMeetLink(createdEvent.data);
       log('Meet Link:', meetLink);
       
       const eventCalendarId = createdEvent.data.organizer?.email || createdEvent.data.creator?.email || 'primary';
@@ -601,7 +640,7 @@ class MeetLinkService {
         attendees: maskedAttendees
       });
       
-      return this.createResult(false, null, 'oauth_calendar', null, null, error.message);
+      return { ...this.createResult(false, null, 'oauth_calendar', null, null, error.message), unclear: isUnclear(error) };
     }
   }
 
@@ -632,6 +671,7 @@ class MeetLinkService {
       
       // Create service account auth
       const auth = new google.auth.JWT({
+        transporterOptions,
         email: this.serviceAccount.client_email,
         key: this.serviceAccount.private_key,
         scopes: [
@@ -725,10 +765,11 @@ class MeetLinkService {
       log('   📧 Meet link will be shared via email/WhatsApp instead');
       log('   📝 Attendees documented in event description');
       
-      const result = await calendar.events.insert({
+      const result = await this.insertEvent(calendar, {
         calendarId: 'primary',
         conferenceDataVersion: 1,
-        requestBody: event
+        event,
+        eventId: sessionData.eventId
         // No attendees, no sendUpdates - service account limitation
       });
       
@@ -803,14 +844,7 @@ class MeetLinkService {
         );
       }
       
-      return this.createResult(
-        false,
-        null,
-        'calendar_error',
-        null,
-        null,
-        error.message
-      );
+      return { ...this.createResult(false, null, 'calendar_error', null, null, error.message), unclear: isUnclear(error) };
     }
   }
 
@@ -916,11 +950,7 @@ class MeetLinkService {
     try {
       let calendar;
       if (userAuth?.access_token) {
-        const oauth2Client = new google.auth.OAuth2(
-          env.GOOGLE_CLIENT_ID,
-          env.GOOGLE_CLIENT_SECRET,
-          GOOGLE_OAUTH_REDIRECT_URI
-        );
+        const oauth2Client = oauthClient();
         const now = Date.now();
         const expiryDate = userAuth.expiry_date ? new Date(userAuth.expiry_date).getTime() : null;
         const bufferTime = 5 * 60 * 1000;
@@ -954,6 +984,7 @@ class MeetLinkService {
         log('   🔑 Updating event on the company Google account');
       } else if (this.serviceAccount) {
         const auth = new google.auth.JWT({
+          transporterOptions,
           email: this.serviceAccount.client_email,
           key: this.serviceAccount.private_key,
           scopes: ['https://www.googleapis.com/auth/calendar', 'https://www.googleapis.com/auth/calendar.events'],
@@ -1019,11 +1050,7 @@ class MeetLinkService {
     try {
       let calendar;
       if (userAuth?.access_token) {
-        const oauth2Client = new google.auth.OAuth2(
-          env.GOOGLE_CLIENT_ID,
-          env.GOOGLE_CLIENT_SECRET,
-          GOOGLE_OAUTH_REDIRECT_URI
-        );
+        const oauth2Client = oauthClient();
         
         // Check if token is expired and refresh if needed
         const now = Date.now();
@@ -1066,6 +1093,7 @@ class MeetLinkService {
         log('   🔑 Deleting event on the company Google account');
       } else if (this.serviceAccount) {
         const auth = new google.auth.JWT({
+          transporterOptions,
           email: this.serviceAccount.client_email,
           key: this.serviceAccount.private_key,
           scopes: ['https://www.googleapis.com/auth/calendar', 'https://www.googleapis.com/auth/calendar.events']
@@ -1144,9 +1172,14 @@ class MeetLinkService {
         if (oauthResult.success) {
           return oauthResult;
         }
+        // The event may be there. Another account would make a second one; the next try finds the first.
+        if (sessionData.eventId && oauthResult.unclear) return oauthResult;
         
         log('   ⚠️ OAuth method failed, trying Calendar method...');
       } else {
+        if (sessionData.eventId && this.tokenUnclear) {
+          return { ...this.createResult(false, null, 'oauth_calendar', null, null, 'Google gave no answer about the company account'), unclear: true };
+        }
         log('   ⚠️ No OAuth token available, trying Calendar method...');
       }
       
@@ -1160,14 +1193,10 @@ class MeetLinkService {
       
       // Priority 3: Fallback link
       log('   ⚠️ Both methods failed, returning fallback...');
-      return this.createResult(
-        false,
-        null,
-        'fallback',
-        null,
-        null,
-        'Manual Meet creation required - both OAuth and Calendar methods failed'
-      );
+      return {
+        ...this.createResult(false, null, 'fallback', null, null, 'Manual Meet creation required - both OAuth and Calendar methods failed'),
+        unclear: Boolean(calendarResult.unclear),
+      };
       
     } catch (error) {
       logError('❌ All Meet creation methods failed:', error.message);
@@ -1182,9 +1211,20 @@ class MeetLinkService {
     }
   }
 
+  /** The answer, or `unclear` when it takes too long: with an id of its own, the next try finds the event. */
+  async withinLimit(making) {
+    let timer;
+    const late = new Promise((resolve) => {
+      timer = setTimeout(() => resolve({ ...this.createResult(false, null, 'fallback', null, null, 'Google took too long'), unclear: true }), LINK_MS);
+    });
+    try { return await Promise.race([making, late]); } finally { clearTimeout(timer); }
+  }
+
   /**
    * Generate a unique Meet link for a session
    * This is the main method that should be called
+   * With sessionData.eventId (utils/calendarEventId.js) a repeat finds the first event. `unclear` in the answer: no
+   * link now, but a later try may well give one.
    */
   async generateSessionMeetLink(sessionData, userAuth = null) {
     try {
@@ -1204,11 +1244,13 @@ class MeetLinkService {
         // Pass through email addresses - these will be added as attendees
         clientEmail: sessionData.clientEmail,
         psychologistEmail: sessionData.psychologistEmail,
-        attendees: sessionData.attendees // Support both formats
+        attendees: sessionData.attendees, // Support both formats
+        eventId: sessionData.eventId
       };
       
       // Create Meet link
-      const result = await this.createMeetLink(meetSessionData, userAuth);
+      const making = this.createMeetLink(meetSessionData, userAuth);
+      const result = sessionData.eventId ? await this.withinLimit(making) : await making;
       
       log('✅ Meet link generation result:', result);
       

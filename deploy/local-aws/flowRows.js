@@ -21,6 +21,7 @@ const plainText = (text) => text
   .replace(/\bTXN_[0-9a-f<>ms_]+/g, '<transaction>')
   .replace(/\bRCP-\d+/g, '<receipt>')
   .replace(/\bey[\w-]+\.ey[\w-]+\.[\w-]+/g, '<token>')
+  .replace(/\bkoott[0-9a-f]{40}\d*/g, '<event>') // made from the session's id (utils/calendarEventId.js)
   .replace(/\brzp_test_\w+/g, '<key>')
   .replace(/http:\/\/(127\.0\.0\.1|host\.docker\.internal):/g, '<this Mac>:');
 

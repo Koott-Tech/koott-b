@@ -386,10 +386,13 @@ async function run(ctx) {
   const holdClaim = world.holdAt('POST', 'rpc/analytics_claim_outbox', 'before');
   const jobOne = job('analytics-outbox', tap);
   const claim = await Promise.race([holdClaim, jobOne.then((r) => { throw new Error(`the job ended early: ${r.text.slice(-500)}`); })]);
-  const jobTwo = await job('analytics-outbox');
-  check(jobTwo.code === 0 && /another worker is running it/.test(jobTwo.text) && (await count("analytics_outbox where status = 'pending'")) === waiting, 'while one worker runs analytics-outbox, a second is told so and does nothing', jobTwo.text.slice(-400));
+  const jobSecond = job('analytics-outbox');
+  const secondEndedFirst = await Promise.race([jobSecond.then(() => true), sleep(6000).then(() => false)]);
+  const stillWaiting = (await count("analytics_outbox where status = 'pending'")) === waiting;
   claim.release();
   const jobDone = await jobOne;
+  const jobTwo = await jobSecond;
+  check(!secondEndedFirst && stillWaiting && jobTwo.code === 0 && /another worker is running it/.test(jobTwo.text), 'while one worker runs analytics-outbox, a second is told so, touches nothing and waits for it', jobTwo.text.slice(-400));
   check(jobDone.code === 0 && waiting > 0 && (await count("analytics_outbox where provider = 'internal' and status <> 'sent'")) === 0 && (await count("analytics_events where event_name = 'booking_completed'")) > 0, `the first finishes the ${waiting} waiting rows, read and written`, jobDone.text.slice(-400));
   for (const w of workers) w.child.kill('SIGTERM');
   await Promise.all(workers.map((w) => w.exit));
@@ -459,7 +462,7 @@ async function run(ctx) {
   }
   // Their Meet link, receipt and messages were lost with the process: the sweeper's work.
   const lost = await q('select id from sessions where notified_at is null and payment_id is not null');
-  await q("update sessions set created_at = now() - interval '5 minutes' where notified_at is null and payment_id is not null");
+  await q("update session_work set created_at = now() - interval '5 minutes', work_until = now() where finished_at is null");
   const onceSweep = lost.length ? await job('booking-sweeper') : null;
   const undone = await count('sessions where notified_at is null and payment_id is not null');
   check(lost.length > 0 && onceSweep.code === 0 && undone === 0, `\`worker.js --run booking-sweeper\` finishes ${lost.length} booking(s) whose Meet link, receipt and messages were lost, before it exits`, onceSweep && onceSweep.text.slice(-400));
@@ -516,8 +519,10 @@ async function run(ctx) {
   await last.ready;
   for (const x of [api, last]) x.child.kill('SIGTERM');
   await Promise.all([api.exit, last.exit]);
-  const twice = world.google.made.filter((x, i, l) => l.indexOf(x) !== i).length;
-  if (twice) console.log(`     ${which}: ${twice} calendar event(s) made a second time, for a booking a --run job left unfinished`);
+  const named = await q('select google_calendar_event_id as id from sessions where google_calendar_event_id is not null');
+  const events = [...world.google.events.values()].filter((e) => e.status !== 'cancelled');
+  const nobodys = events.filter((e) => named.filter((s) => s.id === e.id).length !== 1);
+  check(events.length > 0 && !nobodys.length, `each of the ${events.length} calendar events left belongs to one session`, nobodys.map((e) => [e.id, e.summary, e.start]));
   check([api, last].every((x) => x.code === 0 || x.signal === 'SIGTERM'), 'the API stops on SIGTERM', [api.code, api.signal, last.code, last.signal]);
   console.log(`     ${which}: ${api.signal === 'SIGTERM' ? 'the API stops at once on SIGTERM, cutting requests short (server.js has no handler)' : `on SIGTERM the API finishes first: ${outcome.map((o) => (o.cut ? 'no answer' : o.status)).join(', ')} for the three orders it was in the middle of`}`);
   return { answers, raced };

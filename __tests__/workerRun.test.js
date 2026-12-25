@@ -136,6 +136,25 @@ describe('requirement 6: --run <name>', () => {
     expect(lock.calls.filter(([op]) => op === 'release')).toHaveLength(2);
   });
 
+  it('a worker is at the job: it waits for that, and then runs', async () => {
+    process.env.LIVE_JOBS = 'on';
+    const handler = jest.fn(async () => ({ success: true }));
+    const answers = [false, false, true];
+    const lock = { ...fakeLock(), acquire: async () => answers.shift() };
+    const go = (more) => worker.runOnce('booking-sweeper', { againMs: 1, jobs: [withHandler('booking-sweeper', handler)], lock, runner: createRunner({ lock, log: quiet() }), ...more });
+    expect([await go(), handler.mock.calls.length]).toEqual([0, 1]);
+    lock.acquire = async () => false; // that worker never lets go
+    expect([await go({ limitMs: 20 }), handler.mock.calls.length]).toEqual([1, 1]);
+  });
+
+  it('the lock cannot be asked for: it has not run, and exits 1', async () => {
+    process.env.LIVE_JOBS = 'on';
+    const handler = jest.fn();
+    const lock = { ...fakeLock(), acquire: async () => { throw new Error('no Postgres'); } };
+    expect(await worker.runOnce('booking-sweeper', { jobs: [withHandler('booking-sweeper', handler)], lock, runner: createRunner({ lock, log: quiet() }) })).toBe(1);
+    expect(handler).not.toHaveBeenCalled();
+  });
+
   it('an unknown name exits 1 and lists the known names', async () => {
     const log = quiet();
     expect(await worker.runOnce('no-such-job', { lock: null, log })).toBe(1);
