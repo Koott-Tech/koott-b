@@ -17,6 +17,7 @@
  */
 const crypto = require('crypto');
 const fs = require('fs');
+const net = require('net');
 const os = require('os');
 const path = require('path');
 const { Client } = require('pg');
@@ -90,6 +91,10 @@ async function countsOf(client, tables) { const out = {}; for (const t of tables
 const added = async (client) => (await client.query(`select (select coalesce(array_agg(pubname::text order by 1), '{}') from pg_publication) as publications,
   (select coalesce(array_agg(slot_name::text order by 1), '{}') from pg_replication_slots) as slots, (select array_agg(rolname::text order by 1) from pg_roles) as logins`)).rows[0];
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+/** What status tells the alarm: the seconds the new side is behind, or null when it has no such line. */
+const secondsIn = (text) => { const lines = text.split('\n').filter((l) => /copy\.behind/.test(l)); if (lines.length > 1 || (lines.length && lines[0] !== text.split('\n').at(-1))) throw new Error(`not one line at the end: ${text}`); return lines.length ? JSON.parse(lines[0]).seconds : null; };
+/** As long as it really was, a moment for the look itself aside. */
+const about = (seconds, from, to = Date.now()) => seconds !== null && seconds >= Math.floor((to - from) / 1000) - 16 && seconds <= Math.ceil((to - from) / 1000) + 1;
 const refusedBy = (client, sql, params) => client.query(sql, params).then(() => 'taken', (e) => `${e.code} ${e.message}`);
 
 // ── Criteria 1 to 5, 8, 9 ─────────────────────────────────────────────────────────────────────
@@ -221,6 +226,19 @@ async function main() {
     await copyLogin.end();
     const byCopy = await run(['status'], { OLD_DATABASE_URL: env.OLD_DATABASE_URL.replace(/\/\/[^@]+@/, `//${NAME}:${new URL(env.COPY_LOGIN_URL).password}@`) });
     check(byCopy.code === 0 && /HEALTHY/.test(byCopy.text), '9: status needs no more on the old side than the copy\'s own login', byCopy.text);
+    check(secondsIn(byCopy.text) === 0, 'alarm: healthy is 0 seconds behind, in one line at the end', byCopy.text);
+    // Connected and slow: the copy itself holds the slot, so nobody can look how old its first change is.
+    const holds = await w.open(w.superuser.fresh);
+    await holds.query('begin; lock table public.income_sources in access exclusive mode');
+    await old.query("insert into public.income_sources (name) values ('Made up, slow')");
+    const lagging = [];
+    await sleep(2000);
+    const code3 = await copy.run({ argv: ['status'], env, out: (l) => lagging.push(l), waitMs: 1000 });
+    await holds.query('rollback');
+    await holds.end();
+    check(code3 === 3 && /^BEHIND/m.test(lagging.join('\n')) && secondsIn(lagging.join('\n')) === null, 'alarm: behind while the copy is at work, there is no line rather than a guess', lagging.join('\n'));
+    await w.healthy();
+    check(secondsIn((await run(['status'])).text) === 0, 'alarm: and 0 again when it has arrived', said.at(-1));
 
     // ── 1, 3: later changes ────────────────────────────────────────────────────────────────
     const t0 = Date.now();
@@ -256,7 +274,12 @@ async function main() {
     check((await run(['stop'])).code === 0 && /stopped already/.test(said.at(-1)), '9: a second stop does no harm', said.at(-1));
     const held = await run(['status']);
     check(held.code === 1 && /STOPPED by hand/.test(held.text) && /The old side holds \d+ (KB|MB) of changes/.test(held.text), '7: a stopped copy is reported, with how much the old side holds', held.text);
+    check(secondsIn(held.text) === 0, 'alarm: stopped, but nothing came since on the old side: 0, as in a quiet night', held.text);
     await book(old, 1020);
+    const waitsFrom = Date.now();
+    await sleep(3000);
+    const [three, later] = [await run(['status']), (await sleep(3000), await run(['status']))];
+    check(secondsIn(three.text) >= 3 && secondsIn(later.text) >= secondsIn(three.text) + 3 && about(secondsIn(later.text), waitsFrom), 'alarm: stopped by hand with a booking waiting, it grows by the clock', [three.text, later.text]);
     const hour = [];
     const code4 = await copy.run({ argv: ['status'], env, out: (l) => hour.push(l), limit: { bytes: 1024 ** 3, minutes: 0 } });
     said.push(hour.join('\n'));
@@ -389,6 +412,7 @@ async function main() {
       check(same(await fingerprint(fresh), was) && (await count(fresh, 'public.sessions', `id = '${site[0]}'`)) === 1 && (await count(fresh, 'public.payments', `id = '${site[1]}'`)) === 1 && same(await handover(), { opened_at: moment.opened_at, razorpay_held: 41000 }), `8: ${when}, the site's booking and every other row are what they were`);
       const tells = await run(['status']);
       check(tells.code === 1 && /^OPENED\. The site was opened on/m.test(tells.text) && /Answer: 15 /.test(tells.text) && !/STOPPED|Answer: (9|12) /.test(tells.text), `8: ${when}, status says so and names answer 15 only`, tells.text);
+      check(secondsIn(tells.text) === null, `alarm: ${when}, there is no line any more`, tells.text);
       const compared = await run(['compare', 'sessions']);
       check(compared.code === 1 && /Do not repair/.test(compared.text) && !/copy\.js repair/.test(compared.text), `8: ${when}, compare does not send anybody to repair`, compared.text);
     };
@@ -430,6 +454,7 @@ async function main() {
     await boss.query(`alter database ${oldDb} reset default_transaction_read_only`);
     const none = await run(['status']);
     check(none.code === 0 && /NO COPY/.test(none.text), '9: status says there is no copy', none.text);
+    check(secondsIn(none.text) === null, 'alarm: without a copy there is no line', none.text);
   } finally { await ending(w); }
 }
 const fingerprint = async (client) => { const out = {}; for (const t of TABLES) out[t] = (await client.query(`select count(*)::int as n, md5(string_agg(md5(t::text), '' order by "${keyColumn(t)}")) as f from public."${t}" t`)).rows[0]; return out; };
@@ -771,7 +796,12 @@ async function clashes() {
     await old.query("begin; insert into public.income_sources (name) values ('Made up source')");
     await more(old, 'users', 7001, 7001);
     await old.query('commit');
+    const stuckFrom = Date.now();
     let text = await say('a row with the same id', /STOPPED AT A CLASH/);
+    const atFirst = secondsIn(text);
+    await sleep(3000);
+    const stillStuck = await run(['status']);
+    check(about(atFirst, stuckFrom) && atFirst > 0 && secondsIn(stillStuck.text) >= atFirst + 3 && about(secondsIn(stillStuck.text), stuckFrom), 'alarm: stuck at a clash, it grows although the copy tries again and again', [text, stillStuck.text]);
     check(text.includes(`Table: users. Row: ${same1}. Kind: a row with the same id`) && /Answer: 1 /.test(text), '6a: table, id, kind and answer 1', text);
     check((await run(['take-out', 'users', idOf('users', 2), '--yes', '--by=AB'])).code === 1 && /It stays/.test(said.at(-1)), '6a: another copied row cannot be taken out by mistake', said.at(-1));
     check((await answer(['take-out', 'users', same1])).code === 1 && (await count(fresh, 'public.users', `id = '${same1}'`)) === 1, '6a: without a yes nothing is taken out');
@@ -785,7 +815,21 @@ async function clashes() {
     await more(old, 'users', 7101, 7101);
     text = await say('a unique rule', /STOPPED AT A CLASH/);
     check(text.includes(`Table: users. Row: ${idOf('users', 7101)}.`) && text.includes('Rule: users_email_key') && text.includes(`In the way on the new side: users ${other}`) && /Answer: 2 /.test(text), '6b: table, both ids, the rule and answer 2', text);
-    await answer(['take-out', 'users', other, '--yes', '--by=AB']);
+    // The one in the way has a client, who has a booking.
+    const [theirs, booking] = [idOf('clients', 7102), idOf('sessions', 7102)];
+    await behind('insert into public.clients (id, user_id) values ($1, $2)', [theirs, other]);
+    await behind(`insert into public.sessions (id, client_id, psychologist_id, scheduled_date, scheduled_time) select $1, $2, psychologist_id, date '2031-01-01', '10:00' from public.sessions limit 1`, [booking, theirs]);
+    const whole = async () => [await count(fresh, 'public.users', `id = '${other}'`), await count(fresh, 'public.clients', `id = '${theirs}'`), await count(fresh, 'public.sessions', `id = '${booking}'`), await count(fresh, 'production_upgrade.taken_out')];
+    const atRest = await whole();
+    const shown = await run(['take-out', 'users', other]);
+    check(shown.code === 1 && shown.text.includes(`clients: 1 row(s), by user_id: ${theirs}`) && /would belong to nothing, so it stays/.test(shown.text), '6b: without a yes it names the rows that belong to the one in the way, by table, number and id', shown.text);
+    const forced = await run(['take-out', 'users', other, '--yes', '--by=AB']);
+    check(forced.code === 1 && /so it stays/.test(forced.text) && same(await whole(), atRest), '6b: and with a yes it refuses, and nothing is changed', [forced.text, atRest]);
+    const client = await run(['take-out', 'clients', theirs, '--yes', '--by=AB']);
+    check(client.code === 1 && client.text.includes(`sessions: 1 row(s), by client_id: ${booking}`) && same(await whole(), atRest), '6b: the client stays too while the booking is there', client.text);
+    await go(['take-out', 'sessions', booking, '--yes', '--by=AB']);
+    await go(['take-out', 'clients', theirs, '--yes', '--by=AB']);
+    check((await answer(['take-out', 'users', other, '--yes', '--by=AB'])).code === 0 && (await count(fresh, 'production_upgrade.taken_out')) === atRest[3] + 3, '6b: taken out from the last one up, all three are kept aside');
     await done('b. a unique rule');
 
     // c. A word in a time, in the middle of a larger transaction.
@@ -967,6 +1011,7 @@ async function lost() {
     const stuck = await until('the clash', async () => { const r = await run(['status']); return /STOPPED AT A CLASH/.test(r.text) ? r : null; }, 90000);
     show('status:', stuck.text);
     check(/during the first load/.test(stuck.text) && stuck.text.includes(`Table: sessions. Row: ${idOf('sessions', 3)}.`) && /Column: sessions.scheduled_time/.test(stuck.text) && !/evening/.test(stuck.text), '6: a clash in the first load names the table, the row and the column', stuck.text);
+    check(secondsIn(stuck.text) === null, 'alarm: during the first load there is no line', stuck.text);
     check((await run(['skip'])).code === 1 && /during the first load/.test(said.at(-1)), '6: there is nothing to skip then', said.at(-1));
     // Half loaded: whatever is done with the copy, the site does not get it.
     const half = async (what) => { const r = await run(['open']); check(r.code === 1 && /1 table\(s\) were never fully loaded: sessions/.test(r.text), `8: writes are not opened over a half loaded database: ${what}`, r.text); };
@@ -989,6 +1034,7 @@ async function lost() {
     w.server('stop', 'new');
     const off = await run(['status']);
     check(off.code === 1 && /The new database could not be reached/.test(off.text) && /The old side holds/.test(off.text), '7: with the new database off, status says so, and how much the old side holds', off.text);
+    check(secondsIn(off.text) === null, 'alarm: with a database away there is no line', off.text);
     show('status, new database off:', off.text);
     await sleep(8000);
     w.server('start', 'new');
@@ -999,9 +1045,11 @@ async function lost() {
     await w.healthy(90000);
     check(true, '7: the new database was off, then the old one started anew: each time the copy caught up by itself');
     w.cut();
+    const cutFrom = Date.now();
     const apart = await until('the cut line to be reported', async () => { const r = await run(['status']); return /does not reach the old one/.test(r.text) ? r : null; }, 170000);
     show('status, line cut:', apart.text);
     check(apart.code === 1, '7: a cut line is reported');
+    check(secondsIn(apart.text) > 0 && about(secondsIn(apart.text), cutFrom), 'alarm: with the line cut it is as long as bookings wait', [apart.text, Date.now() - cutFrom]);
     w.mend();
     await w.healthy(120000);
     const n = await taking.stop();
@@ -1025,7 +1073,8 @@ async function lost() {
     const gone = await run(['status']);
     show('status, past the limit:', gone.text);
     check(gone.code === 1 && /^LOST/m.test(gone.text) && !/HEALTHY|caught up/i.test(gone.text) && /Answer: 7 /.test(gone.text), '7: a pause past the limit is reported as lost', gone.text);
-    check((await run(['resume'])).code === 1 && /Only copy.js again helps/.test(said.at(-1)), '7: and the copy does not go on as if nothing were missing', said.at(-1));
+    check(secondsIn(gone.text) === null, 'alarm: with the slot lost there is no line', gone.text);
+    check((await run(['resume'])).code === 1 && /Only node scripts\/database-copy\/copy\.js again helps/.test(said.at(-1)), '7: and the copy does not go on as if nothing were missing', said.at(-1));
     const t0 = Date.now();
     // As if the site had been opened: only by going back to the old system, which empties and forgets.
     await w.fresh.query("insert into public.old_system_handover (opened_at, razorpay_held, razorpay_held_by, razorpay_held_at) values (now(), 5000, 'AB', now())");
@@ -1143,6 +1192,34 @@ async function pause() {
 }
 
 // ── Supabase's own server as the old side ─────────────────────────────────────────────────────
+const PROJECT = '.abcdefghijklmnopqrst';
+/**
+ * A stand-in for Supabase's session pooler: it knows a login by the project at the end of its name,
+ * takes that off, and passes no start-up option on. One session of the server for each client.
+ */
+async function sessionPooler(port) {
+  const users = new Set();
+  const server = net.createServer((client) => {
+    client.on('error', () => {});
+    client.once('data', (first) => {
+      const words = first.toString('utf8', 8, first.readInt32BE(0) - 2).split('\0');
+      const given = Object.fromEntries(words.flatMap((w, i) => (i % 2 ? [] : [[w, words[i + 1]]])));
+      if (!given.user?.endsWith(PROJECT)) { client.destroy(); return; }
+      users.add(given.user);
+      const body = Buffer.from(`user\0${given.user.slice(0, -PROJECT.length)}\0database\0${given.database}\0\0`);
+      const head = Buffer.alloc(8);
+      head.writeInt32BE(body.length + 8, 0);
+      head.writeInt32BE(196608, 4);
+      const up = net.connect(port, '127.0.0.1');
+      up.on('error', () => client.destroy());
+      up.write(Buffer.concat([head, body]));
+      client.pipe(up).pipe(client);
+    });
+  });
+  await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+  return { port: server.address().port, users, close: () => server.close() };
+}
+
 async function supabase() {
   const w = await world('supabase', { oldImage: 'supabase' });
   try {
@@ -1150,7 +1227,14 @@ async function supabase() {
     const { rows: [who] } = await me.query('select rolname, rolsuper, rolreplication, rolbypassrls, rolcreaterole, version() as v from pg_roles where rolname = current_user');
     console.log(`     the old side: ${who.v.split(' on ')[0]}, as ${who.rolname}; superuser ${who.rolsuper}, streams ${who.rolreplication}, past row security ${who.rolbypassrls}, makes roles ${who.rolcreaterole}`);
     const before = [await added(w.old), await readStructure(w.old)];
+    // As from AWS: every command reaches the old side through the session pooler, the new server directly.
+    const u = new URL(w.env.OLD_DATABASE_URL);
+    const pooler = await sessionPooler(Number(u.port));
+    u.port = pooler.port;
+    u.username += PROJECT;
+    w.env.OLD_DATABASE_URL = u.toString();
     await w.begin();
+    check(same([...pooler.users].sort(), [`${NAME}${PROJECT}`, `postgres${PROJECT}`]), '9: through a session pooler start signs in as both logins, each with the project at the end of its name', [...pooler.users]);
     check(!who.rolsuper, '9: on Supabase\'s own server its login `postgres`, no superuser, may start the copy: the login that reads past row security, the publication, the slot');
     await w.equal('1: from Supabase\'s server');
     await book(w.old, 1001);
@@ -1163,6 +1247,7 @@ async function supabase() {
     check(waits.code === 1 && waits.text.includes(`1 row(s) changed on the old side and never reached the new one: sessions ${idOf('sessions', 7201)}`), '8: remove names the row the copy never took, and removes nothing', waits.text);
     await w.go(['remove', '--leave=1']);
     check(same([await added(w.old), await readStructure(w.old)], before), '2: removed, nothing is left there');
+    pooler.close();
   } finally { await ending(w); }
 }
 

@@ -7,12 +7,12 @@ const path = require('path');
 const { readTransactions, lsnNumber, lsnText } = require('../scripts/database-copy/changes');
 const { troubles, rowOf } = require('../scripts/database-copy/clash');
 const { words, exitCode } = require('../scripts/database-copy/words');
-const { warning } = require('../scripts/database-copy/waiting');
-const { problems, connectionText, safeError, TABLES, PRODUCTION_COLUMNS } = require('../scripts/database-copy/sides');
+const { warning, behind } = require('../scripts/database-copy/waiting');
+const { problems, connectionText, oldAsCopy, leave, safeError, TABLES, PRODUCTION_COLUMNS } = require('../scripts/database-copy/sides');
 const { PAIRS, owned, steps } = require('../scripts/database-copy/fillIn');
 const { NEW_COLUMNS, newColumnProblems } = require('../scripts/production-upgrade/newColumns');
 const { loadProduction } = require('../scripts/production-upgrade/structure');
-const { run, COMMANDS } = require('../scripts/database-copy/copy');
+const { run, pasted, COMMANDS } = require('../scripts/database-copy/copy');
 const { QUIET, ELSEWHERE, kindOf } = require('../deploy/local-aws/quietTriggers');
 
 const MIGRATIONS = path.join(__dirname, '..', 'supabase', 'migrations');
@@ -133,7 +133,7 @@ describe('status', () => {
     const told = async (s, minutesAgo = 5) => { const r = report({ state: 'stopped', byHand: true, keep: 4 * 1024 ** 3, ...s }); r.warning = await warning({ old: old(at(minutesAgo)), s: r }); return [exitCode(r), words(r).join(' ')]; };
     expect((await told({}))[0]).toBe(1);
     expect((await told({ held: 1024 ** 3 - 1 }))[0]).toBe(1);
-    expect(await told({ held: 1024 ** 3 })).toEqual([4, expect.stringMatching(/ACT NOW\. The live database's own disk holds 1\.0 GB .* copy\.js remove --leave=all\..* Answer: 16 /)]);
+    expect(await told({ held: 1024 ** 3 })).toEqual([4, expect.stringMatching(/ACT NOW\. The live database's own disk holds 1\.0 GB .* copy\.js remove --leave=all While .* Answer: 16 /)]);
     expect((await told({ held: 16 * 1048576, keep: 64 * 1048576 }))[0]).toBe(4);
     expect((await told({}, 59))[0]).toBe(1);
     expect(await told({}, 61)).toEqual([4, expect.stringMatching(/The oldest change has waited 61 minutes/)]);
@@ -154,6 +154,32 @@ describe('status', () => {
     expect(words({ ...s, keptAside: 'PERSONAL DATA' })).toContain('PERSONAL DATA');
     expect(exitCode({ ...s, warning: null, keptAside: 'PERSONAL DATA' })).toBe(1);
     if (state !== 'none') expect(exitCode(s)).toBe(4);
+  });
+
+  // A small number while nothing arrives would be worse than none.
+  it('for how long the new side is behind: from the oldest change that waits, and nothing when it is not known', async () => {
+    const begin = (at) => { const b = Buffer.alloc(21); b.write('B'); b.writeBigInt64BE(BigInt(at - Date.UTC(2000, 0, 1)) * 1000n, 9); return b; };
+    const now = Date.UTC(2027, 0, 10, 12);
+    const old = (waited) => ({ query: async (sql) => {
+      if (!/peek/.test(sql)) return { rows: [{ now }] };
+      if (waited === 'no publication') throw Object.assign(new Error('x'), { code: '42704' });
+      if (waited === 'too slow') throw Object.assign(new Error('x'), { code: '57014' });
+      return { rows: waited === null ? [] : [{ data: begin(now - waited * 1000) }] };
+    } });
+    const after = async (more, waited) => { const s = report(more); s.held = 2 * 1024 ** 3; s.warning = await warning({ old: old(null), s }); return behind({ old: old(waited), s }); };
+    expect(await after({}, 5000)).toBe(0);
+    for (const state of ['behind', 'stopped', 'clash', 'apart']) {
+      expect([state, await after({ state }, 7265)]).toEqual([state, 7265]);
+      expect([state, await after({ state }, 0.2)]).toEqual([state, 1]);
+      expect([state, await after({ state }, null)]).toEqual([state, 0]); // a quiet night
+      expect([state, await after({ state }, 'no publication'), await after({ state }, 'too slow')]).toEqual([state, null, null]);
+    }
+    for (const more of [{ state: 'lost' }, { state: 'none' }, { state: 'partly' }, { state: 'loading' }, { state: 'stopped', loading: ['users'] }, { state: 'clash', loading: ['users'] }, { state: 'apart', missing: 'new' }, { state: 'stopped', opening: { moment: 'x' } }]) expect([more, await after(more, null)]).toEqual([more, null]);
+    expect(await behind({ old: null, s: report({ state: 'apart', missing: 'old' }) })).toBeNull();
+    // What warning() has read already is not read again.
+    const s = report({ state: 'stopped' });
+    s.warning = await warning({ old: old(120), s });
+    expect(await behind({ old: { query: async () => { throw new Error('asked again'); } }, s })).toBe(120);
   });
 
   it('every command the answers name is one that is there', () => {
@@ -189,6 +215,60 @@ describe('where a command may run', () => {
     const said = problems({ env: env(change), needs: ALL }).join('\n');
     expect(said).toMatch(why);
     expect(said).not.toMatch(/made-up-password-1/);
+  });
+
+  const POOLER = 'postgresql://postgres.abcdefghijklmnopqrst:p%40ss@aws-0-made-up.pooler.supabase.com:5432/postgres?sslmode=verify-full&sslrootcert=/made-up.crt';
+  it('through the session pooler the copy\'s login keeps the project\'s ending', () => {
+    const as = new URL(oldAsCopy({ OLD_DATABASE_URL: POOLER, COPY_LOGIN_URL: env().COPY_LOGIN_URL }));
+    expect([as.username, as.password, as.host, as.search]).toEqual(['koott_copy.abcdefghijklmnopqrst', 'made-up-password-1', 'aws-0-made-up.pooler.supabase.com:5432', '?sslmode=verify-full&sslrootcert=/made-up.crt']);
+    expect(new URL(oldAsCopy(env())).username).toBe('koott_copy');
+  });
+
+  it('no transaction pooler, no pooler for the copy itself, and no old side without TLS', () => {
+    const remote = (change) => problems({ env: env({ KOOTT_ENV: 'staging', ...change }), needs: ALL }).join('\n');
+    expect(remote({ OLD_DATABASE_URL: 'postgresql://postgres.abcdefghijklmnopqrst:b@x.pooler.supabase.com:6543/postgres?sslmode=require' })).toMatch(/OLD_DATABASE_URL is a transaction pooler \(port 6543\)/);
+    expect(remote({ COPY_LOGIN_URL: 'postgresql://koott_copy:made-up-password-1@db.made-up.example.com:6543/postgres?sslmode=require' })).toMatch(/COPY_LOGIN_URL is a transaction pooler/);
+    expect(remote({ COPY_LOGIN_URL: 'postgresql://koott_copy:made-up-password-1@x.pooler.supabase.com:5432/postgres?sslmode=require' })).toMatch(/COPY_LOGIN_URL is a pooler\. Postgres copies only from the direct address/);
+    expect(remote({ OLD_DATABASE_URL: 'postgresql://postgres.abcdefghijklmnopqrst:b@x.pooler.supabase.com:5432/postgres' })).toMatch(/OLD_DATABASE_URL is a remote address without TLS/);
+    expect(remote({ OLD_DATABASE_URL: POOLER.replace('verify-full&sslrootcert=/made-up.crt', 'require') })).not.toMatch(/pooler|TLS/);
+  });
+
+  it('a certificate nobody here knows is said with what the address must end in', () => {
+    for (const code of ['SELF_SIGNED_CERT_IN_CHAIN', 'ERR_TLS_CERT_ALTNAME_INVALID']) expect(safeError(Object.assign(new Error('x'), { code }))).toMatch(/certificate was not accepted .*sslmode=verify-full&sslrootcert=/);
+  });
+
+  it('a session is left with nothing set in it, for a pooler gives it to the next one', async () => {
+    const asked = [];
+    await leave({ query: async (sql) => { asked.push(sql); }, end: async () => { asked.push('end'); } });
+    expect(asked).toEqual(['discard all', 'end']);
+    await leave({ query: async () => { throw new Error('gone'); }, end: async () => { asked.push('end'); } });
+    expect(asked.at(-1)).toBe('end');
+  });
+
+  it('without the aws command status can say why it does not know the reason', () => {
+    // A stand-in, so that no test ever runs the real command.
+    const asked = [];
+    jest.isolateModules(() => {
+      jest.doMock('child_process', () => ({ spawnSync: (name) => { asked.push(name); return { error: Object.assign(new Error('x'), { code: 'ENOENT' }) }; } }));
+      const { readLog } = require('../scripts/database-copy/clash');
+      let said;
+      try { readLog('rds:made-up'); } catch (err) { said = err.message; }
+      expect(said).toMatch(/does not have the aws command\. ANSWERS\.md, 10/);
+    });
+    jest.dontMock('child_process');
+    expect(asked).toEqual(['aws']);
+  });
+
+  it('what is printed and what the page says runs when it is pasted', async () => {
+    const printed = async (...more) => { const lines = []; await run({ argv: ['status', ...more], env: env(), out: (l) => lines.push(l), Client: class { on() {} connect() { return Promise.reject(new Error('timeout')); } query() { return Promise.resolve({ rows: [] }); } end() { return Promise.resolve(); } } }); return lines.join('\n'); };
+    expect(await printed()).not.toMatch(/(?<!scripts\/database-copy\/)copy\.js [a-z]/);
+    const lines = words(report({ state: 'healthy' }));
+    expect(lines).toContain('This does not compare rows: copy.js compare');
+    expect(pasted(lines[1], false)).toBe('This does not compare rows: node scripts/database-copy/copy.js compare');
+    expect(pasted("  copy.js repair users '*' --yes --by=AB", true)).toBe("  node scripts/database-copy/copy.js repair --allow-production users '*' --yes --by=AB");
+    expect(pasted('See scripts/database-copy/copy.js status', true)).toBe('See scripts/database-copy/copy.js status');
+    const page = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'database-copy', 'ANSWERS.md'), 'utf8');
+    expect(page.match(new RegExp(`(?<!node scripts/database-copy/)copy\\.js (?:${Object.keys(COMMANDS).join('|')})\\b.*`, 'g'))).toBeNull();
   });
 
   it('the copy itself never reads past row security in silence', () => {

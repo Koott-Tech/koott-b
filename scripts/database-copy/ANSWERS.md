@@ -14,17 +14,27 @@ For the person on duty. Postgres copies every change of the old database into th
 
 ## Where to begin
 
+**The settings.** Every command needs `OLD_DATABASE_URL`, `DATABASE_URL` and, to read why the copy stopped, `COPY_LOG`; `start` and `again` need `COPY_LOGIN_URL` too. The top of `scripts/database-copy/sides.js` says what each is. On AWS the task has them. Anywhere else they come from a file the builder gives you, one `NAME='value'` on each line, with the quotes. Load it once in each new terminal window, then stay in that window:
+
+    set -a; . <the file>; set +a
+
+If a command says "OLD_DATABASE_URL is not set", the file was not loaded. The file holds passwords: do not send it on.
+
 Every command is run in the koott-b folder and begins the same way:
 
     node scripts/database-copy/copy.js status
 
-(On production each command also needs `--allow-production` at the end, and only the owner of the system runs it.)
+(On production each command also needs `--allow-production`, and only the owner of the system runs it.)
 
-Status changes nothing. It says how the copy is, and "Answer: 3" for number 3 below. Its exit code is 0 when all is well, 1 when somebody must look, 3 when changes are on their way, 2 when it could not look, and 4 when somebody must act now (answer 16).
+Status changes nothing. After a stop, or while the copy is stuck, it can look for about 15 seconds before it answers. It says how the copy is, and "Answer: 3" for number 3 below. Its exit code is 0 when all is well, 1 when somebody must look, 3 when changes are on their way, 2 when it could not look, and 4 when somebody must act now (answer 16).
+
+**HEALTHY means that the copy is running, not that the rows are the same.** A row can be missing while status says HEALTHY; only `compare` finds that. So always run `compare` too, also when the first status says HEALTHY.
+
+**A command that only shows what it would do ends with exit code 1.** `skip`, `take-out`, `again` and `repair <table> '*'` without `--yes` change nothing: they say what they would do and print the command that does it. That 1 is not a failure.
 
 **When status says OPENED, the site already works on the new side.** Its new bookings and payments are only there. Answers 1 to 14 no longer hold, NOT EQUAL is then normal, and nobody resumes, repairs or starts the copy again. Only answers 15 to 18 count.
 
-Before that, after every answer, run these two. You are done when the first says HEALTHY and the second says EQUAL:
+Until then, at the beginning and after every answer, run these two. You are done when the first says HEALTHY and the second says EQUAL:
 
     node scripts/database-copy/copy.js status
     node scripts/database-copy/copy.js compare
@@ -33,7 +43,7 @@ Before that, after every answer, run these two. You are done when the first says
 
 If a command says "Postgres refused it (code 42501 …): this login may not do that" while it only reads, the login in `OLD_DATABASE_URL` may not see every row of the old database. It was stopped on purpose: it would otherwise see fewer rows, or none, and call that a difference. Use the login that owns the tables (`postgres` on Supabase).
 
-In the commands below, write your own initials for `AB`, and the table and id that status printed for `<table>` and `<id>`.
+In the commands below, a name alone, such as `stop`, is short for `node scripts/database-copy/copy.js stop`. Write your own initials for `AB`, and the table and id that status printed for `<table>` and `<id>`.
 
 ## The answers
 
@@ -41,15 +51,33 @@ In the commands below, write your own initials for `AB`, and the table and id th
 
 Somebody or something wrote into the new database. The row from the old side is the right one.
 
-1. `copy.js take-out <table> <id>` shows what it would do.
-2. `copy.js take-out <table> <id> --yes --by=AB` removes the row of the new side. It is kept whole in the table `production_upgrade.taken_out`, in case it was a real booking. Tell the builder.
+1. `node scripts/database-copy/copy.js take-out <table> <id>` shows what it would do.
+2. `node scripts/database-copy/copy.js take-out <table> <id> --yes --by=AB` removes the row of the new side. It is kept whole in the table `production_upgrade.taken_out`, in case it was a real booking. Tell the builder.
 3. The copy goes on by itself within about 10 seconds.
 
 ### 2. Another row on the new side already has a value that may be there only once
 
 Status prints two rows: the one that arrives ("Row") and the one "In the way".
 
-- Take out the one **in the way**, as in answer 1. Use its id, not the id of the row that arrives.
+1. Take out the one **in the way**. Use its id, not the id of the row that arrives. This shows what it would do:
+
+       node scripts/database-copy/copy.js take-out <table> <id in the way>
+
+2. This removes it from the new side. It is kept whole in the table `production_upgrade.taken_out`:
+
+       node scripts/database-copy/copy.js take-out <table> <id in the way> --yes --by=AB
+
+3. The copy goes on by itself within about 10 seconds.
+4. Tell the builder, with the table and the id. It could be a real client.
+
+**If it names rows that belong to it** (the bookings of a client, by table, number and id), it refuses and changes nothing: without it they would belong to nobody. It does the same in answer 1.
+
+- They too are only on the new side, so they can be a real client's bookings. Write the list down and tell the builder before you go on.
+- Then take each of them out first, with the same two commands, and the row in the way last. If one of them has rows of its own, it names those: begin with them.
+- If one is in "a table the copy does not fill", these commands cannot take it out. Call the builder.
+
+Two more things can happen:
+
 - If the command says the row is also on the old side, then the old side really has both. Do not skip. Stop and call the builder: the new database has a rule the old one does not.
 - If status says no row in the way was found, run status once more; then call the builder.
 
@@ -57,10 +85,10 @@ Status prints two rows: the one that arrives ("Row") and the one "In the way".
 
 Such as a word in a time. The copy cannot take this change, so it must pass over it.
 
-1. `copy.js skip` lists **everything** that would be passed over. It is one whole transaction of the old side and can hold more rows than the one with the bad value.
-2. Copy the line it prints at the end, with your initials: `copy.js skip --yes=<number it printed> --by=AB`. The rows are written down as "not repaired".
+1. `node scripts/database-copy/copy.js skip` lists **everything** that would be passed over. It is one whole transaction of the old side and can hold more rows than the one with the bad value.
+2. Copy the line it prints at the end, with your initials: `node scripts/database-copy/copy.js skip --yes=<number it printed> --by=AB`. The rows are written down as "not repaired".
 3. Ask staff to correct the value in the old system. Give them the table, the id and the column.
-4. `copy.js repair` puts every row that was passed over right, with what the old side has now. If it says a row still holds something wrong, do step 3 and run it again.
+4. `node scripts/database-copy/copy.js repair` puts every row that was passed over right, with what the old side has now. If it says a row still holds something wrong, do step 3 and run it again.
 
 Until every row is repaired, status says NOT EQUAL and names them. If the copy stops again at a later change of the same row, do the same again.
 
@@ -70,9 +98,9 @@ Until every row is repaired, status says NOT EQUAL and names them. If the copy s
 
 Somebody added a column to the old database. Nothing is lost.
 
-1. `copy.js add-column <table>.<column>` with the name status printed. Run it once for each column it names.
+1. `node scripts/database-copy/copy.js add-column <table>.<column>` with the name status printed. Run it once for each column it names.
 2. The copy goes on by itself within about 10 seconds.
-3. `copy.js compare <table>`. For each row it names: `copy.js repair <table> <id>`.
+3. `node scripts/database-copy/copy.js compare <table>`. For each row it names: `node scripts/database-copy/copy.js repair <table> <id>`.
 4. Tell the builder. A migration and an answer in the list of differences are needed before the switch.
 
 If status says the new side does not have the **table**, call the builder.
@@ -83,8 +111,8 @@ First ask whether that was meant. If it was not, call the builder at once: the n
 
 If it was meant:
 
-1. `copy.js skip`, then the line it prints, as in answer 3. It lists every table that was emptied; emptying one can empty others that belong to it.
-2. For each of those tables: `copy.js repair <table> '*'`, with the quotes. It says how many rows it would add, change and delete. If that is what you expect: `copy.js repair <table> '*' --yes --by=AB`. It makes every row of that table what the old side has now, so rows that were added since stay. The rows it deletes are kept whole in `production_upgrade.taken_out`.
+1. `node scripts/database-copy/copy.js skip`, then the line it prints, as in answer 3. It lists every table that was emptied; emptying one can empty others that belong to it.
+2. For each of those tables: `node scripts/database-copy/copy.js repair <table> '*'`, with the quotes. It says how many rows it would add, change and delete. If that is what you expect: `node scripts/database-copy/copy.js repair <table> '*' --yes --by=AB`. It makes every row of that table what the old side has now, so rows that were added since stay. The rows it deletes are kept whole in `production_upgrade.taken_out`.
 3. If it says there are too many rows to repair one by one, use answer 7 at a quiet moment instead.
 
 ### 6. One database could not be reached, or they do not reach each other
@@ -99,27 +127,41 @@ Nothing is lost while the old side has room. When both are back, the copy goes o
 
 The old side threw waiting changes away. They cannot be got back, so the new side starts again from empty. The old side is only read, and people can go on booking.
 
-1. `copy.js again` says how many rows of the new side it will empty.
-2. `copy.js again --yes` does it.
+1. `node scripts/database-copy/copy.js again` says how many rows of the new side it will empty.
+2. `node scripts/database-copy/copy.js again --yes` does it.
 3. Run status until it says HEALTHY. The first load takes minutes, not hours.
-4. `copy.js fill-in`
+4. `node scripts/database-copy/copy.js fill-in`
 
 If step 2 says that `check.js` does not pass, or that a table is not as `production.json` says, the old side has changed since the copy was built. Nothing was emptied. Call the builder.
 
 ### 8. Something of a copy is left on the old side
 
-This is also what is left when `start` could not begin because somebody's long transaction was open on the old side ("did not end within 300 seconds"). Then nothing is wrong: run `copy.js start` again at a quieter moment. Until then nothing is held for the copy.
+This is also what is left when `start` could not begin because somebody's long transaction was open on the old side ("did not end within 300 seconds"). Then nothing is wrong: run `node scripts/database-copy/copy.js start` again at a quieter moment. Until then nothing is held for the copy.
 
-Otherwise `copy.js remove` takes it all away and looks whether it is gone. If it says that rows never reached the new side: answer 15. If the new database no longer exists: `copy.js remove --old-side-only`. It is done only when it says "Removed, and looked at again".
+Otherwise `node scripts/database-copy/copy.js remove` takes it all away and looks whether it is gone. If it says that rows never reached the new side: answer 15. If the new database no longer exists: `node scripts/database-copy/copy.js remove --old-side-only`. It is done only when it says "Removed, and looked at again".
 
 ### 9. Stopped by hand, or behind
 
-- Stopped by hand: ask who stopped it and why. Then `copy.js resume`. If it says that tables have been open to other writes: `copy.js close`, then `copy.js compare`, repair what it names (answer 13), then resume.
+- Stopped by hand: ask who stopped it and why. Then `node scripts/database-copy/copy.js resume`. If it says that tables have been open to other writes: `node scripts/database-copy/copy.js close`, then `node scripts/database-copy/copy.js compare`, repair what it names (answer 13), then resume.
 - Behind: wait a few minutes. If it stays behind for more than 15 minutes and the amount the old side holds grows, call the builder.
 
 ### 10. Stopped, and the reason is not known
 
-1. If status says the server log could not be read, the setting COPY_LOG is wrong or this machine may not read the log. On AWS the log can be downloaded by hand in the RDS console (the database, "Logs & events", the newest file). Then: `COPY_LOG=file:<where you saved it> node scripts/database-copy/copy.js status`. Delete the file afterwards; it can hold personal data.
+Postgres writes the reason only into the new server's log. Without that log status cannot tell a clash (answers 1 to 5) or a cut line (answer 6) from anything else: it says STOPPED and that the log could not be read. That the copy stands still, how much the old side holds and how long the first change waits are right all the same.
+
+1. If status says the server log could not be read, COPY_LOG is wrong, or this machine may not read the log. **koott-b's image on AWS cannot: it has no `aws` command.** Then a person runs status from their own computer. It needs the `aws` command, their own AWS sign-in with the rights `rds:DescribeDBLogFiles` and `rds:DownloadDBLogFilePortion`, and a way to both databases (the same settings as on AWS; the new database through the tunnel the builder set up):
+
+       aws sts get-caller-identity
+       COPY_LOG=rds:<instance> node scripts/database-copy/copy.js status
+
+   The first line says who is signed in. The second reads the log itself and prints no part of it. The answers it names, `skip` and `take-out` too, are then run from there in the same way, because they read the log as well.
+
+   Or take the newest file by hand, in the RDS console (the database, "Logs & events") or with
+
+       aws rds describe-db-log-files --db-instance-identifier <instance>
+       aws rds download-db-log-file-portion --db-instance-identifier <instance> --log-file-name <the newest> --output text > <where you save it>
+
+   and run status with `COPY_LOG=file:<where you saved it>`. Delete the file afterwards; it can hold personal data.
 2. If the log was read and does not say why, call the builder.
 
 ### 11. A table the copy does not send
@@ -127,22 +169,24 @@ Otherwise `copy.js remove` takes it all away and looks whether it is gone. If it
 - New on the old side: nothing stops, but its rows are not copied. Call the builder before the switch.
 - Missing on the old side, a table or a column: somebody removed or renamed it. The new side still holds what was in it, and `compare` does not say EQUAL. Call the builder at once.
 
-`copy.js remove` works also then: it takes the copy's login away whatever the tables are called now.
+`node scripts/database-copy/copy.js remove` works also then: it takes the copy's login away whatever the tables are called now.
 
 ### 12. OPEN: others can write on the new side
 
 While the old system leads, only the copy may write there.
 
-1. `copy.js close`
-2. `copy.js compare`, and repair what it names (answer 13).
+1. `node scripts/database-copy/copy.js close`
+2. `node scripts/database-copy/copy.js compare`, and repair what it names (answer 13).
 
 ### 13. Compare names rows that stay different
 
-For each row: `copy.js repair <table> <id>`. It makes the row on the new side what the old side has: adds it, changes it, or removes it. A row "only on the new side" is removed for good by this. If it could be a real booking, use `copy.js take-out <table> <id>` instead, which keeps it aside.
+**Write down the table, the id and the time, and tell the builder, also when the repair worked. A row does not go missing by itself.**
+
+For each row: `node scripts/database-copy/copy.js repair <table> <id>`. It makes the row on the new side what the old side has: adds it, changes it, or removes it. A row "only on the new side" is removed for good by this. If it could be a real booking, use `node scripts/database-copy/copy.js take-out <table> <id>` instead, which keeps it aside.
 
 One row is right to be only on the new side: the expense category "Razorpay fees", which `rules.js --on` adds at the switch. `compare` says so itself and does not count it. Leave it there.
 
-If the row is a therapist's, or a package of theirs, and the therapist was deleted on the old side after `fill-in`, the repair fails with code 23503. The copy itself goes on. Call the builder; the way out is `copy.js again` at a quiet moment.
+If the row is a therapist's, or a package of theirs, and the therapist was deleted on the old side after `fill-in`, the repair fails with code 23503. The copy itself goes on. Call the builder; the way out is `node scripts/database-copy/copy.js again` at a quiet moment.
 
 If there are more than about 50, do not do them one by one. Call the builder; something else is wrong.
 
@@ -150,19 +194,19 @@ If there are more than about 50, do not do them one by one. Call the builder; so
 
 At the switch the new site may only write when nothing is missing. `open` changes nothing until then, and names each thing with its number:
 
-- **Tables never fully loaded:** `copy.js resume`, wait until status says HEALTHY, then `copy.js stop`. If the copy was removed meanwhile: answer 7.
-- **Skipped rows not repaired:** `copy.js resume`, then `copy.js repair` (answer 3), then `copy.js stop`.
-- **Not stopped:** `copy.js stop`.
-- **Not compared, compared before the stop, or NOT EQUAL:** `copy.js compare`, without a table's name. If it names rows: `copy.js resume`, answer 13, `copy.js stop`, and compare again. The old system must be closed by then, or new bookings are named each time.
-- **Rules still off:** `node scripts/production-upgrade/rules.js --on`. If it names rows that break a rule, staff correct them in the old system; then `copy.js resume`, `stop` and `compare` once more.
+- **Tables never fully loaded:** `node scripts/database-copy/copy.js resume`, wait until status says HEALTHY, then `node scripts/database-copy/copy.js stop`. If the copy was removed meanwhile: answer 7.
+- **Skipped rows not repaired:** `node scripts/database-copy/copy.js resume`, then `node scripts/database-copy/copy.js repair` (answer 3), then `node scripts/database-copy/copy.js stop`.
+- **Not stopped:** `node scripts/database-copy/copy.js stop`.
+- **Not compared, compared before the stop, or NOT EQUAL:** `node scripts/database-copy/copy.js compare`, without a table's name. If it names rows: `node scripts/database-copy/copy.js resume`, answer 13, `node scripts/database-copy/copy.js stop`, and compare again. The old system must be closed by then, or new bookings are named each time.
+- **Rules still off:** `node scripts/production-upgrade/rules.js --on`. If it names rows that break a rule, staff correct them in the old system; then `node scripts/database-copy/copy.js resume`, `stop` and `compare` once more.
 
 - **The old side still takes writes:** a booking there would be lost. Close it as the switch plan says; these commands never do that themselves. If a login is named, that login has its own exception.
-- **Rows changed after the copy was stopped:** the old side took a booking or a payment after `stop`, and it is not here. Close the old side first. Then `copy.js resume`, wait until status says HEALTHY, `stop`, `compare`, `open`.
-- **The old side keeps no list any more, and the two sides are not equal:** the copy was removed too early. `copy.js compare` names the rows. Call the builder.
+- **Rows changed after the copy was stopped:** the old side took a booking or a payment after `stop`, and it is not here. Close the old side first. Then `node scripts/database-copy/copy.js resume`, wait until status says HEALTHY, `stop`, `compare`, `open`.
+- **The old side keeps no list any more, and the two sides are not equal:** the copy was removed too early. `node scripts/database-copy/copy.js compare` names the rows. Call the builder.
 
-**A site that was opened before** is not compared again (only the five rules must be on): after `close`, a second `open` gives the tables back as they are, with everything the site wrote in between. The first moment and the amount Razorpay held stay, so nothing has to be entered again. What came late on the old side is still named by `remove`. It is different when the old system leads again: `copy.js resume`, `start` and `again` forget the moment and the amount, and the next `open` is a first one. They refuse as long as nobody says that Koott goes back to the old system: answer 18. koott-b reads the moment afresh each time, so it needs no restart.
+**A site that was opened before** is not compared again (only the five rules must be on): after `close`, a second `open` gives the tables back as they are, with everything the site wrote in between. The first moment and the amount Razorpay held stay, so nothing has to be entered again. What came late on the old side is still named by `remove`. It is different when the old system leads again: `node scripts/database-copy/copy.js resume`, `start` and `again` forget the moment and the amount, and the next `open` is a first one. They refuse as long as nobody says that Koott goes back to the old system: answer 18. koott-b reads the moment afresh each time, so it needs no restart.
 
-`open` looks at the old side itself, at the last moment. Only when that database is gone for good: `copy.js open --old-side-gone`. Then nobody knows whether something came at the end.
+`open` looks at the old side itself, at the last moment. Only when that database is gone for good: `node scripts/database-copy/copy.js open --old-side-gone`. Then nobody knows whether something came at the end.
 
 The whole order at the switch: the old side is closed, so that it refuses every write; the last changes arrive and `status` says HEALTHY, `stop`, `fill-in --last`, `compare`, `rules.js --on`, what Razorpay holds looked up (answer 17), `open`, and when everybody is content, `remove`.
 
@@ -172,17 +216,17 @@ The whole order at the switch: the old side is closed, so that it refuses every 
 
 What `remove` takes away on the old side is the only list of them. It names each table and id, and removes nothing.
 
-- **Before `open`:** `copy.js resume`, wait until status says HEALTHY, then `copy.js stop` and `copy.js remove`.
+- **Before `open`:** `node scripts/database-copy/copy.js resume`, wait until status says HEALTHY, then `node scripts/database-copy/copy.js stop` and `node scripts/database-copy/copy.js remove`.
 - **After `open`:** the old system took something after the switch, such as a payment that was reported late. The copy cannot bring it any more. Look each row up in the old system and enter it in the new one. A row can also be named because it was changed on both sides since; then the new side is right.
-- When each is dealt with, or when they may be lost (a trial that is thrown away): `copy.js remove --leave=<the number it said>`. If more have come since, it refuses again.
-- If it says that what never arrived is **not known**, the list is gone. Only when the new side is not in use, or `compare` says EQUAL: `copy.js remove --leave=all`. After `open` that command says GIVEN UP and names the rows once more when it can. They can be bookings and payments that nobody has entered: keep that list.
+- When each is dealt with, or when they may be lost (a trial that is thrown away): `node scripts/database-copy/copy.js remove --leave=<the number it said>`. If more have come since, it refuses again.
+- If it says that what never arrived is **not known**, the list is gone. Only when the new side is not in use, or `compare` says EQUAL: `node scripts/database-copy/copy.js remove --leave=all`. After `open` that command says GIVEN UP and names the rows once more when it can. They can be bookings and payments that nobody has entered: keep that list.
 
 ### 16. ACT NOW: the old side holds too much, or has waited too long
 
 The live database keeps every change on its own disk until the copy takes it. Status says ACT NOW, with exit code 4, when that is 1 GB or more (or a quarter of what the server allows, if that is less), or when the oldest change has waited an hour. Clients can still book, and there is time until the limit; but not until tomorrow.
 
 1. If the reason above it in the status can be put right at once, do that. Run status again.
-2. If not, take the copy away with the command status prints: `copy.js remove --leave=all`, with `--old-side-only` when the new database cannot be reached. The disk is free again. While the old system leads, nothing is lost: the new side gets everything again with `copy.js again`.
+2. If not, take the copy away with the command status prints: `node scripts/database-copy/copy.js remove --leave=all`, with `--old-side-only` when the new database cannot be reached. The disk is free again. While the old system leads, nothing is lost: the new side gets everything again with `node scripts/database-copy/copy.js again`.
 3. After the switch (`open` was run) the waiting changes are the only list of what came late: answer 15 first.
 
 ### 17. MISSING: what Razorpay held at the switch
@@ -193,7 +237,7 @@ Razorpay pays out some days after a client paid, and the old system never noted 
    - **Add a payout that Razorpay has sent already** when it reaches the bank on the day of step 3 or later. Finance enters it then, and it is taken off the amount.
    - **Leave out what reaches the bank before that day**, so after an `open` past noon also what still arrives on the same day.
    - Example: `open` on 10 January at 23:00, so payouts count from 11 January. Razorpay shows 20,000 not yet settled. A payout of 9,000 left Razorpay on the 10th and is in the bank on the 11th: add it. One of 5,000 came into the bank on the 10th: leave it out. The amount is 29,000. On the 11th finance enters the 9,000, and 20,000 is left, as Razorpay shows.
-2. `copy.js open --razorpay-holds=<rupees> --by=AB`, or afterwards `copy.js razorpay-holds <rupees> --by=AB`. Digits only, such as `41250.50`.
+2. `node scripts/database-copy/copy.js open --razorpay-holds=<rupees> --by=AB`, or afterwards `node scripts/database-copy/copy.js razorpay-holds <rupees> --by=AB`. Digits only, such as `41250.50`.
 3. The command says from which day on Razorpay's payouts are taken off the amount: the day of `open` when that was before noon in India, else the day after.
 4. Was it wrong? The same command again corrects it at once. The last person and time are kept, and the earlier amount is printed once.
 
@@ -203,10 +247,10 @@ Finance enters each payout's gross **before Razorpay's fee and after its refunds
 
 Only when Koott decides that the old system leads again. What the site wrote since `open` is not in the old system.
 
-1. `copy.js close`. The site cannot write from here on.
-2. `copy.js resume --old-system-leads-again` names every row only the new side has or that is not the same, with counts. It changes nothing yet. If the copy was removed already, use `copy.js again --old-system-leads-again`: it does the same, and with `--yes` it empties the copied tables.
+1. `node scripts/database-copy/copy.js close`. The site cannot write from here on.
+2. `node scripts/database-copy/copy.js resume --old-system-leads-again` names every row only the new side has or that is not the same, with counts. It changes nothing yet. If the copy was removed already, use `node scripts/database-copy/copy.js again --old-system-leads-again`: it does the same, and with `--yes` it empties the copied tables.
 3. Keep the list. Staff enter those bookings and payments in the old system. A row that is named as not the same can also be one the old side changed since.
-4. The same command with `--yes`. It prints the moment of `open` and the amount Razorpay held, and forgets both. After `resume` the site's own rows still stand on the new side: `compare` names them. Once they are in the old system, take each away with `copy.js take-out`, which keeps it aside.
+4. The same command with `--yes`. It prints the moment of `open` and the amount Razorpay held, and forgets both. After `resume` the site's own rows still stand on the new side: `compare` names them. Once they are in the old system, take each away with `node scripts/database-copy/copy.js take-out`, which keeps it aside.
 5. Let the old system write again, as the switch plan says.
 
 If the schema `production_upgrade`, or `taken_out` in it, was dropped already, call the builder.

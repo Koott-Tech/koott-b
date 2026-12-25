@@ -15,6 +15,7 @@ const { Say, q, TABLES, keyColumn } = require('./sides');
 const MOST = 32 * 1024 * 1024;
 function command(name, args, what) {
   const r = spawnSync(name, args, { encoding: 'utf8', timeout: 60000, maxBuffer: MOST });
+  if (r.error?.code === 'ENOENT') throw new Say(`the server log could not be read: this machine does not have the ${name} command. ANSWERS.md, 10, says how to read it from another one`);
   // What the command said is not passed on: it may be part of the log.
   if (r.error || r.status !== 0) throw new Say(`the server log could not be read (${what}${r.error ? `, ${r.error.code}` : `, exit code ${r.status}`})`);
   return r;

@@ -13,7 +13,7 @@
  * first load a slot for each table being loaded, which Postgres removes itself.
  */
 const { Query } = require('pg');
-const { NAME, TABLES, PRODUCTION_COLUMNS, Say, q, literal, pause, login, connectionText, oldAsCopy, connect, safeError } = require('./sides');
+const { NAME, TABLES, PRODUCTION_COLUMNS, Say, q, literal, pause, login, connectionText, oldAsCopy, connect, leave, safeError } = require('./sides');
 const { readOld, readNew } = require('./state');
 const { close, gate, inOne } = require('./writes');
 const { noted, note, forget, opening, forgetOpening, keptAside } = require('./notes');
@@ -106,7 +106,7 @@ async function tryLogin(env, Client) {
       const { rows: [can] } = await as.query("select has_table_privilege($1, 'insert') or has_table_privilege($1, 'update') or has_table_privilege($1, 'delete') or has_table_privilege($1, 'truncate') as write", [`public.${q(t)}`]);
       if (can.write || is.super) throw new Say(`the login ${NAME} may write in ${t}. It must only read`);
     }
-  } finally { await as.end().catch(() => {}); }
+  } finally { await leave(as); }
 }
 
 async function makePublication(old) {
@@ -339,7 +339,8 @@ async function again(ctx) {
   const rows = held.reduce((n, [, c]) => n + c, 0);
   if (!argv.includes('--yes')) {
     out(`This empties the ${TABLES.length} copied tables of the NEW side (${rows} rows) and copies everything again. The old side's rows are only read. Tables only the new side has keep their rows.`);
-    out('To do it: copy.js again --yes');
+    out('To do it:');
+    out('  copy.js again --yes');
     return 1;
   }
   // What start would refuse is looked at before anything is taken away.

@@ -6,6 +6,7 @@
  *
  *   takesWrites(old)             why the old side is not closed, in words, or null when it is
  *   warning({ old, s })          why the waiting changes are too many or too old, in words, or null
+ *   behind({ old, s })           for how many seconds the new side has been behind, 0, or null: not known
  *   notArrived({ old, fresh })   { rows: [{ table, id }] }, or { unknown: why } when the slot cannot say
  *
  * The slot holds every change the new side has not confirmed. Some of those did arrive, so each row
@@ -36,19 +37,50 @@ async function takesWrites(old) {
   return is.still.length ? `the old side still takes writes from the login(s) ${is.still.join(', ')}, so a booking there would be lost` : null;
 }
 
+/**
+ * How long the first change that did not arrive has waited, by the old side's own clock: { ms }, with
+ * null when none waits; or null when the slot cannot be read just now. The slot is only looked at.
+ */
+async function firstWaits(old) {
+  let first;
+  try { [first] = await waitingUpTo(old, null, { tries: 12, most: 1 }); } catch (err) {
+    if (err instanceof Say || err.code === '42704') return null; // in use all the time, or no publication
+    throw err;
+  }
+  if (!first) return { ms: null };
+  const { rows: [{ now }] } = await old.query('select extract(epoch from clock_timestamp()) * 1000 as now');
+  return { ms: Number(now) - first.at };
+}
+
+/**
+ * For how many seconds the new side has been behind the old one; 0 when everything has arrived. It comes
+ * from the oldest change that waits, not from when the copy last moved: so it grows while the copy
+ * stands still, and is 0 in a quiet night. Null, and no guess, when that cannot be known: a side is
+ * away, the slot is lost, or in use because the copy is at work on it (state behind), the first load is not done; and after open, when nothing
+ * is to arrive any more.
+ */
+async function behind({ old, s }) {
+  if (!old || s.missing || s.opening || s.loading.length || ['none', 'partly', 'lost', 'loading'].includes(s.state)) return null;
+  if (s.state === 'healthy') return 0;
+  try {
+    // warning() looked already, unless so much waits that it did not need to.
+    if (s.waits === undefined) {
+      await old.query("set statement_timeout = '30s'");
+      try { s.waits = await firstWaits(old); } finally { await old.query('reset statement_timeout'); }
+    }
+  } catch { return null; }
+  if (!s.waits) return null;
+  return s.waits.ms === null ? 0 : Math.max(1, Math.floor(s.waits.ms / 1000));
+}
+
 async function warning({ old, s, limit = LIMIT }) {
   if (!old || s.held === null || ['healthy', 'none', 'lost'].includes(s.state)) return null;
   // A smaller limit of the server itself: a quarter of it, as 1 GB is of the 4 GB agreed.
   const most = Math.min(limit.bytes, s.keep ? s.keep / 4 : Infinity);
   if (s.held >= most) return { held: s.held, most };
-  let first;
-  try { [first] = await waitingUpTo(old, null, { tries: 12, most: 1 }); } catch (err) {
-    if (err instanceof Say || err.code === '42704') return null; // in use all the time, or no publication: what else status says stands
-    throw err;
-  }
-  if (!first) return null;
-  const { rows: [{ now }] } = await old.query('select extract(epoch from clock_timestamp()) * 1000 as now');
-  const minutes = Math.floor((Number(now) - first.at) / 60000);
+  s.waits = await firstWaits(old); // null: what else status says stands
+  if (!s.waits || s.waits.ms === null) return null;
+  const minutes = Math.floor(s.waits.ms / 60000);
   return minutes >= limit.minutes ? { minutes } : null;
 }
 
@@ -78,4 +110,4 @@ async function notArrived({ old, fresh }) {
 
 const listed = (rows) => `${rows.slice(0, 100).map((r) => `${r.table} ${r.id === '*' ? '(every row)' : r.id}`).join(', ')}${rows.length > 100 ? ` and ${rows.length - 100} more` : ''}`;
 
-module.exports = { notArrived, takesWrites, warning, listed };
+module.exports = { notArrived, takesWrites, warning, behind, listed };

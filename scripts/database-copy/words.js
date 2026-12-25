@@ -26,7 +26,7 @@ function words(s) {
   const t = s.trouble;
   if (s.opening) return opened(s);
   if (s.state === 'none') lines.push('NO COPY. Neither side has anything of it.');
-  if (s.state === 'healthy') lines.push('HEALTHY. Everything the old side had at this moment has arrived.');
+  if (s.state === 'healthy') lines.push('HEALTHY. Everything the old side had at this moment has arrived.', 'This does not compare rows: copy.js compare');
   if (s.state === 'loading') lines.push(`FIRST LOAD. ${s.loading.length} table(s) are not done yet: ${s.loading.join(', ')}.`);
   if (s.state === 'behind') { lines.push('BEHIND. Changes are on their way, and the copy works. Look again in a minute.'); answer(9); }
   if (s.state === 'partly') { lines.push('PARTLY THERE. The old side still has something of a copy, and the new side has none.'); answer(8); }
@@ -73,7 +73,7 @@ function words(s) {
   if (s.warning) {
     const { held, most, minutes } = s.warning;
     lines.push(`ACT NOW. ${held ? `The live database's own disk holds ${size(held)} for the copy, and ${size(most)} is the most agreed` : `The oldest change has waited ${minutes} minutes without getting on`}. It grows until the copy goes on or is taken away.`);
-    lines.push(`Taken away with: copy.js remove ${s.missing === 'new' ? '--old-side-only ' : ''}--leave=all. While the old system leads, nothing is lost by that: the copy is started again later. After the switch: answer 15 first.`);
+    lines.push('Taken away with:', `  copy.js remove ${s.missing === 'new' ? '--old-side-only ' : ''}--leave=all`, `While the old system leads, nothing is lost by that: the copy is started again later. After the switch: answer 15 first.`);
     answer(16);
   }
   return lines;

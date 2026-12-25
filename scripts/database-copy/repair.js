@@ -55,7 +55,8 @@ async function skip(ctx) {
   changes.forEach((c) => out(`  ${c.does.padEnd(7)} ${c.table} ${c.id === '*' ? '(every row)' : c.id}`));
   if (!argv.includes(`--yes=${lsn}`)) {
     out('Each of these rows must be repaired afterwards (copy.js repair). Until then the two sides do not count as equal.');
-    out(`To skip it: copy.js skip --yes=${lsn} --by=<your initials>`);
+    out('To skip it, with your own initials for AB:');
+    out(`  copy.js skip --yes=${lsn} --by=AB`);
     return 1;
   }
   const by = whoOf(argv);
@@ -125,7 +126,8 @@ async function repairTable(ctx, table) {
   if (ids.length && !ctx.argv.includes('--yes')) {
     ctx.out(`${table}: this adds ${t.missing.length} row(s), changes ${t.differ.length} and deletes ${t.extra.length} that only the new side has. The deleted ones are kept whole in production_upgrade.taken_out.`);
     if (t.extra.length) ctx.out(`Only on the new side: ${t.extra.slice(0, 100).join(', ')}${t.extra.length > 100 ? ` and ${t.extra.length - 100} more` : ''}`);
-    ctx.out(`To do it: copy.js repair ${table} '*' --yes --by=<your initials>`);
+    ctx.out('To do it, with your own initials for AB:');
+    ctx.out(`  copy.js repair ${table} '*' --yes --by=AB`);
     return null;
   }
   const by = ids.length ? whoOf(ctx.argv) : null;
@@ -165,6 +167,22 @@ async function repair(ctx) {
   return left ? 1 : 0;
 }
 
+/** The rows of the new side that belong to this one, by its links: [{ table, column, ids }]. */
+async function belonging(fresh, table, id) {
+  const { rows: links } = await fresh.query(`select c.conrelid::regclass::text as at, t.relname::text as "table", a.attname::text as "column", f.attname::text as target,
+      (select k.attname::text from pg_index i join pg_attribute k on k.attrelid = i.indrelid and k.attnum = i.indkey[0] where i.indrelid = c.conrelid and i.indisprimary) as key
+    from pg_constraint c join pg_class t on t.oid = c.conrelid
+      join pg_attribute a on a.attrelid = c.conrelid and a.attnum = c.conkey[1] join pg_attribute f on f.attrelid = c.confrelid and f.attnum = c.confkey[1]
+    where c.contype = 'f' and c.confrelid = $1::regclass and cardinality(c.conkey) = 1 order by 2, 3`, [`public.${q(table)}`]);
+  const found = [];
+  for (const l of links) {
+    const { rows } = await fresh.query(`select r.${q(l.key)}::text as id from ${l.at} r where r.${q(l.column)} = (select p.${q(l.target)} from public.${q(table)} p where p.${q(keyColumn(table))}::text = $1) order by 1`, [id]);
+    const ids = rows.map((r) => r.id).filter((x) => !(l.table === table && x === id)); // a row may point at itself
+    if (ids.length) found.push({ table: l.table, column: l.column, ids });
+  }
+  return found;
+}
+
 async function takeOut(ctx) {
   const { old, fresh, argv, out, log } = ctx;
   const [table, id] = argv.filter((a) => !a.startsWith('--'));
@@ -180,9 +198,16 @@ async function takeOut(ctx) {
       throw new Say(`${table} ${id} is also on the old side, and the copy is not stopped because of it. It stays`);
     }
   }
+  const tied = await belonging(fresh, table, id);
+  if (tied.length) {
+    out(`On the new side these rows belong to ${table} ${id}:`);
+    for (const b of tied) out(`  ${b.table}: ${b.ids.length} row(s), by ${b.column}${TABLES.includes(b.table) ? '' : ', a table the copy does not fill'}: ${b.ids.slice(0, 100).join(', ')}${b.ids.length > 100 ? ` and ${b.ids.length - 100} more` : ''}`);
+    throw new Say(`without ${table} ${id} they would belong to nothing, so it stays and nothing was changed. ANSWERS.md, 2, says what to do with them first`);
+  }
   if (!argv.includes('--yes')) {
     out(`This removes ${table} ${id} from the new side. The whole row is kept in production_upgrade.taken_out there. The old side is not touched.`);
-    out(`To do it: copy.js take-out ${table} ${id} --yes --by=<your initials>`);
+    out('To do it, with your own initials for AB:');
+    out(`  copy.js take-out ${table} ${id} --yes --by=AB`);
     return 1;
   }
   const by = whoOf(argv);

@@ -6,14 +6,26 @@
  *
  * Settings, read from the environment or .env, as scripts/migrate.js does:
  *   OLD_DATABASE_URL   the old database, as the login that owns its tables (`postgres` on Supabase).
- *                      The direct address of the database: the copy cannot go through a pooler
+ *                      Its direct address, or, where only IPv4 is there, Supabase's session pooler:
+ *                      postgres.<project>@….pooler.supabase.com:5432. Never the transaction pooler (port
+ *                      6543), which gives each query another session. How it must end: see TLS below
  *   DATABASE_URL       the new database, as koott_owner
  *   COPY_LOGIN_URL     the old database as the NEW database's server reaches it, with the copy's
- *                      own login, koott_copy, and the password start gives it. A hosted database
- *                      needs ?sslmode=require (or verify-full) at the end
+ *                      own login, koott_copy, and the password start gives it. Always the direct
+ *                      address: Postgres cannot copy through a pooler, of either kind. A hosted
+ *                      database needs ?sslmode=require (or verify-full) at the end
  *   COPY_LOG           where the new database's server log is: container:<name>, rds:<instance>
- *                      (through the aws command) or file:<path> (a log that was downloaded)
+ *                      (through the aws command, which koott-b's image does not have) or file:<path>
+ *                      (a log that was downloaded)
  *   FRESH_DATABASE_URL a database made by the migrations alone, for scripts/production-upgrade/check.js
+ *
+ * TLS. Postgres reads COPY_LOGIN_URL, and to it `require` means encrypted, whoever answers. Node reads
+ * the others (here, in scripts/migrate.js and scripts/production-upgrade), and to its pg package
+ * `require` also means: with a certificate this machine knows. Supabase's comes from an authority of its
+ * own, so OLD_DATABASE_URL must end in
+ *   ?sslmode=verify-full&sslrootcert=<file>    that authority's certificate, from Supabase's dashboard
+ * Without the file only ?sslmode=require&uselibpqcompat=true connects: encrypted, but nobody checks who
+ * answers, and the login that owns the live database is sent there. Without sslmode nothing is encrypted.
  *
  * Every address is refused by the rules of scripts/migrate.js, before anything connects: production
  * without --allow-production, a production project while KOOTT_ENV says otherwise, a remote
@@ -51,6 +63,14 @@ function problems({ env, allowProduction, needs = ['OLD_DATABASE_URL', 'DATABASE
       .forEach((reason) => out.push(reason.replace(/\bDATABASE_URL/g, name)));
   }
   if (out.length) return [...new Set(out)];
+  const remote = (host) => host.includes('.') && !/^127\./.test(host);
+  for (const name of ['OLD_DATABASE_URL', 'COPY_LOGIN_URL'].filter((n) => needs.includes(n) && env[n])) {
+    if (login(env[name]).port === '6543') out.push(`${name} is a transaction pooler (port 6543), which gives each query another session. Use the ${name === 'COPY_LOGIN_URL' ? 'direct address' : 'direct address or the session pooler'}, port 5432`);
+  }
+  if (needs.includes('OLD_DATABASE_URL')) {
+    const { host, ssl } = login(env.OLD_DATABASE_URL);
+    if (remote(host) && ['', 'disable'].includes(ssl.sslmode || '')) out.push('OLD_DATABASE_URL is a remote address without TLS. End it in ?sslmode=verify-full&sslrootcert=<file>, as scripts/database-copy/sides.js says');
+  }
   if (needs.includes('OLD_DATABASE_URL') && needs.includes('DATABASE_URL') && describeTarget(env.OLD_DATABASE_URL) === describeTarget(env.DATABASE_URL)) {
     out.push('OLD_DATABASE_URL and DATABASE_URL are the same database');
   }
@@ -58,7 +78,8 @@ function problems({ env, allowProduction, needs = ['OLD_DATABASE_URL', 'DATABASE
     const { user, password, host, ssl } = login(env.COPY_LOGIN_URL);
     if (user !== NAME) out.push(`COPY_LOGIN_URL must use the login ${NAME}, which is only for the copy`);
     if (!/^[\x21-\x7e]{16,}$/.test(password)) out.push('COPY_LOGIN_URL needs a password of 16 or more printable characters without spaces');
-    if (host.includes('.') && !/^127\./.test(host) && !['require', 'verify-ca', 'verify-full'].includes(ssl.sslmode)) {
+    if (/\.pooler\./.test(host)) out.push('COPY_LOGIN_URL is a pooler. Postgres copies only from the direct address of the database');
+    if (remote(host) && !['require', 'verify-ca', 'verify-full'].includes(ssl.sslmode)) {
       out.push('COPY_LOGIN_URL is a remote address without TLS. Add ?sslmode=require');
     }
   }
@@ -85,11 +106,15 @@ function connectionText(url) {
     .map(([k, v]) => `${k}='${String(v).replace(/[\\']/g, '\\$&')}'`).join(' ');
 }
 
-/** OLD_DATABASE_URL with the copy's own login: from here, not from the new database's server. */
+/**
+ * OLD_DATABASE_URL with the copy's own login: from here, not from the new database's server. A pooler
+ * knows the project by the end of the login's name: postgres.<project> becomes koott_copy.<project>.
+ */
 function oldAsCopy(env) {
   const { user, password } = login(env.COPY_LOGIN_URL);
   const u = new URL(env.OLD_DATABASE_URL);
-  u.username = encodeURIComponent(user);
+  const [, project = ''] = /(\.[^.]+)$/.exec(decodeURIComponent(u.username)) || [];
+  u.username = encodeURIComponent(user + project);
   u.password = encodeURIComponent(password);
   return u.toString();
 }
@@ -107,6 +132,17 @@ async function connect(connectionString, { Client = PgClient, limitMs = 10 * 60 
 }
 
 /**
+ * Ends a connection and leaves nothing set in it. Behind a pooler the session goes on for somebody else,
+ * and one that may write on a closed old side (start.js, remove) must not.
+ */
+async function leave(client) {
+  let timer;
+  await Promise.race([client.query('discard all').catch(() => {}), new Promise((resolve) => { timer = setTimeout(resolve, 3000); })]);
+  clearTimeout(timer);
+  await client.end().catch(() => {});
+}
+
+/**
  * An error in words that hold nothing of a row. Postgres puts values into its messages and details
  * ("Key (email)=(…)"), so only its code and the names of things are used.
  */
@@ -116,10 +152,12 @@ function safeError(err) {
     const where = [err.table && `table ${err.table}`, err.column && `column ${err.column}`, err.constraint && `rule ${err.constraint}`].filter(Boolean).join(', ');
     return `Postgres refused it (code ${err.code}${where ? `, ${where}` : ''})${KNOWN[err.code] ? `: ${KNOWN[err.code]}` : ''}`;
   }
+  if (CERTIFICATE.has(err.code)) return `the server's certificate was not accepted (${err.code}). For Supabase the address must end in ?sslmode=verify-full&sslrootcert=<file>, as scripts/database-copy/sides.js says`;
   if (err.code && /^E[A-Z_]+$/.test(err.code)) return `the database could not be reached (${err.code})`;
   if (/timeout|terminated|ended|closed|ECONN/i.test(err.message || '')) return 'the database could not be reached, or did not answer in time';
   return `an error this command does not know (${err.name}${err.code ? `, ${err.code}` : ''})`;
 }
+const CERTIFICATE = new Set(['SELF_SIGNED_CERT_IN_CHAIN', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'CERT_HAS_EXPIRED', 'ERR_TLS_CERT_ALTNAME_INVALID']);
 const KNOWN = {
   '28P01': 'the password is wrong', '28000': 'this login may not connect', 42501: 'this login may not do that',
   '55P03': 'other work holds a table it needs. Run it again', '40P01': 'it and other work waited for each other. Run it again',
@@ -128,5 +166,5 @@ const KNOWN = {
 };
 
 module.exports = {
-  NAME, TABLES, PRODUCTION_COLUMNS, PRODUCTION_TABLES, NOT_COPIED, keyColumn, Say, q, literal, pause, problems, login, connectionText, oldAsCopy, connect, safeError,
+  NAME, TABLES, PRODUCTION_COLUMNS, PRODUCTION_TABLES, NOT_COPIED, keyColumn, Say, q, literal, pause, problems, login, connectionText, oldAsCopy, connect, leave, safeError,
 };

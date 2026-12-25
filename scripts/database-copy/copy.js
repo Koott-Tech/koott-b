@@ -7,7 +7,14 @@
  *
  *   status       how the copy is, and which answer to follow. Changes nothing. Exit code 0 all is
  *                well, 1 somebody must look, 3 on its way, 2 it could not be looked at, 4 act now:
- *                the old side's disk holds too much for the copy, or for too long (waiting.js, LIMIT)
+ *                the old side's disk holds too much for the copy, or for too long (waiting.js, LIMIT).
+ *                Its last line is for the alarm: {"event":"copy.behind","seconds":<n>}, how long the
+ *                oldest change that has not arrived has waited, 0 when all arrived. It also grows
+ *                while the copy is stopped or stuck. NO line when it is not known: a database is away,
+ *                the slot is lost, or the copy is at work and holds the slot (BEHIND), so let the alarm
+ *                ring for some runs without a line, not for one. During the first load there is none either,
+ *                so set the alarm once status says HEALTHY; and none after open, so take the alarm
+ *                away before open. Rows that were skipped do not count: exit code 1 tells of them
  *   start        looks at both sides, closes the new side to other writes, starts the copy
  *   fill-in      gives copied rows the values only the new system has (fillIn.js)
  *   compare [t]  the rows that are not the same, by table and id. For a quiet moment. Without a
@@ -17,7 +24,8 @@
  *   skip         passes over the one transaction it stopped at
  *   repair [t i] makes the skipped rows, or one, what the old side has now; '*' for every row of a
  *                table that compare names: it says how many first, and does it with --yes --by=<initials>
- *   take-out t i removes a row of the new side that is in the way
+ *   take-out t i removes a row of the new side that is in the way. Refused while other rows of the new
+ *                side belong to it: it names them, by table and number
  *   add-column t.c   gives the new side a column the old one was given
  *   again        empties the copied tables of the new side and copies everything again
  *   remove       takes everything of the copy away, on both sides, and checks it
@@ -38,10 +46,13 @@
  * the site's own. Back to the old system: resume or again with --old-system-leads-again. It says first
  * what would be lost, and does it with --yes.
  *
+ * skip, take-out, again and repair t '*' without a yes only say what they would do, change nothing, and
+ * end with exit code 1. In what is printed AB stands for your own initials.
+ *
  * Settings: sides.js. Nothing printed holds a password, an address of a person or what a row says.
  */
 const path = require('path');
-const { problems, connect, safeError, Say } = require('./sides');
+const { problems, connect, leave, safeError, Say } = require('./sides');
 const { describeTarget } = require('../migrate');
 
 const BOTH = ['OLD_DATABASE_URL', 'DATABASE_URL'];
@@ -107,11 +118,14 @@ async function razorpayHeld({ fresh, out }, held) {
 async function status({ old, fresh, out, log, waitMs, limit }) {
   const { look } = require('./state');
   const { words, exitCode } = require('./words');
+  out('Looking. After a stop, or while the copy is stuck, this can take about 15 seconds.');
   const s = await look({ old, fresh, log, waitMs });
   s.opening = fresh && await require('./notes').opening(fresh);
   s.keptAside = s.opening && await require('./notes').keptAside(fresh);
   s.warning = await require('./waiting').warning({ old, s, limit });
   words(s).forEach((line) => out(line));
+  const seconds = await require('./waiting').behind({ old, s });
+  if (seconds !== null) out(JSON.stringify({ event: 'copy.behind', seconds })); // read by the alarm (9.1)
   return exitCode(s);
 }
 
@@ -164,12 +178,18 @@ async function siteWasOpened({ old, fresh, argv, out }, name, after) {
   }
   if (result) out(`WOULD BE LOST: ${count('extra')} row(s) only the new side has, and what differs in ${count('differ')}. Staff enter them in the old system first; keep this list.`);
   if (argv.includes('--yes')) return null;
-  out(`Nothing was changed. To go back: copy.js ${name} ${BACK} --yes`);
+  out('Nothing was changed. To go back:');
+  out(`  copy.js ${name} ${BACK} --yes`);
   return 1;
 }
 
-async function run({ argv, env, out, Client, waitMs, slotMs, limit }) {
+/** Every command a line names, whole, so that it runs when it is pasted in the koott-b folder. */
+const NAMED = new RegExp(`(?<![\\w/.])copy\\.js (${Object.keys(COMMANDS).join('|')})(?![\\w-])`, 'g');
+const pasted = (line, production) => String(line).replace(NAMED, `node scripts/database-copy/copy.js $1${production ? ' --allow-production' : ''}`);
+
+async function run({ argv, env, out: print, Client, waitMs, slotMs, limit }) {
   const [name, ...rest] = argv;
+  const out = (line) => print(pasted(line, rest.includes('--allow-production')));
   const command = Object.hasOwn(COMMANDS, name || '') ? COMMANDS[name] : null;
   if (!command) { out(`Say what to do: ${Object.keys(COMMANDS).join(', ')}. See the top of scripts/database-copy/copy.js`); return 2; }
   const wrong = rest.find((a) => a.startsWith('--') && a !== '--allow-production' && !command.flags?.test(a));
@@ -196,11 +216,11 @@ async function run({ argv, env, out, Client, waitMs, slotMs, limit }) {
     out(`${name} did not finish: ${safeError(err)}`);
     return name === 'status' || name === 'compare' ? 2 : 1;
   } finally {
-    await Promise.all([ctx.old, ctx.fresh].map((c) => c && c.end().catch(() => {})));
+    await Promise.all([ctx.old, ctx.fresh].map((c) => c && leave(c)));
   }
 }
 
-module.exports = { run, COMMANDS };
+module.exports = { run, pasted, COMMANDS };
 
 if (require.main === module) {
   require('dotenv').config({ path: path.join(__dirname, '..', '..', '.env'), quiet: true });
