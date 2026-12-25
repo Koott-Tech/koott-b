@@ -255,4 +255,4 @@ async function mailServer(port, { key, cert }) {
   };
 }
 
-module.exports = { start, mailServer, OUTSIDE_HOSTS };
+module.exports = { start, mailServer, certificate, OUTSIDE_HOSTS };
