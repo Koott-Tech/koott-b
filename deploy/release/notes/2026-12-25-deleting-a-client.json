@@ -6,7 +6,7 @@
   ],
   "swap": "may run side by side",
   "backIsSafe": false,
-  "backWhy": "Once a client was deleted, the older version still lists the empty record as a client and does not know that it is gone. Nothing of the deleted person comes back. As long as nobody was deleted, going back is safe.",
+  "backWhy": "The older version deletes a client's payments for good when staff delete a client. And once a client was deleted with the new version, the older one still lists the empty record as a client. After going back, staff must delete no client.",
   "decides": "the founder",
   "before": [
     "Tell staff to delete no client while the release runs. The site's window says that payments and receipts stay, and only the new koott-b does that."
