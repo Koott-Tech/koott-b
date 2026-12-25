@@ -56,7 +56,7 @@ function createFakeS3(bucketNames) {
       const from = Number(i.ContinuationToken || 0);
       const size = Math.min(i.MaxKeys || 1000, state.pageSize);
       return {
-        Contents: entries.slice(from, from + size).map((Key) => ({ Key, Size: inBucket(i.Bucket).get(Key).body.length, LastModified: inBucket(i.Bucket).get(Key).at })),
+        Contents: entries.slice(from, from + size).map((Key) => ({ Key, Size: inBucket(i.Bucket).get(Key).body.length, ETag: crypto.createHash('md5').update(inBucket(i.Bucket).get(Key).body).digest('hex'), LastModified: inBucket(i.Bucket).get(Key).at })),
         CommonPrefixes: from ? [] : [...folders].map((Prefix) => ({ Prefix })),
         IsTruncated: from + size < entries.length,
         NextContinuationToken: from + size < entries.length ? String(from + size) : undefined,

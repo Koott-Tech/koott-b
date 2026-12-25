@@ -30,16 +30,17 @@ const { scramVerifier } = require('../../scripts/bootstrap-database');
 
 const STORAGE_IMAGE = 'public.ecr.aws/supabase/storage-api:v1.90.1@sha256:b2a04ca607b6cfdeafc47f5fa8cc22fc386d40cc25e7f11bbfda65954f3ae949';
 const S3_IMAGE = 'localstack/localstack:4.14.0@sha256:3ebc37595918b8accb852f8048fef2aff047d465167edd655528065b07bc364a';
-const run = ownRun('koott-files-flow', {
+// copyFlow.js starts the same servers, with a run of its own.
+const run = require.main === module ? ownRun('koott-files-flow', {
   supabase: [55673, 55671], ...(process.argv[2] === 'plain' && { plain: [55674, 55675] }), ports: { storage: 55676, front: 55677, s3: 55678, s3Front: 55679 },
-});
-const { supabase: SUPA, plain: PLAIN, ports } = run;
+}) : null;
+const { supabase: SUPA, plain: PLAIN, ports } = run || {};
 /** Shorter waits than koott-b's, so that the many steps with a silent store take minutes, not an hour. */
 const TIMES = { look: 700, grace: 700, save: 4000, remove: 2500, repair: 2500, busy: 4000, busyStep: 50, again: 20 };
 
 const { docker } = copy;
 /** A container beside the Supabase copy, with the copy's label: copy.remove() takes it away too. */
-function startBeside(part, inside, args, opts) {
+function startBeside(part, inside, args, opts, { supabase: SUPA, ports }) {
   const name = `${SUPA.name}-${part}`;
   onFreePorts(ports, [part], () => docker(['run', '-d', '--pull', 'never', '--label', `${copy.LABEL}=${SUPA.name}`, '--name', name, '--network', SUPA.name, '-p', `127.0.0.1:${ports[part]}:${inside}`, ...args], opts), () => {
     const made = docker(['ps', '-aq', '--filter', `label=${copy.LABEL}=${SUPA.name}`, '--filter', `name=^/${name}$`]).trim();
@@ -49,7 +50,8 @@ function startBeside(part, inside, args, opts) {
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
 
 // ── Supabase's storage, and the server in front of it ────────────────────────────────────────
-async function startStorage(settings) {
+async function startStorage(settings, own = run) {
+  const SUPA = own.supabase;
   const db = new Client({ connectionString: settings.DATABASE_URL });
   await db.connect();
   const password = decodeURIComponent(new URL(settings.DATABASE_URL).password);
@@ -64,16 +66,16 @@ async function startStorage(settings) {
     FILE_SIZE_LIMIT: '52428800', STORAGE_BACKEND: 'file', FILE_STORAGE_BACKEND_PATH: '/mnt', TENANT_ID: 'stub',
     REGION: 'local', STORAGE_S3_REGION: 'local', GLOBAL_S3_BUCKET: 'stub', ENABLE_IMAGE_TRANSFORMATION: 'false',
   };
-  startBeside('storage', 5000, ['--memory', '512m', ...Object.keys(env).flatMap((k) => ['-e', k]), STORAGE_IMAGE], { env: { ...process.env, ...env } });
+  startBeside('storage', 5000, ['--memory', '512m', ...Object.keys(env).flatMap((k) => ['-e', k]), STORAGE_IMAGE], { env: { ...process.env, ...env } }, own);
   const end = Date.now() + 90000;
-  while (!(await fetch(`http://127.0.0.1:${ports.storage}/status`, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok, () => false))) {
+  while (!(await fetch(`http://127.0.0.1:${own.ports.storage}/status`, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok, () => false))) {
     if (Date.now() > end) throw new Error('Supabase storage did not start');
     await sleep(500);
   }
 }
 
 /** The server in front of one store. How a save looks, and what `late` does, is the store's own. */
-function frontOf({ to, isSave, path: pathOf = (u) => u, refusal, keepsLate }) {
+function frontOf({ own = run, to, isSave, path: pathOf = (u) => u, refusal, keepsLate }) {
   const front = { mode: null, saves: 0 };
   front.server = http.createServer((req, res) => {
     const save = isSave(req);
@@ -82,7 +84,7 @@ function frontOf({ to, isSave, path: pathOf = (u) => u, refusal, keepsLate }) {
     if (front.mode === 'refuse') { req.resume(); res.writeHead(403, { 'content-type': refusal[0] }).end(req.method === 'HEAD' ? '' : refusal[1]); return; }
     const noAnswer = save && front.mode === 'late';
     const { expect, ...headers } = req.headers; // answered by this server already
-    const on = http.request({ host: '127.0.0.1', port: ports[to], method: req.method, path: pathOf(req.url), headers }, (r) => {
+    const on = http.request({ host: '127.0.0.1', port: own.ports[to], method: req.method, path: pathOf(req.url), headers }, (r) => {
       if (save && r.statusCode === 200) front.saves += 1;
       if (save && front.mode === 'cut') { r.resume().on('end', () => req.socket.destroy()); return; }
       if (noAnswer) { r.resume(); return; }
@@ -110,14 +112,14 @@ const s3Front = frontOf({
 // ── S3: LocalStack, and Amazon's library with nothing of this Mac's own AWS account ──────────
 const S3_KEYS = { accessKeyId: 'test', secretAccessKey: 'test' }; // LocalStack checks signatures against these
 const NO_ACCOUNT = { AWS_CONFIG_FILE: '/dev/null', AWS_SHARED_CREDENTIALS_FILE: '/dev/null', AWS_EC2_METADATA_DISABLED: 'true' };
-async function startS3() {
-  startBeside('s3', 4566, ['--memory', '768m', '-e', 'SERVICES=s3', '-e', 'S3_SKIP_SIGNATURE_VALIDATION=0', '-e', 'DISABLE_EVENTS=1', '-e', 'SKIP_SSL_CERT_DOWNLOAD=1', S3_IMAGE]);
+async function startS3(own = run) {
+  startBeside('s3', 4566, ['--memory', '768m', '-e', 'SERVICES=s3', '-e', 'S3_SKIP_SIGNATURE_VALIDATION=0', '-e', 'DISABLE_EVENTS=1', '-e', 'SKIP_SSL_CERT_DOWNLOAD=1', S3_IMAGE], undefined, own);
   const end = Date.now() + 90000;
-  while (!(await fetch(`http://127.0.0.1:${ports.s3}/_localstack/health`, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok, () => false))) {
+  while (!(await fetch(`http://127.0.0.1:${own.ports.s3}/_localstack/health`, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok, () => false))) {
     if (Date.now() > end) throw new Error('LocalStack did not start');
     await sleep(500);
   }
-  const s3 = require('../../utils/s3Client').createS3Client({ region: 'ap-south-1', endpoint: `http://127.0.0.1:${ports.s3}`, credentials: S3_KEYS });
+  const s3 = require('../../utils/s3Client').createS3Client({ region: 'ap-south-1', endpoint: `http://127.0.0.1:${own.ports.s3}`, credentials: S3_KEYS });
   for (const Bucket of ['koott-private', 'koott-public']) await s3.send('CreateBucket', { Bucket, CreateBucketConfiguration: { LocationConstraint: 'ap-south-1' } });
   return s3;
 }
@@ -287,7 +289,9 @@ async function main(kind) {
   }
 }
 
-main(process.argv[2]).then((failed) => {
+module.exports = { startStorage, startS3, frontOf, S3_KEYS, NO_ACCOUNT };
+
+if (require.main === module) main(process.argv[2]).then((failed) => {
   console.log(failed ? `${failed} failed` : 'All passed');
   process.exit(failed ? 1 : 0);
 }, (err) => { console.error(err.stack || err.message); process.exit(1); });

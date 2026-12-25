@@ -12,6 +12,7 @@
  */
 const crypto = require('crypto');
 const { withoutEndSlashes } = require('./linearText');
+const { cleanKey, plainKey } = require('./fileNames');
 
 /**
  * How long each question may take, tries again included. A silent S3 must not keep a person waiting, nor
@@ -31,8 +32,6 @@ const notFound = () => problem('Object not found', '404');
 const answer = (data) => ({ data, error: null });
 const refused = (error) => ({ data: null, error });
 
-/** Supabase drops a slash at either end, and doubled ones. */
-const cleanKey = (key) => String(key).split('/').filter(Boolean).join('/');
 const encodeKey = (key) => key.split('/').map(encodeURIComponent).join('/');
 
 async function toBuffer(body) {
@@ -103,7 +102,11 @@ function createS3Files({ s3, privateBucket, publicBucket, mediaUrl, isPrivate, l
       throw err;
     }
   }
-  const facts = (h) => ({ size: h.ContentLength ?? 0, type: h.ContentType || null, cacheControl: h.CacheControl || null, createdAt: h.Metadata?.created || new Date(h.LastModified || 0).toISOString() });
+  const facts = (h) => ({
+    size: h.ContentLength ?? 0, type: h.ContentType || null, cacheControl: h.CacheControl || null, createdAt: h.Metadata?.created || new Date(h.LastModified || 0).toISOString(),
+    savedAt: h.Metadata?.created || null, // only koott-b writes it: a file without it came from somewhere else
+    changedAt: h.LastModified ? new Date(h.LastModified).toISOString() : null,
+  });
 
   /** { size, type, cacheControl, createdAt } of one file, without its content. */
   const look = (folder, key, { signal } = {}) => answered(async () => facts(await head(place(folder, key), signal)));
@@ -118,11 +121,14 @@ function createS3Files({ s3, privateBucket, publicBucket, mediaUrl, isPrivate, l
     return null;
   }
 
-  /** `asked`: the caller has just had an answer from S3. Without it S3 is asked first, so that a silent one refuses soon. */
-  function put(folder, key, body, { contentType, upsert = false, cacheControl, create, createdAt, signal, asked = false } = {}) {
+  /**
+   * `asked`: the caller has just had an answer from S3. Without it S3 is asked first, so that a silent one refuses soon.
+   * `asItIs`: a file that is stored already is copied; today's limits are for new uploads.
+   */
+  function put(folder, key, body, { contentType, upsert = false, cacheControl, create, createdAt, signal, asked = false, asItIs = false } = {}) {
     return answered(async () => {
       const buffer = await toBuffer(body);
-      const over = overLimits(folder, buffer.length, contentType, create);
+      const over = asItIs ? null : overLimits(folder, buffer.length, contentType, create);
       if (over) throw over;
       const at = place(folder, key);
       if (!asked) await head(at, endsAt(ASK_MS, signal)).catch((err) => { if (!err.statusCode) throw err; });
@@ -201,6 +207,47 @@ function createS3Files({ s3, privateBucket, publicBucket, mediaUrl, isPrivate, l
     });
   }
 
+  /** Every page of one S3 list. A list that says it goes on, and not where, is a fault: it would look complete. */
+  async function eachPage(input, signal, use) {
+    let next;
+    do {
+      const page = await send('ListObjectsV2', { ...input, MaxKeys: PAGE, ...(next && { ContinuationToken: next }) }, signal); // eslint-disable-line no-await-in-loop
+      use(page);
+      if (page.IsTruncated && (!page.NextContinuationToken || page.NextContinuationToken === next)) throw problem('File storage did not list everything', '500');
+      next = page.IsTruncated ? page.NextContinuationToken : null;
+    } while (next);
+  }
+
+  /**
+   * Every file of a folder, inner folders too (story 3.2): { files: [{ key, size, changedAt, stamp }], odd }.
+   * The stamp changes when the file does. odd: names no other call here can reach.
+   */
+  const walk = (folder, { signal } = {}) => answered(async () => {
+    const { Bucket } = place(folder, '');
+    const files = [];
+    const odd = [];
+    await eachPage({ Bucket, Prefix: `${folder}/` }, signal, (page) => (page.Contents || []).forEach((o) => {
+      const key = o.Key.slice(folder.length + 1);
+      if (key !== cleanKey(key) && key.endsWith('/') && !o.Size) return; // the console's mark for an empty folder, no file
+      if (!plainKey(key)) odd.push(key);
+      else files.push({ key, size: o.Size ?? null, changedAt: o.LastModified ? new Date(o.LastModified).toISOString() : null, stamp: `${o.ETag || ''} ${o.LastModified ? +new Date(o.LastModified) : ''} ${o.Size}` });
+    }));
+    return { files, odd };
+  });
+
+  /** The folders that hold something, in both buckets: [{ name, bucket, misplaced }]; loose: files in no folder. */
+  const folders = ({ signal } = {}) => answered(async () => {
+    const found = [];
+    let loose = 0;
+    for (const [bucket, Bucket] of [['private', privateBucket], ['public', publicBucket]]) {
+      await eachPage({ Bucket, Prefix: '', Delimiter: '/' }, signal, (page) => { // eslint-disable-line no-await-in-loop
+        loose += (page.Contents || []).length;
+        (page.CommonPrefixes || []).forEach(({ Prefix }) => { const name = Prefix.slice(0, -1); found.push({ name, bucket, misplaced: isPrivate(name) !== (bucket === 'private') }); });
+      });
+    }
+    return { folders: found, loose };
+  });
+
   /** Files and inner folders directly under a prefix, as Supabase lists them. */
   function list(folder, prefix = '', { signal, ...opts } = {}) {
     return answered(async () => {
@@ -208,13 +255,10 @@ function createS3Files({ s3, privateBucket, publicBucket, mediaUrl, isPrivate, l
       const under = at.Key.endsWith('/') ? at.Key : `${at.Key}/`;
       const files = [];
       const folders = [];
-      let next;
-      do {
-        const page = await send('ListObjectsV2', { Bucket: at.Bucket, Prefix: under, Delimiter: '/', MaxKeys: PAGE, ...(next && { ContinuationToken: next }) }, signal); // eslint-disable-line no-await-in-loop
+      await eachPage({ Bucket: at.Bucket, Prefix: under, Delimiter: '/' }, signal, (page) => {
         (page.Contents || []).filter((o) => o.Key !== under).forEach((o) => files.push(o));
         (page.CommonPrefixes || []).forEach((p) => folders.push({ name: p.Prefix.slice(under.length, -1), id: null, updated_at: null, created_at: null, last_accessed_at: null, metadata: null }));
-        next = page.IsTruncated ? page.NextContinuationToken : null;
-      } while (next);
+      });
       const found = opts.search ? (f) => f.name.toLowerCase().includes(String(opts.search).toLowerCase()) : () => true;
       const rough = files.map((o) => ({ name: o.Key.slice(under.length), id: o.Key, at: { Bucket: at.Bucket, Key: o.Key } }));
       const full = async (f) => {
@@ -258,7 +302,7 @@ function createS3Files({ s3, privateBucket, publicBucket, mediaUrl, isPrivate, l
     ? answer({ name: folder, public: false, changed: false })
     : refused(problem('This folder is on the public list (utils/storage.js)', '403')));
 
-  return { put, remove, download, parts, list, look, signedUrl, publicUrl, ensureBucket, getBucket, setBucketPrivate, overLimits };
+  return { put, remove, download, parts, list, look, walk, folders, signedUrl, publicUrl, ensureBucket, getBucket, setBucketPrivate, overLimits };
 }
 
 module.exports = { createS3Files, pageOf, cleanKey, toBuffer, problem, LIMITS_MS, BODY_MS, ASK_MS };

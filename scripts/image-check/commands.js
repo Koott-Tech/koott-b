@@ -23,6 +23,7 @@ const COMMANDS = {
   'scripts/count-odd-report-headings.js': 'the days before, on the copied database (5.2)',
   'scripts/shown-therapists.js': 'after the copy: who is shown on the site (2.4)',
   'scripts/releaseMetaQueue.js': 'after sending to Meta is switched on: the purchases held since, 7 days at most',
+  'scripts/file-copy/run.js': 'before switch night, again in its pause, and on a return: copies and checks every file (3.2)',
   'scripts/production-upgrade/upgrade.js': 'the database production is copied into (2.4)',
   'scripts/production-upgrade/check.js': 'the same: is production still as we know it',
   'scripts/production-upgrade/rebuild.js': 'the same: production\'s structure, empty',
@@ -34,6 +35,7 @@ const COMMANDS = {
 };
 /** What those commands read. */
 const PARTS = [
+  ...['addresses.js', 'checking.js', 'command.js', 'copying.js', 'papers.js', 'pool.js', 'stage.js'].map((f) => `scripts/file-copy/${f}`),
   ...['answers.js', 'command.js', 'facts.js', 'production.json', 'structure.js', 'upgrade.sql'].map((f) => `scripts/production-upgrade/${f}`),
   'scripts/production-upgrade/newColumns.js',
   ...['changes.js', 'clash.js', 'compare.js', 'fillIn.js', 'notes.js', 'repair.js', 'sides.js', 'start.js', 'state.js', 'waiting.js', 'words.js', 'writes.js'].map((f) => `scripts/database-copy/${f}`),

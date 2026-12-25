@@ -587,5 +587,57 @@ scenario('one file is copied from one store to the other, checked, and only once
   await repair(on);
   await bothHold(on, BOOKING, key, null);
 });
+scenario('a copy never puts an older version over one koott-b saved later, in either direction', async (on) => {
+  const files = on.files('both');
+  const key = `2026/${on.id()}.png`;
+  await on.place('supabase', BOOKING, key, 'old', PNG);
+  await new Promise((r) => { setTimeout(r, 1100); }); // S3 counts in whole seconds
+  works(await on.files('s3').put(BOOKING, key, Buffer.from('new'), { contentType: PNG }), 'a save after the switch');
+  const back = await files.copyOne(BOOKING, key, { from: 'supabase', to: 's3' });
+  assert.equal(back.error.reason, 'newer');
+  assert.equal((await on.stored('s3', BOOKING, key)).text, 'new');
+  assert.equal(await rowFor(on, key), null);
+  assert.equal((await files.copyOne(BOOKING, key, { from: 's3', to: 'supabase' })).data.copied, true);
+  await bothHold(on, BOOKING, key, 'new');
+});
+scenario('a damaged copy is mended, and a file of a type or size that is refused today is copied as it is', async (on) => {
+  const files = on.files('both');
+  const way = { from: 'supabase', to: 's3' };
+  const key = `2026/${on.id()}.png`;
+  await on.place('supabase', BOOKING, key, 'whole', PNG);
+  works(await files.copyOne(BOOKING, key, way), 'copy');
+  await new Promise((r) => { setTimeout(r, 1100); }); // the damage is later than the file
+  await on.place('s3', BOOKING, key, 'wHole', PNG);
+  assert.equal((await files.copyOne(BOOKING, key, way)).data.copied, true);
+  await bothHold(on, BOOKING, key, 'whole');
+  await on.place('s3', BOOKING, `${key}.heic`, 'from an old phone', 'image/heic');
+  assert.equal((await files.copyOne(BOOKING, `${key}.heic`, { from: 's3', to: 'supabase' })).error.reason, 'file', 'Supabase refuses it, and says so');
+  await on.place('supabase', 'event-materials', key, 'x', 'application/x-old');
+  works(await files.copyOne('event-materials', key, way), 'copy as it is');
+});
+scenario('the copy leaves a file that waits for repair to the repair, and takes one that a killed copy left', async (on) => {
+  const files = on.files('both');
+  const way = { from: 'supabase', to: 's3' };
+  const key = `2026/${on.id()}.png`;
+  on.fault('s3', 'dead');
+  works(await save(files, BOOKING, key, 'v1'), 'save');
+  await on.skip(200);
+  await repair(on);
+  on.fault('s3', null);
+  const before = await rowFor(on, key);
+  assert.equal(before.failures, 1);
+  assert.equal((await files.copyOne(BOOKING, key, way)).error.reason, 'waiting');
+  assert.deepEqual(await rowFor(on, key), before, 'the repair’s row was touched');
+  assert.equal(await on.stored('s3', BOOKING, key), null);
+  await on.skip(4000);
+  assert.equal((await repair(on)).repaired, 1);
+  assert.equal((await files.copyOne(BOOKING, key, way)).data.copied, false);
+
+  await on.rows.begin(BOOKING, key, { action: 'copy' }); // and then the copy is killed
+  assert.equal((await files.copyOne(BOOKING, key, way)).error.reason, 'busy');
+  await on.skip(200);
+  assert.equal((await files.copyOne(BOOKING, key, way)).data.copied, false);
+  assert.equal(await rowFor(on, key), null);
+});
 
 module.exports = { SCENARIOS, KINDS, MIRRORED };

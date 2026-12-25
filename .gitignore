@@ -271,3 +271,6 @@ data/wix-backup-*/images/
 # The files of the live site (story 8.3). data/wix-files.json lists each with its size and sha256;
 # scripts/wix-backup/import-files.js fetches them again.
 data/wix-files/
+
+# Reports of scripts/file-copy: they hold the names of people's files (parallel AWS story 3.2)
+file-copy-reports/

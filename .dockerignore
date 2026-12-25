@@ -50,6 +50,14 @@
 !scripts/database-copy/words.js
 !scripts/database-copy/writes.js
 !scripts/live-therapists/match.js
+!scripts/file-copy/addresses.js
+!scripts/file-copy/checking.js
+!scripts/file-copy/command.js
+!scripts/file-copy/copying.js
+!scripts/file-copy/papers.js
+!scripts/file-copy/pool.js
+!scripts/file-copy/run.js
+!scripts/file-copy/stage.js
 !scripts/production-upgrade/answers.js
 !scripts/production-upgrade/check.js
 !scripts/production-upgrade/command.js

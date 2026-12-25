@@ -206,6 +206,34 @@ describe.each(['supabase', 'both', 's3'])('STORAGE_MODE=%s', (mode) => {
   });
 });
 
+test('a file the old system saved, once copied to S3 (story 3.2), has the rights of its folder', async () => {
+  setMode('both');
+  const old = [['manual-bookings', 'old proof.png', PNG, 'image/png'], ['session-attachments', 'old.pdf', PDF, 'application/pdf'], ['static', 'old.png', PNG, 'image/png'], ['blog-images', 'old.png', PNG, 'image/png']];
+  for (const [folder, key, bytes, contentType] of old) {
+    await storage.withClient(require('../config/supabase').supabaseAdmin).put(folder, key, bytes, { contentType, create: { public: true } }); // eslint-disable-line no-await-in-loop
+    expect(await storage.inBoth().copyOne(folder, key, { from: 'supabase', to: 's3' })).toMatchObject({ error: null, data: { copied: true } }); // eslint-disable-line no-await-in-loop
+  }
+  setMode('s3');
+  expect(inPublic().filter((k) => /old/.test(k))).toEqual(['blog-images/old.png']);
+  expect((await as('get', '/api/images/blog-images/old.png')).status).toBe(200);
+  for (const [folder, key, allowed, others] of [['manual-bookings', 'old proof.png', 'operations', ['client', 'psychologist', 'hr', 'marketing']], ['session-attachments', 'old.pdf', 'operations', ['client', 'psychologist', 'hr', 'marketing', 'finance']]]) {
+    const url = `/api/files/${folder}/${encodeURIComponent(key)}`;
+    for (const role of [null, ...others]) {
+      const res = await as('get', url, role); // eslint-disable-line no-await-in-loop
+      expect([role, [401, 403, 404].includes(res.status), res.headers.location]).toEqual([role, true, undefined]);
+    }
+    const open = await as('get', url, allowed); // eslint-disable-line no-await-in-loop
+    expect(open.status).toBe(302);
+    expect(s3.open(open.headers.location)).toMatchObject({ status: 200 });
+    expect(s3.open(open.headers.location, Date.now() + 301 * 1000).status).toBe(403);
+    expect(s3.open(`http://127.0.0.1:55999/koott-private/${folder}/${encodeURIComponent(key)}`).status).toBe(403);
+  }
+  for (const role of [null, ...Object.keys(ROLES)]) {
+    for (const at of ['images', 'files']) expect([308, 403, 404, 401]).toContain((await as('get', `/api/${at}/static/old.png`, role)).status); // eslint-disable-line no-await-in-loop
+  }
+  setMode('supabase');
+});
+
 test('an unknown mode stops the call: no file goes where nobody looks', async () => {
   setMode('supabase');
   process.env.STORAGE_MODE = 'aws';

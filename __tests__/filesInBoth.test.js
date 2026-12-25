@@ -319,3 +319,54 @@ describe('what the review of story 3.1 found', () => {
     expect(on.s3Fake.state.calls).toEqual([]);
   });
 });
+
+describe('the copy of story 3.2', () => {
+  const way = { from: 'supabase', to: 's3' };
+
+  test('a type or size that an upload may not have is no reason to leave an old file behind', async () => {
+    const on = setUp();
+    await on.place('supabase', 'manual-bookings', 'a.heic', 'x', 'image/heic');
+    expect((await on.files('both').copyOne('manual-bookings', 'a.heic', way)).error).toBeNull();
+    expect(await on.stored('s3', 'manual-bookings', 'a.heic')).toEqual({ text: 'x', type: 'image/heic' });
+    expect((await on.files('s3').put('manual-bookings', 'b.heic', Buffer.from('x'), { contentType: 'image/heic' })).error).toMatchObject({ statusCode: '415' });
+  });
+
+  test('a file that is replaced while it is copied is copied again', async () => {
+    const on = setUp();
+    await on.place('supabase', 'manual-bookings', 'a.png', 'old', 'image/png');
+    const send = on.s3Fake.send;
+    on.s3Fake.send = async (name, ...rest) => {
+      const answer = await send(name, ...rest);
+      if (name === 'PutObject') { on.s3Fake.send = send; await new Promise((r) => { setTimeout(r, 5); }); await on.place('supabase', 'manual-bookings', 'a.png', 'new', 'image/png'); }
+      return answer;
+    };
+    const { data } = await on.files('both').copyOne('manual-bookings', 'a.png', way);
+    expect(data).toMatchObject({ copied: true, sha256: crypto.createHash('sha256').update('new').digest('hex') });
+    expect((await on.stored('s3', 'manual-bookings', 'a.png')).text).toBe('new');
+  });
+
+  test('nothing is copied into production’s Supabase', async () => {
+    const on = setUp();
+    await on.place('s3', 'manual-bookings', 'a.png', 'x', 'image/png');
+    const files = createFilesInBoth({ s3: on.files('s3'), supabase: on.files('supabase'), rows: on.rows, mirrored: () => true, mayCreate: () => false, log: quiet, times: FAST });
+    expect((await files.copyOne('manual-bookings', 'a.png', { from: 's3', to: 'supabase' })).error.reason).toBe('refused');
+    expect(await on.stored('supabase', 'manual-bookings', 'a.png')).toBeNull();
+  });
+
+  test('one side can only be read, and a file cut short on the way has no fingerprint', async () => {
+    const on = setUp();
+    await on.place('supabase', 'manual-bookings', 'a.png', 'whole', 'image/png');
+    const files = on.files('both');
+    const side = files.side('supabase');
+    expect(Object.keys(side).sort()).toEqual(['fingerprint', 'folders', 'look', 'walk']);
+    expect((await side.fingerprint('manual-bookings', 'a.png')).data).toMatchObject({ size: 5, sha256: crypto.createHash('sha256').update('whole').digest('hex') });
+    expect(await side.fingerprint('manual-bookings', 'b.png')).toEqual({ data: null, error: null });
+    on.fault('supabase', 'refuse');
+    expect((await side.fingerprint('manual-bookings', 'a.png')).error.reason).toBe('refused');
+    on.fault('supabase', null);
+    await on.place('s3', 'manual-bookings', 'a.png', 'whole', 'image/png');
+    const send = on.s3Fake.send;
+    on.s3Fake.send = async (name, ...rest) => (name === 'GetObject' ? { ContentType: 'image/png', Body: { transformToByteArray: async () => new Uint8Array([1]) } } : send(name, ...rest));
+    expect((await files.side('s3').fingerprint('manual-bookings', 'a.png')).error.reason).toBe('changing');
+  });
+});

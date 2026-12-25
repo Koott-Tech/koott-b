@@ -24,8 +24,9 @@
  *   storage.withClient(client)                          the same calls on another Supabase client
  *                                                       (scripts that target another project), in every mode
  *   storage.inBoth()                                    mode both only, else null: waitingRepairs(), repairCounts(),
- *                                                       repairFile(bucket, key), repairDue(ms) and
- *                                                       copyOne(bucket, key, { from, to }) (story 3.2)
+ *                                                       repairFile(bucket, key), repairDue(ms), and for
+ *                                                       scripts/file-copy (story 3.2) side('s3' | 'supabase')
+ *                                                       and copyOne(bucket, key, { from, to })
  *
  * Every call answers { data, error } like supabase-js (signedUrl: { url, error }) and never throws,
  * except signedUrl for a private bucket asked for more than MAX_PRIVATE_LINK_SECONDS (a coding
@@ -38,7 +39,9 @@
  *
  * The blog / counselling image helpers that lived in utils/storageService.js are here too.
  */
+const crypto = require('crypto');
 const path = require('path');
+const { plainKey } = require('./fileNames');
 const env = require('../config/env');
 
 /**
@@ -57,6 +60,7 @@ const FILE_ENDPOINT_BUCKETS = Object.freeze(['session-attachments', 'manual-book
 /** Public media served (and cached) by the image proxy at /api/images/:bucket/:key. */
 const PUBLIC_PROXY_BUCKETS = Object.freeze(['blog-images', 'counselling-images', 'profile-pictures', 'static-files', 'event-materials', 'therapist-voice']);
 const MAX_PRIVATE_LINK_SECONDS = 300;
+const LIST_PAGE = 1000;
 
 /** The buckets POST /api/admin/upload/image may write to. */
 const IMAGE_UPLOAD_BUCKETS = Object.freeze(['profile-pictures', 'manual-bookings', 'session-attachments', 'blog-images', 'counselling-images', 'events-poster', 'certificate-templates']);
@@ -231,9 +235,10 @@ function makeStorage(getClient) {
     }
   }
 
-  async function download(bucket, key) {
+  /** `fresh`: past every cache on the way, for a file that is compared (story 3.2). */
+  async function download(bucket, key, { fresh = false } = {}) {
     try {
-      const res = await st().from(bucket).download(key);
+      const res = await (fresh ? st().from(bucket).download(key, { cacheNonce: crypto.randomUUID() }) : st().from(bucket).download(key));
       return { data: res.data ?? null, error: res.error ?? null };
     } catch (err) {
       return { data: null, error: err };
@@ -245,7 +250,7 @@ function makeStorage(getClient) {
     try {
       const { data, error } = await st().from(bucket).info(key);
       if (error || !data) return { data: null, error: error || { message: 'Object not found', statusCode: '404' } };
-      return { data: { size: data.size, type: data.contentType || null, cacheControl: data.cacheControl || null, createdAt: data.createdAt || null }, error: null };
+      return { data: { size: data.size, type: data.contentType || null, cacheControl: data.cacheControl || null, createdAt: data.createdAt || null, changedAt: data.lastModified || data.createdAt || null }, error: null };
     } catch (err) {
       return { data: null, error: err };
     }
@@ -286,6 +291,54 @@ function makeStorage(getClient) {
     }
   }
 
+  /**
+   * Every file of a folder, inner folders too: { files: [{ key, size, changedAt, stamp }], odd }, as in
+   * utils/s3Files.js. By listV2: list() takes inner folders that differ only in capitals for one.
+   */
+  async function walk(bucket, { signal } = {}) {
+    try {
+      // A list answers "nothing" for a folder that is not there, or that this key may not see.
+      const seen = await st().getBucket(bucket);
+      if (seen.error || !seen.data) return { data: null, error: seen.error || { message: 'Bucket not found', statusCode: '404' } };
+      const found = new Map();
+      const cursors = new Set();
+      let cursor;
+      do {
+        // Every page brings something new or is the last one: the list ends whatever the store says.
+        const { data, error } = await st().from(bucket).listV2({ limit: LIST_PAGE, cursor }, { signal }); // eslint-disable-line no-await-in-loop
+        // The folder is there, so what is "not found" is the call: a Supabase from before listV2.
+        if (error) return { data: null, error: String(error.statusCode ?? error.status) === '404' ? Object.assign(new Error('This Supabase has no listV2'), { statusCode: '501', code: 'NoListV2' }) : error };
+        const page = data?.objects;
+        cursor = data?.hasNext ? data.nextCursor : null;
+        if (!Array.isArray(page) || typeof data.hasNext !== 'boolean' || page.some((e) => found.has(e.name)) || (data.hasNext && (!cursor || cursors.has(cursor) || !page.length))) {
+          return { data: null, error: Object.assign(new Error('File storage did not list everything'), { statusCode: '500' }) };
+        }
+        cursors.add(cursor);
+        page.forEach((e) => found.set(e.name, e));
+      } while (cursor);
+      const all = [...found.values()];
+      return {
+        data: {
+          files: all.filter((e) => plainKey(e.name)).map((e) => ({ key: e.name, size: e.metadata?.size ?? null, changedAt: e.updated_at || e.created_at || null, stamp: `${e.id} ${e.updated_at || ''} ${e.metadata?.eTag || ''} ${e.metadata?.size}` })),
+          odd: all.filter((e) => !plainKey(e.name)).map((e) => e.name),
+        },
+        error: null,
+      };
+    } catch (err) {
+      return { data: null, error: err };
+    }
+  }
+
+  /** Every folder of the project: { folders: [{ name }], loose: 0 }, as in utils/s3Files.js. */
+  async function folders() {
+    try {
+      const { data, error } = await st().listBuckets();
+      return error || !data ? { data: null, error: error || new Error('File storage gave no list') } : { data: { folders: data.map((b) => ({ name: b.name || b.id })), loose: 0 }, error: null };
+    } catch (err) {
+      return { data: null, error: err };
+    }
+  }
+
   /** A signed link to one object; at most MAX_PRIVATE_LINK_SECONDS for a private bucket. */
   async function signedUrl(bucket, key, seconds) {
     const s = Number(seconds);
@@ -318,7 +371,7 @@ function makeStorage(getClient) {
     }
   }
 
-  return { put, remove, download, parts, look, list, signedUrl, publicUrl, ensureBucket, getBucket, setBucketPrivate };
+  return { put, remove, download, parts, look, list, walk, folders, signedUrl, publicUrl, ensureBucket, getBucket, setBucketPrivate };
 }
 
 const supabaseFiles = makeStorage(defaultClient);
@@ -362,7 +415,8 @@ function files() {
   const mode = env.storageMode();
   return mode === 'supabase' ? supabaseFiles : filesElsewhere(mode);
 }
-const api = Object.fromEntries(Object.keys(supabaseFiles).map((name) => [name, (...args) => files()[name](...args)]));
+/** walk and folders are one store's own; the copy asks for them by store: inBoth().side(store). */
+const api = Object.fromEntries(Object.keys(supabaseFiles).filter((name) => !['walk', 'folders'].includes(name)).map((name) => [name, (...args) => files()[name](...args)]));
 const inBoth = () => (env.storageMode() === 'both' ? files() : null);
 const withClient = (client) => makeStorage(() => client);
 
