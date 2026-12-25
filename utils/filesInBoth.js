@@ -22,7 +22,9 @@
  *
  * BEFORE YOU ADD an upload that uses the same name again, or an address that deletes from a mirrored
  * folder: after a late delete, or after one failed replacement of the same name, the newer version can
- * be lost (story 3.1, Notes). Today every upload has a new name, and nothing deletes from these folders.
+ * be lost (story 3.1, Notes). It cannot be reached today, because no name comes back: every upload gets a
+ * random name, and a picture of an article or a page one with the millisecond in it. Deleting alone is no
+ * harm: jobs/clientErasureJob.js (story 5.8) does it here, for files whose names are random or the old system's.
  */
 const crypto = require('crypto');
 const { pageOf, cleanKey, toBuffer, problem } = require('./s3Files');
