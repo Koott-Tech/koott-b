@@ -13,6 +13,8 @@ const { ROOT, REQUIRED_OK, runtimeFiles } = require('./support/envTestKit.cjs');
 describe('files', () => {
   it('a layer of ours holds what .dockerignore names, in /app, and nothing else', () => {
     expect(badFiles(['app/server.js', 'app/config/env.js', 'app/templates/template.pdf', 'app/node_modules/pg/README.md'], true)).toEqual([]);
+    // Two public lists of signers, by name. Any other certificate or key stays out.
+    expect(badFiles(['app/certs/rds-global-bundle.pem', 'app/certs/supabase-root-2021.crt', 'app/certs/client.pem', 'app/certs/client.crt'], true)).toEqual(['app/certs/client.pem', 'app/certs/client.crt']);
     ['home/node/key.pem', 'srv/dump.sql', 'app/data/rows.json', 'app/__tests__/a.js', 'app/utils/a.test.js', 'app/.env', 'app/node_modules/x/.env']
       .forEach((f) => expect([f, badFiles([f], true)]).toEqual([f, [f]]));
   });
