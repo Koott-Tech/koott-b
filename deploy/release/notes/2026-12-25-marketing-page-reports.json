@@ -1,0 +1,12 @@
+{
+  "story": "Traffic over Time, Page Visits and Top Blog Posts answer (marketing reports)",
+  "why": "Three reports of the marketing pages asked the database for two functions it did not have, so staff saw an error instead of numbers.",
+  "migrations": [
+    "0083_marketing_page_reports"
+  ],
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "after": [
+    "Open Traffic over Time, Page Visits and Top Blog Posts as a marketing user: each shows numbers or \"No data yet for this period\", and no error."
+  ]
+}

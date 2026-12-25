@@ -207,6 +207,8 @@ for (const p_group of ['total', 'day', 'psychologist', 'source', 'not-a-group'])
 for (const p_dims of [['day'], ['hour'], ['dow'], ['event_name'], ['channel', 'utm_source'], ['device_class', 'region'], ['psychologist_id'], ['element'], ['landing_group', 'landing_topic'], ['page_group', 'page_topic']]) for (const p_model of ['last', 'first']) read('functions', `mkt_event_counts by ${p_dims} (${p_model})`, (db) => db.rpc('mkt_event_counts', { ...SPAN, p_env: 'production', p_dims, p_model }));
 for (const p_model of ['last', 'first', 'last_non_direct', 'last_non_direct_facebook', 'last_non_direct_google']) read('functions', `mkt_source_stats ${p_model}`, (db) => db.rpc('mkt_source_stats', { ...SPAN, p_env: 'production', p_model }));
 read('functions', 'mkt_visitor_split, some seen before', (db) => db.rpc('mkt_visitor_split', { ...SPAN, p_from: '2021-04-01', p_env: 'production' }));
+for (const p_grain of ['day', 'week', 'month']) read('functions', `mkt_period_stats by ${p_grain}`, (db) => db.rpc('mkt_period_stats', { ...SPAN, p_env: 'production', p_grain }));
+read('functions', 'mkt_path_stats, by path', (db) => db.rpc('mkt_path_stats', { ...SPAN, p_env: 'production', p_prefix: '' }).order('page_path'));
 read('functions', 'mkt_vitals', (db) => db.rpc('mkt_vitals', { ...SPAN, p_env: 'production' }));
 read('functions', 'mkt_sessions, second page', (db) => db.rpc('mkt_sessions', { ...SPAN, p_env: 'production', p_limit: 20, p_offset: 20 }));
 read('functions', 'slot_events_tracking_since', (db) => db.rpc('slot_events_tracking_since'));
