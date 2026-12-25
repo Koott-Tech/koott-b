@@ -212,8 +212,9 @@ function createSteps({ target, records, turn, say, now = Date.now, sleep = sleep
     const label = `${r.id}-back`;
     const old = async (app) => {
       const found = await target.running(app);
-      // Never touched by this release: it goes on as it is.
-      const untouched = found && found.alive && found.release !== r.id;
+      // Never touched by this release: it goes on as it is. One that an earlier try to go back started is
+      // not that: it still has to become healthy.
+      const untouched = found && found.alive && found.release !== r.id && found.release !== label;
       if (!untouched) await launch(r, app, r.previous.images, label, limits.backHealthy);
     };
     const stopNew = (apps) => Promise.all(apps.map(async (app) => { if (!isFrom(await target.running(app), label) && ((await target.running(app)) || {}).release === r.id) await halt(app); }));

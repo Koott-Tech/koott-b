@@ -119,6 +119,8 @@ async function settingProblems(target, siteRepo, siteCommit) {
     ],
     problems: [
       ...open('koott-b', env.SETTINGS), ...open('the site', theirs.settings),
+      // Only secrets belong there, and koott-b's list does not have to know them.
+      ...open('one-off tasks', versions.map(({ name }) => ({ name, secret: true }))),
       ...say('koott-b', settingsOf.problems(target.environment, api).filter(read(api))), ...say('the site', theirs.problems.run.filter(read(site))),
       ...say('the site', settingsOf.pairProblems(api, theirs.settings.filter((s) => s.when === 'run'), site).filter(read(site))),
       ...(known ? say("the site's build", [...unknown.map((name) => ({ name, problem: 'is not handed on by the workflow yet (names.js, siteBuild, and release.yml)' })), ...theirs.problems.build, ...settingsOf.pairProblems(api, theirs.settings.filter((s) => s.when === 'build'), known).filter(read(api))]) : []),
@@ -321,7 +323,7 @@ async function begin(ctx, r, turnNumber) {
   await records.save(r).catch((err) => { throw new Refused(`The record cannot be written, so nothing was begun: ${err.message}`); });
   const turn = await records.take(r.id, turnNumber);
   say(`Release ${r.id}, approved by ${r.approvedBy}`);
-  return createSteps({ target, records, turn, say, now, sleep }).run(r);
+  return toItsEnd(createSteps({ target, records, turn, say, now, sleep }).run(r));
 }
 
 async function run(ctx, p, approvedBy) {
@@ -347,6 +349,10 @@ async function run(ctx, p, approvedBy) {
   }
   return begin(ctx, newRelease(p, { kind: 'release', approvedBy, now }), p.turn);
 }
+
+/** It broke off after it had begun, so something may be stopped. Never to be taken for "nothing was changed". */
+class BrokeOff extends Error {}
+const toItsEnd = (going) => going.catch((err) => { throw err instanceof Lost ? err : new BrokeOff(err.message, { cause: err }); });
 
 const samePair = (a, b) => Boolean(a && b) && a.api.id === b.api.id && a.site.id === b.site.id;
 
@@ -402,7 +408,7 @@ async function finish(ctx, { approvedBy, undo }) {
   if (over) { await turn.end(); say(`The release ${r.id} had ended already. Only its turn was closed.`); return r; }
   r.finishedBy = [...(r.finishedBy || []), approvedBy];
   say(`The release ${r.id} stopped at: ${r.step || 'its beginning'}. ${undo ? 'It is undone.' : 'It goes on from there.'}`);
-  return createSteps({ target, records, turn, say, now, sleep }).run(r, { undo: undo && `undone by ${approvedBy}` });
+  return toItsEnd(createSteps({ target, records, turn, say, now, sleep }).run(r, { undo: undo && `undone by ${approvedBy}` }));
 }
 
 /** The last lines, and the exit code. */
@@ -424,12 +430,14 @@ async function close({ target, say }, r) {
   const { code, lines } = ending(r);
   lines.forEach((l) => say(l));
   // "not changed" is code 2 as well, but the old version ran all the time: nobody has to be woken.
-  if (code && r.state !== 'not changed') await target.wentWrong?.().catch(() => say('The alarm for this could not be raised. Tell the others yourself.'));
+  if (code && r.state !== 'not changed') await callSomebody(target, say);
   return code;
 }
+const callSomebody = async (target, say) => { await target.wentWrong?.().catch(() => say('The alarm for this could not be raised. Tell the others yourself.')); };
 
 async function main(argv, { say = (line) => console.log(mask(line)), open = openTarget, now = Date.now, sleep } = {}) {
   const text = { type: 'string' };
+  let target;
   try {
     const { values: v, positionals: [what, ...more] } = parseArgs({ args: argv, allowPositionals: true, options: {
       target: text, api: text, site: text, plan: text, to: text, out: text, stack: text, 'approved-by': text, 'decided-by': text, 'not-on-staging': text, 'api-repo': text, 'site-repo': text, undo: { type: 'boolean' },
@@ -447,7 +455,7 @@ async function main(argv, { say = (line) => console.log(mask(line)), open = open
     const [decidedBy, notOnStaging] = [role('decided-by'), role('not-on-staging')];
     const apiRepo = path.resolve(v['api-repo'] || ROOT);
     const siteRepo = path.resolve(v['site-repo'] || path.join(ROOT, '../koott-f'));
-    const target = open(v.target, { approvedBy: ['run', 'back', 'finish'].includes(what) ? approvedBy : '', stack: v.stack, apiRepo, siteRepo });
+    target = open(v.target, { approvedBy: ['run', 'back', 'finish'].includes(what) ? approvedBy : '', stack: v.stack, apiRepo, siteRepo });
     const ctx = { target, records: openRecords(target.store, { now }), say, now, sleep, apiRepo, siteRepo };
 
     if (what === 'plan') {
@@ -475,6 +483,12 @@ async function main(argv, { say = (line) => console.log(mask(line)), open = open
     return await close(ctx, what === 'back' ? await back(ctx, { to: v.to, approvedBy, decidedBy }) : await finish(ctx, { approvedBy, undo: v.undo }));
   } catch (err) {
     if (err instanceof Lost) { say(err.message); return 3; }
+    if (err instanceof BrokeOff) {
+      say(`KOOTT MAY BE CLOSED. The release broke off half way: ${err.message}.`);
+      say('Look at it, then: release.js finish, or finish --undo.');
+      await callSomebody(target, say);
+      return 3;
+    }
     say(err instanceof Refused || err.code?.startsWith?.('ERR_PARSE_ARGS') ? err.message : `It stopped: ${err.stack}`);
     return 1;
   }

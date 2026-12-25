@@ -9,7 +9,7 @@ const https = require('https');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { close, run, back, finish, plan } = require('../deploy/release/release');
+const { close, run, back, finish, plan, main } = require('../deploy/release/release');
 const { records, masked } = require('../deploy/release/record');
 const { METHODS, openTarget } = require('../deploy/release/targets');
 const awsTarget = require('../deploy/release/targets/aws');
@@ -129,6 +129,13 @@ describe('before anybody approved', () => {
     await expect(run(ctx('asha'), good, 'asha')).rejects.toThrow(/JWT_SECRET of koott-b is a secret and stored as plain text/);
   });
 
+  it('everything stored for one-off tasks is a secret, whatever its name', async () => {
+    const { w, planned } = setUp();
+    w.param('task', 'OLD_DATABASE_URL', 'postgres://old');
+    w.param('task', 'COPY_LOGIN_URL', 'postgres://old', 'SecureString');
+    expect((await planned()).problems).toEqual(['Setting OLD_DATABASE_URL of one-off tasks is a secret and stored as plain text. Make a new value and store that as SecureString.']);
+  });
+
   it('a new build setting of the site that the workflow does not hand on stops the plan', async () => {
     const { planned, repo } = setUp();
     const site = repo.site("export const SETTINGS = [{ name: 'NEXT_PUBLIC_BRAND_NEW', when: 'build' }]; export const problems = () => [];");
@@ -219,6 +226,25 @@ describe('an approved release', () => {
     expect(await target.task(i.api, ['node', 'x'])).toMatchObject({ code: 0 });
     other({ stopAt: w.time + 100000 });
     expect(await target.task(i.api, ['node', 'y'], { ms: 101000 })).toMatchObject({ code: 0 });
+  });
+
+  it('a record that cannot be written once it has begun is no refusal: a person is called', async () => {
+    const { w, ctx, planned } = setUp();
+    const file = path.join(dir, 'plan.json');
+    fs.writeFileSync(file, JSON.stringify(await planned()));
+    const go = async (lostAt) => {
+      w.figures = [];
+      const target = w.target('asha');
+      const { put, create } = target.store;
+      const lost = () => { if (w.log.includes(lostAt)) throw new Error('AWS refused s3api put-object (ExpiredToken)'); };
+      Object.assign(target.store, { put: async (...a) => { if (lostAt === 'first') throw new Error('no'); lost(); return put(...a); }, create });
+      const said = [];
+      const code = await main(['run', '--target', 'staging', '--plan', file, '--approved-by', 'asha', '--api-repo', dir, '--site-repo', dir], { say: (l) => said.push(l), open: () => target, now: () => w.time, sleep: w.sleep });
+      return [code, w.figures.length, said.join(' ')];
+    };
+    expect(await go('first')).toEqual([1, 0, expect.stringContaining('nothing was begun')]);
+    expect(await go('api wants 0')).toEqual([3, 1, expect.stringMatching(/KOOTT MAY BE CLOSED.*ExpiredToken.*release\.js finish/)]);
+    expect(await ctx('asha').records.unfinished()).not.toBeNull();
   });
 
   it('raises no alarm for a good release', async () => {

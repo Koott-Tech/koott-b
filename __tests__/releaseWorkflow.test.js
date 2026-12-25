@@ -183,9 +183,7 @@ describe('what GitHub is asked', () => {
   afterEach(() => { global.fetch = old.fetch; process.env = old.env; });
   const at = (p) => `/repos/someone/koott-b/environments/${p}`;
 
-  it('is content with a reviewer and the one branch, also where GitHub does not name the bypass', async () => {
-    expect(await github.guard('staging')).toEqual([]);
-    delete answers[at('staging')].can_admins_bypass;
+  it('is content with a reviewer and the one branch', async () => {
     expect(await github.guard('staging')).toEqual([]);
   });
   it('lets nobody approve their own run until the user decides it in names.js', async () => {
@@ -207,6 +205,7 @@ describe('what GitHub is asked', () => {
     ['the same before the approval', () => { answers[at('staging-prepare')] = { deployment_branch_policy: null }; }, 'The environment staging-prepare on GitHub must take the branch'],
     ['protected branches instead of the one', () => { answers[at('staging')].deployment_branch_policy = { protected_branches: true, custom_branch_policies: false }; }, 'must take the branch'],
     ['no word about approving one\'s own run', () => { delete answers[at('staging')].protection_rules[0].prevent_self_review; }, 'could approve it alone'],
+    ['no word about administrators', () => { delete answers[at('staging')].can_admins_bypass; }, 'GitHub does not say whether administrators can go past'],
     ['administrators who can go past it', () => { answers[at('staging')].can_admins_bypass = true; }, 'Administrators can go past'],
   ])('stops at %s', async (_, change, words) => { change(); expect((await github.guard('staging')).join()).toContain(words); });
 

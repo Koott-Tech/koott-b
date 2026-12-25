@@ -23,7 +23,9 @@ the runs and records are public while the repository is. For the same reason a f
 only named. Its text can hold rows of the database, and is in CloudWatch, or on a Mac in a file beside the records.
 
 Exit 0: good. 1: refused, nothing was changed. 2: the previous version runs. 3: somebody has to decide
-or act, and the last lines say who.
+or act, and the last lines say who. Once a release has begun it never ends with 1, also when its records
+can no longer be written. A program that was killed says nothing at all: then the alarm "no healthy API
+for 5 minutes" of the set-up rings.
 
 ## What a release does
 
@@ -50,13 +52,15 @@ Code of koott-f (its list of settings, its build script) runs from the commit th
 git, as a program of its own without the sign-in. The release itself is koott-b's newest commit of
 `hari-dev`; the page names it. An image that is stored already is taken only when a plan or a release
 of ours wrote down its fingerprint. When a run dies between storing an image and writing that down, the
-next plan refuses it: look at it, then remove it from the store or take another commit.
+next plan refuses it: look at it, then remove it from the store or take another commit. Production refuses
+in the same way an image of koott-b that staging stored and never released well.
 
 Before the approval the run has a role that can read no secret and start nothing. So the page is made
 without two things, which are checked right after the approval, before the first change:
 
 - the values of secrets (the page only knows that they are stored). A setting that was added, removed or
-  changed after the page was made stops the release, and is named;
+  changed after the page was made stops the release, and is named. So does writing the same value again,
+  such as `off` for `database-copy`;
 - which changes the database has. The page takes that from the records of earlier releases. If the
   database lacks one that was not on the page, nothing is done.
 
@@ -69,7 +73,7 @@ Story 9.1 makes all of this. A release creates none of it, and names what is mis
 |---|---|
 | ECS | The cluster; three services (API, jobs, site): one task, 0 and 100 percent, no zone rebalancing, circuit breaker without its own rollback, each container with a health check and its log in CloudWatch; the one-off task's definition. A service and its family of definitions have the same name, and a change of the set-up is a new version in the family. One container of the given name in each |
 | Image stores | One for each app. Tags that cannot change |
-| Parameter Store | `/koott/<e>/api/…` and `/koott/<e>/site/…`: the settings, secrets as SecureString. `/koott/<e>/task/…`: secrets for one-off tasks alone, such as `OLD_DATABASE_URL`. `/koott/<e>/release/…`: the values listed in `names.js`. `/koott/<e>/running/…`: written by the release, the version of the task definition each service has; the set-up reads it and never sets a version of its own |
+| Parameter Store | `/koott/<e>/api/…` and `/koott/<e>/site/…`: the settings, secrets as SecureString. `/koott/<e>/task/…`: for one-off tasks alone, such as `OLD_DATABASE_URL`; all of it is secret, and plain text there is refused. `/koott/<e>/release/…`: the values listed in `names.js`. `/koott/<e>/running/…`: written by the release, the version of the task definition each service has; the set-up reads it and never sets a version of its own |
 | S3 | The bucket for the records: private, versioned |
 | Role `koott-<e>-prepare` | Signs in only from koott-b's GitHub environment `<e>-prepare`. Reads the above (`ssm:GetParametersByPath` without the right to use the key), pushes images, writes `images/…` in the bucket for the records and nothing else there. For production also reads staging's records |
 | Role `koott-<e>-release` | Signs in only from the environment `<e>`. Reads and decrypts the settings, changes these three services, registers task definitions, writes `/koott/<e>/running/<api, jobs, site>` (`ssm:PutParameter`, on these three only), runs and stops the one-off task in its own network, writes the records, sends the figure `ReleaseWentBack`, passes the tasks' own roles and no others |

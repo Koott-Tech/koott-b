@@ -35,7 +35,8 @@ async function guard(environment) {
   const rules = (found.protection_rules || []).filter((r) => r.type === 'required_reviewers');
   if (!rules.flatMap((r) => r.reviewers || []).length) out.push(`GitHub asks nobody before a release to ${environment}: the environment has no required reviewer. On the smaller plans GitHub offers that only while the repository is public.`);
   if (!rules.every((r) => r.prevent_self_review === true) && names.selfApproval !== 'allowed') out.push(`Whoever starts a release to ${environment} could approve it alone. Switch on "Prevent self-review" for the environment, or decide otherwise in deploy/release/names.js (selfApproval).`);
-  if (found.can_admins_bypass !== undefined && found.can_admins_bypass !== false) out.push(`Administrators can go past the approval of ${environment}. Switch off "Allow administrators to bypass" for the environment.`);
+  if (found.can_admins_bypass === undefined) out.push(`GitHub does not say whether administrators can go past the approval of ${environment}. Then nobody can be sure that a person is asked. If the switch is off and GitHub no longer names it, deploy/release/github.js has to be changed.`);
+  else if (found.can_admins_bypass !== false) out.push(`Administrators can go past the approval of ${environment}. Switch off "Allow administrators to bypass" for the environment.`);
   // Whoever may push any branch could otherwise change the release itself there and sign in with it.
   for (const name of [environment, `${environment}-prepare`]) {
     const own = name === environment ? found : await read(name);

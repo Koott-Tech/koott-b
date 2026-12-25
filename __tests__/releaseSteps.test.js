@@ -58,6 +58,19 @@ describe('a bad release goes back by itself', () => {
     expect(r.backSeconds).toBeLessThan(300);
     expect(ending(r)).toMatchObject({ code: 2, lines: [expect.stringMatching(/^Went back: /)] });
   });
+  // A wrong stored setting does this: both versions read the same ones.
+  it.each(['api', 'site'])('the old %s does not become healthy either: it never says that the previous three run', async (app) => {
+    world({ behave: { [`sha256:${app}-new`]: { unhealthy: true }, [`sha256:${app}-old`]: { unhealthy: true } } });
+    const plan = w.plan();
+    const r = await run(w.ctx(), plan, 'Maya');
+    expect([r.state, ending(r).code]).toEqual(['needs a person', 3]);
+    expect(ending(r).lines.join(' ')).toMatch(/^KOOTT MAY BE CLOSED/);
+    // The same again, as long as it is not healthy; and once it is, it ends well.
+    expect((await finish(w.ctx(), { approvedBy: 'Ravi' })).state).toBe('needs a person');
+    w.behave = {};
+    expect((await finish(w.ctx(), { approvedBy: 'Ravi' })).state).toBe('went back');
+    expect(runs()).toEqual(PAIR(OLD));
+  });
   it('jobs that do not start', async () => {
     world();
     const { start } = w.target;
