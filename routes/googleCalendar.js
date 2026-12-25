@@ -127,7 +127,7 @@ router.post('/connect', authenticateToken, requirePsychologist, async (req, res)
       .eq('id', psychologist_id);
 
     if (error) {
-      console.error('Error storing Google Calendar credentials:', error);
+      console.error('Error storing Google Calendar credentials:', error.code || error.message);
       return res.status(500).json({
         success: false,
         message: 'Failed to save Google Calendar credentials'
@@ -168,7 +168,7 @@ router.post('/disconnect', authenticateToken, requirePsychologist, async (req, r
       .eq('id', psychologist_id);
 
     if (error) {
-      console.error('Error removing Google Calendar credentials:', error);
+      console.error('Error removing Google Calendar credentials:', error.code || error.message);
       return res.status(500).json({
         success: false,
         message: 'Failed to disconnect Google Calendar'
@@ -323,7 +323,7 @@ router.get('/events', authenticateToken, requirePsychologist, async (req, res) =
           });
         } catch (err) {
           // Log and continue with other calendars
-          console.error(`Error fetching events for calendar ${cal.id}:`, err?.message || err);
+          console.error(`Error fetching events of a calendar of psychologist ${psychologist_id}:`, err?.message || err);
         }
       })
     );

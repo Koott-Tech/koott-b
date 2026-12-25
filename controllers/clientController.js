@@ -19,7 +19,6 @@ const {
   formatDate,
   formatTime,
   addMinutesToTime,
-  maskPhoneNumber,
   withLoginEmail
 } = require('../utils/helpers');
 const availabilityService = require('../utils/availabilityCalendarService');
@@ -307,7 +306,7 @@ const updateProfile = async (req, res) => {
       ].filter(Boolean);
 
       console.log('Update attempts:', updateAttempts);
-      console.log('Update data:', updateData);
+      console.log('Update fields:', Object.keys(updateData));
 
       for (const attempt of updateAttempts) {
         try {
@@ -319,7 +318,7 @@ const updateProfile = async (req, res) => {
             .single();
 
           if (checkError && checkError.code !== 'PGRST116') {
-            console.error(`Error checking client existence (${attempt.column}=${attempt.value}):`, checkError);
+            console.error(`Error checking client existence (${attempt.column}=${attempt.value}):`, checkError.code || checkError.message);
             lastErrorDetails = { attempt, error: checkError };
             continue;
           }
@@ -351,7 +350,7 @@ const updateProfile = async (req, res) => {
           if (updateError) {
             error = updateError;
             lastErrorDetails = { attempt, error: updateError };
-            console.error(`Update error (${attempt.column}=${attempt.value}):`, updateError);
+            console.error(`Update error (${attempt.column}=${attempt.value}):`, updateError.code || updateError.message);
           }
         } catch (attemptError) {
           error = attemptError;
@@ -370,31 +369,12 @@ const updateProfile = async (req, res) => {
         ? `Failed with ${lastErrorDetails.attempt?.column}=${lastErrorDetails.attempt?.value}: ${lastErrorDetails.error?.message || errorMessage}`
         : errorMessage;
       
-      // Sanitize updateData to remove PII
-      const sanitizeUpdateData = (data) => {
-        if (!data || typeof data !== 'object') return {};
-        const sanitized = {};
-        const sensitiveKeys = ['first_name', 'last_name', 'phone_number', 'email', 'ssn', 'social_security_number'];
-        Object.keys(data).forEach(key => {
-          if (sensitiveKeys.includes(key)) {
-            sanitized[key] = '[REDACTED]';
-          } else {
-            sanitized[key] = data[key];
-          }
-        });
-        return sanitized;
-      };
-      
-      const sanitizedUpdateData = sanitizeUpdateData(updateData);
-      
       console.error('Update client profile error:', {
-        error,
         errorCode,
-        errorMessage,
-        lastErrorDetails,
+        lastAttempt: lastErrorDetails?.attempt,
         userId,
         userRole,
-        updateData: sanitizedUpdateData
+        updateFields: Object.keys(updateData)
       });
       
       return res.status(500).json(
@@ -1097,7 +1077,7 @@ const bookSession = async (req, res) => {
           method: meetResult.method,
           _refreshedTokens: meetResult.refreshedTokens || null
         };
-        console.log('✅ Real Meet link created successfully:', meetResult);
+        console.log('✅ Real Meet link created successfully:', meetResult.eventId);
       } else {
         meetData = {
           meetLink: meetResult.meetLink, // Fallback link
@@ -1165,7 +1145,7 @@ const bookSession = async (req, res) => {
     }
 
     if (sessionError) {
-      console.error('❌ Session creation failed:', sessionError);
+      console.error('❌ Session creation failed:', sessionError.code || sessionError.message);
       
       // Log booking failure
       await userInteractionLogger.logBooking({
@@ -1304,7 +1284,6 @@ const bookSession = async (req, res) => {
             console.log('✅ WhatsApp confirmation sent to client via UltraMsg');
             
             // Log WhatsApp success
-            const maskedClientPhone = maskPhoneNumber(clientPhone);
             await userInteractionLogger.logInteraction({
               userId,
               userRole,
@@ -1312,7 +1291,6 @@ const bookSession = async (req, res) => {
               status: 'success',
               details: {
                 sessionId: session.id,
-                maskedClientPhone: maskedClientPhone,
                 messageId: clientWaResult.data?.msgId
               }
             });
@@ -1321,7 +1299,6 @@ const bookSession = async (req, res) => {
             console.log('ℹ️ Client WhatsApp skipped:', skipReason);
             
             // Log WhatsApp skip with reason
-            const maskedClientPhone = maskPhoneNumber(clientPhone);
             await userInteractionLogger.logInteraction({
               userId,
               userRole,
@@ -1329,7 +1306,6 @@ const bookSession = async (req, res) => {
               status: 'skipped',
               details: {
                 sessionId: session.id,
-                maskedClientPhone: maskedClientPhone,
                 skipReason: skipReason
               }
             });
@@ -1341,7 +1317,6 @@ const bookSession = async (req, res) => {
             console.warn('⚠️ Client WhatsApp send failed:', failureReason);
             
             // Log WhatsApp failure with detailed reason
-            const maskedClientPhone = maskPhoneNumber(clientPhone);
             await userInteractionLogger.logInteraction({
               userId,
               userRole,
@@ -1349,7 +1324,6 @@ const bookSession = async (req, res) => {
               status: 'failure',
               details: {
                 sessionId: session.id,
-                maskedClientPhone: maskedClientPhone,
                 failureReason: failureReason,
                 errorDetails: clientWaResult?.error || clientWaResult
               },
@@ -1361,7 +1335,6 @@ const bookSession = async (req, res) => {
           console.log('ℹ️ No client phone or meet link; skipping client WhatsApp');
           
           // Log WhatsApp skip with reason
-          const maskedClientPhone = maskPhoneNumber(clientPhone);
           await userInteractionLogger.logInteraction({
             userId,
             userRole,
@@ -1369,7 +1342,6 @@ const bookSession = async (req, res) => {
             status: 'skipped',
             details: {
               sessionId: session.id,
-              maskedClientPhone: maskedClientPhone,
               hasMeetLink: !!meetData?.meetLink,
               skipReason: skipReason
             }
@@ -1389,7 +1361,6 @@ const bookSession = async (req, res) => {
           if (psychologistWaResult?.success) {
             console.log('✅ WhatsApp notification sent to psychologist via WhatsApp API');
             
-            const maskedPsychologistPhone = maskPhoneNumber(psychologistPhone);
             // Log WhatsApp success
             await userInteractionLogger.logInteraction({
               userId,
@@ -1398,7 +1369,6 @@ const bookSession = async (req, res) => {
               status: 'success',
               details: {
                 sessionId: session.id,
-                psychologistPhone: maskedPsychologistPhone,
                 psychologistId: psychologist_id,
                 messageId: psychologistWaResult.data?.msgId
               }
@@ -1407,7 +1377,6 @@ const bookSession = async (req, res) => {
             const skipReason = psychologistWaResult.reason || 'Unknown reason';
             console.log('ℹ️ Psychologist WhatsApp skipped:', skipReason);
             
-            const maskedPsychologistPhone = maskPhoneNumber(psychologistPhone);
             // Log WhatsApp skip with reason
             await userInteractionLogger.logInteraction({
               userId,
@@ -1416,7 +1385,6 @@ const bookSession = async (req, res) => {
               status: 'skipped',
               details: {
                 sessionId: session.id,
-                psychologistPhone: maskedPsychologistPhone,
                 psychologistId: psychologist_id,
                 skipReason: skipReason
               }
@@ -1428,7 +1396,6 @@ const bookSession = async (req, res) => {
                                  'Unknown WhatsApp API error';
             console.warn('⚠️ Psychologist WhatsApp send failed:', failureReason);
             
-            const maskedPsychologistPhone = maskPhoneNumber(psychologistPhone);
             // Log WhatsApp failure with detailed reason
             await userInteractionLogger.logInteraction({
               userId,
@@ -1437,7 +1404,6 @@ const bookSession = async (req, res) => {
               status: 'failure',
               details: {
                 sessionId: session.id,
-                psychologistPhone: maskedPsychologistPhone,
                 psychologistId: psychologist_id,
                 failureReason: failureReason,
                 errorDetails: psychologistWaResult?.error || psychologistWaResult
@@ -1449,7 +1415,6 @@ const bookSession = async (req, res) => {
           const skipReason = !psychologistPhone ? 'No psychologist phone number' : 'No Google Meet link available';
           console.log('ℹ️ No psychologist phone or meet link; skipping psychologist WhatsApp');
           
-          const maskedPsychologistPhone = psychologistPhone ? maskPhoneNumber(psychologistPhone) : null;
           // Log WhatsApp skip with reason
           await userInteractionLogger.logInteraction({
             userId,
@@ -1458,7 +1423,6 @@ const bookSession = async (req, res) => {
             status: 'skipped',
             details: {
               sessionId: session.id,
-              psychologistPhone: maskedPsychologistPhone,
               psychologistId: psychologist_id,
               hasMeetLink: !!meetData?.meetLink,
               skipReason: skipReason
@@ -1505,8 +1469,6 @@ const bookSession = async (req, res) => {
         status: 'failure',
         details: {
           sessionId: session.id,
-          clientEmail: clientDetails?.user?.email || clientDetails?.email,
-          psychologistEmail: psychologistDetails?.email,
           failureReason: failureReason,
           errorCode: emailError?.code,
           errorResponse: emailError?.response?.data,
@@ -2139,7 +2101,7 @@ const rescheduleSession = async (req, res) => {
             .insert(adminNotifications);
 
         if (notificationError) {
-          console.error('Error creating admin notification:', notificationError);
+          console.error('Error creating admin notification:', notificationError.code || notificationError.message);
             // Don't fail the reschedule request if notification fails - session status is still updated
             console.warn('⚠️ Failed to create admin notifications, but reschedule request status is updated');
           } else {
@@ -2200,7 +2162,7 @@ const rescheduleSession = async (req, res) => {
             .insert([psychologistNotification]);
 
           if (psychNotificationError) {
-            console.error('Error creating psychologist notification:', psychNotificationError);
+            console.error('Error creating psychologist notification:', psychNotificationError.code || psychNotificationError.message);
           } else {
             console.log('✅ Created informational notification for psychologist');
           }
@@ -2363,7 +2325,7 @@ const createRescheduleRequest = async (session, newDate, newTime, clientId, reas
       .insert([notificationData]);
 
     if (notificationError) {
-      console.error('Error creating reschedule request notification:', notificationError);
+      console.error('Error creating reschedule request notification:', notificationError.code || notificationError.message);
       return { success: false, error: notificationError };
     }
 
@@ -2729,7 +2691,7 @@ const submitSessionFeedback = async (req, res) => {
     )) {
       // A one-tap rating has no words to fall back to: nothing would be stored, so say so.
       if (!parsed.feedback) {
-        console.error('Rating could not be saved and there is no feedback to save instead:', updateError);
+        console.error('Rating could not be saved and there is no feedback to save instead:', updateError.code || updateError.message);
         return res.status(500).json(errorResponse('Failed to save your rating'));
       }
       console.log('⚠️ Rating column not found or error with rating, updating feedback only');
@@ -2752,8 +2714,7 @@ const submitSessionFeedback = async (req, res) => {
     }
 
     if (updateError) {
-      console.error('Error updating session with feedback:', updateError);
-      console.error('Update error details:', JSON.stringify(updateError, null, 2));
+      console.error('Error updating session with feedback:', updateError.code || updateError.message);
       return res.status(500).json(
         errorResponse('Failed to submit feedback')
       );
@@ -4185,7 +4146,7 @@ const bookSessionWithCredit = async (req, res) => {
       .eq('id', payment.id);
 
     if (updateError) {
-      console.error('⚠️ Failed to update payment status after credit booking:', updateError);
+      console.error('⚠️ Failed to update payment status after credit booking:', updateError.code || updateError.message);
     }
 
     // Send email + WhatsApp notifications (mirror bookSession)

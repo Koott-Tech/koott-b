@@ -238,7 +238,7 @@ const runDailyCrawler = async () => {
         text: `${missingSessions.length} session(s) scheduled today have problems (${counts}). See the HTML version for details.`
       });
 
-      console.log(`✅ Daily alert email sent to ${alertRecipients.join(', ')}`);
+      console.log(`✅ Daily alert email sent to ${alertRecipients.length} address(es)`);
     }
   } catch (err) {
     console.error('Error in daily missing links crawler:', err);

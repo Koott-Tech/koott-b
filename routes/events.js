@@ -118,7 +118,7 @@ router.post('/workshop-register', workshopVisitorLimiter, readWorkshopForm, work
       if (msg.includes('does not exist') || msg.includes('schema cache')) {
         return fail(res, 'Registration is temporarily unavailable. Please try again later or contact support.', 503);
       }
-      console.error('[events/workshop-register] insert error:', dbError);
+      console.error('[events/workshop-register] insert error:', dbError.code || dbError.message);
       return fail(res, 'Could not save your registration. Please try again.', 500);
     }
 

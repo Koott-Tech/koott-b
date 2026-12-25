@@ -11,11 +11,11 @@ function getSupabaseAdmin() {
   return _supabaseAdmin;
 }
 
-/** A file's address names the file, which a log line never does (parallel AWS story 3.1): its folder is enough. */
+/** A file's address names the file, which a log line never does (parallel AWS story 3.1): its folder is enough. Of a person, only whether an address was given. */
 const FILE_ADDRESS = /(\/api\/files\/[^/?#"]*)\/[^"]*/i;
 const lineOf = (entry) => {
   const url = entry.url && String(entry.url).replace(FILE_ADDRESS, '$1/[file]');
-  return JSON.stringify({ ...entry, url, event_data: { ...entry.event_data, ...(url ? { url } : {}) } }, null, 2);
+  return JSON.stringify({ ...entry, email: !!entry.email, url, event_data: { ...entry.event_data, ...(url ? { url } : {}) } }, null, 2);
 };
 /** The database's text can repeat the row. */
 const codeOf = (error) => error?.code || error?.name || 'unknown';

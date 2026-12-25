@@ -223,7 +223,7 @@ const generateAndStoreReceipt = async (sessionData, paymentData, clientData, psy
     }
 
     if (receiptError) {
-      console.error('❌ Error storing receipt details:', receiptError);
+      console.error('❌ Error storing receipt details:', receiptError.code || receiptError.message);
       throw receiptError;
     }
     console.log('✅ Receipt details stored successfully in database, receipt ID:', insertedReceipt?.id);

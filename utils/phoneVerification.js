@@ -84,7 +84,7 @@ async function sendCode(rawPhone, rawChannel = 'whatsapp', site = null) {
   // A reserved test number: nothing is sent and nothing is stored, and the
   // fixed code is what verifyCode will accept.
   if (isTestNumber(phone)) {
-    console.warn(`⚠️  OTP bypass used for test number ${phone} — clear PHONE_OTP_TEST_NUMBERS before launch`);
+    console.warn(`⚠️  OTP bypass used for a test number — clear PHONE_OTP_TEST_NUMBERS before launch`);
     return {
       ok: true,
       phone,
@@ -174,7 +174,7 @@ async function verifyCode(rawPhone, rawCode, site = null) {
 
   if (isTestNumber(phone)) {
     if (code !== testCode()) return fail(400, 'That code does not match. Retry again.');
-    console.warn(`⚠️  OTP bypass accepted for test number ${phone}`);
+    console.warn('⚠️  OTP bypass accepted for a test number');
     return { ok: true, phone, token: jwt.sign({ ...proven, phone }, secret(), { expiresIn: TOKEN_TTL }) };
   }
   if (anyNumber()) {

@@ -44,7 +44,7 @@ router.post('/subscribe', subscribeLimiter, async (req, res) => {
       .from('newsletter_subscribers')
       .upsert({ email, consent_at: now, source: 'blog_newsletter', updated_at: now }, { onConflict: 'email' });
     if (error) {
-      logger.error({ event: 'newsletter.subscribe-failed', err: error }, 'Newsletter sign-up could not be saved');
+      logger.error({ event: 'newsletter.subscribe-failed', code: error.code || error.message }, 'Newsletter sign-up could not be saved');
       return fail(res, 500, 'Could not save subscription');
     }
     return res.json({ success: true, message: 'Subscribed', data: { subscribed: true } });

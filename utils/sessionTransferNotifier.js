@@ -48,7 +48,7 @@ async function notifySessionTransfer({
     try {
       await emailService.sendTransferNotification({ ...base, to: clientEmail, isPsychologist: false });
       results.client = true;
-      console.log(`✅ [${label}] transfer email sent to client:`, clientEmail);
+      console.log(`✅ [${label}] transfer email sent to client, session:`, sessionId);
     } catch (err) {
       results.errors.push(`client: ${err.message}`);
       console.error(`❌ [${label}] transfer email to client failed:`, err.message);
@@ -62,7 +62,7 @@ async function notifySessionTransfer({
     try {
       await emailService.sendTransferNotification({ ...base, to: newPsychologistEmail, isPsychologist: true });
       results.psychologist = true;
-      console.log(`✅ [${label}] transfer email sent to new therapist:`, newPsychologistEmail);
+      console.log(`✅ [${label}] transfer email sent to new therapist, session:`, sessionId);
     } catch (err) {
       results.errors.push(`psychologist: ${err.message}`);
       console.error(`❌ [${label}] transfer email to new therapist failed:`, err.message);

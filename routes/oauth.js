@@ -118,9 +118,7 @@ router.get('/conference-capabilities', authenticateToken, requireAdmin, async (r
     
     console.log('📊 Conference Properties:', {
       allowedTypes,
-      hasConferenceProperties: !!data.conferenceProperties,
-      calendarId: data.id,
-      summary: data.summary
+      hasConferenceProperties: !!data.conferenceProperties
     });
     
     res.json({

@@ -224,7 +224,7 @@ const updateProfile = async (req, res) => {
       .single();
 
     if (error) {
-      console.error('Update psychologist profile error:', error);
+      console.error('Update psychologist profile error:', error.code || error.message);
       return res.status(500).json(
         errorResponse('Failed to update psychologist profile')
       );

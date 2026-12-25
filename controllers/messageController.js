@@ -213,7 +213,7 @@ const sendMessage = async (req, res) => {
 
     res.json(successResponse('Message sent successfully', { message }));
   } catch (error) {
-    logger.error({ event: 'messages.send-failed', err: error }, 'Error sending message');
+    logger.error({ event: 'messages.send-failed', conversationId: req.params.conversationId, err: error.code ? { code: error.code } : error }, 'Error sending message');
     res.status(500).json(errorResponse('Failed to send message'));
   }
 };

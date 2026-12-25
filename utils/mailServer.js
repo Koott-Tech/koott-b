@@ -42,7 +42,7 @@ function openMail({ user, pass } = {}) {
   if (env.EMAILS_OFF) {
     return {
       verify: async () => true,
-      sendMail: async (m) => { console.log(`📧 [EMAILS_OFF] not sent: "${m?.subject}" to ${String(m?.to || '').replace(/^(.).*@/m, '$1***@')}`); return { messageId: 'emails-off', accepted: [] }; },
+      sendMail: async () => { console.log('📧 [EMAILS_OFF] an email was not sent'); return { messageId: 'emails-off', accepted: [] }; },
     };
   }
   const sender = nodemailer.createTransport({

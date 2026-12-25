@@ -424,7 +424,7 @@ class SecurityNotificationSystem extends EventEmitter {
   // Update notification settings
   updateNotificationSettings(settings) {
     this.notificationSettings = { ...this.notificationSettings, ...settings };
-    console.log('📧 Notification settings updated:', this.notificationSettings);
+    console.log('📧 Notification settings updated:', Object.keys(settings || {}));
   }
 }
 

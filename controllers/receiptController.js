@@ -311,7 +311,7 @@ const downloadReceipt = async (req, res) => {
       }
     } else if (receipt.file_url) {
       // Legacy system: Return file URL (for backward compatibility with old receipts)
-      console.log('✅ Receipt found (legacy), returning download URL:', receipt.file_url);
+      console.log('✅ Receipt found (legacy), returning its download URL:', receipt.id);
       return res.json(
         successResponse({ downloadUrl: receipt.file_url }, 'Download URL generated')
       );
@@ -441,7 +441,7 @@ const getReceiptByOrderId = async (req, res) => {
             last_name: session.psychologist.last_name
           } : null
         };
-        console.log('✅ Session details found:', sessionDetails);
+        console.log('✅ Session details found:', payment.session_id);
       } else {
         console.log('ℹ️ Session not found for payment session_id:', payment.session_id);
       }

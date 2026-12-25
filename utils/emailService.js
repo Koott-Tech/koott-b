@@ -167,10 +167,6 @@ class EmailService {
       const formattedPrice = finalPrice ? (typeof finalPrice === 'number' ? finalPrice.toLocaleString('en-IN') : Number(finalPrice).toLocaleString('en-IN')) : null;
       
       console.log('📧 Email Service - Final values:', {
-        clientName,
-        psychologistName,
-        clientEmail,
-        psychologistEmail,
         finalSessionDate,
         finalSessionTime,
         finalMeetLink,
@@ -284,7 +280,7 @@ class EmailService {
       if (!due('client')) {
         // sent, or never to be sent again
       } else if (clientEmail && !clientEmail.includes('placeholder')) {
-          console.log('📧 Sending email to client:', clientEmail);
+          console.log('📧 Sending email to the client of session:', sessionId);
           clientEmailError = await sent('client', () => this.sendClientConfirmation({
             to: clientEmail,
             clientName,
@@ -309,14 +305,14 @@ class EmailService {
       } else {
         clientEmailError = 'no-recipient';
         copies.client = 'no address';
-        console.log('⚠️ Skipping client email (placeholder or missing):', clientEmail);
+        console.log('⚠️ Skipping client email (placeholder or missing), session:', sessionId);
       }
 
       // Send email to psychologist
       if (!due('therapist')) {
         // sent, or never to be sent again
       } else if (psychologistEmail && !psychologistEmail.includes('placeholder')) {
-        console.log('📧 Sending email to psychologist:', psychologistEmail);
+        console.log('📧 Sending email to the psychologist of session:', sessionId);
         await sent('therapist', () => this.sendPsychologistConfirmation({
           to: psychologistEmail,
           clientName,
@@ -336,7 +332,7 @@ class EmailService {
         }));
       } else {
         copies.therapist = 'no address';
-        console.log('⚠️ Skipping psychologist email (placeholder or missing):', psychologistEmail);
+        console.log('⚠️ Skipping psychologist email (placeholder or missing), session:', sessionId);
       }
 
       // Send email to company admin
@@ -1628,7 +1624,7 @@ class EmailService {
       const each = oneByOne();
       // Send email to client
       if (clientEmail && !clientEmail.includes('placeholder')) {
-        console.log('📧 Sending free assessment confirmation to client:', clientEmail);
+        console.log('📧 Sending free assessment confirmation to the client of assessment:', assessmentId);
         await each(() => this.sendClientFreeAssessmentConfirmation({
           to: clientEmail,
           clientName,
@@ -1643,7 +1639,7 @@ class EmailService {
 
       // Send email to psychologist
       if (psychologistEmail && !psychologistEmail.includes('placeholder')) {
-        console.log('📧 Sending free assessment notification to psychologist:', psychologistEmail);
+        console.log('📧 Sending free assessment notification to the psychologist of assessment:', assessmentId);
         await each(() => this.sendPsychologistFreeAssessmentNotification({
           to: psychologistEmail,
           clientName,

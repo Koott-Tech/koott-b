@@ -713,11 +713,7 @@ const createManualBooking = staffBookings.once('manual', singleAnswer('Manual bo
       }
     }
 
-    console.log('✅ [MANUAL BOOKING] Client found:', {
-      clientId: client.id,
-      clientEmail: client.user?.email,
-      clientName: `${client.first_name} ${client.last_name}`
-    });
+    console.log('✅ [MANUAL BOOKING] Client found:', { clientId: client.id });
 
     // ============================================
     // STEP 3: VALIDATE PSYCHOLOGIST
@@ -1459,7 +1455,7 @@ const updateUserRole = async (req, res) => {
       .single();
 
     if (error) {
-      console.error('Update user role error:', error);
+      console.error('Update user role error:', error.code || error.message);
       return res.status(500).json(
         errorResponse('Failed to update user role')
       );
@@ -1558,7 +1554,7 @@ const deactivateUser = async (req, res) => {
       .single();
 
     if (error) {
-      console.error('Deactivate user error:', error);
+      console.error('Deactivate user error:', error.code || error.message);
       return res.status(500).json(
         errorResponse('Failed to deactivate user')
       );
@@ -2159,7 +2155,7 @@ const createPsychologist = async (req, res) => {
     // Create dynamic packages for the psychologist based on admin selection
     if (packages && Array.isArray(packages) && packages.length > 0) {
       try {
-        console.log('📦 Creating custom packages:', packages);
+        console.log('📦 Creating custom packages:', packages.length);
         
         // NOTE: packages table has no discount_percentage column — do not insert it.
         const packageData = packages.map(pkg => ({
@@ -2429,7 +2425,7 @@ const updatePsychologist = async (req, res) => {
         .single();
 
       if (updateError) {
-        console.error('Update psychologist error:', updateError);
+        console.error('Update psychologist error:', updateError.code || updateError.message);
         const updateMsg = String(updateError.message || '').toLowerCase();
         if (updateError.code === '23505' || updateMsg.includes('duplicate') || updateMsg.includes('unique')) {
           return res.status(400).json(
@@ -2480,7 +2476,7 @@ const updatePsychologist = async (req, res) => {
           .eq('id', psychologistId);
 
         if (priceUpdateError) {
-          console.error('❌ Error updating individual_session_price:', priceUpdateError);
+          console.error('❌ Error updating individual_session_price:', priceUpdateError.code || priceUpdateError.message);
         } else {
           console.log('✅ Individual session price updated successfully');
           // Update the local copy for response
@@ -2894,7 +2890,7 @@ const createUser = async (req, res) => {
     // The same form made it at the same moment.
     if (clientError?.code === '23505') return emailTaken((await knownByEmail(email)).clients);
     if (clientError) {
-      console.error('Client profile creation error:', clientError);
+      console.error('Client profile creation error:', clientError.code || clientError.message);
       // A login that was there already stays.
       if (!left) await supabaseAdmin.from('users').delete().eq('id', user.id);
       return res.status(500).json(
@@ -2904,8 +2900,7 @@ const createUser = async (req, res) => {
 
     console.log('✅ Client created:', {
       userId: user.id,
-      clientId: client.id,
-      email: user.email
+      clientId: client.id
     });
 
     res.status(201).json(
@@ -3026,7 +3021,7 @@ const updateUser = async (req, res) => {
             .update(clientUpdates)
             .eq('id', clientId);
           if (clientUpdateError) {
-            console.error('Update client profile error:', clientUpdateError);
+            console.error('Update client profile error:', clientUpdateError.code || clientUpdateError.message);
             return res.status(500).json(errorResponse('Failed to update client profile'));
           }
         }
@@ -3805,7 +3800,7 @@ const updateSession = async (req, res, _next, again = 0) => {
         delete retryData[missing];
         continue;
       }
-      if (calendarError) console.error('Error saving the meeting of the session:', calendarError);
+      if (calendarError) console.error('Error saving the meeting of the session:', calendarError.code || calendarError.message);
       overtaken = !calendarError && !kept?.length;
       break;
     }
@@ -5210,7 +5205,7 @@ const createEventRegistration = async (req, res) => {
         sessionJoinUrl,
         registrationId: data?.id,
       });
-      console.log(`Sent registration confirmation email to ${email} for event ${event_slug}`);
+      console.log(`Sent registration confirmation email for registration ${data?.id} to event ${event_slug}`);
     } catch (emailErr) {
       console.warn('Failed to send registration confirmation email after manual registration:', emailErr);
     }
@@ -5347,7 +5342,7 @@ const updateEventRegistration = async (req, res) => {
             materials,
             registrationId: data.id
           });
-          console.log(`Certificate emailed to ${data.email} for ${eventTitle}`);
+          console.log(`Certificate emailed for registration ${data.id}`);
         }
       } catch (certError) {
         console.error('Failed to generate or send certificate:', certError);

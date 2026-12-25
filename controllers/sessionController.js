@@ -251,7 +251,7 @@ const bookSession = async (req, res) => {
       .single();
 
     if (createError) {
-      console.error('Create session error:', createError);
+      console.error('Create session error:', createError.code || createError.message);
       
       // Check if it's a unique constraint violation (double booking)
       if (createError.code === '23505' || 
@@ -1831,7 +1831,7 @@ const createSession = async (req, res) => {
       .single();
 
     if (sessionError) {
-      console.error('Create session error:', sessionError);
+      console.error('Create session error:', sessionError.code || sessionError.message);
       return res.status(500).json(
         errorResponse('Failed to create session')
       );
@@ -2249,7 +2249,7 @@ const completeSession = async (req, res) => {
           .eq('session_id', sessionId);
 
         if (assessmentUpdateError) {
-          console.warn('⚠️ Failed to update free_assessments status:', assessmentUpdateError);
+          console.warn('⚠️ Failed to update free_assessments status:', assessmentUpdateError.code || assessmentUpdateError.message);
           // Don't fail the request if this update fails
         } else {
           console.log('✅ Free assessment status updated to completed');
@@ -3111,7 +3111,7 @@ async function cancelRefundSession(req, res) {
             sessionId,
             isPsychologist: false,
           }));
-          if (!each.failed()) console.log(`✅ [cancelRefundSession] Cancellation email sent to client ${clientEmail}`);
+          if (!each.failed()) console.log(`✅ [cancelRefundSession] Cancellation email sent to the client of session ${sessionId}`);
         } else {
           console.warn(`⚠️ [cancelRefundSession] No client email for session ${sessionId}`);
         }
@@ -3125,7 +3125,7 @@ async function cancelRefundSession(req, res) {
             sessionId,
             isPsychologist: true,
           }));
-          if (!each.failed()) console.log(`✅ [cancelRefundSession] Cancellation email sent to therapist ${psychEmail}`);
+          if (!each.failed()) console.log(`✅ [cancelRefundSession] Cancellation email sent to the therapist of session ${sessionId}`);
         } else {
           console.warn(`⚠️ [cancelRefundSession] No therapist email for session ${sessionId}`);
         }

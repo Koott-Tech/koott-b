@@ -108,7 +108,7 @@ const markAsRead = async (req, res) => {
       .single();
 
     if (updateError) {
-      console.error('Mark notification as read error:', updateError);
+      console.error('Mark notification as read error:', updateError.code || updateError.message);
       return res.status(500).json(
         errorResponse('Failed to mark notification as read')
       );
@@ -350,7 +350,7 @@ const markClientNotificationAsRead = async (req, res) => {
       .single();
 
     if (updateError) {
-      console.error('Mark client notification as read error:', updateError);
+      console.error('Mark client notification as read error:', updateError.code || updateError.message);
       return res.status(500).json(
         errorResponse('Failed to mark notification as read')
       );

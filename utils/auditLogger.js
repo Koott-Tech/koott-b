@@ -263,7 +263,7 @@ class AuditLogger {
           }
         } else {
           // Success - return success only after successful DB insert
-          console.log(`📋 Audit logged: ${action} by ${userEmail ? redactPII({ user_email: userEmail }).user_email : 'unknown'} (${userRole})`);
+          console.log(`📋 Audit logged: ${action} by ${userId || 'unknown'} (${userRole})`);
           return { success: true };
         }
       } catch (dbError) {

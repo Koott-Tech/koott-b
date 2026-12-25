@@ -618,26 +618,12 @@ class MeetLinkService {
       
       logError('   OAuth error details:', errorDetails);
       
-      // Log the event data that was sent (for debugging) - mask attendee emails
-      const maskEmail = (email) => {
-        if (!email || typeof email !== 'string' || !email.includes('@')) return '***@***';
-        const [local, domain] = email.split('@');
-        const maskedLocal = local.length > 2 
-          ? local.substring(0, 1) + '***' + local.substring(local.length - 1)
-          : '***';
-        return `${maskedLocal}@${domain}`;
-      };
-      const maskedAttendees = (sessionData.attendees || []).map(a => {
-        if (typeof a === 'string') return maskEmail(a);
-        if (a && a.email) return maskEmail(a.email);
-        return '***@***';
-      });
+      // What was sent, without its title and the attendees' addresses
       logError('   Event data that was sent:', {
-        summary: sessionData.summary,
         startDate: sessionData.startDate,
         startTime: sessionData.startTime,
         endTime: sessionData.endTime,
-        attendees: maskedAttendees
+        attendeesCount: (sessionData.attendees || []).length
       });
       
       return { ...this.createResult(false, null, 'oauth_calendar', null, null, error.message), unclear: isUnclear(error) };
@@ -743,17 +729,7 @@ class MeetLinkService {
         }
       };
 
-      // Mask attendee emails for logging
-      const maskEmail = (email) => {
-        if (!email || typeof email !== 'string' || !email.includes('@')) return '***@***';
-        const [local, domain] = email.split('@');
-        const maskedLocal = local.length > 2 
-          ? local.substring(0, 1) + '***' + local.substring(local.length - 1)
-          : '***';
-        return `${maskedLocal}@${domain}`;
-      };
       log('🔍 Calendar API Event Data:', {
-        summary: event.summary,
         start: event.start?.dateTime || event.start?.date,
         end: event.end?.dateTime || event.end?.date,
         attendeesCount: attendeeEmails.length || 0,
@@ -1263,7 +1239,7 @@ class MeetLinkService {
       const making = this.createMeetLink(meetSessionData, userAuth);
       const result = sessionData.eventId ? await this.withinLimit(making) : await making;
       
-      log('✅ Meet link generation result:', result);
+      log('✅ Meet link generation result:', { success: result?.success, method: result?.method, eventId: result?.eventId });
       
       return result;
       

@@ -204,7 +204,7 @@ async function finishPaidBooking({ slotLock, session, paymentRecord, packageId }
     .eq('id', paymentRecord.id);
 
   if (paymentUpdateError) {
-    console.error('❌ Error updating payment record with session_id:', paymentUpdateError, 'paymentId:', paymentRecord.id, 'sessionId:', session.id);
+    console.error('❌ Error updating payment record with session_id:', paymentUpdateError.code || paymentUpdateError.message, 'paymentId:', paymentRecord.id, 'sessionId:', session.id);
     // Remediation: enqueue retry or set flag for manual reconciliation (if enqueueRetryJob exists, use it)
     try {
       const { enqueueRetryJob } = require('../jobs/recoveryJob');
@@ -913,7 +913,7 @@ class MeetLinkCreationQueue {
           throw new Error('The session was changed while its Meet link was made');
         }
         if (updateError) {
-          console.error('❌ Error updating session with meet link:', updateError);
+          console.error('❌ Error updating session with meet link:', updateError.code || updateError.message);
           throw new Error(`Failed to update session with meet link: ${updateError.message}`);
         } else {
           // Log which method was used to create the Meet link

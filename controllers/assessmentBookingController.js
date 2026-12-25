@@ -80,8 +80,7 @@ const reserveAssessmentSlot = async (req, res) => {
       console.error('❌ Cannot create assessment session: No valid user_id found', {
         clientId,
         client_user_id: client.user_id,
-        req_user_id: userId,
-        client_email: client.email
+        req_user_id: userId
       });
       return res.status(400).json(errorResponse('User account not properly linked. Please contact support.'));
     }
@@ -362,7 +361,7 @@ const bookAssessment = async (req, res) => {
           .from('assessment_sessions')
           .insert(inserts);
         if (insertError) {
-          console.error('❌ Failed to create pending assessment sessions:', insertError);
+          console.error('❌ Failed to create pending assessment sessions:', insertError.code || insertError.message);
         } else {
           console.log(`✅ Created ${inserts.length} pending assessment session(s) for payment ${payment_id}`);
         }
@@ -586,7 +585,7 @@ const rescheduleAssessmentSession = async (req, res) => {
         .insert([adminNotificationData]);
 
       if (notificationError) {
-        console.error('Error creating admin notification:', notificationError);
+        console.error('Error creating admin notification:', notificationError.code || notificationError.message);
         return res.status(500).json(errorResponse('Failed to create reschedule request'));
       }
 

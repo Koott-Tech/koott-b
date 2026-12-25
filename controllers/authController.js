@@ -60,7 +60,7 @@ const register = async (req, res) => {
       }
 
       if (existingUser) {
-        console.log('User already exists with email:', email);
+        console.log('Registration: the email address already has a user:', existingUser.id);
         return res.status(400).json(
           errorResponse('An account with this email already exists. Please login instead.')
         );
@@ -82,7 +82,7 @@ const register = async (req, res) => {
       }
 
       if (existingClient) {
-        console.log('Client already exists with email:', email);
+        console.log('Registration: the email address already has a client:', existingClient.id);
         return res.status(400).json(
           errorResponse('An account with this email already exists. Please login instead.')
         );
@@ -155,13 +155,13 @@ const register = async (req, res) => {
       }
 
       if (userError) {
-        console.error('Error creating user:', userError);
+        console.error('Error creating user:', userError.code || userError.message);
         return res.status(500).json(
           errorResponse(`Failed to create user account`)
         );
       }
 
-      console.log('✅ User created successfully:', { id: newUser.id, email: newUser.email });
+      console.log('✅ User created successfully:', { id: newUser.id });
 
       const childName = req.body.child_name?.trim() || null;
 
@@ -184,7 +184,7 @@ const register = async (req, res) => {
         .single();
 
       if (clientError) {
-        console.error('Error creating client:', clientError);
+        console.error('Error creating client:', clientError.code || clientError.message);
         // Clean up user record if client creation fails
         await supabaseAdmin.from('users').delete().eq('id', newUser.id);
         return res.status(500).json(
@@ -235,7 +235,7 @@ const register = async (req, res) => {
         .single();
 
       if (psychologistError) {
-        console.error('Psychologist profile creation error:', psychologistError);
+        console.error('Psychologist profile creation error:', psychologistError.code || psychologistError.message);
         return res.status(500).json(
           errorResponse('Failed to create psychologist profile')
         );
@@ -263,7 +263,7 @@ const register = async (req, res) => {
         .single();
 
       if (userError) {
-        console.error('Admin user creation error:', userError);
+        console.error('Admin user creation error:', userError.code || userError.message);
         return res.status(500).json(
           errorResponse('Failed to create admin account')
         );
@@ -708,7 +708,7 @@ const updateProfilePicture = async (req, res) => {
       .single();
 
     if (error) {
-      console.error('Profile picture update error:', error);
+      console.error('Profile picture update error:', error.code || error.message);
       return res.status(500).json(
         errorResponse('Failed to update profile picture')
       );

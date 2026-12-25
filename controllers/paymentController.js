@@ -1290,14 +1290,8 @@ const createPaymentOrder = async (req, res) => {
     }
 
     if (paymentError) {
-      console.error('❌ Error creating payment record:', paymentError);
-      console.error('❌ Payment data attempted:', JSON.stringify(withoutBookingFor(paymentData), null, 2));
-      console.error('❌ Full error details:', {
-        message: paymentError.message,
-        code: paymentError.code,
-        details: paymentError.details,
-        hint: paymentError.hint
-      });
+      console.error('❌ Error creating payment record:', paymentError.code || paymentError.message);
+      console.error('❌ Payment data attempted:', { ...withoutBookingFor(paymentData), razorpay_params: '[REDACTED]' }); // its notes hold the client's name and email
       
       // Release slot lock if payment record creation failed
       if (slotLockResult?.success && slotLockResult?.data) {
@@ -2320,10 +2314,7 @@ const handlePaymentSuccess = async (req, res) => {
           clientId: clientId,
           amount: paymentRecord.amount,
           packageId: actualPackageId,
-          sessionType: paymentRecord.session_type,
-          clientName: getClientDisplayName(clientDetails, 'Client'),
-          clientEmail: clientDetails?.user?.email || clientDetails?.email,
-          clientPhone: clientDetails?.phone_number
+          sessionType: paymentRecord.session_type
         },
         razorpayConfig: {
           environment: env.RAZORPAY_USE_PRODUCTION ? 'production' : 'test',
@@ -2386,7 +2377,7 @@ const handlePaymentSuccess = async (req, res) => {
         console.log('✅ Payment was already processed by another request');
         // Continue with response - payment is successfully processed
       } else {
-        console.error('❌ Error updating payment status:', paymentStatusUpdateError);
+        console.error('❌ Error updating payment status:', paymentStatusUpdateError?.code || paymentStatusUpdateError?.message);
         // Continue anyway - session was created successfully
       }
     } else {
@@ -2442,8 +2433,7 @@ const handlePaymentSuccess = async (req, res) => {
           razorpayPaymentId: params.razorpay_payment_id || 'Unknown',
           errorName: error.name,
           errorMessage: error.message,
-          errorStack: error.stack,
-          requestBody: req.body
+          errorStack: error.stack
         },
         error: error
       });
@@ -2591,7 +2581,7 @@ const handlePaymentFailure = async (req, res) => {
       .eq('id', paymentRecord.id)
       .eq('status', 'pending');
     if (attemptUpdateError) {
-      console.error('Error recording failed payment attempt:', attemptUpdateError);
+      console.error('Error recording failed payment attempt:', attemptUpdateError.code || attemptUpdateError.message);
     }
 
     // Determine user-friendly error message based on error type
@@ -2858,7 +2848,7 @@ const createCashPayment = async (req, res) => {
       .single();
 
     if (paymentError || !paymentRecord) {
-      console.error('Error creating cash payment:', paymentError);
+      console.error('Error creating cash payment:', paymentError?.code || paymentError?.message);
       return res.status(500).json({
         success: false,
         message: 'Failed to create cash payment record'
@@ -2881,7 +2871,7 @@ const createCashPayment = async (req, res) => {
       .single();
 
     if (assessError || !assessmentSession) {
-      console.error('❌ Assessment session update failed:', assessError);
+      console.error('❌ Assessment session update failed:', assessError?.code || assessError?.message);
       return res.status(500).json({
         success: false,
         message: 'Failed to update assessment session after cash payment'
@@ -2947,7 +2937,7 @@ const createCashPayment = async (req, res) => {
         .select('*');
 
       if (insertError) {
-        console.error('❌ Error creating additional assessment sessions:', insertError);
+        console.error('❌ Error creating additional assessment sessions:', insertError.code || insertError.message);
       } else {
         console.log('✅ Created 2 additional unassigned assessment sessions (any psychologist can schedule):', newSessions.map(s => ({
           id: s.id,

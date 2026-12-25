@@ -58,7 +58,6 @@ async function createEventWithMeet({
 }) {
   try {
     console.log('🔄 Creating event with Meet link...');
-    console.log('   📅 Summary:', summary);
     console.log('   🕐 Start:', startISO);
     console.log('   🕐 End:', endISO);
     console.log('   👥 Attendees:', attendees.length);
@@ -288,7 +287,6 @@ async function waitForConferenceReady(eventId, timeoutMs = 10000, intervalMs = 1
 async function createMeetEvent(eventData) {
   try {
     console.log('🔄 Creating REAL Google Meet link (without calendar sync)...');
-    console.log('   📅 Event Data:', eventData);
     
     // Use startISO and endISO if provided, otherwise combine date and time
     let startISO, endISO;
