@@ -5,10 +5,21 @@ const {
   errorResponse 
 } = require('../utils/helpers');
 
+/**
+ * Whose notices a therapist reads: notices belong to a login (users.id), and a therapist signs in with
+ * the id of their own table. Asked for by that id, the list was empty for everybody.
+ */
+async function inboxOf(req) {
+  if (req.user.role !== 'psychologist') return req.user.id;
+  const { data, error } = await supabaseAdmin.from('psychologists').select('user_id').eq('id', req.user.id).maybeSingle();
+  if (error) throw error;
+  return data?.user_id || req.user.id;
+}
+
 // Get notifications for psychologist
 const getNotifications = async (req, res) => {
   try {
-    const psychologistId = req.user.id;
+    const inbox = await inboxOf(req);
     const { unread_only = false } = req.query;
     const { page, limit, from, to } = pageOf(req.query, 20);
 
@@ -18,7 +29,7 @@ const getNotifications = async (req, res) => {
       let query = supabaseAdmin
         .from('notifications')
         .select('*', opts)
-        .eq('user_id', psychologistId);
+        .eq('user_id', inbox);
 
       // Filter for unread only if requested
       if (unread_only === 'true') {
@@ -38,8 +49,7 @@ const getNotifications = async (req, res) => {
     // Format notifications
     const formattedNotifications = notifications.map(notification => ({
       ...notification,
-      client_name: notification.message.includes('has rescheduled') ? 
-                  notification.message.split(' has rescheduled')[0] : 'Client'
+      client_name: notification.message?.includes('has rescheduled') ? notification.message.split(' has rescheduled')[0] : null
     }));
 
     res.json(
@@ -66,7 +76,7 @@ const getNotifications = async (req, res) => {
 const markAsRead = async (req, res) => {
   try {
     const { notificationId } = req.params;
-    const psychologistId = req.user.id;
+    const inbox = await inboxOf(req);
 
     console.log('✅ Marking notification as read');
 
@@ -76,7 +86,7 @@ const markAsRead = async (req, res) => {
       .from('notifications')
       .select('id, user_id')
       .eq('id', notificationId)
-      .eq('user_id', psychologistId)
+      .eq('user_id', inbox)
       .single();
 
     if (fetchError || !notification) {
@@ -119,7 +129,7 @@ const markAsRead = async (req, res) => {
 // Mark all notifications as read
 const markAllAsRead = async (req, res) => {
   try {
-    const psychologistId = req.user.id;
+    const inbox = await inboxOf(req);
 
     console.log('✅ Marking all notifications as read for psychologist');
 
@@ -130,7 +140,7 @@ const markAllAsRead = async (req, res) => {
         is_read: true,
         updated_at: new Date().toISOString()
       })
-      .eq('user_id', psychologistId)
+      .eq('user_id', inbox)
       .eq('is_read', false)
       .select('*');
 
@@ -159,12 +169,12 @@ const markAllAsRead = async (req, res) => {
 // Get unread notification count
 const getUnreadCount = async (req, res) => {
   try {
-    const psychologistId = req.user.id;
+    const inbox = await inboxOf(req);
 
     const { data: notifications, error } = await supabaseAdmin
       .from('notifications')
       .select('id')
-      .eq('user_id', psychologistId)
+      .eq('user_id', inbox)
       .eq('is_read', false);
 
     if (error) {
@@ -192,7 +202,7 @@ const getUnreadCount = async (req, res) => {
 const deleteNotification = async (req, res) => {
   try {
     const { notificationId } = req.params;
-    const psychologistId = req.user.id;
+    const inbox = await inboxOf(req);
 
     console.log('🗑️ Deleting notification');
 
@@ -201,7 +211,7 @@ const deleteNotification = async (req, res) => {
       .from('notifications')
       .delete()
       .eq('id', notificationId)
-      .eq('user_id', psychologistId);
+      .eq('user_id', inbox);
 
     if (error) {
       console.error('Delete notification error:', error);
