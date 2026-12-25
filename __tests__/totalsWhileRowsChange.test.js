@@ -390,13 +390,4 @@ describe('breaks that no test noticed', () => {
       expect(Object.fromEntries(list.map((s) => [s.scheduled_time, s.package.session_index]))).toEqual({ '09:00:00': 1, '17:00:00': 2 });
     }
   });
-
-  test('rates of a database without a start date: the newest is changed', async () => {
-    const rate = (id, day) => ({ id: uuid(id), psychologist_id: ASHA, is_active: true, created_at: `2026-0${day}-01T00:00:00+00:00`, commission_amounts: { individual: 100 } });
-    db.load({ psychologists: people(), doctor_commissions: [rate('old', 1), rate('new', 6), rate('middle', 3)] });
-    db.fail({ table: 'doctor_commissions', on: 1, where: (r) => r.filters.some((f) => f.column === 'effective_from'), error: { code: '42703', message: 'column doctor_commissions.effective_from does not exist' } });
-    await call(finance.updateCommissionRate, { params: { psychologistId: ASHA }, body: { commission_amounts: { individual: 250 } }, method: 'PUT' });
-    const changed = db.rows('doctor_commissions').filter((r) => r.commission_amounts.individual === 250).map((r) => r.id);
-    expect(changed).toEqual([uuid('new')]);
-  });
 });

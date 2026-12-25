@@ -19,6 +19,7 @@ const D = 'default fits';
 /** [table, answer, columns, why] */
 const ANSWERED = [
   ['assessment_sessions', E, 'assessment_id assessment_slug user_id payment_id session_number first_name last_name email phone phone_number child_name child_age google_calendar_event_id google_calendar_link google_meet_link google_meet_method reschedule_count', 'the old system does not hold it; the table has no rows there'],
+  ['assessment_sessions', E, 'completion_date report session_summary session_notes', '0082: no old row has them. The old system could not complete one either'],
   ['assessment_sessions', D, 'currency', 'INR: the old system takes nothing else'],
   ['assessment_submissions', E, 'test_slug test_name condition_slug request_key', '0060: nothing reads the first three any more, and a request key belongs to the new page\'s attempts'],
   ['assessment_submissions', E, 'emailed_at email_due_at email_error', '0060: without a due time the worker never sends an old report a second time'],

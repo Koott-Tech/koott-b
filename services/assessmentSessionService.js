@@ -65,10 +65,11 @@ async function persistMeetDetails(sessionId, meetData) {
   };
 
   try {
-    await supabaseAdmin
+    const { error } = await supabaseAdmin
       .from('assessment_sessions')
       .update(payload)
       .eq('id', sessionId);
+    if (error) throw error;
   } catch (error) {
     console.warn('⚠️ Failed to persist assessment session Meet details:', error?.message || error);
   }

@@ -1,0 +1,13 @@
+{
+  "story": "A therapist's rate sheet is saved whole or not at all, and an assessment can be completed (5.3)",
+  "why": "Finance switched a therapist's old rates off before the new ones were saved, so a failure left the therapist without rates. And the database had no place for an assessment's report and notes.",
+  "migrations": [
+    "0082_rates_and_missing_columns"
+  ],
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "oldWorks": "The older version only writes and reads the calendar entry's id of an assessment as text, and a text column takes every id it took before. The new columns are empty for it.",
+  "after": [
+    "Open the rates of one therapist in Finance and save them unchanged: they are still there after loading the page again."
+  ]
+}

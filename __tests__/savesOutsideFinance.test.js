@@ -89,6 +89,14 @@ describe('criterion 9: the other saves', () => {
     expect(db.rows('expense_categories').map((c) => c.name)).toEqual(['Books']);
   });
 
+  test('an income entry is saved, and read back with its own columns', async () => {
+    db.load({ income_entries: [] });
+    db.missingColumns.income_entries = lacking('income_entries', ['name', 'description', 'is_active', 'income_source', 'payment_method', 'reference_number', 'notes']);
+    const made = await call(finance.createIncome, { body: { date: '2026-11-02', income_source: 'Workshop', amount: 1200 } });
+    expect([made.statusCode, made.body.success]).toEqual([201, true]);
+    expect(made.body.data).toMatchObject({ income_source: 'Workshop', amount: 1200 });
+  });
+
   test('a salary person saved twice is one person, with the new title', async () => {
     db.load({ finance_salary_employees: [] });
     for (const designation of ['Trainee', 'Manager']) {
@@ -146,6 +154,15 @@ describe('criterion 9: the other saves', () => {
       expect([done.statusCode, done.body.success]).toEqual([200, true]);
       expect(db.rows('sessions')[0]).toMatchObject({ scheduled_date: inDays(5), status: 'rescheduled', reschedule_count: 2 });
       expect(await pending()).toEqual([]);
+    });
+
+    test('a first move goes through at once, and the therapist gets a notice of it', async () => {
+      db.table('sessions')[0].reschedule_count = 0;
+      expect((await ask()).statusCode).toBe(200);
+      expect(db.rows('sessions')[0]).toMatchObject({ scheduled_date: inDays(5), status: 'rescheduled' });
+      const notices = () => db.rows('notifications').filter((n) => n.user_id === uuid('user Asha')).map((n) => n.title);
+      for (let i = 0; i < 100 && !notices().length; i += 1) await new Promise((r) => { setTimeout(r, 20); }); // it is written after the answer
+      expect(notices()).toEqual(['Session Rescheduled']);
     });
 
     test('another request about the same session stays pending', async () => {

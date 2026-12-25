@@ -260,7 +260,6 @@ const GROUPS = [
       'column doctor_commissions.commission_amount: numeric -> none',
       'column doctor_commissions.net_amount: numeric -> none',
       'column doctor_commissions.status: text -> none',
-      'column doctor_commissions.created_by: uuid -> none',
       'column email_verifications.user_id: uuid -> none',
       'column email_verifications.otp: text -> none',
       'column email_verifications.updated_at: timestamp with time zone not null default now() -> none',

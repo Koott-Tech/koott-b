@@ -304,6 +304,18 @@ function run(name, st) {
 // real function's row lock gives (story 12.2). Any other rpc is accepted and ignored.
 // fake.failNext('rpc:redeem_coupon', 'rpc', { code: 'PGRST202', message: '…' }) fails one call.
 const RPC = {
+  // 0082_rates_and_missing_columns.sql
+  save_therapist_rates: (a) => {
+    const mine = table('doctor_commissions').filter((r) => r.psychologist_id === a.p_therapist);
+    let sheet = mine.find((r) => String(r.effective_from).slice(0, 10) === a.p_from);
+    if (!sheet) {
+      sheet = { id: crypto.randomUUID(), psychologist_id: a.p_therapist, effective_from: a.p_from, commission_percentage: 0, commission_amounts: {}, doctor_commission_packages: {}, created_by: a.p_by, created_at: new Date().toISOString() };
+      table('doctor_commissions').push(sheet);
+    }
+    mine.filter((r) => r !== sheet && r.is_active !== false).forEach((r) => Object.assign(r, { is_active: false, effective_to: a.p_today }));
+    Object.assign(sheet, a.p_rates, { is_active: true, effective_to: null, updated_at: new Date().toISOString() });
+    return clone(sheet);
+  },
   // 0052_coupon_redeem_function.sql
   redeem_coupon: (a) => {
     const coupon = table('coupons').find((c) => TESTS.eq(c.id, a.p_coupon_id));

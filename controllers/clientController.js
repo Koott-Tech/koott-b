@@ -2840,7 +2840,6 @@ const createRescheduleNotification = async (originalSession, updatedSession, cli
       related_id: updatedSession.id,
       related_type: 'session',
       is_read: false,
-      status: 'approved', // Auto-approved reschedules (outside 24h window)
       created_at: new Date().toISOString()
     };
 

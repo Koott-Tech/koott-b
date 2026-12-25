@@ -55,6 +55,7 @@ empty database made by `scripts/bootstrap-database.js`, in this order:
 `node deploy/local-aws/proveUpgrade.js` proves all of it with made-up rows and Postgres's own copy, and
 `node deploy/local-aws/upgradedFlow.js` that koott-b works there (about two minutes and one).
 A migration that changes a table production has may need a line in `answers.js`; `check.js` names it.
+`node deploy/local-aws/ratesProof.js` (`upgraded`, `supabase`) proves that a therapist's rate sheet is saved whole or not at all.
 
 **The copy from the old database** (parallel AWS story 2.1) begins after the commands above, with the
 five rules off. Postgres copies the rows of 37 tables, and every later change:

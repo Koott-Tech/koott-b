@@ -253,7 +253,7 @@ async function prove(which) {
       id.unpaid = await pay({ amount: 1000, status: 'pending', razorpay_payment_id: null, created_at: '2026-12-01T09:00:00+05:30', completed_at: null });
       const assessment = uuid();
       const assessed = await pay({ amount: 700, session_type: 'assessment', created_at: '2026-11-22T09:00:00+05:30' });
-      await marked('assessment_sessions', p, { id: assessment, assessment_id: null, client_id: id.client, user_id: id.user, psychologist_id: therapist, payment_id: assessed, email: p.email, first_name: p.first, last_name: p.last, amount: 700, status: 'booked', scheduled_date: '2026-11-25', scheduled_time: '10:00:00', session_number: 1, google_calendar_event_id: null });
+      await marked('assessment_sessions', p, { id: assessment, assessment_id: null, client_id: id.client, user_id: id.user, psychologist_id: therapist, payment_id: assessed, email: p.email, first_name: p.first, last_name: p.last, amount: 700, status: 'completed', completion_date: '2026-11-25T10:00:00+05:30', scheduled_date: '2026-11-25', scheduled_time: '10:00:00', session_number: 1, google_calendar_event_id: `evt-assessment-${p.key}`, report: `${MARK} see ${file('session-attachments', 'assessment')}` });
       await q('update public.payments set assessment_session_id = $1 where id = $2', [assessment, assessed]);
       await marked('coupon_redemptions', p, { id: uuid(), coupon_id: coupon, client_id: id.client, session_id: first, payment_id: id.payments[0], original_amount: 1100, discount_amount: 100, final_amount: 1000 });
       for (const payment of id.payments.slice(0, 2)) await marked('booking_attribution', p, { payment_id: payment, client_id: id.client, psychologist_id: therapist, environment: 'production' });
@@ -364,7 +364,7 @@ async function prove(which) {
       ['an order was made a minute ago', [['PAYMENT_IN_PROGRESS', 1]], change("update public.payments set created_at = now() - interval '1 minute' where id = $1", [anna.unpaid], "update public.payments set created_at = '2026-12-01T09:00:00+05:30' where id = $1", [anna.unpaid])],
       ['Finance has not decided about a payment', [['PAYMENT_UNDECIDED', 1]], change("update public.tasks set status = 'todo' where id = $1", [anna.moneyTask], "update public.tasks set status = 'done' where id = $1", [anna.moneyTask])],
       ['a session tomorrow', [['SESSION_TO_COME', 1]], change("update public.sessions set status = 'booked', scheduled_date = $2, completion_date = null where id = $1", [singles, tomorrow], "update public.sessions set status = 'completed', scheduled_date = '2026-10-12', completion_date = '2026-10-12T12:00:00+05:30' where id = $1", [singles])],
-      ['an assessment tomorrow', [['SESSION_TO_COME', 1]], change('update public.assessment_sessions set scheduled_date = $2 where client_id = $1', [anna.client, tomorrow], "update public.assessment_sessions set scheduled_date = '2026-11-25' where client_id = $1", [anna.client])],
+      ['an assessment tomorrow', [['SESSION_TO_COME', 1]], change("update public.assessment_sessions set status = 'booked', scheduled_date = $2 where client_id = $1", [anna.client, tomorrow], "update public.assessment_sessions set status = 'completed', scheduled_date = '2026-11-25' where client_id = $1", [anna.client])],
       ['a session that passed and was not closed', [['SESSION_NOT_CLOSED', 1]], change("update public.sessions set status = 'booked' where id = $1", [singles], "update public.sessions set status = 'completed' where id = $1", [singles])],
       ['one of three package sessions was never booked', [['SESSIONS_LEFT', 1]], async () => {
         const [row] = await q('select to_jsonb(s) as r from public.sessions s where id = $1', [anna.sessions[4]]);
@@ -574,6 +574,7 @@ async function prove(which) {
     await part('part 7', async () => {
     const kinds = Object.fromEntries((await q('select kind, count(*)::int as n from public.client_erasure_work group by 1 order by 1')).map((r) => [r.kind, r.n]));
     say(['file', 'folder', 'calendar', 'sheet'].every((k) => kinds[k] > 0), `written down for outside: ${JSON.stringify(kinds)}`);
+    same("  the assessment's calendar entry and file too, and nobody else's", (await q("select what ->> 'event' as event, what ->> 'key' as key from public.client_erasure_work where what::text like '%assessment%' order by kind")).map((r) => r.event || r.key), [`evt-assessment-${ANNA.key}`, `${ANNA.key}-assessment.pdf`]);
     await insert('client_erasure_work', { client_id: anna.client, kind: 'calendar', what: { event: 'evt-stuck', psychologist_id: therapist } });
     await koott.run('stopAfter', 3);
     same('koott-b stops in the middle of it', await koott.run('job'), 'stopped');

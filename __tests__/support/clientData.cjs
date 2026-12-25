@@ -55,8 +55,8 @@ const KEPT = {
     why: 'The purchase: size, price, dates. It holds no text about the person.',
   },
   assessment_sessions: {
-    keep: 'id assessment_id assessment_slug client_id psychologist_id payment_id session_number amount currency scheduled_date scheduled_time status created_at updated_at reschedule_count assessment_title',
-    empty: 'user_id first_name last_name email phone phone_number child_name child_age google_calendar_event_id google_calendar_link google_meet_link google_meet_method notes',
+    keep: 'id assessment_id assessment_slug client_id psychologist_id payment_id session_number amount currency scheduled_date scheduled_time status created_at updated_at reschedule_count assessment_title completion_date',
+    empty: 'user_id first_name last_name email phone phone_number child_name child_age google_calendar_event_id google_calendar_link google_meet_link google_meet_method notes report session_summary session_notes',
     find: 'client_id or user_id',
     why: 'What was sold, for the payment and the receipt.',
   },

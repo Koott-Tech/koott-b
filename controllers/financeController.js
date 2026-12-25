@@ -18,7 +18,7 @@ const { paymentsForSessions, applyPaymentChannel, feeOf } = require('../utils/pa
 const { fetchAll, fetchWindow } = require('../utils/fetchAll');
 const { isMissing } = require('../utils/schemaReady');
 const { isUnknownColumn } = require('../utils/optionalColumns');
-const { todayIst, istMonth, lastDayOfMonthYmd } = require('../utils/istDate');
+const { todayIst, istMonth, lastDayOfMonthYmd, isYmd } = require('../utils/istDate');
 const { early, late } = require('../utils/queryOverlap');
 const {
   PAYABLE_STATUSES, NOT_DUE_STATUSES, isPayable, loadSessionMoney, loadRates, loadHistory, koottShare, rowCounts, withPaidSessions, rowsFor, r2, num,
@@ -28,6 +28,7 @@ const { listPending, listSettled, markPaid } = require('../services/payouts');
 /** TDS deducted from every therapist payout (fixed by the company). */
 const PAYOUT_TDS_PERCENT = 10;
 const auditLogger = require('../utils/auditLogger');
+const logger = require('../utils/logger');
 const {
   getSessionBookingCreatedAtIso,
   getSessionBookingCreatedIstDateString,
@@ -2376,6 +2377,8 @@ const updateCommissionRate = async (req, res) => {
       );
     }
 
+    if (notAnId(psychologistId)) return refuseId(res);
+
     // Build commission amounts object
     let commissionAmountsObj = {};
     
@@ -2435,52 +2438,12 @@ const updateCommissionRate = async (req, res) => {
       );
     }
 
-    // Deactivate old commission record
-    await supabaseAdmin
-      .from('doctor_commissions')
-      .update({ is_active: false, effective_to: todayIst() })
-      .eq('psychologist_id', psychologistId)
-      .eq('is_active', true);
+    // The day it begins, in India unless one was sent.
+    const effectiveDate = effective_from ? String(effective_from).slice(0, 10) : todayIst();
+    if (!isYmd(effectiveDate)) return fail(res, 400, 'The day the rates begin must be a date, like 2027-01-31.', 'INVALID_DATE');
 
-    // Create new commission record with fixed amounts
-    const effectiveDate = effective_from || todayIst();
-
-    // Check if a record already exists with this psychologist_id and effective_from.
-    // Fallback for older schemas where effective_from may be missing.
-    let existingRecord = null;
-    {
-      const { data, error: existingErr } = await supabaseAdmin
-        .from('doctor_commissions')
-        .select('id')
-        .eq('psychologist_id', psychologistId)
-        .eq('effective_from', effectiveDate)
-        .maybeSingle();
-
-      if (existingErr && String(existingErr.message || '').includes('effective_from')) {
-        const { data: fallbackRows, error: fallbackErr } = await supabaseAdmin
-          .from('doctor_commissions')
-          .select('id')
-          .eq('psychologist_id', psychologistId)
-          .order('created_at', { ascending: false }) // the newest: there is no start date to go by
-          .order('id')
-          .limit(1);
-        if (fallbackErr) throw fallbackErr;
-        existingRecord = fallbackRows?.[0] || null;
-      } else {
-        existingRecord = data || null;
-      }
-    }
-
-    const commissionData = {
-      psychologist_id: psychologistId,
-      effective_from: effectiveDate,
-      is_active: true,
-      notes,
-      updated_at: new Date().toISOString(),
-      commission_percentage: 0 // Keep for backward compatibility
-    };
-    // Store JSONB commissions when supported; legacy schemas will fall back automatically.
-    commissionData.commission_amounts = commissionAmountsObj;
+    const commissionData = { commission_amounts: commissionAmountsObj };
+    if (notes !== undefined) commissionData.notes = notes;
 
     // Also set legacy columns for backward compatibility
     if (commissionAmountsObj.individual !== undefined) {
@@ -2552,117 +2515,19 @@ const updateCommissionRate = async (req, res) => {
       commissionData.doctor_commission_packages = doctor_commission_packages;
     }
 
-    let newCommission;
-    let error;
-
-    if (existingRecord && existingRecord.id) {
-      // Update existing record - only update changed fields
-      const { data: existingCommissionData } = await supabaseAdmin
-        .from('doctor_commissions')
-        .select(FINANCE_DOCTOR_COMMISSION_SELECT)
-        .eq('id', existingRecord.id)
-        .single();
-
-      // Build update data with only changed fields
-      const updateData = {
-        updated_at: new Date().toISOString()
-      };
-
-      // Only update fields that have actually changed
-      if (commissionData.commission_amounts && JSON.stringify(commissionData.commission_amounts) !== JSON.stringify(existingCommissionData?.commission_amounts)) {
-        updateData.commission_amounts = commissionData.commission_amounts;
-      }
-      if (commissionData.commission_amount_individual !== undefined && commissionData.commission_amount_individual !== existingCommissionData?.commission_amount_individual) {
-        updateData.commission_amount_individual = commissionData.commission_amount_individual;
-      }
-      if (commissionData.commission_amount_package !== undefined && commissionData.commission_amount_package !== existingCommissionData?.commission_amount_package) {
-        updateData.commission_amount_package = commissionData.commission_amount_package;
-      }
-      if (commissionData.doctor_commission_first_session !== undefined && commissionData.doctor_commission_first_session !== existingCommissionData?.doctor_commission_first_session) {
-        updateData.doctor_commission_first_session = commissionData.doctor_commission_first_session;
-      }
-      if (commissionData.doctor_commission_followup !== undefined && commissionData.doctor_commission_followup !== existingCommissionData?.doctor_commission_followup) {
-        updateData.doctor_commission_followup = commissionData.doctor_commission_followup;
-      }
-      if (commissionData.doctor_commission_individual !== undefined && commissionData.doctor_commission_individual !== existingCommissionData?.doctor_commission_individual) {
-        updateData.doctor_commission_individual = commissionData.doctor_commission_individual;
-      }
-      if (commissionData.doctor_commission_first_session_package !== undefined && commissionData.doctor_commission_first_session_package !== existingCommissionData?.doctor_commission_first_session_package) {
-        updateData.doctor_commission_first_session_package = commissionData.doctor_commission_first_session_package;
-      }
-      if (commissionData.doctor_commission_followup_package !== undefined && commissionData.doctor_commission_followup_package !== existingCommissionData?.doctor_commission_followup_package) {
-        updateData.doctor_commission_followup_package = commissionData.doctor_commission_followup_package;
-      }
-      if (commissionData.doctor_commission_packages && JSON.stringify(commissionData.doctor_commission_packages) !== JSON.stringify(existingCommissionData?.doctor_commission_packages)) {
-        updateData.doctor_commission_packages = commissionData.doctor_commission_packages;
-      }
-      if (commissionData.notes !== undefined && commissionData.notes !== existingCommissionData?.notes) {
-        updateData.notes = commissionData.notes;
-      }
-      if (commissionData.effective_from && commissionData.effective_from !== existingCommissionData?.effective_from) {
-        updateData.effective_from = commissionData.effective_from;
-      }
-
-      // Only perform update if there are actual changes (besides updated_at)
-      if (Object.keys(updateData).length > 1) {
-        let result = await supabaseAdmin
-          .from('doctor_commissions')
-          .update(updateData)
-          .eq('id', existingRecord.id)
-          .select(FINANCE_DOCTOR_COMMISSION_SELECT)
-          .single();
-
-        // Legacy schema fallback: if JSONB column is missing, retry without it.
-        if (result.error && String(result.error.message || '').includes('commission_amounts')) {
-          const retryData = { ...updateData };
-          delete retryData.commission_amounts;
-          result = await supabaseAdmin
-            .from('doctor_commissions')
-            .update(retryData)
-            .eq('id', existingRecord.id)
-            .select(FINANCE_DOCTOR_COMMISSION_SELECT)
-            .single();
-        }
-        
-        newCommission = result.data;
-        error = result.error;
-      } else {
-        // No changes, return existing record
-        const { data } = await supabaseAdmin
-          .from('doctor_commissions')
-          .select(FINANCE_DOCTOR_COMMISSION_SELECT)
-          .eq('id', existingRecord.id)
-          .single();
-        newCommission = data;
-        error = null;
-      }
-    } else {
-      // Create new record
-      commissionData.created_by = userId;
-      commissionData.created_at = new Date().toISOString();
-      
-      let result = await supabaseAdmin
-        .from('doctor_commissions')
-        .insert([commissionData])
-        .select(FINANCE_DOCTOR_COMMISSION_SELECT)
-        .single();
-
-      // Legacy schema fallback: if JSONB column is missing, retry without it.
-      if (result.error && String(result.error.message || '').includes('commission_amounts')) {
-        const retryData = { ...commissionData };
-        delete retryData.commission_amounts;
-        result = await supabaseAdmin
-          .from('doctor_commissions')
-          .insert([retryData])
-          .select(FINANCE_DOCTOR_COMMISSION_SELECT)
-          .single();
-      }
-      
-      newCommission = result.data;
-      error = result.error;
+    // In one step (0082): a new sheet that is not saved leaves the old one active.
+    const { data: saved, error } = await supabaseAdmin.rpc('save_therapist_rates', {
+      p_therapist: psychologistId, p_from: effectiveDate, p_today: todayIst(), p_rates: commissionData, p_by: userId,
+    });
+    if (error?.code === '23503') return fail(res, 404, 'This therapist does not exist, so nothing was saved.', 'THERAPIST_NOT_FOUND');
+    if (error) {
+      logger.error({ event: 'finance.rates-not-saved', psychologist_id: psychologistId, code: error.code }, 'A rate sheet was not saved');
+      // With a code the database refused it. Without one its answer was lost, and it may have saved it.
+      return error.code
+        ? fail(res, 500, 'The rates were not saved. The rates from before still apply. Please try again.', 'RATES_NOT_SAVED')
+        : fail(res, 500, "We can't tell whether the rates were saved. Please load the page again and check them.", 'RATES_UNKNOWN');
     }
-
-    if (error) throw error;
+    const newCommission = Object.fromEntries(FINANCE_DOCTOR_COMMISSION_SELECT.split(', ').map((k) => [k, saved?.[k] ?? null]));
 
     await auditLogger.logAction({
       userId,
@@ -2993,7 +2858,7 @@ const createIncome = async (req, res) => {
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString()
       }])
-      .select(FINANCE_CATEGORY_SELECT)
+      .select(FINANCE_INCOME_SELECT)
       .single();
 
     if (error) {
