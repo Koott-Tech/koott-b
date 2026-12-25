@@ -514,6 +514,20 @@ describe('sent back in Razorpay’s dashboard (j4)', () => {
     expect(fake.rows('payments')[0].status).toBe('success');
     expect(session(A1).status).toBe('booked');
   });
+  // So that a session it paid for does not get its price back (criterion 15, utils/priceBack.js).
+  it.each([
+    ['refund.created', 'rfnd_dash', 'created'], ['refund.processed', 'rfnd_dash', 'processed'], ['refund.failed', 'rfnd_dash', 'failed'],
+    ['payment.refunded', `${RZP_PAY}:50000`, 'processed'],
+  ])('%s of a part is written down in the change log; if it cannot be, Razorpay tells it again', async (event, refundId, state) => {
+    const { logAction } = require('../utils/auditLogger');
+    const told = () => { const p = sentBack(50000); p.refund.entity.status = state; if (event === 'payment.refunded') delete p.refund; return notice(event, p); };
+    seed({ booked: 2 });
+    logAction.mockClear();
+    expect((await told()).statusCode).toBe(200);
+    expect(logAction).toHaveBeenCalledWith(expect.objectContaining({ action: 'REFUND_OUTSIDE_SEEN', resource: 'payment', resourceId: RZP_PAY, details: { refund_id: refundId, amount: 500, state } }));
+    logAction.mockResolvedValueOnce({ success: false });
+    expect((await told()).statusCode).toBe(500);
+  });
 });
 
 describe('staff edit a session (j5, j6)', () => {

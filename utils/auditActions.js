@@ -106,6 +106,9 @@ const LIST = [
   // staff recorded a cash payment for a client's reserved assessment (story 12.1; POST
   // /api/payment/cash): details name the assessment session, client, therapist and amount
   ['CASH_PAYMENT_RECORDED', 'CASH_PAYMENT_RECORDED', C.MONEY],
+  // Razorpay told of a refund that no refund request here knows (made in its dashboard); the
+  // resource is Razorpay's payment id, details name the refund, its amount and state (utils/priceBack.js)
+  ['REFUND_OUTSIDE_SEEN', 'REFUND_OUTSIDE_SEEN', C.MONEY],
   ['FINANCE_EXPENSE_CREATED', 'FINANCE_EXPENSE_CREATED', C.MONEY],
   ['FINANCE_EXPENSE_APPROVED', 'FINANCE_EXPENSE_APPROVED', C.MONEY],
   ['FINANCE_EXPENSE_UPDATED', 'FINANCE_EXPENSE_UPDATED', C.MONEY],

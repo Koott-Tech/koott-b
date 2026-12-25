@@ -3174,7 +3174,7 @@ const TRACKED_SESSION_FIELDS = ['status', 'psychologist_id', 'client_id', 'sched
  * revertOf (set by the revert endpoint) marks the rows as undoing an earlier change; via
  * (req.auditVia, set by callers that reuse this edit) names the action that made it.
  */
-function sessionChanges(before, after, revertOf = null, via = 'edit') {
+function sessionChanges(before, after, revertOf = null, via = 'edit', priceBack = null) {
   if (!before || !after) return [];
   const norm = (f, v) => (v == null ? '' : f === 'scheduled_time' ? String(v).slice(0, 8) : String(v));
   const list = TRACKED_SESSION_FIELDS
@@ -3182,6 +3182,8 @@ function sessionChanges(before, after, revertOf = null, via = 'edit') {
     .map((f) => change(f, before[f], after[f], { via }));
   if (revertOf) list.forEach((c) => { c.revert_of = revertOf; });
   else if (via === 'edit' && list.length === 1 && ['status', 'psychologist_id'].includes(list[0].field)) list[0].undoable = true;
+  // The price came back by itself with the status: undone, it goes with it (utils/priceBack.js).
+  else if (via === 'edit' && priceBack && list.map((c) => c.field).join() === 'status,price') Object.assign(list[0], { undoable: true, price_back: priceBack });
   return list;
 }
 
@@ -3514,6 +3516,9 @@ const updateSession = async (req, res, _next, again = 0) => {
       }
     }
     const adminRescheduleMeetMinutes = await minutesOf({ ...currentSession, ...updateData });
+    // Back from cancelled without a price: the one it had, or why not (story 5.8, criterion 15).
+    const priceBack = await require('../utils/priceBack').priceOnReturn(currentSession, updateData);
+    if (priceBack) Object.assign(updateData, priceBack.patch);
 
     // Mark as paid may settle it at this very moment (utils/settledSession.js).
     const move = doctorChanged ? await prepareMove(currentSession, psychologist_id) : null;
@@ -3528,12 +3533,13 @@ const updateSession = async (req, res, _next, again = 0) => {
       let saved;
       try {
         saved = await saveSession(currentSession, {
-          ...updateData, ...(editsTexts || scheduleChanged ? { updated_at: nextStamp(currentSession.updated_at) } : {}), ...(move ? { updated_at: move.stamp } : {}),
+          ...updateData, ...(editsTexts || scheduleChanged || 'price' in updateData ? { updated_at: nextStamp(currentSession.updated_at) } : {}), ...(move ? { updated_at: move.stamp } : {}),
         }, {
           was: {
             ...(goesByStatus || editsTexts ? { status: currentSession.status } : {}), ...(move ? move.was : {}),
             // Texts are worked out from the row as it was read, so they are saved only on that row.
             ...(editsTexts ? { updated_at: currentSession.updated_at ?? null } : {}),
+            ...(priceBack?.was || {}),
           },
           minutes: adminRescheduleMeetMinutes,
         });
@@ -3545,7 +3551,7 @@ const updateSession = async (req, res, _next, again = 0) => {
       }
       if (!saved.ok) {
         // Somebody saved in between: the row is read again and the edit is worked out again.
-        if (editsTexts && saved.reason === 'session_changed' && again < 5) return updateSession(req, res, null, again + 1);
+        if ((editsTexts || priceBack?.answer?.restored) && saved.reason === 'session_changed' && again < 5) return updateSession(req, res, null, again + 1);
         return refuseChange(res, saved, saved.conflicts ? {
           taken: slotConflictMessage(saved.conflicts), extra: { conflicting_session_ids: saved.conflicts.map((s) => s.id).filter(Boolean) },
         } : {});
@@ -3834,7 +3840,7 @@ const updateSession = async (req, res, _next, again = 0) => {
     // the session, who (the request's user), and the fields changed. Notes, summaries and
     // reports are named, never quoted.
     await Promise.resolve(auditLogger.logRequest(req, AUDIT.SESSION_UPDATED, 'session', sessionId,
-      sessionUpdateAudit(currentSession, updatedSession, updateData, { via: req.auditVia || 'edit', wasCompleted })))
+      { ...sessionUpdateAudit(currentSession, updatedSession, updateData, { via: req.auditVia || 'edit', wasCompleted }), ...(priceBack ? { price_back: priceBack.details } : {}) }))
       .catch(() => {});
 
     // No-show reschedule fee: record the additional payment collected before rescheduling
@@ -4081,10 +4087,11 @@ const updateSession = async (req, res, _next, again = 0) => {
 
     // Audit trail (S2.7): one row per changed field. A lone status or therapist change can be
     // undone for a few seconds (S2.6, POST /sessions/:id/revert). Awaited so the Undo finds it.
-    await logChanges(req, res, 'session', sessionId, sessionChanges(currentSession, updatedSession, req.revertOf, req.auditVia || 'edit'));
+    await logChanges(req, res, 'session', sessionId, sessionChanges(currentSession, updatedSession, req.revertOf, req.auditVia || 'edit', priceBack?.patch.price));
 
     // The session is saved and its people were told; only its payment is not.
     if (paymentFailed) return res.status(500).json(errorResponse('Failed to update the payment details of this session'));
+    if (priceBack?.answer) updatedSession.price_back = priceBack.answer;
     // Finance edits sessions here too, and does not see the emergency contact (story 5.3).
     return res.json(successResponse(req.user?.role === 'finance' ? withoutEmergencyContact(updatedSession) : updatedSession, 'Session updated successfully'));
 

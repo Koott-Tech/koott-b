@@ -48,6 +48,7 @@
 const { supabaseAdmin } = require('../config/supabase');
 const { logChanges, change } = require('../utils/accessLog');
 const { isAdmin, UUID_RE } = require('../utils/staffRoles');
+const { priceBefore, logReturn } = require('../utils/priceBack');
 const { withTherapistLock } = require('../utils/therapistLock');
 const { innerCall } = require('../utils/innerCall');
 
@@ -181,10 +182,11 @@ async function revertCompletion(req, res, session, row) {
   }
 
   // 4. Status and completion date back, only while the session is still completed.
-  const patch = { status: to, completion_date: d.prev_completion_date ?? null, updated_at: new Date().toISOString() };
+  const unpriced = priceBefore(session, row); // the price that came back with it goes again (story 5.8)
+  const patch = { status: to, completion_date: d.prev_completion_date ?? null, updated_at: new Date().toISOString(), ...unpriced?.patch };
   let flipped = null;
   let upErr = null;
-  try { flipped = await require('../utils/bookingGuard').saveSession(session, patch, { was: { status: 'completed' } }); } catch (e) { upErr = e; }
+  try { flipped = await require('../utils/bookingGuard').saveSession(session, patch, { was: { status: 'completed', ...unpriced?.was } }); } catch (e) { upErr = e; }
   if (!flipped?.ok) {
     if (commissionRemoved) {
       // Put the commission back so the session is not left completed without it.
@@ -214,6 +216,7 @@ async function revertCompletion(req, res, session, row) {
     if (error) console.warn(`${tag}: notification not removed:`, error.code || error.message);
   }
 
+  if (unpriced) await logReturn(req, session, { status: to, ...unpriced.patch }, null, 'revert');
   await logChanges(req, res, 'session', session.id, [change('status', 'completed', to, {
     via: 'revert', revert_of: row.id, commission_removed: commissionRemoved,
   })]);
@@ -247,8 +250,10 @@ async function revertStatus(req, res, session, row) {
   if (from === 'on_hold') patch.locally_modified = true;
   // Through the one guard (utils/bookingGuard.js): not when its money went back, its package has
   // no place left or, before the session starts, its time was taken.
-  const back = await require('../utils/bookingGuard').saveSession(session, patch);
+  const unpriced = priceBefore(session, row); // the price that came back with it goes again (story 5.8)
+  const back = await require('../utils/bookingGuard').saveSession(session, { ...patch, ...unpriced?.patch }, unpriced ? { was: unpriced.was } : undefined);
   if (!back.ok) return refuseUndo(res, back);
+  if (unpriced) await logReturn(req, session, { status: to, ...unpriced.patch }, null, 'revert');
 
   if (from === 'on_hold' && MEET_STATUSES.includes(String(to))) {
     const { recordSlotBooking } = require('../utils/slotEvents');
@@ -305,7 +310,7 @@ async function revertSession(req, res) {
     const [row, { data: session, error: sErr }] = await Promise.all([
       latestChange(sessionId, field),
       supabaseAdmin.from('sessions')
-        .select('id, status, psychologist_id, client_id, package_id, package_group_id, session_type, scheduled_date, scheduled_time, duration_minutes, emergency_contact, booked_by, report, session_notes')
+        .select('id, status, psychologist_id, client_id, package_id, package_group_id, session_type, scheduled_date, scheduled_time, duration_minutes, emergency_contact, booked_by, report, session_notes, price, updated_at')
         .eq('id', sessionId).maybeSingle(),
     ]);
     if (sErr) throw sErr;

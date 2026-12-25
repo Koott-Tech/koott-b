@@ -208,6 +208,36 @@ async function main() {
     console.log(counted.text.split('\n').filter(Boolean).map((l) => `     | ${l}`).join('\n'));
     const lines = [/^closed by hand: 1 of 2 .*: 2026-09$/m, /^refund total: 2 of 2 /m, new RegExp(`^share too large: 1 .*: ${id('session too large')}$`, 'm'), new RegExp(`^moved after paid: 1 .*: ${id('session moved')}$`, 'm'), new RegExp(`^typed by hand: 1 .*: ${id('session typed')}$`, 'm'), /2026-09 \(locked\): total_company_commission 0 stored, 480000 worked out/, /^stored and worked out: 2 of 2 /m];
     check(counted.code === 0 && lines.every((l) => l.test(counted.text)), 'count-old-money.js finds each of them on the copied database, reading only', [counted.text, counted.errors.slice(-800)]);
+
+    // Sessions at ₹0 that were paid for (story 5.8, criterion 15): on production's tables and on koott-b's
+    // alike. The rows, and what must be said of each, were written down before the first run.
+    // Production's side also holds the rows above: two later sessions of a package and one without a price.
+    const zero = Object.fromEntries(['paid', 'logged', 'cancelled', 'free', 'first', 'later', 'refunded', 'fee only', 'asked back'].map((k) => [k, id(`zero ${k}`)]));
+    const z = (k) => `'${zero[k]}'`;
+    const zeroRows = `insert into public.sessions (id, status, price, scheduled_date, scheduled_time, package_session_number) values
+        (${z('paid')}, 'booked', 0, '2026-06-01', '10:00', null), (${z('logged')}, 'completed', 0, '2026-06-02', '10:00', null), (${z('cancelled')}, 'cancelled', 0, '2026-06-03', '10:00', null),
+        (${z('free')}, 'booked', null, '2026-06-04', '10:00', null), (${z('first')}, 'completed', 4500, '2026-06-05', '10:00', 1), (${z('later')}, 'booked', 0, '2026-06-06', '10:00', 2),
+        (${z('refunded')}, 'booked', 0, '2026-06-07', '10:00', null), (${z('fee only')}, 'booked', 0, '2026-06-08', '10:00', null);
+      insert into public.payments (id, session_id, amount, status, notes) values
+        ('${id('zp 1')}', ${z('paid')}, 1000, 'success', null), ('${id('zp 2')}', null, 1000, 'success', null), ('${id('zp 3')}', ${z('cancelled')}, 1000, 'success', null),
+        ('${id('zp 4')}', ${z('later')}, 4500, 'success', null), ('${id('zp 5')}', ${z('refunded')}, 1000, 'refunded', null), ('${id('zp 6')}', ${z('fee only')}, 200, 'success', 'No-show reschedule fee');
+      update public.sessions set payment_id = '${id('zp 2')}' where id = ${z('logged')};
+      insert into public.audit_logs (action, resource, resource_id, details, timestamp) values
+        ('ADMIN_SESSION_UPDATED', 'session', ${z('logged')}, '{"changes": {"price": {"from": 1200, "to": 0}, "status": {"from": "booked", "to": "cancelled"}}}', '2026-06-01T10:00:00Z'),
+        ('ADMIN_SESSION_UPDATED', 'session', ${z('logged')}, '{"changes": {"status": {"from": "cancelled", "to": "completed"}}}', '2026-06-02T10:00:00Z');`;
+    const asked = `insert into public.sessions (id, status, price, scheduled_date, scheduled_time) values (${z('asked back')}, 'booked', 0, '2026-06-09', '10:00');
+      insert into public.payments (id, session_id, amount, status) values ('${id('zp 7')}', ${z('asked back')}, 1000, 'success');
+      insert into public.refund_requests (session_id, payment_id, status) values (${z('asked back')}, '${id('zp 7')}', 'processing');`;
+    const freshDb = await p.open(p.superuser.fresh.replace(/\/koott$/, '/fresh'));
+    await old.query(zeroRows);
+    await freshDb.query(zeroRows + asked);
+    for (const [side, url, sums] of [['production\'s', p.env.OLD_DATABASE_URL, /^10 sessions are at ₹0 in all: 2 to look at, 3 later in a package, 1 whose money went back, 1 still cancelled, 3 free\. A plain count: 10\.$/m], ['koott-b\'s', p.env.FRESH_DATABASE_URL, /^8 sessions are at ₹0 in all: 2 to look at, 1 later in a package, 2 whose money went back, 1 still cancelled, 2 free\. A plain count: 8\.$/m]]) {
+      const found = await child(path.join(ROOT, 'scripts', 'count-zero-prices.js'), { ...settings(ROOT, p.api), DATABASE_URL: url });
+      console.log(found.text.split('\n').filter(Boolean).map((l) => `     | ${l}`).join('\n'));
+      const listed = found.text.split('\n').filter((l) => /, likely ₹/.test(l));
+      const wanted = [`${zero.paid}: booked, 2026-06, likely ₹1000 (payment)`, `${zero.logged}: completed, 2026-06, likely ₹1200 (change log, payment of ₹1000)`];
+      check(found.code === 0 && sums.test(found.text) && JSON.stringify(listed) === JSON.stringify(wanted), `count-zero-prices.js on ${side} tables: the two that were paid for, and no other`, [found.text, found.errors.slice(-800)]);
+    }
   } finally { await p.close(); }
   console.log(`${failed ? `${failed} FAILED, ` : 'All passed: '}${passed} checks`);
   return failed ? 1 : 0;

@@ -91,7 +91,7 @@ function child() {
       this.refunds = { fetch: (id) => askParent('oneRefund', id) };
     }
   });
-  ['utils/emailService', 'utils/whatsapp', 'utils/meetLinkService', 'utils/userInteractionLogger', 'utils/auditLogger', 'services/sessionReminderService', 'services/receiptService']
+  ['utils/emailService', 'utils/whatsapp', 'utils/meetLinkService', 'utils/userInteractionLogger', ...(process.env.CHANGE_LOG ? [] : ['utils/auditLogger']), 'services/sessionReminderService', 'services/receiptService']
     .forEach((m) => put(path.join(ROOT, m), nothing()));
   // With MEET=ask the proof decides how long a calendar call takes, and what happens during it.
   if (process.env.MEET === 'ask') put(path.join(ROOT, 'utils/meetLinkService'), new Proxy({}, { get: (_t, k) => (k === 'then' ? undefined : async (data) => askParent('meet', { call: k, data })) }));
@@ -490,7 +490,7 @@ async function prove(which, only) {
       }), require('./guardsCredit').cases({
         q, one, two, both, program, therapist, pack, session, order, paid, count, ledger, razorpay, ravi, meera, staff, uuid, writes, press, DAY,
       }), require('./guardsOrders').cases({
-        q, ownPorts: run.ports, insert, program, therapist, pack, count, ledger, razorpay, person, staff, uuid, sleep, DAY,
+        q, holder, ownPorts: run.ports, insert, program, therapist, pack, count, ledger, razorpay, person, staff, uuid, sleep, DAY,
       }));
     }
     for (const [name, round] of Object.entries(BEFORE ? {} : CASES).filter(([n]) => !only || only.split('|').some((part) => n.includes(part)))) {

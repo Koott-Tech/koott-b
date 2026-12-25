@@ -40,6 +40,8 @@ const { rupees } = require('../utils/refunds');
 const { cancelSessionCore, LIVE } = require('../utils/sessionCancel');
 const { refundsAtRazorpay, isClearNo, sendRefund, settle, settleFromList, isUnclear, isSlotRefund, mayGoByItself, notReached, financeTask, failedRefundsDone, seen, NOT_SENT_HOURS } = require('../utils/razorpayRefunds');
 
+const { noteOutsideRefunds } = require('../utils/priceBack');
+
 const NOT_READY = 'Refund requests need backend/supabase/RUN_PENDING_0023.sql to be run in Supabase.';
 const ok = (res, data, status = 200) => res.status(status).json({ success: true, data });
 // One error envelope for every failure (story 13.3, AD-10): { success: false, message, code }.
@@ -291,6 +293,7 @@ async function executeRefund(r, { amount, note = null, decidedBy = null }) {
   } catch (e) {
     return unread(e);
   }
+  await noteOutside(r, outside);
   if (before) {
     await payment(r, outside);
     return answer(before);
@@ -345,6 +348,10 @@ async function executeRefund(r, { amount, note = null, decidedBy = null }) {
   }
   return { ok: false, status: 502, unknown: true, message: UNKNOWN_TEXT };
 }
+/** Refunds in Razorpay's list that were not made from here, kept in case its notice never came. */
+const noteOutside = (r, outside) => noteOutsideRefunds(r.razorpay_payment_id, outside.filter((x) => !x.request_id))
+  .catch((e) => console.warn('refunds: refunds made in Razorpay not written down:', e?.message || e));
+
 /** The payment, with what Razorpay's dashboard sent back as well. */
 const payment = (r, outside, allBack) => markPaymentIfAllBack(r, outside, allBack).catch((e) => console.warn('refunds: payment status not updated:', e?.message || e));
 
@@ -470,6 +477,7 @@ async function manual(req, res) {
         const { message, code } = notReached(e);
         return fail(res, 502, message, code);
       }
+      await noteOutside(r, outside);
     }
     // A client's cancel request: the refund and its session, one step in the database; then the
     // calendar and the emails.
@@ -554,9 +562,12 @@ async function refundWebhook(event, refundEntity, paymentEntity = null) {
   if (!UUID_RE.test(String(told.request_id || ''))) told.request_id = null;
   const out = await settle(told);
   if (out) {
+    if (out.what === 'extra') await noteOutsideRefunds(refundEntity.payment_id, [told]);
     if (event !== 'refund.failed' && out.what !== 'extra') await payment(out.request, [], wholePaymentBack(paymentEntity));
     return undefined;
   }
+  // Kept first: a session it paid for does not get its price back (utils/priceBack.js).
+  await noteOutsideRefunds(refundEntity.payment_id, [told]);
   if (event !== 'refund.processed' || !refundEntity.payment_id) return 'unmatched';
   const { data: ours, error } = await supabaseAdmin.from('refund_requests').select('id, status, razorpay_refund_id').eq('razorpay_payment_id', refundEntity.payment_id);
   if (error) throw error;

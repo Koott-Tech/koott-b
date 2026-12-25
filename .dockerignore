@@ -38,6 +38,7 @@
 !scripts/count-odd-report-headings.js
 !scripts/count-old-calendar-entries.js
 !scripts/count-packages-without-plan.js
+!scripts/count-zero-prices.js
 !scripts/releaseMetaQueue.js
 !scripts/count-old-money.js
 !scripts/database-copy/changes.js

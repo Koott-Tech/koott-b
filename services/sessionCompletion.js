@@ -212,7 +212,7 @@ function notesPatch(session, body, by, report) {
   return patch;
 }
 
-async function saveCompletion(first, body, { day, unchanged = new Set(), by, reread }) {
+async function saveCompletion(first, body, { day, unchanged = new Set(), by, reread, priceOnReturn = async () => null }) {
   let session = first;
   for (let i = 0; i < MAX_TRIES; i += 1) {
     if (!session) return { ok: false, gone: true };
@@ -224,9 +224,11 @@ async function saveCompletion(first, body, { day, unchanged = new Set(), by, rer
     };
     const was = { status: session.status, psychologist_id: session.psychologist_id };
     if (session.updated_at) was.updated_at = session.updated_at;
+    const priceBack = await priceOnReturn(session, patch); // staff complete a cancelled one (story 5.8)
     // Not one whose money went back or that has no place left in its package.
-    const out = await changeSession(session, patch, { was });
-    if (out.ok || out.reason !== 'session_changed') return out;
+    const out = await changeSession(session, { ...patch, ...priceBack?.patch }, { was: { ...was, ...priceBack?.was } });
+    if (out.ok) return { ...out, priceBack, before: session };
+    if (out.reason !== 'session_changed') return out;
     session = await reread();
   }
   return { ok: false, reason: 'session_changed' };

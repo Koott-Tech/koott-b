@@ -2188,11 +2188,13 @@ const completeSession = async (req, res) => {
 
     // What an admin leaves empty stays as it is stored (services/sessionCompletion.js).
     const { refuseChange } = require('../utils/bookingGuard');
+    const { priceOnReturn, logReturn } = require('../utils/priceBack');
     const { client: _client, ...plain } = session;
     const done = await completion.saveCompletion(plain, body, {
       day,
       unchanged,
       by: 'admin',
+      priceOnReturn: isAdmin ? priceOnReturn : undefined,
       reread: async () => {
         const { data, error } = await supabaseAdmin.from('sessions').select('*').eq('id', sessionId).maybeSingle();
         if (error) throw error;
@@ -2202,6 +2204,8 @@ const completeSession = async (req, res) => {
     if (done.already) return fail(res, 400, 'Session is already completed', 'ALREADY_COMPLETED');
     if (done.gone) return res.status(404).json(errorResponse('Session not found or you do not have permission to complete this session'));
     if (!done.ok) return refuseChange(res, done);
+    const { priceBack } = done;
+    if (priceBack) await logReturn(req, done.before, { status: 'completed', ...priceBack.patch }, priceBack, 'complete');
     const detailsKept = await completion.saveClientDetails(session.client_id, body, unchanged);
     const { data: updatedSession, error: updateError } = await supabaseAdmin
       .from('sessions')
@@ -2361,14 +2365,14 @@ const completeSession = async (req, res) => {
     // removes the commission row and the client's notification made here and puts the status,
     // completion date and free-assessment status back (sessionRevertController.revertCompletion).
     await logChanges(req, res, 'session', sessionId, [change('status', session.status, 'completed', {
-      via: 'complete', undoable: true, ...undo,
+      via: 'complete', undoable: true, ...undo, ...(priceBack?.answer.restored ? { price_back: priceBack.patch.price } : {}),
     })]);
 
     const completedBy = isAdmin ? 'admin' : 'psychologist';
     console.log(`✅ Session ${sessionId} completed by ${completedBy} ${userId}${isFreeAssessment ? ' (free assessment)' : ''}`);
     
     res.json(
-      successResponse({ ...updatedSession, details_kept: detailsKept }, 'Session completed successfully')
+      successResponse({ ...updatedSession, details_kept: detailsKept, ...(priceBack ? { price_back: priceBack.answer } : {}) }, 'Session completed successfully')
     );
     require('../services/therapistSheets').writeSoon(sessionId);
 

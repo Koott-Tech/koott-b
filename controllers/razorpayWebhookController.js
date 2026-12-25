@@ -808,6 +808,8 @@ const handleRefundProcessed = async (payload, eventId, res) => {
 
     // Part of the payment went back: neither it nor its session is "refunded" (story 5.8).
     if (payment && Number(payment.amount) > 0 && Number(payment.amount_refunded ?? refund?.amount ?? payment.amount) < Number(payment.amount)) {
+      const back = Number(payment.amount_refunded ?? refund?.amount);
+      await require('../utils/priceBack').noteOutsideRefunds(paymentId, [{ id: refund?.id || `${paymentId}:${back}`, amount: back / 100, status: 'processed' }]);
       return res.status(200).json({ success: true, message: 'Part refund noted' });
     }
 

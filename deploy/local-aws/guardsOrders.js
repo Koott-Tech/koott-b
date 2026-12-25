@@ -33,7 +33,7 @@ const SECRET = 'proof-only'; // guardsProof.js, env()
 const sign = (text) => crypto.createHmac('sha256', SECRET).update(text).digest('hex');
 
 exports.cases = (c) => {
-  const { q, ownPorts, insert, program, therapist, pack, count, ledger, razorpay, person, staff, uuid, sleep, DAY } = c;
+  const { q, holder, ownPorts, insert, program, therapist, pack, count, ledger, razorpay, person, staff, uuid, sleep, DAY } = c;
   const real = razorpay.refund;
   const orders = new Map(); // Razorpay's: order → the payment made for it
   let apis;
@@ -42,7 +42,7 @@ exports.cases = (c) => {
     razorpay.orderPayments = (o) => { const p = orders.get(o); return { items: p?.paid ? [entity(p)] : [] }; };
     if (apis) return;
     apis = await Promise.all([ownPorts.api, ownPorts.secondApi].map(async (port) => {
-      const p = await program({ PORT: String(port), ALLOWED_ORIGINS: `http://localhost:${ownPorts.site}` });
+      const p = await program({ PORT: String(port), CHANGE_LOG: '1', ALLOWED_ORIGINS: `http://localhost:${ownPorts.site}` });
       const gone = new Promise((_, no) => { p.on('exit', (code) => no(new Error(`the API stopped (${code})`))); });
       gone.catch(() => {});
       await Promise.race([p.run('serve'), gone]);
@@ -262,6 +262,12 @@ exports.cases = (c) => {
     ...ways(() => ({ name: 'two times, both paid', kinds: [[kind, '11:00:00'], [kind, '14:00:00']] })),
   ];
 
+  // ── From the independent review ──
+  const failed = (p) => { const body = { entity: 'event', event: 'payment.failed', payload: { payment: { entity: { id: `pay_f${crypto.randomBytes(6).toString('hex')}`, order_id: p.order, amount: p.amount, currency: 'INR', status: 'failed', method: 'upi', error_code: 'BAD_REQUEST_ERROR', error_reason: 'payment_failed', error_description: 'Payment failed' } } } }; return http(null, 'POST', '/payment/webhook', body, { 'x-razorpay-signature': sign(JSON.stringify(body)), 'x-razorpay-event-id': uuid() }); };
+  const first = async (w) => { const p = await place(w, SINGLE, '11:00:00'); await pay(p); good(await browser(p), 'the first'); w.payments.pop(); w.old = p; [w.sid] = (await q('select id from sessions where client_id=$1', [w.who.client])).map((r) => r.id); await later(w, 60); w.at = {}; };
+  const twoTimes = { booked: 'assessment', body: async (w, time) => { if (!w.a1) { const o = await ASSESSMENT.body(w, time); w.a1 = w.assessment; return o; } const r = good(await http(w.who.user, 'POST', '/clients/assessments/reserve-slot', { assessment_id: w.a1.assessment, psychologist_id: w.t, scheduled_date: DAY, scheduled_time: time }), 'reserve'); return { data: { packageId: null, amount: r.amount, sessionType: 'Assessment Session', assessmentSessionId: r.assessmentSessionId, assessmentType: 'assessment' } }; } };
+  const dayClosed = async (w) => q("update availability set time_slots = '[]' where psychologist_id = $1", [w.t]);
+
   return {
     'orders: each kind, booked once, nothing sent back, no task (1)': table(Object.entries(KINDS).slice(0, 7).flatMap(([name, kind]) => ways(() => ({ name, kinds: [[kind, '11:00:00']] })))),
     'orders: each kind, booked once, nothing sent back, no task (2)': table(Object.entries(KINDS).slice(7).flatMap(([name, kind]) => ways(() => ({ name, kinds: [[kind, '11:00:00']] })))),
@@ -278,6 +284,14 @@ exports.cases = (c) => {
       ...ways(() => ({ name: 'in cash', kinds: [[ASSESSMENT, '11:00:00']], refused: true, want: ONE_TASK_EACH, act: { before: act('cash', (w) => http(staff, 'POST', '/payment/cash', { ...bodyFor(w, { amount: w.assessment.amount }), clientId: w.who.client, assessmentSessionId: w.assessment.id, assessmentType: 'assessment' })) } })),
     ]),
     'orders: no payment, or no order': Object.assign(noPayment, { once: true }),
+    'orders: a payment that failed first, then paid on the same order': table(['one session', 'a package, its first session', 'an assessment'].flatMap((k) => ways(() => ({ name: k, kinds: [[KINDS[k], '11:00:00']], act: { before: async (w) => { const r = await failed(w.payments[0]); if (r.status >= 300) throw new Error(`failed notice ${r.status}`); } } })))),
+    'orders: the therapist is switched off, hidden, or closes the day while the client pays': table([['switched off', (w) => q('update psychologists set is_active = false where id = $1', [w.t])], ['hidden', (w) => q('update psychologists set shown_on_site = false where id = $1', [w.t])], ['day closed', dayClosed]].flatMap(([n, f]) => ways(() => ({ name: n, kinds: [[SINGLE, '11:00:00']], act: { before: f } })))),
+    'orders: the package is switched off while the client pays': table(ways(() => ({ name: 'package off', kinds: [[KINDS['a package, its first session'], '11:00:00']], act: { before: (w) => q('update packages set is_active = false where psychologist_id = $1', [w.t]) } }))),
+    'orders: a session cancelled, then the same time bought again': table(ways(() => ({ name: 'cancelled before', prepare: async (w) => { await first(w); const r = await http(w.who.user, 'PUT', `/clients/sessions/${w.sid}/cancel`, { reason: 'x' }); w.c = r; if (r.status >= 300) throw new Error(`cancel ${r.status} ${JSON.stringify(r.body)}`); }, kinds: [[SINGLE, '11:00:00']] }))),
+    'orders: a session moved, then its old time bought again': table(ways(() => ({ name: 'moved before', extra: 1, prepare: async (w) => { await first(w); const r = await http(w.who.user, 'PUT', `/clients/sessions/${w.sid}/reschedule`, { new_date: DAY, new_time: '16:00:00', psychologist_id: w.t }); if (r.status >= 300) throw new Error(`move ${r.status} ${JSON.stringify(r.body)}`); }, kinds: [[SINGLE, '11:00:00']] }))),
+    'orders: one assessment, two times, both paid or only one': table([undefined, 0, 1].flatMap((only) => ways(() => ({ name: `paid ${only ?? 'both'}`, kinds: [[twoTimes, '11:00:00'], [twoTimes, '14:00:00']], only, ...(only !== undefined && { want: (p) => p.map((x, n) => (n === only ? BOOKED(x) : NOT_PAID())) }) })))),
+    'orders: another client asks for the assessment’s time while it is paid': table(ways(() => ({ name: 'asked', kinds: [[ASSESSMENT, '11:00:00']], act: { before: async (w) => { const r = await http(w.other.user, 'POST', '/clients/assessments/reserve-slot', { assessment_id: w.assessment.assessment, psychologist_id: w.t, scheduled_date: DAY, scheduled_time: '11:00:00' }); const s = await http(w.other.user, 'POST', '/payment/create-order', { ...bodyFor(w, { amount: 1500 }), clientName: 'M', clientEmail: w.other.email }); if (r.status < 300 || s.status < 300) throw new Error(`let through ${r.status} ${s.status}`); } } }))),
+    ...require('./guardsPrice').cases({ q, holder, count, insert, pack, therapist, person, staff, razorpay, DAY, start, http, good, place, pay, browser, nextBy, byHand, sign, uuid }),
   };
 
   function ONE_TASK_EACH(payments) { return payments.map(ONE_TASK); }

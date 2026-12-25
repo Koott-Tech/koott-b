@@ -78,6 +78,9 @@ admin first runs `grant pg_create_subscription to koott_owner`.
 `node deploy/local-aws/oldMoneyProof.js` compares every finance figure of the live site's own code, taken
 from the folder beside this repository, with koott-b's on the copied rows. On the real copy,
 `node scripts/count-old-money.js` lists the amounts the two show differently, for finance.
+
+Sessions that came at ₹0 although they were paid for: `node scripts/count-zero-prices.js` lists them for finance, by id.
+koott-b corrects none of them (story 5.8, criterion 15).
 A migration that adds a trigger to a copied table needs its name in `deploy/local-aws/quietTriggers.js`
 and a proof in `proveCopy.js`: `__tests__/databaseCopy.test.js` fails until then.
 

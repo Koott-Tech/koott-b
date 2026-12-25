@@ -1,0 +1,9 @@
+{
+  "story": "A cancelled session that staff put back has its price again (5.8, criterion 15)",
+  "why": "The staff form sets the price to 0 when a session is cancelled. Put back without a price it stayed at 0; now it gets the price koott-b recorded, unless money for it was refunded or that is not certain. Then the answer says why. Sessions that came at 0 from the old system are not changed: scripts/count-zero-prices.js lists them for finance.",
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "after": [
+    "Finance looks at the sessions that came at ₹0 although they were paid for: scripts/count-zero-prices.js lists them, and changes nothing."
+  ]
+}
