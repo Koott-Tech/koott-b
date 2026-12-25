@@ -905,6 +905,33 @@ async function clashes() {
     check((await answer(['repair'])).code === 0 && same(await readStructure(fresh), links), '6c: a row that points at a deleted record is repaired as it is, and every link and trigger of the table is as before');
     await done('c. a skipped row that points at a deleted record');
 
+    // Two Wix bookings that were skipped, while the sessions that name them arrived: neither may wait for the other.
+    const cut = [7301, 7302].map((x) => ({ booking: idOf('wix_bookings', x), session: idOf('sessions', x - 7290), key: `made-up-${x}` }));
+    const others = (await old.query("select string_agg(quote_ident(attname), ', ') as c from pg_attribute where attrelid = 'public.wix_bookings'::regclass and attnum > 0 and not attisdropped and attname not in ('id', 'wix_booking_id')")).rows[0].c;
+    const [{ id: like }] = (await old.query('select id from public.wix_bookings order by id limit 1')).rows;
+    for (const x of cut) {
+      await old.query(`insert into public.wix_bookings (id, wix_booking_id, ${others}) select $1, $2, ${others} from public.wix_bookings where id = $3`, [x.booking, x.key, like]);
+      await old.query('update public.sessions set wix_booking_id = $1 where id = $2', [x.key, x.session]);
+    }
+    await w.healthy();
+    await behind('delete from public.wix_bookings where id = any($1::uuid[])', [cut.map((x) => x.booking)]);
+    await behind('delete from public.sessions where id = $1', [cut[0].session]);
+    for (const [t, x] of [['sessions', cut[0].session], ['wix_bookings', cut[0].booking], ['wix_bookings', cut[1].booking]]) await fresh.query("insert into production_upgrade.skipped_rows (lsn, table_name, row_id, does, approved_by) values ('0/2', $1, $2, 'added', 'AB')", [t, x]);
+    const round1 = await answer(['repair']);
+    check(round1.code === 1 && round1.text.includes(`NOT repaired: sessions ${cut[0].session}: `) && /1 row\(s\) are still to be repaired/.test(round1.text), '6c: of three rows that hang together the two that others point at come first, though the other is still wrong', round1.text);
+    check((await answer(['repair'])).code === 0 && same(await readStructure(fresh), links), '6c: and the third in the second round; every link is as before');
+    // The other way round: gone on the old side, still here.
+    await old.query('update public.sessions set wix_booking_id = null where id = $1', [cut[1].session]);
+    await old.query('delete from public.wix_bookings where id = $1', [cut[1].booking]);
+    await w.healthy();
+    await behind(`insert into public.wix_bookings (id, wix_booking_id, ${others}) select $1, $2, ${others} from public.wix_bookings where id = $3`, [cut[1].booking, cut[1].key, like]);
+    await behind('update public.sessions set wix_booking_id = $1 where id = $2', [cut[1].key, cut[1].session]);
+    const held = await answer(['repair', 'wix_bookings', cut[1].booking]);
+    check(held.code === 1 && /23503/.test(held.text) && (await count(fresh, 'public.sessions', `wix_booking_id = '${cut[1].key}'`)) === 1, '6c: a booking that a session still names is not taken away, and the session is not changed by the way', held.text);
+    await go(['repair', 'sessions', cut[1].session]);
+    await go(['repair', 'wix_bookings', cut[1].booking]);
+    await done('c. rows that hang together');
+
     // c3. A skipped row that is the same on both sides already still has to be looked at.
     await fresh.query("insert into production_upgrade.skipped_rows (lsn, table_name, row_id, does, approved_by) values ('0/1', 'users', $1, 'changed', 'AB')", [idOf('users', 3)]);
     check((await run(['compare'])).code === 1 && /1 skipped row\(s\) are not repaired yet, so the two sides do not count as equal/.test(said.at(-1)) && !/\bmatch\b/.test(said.at(-1)), '6c: compare does not say match while a skipped row is open, although every row is the same', said.at(-1));

@@ -9,12 +9,14 @@
  *   takeOut     removes a row of the new side that is in the copy's way, and keeps it aside
  *   addColumn   gives the new side a column the old one was given
  *
- * Only tables, ids and kinds are printed. No trigger runs and no link is followed (writes.js).
+ * Only tables, ids and kinds are printed. No trigger runs and no link is followed (writes.js). A link
+ * that is checked holds for the row in hand only: a row comes back after the one it points at, and
+ * goes before it, whatever else is still wrong in the two tables. So a second round always gets on.
  */
 const { NAME, TABLES, PRODUCTION_COLUMNS, Say, q, keyColumn, pause } = require('./sides');
 const { readOld, readNew, look } = require('./state');
 const { unrepaired, forget } = require('./notes');
-const { quietly, inOne } = require('./writes');
+const { quietly, inOne, withoutTriggers } = require('./writes');
 const { transactionAt, lsnNumber, lsnText } = require('./changes');
 const { appliedTo, standsAt } = require('./stuck');
 const { compare, columnsOf, isTime } = require('./compare');
@@ -113,6 +115,19 @@ const readRow = async (old, table, id, columns) => (await old.query(`select ${co
 /** Keeps a row of the new side aside, whole. */
 const keep = (fresh, table, id, by) => fresh.query(`insert into production_upgrade.taken_out (table_name, row_id, row_was, approved_by) select $1::text, $2::text, to_jsonb(t), $3::text from public.${q(table)} t where t.${q(keyColumn(table))}::text = $2::text`, [table, id, by]);
 
+/**
+ * Inside quietly(). A row that others belong to by a checked link stays: the link is in place, and would
+ * change or delete the others. Those tables are held, so that none comes in between; and their triggers
+ * are off, for a link asks its table also when nothing is found there, and a closed one refuses that.
+ */
+async function removeRow(fresh, table, id) {
+  const { rows } = await fresh.query("select distinct conrelid::regclass::text as t from pg_constraint where contype = 'f' and convalidated and confrelid = $1::regclass order by 1", [`public.${q(table)}`]);
+  const tied = rows.map((r) => r.t);
+  for (const t of tied) await fresh.query(`lock table ${t} in share row exclusive mode`);
+  if ((await belonging(fresh, table, id)).some((b) => b.checked)) throw Object.assign(new Error('other rows belong to it'), { code: '23503' });
+  await withoutTriggers(fresh, tied, () => fresh.query(`delete from public.${q(table)} where ${q(keyColumn(table))}::text = $1`, [id]));
+}
+
 /** Makes one row of the new side what the old side has at this moment. Answers what it did. A row it deletes is kept aside when `keepFor` names who decided. */
 async function repairRow({ old, fresh }, table, id, keepFor = null) {
   const columns = await columnsOf(old, table);
@@ -124,7 +139,7 @@ async function repairRow({ old, fresh }, table, id, keepFor = null) {
   } catch (err) {
     // One refused row, which stays as it was, must not stop the repair of the others. Only its code: a message can hold a value.
     if (!/^(22|23|54)/.test(err.code || '')) throw err;
-    throw Object.assign(new Say(`${table} ${id}: ${err.code === '23503' ? 'with it a row would belong to one that the new side does not have (code 23503). Repair that other one first' : `the new side refuses what the old side holds (code ${err.code}). Staff correct it there first`}`), { refused: true });
+    throw Object.assign(new Say(`${table} ${id}: ${err.code === '23503' ? 'with it a row would belong to one that the new side does not have (code 23503). Repair that other one first' : err.code === '23505' ? 'another row of the new side has a value that may be there only once (code 23505). Repair that other one first; if the old side has both, staff correct it there' : `the new side refuses what the old side holds (code ${err.code}). Staff correct it there first`}`), { refused: true });
   }
 
   async function make() {
@@ -136,7 +151,7 @@ async function repairRow({ old, fresh }, table, id, keepFor = null) {
     if (!row) {
       if (!there) return 'is on neither side';
       if (keepFor) await keep(fresh, table, id, keepFor);
-      await fresh.query(`delete from public.${q(table)} where ${q(key)}::text = $1`, [id]);
+      await removeRow(fresh, table, id);
       return 'deleted, as on the old side';
     }
     const cut = columns.filter((c) => isTime(table, c) && row[c] !== null && !new RegExp(WHOLE_TIME).test(row[c]));
@@ -215,9 +230,9 @@ async function repair(ctx) {
   return left ? 1 : 0;
 }
 
-/** The rows of the new side that belong to this one, by its links: [{ table, column, ids }]. */
+/** The rows of the new side that belong to this one, by its links: [{ table, column, ids, checked }]. */
 async function belonging(fresh, table, id) {
-  const { rows: links } = await fresh.query(`select c.conrelid::regclass::text as at, t.relname::text as "table", a.attname::text as "column", f.attname::text as target,
+  const { rows: links } = await fresh.query(`select c.conrelid::regclass::text as at, t.relname::text as "table", a.attname::text as "column", f.attname::text as target, c.convalidated as checked,
       (select k.attname::text from pg_index i join pg_attribute k on k.attrelid = i.indrelid and k.attnum = i.indkey[0] where i.indrelid = c.conrelid and i.indisprimary) as key
     from pg_constraint c join pg_class t on t.oid = c.conrelid
       join pg_attribute a on a.attrelid = c.conrelid and a.attnum = c.conkey[1] join pg_attribute f on f.attrelid = c.confrelid and f.attnum = c.confkey[1]
@@ -226,7 +241,7 @@ async function belonging(fresh, table, id) {
   for (const l of links) {
     const { rows } = await fresh.query(`select r.${q(l.key)}::text as id from ${l.at} r where r.${q(l.column)} = (select p.${q(l.target)} from public.${q(table)} p where p.${q(keyColumn(table))}::text = $1) order by 1`, [id]);
     const ids = rows.map((r) => r.id).filter((x) => !(l.table === table && x === id)); // a row may point at itself
-    if (ids.length) found.push({ table: l.table, column: l.column, ids });
+    if (ids.length) found.push({ table: l.table, column: l.column, ids, checked: l.checked });
   }
   return found;
 }
@@ -261,7 +276,7 @@ async function takeOut(ctx) {
   const by = whoOf(argv);
   await quietly(fresh, table, async () => {
     await keep(fresh, table, id, by);
-    await fresh.query(`delete from public.${q(table)} where ${key}::text = $1`, [id]);
+    await removeRow(fresh, table, id);
   }, { links: true });
   await forget(fresh, 'compared');
   out(`Taken out: ${table} ${id}. The copy tries again by itself within a few seconds.`);

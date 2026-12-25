@@ -10,6 +10,7 @@ const { wayOf, endOf } = require('../scripts/database-copy/way');
 const { reasonOf } = require('../scripts/database-copy/accepted');
 const { valueOf, scan, rowsOf } = require('../scripts/database-copy/look');
 const { compare } = require('../scripts/database-copy/compare');
+const { quietly } = require('../scripts/database-copy/writes');
 const { TABLES, PRODUCTION_COLUMNS } = require('../scripts/database-copy/sides');
 const { run } = require('../scripts/database-copy/copy');
 const { loadProduction, readColumn } = require('../scripts/production-upgrade/structure');
@@ -174,6 +175,17 @@ describe('an id that is there twice', () => {
   it('of very many the first 100 are named', async () => {
     const many = Array.from({ length: 300 }, (_, i) => ({ id: `r${i % 150}`, f: '1' }));
     await expect(scan(side(many), 'payments', ['amount'], { types })).rejects.toThrow(/^payments has 150 id\(s\) more than once: r0, .* and 50 more$/);
+  });
+});
+
+describe('a repair beside other rows that are still wrong', () => {
+  it('takes only the links off that are not checked, and puts them on again', async () => {
+    const asked = [];
+    const links = [{ t: 'payments', name: 'loose', is: 'x not valid', checked: false }, { t: 'sessions', name: 'firm', is: 'y', checked: true }];
+    await quietly({ query: async (sql) => { asked.push(sql); return { rows: /pg_constraint/.test(sql) ? links.filter((l) => !l.checked || !/not convalidated/.test(sql)) : [] }; } }, 'wix_bookings', async () => {}, { links: true });
+    const said = asked.join('\n');
+    expect(said).toMatch(/drop constraint "loose"[^]*add constraint "loose" x not valid/);
+    expect(said).not.toMatch(/constraint "firm"/);
   });
 });
 

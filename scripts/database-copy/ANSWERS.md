@@ -96,7 +96,7 @@ Such as a word in a time. The copy cannot take this change, so it must pass over
 1. `node scripts/database-copy/copy.js skip` lists **everything** that would be passed over. It is one whole transaction of the old side and can hold more rows than the one with the bad value.
 2. Copy the line it prints at the end, with your initials: `node scripts/database-copy/copy.js skip --yes=<number it printed> --by=AB`. The rows are written down as "not repaired". From here the copy runs on, so steps 3 and 4 can wait until the morning.
 3. Ask staff to correct the value in the old system. Give them the table, the id and the column.
-4. `node scripts/database-copy/copy.js repair` puts every row that was passed over right, with what the old side has now. A row that the new side still refuses is named as NOT repaired and the others are done; do step 3 for it and run it again.
+4. `node scripts/database-copy/copy.js repair` puts every row that was passed over right, with what the old side has now. A row that the new side still refuses is named as NOT repaired and the others are done; do step 3 for it and run it again. If it says that another row must be repaired first, that one may have come right in the same run: run it again.
 
 Until every row is repaired, status says DIFFER and names them. If the copy stops again at a later change of the same row, do the same again.
 
@@ -183,7 +183,7 @@ While the old system leads, only the copy may write there.
 
 **Write down the table, the id and the time, and tell the builder, also when the repair worked. A row does not go missing by itself.**
 
-For each row: `node scripts/database-copy/copy.js repair <table> <id>`. It makes the row on the new side what the old side has: adds it, changes it, or removes it. A row "only on the new side" is removed for good by this. If it could be a real booking, use `node scripts/database-copy/copy.js take-out <table> <id>` instead, which keeps it aside.
+For each row: `node scripts/database-copy/copy.js repair <table> <id>`. It makes the row on the new side what the old side has: adds it, changes it, or removes it. A row "only on the new side" is removed for good by this. If it could be a real booking, use `node scripts/database-copy/copy.js take-out <table> <id>` instead, which keeps it aside. If it says that another row must be repaired first (a session before the Wix booking it names is there, or a booking that sessions still name), go through the other rows of the list, then do this one again. If two rows name each other in every round, call the builder; the way out is `node scripts/database-copy/copy.js again` at a quiet moment.
 
 **If the difference is meant to stay,** somebody accepts it by name, one column at a time. First the reason, without a name, an address or a number of a person, because it is printed on every report:
 

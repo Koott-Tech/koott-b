@@ -134,22 +134,35 @@ async function open({ old, fresh }) {
  * from it is followed, as when the copy writes. All of it is put back as it was in the same
  * transaction, so nobody else ever sees it off. For the owner of the tables; no superuser needed.
  *
- * @param {object} more  links: also take the table's links off
+ * @param {object} more  links: also for rows that point at a deleted record, which the old side has. The links
+ *   that are not checked for rows already there are taken off. A checked one stays: put on again it would
+ *   look at every row, and one row that is still to be repaired would then refuse the repair of all others.
+ *   So whoever deletes looks first whether other rows belong to it by such a link (repair.js, removeRow)
  */
 async function quietly(fresh, table, work, { links = false } = {}) {
   const at = `public.${q(table)}`;
   return inOne(fresh, async () => {
     await fresh.query(`lock table ${at} in ${links ? 'access exclusive' : 'share row exclusive'} mode`);
-    const { rows: triggers } = await fresh.query("select tgname as name from pg_trigger where tgrelid = $1::regclass and not tgisinternal and tgenabled = 'O'", [at]);
     const { rows: tied } = links ? await fresh.query(`select conrelid::regclass::text as t, conname as name, pg_get_constraintdef(oid) as is
-      from pg_constraint where contype = 'f' and (conrelid = $1::regclass or confrelid = $1::regclass) order by 1, 2`, [at]) : { rows: [] };
-    for (const t of triggers) await fresh.query(`alter table ${at} disable trigger ${q(t.name)}`);
-    for (const l of tied) await fresh.query(`alter table ${l.t} drop constraint ${q(l.name)}`);
-    const answer = await work();
-    for (const l of tied) await fresh.query(`alter table ${l.t} add constraint ${q(l.name)} ${l.is}`);
-    for (const t of triggers) await fresh.query(`alter table ${at} enable trigger ${q(t.name)}`);
-    return answer;
+      from pg_constraint where contype = 'f' and not convalidated and (conrelid = $1::regclass or confrelid = $1::regclass) order by 1, 2`, [at]) : { rows: [] };
+    return withoutTriggers(fresh, [at], async () => {
+      for (const l of tied) await fresh.query(`alter table ${l.t} drop constraint ${q(l.name)}`);
+      const answer = await work();
+      for (const l of tied) await fresh.query(`alter table ${l.t} add constraint ${q(l.name)} ${l.is}`);
+      return answer;
+    });
   });
 }
+/** Inside a transaction: no trigger of these tables runs. Each is named as Postgres writes it. */
+async function withoutTriggers(fresh, tables, work) {
+  const off = [];
+  for (const t of tables) {
+    const { rows } = await fresh.query("select tgname as name from pg_trigger where tgrelid = $1::regclass and not tgisinternal and tgenabled = 'O'", [t]);
+    for (const { name } of rows) { await fresh.query(`alter table ${t} disable trigger ${q(name)}`); off.push([t, name]); }
+  }
+  const answer = await work();
+  for (const [t, name] of off) await fresh.query(`alter table ${t} enable trigger ${q(name)}`);
+  return answer;
+}
 
-module.exports = { GATE, gate, close, open, inOne, quietly };
+module.exports = { GATE, gate, close, open, inOne, quietly, withoutTriggers };
