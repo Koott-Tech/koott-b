@@ -249,7 +249,7 @@ function failure(request) {
 }
 
 function run(name, st) {
-  const request = { table: name, op: st.op, select: st.select, filters: st.filters, from: st.from, to: st.to, payload: clone(st.payload), count: null };
+  const request = { table: name.split('#')[0], op: st.op, select: st.select, filters: st.filters, from: st.from, to: st.to, payload: clone(st.payload), count: null };
   requests.push(request);
   if (missingTables.has(name)) return { data: null, count: null, error: { code: 'PGRST205', message: `Could not find the table 'public.${name}' in the schema cache` } };
   const failed = failure(request);
@@ -386,11 +386,14 @@ async function rpc(fn, args = {}) {
 
 /** A function that answers rows: db.answersRows(name, (args) => rows). Paged, sorted and cut at 1,000 like a table. */
 const rowFunctions = {};
+let answered = 0;
 const answersRows = (fn, make) => { rowFunctions[fn] = make; };
 const call = (fn, args) => {
   if (!rowFunctions[fn]) return rpc(fn, args);
-  tables[`rpc:${fn}`] = rowFunctions[fn](args).slice(0, args.p_limit || undefined);
-  return builder(`rpc:${fn}`);
+  // Each call its own rows: with one place for all, calls at the same moment got the answer of the last.
+  const own = `rpc:${fn}#${answered += 1}`;
+  tables[own] = rowFunctions[fn](args).slice(0, args.p_limit || undefined);
+  return builder(own);
 };
 const client = { from: builder, rpc: call };
 const mockModule = () => ({ ...client, supabase: client, supabaseAdmin: client });
