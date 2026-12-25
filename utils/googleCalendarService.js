@@ -2,6 +2,7 @@ const env = require('../config/env');
 const { google } = require('googleapis');
 const { OAuth2Client } = require('google-auth-library');
 const { isPublicHoliday } = require('./publicHoliday');
+const { keptToken } = require('./calendarSyncToken');
 
 /**
  * The parts of a Google Calendar event koott-b reads (story 13.4c; production fix 5637cd9).
@@ -32,19 +33,15 @@ const EVENT_LIST_FIELDS = [
 ].join(',');
 
 /**
- * Does an event of several whole days that is marked "free" close all of them? (Google is said to mark
- * whole-day events free unless changed.) false: only what it always closed (closesOnlyEnds).
- */
-const FREE_CLOSES_ALL_DAYS = false;
-
-/**
- * An event marked free, or an invitation the therapist declined, closes what it always closed: its first
- * and its last day, never the days between. Everything else closes every day it covers. This is the only
- * place that decides it; `onlyEnds` on the busy slot carries it to all who close or hide hours.
+ * A declined invitation, or an event with times that is marked free, closes what it always closed: its
+ * first and its last day, never the days between. Everything else closes every day it covers, whole days
+ * marked free too: Google marks them so by itself, so a leave looks like that (the owner, 25 December
+ * 2026). This is the only place that decides it; `onlyEnds` on the busy slot carries it to all who
+ * close or hide hours.
  */
 function closesOnlyEnds(event) {
   if ((event.attendees || []).some((a) => a.self && a.responseStatus === 'declined')) return true;
-  return event.transparency === 'transparent' && !(FREE_CLOSES_ALL_DAYS && event.start?.date);
+  return event.transparency === 'transparent' && !event.start?.date;
 }
 
 /** An event without its times, for the therapist or staff, who can find it by this. Never for a log: it has the title. */
@@ -294,15 +291,12 @@ class GoogleCalendarService {
    * @param {string} syncToken - Optional sync token for incremental sync
    * @returns {Promise<Object>} Sync result with nextSyncToken
    */
-  async syncCalendarEvents(psychologist, startDate, endDate, syncToken = null) {
+  async syncCalendarEvents(psychologist, startDate, endDate, syncToken = keptToken(psychologist.google_calendar_credentials)) {
     try {
       if (!psychologist.google_calendar_credentials) {
         throw new Error('Psychologist has no Google Calendar credentials');
       }
 
-      // Get sync token from stored credentials if not provided
-      const storedSyncToken = syncToken || psychologist.google_calendar_credentials.syncToken || null;
-      
       // Read before the calendar: a block that goes meanwhile is known when its event is still answered
       const { getRecurringBlocksForPsychologist, withOwnBlocks } = require('./recurringBlocksHelper');
       const blocks = await getRecurringBlocksForPsychologist(psychologist.id);
@@ -312,7 +306,7 @@ class GoogleCalendarService {
         startDate,
         endDate,
         'primary',
-        storedSyncToken
+        syncToken
       );
 
       const busySlots = withOwnBlocks(result.busySlots, blocks);
@@ -344,7 +338,7 @@ class GoogleCalendarService {
         totalEvents: busySlots.length,
         syncedAt: new Date(),
         nextSyncToken: result.failed ? null : nextSyncToken,
-        isIncremental: !!storedSyncToken // Indicates if this was an incremental sync
+        isIncremental: !!syncToken // Indicates if this was an incremental sync
       };
     } catch (error) {
       console.error('Error syncing calendar events:', error);

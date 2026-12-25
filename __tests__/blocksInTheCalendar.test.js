@@ -389,9 +389,9 @@ describe('an appointment of several days', () => {
   const answered = (responseStatus) => ({ attendees: [{ responseStatus: 'declined' }, { self: true, responseStatus }] });
   const timed = away({ dateTime: `${on(0)}T10:00:00+05:30` }, { dateTime: `${on(3)}T16:00:00+05:30` });
   const EVENTS = [
-    ['free, whole days', { ...away({ date: on(0) }, { date: on(5) }), ...free }, ends(5)],
-    ['free, two whole days', { ...away({ date: on(0) }, { date: on(2) }), ...free }, ends(2)],
-    ['free, one whole day', { ...away({ date: on(0) }, { date: on(1) }), ...free }, ends(1)],
+    ['free, whole days', { ...away({ date: on(0) }, { date: on(5) }), ...free }, none(0, 4)],
+    ['free, two whole days', { ...away({ date: on(0) }, { date: on(2) }), ...free }, none(0, 1)],
+    ['free, one whole day', { ...away({ date: on(0) }, { date: on(1) }), ...free }, none(0, 0)],
     ['free, with times', { ...timed, ...free }, { 0: ['00:00', '05:00', '09:00'], 3: ['16:00', '23:00'] }],
     ['declined, whole days', { ...away({ date: on(0) }, { date: on(5) }), ...answered('declined') }, ends(5)],
     ['declined, with times', { ...timed, ...answered('declined') }, { 0: ['00:00', '05:00', '09:00'], 3: ['16:00', '23:00'] }],
@@ -400,7 +400,7 @@ describe('an appointment of several days', () => {
     ['marked busy, whole days', { ...away({ date: on(0) }, { date: on(5) }), transparency: 'opaque' }, none(0, 4)],
     ['whole days', away({ date: on(0) }, { date: on(4) }), none(0, 3)],
     ['"Family holiday", whole days', { ...away({ date: on(0) }, { date: on(5) }), summary: 'Family holiday' }, none(0, 4)],
-    ['"Family holiday", marked free', { ...away({ date: on(0) }, { date: on(5) }), summary: 'Family holiday', ...free }, {}],
+    ['"Family holiday", marked free', { ...away({ date: on(0) }, { date: on(5) }), summary: 'Family holiday', ...free }, none(0, 4)],
     ['a public holiday, one whole day', { ...away({ date: on(0) }, { date: on(1) }), summary: 'Republic Day (Public Holiday)' }, {}],
     ['a festival, some hours', { ...away({ dateTime: `${on(0)}T09:00:00+05:30` }, { dateTime: `${on(0)}T17:00:00+05:30` }), summary: 'Temple festival' }, {}],
     ['one whole day', away({ date: on(0) }, { date: on(1) }), none(0, 0)],
@@ -430,13 +430,30 @@ describe('an appointment of several days', () => {
     Object.entries(want).forEach(([n, hours]) => HOURS.filter((h) => !hours.includes(h)).forEach((h) => expect(offers).not.toContain(`${on(Number(n))} ${h}`)));
   });
 
-  test.each(Object.keys(SYNCS))('a free one beside a busy one, sync by the %s: each by its own rule', async (by) => {
+  test.each(Object.keys(SYNCS))('a declined one beside a busy one, sync by the %s: each by its own rule', async (by) => {
     for (const order of [(x) => x, (x) => x.reverse()]) {
-      days(); events = order([{ ...away({ date: on(-1) }, { date: on(7) }), ...free }, { ...away({ date: on(1) }, { date: on(3) }), id: 'busy' }, { ...away({ date: on(4) }, { date: on(6) }), id: 'busy too' }]);
+      days(); events = order([{ ...away({ date: on(-1) }, { date: on(7) }), ...answered('declined') }, { ...away({ date: on(1) }, { date: on(3) }), id: 'busy' }, { ...away({ date: on(4) }, { date: on(6) }), id: 'busy too' }]);
       const answer = await SYNCS[by]();
       expect(left(db.rows('availability'))).toEqual({ ...none(1, 2), ...none(4, 5), '-1': ['00:00'], 7: ['09:00', '16:00', '23:00'] }); // day 3 stays open
       expect((answer.body?.data || answer).blockedSlots.map((b) => b.date)).not.toContain(on(3)); // nor is it said to be closed
     }
+  });
+
+  test('events Google told of before the rule changed: read whole once more, then only what changed', async () => {
+    const asked = [];
+    const list = jest.spyOn(calendar.events, 'list').mockImplementation(async ({ syncToken }) => { asked.push(syncToken); return { data: { items: syncToken ? [] : events, nextSyncToken: 'next' } }; });
+    const token = () => db.rows('psychologists')[0].google_calendar_credentials;
+    for (const kept of [{ syncToken: 'of the old system' }, { syncToken: 'older rule', syncRules: 1 }]) {
+      days(); events = [{ ...away({ date: on(0) }, { date: on(5) }), ...free }]; asked.length = 0;
+      await require('../config/supabase').supabaseAdmin.from('psychologists').update({ google_calendar_credentials: { ...token(), ...kept } }).eq('id', ASHA);
+      expect(token()).toMatchObject(kept);
+      await SYNCS.job();
+      expect(left(db.rows('availability'))).toEqual(none(0, 4));
+      expect(token()).toMatchObject({ syncToken: 'next', syncRules: 2 });
+      await SYNCS.job();
+      expect(asked).toEqual([undefined, 'next']);
+    }
+    list.mockRestore();
   });
 
   test('a copy of a block that the therapist marked free: still that day in India', async () => {

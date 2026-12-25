@@ -168,10 +168,8 @@ class CalendarConflictMonitorService {
         
         // Get calendar events for this date (convert to IST first for accurate date comparison)
         const dayEvents = activeEvents.filter(event => {
-          // Parse as UTC first, then convert to IST for accurate timezone handling
-          const eventStartIST = dayjs(event.start).utc().tz('Asia/Kolkata');
-          const eventDate = eventStartIST.format('YYYY-MM-DD');
-          return eventDate === dateStr;
+          const [first, last] = [event.start, event.end].map(at => this.formatDate(at));
+          return first === dateStr || last === dateStr || (!event.onlyEnds && first < dateStr && dateStr < last);
         });
 
         // Check if any availability slots conflict with calendar events

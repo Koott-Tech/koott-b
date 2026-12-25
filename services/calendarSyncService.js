@@ -2,6 +2,7 @@ const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 const googleCalendarService = require('../utils/googleCalendarService');
 const { takesOut, daysBetween } = require('../utils/dayHours');
+const { SYNC_RULES, keptToken } = require('../utils/calendarSyncToken');
 
 class CalendarSyncService {
   constructor() {
@@ -135,7 +136,7 @@ class CalendarSyncService {
   async syncPsychologistCalendar(psychologist) {
     // OPTIMIZATION: Use incremental sync with sync tokens
     // Get stored sync token from credentials (if exists)
-    const storedSyncToken = psychologist.google_calendar_credentials?.syncToken || null;
+    const storedSyncToken = keptToken(psychologist.google_calendar_credentials);
     
     // Date range only needed for full sync (when no sync token)
     // Sync for 3 weeks (21 days) to match availability window - daily availability service maintains 3 weeks
@@ -243,6 +244,7 @@ class CalendarSyncService {
         google_calendar_credentials: {
           ...psychologist.google_calendar_credentials,
           syncToken: syncResult.nextSyncToken,
+          syncRules: SYNC_RULES,
           lastSyncAt: new Date().toISOString()
         }
       })
