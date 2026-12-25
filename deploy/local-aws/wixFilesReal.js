@@ -76,7 +76,8 @@ async function main() {
     const go = async (...argv) => { const said = []; const code = await loadContent({ argv, env: process.env, out: (l) => said.push(l), refresh: async () => ({ status: 200 }) }); return { code, text: said.join('\n') }; };
     const report = await go('report', '--target', 'local');
     const wrote = await go('write', '--target', 'local', '--code', /write --code (\w+)/.exec(report.text)?.[1] || 'none');
-    say(report.code === 0 && wrote.code === 0 && /Written\./.test(wrote.text), 'the load with the real list and the real store is written', `${report.text}\n${wrote.text}`);
+    // Exit code 2: written, but no API runs here to be told of it. contentLoadFlow.js proves the telling.
+    say(report.code === 0 && wrote.code === 2 && /Written\./.test(wrote.text) && /NOT FINISHED: the API was not told \(the database has no address for it\)/.test(wrote.text), 'the load with the real list and the real store is written', `${report.text}\n${wrote.text}`);
 
     // ── what the site asks for ──
     const app = require('express')();
