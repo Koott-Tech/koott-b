@@ -46,6 +46,8 @@ const DOORS = [
  * files, so the API, the jobs and the site are shut out of it by name. PROPOSED: koott-b gives the last word.
  */
 const REPORTS = 'file-copy-reports/';
+/** The one paper of a report that a person writes: which differences may stay (scripts/file-copy/papers.js). */
+const ACCEPTED_PAPER = `${REPORTS}*/accepted.json`;
 
 /** What runs in Fargate. `most`: never more than one, the old one stops first. */
 const TASKS = {
@@ -148,4 +150,4 @@ const NEVER = [
   'ecr:Delete*', 'ecr:BatchDeleteImage', 'ecr:PutImageTagMutability', 'ecr:SetRepositoryPolicy', 'logs:Delete*', 'ssm:Delete*',
 ];
 
-module.exports = { namesOf, PORTS, DOORS, REPORTS, NO_REPORTS, TASKS, MAY, mayOf, COPY, WATCH, watchOf, BUDGET, ERRORS, KEPT, GIVEN, SITE_SECRETS, REST, NEVER, NEVER_LIMITED };
+module.exports = { namesOf, PORTS, DOORS, REPORTS, ACCEPTED_PAPER, NO_REPORTS, TASKS, MAY, mayOf, COPY, WATCH, watchOf, BUDGET, ERRORS, KEPT, GIVEN, SITE_SECRETS, REST, NEVER, NEVER_LIMITED };

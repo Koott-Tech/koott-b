@@ -9,7 +9,7 @@
  */
 const { Aws } = require('aws-cdk-lib');
 const { CfnManagedPolicy, CfnRole } = require('aws-cdk-lib/aws-iam');
-const { NEVER, REPORTS } = require('./parts');
+const { ACCEPTED_PAPER, NEVER, REPORTS } = require('./parts');
 const { OURS, allow, arn, deny, doc, given, join } = require('./base');
 const { branch } = require('../../deploy/release/names');
 
@@ -110,5 +110,10 @@ module.exports = function access(stack, { s, names, services, data }) {
       allow('s3:GetObject', join(data.buckets.private.attrArn, `/${REPORTS}*`), OURS),
       allow('s3:ListBucket', data.buckets.private.attrArn, { ...OURS, StringLike: { 's3:prefix': `${REPORTS}*` } }),
     ),
+  });
+  // On its own, so that whoever reads the reports does not also decide which differences may stay.
+  new CfnManagedPolicy(stack, 'AcceptDifferences', {
+    managedPolicyName: `${names.prefix}-accept-differences`, description: 'Writes accepted.json of the file copy, and nothing else. For a person',
+    policyDocument: doc(allow('s3:PutObject', join(data.buckets.private.attrArn, `/${ACCEPTED_PAPER}`), OURS)),
   });
 };

@@ -95,14 +95,15 @@ None of this has been done, and none of it is part of the check. `cdk` stands fo
   - in production: a step of the user's. Nobody else switches it on there.
   - a release after each deploy that changes the one-off task. Such a deploy makes a new version of the task without a released image, and every look fails until the next release. For the same reason a release names the version of the set-up on its page, and refuses when it changed after that.
   - in production the command carries `--allow-production`, which koott-b otherwise leaves to the user alone. `status` changes nothing.
-- **`filesInBoth`**: on as long as koott-b runs with `STORAGE_MODE=both`, because only then the jobs count the files that wait for repair. A switch of its own: the files are copied (`fileCopy`) before that mode begins, and the mode goes on after the copy is done. One switch for both would ring for nothing, or not at all.
+- **`filesInBoth`**: on as long as koott-b runs with `STORAGE_MODE=both`, because only then the jobs count the files that wait for repair. A switch of its own: the files are copied (`fileCopy`) before that mode begins, and the mode goes on after the copy is done. One switch for both would ring for nothing, or not at all. Switch it on only after the line `files.waiting` stands in the log of the jobs (it also needs `LIVE_JOBS=on`), and off before going back to the version before, or before `STORAGE_MODE=s3`: then the line stops, and the silence would ring.
 - **`fileCopy`**, for the weeks of the move: the one-off task may read and write (never delete) both buckets.
 
 ## The reports of the file copy
 
-`scripts/file-copy` writes them into the private bucket under `file-copy-reports/` (the one place is `REPORTS` in `lib/parts.js`; the last word on the name is koott-b's). They hold names of clients' files. The API, the jobs and the site are shut out of that folder by name, whatever else they may do.
+`scripts/file-copy` writes them into the private bucket under `file-copy-reports/` (the one place is `REPORTS` in `lib/parts.js`, and koott-b is given the same name with `--reports`). They hold names of clients' files. The API, the jobs and the site are shut out of that folder by name, whatever else they may do.
 
 - To read them, a person needs the policy `koott-<env>-read-reports`. The set-up attaches it to nobody. The owner of the AWS account attaches it to the person's own sign-in (IAM, Policies, Attach), and takes it away after the switch.
+- To accept a difference, a person saves `accepted.json` into the report. That needs the policy `koott-<env>-accept-differences`, which writes this one file and nothing else. It is a policy of its own, so that a person who only reads cannot decide what may stay different. Attached to nobody as well: give it for the decision, and take it away afterwards.
 - After the switch the owner of the account deletes the folder's files. The bucket keeps deleted ones for 30 more days, and then they are gone.
 
 ## Telling the API and the site to read again

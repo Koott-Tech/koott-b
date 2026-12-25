@@ -108,6 +108,11 @@ module.exports = [
   ['a one-off task may read the files without need', 'roles', /not on its list: s3:GetObject/, (t) => give(taskRole(t, 'task'), 's3:GetObject', 'arn:aws:s3:::x/*')],
   ...['api', 'jobs', 'site'].map((app) => [`${app} may open the reports of the file copy`, 'roles', /missing: never s3:\* on .*file-copy-reports/, (t) => { for (const p of taskRole(t, app).Policies) p.PolicyDocument.Statement = p.PolicyDocument.Statement.filter((s) => s.Effect !== 'Deny'); }]),
   ['whoever reads the reports may read every file', 'roles', /not on its list: s3:GetObject on <data\/PrivateFiles>\/\* /, (t) => { const s = of(t, 'AWS::IAM::ManagedPolicy').find((r) => /read-reports/.test(r.Properties.ManagedPolicyName)).Properties.PolicyDocument.Statement[0]; s.Resource = JSON.parse(words(s.Resource).replace('file-copy-reports/', '')); }],
+  ...[
+    ['whoever accepts a difference may write every report', /not on its list: s3:PutObject on <data\/PrivateFiles>\/file-copy-reports\/\* /, (s) => { s.Resource = JSON.parse(words(s.Resource).replace('*/accepted.json', '*')); }],
+    ['whoever accepts a difference may write every file', /not on its list: s3:PutObject on <data\/PrivateFiles>\/\* /, (s) => { s.Resource = JSON.parse(words(s.Resource).replace('file-copy-reports/*/accepted.json', '*')); }],
+    ['whoever accepts a difference may delete a report', /not on its list: s3:DeleteObject/, (s) => { s.Action = [s.Action].flat().concat('s3:DeleteObject'); }],
+  ].map(([what, sees, open]) => [what, 'roles', sees, (t) => open(of(t, 'AWS::IAM::ManagedPolicy').find((r) => /accept-differences/.test(r.Properties.ManagedPolicyName)).Properties.PolicyDocument.Statement[0])]),
   ['everybody of a group reads the reports', 'kinds', /Groups/, (t) => { of(t, 'AWS::IAM::ManagedPolicy').find((r) => /read-reports/.test(r.Properties.ManagedPolicyName)).Properties.Groups = ['all']; }],
 
   // The look at the database copy

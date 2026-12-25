@@ -86,6 +86,8 @@ function rights(s, names) {
   ];
   // For a person who reads the reports of the file copy.
   out['access/ReadReports'] = [allow('s3:GetObject', `${PRIVATE}/${REPORTS}*`, OURS), allow('s3:ListBucket', PRIVATE, { ...OURS, StringLike: { 's3:prefix': `${REPORTS}*` } })];
+  // For a person who accepts a difference: this one paper, and not to read it.
+  out['access/AcceptDifferences'] = [allow('s3:PutObject', `${PRIVATE}/file-copy-reports/*/accepted.json`, OURS)];
   if (s.databaseCopy) out['watch/CopyLookRole'] = [
     allow('ecs:RunTask', [arn('ecs', `task-definition/${names.task}`), family('task')], inCluster), allow('iam:PassRole', ['<services/TaskStart>', '<services/TaskRole>'], TO_A_TASK),
   ];

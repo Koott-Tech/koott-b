@@ -153,6 +153,7 @@ function world(settings) {
   // Access
   add(X, 'ReleaseLimit', 'AWS::IAM::ManagedPolicy', { ManagedPolicyName: `${names.prefix}-release-limit`, PolicyDocument: doc(...may['access/ReleaseLimit']) });
   add(X, 'ReadReports', 'AWS::IAM::ManagedPolicy', { ManagedPolicyName: `${names.prefix}-read-reports`, PolicyDocument: doc(...may['access/ReadReports']) });
+  add(X, 'AcceptDifferences', 'AWS::IAM::ManagedPolicy', { ManagedPolicyName: `${names.prefix}-accept-differences`, PolicyDocument: doc(...may['access/AcceptDifferences']) });
   for (const [id, RoleName] of [['Prepare', names.prepareRole], ['Release', names.deployRole]]) add(X, id, 'AWS::IAM::Role', { RoleName, PermissionsBoundary: ref('ReleaseLimit'), AssumeRolePolicyDocument: doc(...letIn[`access/${id}`]), Policies: own(`access/${id}`) });
 
   // Once for both environments

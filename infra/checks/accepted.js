@@ -58,6 +58,7 @@ const ACCEPTED = [
   ...[arn('ecs', 'service/koott-<e>/*'), arn('ecs', 'task/koott-<e>/*'), arn('ecs', 'task-definition/koott-<e>-*'), arn('ssm', 'parameter/koott/<e>/*'), arn('logs', 'log-group:/koott/<e>/*'), 'arn:<AWS::Partition>:s3:::koott-staging-releases/*'].map((what) => [on(what), ['access/ReleaseLimit'], LIMIT]),
   [bucket(RECORDS, '*'), ['access/ReleaseLimit'], LIMIT],
   [bucket(PRIVATE, 'file-copy-reports/*'), ['access/ReadReports'], 'The reports of the file copy, and no other file. For a person; attached to nobody by the set-up'],
+  [bucket(PRIVATE, 'file-copy-reports/*/accepted.json'), ['access/AcceptDifferences'], 'One paper in each report: which differences may stay. For a person; attached to nobody by the set-up'],
   [on(arn('ecs', 'task-definition/koott-<e>-task:*')), ['watch/CopyLookRole'], 'Every version of the one-off task and no other definition: the look at the database copy takes the newest'],
 ];
 
