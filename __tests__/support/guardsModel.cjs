@@ -346,8 +346,8 @@ function guards({ table, insert, stamp = nowIso, keep = () => false }) {
   function takenSlot(paymentId) {
     return requests().find((r) => r.payment_id === paymentId && r.slot_taken === true) || null;
   }
-  // 0076_session_work.sql
-  Object.assign(F, require('./sessionWorkModel.cjs').sessionWork({ table, claim: F.claim_therapist_time }));
+  // 0076_session_work.sql, 0085_work_of_every_booking.sql
+  Object.assign(F, require('./sessionWorkModel.cjs').sessionWork({ table, claim: F.claim_therapist_time, next: F.claim_next_session }));
   return F;
 }
 

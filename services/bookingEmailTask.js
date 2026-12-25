@@ -3,11 +3,15 @@
  *
  *   tellNotKnown   koott-b was stopped while a booking email was going out: whether it arrived is not
  *                  known, so it is never sent again by itself
- *   tellNotDone    the session has begun, and somebody was not told of it, or it has no Meet link
+ *                  `moved`: the same for the email about a new time
+ *   tellNotDone    the session has begun, and somebody was not told of it, or it has no Meet link. Due at
+ *                  once and by email, as other urgent tasks
+ *   tellEntryStays people were told a new time with the link they had, and its calendar entry could not
+ *                  be moved there. `turn`: the new time
  */
 const NAMES = { client: 'the client', therapist: 'the therapist', staff: 'staff' };
 
-async function task({ title, details, key }) {
+async function task({ title, details, key, now = false }) {
   const { createTask } = require('../controllers/tasksController');
   const { teamByName } = require('../utils/people');
   await createTask({
@@ -15,33 +19,47 @@ async function task({ title, details, key }) {
     details: details.join('\n'),
     assignee_type: 'team',
     assignee_id: (await teamByName('Operations')).id,
-    priority: 'high',
-    deadline: new Date(Date.now() + 24 * 3600e3).toISOString(),
+    priority: now ? 'urgent' : 'high',
+    deadline: new Date(Date.now() + (now ? 0 : 24 * 3600e3)).toISOString(),
+    deadline_has_time: now,
     auto_key: key,
-  }, { type: 'system' }, { email: false });
+  }, { type: 'system' }, { email: now });
 }
 
-const tellNotKnown = (sessionId, copies) => task({
-  title: 'Please check: did this booking email arrive?',
+const tellNotKnown = (sessionId, copies, { moved = false, turn = '' } = {}) => task({
+  title: `Please check: did this ${moved ? 'reschedule' : 'booking'} email arrive?`,
   details: [
-    `koott-b stopped while it was sending the booking email of session ${sessionId} to ${copies.map((who) => NAMES[who]).join(' and ')}.`,
+    `koott-b stopped while it was sending the ${moved ? 'reschedule' : 'booking'} email of session ${sessionId} to ${copies.map((who) => NAMES[who]).join(' and ')}.`,
     'It may have arrived. koott-b does not send it again by itself. Please look in the sent mail, or ask, before you send it.',
   ],
-  key: `booking_email_not_known:${sessionId}:${copies.join('+')}`,
+  key: `${moved ? 'reschedule' : 'booking'}_email_not_known:${sessionId}:${turn ? `${turn}:` : ''}${copies.join('+')}`,
 });
 
-const tellNotDone = (sessionId, missing) => {
+const tellNotDone = (sessionId, missing, { moved = false } = {}) => {
   const people = missing.filter((x) => NAMES[x]).map((who) => NAMES[who]);
   return task({
     title: 'Please call: a session has begun and something is missing',
     details: [
       `Session ${sessionId} has begun.`,
-      ...(people.length ? [`koott-b could not tell ${people.join(' and ')} about the booking.`] : []),
+      ...(people.length ? [`koott-b could not tell ${people.join(' and ')} about ${moved ? 'its new time' : 'the booking'}.`] : []),
       ...(missing.includes('link') ? ['It has no Google Meet link.'] : []),
       'koott-b does nothing more about it by itself. Please call them now.',
     ],
     key: `booking_not_done:${sessionId}`,
+    now: true,
   });
 };
 
-module.exports = { tellNotDone, tellNotKnown };
+/** Client and therapist were told the new time with the Meet link they had, and its entry could not go along. */
+const tellEntryStays = (sessionId, { turn, soon }) => task({
+  title: 'Please move the calendar entry of a session by hand',
+  details: [
+    `The client moved session ${sessionId}. Client and therapist know the new time, and they were sent the Meet link they already had.`,
+    'koott-b could not move the Google Calendar entry with that link: it was changed or deleted, or Google gave no answer.',
+    'Please ask the therapist to move that entry to the new time. Do not make a new one: it would have another link. If the entry is gone, send both of them a new link.',
+  ],
+  key: `moved_entry_stays:${sessionId}:${turn}`,
+  now: soon,
+});
+
+module.exports = { tellNotDone, tellNotKnown, tellEntryStays };

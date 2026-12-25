@@ -9,6 +9,7 @@ const { addMinutesToTime } = require('../utils/helpers');
 const { bookedMinutes } = require('../utils/sessionMeetDuration');
 const { ACTIVE_SESSION_STATUSES, hhmm } = require('../utils/sessionSlots');
 const { startsInPast, authOf } = require('../utils/pastStart');
+const { eventIdOf } = require('../utils/calendarEventId');
 const { emergencyContactFor } = require('../utils/emergencyContact');
 const { stillAs } = require('../utils/bookingGuard');
 const {
@@ -56,6 +57,7 @@ async function makeEvents(sessions, hold, { again = false } = {}) {
         endTime: addMinutesToTime(s.time, s.minutes),
         clientEmail: s.clientEmail,
         psychologistEmail: s.psychologist.email || null,
+        eventId: eventIdOf(s), // a repeat finds the first one
       }, userAuth);
       const link = realLink(made?.meetLink);
       const calendarLink = made?.eventLink || made?.calendarLink;

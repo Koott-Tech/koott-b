@@ -1,0 +1,15 @@
+{
+  "story": "Every booking, and a client's move, saves the work after it (7.3)",
+  "why": "The next session of a package, a payment that finds no held time, and a client's move lost their Meet link, calendar entry and messages when a program stopped. Without the change of the database all of it is still done, but for the next session of a package without a plan it is not saved. Bookings from before get nothing by themselves. The jobs of two versions never run together: the older one takes a move for a booking.",
+  "migrations": [
+    "0085_work_of_every_booking"
+  ],
+  "swap": "may run side by side",
+  "backIsSafe": false,
+  "backWhy": "The older version reads open work of a move as work of a booking. It can close it with nothing done, and it cannot finish the next session of a package. Before going back: stop the worker, and close the open lines of the kinds moved and next in session_work (finished_at, ended 'done'). Then look at each of those sessions by hand: its calendar entry, its link, and who was told.",
+  "decides": "the founder",
+  "after": [
+    "Move one test session as a client: one calendar entry at the new time, the old one gone, one email and one WhatsApp message each for client and therapist.",
+    "Book the next session of a test package, as a client and as staff: one entry, its link and its emails, each once."
+  ]
+}

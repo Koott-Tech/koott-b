@@ -1,9 +1,15 @@
 /**
- * The work left to do for a session after its booking: one line in session_work (migration 0076),
- * saved in the same write as the session. The API, the worker and a one-off `--run` may all come to
+ * The work left to do for a session after its booking or a client's move: lines in session_work
+ * (migration 0076), saved in the same write as the session. The API, the worker and a one-off `--run` may all come to
  * the same session; this module lets one of them work on it at a time, and keeps what was begun.
  *
- *   withWork(sessionId, fn)   runs fn(hold) while this program has the session's work. Answers
+ *   work                      { kind, turn, details }: what is saved. Kinds:
+ *                               booked   a booking with a payment of its own
+ *                               next     the next session of a package. details.package: its numbers for the email
+ *                               moved    a client's move (services/sessionMoveWork.js); turn: when, one line each
+ *                             details hold ids, times and numbers, never a name, address, text or link
+ *   withWork(sessionId, fn)   runs fn(holds) while this program has the session's work: a hold for each
+ *                             open line, the oldest first. Answers
  *                               { done: true, value }              what fn answered
  *                               { done: false, reason: 'busy' }    another program has it now
  *                               { done: false, reason }            'finished', or 'none': nothing was ever saved
@@ -13,6 +19,8 @@
  *   hold.begin(step)          notes that the step begins now, before it does. False: it is begun or done
  *   hold.note(step, state)    how it ended
  *   hold.end(ended)           the work is finished: 'done', 'cancelled', 'past' or 'gone'
+ *   unsaved(work)             the hold of work that a database without the migration could not save: how
+ *                             far it is, this program remembers
  *   openWork({ olderThanMs })   every open line, the one waiting longest first
  *   endOf(sessionId, ended)   closes the work of a session that nobody has to work on any more
  *
@@ -51,10 +59,14 @@ async function ask(fn, args) {
   return null;
 }
 
-/** The hold of a session whose work was not saved (migration 0076 is not there): nothing is noted. */
-const NOTHING_SAVED = Object.freeze({
-  line: { steps: {} }, check: async () => {}, begin: async () => true, note: async () => {}, end: async () => {},
-});
+function unsaved({ kind = 'booked', details = {} } = {}) {
+  const steps = {};
+  const note = async (step, state) => { steps[step] = state; return true; };
+  return {
+    line: { kind, details, steps, created_at: new Date().toISOString() },
+    check: async () => {}, begin: (step) => note(step, `${BEGUN}:${crypto.randomUUID()}`), note, end: async () => {},
+  };
+}
 
 function holdOf(line, worker) {
   const steps = { ...line.steps };
@@ -99,7 +111,7 @@ async function withWork(sessionId, fn) {
   if (!taken?.ok) return { done: false, reason: taken?.reason || 'none' };
 
   try {
-    const value = await fn(holdOf(taken.work[0], worker));
+    const value = await fn(taken.work.map((line) => holdOf(line, worker)));
     return { done: true, value };
   } finally {
     // Free at once for the next try. Should this fail, it is free when its time is over.
@@ -114,7 +126,7 @@ async function openWork({ olderThanMs = 0 } = {}) {
 }
 
 async function endOf(sessionId, ended) {
-  return withWork(sessionId, (hold) => hold.end(ended));
+  return withWork(sessionId, async (holds) => { for (const hold of holds) await hold.end(ended); });
 }
 
-module.exports = { withWork, openWork, endOf, isBegun, NOTHING_SAVED, LEASE_S };
+module.exports = { withWork, openWork, endOf, isBegun, unsaved, LEASE_S };

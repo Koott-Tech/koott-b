@@ -38,7 +38,6 @@ it('sees a write past the guard', () => {
 /** file: [what is written, why that is right] */
 const NAMED = {
   'controllers/adminController.js': [
-    ['sessions update fields', 'when emails and WhatsApp messages went out'],
     ['sessions update retryData', 'the meeting’s link after a guarded move, and only while the session is still so'],
   ],
   'controllers/assessmentBookingController.js': [

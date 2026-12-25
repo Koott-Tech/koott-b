@@ -19,7 +19,7 @@ const { recordRazorpayFee } = require('../utils/paymentChannel');
 const { getRazorpayConfig, verifyWebhookSignature } = require('../config/razorpay');
 const { getSlotLockByOrderId, updateSlotLockStatus } = require('../services/slotLockService');
 const { classifyFailedAttempt } = require('../utils/paymentAttempts');
-const { createSessionFromSlotLock, insertSessionRow, sessionOfPayment, recordPurchase, purchasedPackage, typeOfPaidSession } = require('../services/sessionCreationService');
+const { createSessionFromSlotLock, insertSessionRow, sessionOfPayment, recordPurchase, purchasedPackage, typeOfPaidSession, startWork } = require('../services/sessionCreationService');
 const { unpaidSessionOf, paidAtOf, reasonNotToBook, financeHasIt, FINANCE_DECIDES, forSession, leaveToStaff, isAssessmentPayment } = require('../utils/paidForStaff');
 const { getMeetEventDurationMinutes } = require('../utils/sessionMeetDuration');
 const { readPaymentWith0049 } = require('../utils/paidSessionFields');
@@ -1016,10 +1016,13 @@ const handleLegacyPaymentDirect = async (paymentRecord, paymentId, amount, paidA
     }
     sessionData.session_type = paymentRecord.session_type || await typeOfPaidSession(sessionData.package_id);
 
+    // What follows (Meet link, emails, WhatsApp) is saved with the session, as for any website booking
+    const work = { kind: 'booked' };
     const { data: session, error: sessionError } = await insertSessionRow(sessionData, {
       paidBy: paymentRecord,
       source: 'handleLegacyPaymentDirect',
       ignoreClientId: clientId,
+      work,
     });
 
     if (sessionError) {
@@ -1046,7 +1049,9 @@ const handleLegacyPaymentDirect = async (paymentRecord, paymentId, amount, paidA
 
     console.log('✅ Session created (legacy):', session.id);
 
-    return await finish(session.id, 'Payment processed and session created (legacy)');
+    const done = await finish(session.id, 'Payment processed and session created (legacy)');
+    startWork(session, work, { paymentRecord });
+    return done;
   } catch (error) {
     console.error('❌ Exception in handleLegacyPaymentDirect:', error);
     return {

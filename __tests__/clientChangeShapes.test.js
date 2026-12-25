@@ -22,8 +22,10 @@ jest.mock('../utils/sessionSlots', () => ({
   ...jest.requireActual('../utils/sessionSlots'),
   checkSlotBookable: (...args) => mockSlotCheck(...args),
 }));
-const stub = () => require('./support/fakeSupabase.cjs').stubModule();
-jest.mock('../utils/emailService', () => stub());
+const stub = (more) => require('./support/fakeSupabase.cjs').stubModule(more);
+jest.mock('../utils/emailService', () => stub({
+  sendRescheduleNotification: async (mail) => { for (const who of mail.sendOnly || []) if (await mail.begin(who)) await mail.ended(who, 'sent'); return true; },
+}));
 const mockMoved = jest.fn(async () => ({ success: true }));
 jest.mock('../utils/whatsapp', () => require('./support/fakeSupabase.cjs').stubModule({ sendRescheduleNotification: mockMoved }));
 jest.mock('../utils/meetLinkService', () => stub());

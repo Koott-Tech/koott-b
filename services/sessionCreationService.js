@@ -18,10 +18,14 @@ const { paidSessionFields, readPaymentWith0049 } = require('../utils/paidSession
 const meetLinkService = require('../utils/meetLinkService');
 const { bookedMinutes } = require('../utils/sessionMeetDuration');
 const { claimTime, minutesOf, PACKAGE_REFUNDED } = require('../utils/bookingGuard');
+const { removeMovedEntries } = require('../utils/calendarEntry');
 const { ACTIVE_SESSION_STATUSES } = require('../utils/sessionSlots');
 const { istWallTime } = require('../utils/istDate');
 const { eventIdOf } = require('../utils/calendarEventId');
-const { withWork, openWork, endOf, isBegun, NOTHING_SAVED, LEASE_S } = require('./sessionWork');
+const { withWork, openWork, endOf, isBegun, unsaved, LEASE_S } = require('./sessionWork');
+const moveWork = require('./sessionMoveWork');
+
+const { realLink } = moveWork;
 const { stopAsked } = require('../utils/shutdown');
 const emailService = require('../utils/emailService');
 const emailDownTask = require('./emailDownTask');
@@ -55,7 +59,7 @@ const {
  *     `place` { group, total }: also only while that purchase has a session left (code
  *     NO_PLACE) and its payment did not go back (code PACKAGE_REFUNDED). `record`: a session that already happened is noted without the guard;
  *   - `booked_by` (story 5.3): who booked it. The client, unless `bookedBy` says 'staff';
- *   - `work` (story 7.3): what follows the booking ({ kind: 'booked' }), saved with the session in one
+ *   - `work` (story 7.3): what follows the booking ({ kind, details }), saved with the session in one
  *     step, so that a stop loses none of it (services/sessionWork.js);
  *   - the retry without session_mode / session_place: a database before migration 0033 answers
  *     42703 for those columns, and the row is written again without them (only when the row has
@@ -542,6 +546,8 @@ const createSessionFromSlotLock = async (slotLock, { paidAt = null, razorpayPaym
  * request so the client sees "booked" at once.
  *
  * - Up to CONCURRENCY bookings at a time (one slow Google call doesn't hold the rest).
+ * - Bookings with a payment, the next session of a package, and a client's move
+ *   (services/sessionMoveWork.js) all come here.
  * - The work is a line in session_work, written with the session. One program at a time has it
  *   (services/sessionWork.js): this queue, the worker's sweeper or a one-off run.
  * - Nothing is made twice by a retry: the calendar event has an id of its own, each email is noted
@@ -555,17 +561,27 @@ class MeetLinkCreationQueue {
     this.queue = [];
     this.running = 0;
     this.inFlight = new Set(); // session ids queued or running on this server
+    this.again = new Map(); // session id -> the job that came meanwhile
+    this.wake = new Map(); // session id -> starts the next try of its job now
     this.maxRetries = 3;
     this.retryDelay = 5000; // 5 seconds
   }
 
   /**
    * Add job to queue
-   * @param {Object} jobData - Job data; `once`: a try that fails is not repeated here
+   * @param {Object} jobData - { session, work, slotLock, paymentRecord }; `once`: a try that fails is
+   *   not repeated here. `work`: what the caller saved with the session. One that comes while an earlier
+   *   job is at the same session runs right after it, and that one does not wait for its next try.
    */
   async enqueue(jobData) {
     const id = jobData?.session?.id;
-    if (id && this.inFlight.has(id)) return undefined; // already queued here
+    if (id && this.inFlight.has(id)) { // already queued here
+      if (jobData.work) {
+        this.again.set(id, jobData);
+        this.wake.get(id)?.();
+      }
+      return undefined;
+    }
     if (id) this.inFlight.add(id);
     return new Promise((resolve, reject) => {
       this.queue.push({
@@ -590,29 +606,39 @@ class MeetLinkCreationQueue {
     }
   }
 
+  release(id) {
+    this.inFlight.delete(id);
+    const next = this.again.get(id);
+    this.again.delete(id);
+    if (next) this.enqueue(next).catch(() => {});
+  }
+
   async runJob(job) {
     try {
       const outcome = await this.processJob(job);
-      if (job.session?.id) this.inFlight.delete(job.session.id);
+      this.release(job.session?.id);
       job.resolve(outcome);
     } catch (error) {
       if (error?.code === 'WORK_LOST') {
-        this.inFlight.delete(job.session?.id);
+        this.release(job.session?.id);
         job.resolve('busy');
       } else if (job.retries < this.maxRetries && !job.once && !stopAsked()) {
         job.retries++;
         console.log(`⚠️ After-booking work failed for session ${job.session?.id}, retrying (${job.retries}/${this.maxRetries}):`, error?.message || error);
-        setTimeout(() => { this.queue.push(job); this.processQueue(); }, this.retryDelay * job.retries);
+        const id = job.session?.id;
+        const go = () => { clearTimeout(timer); if (id) this.wake.delete(id); this.queue.push(job); this.processQueue(); };
+        const timer = setTimeout(go, this.retryDelay * job.retries);
+        if (id) this.wake.set(id, go);
       } else {
         // The emails wait for the link: this program sends them itself when that time is over, should
         // no sweeper run. After a stop the sweeper does.
         if (error?.holdUntil && !job.once && !stopAsked()) {
-          setTimeout(() => this.enqueue({ slotLock: job.slotLock, session: job.session, paymentRecord: job.paymentRecord })
+          setTimeout(() => this.enqueue({ slotLock: job.slotLock, session: job.session, paymentRecord: job.paymentRecord, work: job.work, unsaved: job.unsaved })
             .catch(() => {}), Math.max(error.holdUntil - Date.now(), 0) + 1000).unref?.();
         }
         // Left for the sweeper (its line in session_work is still open).
         console.error('❌ After-booking work failed; the sweeper will try again:', job.session?.id, error?.message || error);
-        if (job.session?.id) this.inFlight.delete(job.session.id);
+        this.release(job.session?.id);
         job.reject(error);
       }
     }
@@ -624,22 +650,68 @@ class MeetLinkCreationQueue {
    * @returns {Promise<string>} 'done', 'finished' (by somebody else) or 'busy' (somebody else has it)
    */
   async processJob(job) {
-    const out = await withWork(job.session.id, (hold) => this.doWork(job, hold));
+    const out = await withWork(job.session.id, (holds) => this.doAll(job, holds));
     if (out.done) return 'done';
     if (out.reason !== 'none') return out.reason;
-    // Booked on a database without migration 0076.
-    await this.doWork(job, NOTHING_SAVED);
+    // Booked on a database without the migration (0076; 0085 for the next session of a package without a plan).
+    job.unsaved ||= unsaved(job.work);
+    await this.doAll(job, [job.unsaved]);
     return 'done';
   }
 
+  /**
+   * All open work of one session. The calendar entry of a move comes first, so that a booking's messages
+   * carry the link at the new time; the messages of the move come last. One that fails leaves the others
+   * their turn; what waits for a Meet link waits together.
+   */
+  async doAll(job, holds) {
+    const moves = holds.filter((h) => h.line.kind === 'moved');
+    const { id } = job.session;
+    let failed = null;
+    const each = async (work) => {
+      try { await work(); return true; } catch (error) {
+        if (error?.code === 'WORK_LOST') throw error;
+        failed ||= error;
+        return false;
+      }
+    };
+    // Failed without a word from Google: nobody hears of the new time before the next try
+    const stuck = new Set();
+    for (const move of moves) if (!(await each(() => moveWork.makeEntry(move, id, holdMail)))) stuck.add(move);
+    const seen = new Set();
+    for (const move of moves) await each(() => moveWork.dropOld(move, id, seen, moves));
+    const waits = moves.find((move) => move.waits)?.waits;
+    if (waits) throw waits;
+    for (const booking of holds.filter((h) => h.line.kind !== 'moved')) await each(() => this.doWork(job, booking));
+    for (const move of moves) if (!stuck.has(move)) await each(() => moveWork.tell(move, id, moves));
+    if (failed) throw failed;
+  }
+
+  /** The payment of a 'booked' line. Its own booking may have stopped before it was written on it. */
+  async paymentFor(job, hold) {
+    if (!job.paymentRecord && job.session.payment_id) {
+      const { data, error } = await supabaseAdmin
+        .from('payments').select('id, amount, package_id, transaction_id, razorpay_params, session_id, status').eq('id', job.session.payment_id).maybeSingle();
+      if (error) throw error;
+      if (data && !data.session_id) await linkPayment(job.session, data, hold.line.details);
+      job.paymentRecord = data;
+    }
+    if (!job.paymentRecord) throw new Error('The payment of this booking is missing');
+    return job.paymentRecord;
+  }
+
   async doWork(job, hold) {
-    const { session, paymentRecord } = job;
+    const { session } = job;
+    const isNext = hold.line.kind === 'next'; // of a package: paid long ago
+    const details = hold.line.details || {};
+    const nextPrice = details.by === 'staff' ? 0 : null;
+    const paymentRecord = isNext ? {} : await this.paymentFor(job, hold);
 
     // What is already done for this booking (a retry or the sweeper may be here again), and when and
     // with whom it is now.
     const { data: state, error: stateError } = await supabaseAdmin
       .from('sessions')
-      .select('status, client_id, psychologist_id, scheduled_date, scheduled_time, google_meet_link, google_calendar_event_id, email_sent_at, email_error, whatsapp_sent_at, whatsapp_error, notified_at')
+      .select('status, client_id, psychologist_id, scheduled_date, scheduled_time, session_type, package_id, package_group_id, package_session_number, duration_minutes, google_meet_link, google_calendar_event_id, email_sent_at, email_error, whatsapp_sent_at, whatsapp_error, notified_at')
       .eq('id', session.id)
       .maybeSingle();
     if (stateError) throw stateError;
@@ -647,8 +719,12 @@ class MeetLinkCreationQueue {
     if (state.notified_at) return hold.end('done'); // finished earlier
     if (OVER.includes(String(state.status || '').toLowerCase())) {
       await markSession(session.id, { notified_at: new Date().toISOString() });
+      // An entry that was made and not saved: the cancellation knew nothing of it
+      if (hold.line.tries > 1 && state.scheduled_date) await removeMovedEntries({ ...state, id: session.id }, [eventIdOf({ ...state, id: session.id })]);
       return hold.end('cancelled');
     }
+    if (isNext) await countInPurchase(session.id, state, details);
+    state.google_meet_link = realLink(state.google_meet_link);
     const { client_id, psychologist_id, scheduled_date, scheduled_time } = state;
     const slotLock = { ...job.slotLock, client_id, psychologist_id, scheduled_date, scheduled_time };
     const start = istWallTime(scheduled_date, scheduled_time);
@@ -713,8 +789,8 @@ class MeetLinkCreationQueue {
     }
 
     // Fetch package details if this is a package session
-    let packageInfo = null;
-    let meetDurationMinutes = bookedMinutes({ sessionType: session.session_type, durationMinutes: session.duration_minutes });
+    let packageInfo = details.package || null;
+    let meetDurationMinutes = isNext ? await minutesOf(state) : bookedMinutes({ sessionType: session.session_type, durationMinutes: session.duration_minutes });
     if (paymentRecord.package_id && paymentRecord.package_id !== 'null' && paymentRecord.package_id !== 'undefined' && paymentRecord.package_id !== 'individual') {
       try {
         const { data: packageData, error: packageError } = await supabaseAdmin
@@ -779,7 +855,8 @@ class MeetLinkCreationQueue {
         clientName,
         psychologistName,
         clientPhone: clientDetails.phone_number,
-        emergencyContact: session.emergency_contact || clientDetails.emergency_contact, // a website booking: the one the client gave
+        // A booking of the client's: the one they gave
+        emergencyContact: session.emergency_contact || (details.by === 'staff' ? null : clientDetails.emergency_contact),
       }),
       startDate: slotLock.scheduled_date,
       startTime: slotLock.scheduled_time,
@@ -821,7 +898,8 @@ class MeetLinkCreationQueue {
             google_meet_link: meetResult.meetLink,
             google_meet_join_url: meetResult.meetLink,
             google_meet_start_url: meetResult.meetLink,
-            google_calendar_event_id: meetResult.eventId || null
+            google_calendar_event_id: meetResult.eventId || null,
+            ...(isNext && meetResult.eventLink ? { google_calendar_link: meetResult.eventLink } : {})
           })
           .eq('id', session.id)
           .eq('psychologist_id', psychologist_id).eq('scheduled_date', scheduled_date).eq('scheduled_time', scheduled_time)
@@ -872,18 +950,16 @@ class MeetLinkCreationQueue {
       }
     }
 
-    // No message goes out without the link while it can still be made. After HOLD_MAIL_MS, or an hour
-    // before the session, a client who paid hears by email that the booking stands; WhatsApp, which
-    // carries the link, goes on waiting.
-    const holdUntil = Math.min(Date.parse(hold.line.created_at) + HOLD_MAIL_MS, start.getTime() - SOON_MS);
-    if (linkMayCome && Date.now() < holdUntil) {
+    // The emails wait for the link (holdMail). WhatsApp, which carries it, goes on waiting after that.
+    const waits = holdMail(hold, state, linkMayCome);
+    if (waits) {
       await markSession(session.id, { whatsapp_error: WAITING, ...(owed.length ? { email_error: marksOf(copies, state).email_error } : {}) });
-      throw Object.assign(new Error('No Meet link yet (Google Calendar)'), { holdUntil });
+      throw waits;
     }
 
     // Generate receipt before sending emails (only needed for the emails)
     let receiptResult = null;
-    if (owed.length) try {
+    if (owed.length && !isNext) try {
       const { generateAndStoreReceipt } = require('./receiptService');
       
       // Fetch full payment record with transaction_id and package_id
@@ -937,8 +1013,9 @@ class MeetLinkCreationQueue {
         googleMeetLink: meetLink,
         googleCalendarEventId: meetEventId,
         sessionId: session.id,
-        price: paymentRecord.amount,
-        amount: paymentRecord.amount,
+        // The next session of a package costs nothing now: the staff copy says '₹0' when staff booked it, else '—'
+        price: isNext ? nextPrice : paymentRecord.amount,
+        amount: isNext ? nextPrice : paymentRecord.amount,
         status: session.status || 'booked',
         psychologistId: slotLock.psychologist_id,
         clientId: slotLock.client_id,
@@ -1051,7 +1128,55 @@ class MeetLinkCreationQueue {
 /** All is done: the session says so, and then its work is closed. */
 async function finishWork(sessionId, hold) {
   if (!(await markSession(sessionId, { notified_at: new Date().toISOString() }))) throw new Error('The session could not be marked');
+  // One that starts soon: its reminder now. It notes by itself what it sent; the hourly job has the others.
+  if (hold.line.details?.soon) {
+    try { Promise.resolve(require('./sessionReminderService').checkAndSendReminderForSessionId(sessionId)).catch(() => {}); } catch { /* a reminder is not the booking */ }
+  }
   return hold.end('done');
+}
+
+/**
+ * Writes the session on its payment when the program that booked it stopped before that; the purchase
+ * of a package first (as finishPaidBooking does). `paid`: Razorpay's id of the payment, from the work.
+ * A purchase that cannot be written is left to booking-recovery, which asks a person in the end.
+ */
+async function linkPayment(session, payment, { paid } = {}) {
+  if (payment.status === 'refunded') return;
+  const packageId = purchasedPackage(payment);
+  if (payment.status !== 'success') {
+    if (!paid) return; // nobody said that it is paid
+    const { error } = await supabaseAdmin.from('payments')
+      .update({ status: 'success', razorpay_payment_id: paid, completed_at: new Date().toISOString() }).eq('id', payment.id).neq('status', 'refunded');
+    if (error) throw error;
+    await require('../utils/paymentChannel').recordRazorpayFee(payment.id); // never throws
+  }
+  if (packageId && !(await recordPurchase({ clientId: session.client_id, psychologistId: session.psychologist_id, packageId, sessionId: session.id }))) return;
+  const { error } = await supabaseAdmin.from('payments').update({ session_id: session.id }).eq('id', payment.id).is('session_id', null);
+  if (error) throw error;
+}
+
+/**
+ * The next session of a package has its number, and the purchase one session less, also when the
+ * program stopped before it wrote them. Safe to run again.
+ */
+async function countInPurchase(sessionId, { package_group_id: id, package_session_number: number }, { package: numbers }) {
+  if (!id || !numbers) return;
+  if (!number) {
+    const put = await require('./packageService').assignSessionToPurchase(sessionId, { id, session_count: numbers.totalSessions });
+    if (!put.ok) throw put.error;
+  }
+  const { error } = await supabaseAdmin.from('client_packages').update({ remaining_sessions: numbers.remainingSessions, updated_at: new Date().toISOString() })
+    .eq('id', id).gt('remaining_sessions', numbers.remainingSessions);
+  if (error) throw error;
+}
+
+/**
+ * No message goes out without the link while it can still be made: → what is thrown until then, or null.
+ * After HOLD_MAIL_MS, or an hour before the session, people hear by email that the booking stands.
+ */
+function holdMail(hold, session, linkMayCome) {
+  const holdUntil = Math.min(Date.parse(hold.line.created_at) + HOLD_MAIL_MS, istWallTime(session.scheduled_date, session.scheduled_time).getTime() - SOON_MS);
+  return linkMayCome && Date.now() < holdUntil ? Object.assign(new Error('No Meet link yet (Google Calendar)'), { holdUntil }) : null;
 }
 
 /**
@@ -1115,6 +1240,14 @@ const enqueueMeetLinkCreation = ({ slotLock, session, paymentRecord }) => {
   return meetLinkQueue.enqueue({ slotLock, session, paymentRecord });
 };
 
+/**
+ * Starts, after the answer, the work that was saved with this session. Never throws and is not waited
+ * for: what fails here is the sweeper's.
+ */
+const startWork = (session, work, more = {}) => {
+  meetLinkQueue.enqueue({ ...more, session, work }).catch(() => {});
+};
+
 /** A booking younger than this is still with the program that booked it. */
 const LEAVE_MS = 60 * 1000;
 /** How long one run takes up bookings. `node worker.js --run` has 10 minutes for everything. */
@@ -1169,12 +1302,7 @@ async function finishOne(sessionId) {
     const out = await endOf(sessionId, 'gone');
     return out.done ? 'done' : out.reason;
   }
-  const { data: paymentRecord, error: paymentError } = await supabaseAdmin
-    .from('payments').select('id, amount, package_id, transaction_id, razorpay_params').eq('id', s.payment_id).maybeSingle();
-  if (paymentError) throw paymentError;
-  if (!paymentRecord) throw new Error('The payment of this booking is missing');
-  const slotLock = { id: `sweep:${s.id}`, client_id: s.client_id, psychologist_id: s.psychologist_id, scheduled_date: s.scheduled_date, scheduled_time: s.scheduled_time };
-  return (await meetLinkQueue.enqueue({ slotLock, session: s, paymentRecord, once: true })) || 'busy';
+  return (await meetLinkQueue.enqueue({ session: s, once: true })) || 'busy';
 }
 
 module.exports = {
@@ -1185,5 +1313,6 @@ module.exports = {
   recordPurchase,
   purchasedPackage,
   typeOfPaidSession,
-  enqueueMeetLinkCreation
+  enqueueMeetLinkCreation,
+  startWork
 };

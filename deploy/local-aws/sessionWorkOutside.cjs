@@ -1,12 +1,13 @@
 /**
- * Preloaded (`node -r`) into every koott-b process that sessionWorkProof.js starts, and nowhere else.
- * Google's library and the mail library are played here and hand what they get to the proof's own
+ * Preloaded (`node -r`) into every koott-b process that sessionWorkProof.js and sessionWorkPaths.js start,
+ * and nowhere else. Razorpay's library only gives order numbers. Google's and the mail library are played here and hand what they get to the proof's own
  * server (OUTSIDE_PORT), Interakt's https connection goes to INTERAKT_PORT, and anything else than
  * this machine is refused. koott-b's own code is as it is.
  *
  * The process can be killed at one of its requests to the database: { at: 3, when: 'after' } is after
  * the third, counted from the first one to `from`, when its answer is in and koott-b has not seen it.
  */
+const crypto = require('crypto');
 const https = require('https');
 const Module = require('module');
 const net = require('net');
@@ -36,6 +37,7 @@ const google = {
   calendar: ({ auth }) => ({ events: {
     insert: async (p) => ({ data: await outside('google/insert', { account: auth.who, event: p.requestBody || p.resource }) }),
     get: async (p) => ({ data: await outside('google/get', { account: auth.who, id: p.eventId }) }),
+    patch: async (p) => ({ data: await outside('google/patch', { account: auth.who, id: p.eventId, event: p.requestBody }) }),
     delete: async (p) => ({ data: await outside('google/delete', { account: auth.who, id: p.eventId }) }),
   } }),
 };
@@ -51,10 +53,16 @@ const nodemailer = {
     },
   }),
 };
+class Razorpay {
+  constructor() {
+    this.orders = { create: async (o) => ({ id: `order_${crypto.randomBytes(7).toString('hex')}`, amount: o.amount, currency: 'INR', status: 'created' }) };
+  }
+}
 const load = Module._load;
 Module._load = function stand(request, ...rest) {
   if (request === 'googleapis') return { google };
   if (request === 'nodemailer') return nodemailer;
+  if (request === 'razorpay') return Razorpay;
   return load.call(this, request, ...rest);
 };
 

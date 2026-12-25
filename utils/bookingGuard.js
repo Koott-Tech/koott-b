@@ -8,7 +8,7 @@
  * between two clients in one program, and between the API and the worker.
  *
  *   claimTime({ psychologistId, date, time, minutes, ignore, write, work })
- *     work: what follows this session, saved in the same step (0076; services/sessionWork.js)
+ *     work: what follows this session, saved in the same step (0076, 0085; services/sessionWork.js)
  *     → { ok: true, row }                        written
  *     → { ok: false, conflicts: [busy entry] }   the time is taken, nothing written
  *     → { ok: false, reason }                    'no_place' (its package has no session left) or
@@ -19,7 +19,7 @@
  *                                                'package_changed' (0079: read the package again)
  *   Throws when the times cannot be read or written: never "free" by mistake.
  *
- *   moveSession(session, patch, { ignore, was, minutes })   claimTime for a session that is there already
+ *   moveSession(session, patch, { ignore, was, minutes, work })   claimTime for a session that is there already
  *   moveAssessment(assessment, patch)            the same for an assessment
  *   minutesOf(row)                               its booked length (utils/sessionMeetDuration.js)
  *
@@ -74,11 +74,10 @@ async function claimTime({ psychologistId, date, time, minutes, ignore = () => f
       p_write: write,
     };
     // The next session of a package without a plan puts that package in order in the same step (0079).
-    // It saves no work yet: nothing asks for both.
     const claim = write.numbers ? 'claim_next_session' : 'claim_therapist_time';
     let { data, error } = await supabaseAdmin.rpc(claim, work ? { ...args, p_work: work } : args);
     if (work && error?.code === 'PGRST202') {
-      console.warn('[bookingGuard] the work after this booking is not saved: run migration 0076');
+      console.warn('[bookingGuard] the work after this booking is not saved: run migrations 0076 and 0085');
       ({ data, error } = await supabaseAdmin.rpc(claim, args));
     }
     if (isTwin(error, write)) return { ok: false, conflicts: [twin({ date, time, minutes })] };
@@ -172,7 +171,7 @@ async function keepNotesPrivate(sessionId) {
   throw new Error('private notes not marked: the session keeps changing');
 }
 
-async function moveSession(session, patch, { ignore = () => false, was = {}, minutes = null } = {}) {
+async function moveSession(session, patch, { ignore = () => false, was = {}, minutes = null, work = null } = {}) {
   const texts = await withTexts(session, patch, { ...wasOf(session), ...was });
   if (texts.reason) return texts;
   const next = { ...session, ...patch };
@@ -184,6 +183,7 @@ async function moveSession(session, patch, { ignore = () => false, was = {}, min
     minutes: length,
     ignore: (b) => b.id === session.id || ignore(b),
     write: { table: 'sessions', id: session.id, row, was: texts.was },
+    work,
   }));
   if (out.ok) await freed(session, out.row);
   return out;

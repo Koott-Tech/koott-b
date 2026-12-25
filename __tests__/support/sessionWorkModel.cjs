@@ -1,29 +1,32 @@
 /**
- * The functions of 0076_session_work.sql over in-memory tables, for both test databases. They follow
- * the SQL; the SQL itself is proved on Postgres (deploy/local-aws/sessionWorkProof.js).
+ * The functions of 0076_session_work.sql, and claim_next_session of 0085, over in-memory tables, for both
+ * test databases. They follow the SQL; the SQL itself is proved on Postgres
+ * (deploy/local-aws/sessionWorkProof.js, sessionWorkPaths.js).
  */
 const crypto = require('crypto');
 
 const clone = (v) => JSON.parse(JSON.stringify(v));
 
-/** `claim`: claim_therapist_time as 0063 has it. */
-function sessionWork({ table, claim }) {
+/** `claim`: claim_therapist_time as 0063 has it; `next`: claim_next_session as 0079 has it. */
+function sessionWork({ table, claim, next }) {
   const open = (session) => table('session_work').filter((w) => w.session_id === session && !w.finished_at);
   const until = (seconds) => new Date(Date.now() + seconds * 1000).toISOString();
+  const withLine = (fn) => (a) => {
+    const out = fn(a);
+    if (!a.p_work || !out.ok) return out;
+    const { kind, turn, details } = a.p_work;
+    const name = [kind, out.row.id, turn].filter((v) => v != null).join(':');
+    if (!table('session_work').some((w) => w.name === name)) {
+      table('session_work').push({
+        id: crypto.randomUUID(), session_id: out.row.id, kind, name, details: clone(details || {}), steps: {}, tries: 0, work_by: null, work_until: null,
+        tried_at: null, created_at: new Date().toISOString(), finished_at: null, ended: null,
+      });
+    }
+    return out;
+  };
   return {
-    claim_therapist_time: (a) => {
-      const out = claim(a);
-      if (!a.p_work || !out.ok) return out;
-      const { kind, turn, details } = a.p_work;
-      const name = [kind, out.row.id, turn].filter((v) => v != null).join(':');
-      if (!table('session_work').some((w) => w.name === name)) {
-        table('session_work').push({
-          id: crypto.randomUUID(), session_id: out.row.id, kind, name, details: clone(details || {}), steps: {}, tries: 0, work_by: null, work_until: null,
-          tried_at: null, created_at: new Date().toISOString(), finished_at: null, ended: null,
-        });
-      }
-      return out;
-    },
+    claim_therapist_time: withLine(claim),
+    ...(next && { claim_next_session: withLine(next) }),
     take_session_work: (a) => {
       const lines = open(a.p_session);
       if (lines.some((w) => w.work_by && w.work_by !== a.p_worker && Date.parse(w.work_until) > Date.now())) return { ok: false, reason: 'busy' };

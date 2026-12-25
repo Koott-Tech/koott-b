@@ -265,3 +265,48 @@ it('an assessment moved to another therapist, then moved again: the entry names 
   expect([...mockCalendars.values()]).toEqual([expect.objectContaining({ description: 'Assessment session for Meera Test with Bina Test.', start: expect.objectContaining({ dateTime: `${DAY}T17:00:00+05:30` }) })]);
   expect(tasks()).toEqual([]);
 });
+
+describe('a client\'s move keeps its link: the entry goes along', () => {
+  const { moveSessionEntry } = require('../utils/calendarEntry');
+  const FROM = [{ scheduled_date: DAY, scheduled_time: '10:00', psychologist_id: IDS.therapist }];
+  const own = () => eventIdOf(fake.rows('sessions')[0]);
+  const go = () => moveSessionEntry(fake.rows('sessions')[0], FROM);
+  const starts = (key) => mockCalendars.get(key)?.start.dateTime;
+  beforeEach(() => Object.assign(fake.table('sessions')[0], { scheduled_date: NEW, scheduled_time: '15:00:00', status: 'rescheduled' }));
+
+  it.each(['own', 'company'])('on the account %s: moved, same link, nobody gets a message; asked again, nothing', async (account) => {
+    put(account, entry());
+    if (account === 'company') put('own', entry({ organizer: { email: 'company@e2e.test' } })); // the therapist's copy
+    expect([await go(), await go()]).toEqual(['moved', 'moved']);
+    expect(mockCalendars.get(`${account}|old1`)).toMatchObject({ hangoutLink: 'https://meet.example.test/a', start: { dateTime: `${NEW}T15:00:00+05:30` } });
+    expect(mockAsked).toEqual([['patch', 'none']]);
+  });
+
+  it('the one made for the new time meanwhile goes first', async () => {
+    put('own', entry());
+    put('own', entry({ id: own(), start: { dateTime: `${NEW}T15:00:00+05:30` }, end: { dateTime: `${NEW}T15:50:00+05:30` }, hangoutLink: 'https://meet.example.test/b' }));
+    expect(await go()).toBe('moved');
+    expect([...mockCalendars.keys()]).toEqual(['own|old1']);
+  });
+
+  it.each([
+    ['the therapist changed it', () => put('own', entry({ description: 'Mine' })), 'changed'],
+    ['it is at a time koott-b does not know', () => put('own', entry({ start: { dateTime: `${DAY}T09:00:00+05:30` } })), 'changed'],
+    ['it is gone', () => {}, 'changed'],
+    ['another booking has it', () => { put('own', entry()); fake.table('sessions').push({ ...fake.rows('sessions')[0], id: id(8) }); }, 'changed'],
+    ['Google gives no answer', () => { put('own', entry()); mockSilent = true; }, 'no answer'],
+  ])('%s: it stays as it is', async (_what, happens, how) => {
+    happens();
+    const before = JSON.stringify([...mockCalendars]);
+    expect(await go()).toBe(how);
+    expect([JSON.stringify([...mockCalendars]), mockAsked]).toEqual([before, []]);
+  });
+
+  it('the session was changed at the last moment: the entry stays', async () => {
+    put('own', entry());
+    const seen = fake.rows('sessions')[0];
+    fake.table('sessions')[0].scheduled_time = '17:00:00';
+    expect(await moveSessionEntry(seen, FROM)).toBe('no answer');
+    expect(starts('own|old1')).toBe(`${DAY}T10:00:00+05:30`);
+  });
+});

@@ -199,8 +199,7 @@ describe('paid online bookings', () => {
     seed({ payments: fake.rows('payments') }); // a legacy order: no slot lock
     expect((await sendWebhook(400000)).status).toBe(200);
     expect(insertedRows()).toMatchSnapshot();
-    await journey.settle();
-    expect(told()).toEqual([]); // the booking job tells them
+    await expectTold();
   });
 
   it('the success handler\'s own insert (handlePaymentSuccess), after the slot-lock insert fails', async () => {

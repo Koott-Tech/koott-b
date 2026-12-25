@@ -9,7 +9,6 @@
  * what they get: nothing can reach anybody. The servers are its own (koott-session-work-…, ownRun.js),
  * removed at the end, pass or fail, so it can run beside another proof. Exit 0 when all pass.
  */
-const http = require('http');
 const path = require('path');
 const { fork, spawn } = require('child_process');
 
@@ -51,54 +50,7 @@ async function until(fn, what, seconds = 30) {
   throw new Error(`waited ${seconds} s for ${what}`);
 }
 
-// ── What is outside. Every booking has a client of its own, so its number is in all that goes out ──
-const got = new Map(); // number -> { events, mails, whatsapps }
-const of = (n) => { if (!got.has(n)) got.set(n, { events: [], mails: [], whatsapps: [] }); return got.get(n); };
-const numberIn = (text) => Number(/Meera(\d+)x/.exec(text)?.[1] || 0);
-const calendars = new Map(); // `account|id` -> event
-let slowMs = 0;
-let onGot = null; // (kind, number, how many of that kind) => true: no answer
-let made = 0;
-async function took(kind, n) {
-  const list = of(n)[kind];
-  if (onGot?.(kind, n, list.length)) return true;
-  await sleep(slowMs);
-  return false;
-}
-const reading = (fn) => http.createServer((req, res) => {
-  let body = '';
-  req.on('data', (d) => { body += d; });
-  req.on('end', () => fn(req, res, JSON.parse(body)));
-});
-const world = reading(async (req, res, b) => {
-  const say = (status, data) => res.writeHead(status).end(JSON.stringify(data));
-  if (req.url === '/mail') {
-    const n = numberIn(b.subject + b.text);
-    of(n).mails.push(b.to);
-    if (!(await took('mails', n))) say(200, {});
-    return;
-  }
-  const key = `${b.account}|${b.id || b.event.id}`;
-  if (req.url === '/google/insert') {
-    if (calendars.has(key)) { say(409, {}); return; }
-    made += 1;
-    const event = { ...b.event, status: 'confirmed', hangoutLink: `https://meet.example.test/${made}` };
-    calendars.set(key, event);
-    const n = numberIn(JSON.stringify(event));
-    of(n).events.push(event);
-    if (!(await took('events', n))) say(200, event);
-    return;
-  }
-  const event = calendars.get(key);
-  if (event && req.url === '/google/delete') event.status = 'cancelled';
-  say(event ? 200 : 404, event || {});
-});
-const interakt = reading(async (req, res, b) => {
-  const n = numberIn(JSON.stringify(b));
-  of(n).whatsapps.push(b.template.name);
-  if (!(await took('whatsapps', n))) res.writeHead(200).end(JSON.stringify({ result: true, id: 'm' }));
-});
-const listen = (server) => new Promise((r) => { server.listen(0, '127.0.0.1', () => r(server.address().port)); });
+const { got, of, outside, world, interakt, listen, counts } = require('./sessionWorkWorld').make();
 
 // ── Processes ────────────────────────────────────────────────────────────────────────────────────
 const running = new Set();
@@ -156,7 +108,6 @@ async function prove(s, db) {
   const done = async (n) => (await sessionOf(n))?.ended === 'done';
   /** What a stopped program held is free, and what is open is old enough for the sweeper. */
   const later = () => q("update session_work set work_until = least(work_until, now()), created_at = created_at - interval '2 minutes' where finished_at is null");
-  const counts = (n) => { const g = of(n); return [g.events.filter((e) => e.status !== 'cancelled').length, g.mails.length, g.whatsapps.length]; };
   const ALL = [1, 3, 2]; // one event; client, therapist, staff; client, therapist
 
   const [a, b] = [await koott(), await koott()];
@@ -170,7 +121,7 @@ async function prove(s, db) {
   is(counts(plain.n), ALL, `a booking without a stop: 1 event, 3 emails, 2 WhatsApp messages; ${steps} requests to the database`);
 
   // ── Two at once, in both orders ──────────────────────────────────────────────────────────────
-  slowMs = 700;
+  outside.slowMs = 700;
   for (const [first, second] of [['the scheduled run', '--run'], ['--run', 'the scheduled run']]) {
     const some = [];
     for (let i = 0; i < 4; i += 1) some.push(await order());
@@ -193,7 +144,7 @@ async function prove(s, db) {
   check(met.every((r) => r.success), 'the API is at a booking, two sweepers start on it', met);
   const metCounts = counts(both.n);
   check(metCounts[0] === 1 && metCounts[1] <= 3 && metCounts[2] === 2, `  its claim taken away on top: ${metCounts.join(', ')}, nothing twice`, metCounts);
-  slowMs = 0;
+  outside.slowMs = 0;
 
   // ── Killed at every request to the database, before it and after it ──────────────────────────
   const cases = [];
@@ -201,7 +152,7 @@ async function prove(s, db) {
   // … and while each thing outside had what it was given, its answer not yet back.
   for (const [kind, times] of [['events', 1], ['mails', 3], ['whatsapps', 2]]) for (let nth = 1; nth <= times; nth += 1) for (let both2 = 0; both2 < 2; both2 += 1) cases.push({ kind, nth, what: `${kind} ${nth} taken, no answer yet` });
   const waiting = new Map();
-  onGot = (kind, n, nth) => {
+  outside.onGot = (kind, n, nth) => {
     const c = waiting.get(n);
     if (!c || c.kind !== kind || c.nth !== nth) return false;
     waiting.delete(n);
@@ -222,7 +173,7 @@ async function prove(s, db) {
     }
   };
   await Promise.all([lane(), lane(), lane()]);
-  onGot = null;
+  outside.onGot = null;
   await later();
   const swept = await Promise.all([a.do('sweep'), b.do('sweep'), a.do('sweep')]);
   check(swept.every((r) => r.success), `${cases.length} bookings, each one's program killed at another moment; three sweepers at once finish them`, swept);
@@ -247,19 +198,19 @@ async function prove(s, db) {
   }
   is(wrong, [], '  each has 1 event with its link, no message twice, and one that is missing is noted as not known');
   Object.entries(table).forEach(([kind, times]) => console.log(`       ${String(times).padStart(3)} × ${kind}`));
-  const again = made + [...got.values()].reduce((sum, g) => sum + g.mails.length + g.whatsapps.length, 0);
+  const again = outside.made + [...got.values()].reduce((sum, g) => sum + g.mails.length + g.whatsapps.length, 0);
   await q("update session_work set created_at = now() - interval '1 hour'");
-  is([await runSweeper().ended, made + [...got.values()].reduce((sum, g) => sum + g.mails.length + g.whatsapps.length, 0) - again], [0, 0], '  one more run makes and sends nothing');
+  is([await runSweeper().ended, outside.made + [...got.values()].reduce((sum, g) => sum + g.mails.length + g.whatsapps.length, 0) - again], [0, 0], '  one more run makes and sends nothing');
 
   // ── A release: ten bookings, the API and the worker stopped, nothing helped along ─────────────
-  slowMs = 1500;
+  outside.slowMs = 1500;
   const ten = [];
   for (let i = 0; i < 10; i += 1) ten.push(await order());
   await Promise.all(ten.map((o) => a.do('book', o.lock)));
   await until(() => ten.some((o) => of(o.n).mails.length), 'their first email');
   a.kill();
   await sleep(500);
-  slowMs = 100;
+  outside.slowMs = 100;
   const start = Date.now();
   await q("update session_work set created_at = created_at - interval '1 minute' where finished_at is null");
   const job = runSweeper();
@@ -270,7 +221,7 @@ async function prove(s, db) {
   check(ten.every((o) => { const [e, m, w] = counts(o.n); return e === 1 && m >= 2 && m <= 3 && w === 2; }), '  each 1 event, 2 WhatsApp messages and 3 emails, or 2 and one not known', ten.map((o) => counts(o.n)));
 
   // ── --run told to stop ───────────────────────────────────────────────────────────────────────
-  slowMs = 1000;
+  outside.slowMs = 1000;
   const eight = [];
   for (let i = 0; i < 8; i += 1) eight.push(await order());
   for (const o of eight) { const p = await koott(); await p.do('stop', { from: 'rpc/claim_therapist_time', at: 1, when: 'after' }); p.do('book', o.lock); await p.ended; }
@@ -282,7 +233,7 @@ async function prove(s, db) {
   const half = await Promise.all(eight.map((o) => done(o.n)));
   const cut = eight.filter((o, i) => !half[i] && counts(o.n).join() !== '0,0,0');
   check(stoppedWith === 1 && half.filter(Boolean).length === 3 && !cut.length, 'told to stop at 8 bookings, --run finishes the 3 it is at, begins no other, and exits 1 because work is left', [stoppedWith, half, cut.map((o) => counts(o.n))]);
-  slowMs = 0;
+  outside.slowMs = 0;
   is([await runSweeper().ended, eight.map((o) => counts(o.n))], [0, eight.map(() => ALL)], '  the next run does the other 5: each 1, 3, 2');
 
   // ── Two hold it at once in the database ──────────────────────────────────────────────────────

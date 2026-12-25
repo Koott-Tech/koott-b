@@ -340,12 +340,12 @@ describe('the API tries again after another program was at it', () => {
   };
 
   it('that one sent the client\'s email: it is not sent a second time', async () => {
-    await apiThen(async (hold) => { await hold.begin('email:client'); await hold.note('email:client', 'sent'); });
+    await apiThen(async ([hold]) => { await hold.begin('email:client'); await hold.note('email:client', 'sent'); });
     expect([sent, work().ended]).toEqual([[], 'done']);
   });
 
   it('that one stopped while it was sending it: not known, and not sent again', async () => {
-    await apiThen(async (hold) => { await hold.begin('email:client'); });
+    await apiThen(async ([hold]) => { await hold.begin('email:client'); });
     expect([sent, work().steps['email:client']]).toEqual([[], 'may have arrived']);
     expect(fake.rows('tasks').map((t) => t.auto_key)).toContain(`booking_email_not_known:${id(1)}:client`);
   });

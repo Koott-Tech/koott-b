@@ -7,8 +7,10 @@
 jest.mock('../config/supabase', () => require('./support/fakeSupabase.cjs').mockModule());
 const mockRzp = { orders: { create: jest.fn(), fetchPayments: jest.fn() }, payments: { fetch: jest.fn(), refund: jest.fn(), fetchMultipleRefund: jest.fn(async () => ({ items: [] })) } };
 jest.mock('razorpay', () => jest.fn(() => mockRzp));
-const stub = () => require('./support/fakeSupabase.cjs').stubModule();
-jest.mock('../utils/emailService', () => stub());
+const stub = (more) => require('./support/fakeSupabase.cjs').stubModule(more);
+jest.mock('../utils/emailService', () => stub({
+  sendRescheduleNotification: async (mail) => { for (const who of mail.sendOnly || []) if (await mail.begin(who)) await mail.ended(who, 'sent'); return true; },
+}));
 jest.mock('../utils/whatsapp', () => stub());
 jest.mock('../utils/meetLinkService', () => stub());
 jest.mock('../utils/userInteractionLogger', () => stub());
@@ -385,7 +387,7 @@ describe('a client’s move leaves one calendar event (story 7.3)', () => {
     google.deleteCalendarEvent.mockImplementation(async () => { expect(session(S1).google_calendar_event_id).toBe('newevent1'); return { success: true }; });
     expect((await move(S1, '11:00:00')).status).toBe(200);
     await until(() => gone().length >= expected.length);
-    expect(gone()).toEqual(expected.map((e) => [e, { quiet: true }]));
+    expect(gone()).toEqual(expected.map((e) => [e, { quiet: true, only: expect.any(Function) }]));
     expect(session(S1)).toMatchObject({ scheduled_time: '11:00:00', google_calendar_event_id: 'newevent1' });
     expect(google.generateSessionMeetLink.mock.calls[0][0].eventId).toBe(eventIdOf(session(S1))); // the booking's work asks for the same one
   });
@@ -406,7 +408,8 @@ describe('a client’s move leaves one calendar event (story 7.3)', () => {
     expect((await move(S1, '11:00:00')).status).toBe(200);
     await until(() => gone().length);
     await new Promise((r) => { setTimeout(r, 50); });
-    expect(gone().map(([e]) => e)).toEqual(['newevent1']);
+    // With it what may be there unsaved at the old and the new time; the one saved on the session is the cancellation's
+    expect(gone().map(([e]) => e)).toEqual(['newevent1', first, eventIdOf(session(S1))]);
   });
 });
 

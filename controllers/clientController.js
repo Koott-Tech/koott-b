@@ -32,7 +32,7 @@ const userInteractionLogger = require('../utils/userInteractionLogger');
 const { ensureBookableTherapist } = require('../utils/bookableTherapist');
 const { hasExpertise } = require('../utils/expertiseText');
 const { bookingForAnswer } = require('../utils/bookingFor');
-const { insertSessionRow, sessionOfPayment, recordPurchase, purchasedPackage, typeOfPaidSession } = require('../services/sessionCreationService');
+const { insertSessionRow, sessionOfPayment, recordPurchase, purchasedPackage, typeOfPaidSession, startWork } = require('../services/sessionCreationService');
 const { withValidityDays, clientPackageValidity } = require('../utils/packageValidity');
 const planPurchaseService = require('../services/planPurchaseService'); // story 8.2
 const { fail } = require('../utils/envelope');
@@ -2253,20 +2253,6 @@ const rescheduleSession = async (req, res) => {
       console.log('✅ Time slot is available in psychologist schedule');
     }
 
-    // Get client and psychologist details for Meet link and notifications
-    const { data: clientDetails } = await supabaseAdmin
-      .from('clients')
-      .select('first_name, last_name, child_name, phone_number, emergency_contact, user:users(email)')
-      .eq('id', client.id)
-      .single();
-
-    // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
-    const { data: psychologistDetails } = await supabaseAdmin
-      .from('psychologists')
-      .select('first_name, last_name, phone, email, google_calendar_credentials')
-      .eq('id', psychologist_id)
-      .single();
-
     // Update session with new date/time (Meet link will be added later in background)
     // Do NOT overwrite original_scheduled_date/time if already set — it stays as the
     // first scheduled date/time forever, so View Details can show "was X, now Y".
@@ -2283,9 +2269,11 @@ const rescheduleSession = async (req, res) => {
 
     // Moved only while the time is free and the session is as it was read above, decided
     // together with the database: of two clients at once, one gets it (utils/bookingGuard.js).
-    const { minutesOf, moveSession, stillAs } = require('../utils/bookingGuard');
+    const { minutesOf, moveSession } = require('../utils/bookingGuard');
     const sessionMinutes = await minutesOf(session);
-    const moved = await moveSession(session, updateData);
+    // What follows (calendar, Meet link, messages) is saved with the new time (services/sessionMoveWork.js)
+    const work = require('../services/sessionMoveWork').workOfMove(session, updateData);
+    const moved = await moveSession(session, updateData, { minutes: sessionMinutes, work });
     if (!moved.ok) {
       const body = errorResponse('That time is no longer available for this session. Please pick another slot.');
       if (moved.conflicts) body.code = 'SLOT_TAKEN';
@@ -2293,386 +2281,16 @@ const rescheduleSession = async (req, res) => {
     }
     const updatedSession = moved.row;
 
-    // Update receipt with new session date and time
-    try {
-      const { data: receipt, error: receiptError } = await supabaseAdmin
-        .from('receipts')
-        .select('id, receipt_details')
-        .eq('session_id', sessionId)
-        .maybeSingle();
-
-      if (!receiptError && receipt) {
-        // Update receipt_details JSON with new session date and time
-        const updatedReceiptDetails = {
-          ...receipt.receipt_details,
-          session_date: formatDate(new_date),
-          session_time: formatTime(new_time)
-        };
-
-        await supabaseAdmin
-          .from('receipts')
-          .update({
-            receipt_details: updatedReceiptDetails,
-            updated_at: new Date().toISOString()
-          })
-          .eq('id', receipt.id);
-
-        console.log('✅ Receipt updated with new session date and time');
-      } else if (receiptError && receiptError.code !== 'PGRST116') {
-        console.error('Error fetching receipt:', receiptError);
-      }
-    } catch (receiptUpdateError) {
-      console.error('Error updating receipt:', receiptUpdateError);
-      // Continue even if receipt update fails
-    }
-
     // CRITICAL: Return response IMMEDIATELY after session update
-    // All heavy operations (Meet link, emails, WhatsApp, availability) will run async
+    // All heavy operations (receipt, Meet link, emails, WhatsApp) will run async
     res.json(
       successResponse(updatedSession, 'Session rescheduled successfully')
     );
 
-    // Continue with background tasks (don't await - let them run async)
-    (async () => {
-      try {
-        // Create new Google Meet link for rescheduled session (async)
-        // NOTE: We create a NEW Meet link (not reuse old one) because:
-        // 1. The old Meet link is tied to the old calendar event with old date/time
-        // 2. Google Calendar events are immutable - can't change date/time of existing event
-        // 3. New Meet link ensures calendar event matches the new rescheduled date/time
-        // If creation fails, we fall back to the old link (which will still work)
-    let meetData = null;
-    const meetLinkService = require('../utils/meetLinkService');
-    try {
-      console.log('🔄 Creating new Google Meet link for rescheduled session...');
-      
-      // Check if this is a free assessment session
-      const isFreeAssessment = session.session_type === 'free_assessment';
-      
-      // Convert new_time from 12-hour format (e.g., "6:00 PM") to 24-hour format (e.g., "18:00")
-      // for Google Calendar API compatibility
-      const convertTo24Hour = (time12Hour) => {
-        if (!time12Hour || typeof time12Hour !== 'string') {
-          return '00:00';
-        }
-        
-        // If already in 24-hour format, return as is
-        if (!time12Hour.includes('AM') && !time12Hour.includes('PM')) {
-          const [hours, minutes] = time12Hour.split(':');
-          return `${hours.padStart(2, '0')}:${minutes || '00'}`;
-        }
-        
-        // Handle 12-hour format with AM/PM
-        const [time, period] = time12Hour.split(' ');
-        if (!time || !period) {
-          return '00:00';
-        }
-        
-        const [hours, minutes] = time.split(':');
-        let hour24 = parseInt(hours);
-        
-        if (period === 'PM' && hour24 !== 12) {
-          hour24 += 12;
-        } else if (period === 'AM' && hour24 === 12) {
-          hour24 = 0;
-        }
-        
-        return `${hour24.toString().padStart(2, '0')}:${minutes || '00'}`;
-      };
-      
-      const newTime24Hour = convertTo24Hour(new_time);
+    startWork(updatedSession, work);
 
-      const sessionDataForMeet = {
-        summary: isFreeAssessment
-          ? `Free Assessment - ${getClientDisplayName(clientDetails, 'Client')}`
-          : buildKoottSessionTitle({
-              clientName: getClientDisplayName(clientDetails, 'Client'),
-              psychologistName: getPsychologistDisplayName(psychologistDetails),
-            }),
-        description: isFreeAssessment
-          ? `Rescheduled free 20-minute assessment session`
-          : buildKoottSessionDescription({
-              clientName: getClientDisplayName(clientDetails, 'Client'),
-              psychologistName: getPsychologistDisplayName(psychologistDetails),
-              clientPhone: clientDetails?.phone_number,
-              emergencyContact: require('../utils/emergencyContact').emergencyContactFor(session, clientDetails),
-              isRescheduled: true,
-            }),
-        startDate: new_date,
-        startTime: newTime24Hour,
-        endTime: addMinutesToTime(newTime24Hour, sessionMinutes),
-        eventId: require('../utils/calendarEventId').eventIdOf(updatedSession), // the booking's work, still running, finds this event
-        clientEmail: clientDetails?.email,
-        psychologistEmail: psychologistDetails?.email,
-        attendees: []
-      };
-
-      // Add attendees
-      if (clientDetails?.email) {
-        sessionDataForMeet.attendees.push(clientDetails.email);
-      }
-      if (psychologistDetails?.email) {
-        sessionDataForMeet.attendees.push(psychologistDetails.email);
-      }
-
-          // Get OAuth credentials for Meet link creation
-      let userAuth = null;
-      // Use the session's psychologist OAuth credentials
-      if (psychologistDetails?.google_calendar_credentials) {
-        try {
-          const credentials = psychologistDetails.google_calendar_credentials;
-          const now = Date.now();
-          const bufferTime = 5 * 60 * 1000; // 5 minutes buffer
-          if (credentials.access_token) {
-            const expiryDate = credentials.expiry_date ? new Date(credentials.expiry_date).getTime() : null;
-            if (!expiryDate || expiryDate > (now + bufferTime)) {
-              userAuth = {
-                access_token: credentials.access_token,
-                refresh_token: credentials.refresh_token,
-                expiry_date: credentials.expiry_date
-              };
-              console.log('✅ Using psychologist OAuth credentials for Meet link creation (token valid)');
-            } else if (credentials.refresh_token) {
-              userAuth = {
-                access_token: credentials.access_token,
-                refresh_token: credentials.refresh_token,
-                expiry_date: credentials.expiry_date
-              };
-              console.log('⚠️ Psychologist OAuth token expired, but refresh token available - service will attempt refresh');
-            } else {
-              console.log('⚠️ Psychologist OAuth credentials expired and no refresh token - will use fallback method');
-            }
-          }
-        } catch (credError) {
-          console.warn('⚠️ Error parsing psychologist OAuth credentials:', credError.message);
-        }
-      } else {
-        console.log('ℹ️ Psychologist does not have Google Calendar connected - will use service account method');
-      }
-
-      const meetResult = await meetLinkService.generateSessionMeetLink(sessionDataForMeet, userAuth);
-      
-          if (meetResult.success && meetResult.meetLink) {
-        meetData = {
-          meetLink: meetResult.meetLink,
-          eventId: meetResult.eventId,
-          calendarLink: meetResult.eventLink || null,
-        };
-        console.log('✅ New Google Meet link created for rescheduled session');
-            
-            // Update session with new Meet link, only while it is still at that time: cancelled or
-            // moved while the link was being made, the new event goes again
-            const { data: linked, error: linkError } = await stillAs(supabaseAdmin
-              .from('sessions')
-              .update({
-                google_meet_link: meetResult.meetLink,
-                google_calendar_event_id: meetResult.eventId || null,
-                google_meet_join_url: meetResult.meetLink,
-                google_meet_start_url: meetResult.meetLink,
-                ...(meetResult.eventLink && { google_calendar_link: meetResult.eventLink })
-              }), updatedSession)
-              .select('id');
-            if (!linkError && !linked?.length && meetResult.eventId) {
-              await meetLinkService.deleteCalendarEvent(meetResult.eventId, userAuth);
-              return;
-            }
-            // The session has its new event, so the one at the old time goes: it would keep the hour
-            // taken in the therapist's calendar and stay in the client's. Google tells nobody of it. The
-            // booking may have made it a moment ago without saving it: its id follows from the booking.
-            if (!linkError) {
-              const { eventIdOf } = require('../utils/calendarEventId');
-              const old = new Set([session, updatedSession].flatMap((s) => String(s.google_calendar_event_id || '').split(',')).map((eid) => eid.trim()).filter(Boolean));
-              old.add(eventIdOf(session)).delete(meetResult.eventId);
-              await require('../utils/pastStart').dropOldEvent([...old].join(','), session.psychologist_id);
-            }
-      } else {
-            console.log('⚠️ Using existing Meet link as fallback');
-        meetData = {
-          meetLink: session.google_meet_link || null,
-          eventId: session.google_calendar_event_id || null,
-          calendarLink: null,
-        };
-      }
-    } catch (meetError) {
-      console.error('❌ Meet link creation failed:', meetError);
-      // Use existing meet link as fallback
-      meetData = {
-        meetLink: session.google_meet_link || null,
-        eventId: session.google_calendar_event_id || null,
-        calendarLink: null,
-      };
-    }
-
-    // For free assessment sessions, update the timeslot availability and free_assessments table
-    if (session.session_type === 'free_assessment') {
-      try {
-        const oldDate = session.scheduled_date;
-        const oldTime = session.scheduled_time;
-        const newDate = formatDate(new_date);
-        const newTime = formatTime(new_time);
-
-        // Update the free_assessments table to sync with sessions table
-        // Use the same formatted date/time as sessions table for consistency
-        try {
-          const { error: freeAssessmentUpdateError } = await supabaseAdmin
-            .from('free_assessments')
-            .update({
-              scheduled_date: newDate, // Already formatted above
-              scheduled_time: newTime,  // Already formatted above
-              status: 'rescheduled',
-              updated_at: new Date().toISOString()
-            })
-            .eq('session_id', sessionId);
-
-          if (freeAssessmentUpdateError) {
-            console.error('⚠️ Error updating free_assessments table:', freeAssessmentUpdateError);
-          } else {
-            console.log('✅ Updated free_assessments table with new date/time');
-          }
-        } catch (freeAssessmentError) {
-          console.error('⚠️ Error updating free_assessments table:', freeAssessmentError);
-          // Don't fail the reschedule if free_assessments update fails
-        }
-
-        // Add back the old slot
-        const { data: oldDateConfig } = await supabaseAdmin
-          .from('free_assessment_date_configs')
-          .select('time_slots')
-          .eq('date', oldDate)
-          .single();
-
-        if (oldDateConfig && oldDateConfig.time_slots) {
-          const oldSlots = Array.isArray(oldDateConfig.time_slots) ? oldDateConfig.time_slots : [];
-          if (!oldSlots.includes(oldTime)) {
-            oldSlots.push(oldTime);
-            oldSlots.sort();
-            await supabaseAdmin
-              .from('free_assessment_date_configs')
-              .update({ time_slots: oldSlots })
-              .eq('date', oldDate);
-            console.log(`✅ Added back old slot ${oldTime} on ${oldDate}`);
-          }
-        }
-
-        // Remove the new slot
-        const { data: newDateConfig } = await supabaseAdmin
-          .from('free_assessment_date_configs')
-          .select('time_slots')
-          .eq('date', newDate)
-          .single();
-
-        if (newDateConfig && newDateConfig.time_slots) {
-          const newSlots = Array.isArray(newDateConfig.time_slots) ? newDateConfig.time_slots : [];
-          const index = newSlots.indexOf(newTime);
-          if (index > -1) {
-            newSlots.splice(index, 1);
-            await supabaseAdmin
-              .from('free_assessment_date_configs')
-              .update({ time_slots: newSlots })
-              .eq('date', newDate);
-            console.log(`✅ Removed booked slot ${newTime} from free assessment config on ${newDate}`);
-          }
-        }
-      } catch (slotError) {
-        console.error('⚠️ Error updating free assessment timeslots:', slotError);
-        // Don't fail the reschedule if timeslot update fails
-      }
-    }
-
-    // Create notification for psychologist
-    await createRescheduleNotification(session, updatedSession, client.id);
-
-    const rescheduleNotifyDurationMinutes = sessionMinutes;
-
-    // Send email notifications
-    try {
-      const emailService = require('../utils/emailService');
-      const clientEmail = clientDetails?.user?.email;
-      const psychologistEmail = psychologistDetails?.email;
-      
-      console.log('📧 Preparing to send reschedule emails...');
-      console.log(`   Client Email: ${clientEmail || 'NOT FOUND'}`);
-      console.log(`   Psychologist Email: ${psychologistEmail || 'NOT FOUND'}`);
-      
-      if (!clientEmail && !psychologistEmail) {
-        console.warn('⚠️ No email addresses found - skipping email notifications');
-      } else {
-        await emailService.sendRescheduleNotification(
-          {
-            clientName: getClientDisplayName(clientDetails, 'Client'),
-            psychologistName: `${psychologistDetails?.first_name || ''} ${psychologistDetails?.last_name || ''}`.trim(),
-            clientEmail: clientEmail,
-            psychologistEmail: psychologistEmail,
-            scheduledDate: updatedSession.scheduled_date,
-            scheduledTime: updatedSession.scheduled_time,
-            sessionId: updatedSession.id,
-            meetLink: meetData?.meetLink,
-            isFreeAssessment: session.session_type === 'free_assessment',
-            durationMinutes: rescheduleNotifyDurationMinutes,
-            clientPhone: clientDetails?.phone_number || null,
-            clientId: session.client_id
-          },
-          session.scheduled_date,
-          session.scheduled_time
-        );
-        console.log('✅ Reschedule emails sent successfully');
-      }
-    } catch (emailError) {
-      console.error('❌ Error sending reschedule emails:', emailError);
-      // Continue even if email fails
-    }
-
-      // Send WhatsApp notifications for reschedule
-      try {
-        console.log('📱 Sending WhatsApp notifications for reschedule...');
-        const whatsapp = require('../utils/whatsapp');
-        const clientName = getClientDisplayName(clientDetails, 'Client');
-        const psychologistName = `${psychologistDetails?.first_name || ''} ${psychologistDetails?.last_name || ''}`.trim();
-        const meetLink = meetData?.meetLink || updatedSession.google_meet_link || null;
-
-        // Client → rescheduled_link_sharing
-        if (clientDetails?.phone_number) {
-          const r = await whatsapp.sendRescheduleNotification(clientDetails.phone_number, { event: { session: updatedSession.id, therapist: updatedSession.psychologist_id, change: true, from: session.updated_at },
-            recipientName: clientName, otherPartyName: psychologistName,
-            date: updatedSession.scheduled_date, time: updatedSession.scheduled_time, meetLink,
-            recipientRole: 'client',
-          });
-          if (r?.success) console.log('✅ rescheduled_link_sharing sent to client');
-          else console.warn('⚠️ rescheduled_link_sharing to client failed:', r?.error || r?.reason);
-        }
-
-        // Therapist → rescheduled_link_sharing
-        if (psychologistDetails?.phone) {
-          const r = await whatsapp.sendRescheduleNotification(psychologistDetails.phone, { event: { session: updatedSession.id, therapist: updatedSession.psychologist_id, change: true, from: session.updated_at },
-            recipientName: psychologistName, otherPartyName: clientName,
-            date: updatedSession.scheduled_date, time: updatedSession.scheduled_time, meetLink,
-          });
-          if (r?.success) console.log('✅ rescheduled_link_sharing sent to therapist');
-          else console.warn('⚠️ rescheduled_link_sharing to therapist failed:', r?.error || r?.reason);
-        }
-    } catch (waError) {
-      console.error('❌ Error sending reschedule WhatsApp:', waError);
-      // Continue even if WhatsApp fails
-    }
-
-    console.log('✅ Session rescheduled successfully');
-    
-    // PRIORITY: Check and send reminder immediately if rescheduled session is 2 hours away
-    // This gives rescheduled bookings priority over batch reminder processing
-    try {
-      const sessionReminderService = require('../services/sessionReminderService');
-      // Run asynchronously to not block the response
-      sessionReminderService.checkAndSendReminderForSessionId(updatedSession.id).catch(err => {
-        console.error('❌ Error in priority reminder check:', err);
-        // Don't block response - reminder will be sent in next hourly check
-      });
-    } catch (reminderError) {
-      console.error('❌ Error initiating priority reminder check:', reminderError);
-      // Don't block response
-    }
-    
     // Log successful reschedule
-    await userInteractionLogger.logReschedule({
+    Promise.resolve(userInteractionLogger.logReschedule({
       userId,
       userRole: req.user.role,
       sessionId,
@@ -2681,12 +2299,7 @@ const rescheduleSession = async (req, res) => {
       newDate: formatDate(new_date),
       newTime: formatTime(new_time),
       status: 'success'
-    });
-      } catch (backgroundError) {
-        console.error('❌ Error in background reschedule tasks:', backgroundError);
-        // Don't throw - background tasks shouldn't affect the response
-      }
-    })();
+    })).catch((e) => console.error('Reschedule not logged:', e?.message || e));
 
   } catch (error) {
     console.error('Reschedule session error:', error);
@@ -2766,96 +2379,6 @@ const createRescheduleRequest = async (session, newDate, newTime, clientId, reas
   } catch (error) {
     console.error('Error creating reschedule request:', error);
     return { success: false, error };
-  }
-};
-
-// Helper function to create reschedule notification
-const createRescheduleNotification = async (originalSession, updatedSession, clientId) => {
-  try {
-    // Get client and psychologist details
-    const { data: clientDetails } = await supabaseAdmin
-      .from('clients')
-      .select('first_name, last_name, child_name')
-      .eq('id', clientId)
-      .single();
-
-    const clientName = getClientDisplayName(clientDetails, 'Client');
-
-    // Get psychologist user_id (required for notifications table)
-    // Psychologists can exist standalone or with a linked user_id
-    const { data: psychologistUser } = await supabaseAdmin
-      .from('psychologists')
-      .select('user_id, email')
-      .eq('id', updatedSession.psychologist_id)
-      .single();
-
-    let targetUserId = psychologistUser?.user_id;
-
-    // If psychologist doesn't have user_id, try to find user by email
-    if (!targetUserId && psychologistUser?.email) {
-      const { data: userByEmail } = await supabaseAdmin
-        .from('users')
-        .select('id')
-        .eq('email', psychologistUser.email)
-        .single();
-
-      if (userByEmail?.id) {
-        targetUserId = userByEmail.id;
-        // Optionally backfill psychologist.user_id for future use
-        await supabaseAdmin
-          .from('psychologists')
-          .update({ user_id: targetUserId, updated_at: new Date().toISOString() })
-          .eq('id', updatedSession.psychologist_id);
-        console.log('✅ Found and linked user_id for psychologist via email');
-      }
-    }
-
-    if (!targetUserId) {
-      console.warn('⚠️ Cannot create psychologist notification: No user_id found for psychologist. Email and WhatsApp notifications were still sent successfully.');
-      return;
-    }
-
-    // Format dates for notification message
-    const formatDateForNotification = (date, time) => {
-      return new Date(`${date}T${time}+05:30`).toLocaleDateString('en-IN', {
-        weekday: 'long',
-        year: 'numeric',
-        month: 'long',
-        day: 'numeric',
-        timeZone: 'Asia/Kolkata'
-      });
-    };
-
-    // The session's IST wall time. It used setHours on the server clock, which on a UTC
-    // server printed 10:30 as 16:00 (story 12.3).
-    const formatTimeForNotification = (time) => require('../utils/istDate').fmtIstTime(time);
-
-    // Create notification record using correct schema
-    // Schema: user_id (NOT NULL), title, message, type, is_read, related_id, related_type, created_at, updated_at
-    const notificationData = {
-      user_id: targetUserId, // NOT NULL - required
-      title: 'Session Rescheduled',
-      message: `${clientName} has rescheduled their session from ${originalSession.scheduled_date} at ${originalSession.scheduled_time} to ${updatedSession.scheduled_date} at ${updatedSession.scheduled_time}`,
-      type: 'info', // Must be one of: 'info', 'success', 'warning', 'error' per schema constraint
-      related_id: updatedSession.id,
-      related_type: 'session',
-      is_read: false,
-      created_at: new Date().toISOString()
-    };
-
-    // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
-    const { error: notificationError } = await supabaseAdmin
-      .from('notifications')
-      .insert([notificationData]);
-
-    if (notificationError) {
-      console.error('Error creating reschedule notification:', notificationError);
-    } else {
-      console.log('✅ Reschedule notification created for psychologist');
-    }
-
-  } catch (error) {
-    console.error('Error creating reschedule notification:', error);
   }
 };
 
@@ -3815,6 +3338,37 @@ const bookRemainingSession = async (req, res, _next, tries = 0) => {
     if (own) purchase = { group: own.id, total: own.session_count, first: own.first, numbers: missingNumbers(own.sessions) };
     if (purchase) sessionData.package_group_id = clientPackage.id;
 
+    const totalSessions = own ? own.session_count : deriveSessionCount(clientPackage);
+    const currentRemaining = Number.isFinite(clientPackage.remaining_sessions)
+      ? clientPackage.remaining_sessions
+      : Math.max(totalSessions - 1, 0);
+    // A plan's sessions left are its total less the sessions now in it (a cancelled one was given back).
+    const updatedRemaining = isPlan
+      ? Math.max(totalSessions - (planRoom.used + 1), 0)
+      : own ? totalSessions - own.sessions.filter((s) => s.uses_place).length - 1 : Math.max(currentRemaining - 1, 0);
+
+    // Calculate completed sessions by counting actual completed sessions from database
+    // This ensures accuracy regardless of package size (3, 6, 8, etc.)
+    const { data: packageSessions, error: sessionsError } = await supabaseAdmin
+      .from('sessions')
+      .select('id, status')
+      .eq('package_group_id', clientPackage.id); // this purchase only, not every purchase of the plan
+
+    const completedSessions = (!sessionsError && packageSessions)
+      ? packageSessions.filter(s => s.status === 'completed').length
+      : 0;
+
+    // What follows (Meet link, emails, WhatsApp) is saved with the session, with the package's numbers
+    // for the email, and done as after any booking (services/sessionCreationService.js).
+    const work = {
+      kind: 'next',
+      details: {
+        by: 'client',
+        soon: true,
+        package: { totalSessions, completedSessions, remainingSessions: updatedRemaining, packageType: isPlan ? 'individual' : (clientPackage.package?.package_type || null) },
+      },
+    };
+
     // A plan session records its share of the plan's price (paidBy: the plan's price ÷ its
     // sessions), so finance reads it like a package session; therapist pay for it is held.
     const { data: session, error: sessionError } = isPlan
@@ -3822,8 +3376,9 @@ const bookRemainingSession = async (req, res, _next, tries = 0) => {
         paidBy: { amount: planPurchaseService.perSessionPrice(clientPackage) },
         source: 'bookFromPlan',
         place: { group: clientPackage.id, total: deriveSessionCount(clientPackage) },
+        work,
       })
-      : await insertSessionRow(sessionData, { source: 'bookRemainingSession', ...(purchase ? { place: purchase } : {}) });
+      : await insertSessionRow(sessionData, { source: 'bookRemainingSession', work, ...(purchase ? { place: purchase } : {}) });
 
     if (sessionError) {
       console.error('Session creation failed:', sessionError);
@@ -3860,26 +3415,6 @@ const bookRemainingSession = async (req, res, _next, tries = 0) => {
       if (!grouped.ok) console.error('bookRemainingSession: could not group session', session.id, grouped.error?.message);
     }
 
-    const totalSessions = own ? own.session_count : deriveSessionCount(clientPackage);
-    const currentRemaining = Number.isFinite(clientPackage.remaining_sessions)
-      ? clientPackage.remaining_sessions
-      : Math.max(totalSessions - 1, 0);
-    // A plan's sessions left are its total less the sessions now in it (a cancelled one was given back).
-    const updatedRemaining = isPlan
-      ? Math.max(totalSessions - (planRoom.used + 1), 0)
-      : own ? totalSessions - own.sessions.filter((s) => s.uses_place).length - 1 : Math.max(currentRemaining - 1, 0);
-
-    // Calculate completed sessions by counting actual completed sessions from database
-    // This ensures accuracy regardless of package size (3, 6, 8, etc.)
-    const { data: packageSessions, error: sessionsError } = await supabaseAdmin
-      .from('sessions')
-      .select('id, status')
-      .eq('package_group_id', clientPackage.id); // this purchase only, not every purchase of the plan
-
-    const completedSessions = (!sessionsError && packageSessions)
-      ? packageSessions.filter(s => s.status === 'completed').length
-      : 0;
-
     // Update remaining sessions in client package
     const { error: updateError } = await supabaseAdmin
       .from('client_packages')
@@ -3894,18 +3429,6 @@ const bookRemainingSession = async (req, res, _next, tries = 0) => {
       // Continue even if update fails
     }
 
-    // Prepare names for notifications
-    const clientName = getClientDisplayName(clientDetails, 'Client');
-    const psychologistName = `${psychologistDetails.first_name} ${psychologistDetails.last_name}`.trim();
-
-    // Package information for notifications
-    const packageInfo = {
-      totalSessions: totalSessions,
-      completedSessions: completedSessions,
-      remainingSessions: updatedRemaining,
-      packageType: isPlan ? 'individual' : (clientPackage.package?.package_type || null)
-    };
-
     // Send response immediately (don't wait for Meet link or notifications)
     res.json(
       successResponse({
@@ -3919,190 +3442,7 @@ const bookRemainingSession = async (req, res, _next, tries = 0) => {
       })
     );
     
-    // All remaining code runs asynchronously (after response is sent)
-    // Use setImmediate to ensure response is sent first
-    setImmediate(async () => {
-      try {
-        // Create Meet link asynchronously (after response is sent - doesn't block user)
-        console.log('🔄 Creating real Google Meet link for package session (async)...');
-        
-        const meetMinutes = getMeetEventDurationMinutes(remainingPackageType);
-        const clientName = getClientDisplayName(clientDetails, 'Client');
-        const psychologistName = getPsychologistDisplayName(psychologistDetails);
-        const meetSessionData = {
-          summary: buildKoottSessionTitle({ clientName, psychologistName }),
-          description: buildKoottSessionDescription({
-            clientName,
-            psychologistName,
-            clientPhone: clientDetails?.phone_number,
-            emergencyContact: clientDetails?.emergency_contact,
-          }),
-          startDate: scheduled_date,
-          startTime: scheduled_time,
-          endTime: addMinutesToTime(scheduled_time, meetMinutes),
-          clientEmail: Array.isArray(clientDetails.user)
-            ? clientDetails.user[0]?.email
-            : clientDetails.user?.email,
-          psychologistEmail: psychologistDetails?.email
-        };
-
-        // Try to get psychologist OAuth tokens for better Meet link creation
-        let userAuth = null;
-        const { data: psychologistWithAuth } = await supabaseAdmin
-          .from('psychologists')
-          .select('google_calendar_credentials')
-          .eq('id', psychologistId)
-          .single();
-
-        if (psychologistWithAuth?.google_calendar_credentials) {
-          let credentials = psychologistWithAuth.google_calendar_credentials;
-          if (typeof credentials === 'string') {
-            try {
-              credentials = JSON.parse(credentials);
-            } catch (_) {
-              credentials = null;
-            }
-          }
-          if (credentials?.access_token) {
-            userAuth = {
-              access_token: credentials.access_token,
-              refresh_token: credentials.refresh_token,
-              expiry_date: credentials.expiry_date
-            };
-            console.log('✅ Using psychologist OAuth tokens for Meet link creation');
-          }
-        }
-
-        let emailMeetLink = fallbackMeetLink;
-        let emailCalendarEventId = null;
-
-        const meetResult = await meetLinkService.generateSessionMeetLink(meetSessionData, userAuth);
-        
-        if (meetResult.success) {
-          const meetData = {
-            meetLink: meetResult.meetLink,
-            eventId: meetResult.eventId,
-            calendarLink: meetResult.eventLink || null,
-            method: meetResult.method
-          };
-          emailMeetLink = meetData.meetLink;
-          emailCalendarEventId = meetData.eventId;
-          console.log('✅ Real Meet link created successfully (async):', meetResult);
-          
-          // Update session with real Meet link
-          await supabaseAdmin
-            .from('sessions')
-            .update({
-              google_calendar_event_id: meetData.eventId,
-              google_meet_link: meetData.meetLink,
-              google_meet_join_url: meetData.meetLink,
-              google_meet_start_url: meetData.meetLink,
-              google_calendar_link: meetData.calendarLink,
-              updated_at: new Date().toISOString()
-            })
-            .eq('id', session.id);
-          
-          console.log('✅ Session updated with real Meet link');
-
-          if (meetResult.refreshedTokens && psychologistId) {
-            try {
-              await supabaseAdmin
-                .from('psychologists')
-                .update({
-                  google_calendar_credentials: {
-                    access_token: meetResult.refreshedTokens.access_token,
-                    refresh_token: meetResult.refreshedTokens.refresh_token,
-                    expiry_date: meetResult.refreshedTokens.expiry_date
-                  }
-                })
-                .eq('id', psychologistId);
-              console.log('✅ Persisted refreshed Google Calendar OAuth tokens (package booking async)');
-            } catch (tokenPersistErr) {
-              console.error('⚠️ Failed to persist refreshed OAuth tokens:', tokenPersistErr.message);
-            }
-          }
-        } else {
-          console.log('⚠️ Meet link creation failed (async), keeping fallback');
-        }
-
-        // Send email after Meet/Calendar (avoid duplicate calendar entries from .ics + API invite)
-        try {
-          const emailService = require('../utils/emailService');
-
-          await emailService.sendSessionConfirmation({
-            clientEmail: clientDetails.user?.email || clientDetails.email || 'client@placeholder.com',
-            psychologistEmail: psychologistDetails?.email || 'psychologist@placeholder.com',
-            clientName,
-            psychologistName,
-            sessionId: session.id,
-            scheduledDate: scheduled_date,
-            scheduledTime: scheduled_time,
-            meetLink: emailMeetLink,
-            googleCalendarEventId: emailCalendarEventId,
-            price: null, // null for package sessions (already paid as part of package)
-            status: 'booked',
-            psychologistId: psychologistId,
-            clientId: clientId,
-            packageInfo: packageInfo,
-            durationMinutes: meetMinutes
-          });
-          console.log('✅ Email notifications sent successfully');
-        } catch (emailError) {
-          console.error('❌ Error sending email notifications:', emailError);
-          // Continue even if email fails
-        }
-
-        // WhatsApp notifications via Interakt templates
-        try {
-          const whatsapp = require('../utils/whatsapp');
-
-          // Client → booking_confirmation_v1
-          const clientPhone = clientDetails.phone_number || null;
-          if (clientPhone && emailMeetLink) {
-            const r = await whatsapp.sendBookingConfirmation(clientPhone, { event: { session: session.id, therapist: psychologistId },
-              clientName: clientDetails.child_name && clientDetails.child_name.trim() !== '' && clientDetails.child_name.toLowerCase() !== 'pending'
-                ? clientDetails.child_name
-                : `${clientDetails.first_name || ''} ${clientDetails.last_name || ''}`.trim(),
-              psychologistName,
-              date: scheduled_date, time: scheduled_time, meetLink: emailMeetLink,
-            });
-            if (r?.success) console.log('✅ booking_confirmation_v1 sent to client');
-            else console.warn('⚠️ booking_confirmation_v1 to client failed:', r?.error || r?.reason);
-          }
-
-          // Therapist → therapistconfirmation
-          const psychologistPhone = psychologistDetails.phone || null;
-          if (psychologistPhone && emailMeetLink) {
-            const r = await whatsapp.sendSessionNotificationPsychologist(psychologistPhone, { event: { session: session.id, therapist: psychologistId },
-              therapistName: psychologistName,
-              clientName, date: scheduled_date, time: scheduled_time,
-              meetLink: emailMeetLink,
-            });
-            if (r?.success) console.log('✅ therapistconfirmation sent to therapist');
-            else console.warn('⚠️ therapistconfirmation failed:', r?.error || r?.reason);
-          }
-        } catch (waError) {
-          console.error('❌ Error sending WhatsApp via Interakt:', waError.message || waError);
-        }
-
-        console.log('✅ Remaining session booked successfully');
-        // PRIORITY: Check and send reminder immediately if remaining session booking is 2 hours away
-        // This gives new bookings priority over batch reminder processing
-        try {
-          const sessionReminderService = require('../services/sessionReminderService');
-          // Run asynchronously to not block the response
-          sessionReminderService.checkAndSendReminderForSessionId(session.id).catch(err => {
-            console.error('❌ Error in priority reminder check:', err);
-            // Don't block response - reminder will be sent in next hourly check
-          });
-        } catch (reminderError) {
-          console.error('❌ Error initiating priority reminder check:', reminderError);
-          // Don't block response
-        }
-      } catch (asyncError) {
-        console.error('❌ Error in async post-booking operations:', asyncError);
-      }
-    });
+    startWork(session, work);
 
   } catch (error) {
     console.error('Error booking remaining session:', error);

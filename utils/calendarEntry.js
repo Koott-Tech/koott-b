@@ -2,10 +2,12 @@
  * The calendar entry koott-b made for a session, when that session goes or moves (story 7.3).
  *
  *   removeEntryOf(session)               a deleted session's entry goes, and its Meet link with it
+ *   removeMovedEntries(before, ids)      the entries of a session at a time it was moved away from
+ *   moveSessionEntry(session, places)    the entry whose Meet link people were told goes along to the new time
  *   moveAssessmentEntry(before, after)   an assessment's entry goes to the new time and keeps its link:
  *                                        nobody is told of a new one
  *
- * Both run after the answer and never throw. They touch only an entry that is still as koott-b made
+ * They run after the answer and never throw. They touch only an entry that is still as koott-b made
  * it (asMade): the title, the whole text, the time and the guests are what koott-b writes for these
  * two people, it stands alone (no series), and nothing was added to it. Another colour or another
  * reminder alone counts as unchanged: Google keeps those for each person. Anything else may be
@@ -129,13 +131,71 @@ async function orTell(session, what, work) {
   }
 }
 
+const savedIds = (session) => String(session?.google_calendar_event_id || '').split(',').map((id) => id.trim()).filter(Boolean);
+
+/** → (ids) => the entries of this session at its time are taken away, each only when it is as koott-b made it */
+async function dropperOf(session) {
+  const people = await peopleOf(session);
+  const minutes = await require('./bookingGuard').minutesOf(session);
+  return (ids) => require('./pastStart').dropOldEvent(ids, session.psychologist_id, { only: asMade({ session, minutes, people, forms: sessionForms(people) }) });
+}
+
+/** `before`: the session with the time and therapist it had. What it points to now, or would find again there, stays. */
+const removeMovedEntries = (before, ids) => orTell(before, 'Session', async () => {
+  const drop = await dropperOf(before);
+  const free = [];
+  for (const id of ids) if (!(await usedByAnother(id, before))) free.push(id);
+  // Read last, right before Google is asked: the client may have moved it back within seconds
+  const { data: now, error } = await supabaseAdmin.from('sessions').select('id, status, psychologist_id, scheduled_date, scheduled_time, google_calendar_event_id').eq('id', before.id).maybeSingle();
+  if (error) throw error;
+  // (a cancelled one's own entry is the cancellation's: its guests hear of that from Google)
+  const go = free.filter((id) => !savedIds(now).includes(id) && (!now || OVER.has(now.status) || id !== eventIdOf(now)));
+  return !go.length || drop(go.join(','));
+});
+
+/**
+ * The entry this session points to goes from one of `places` (dates, times and therapists it was at) to
+ * where the session is now, and keeps its link. One made for the new time meanwhile has another link: it
+ * goes first. → 'moved'; 'changed': somebody changed it or it is gone, so asking again is no use;
+ * 'no answer': try again.
+ */
+async function moveSessionEntry(session, places) {
+  const [id, ...more] = savedIds(session);
+  if (!id || more.length || await usedByAnother(id, session)) return 'changed';
+  const newId = eventIdOf(session);
+  if (id !== newId && !(await (await dropperOf(session))(newId))) return 'no answer';
+  const people = await peopleOf(session);
+  const minutes = await require('./bookingGuard').minutesOf(session);
+  const looksAsAt = (place) => asMade({ session: { ...session, ...place }, minutes, people, forms: sessionForms(people) });
+  const right = looksAsAt({});
+  const old = places.filter((place) => place.psychologist_id === session.psychologist_id).map(looksAsAt);
+  const { data: therapist, error: loginError } = await supabaseAdmin.from('psychologists').select('google_calendar_credentials').eq('id', session.psychologist_id).maybeSingle();
+  if (loginError) throw loginError;
+  // Read last, right before Google is asked
+  const { data: now, error } = await supabaseAdmin.from('sessions').select('id, status, psychologist_id, scheduled_date, scheduled_time, google_calendar_event_id').eq('id', session.id).maybeSingle();
+  if (error) throw error;
+  if (!now || OVER.has(now.status) || eventIdOf(now) !== newId || now.google_calendar_event_id !== session.google_calendar_event_id) return 'no answer';
+  const time = hhmm(session.scheduled_time);
+  let isThere = false;
+  const move = (auth) => require('./meetLinkService').updateCalendarEvent(id, {
+    startDate: String(session.scheduled_date).slice(0, 10), startTime: time, endTime: require('./helpers').addMinutesToTime(time, minutes),
+  }, auth, { quiet: true, only: (event) => { isThere = right(event); return !isThere && old.some((test) => test(event)); } });
+  const auth = require('./pastStart').authOf(therapist);
+  let out = await move(auth);
+  // On the company's account, made before the therapist connected theirs (as pastStart.dropOldEvent)
+  if (auth && !isThere && (out?.stays || out?.notFound)) {
+    const company = await move(null);
+    if (isThere || !/^No auth available/.test(company?.error || '')) out = company;
+  }
+  if (isThere || out?.success) return 'moved';
+  return out?.stays || out?.notFound ? 'changed' : 'no answer';
+}
+
 const removeEntryOf = (session) => {
   if (!session?.scheduled_date || !session.scheduled_time) return Promise.resolve();
   return orTell(session, 'Session', async () => {
-    const saved = String(session.google_calendar_event_id || '').split(',').map((id) => id.trim()).filter(Boolean);
-    const people = await peopleOf(session);
-    const minutes = await require('./bookingGuard').minutesOf(session);
-    const drop = (ids) => require('./pastStart').dropOldEvent(ids, session.psychologist_id, { only: asMade({ session, minutes, people, forms: sessionForms(people) }) });
+    const saved = savedIds(session);
+    const drop = await dropperOf(session);
     if (!saved.length) {
       await drop(eventIdOf(session)); // made a moment ago and not saved yet: mostly there is none, so nobody is told
       return true;
@@ -177,4 +237,4 @@ const moveAssessmentEntry = (before, after) => {
   });
 };
 
-module.exports = { removeEntryOf, moveAssessmentEntry, asMade, sessionForms, instant, startOf };
+module.exports = { removeEntryOf, removeMovedEntries, moveSessionEntry, moveAssessmentEntry, asMade, sessionForms, instant, startOf };

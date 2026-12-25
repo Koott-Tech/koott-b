@@ -50,6 +50,7 @@ const count = (name) => calls(name).length;
 /** One set of messages for each session, or none for a record. */
 const expectOneSet = (name) => {
   const n = FORMS[name].messages ? FORMS[name].sessions : 0;
+  calls('generateSessionMeetLink').forEach(([d]) => expect(d.eventId).toMatch(/^koott[0-9a-f]{40}$/)); // the session's own: a repeat finds the first
   expect([count('generateSessionMeetLink'), count('sendSessionConfirmation'), count('sendBookingConfirmation'), count('sendSessionNotificationPsychologist')]).toEqual([n, n, n, n]);
   if (!n) expect(sent()).toEqual([]);
   // Each names its session and therapist, so that the module sends one of each kind for it (story 7.1).

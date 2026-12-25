@@ -1,0 +1,433 @@
+#!/usr/bin/env node
+/**
+ * Proves, for every way to a session but the one sessionWorkProof.js shows, that its Meet link and
+ * messages are made once, wherever the program is killed (parallel AWS story 7.3, criteria 1, 2, 5, 8):
+ *
+ *   node deploy/local-aws/sessionWorkPaths.js [path|...]    all, or the paths named: about three minutes each
+ *   CODE=<folder> node ... time                             only how long the answers take, of the koott-b there
+ *
+ * koott-b's own controllers run in programs of their own, on a real Postgres. Every row begins with
+ * POST /api/payment/create-order's own function. The program is killed before and after each request to
+ * the database from the write of the session on, and while each thing outside has what it was given.
+ *
+ * WHAT MUST COME OUT was written down before the first run:
+ *
+ *   path                                        entries  emails                  WhatsApp         besides
+ *   notice    Razorpay's notice, no held time   1        client, therapist,      client,          paid, on its session
+ *                                                        staff                   therapist
+ *   browser   the browser's call when the       1        the same                the same         paid, on its session
+ *             notice's way gave no answer
+ *   next      a client's next of a package      1        the same                the same         number 2, 1 of 3 left
+ *   staffNext staff book one without a plan     1        the same                the same         number 2 (claim_next_session)
+ *   move      a client moves a session          1, new   client, therapist       client,          old entry gone, 1 notice,
+ *                                                                                therapist        receipt with the new time
+ *   Killed while an email or a message was out: at most that one is missing, and noted as not known (an
+ *   email: one task). Killed before the write: no session (not moved), nothing is sent, and asked again
+ *   all of the above comes. One more run makes and sends nothing.
+ *   refused   a client moves while Google refuses, and when it answers after all only with an error: people
+ *             hear with the link they have, and later its entry goes along; no second link, no other message.
+ *   others    moved away and back by staff: one entry, the one the session has. A deleted client: its
+ *             work goes, its old entries are the job client-erasure's, nothing is sent. Rows from before
+ *             the upgrade: nothing.
+ *
+ * Servers and people are its own (koott-work-paths-…, ownRun.js; sessionWorkWorld.js). Exit 0 when all pass.
+ */
+const crypto = require('crypto');
+const path = require('path');
+const { fork } = require('child_process');
+
+const CODE = path.resolve(process.env.CODE || path.join(__dirname, '..', '..'));
+const SECRET = 'proof-only';
+
+// ── A koott-b process ────────────────────────────────────────────────────────────────────────────
+if (process.argv[2] === 'koott-b') {
+  const stop = require('./sessionWorkOutside.cjs');
+  const at = (m) => require(path.join(CODE, m));
+  const ways = at('controllers/razorpayWebhookController');
+  const real = ways.processPaymentCaptured;
+  let noAnswer = false;
+  ways.processPaymentCaptured = (...a) => (noAnswer ? Promise.reject(new Error('the database gave no answer')) : real(...a));
+  const HANDLERS = {
+    order: at('controllers/paymentController').createPaymentOrder,
+    browser: at('controllers/paymentController').handlePaymentSuccess,
+    next: at('controllers/clientController').bookRemainingSession,
+    move: at('controllers/clientController').rescheduleSession,
+    staffNext: at('controllers/adminController').bookPackageNextSession,
+    staffMove: at('controllers/adminController').updateSession,
+  };
+  const calls = {
+    stop: (more) => { const { seen } = stop; Object.assign(stop, { at: 0, seen: 0 }, more); return { seen }; },
+    noAnswer: (on) => { noAnswer = on; },
+    notice: (entity) => real({ payment: { entity } }, 'proof', true),
+    sweep: () => at('services/sessionCreationService').sweepUnfinishedBookings({ leaveMs: 0, againMs: 200 }),
+  };
+  const handle = (name, req) => new Promise((resolve, reject) => {
+    const begun = Date.now();
+    const res = { statusCode: 200, headersSent: false, locals: {}, status(c) { this.statusCode = c; return this; }, set() { return this; }, setHeader() { return this; }, on() { return this; }, json(body) { resolve({ status: this.statusCode, body, ms: Date.now() - begun }); return this; } };
+    Promise.resolve(HANDLERS[name]({ params: {}, query: {}, headers: {}, get: () => undefined, ip: '127.0.0.1', originalUrl: '/', method: 'POST', ...req }, res)).catch(reject);
+  });
+  process.on('message', async ({ n, call, args }) => {
+    let answer;
+    const begun = Date.now();
+    try { answer = HANDLERS[call] ? await handle(call, ...args) : await calls[call](...args); } catch (e) { answer = { threw: e.message }; }
+    process.send({ n, answer: { ms: Date.now() - begun, ...answer } });
+  });
+  process.send({ ready: true });
+  return;
+}
+
+const { Client } = require('pg');
+const stack = require('./stack');
+const { readTables, rowFor } = require('./sampleRows');
+const { of, outside, world, interakt, listen, calendars } = require('./sessionWorkWorld').make();
+
+let failed = 0;
+const check = (ok, what, detail) => {
+  if (!ok) failed += 1;
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${!ok && detail !== undefined ? `\n       ${JSON.stringify(detail).slice(0, 3000)}` : ''}`);
+};
+const is = (got, want, what) => check(JSON.stringify(got) === JSON.stringify(want), what, got);
+const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
+async function until(fn, what, seconds = 60) {
+  for (let i = 0; i < seconds * 20; i += 1) { if (await fn()) return; await sleep(50); }
+  throw new Error(`waited ${seconds} s for ${what}`);
+}
+
+const running = new Set();
+const logs = [];
+let settings;
+async function koott() {
+  const child = fork(__filename, ['koott-b'], { cwd: CODE, silent: true, execArgv: ['-r', path.join(__dirname, '../../__tests__/support/noDotenv.cjs')], env: settings });
+  running.add(child);
+  let said = '';
+  [child.stdout, child.stderr].forEach((s) => s.on('data', (d) => { said = (said + d).slice(-4000); logs.push(String(d)); if (logs.length > 400) logs.shift(); }));
+  const ended = new Promise((resolve) => { child.on('exit', (code, signal) => { running.delete(child); resolve(signal || code); }); });
+  const waiting = new Map();
+  let n = 0;
+  await new Promise((resolve, reject) => {
+    child.on('message', (m) => { if (m.ready) { resolve(); return; } waiting.get(m.n)(m.answer); waiting.delete(m.n); });
+    ended.then((how) => { reject(new Error(`koott-b ended: ${how} ${said}`)); waiting.forEach((answer) => answer({ ended: how })); });
+  });
+  return { ended, kill: () => child.kill('SIGKILL'), said: () => said, do: (call, ...args) => new Promise((resolve) => { if (!child.connected) { resolve({ ended: 'gone' }); return; } n += 1; waiting.set(n, resolve); child.send({ n, call, args }, () => {}); }) };
+}
+
+async function prove(db, only) {
+  let line = Promise.resolve(); // one connection, one question at a time
+  const q = async (text, values) => { const asked = line.then(() => db.query(text, values)); line = asked.catch(() => {}); return (await asked).rows; };
+  const tables = new Map((await readTables(db)).map((t) => [t.name, t]));
+  const have = {};
+  const add = async (name, more) => {
+    const row = { ...rowFor(tables.get(name), have), ...more };
+    const names = Object.keys(row);
+    return (await q(`insert into public."${name}" (${names.map((k) => `"${k}"`)}) values (${names.map((_, i) => `$${i + 1}`)}) returning *`, Object.values(row)))[0];
+  };
+  const day = (n) => new Date(Date.now() + 330 * 60000 + n * 864e5).toISOString().slice(0, 10);
+  const [DAY, DAY2] = [day(20), day(21)];
+  const HOURS = JSON.stringify(['9:00 AM', '10:00 AM', '11:00 AM', '12:00 PM', '1:00 PM', '2:00 PM', '3:00 PM', '4:00 PM']);
+  const staffUser = await add('users', { email: 'desk@example.test', role: 'admin' });
+  const staff = { id: staffUser.id, role: 'admin', email: 'desk@example.test' };
+  if (!(await q("select 1 from teams where name = 'Operations'")).length) await add('teams', { name: 'Operations' });
+  let last = 0;
+  const good = (r, what) => { if (!r || r.threw || r.ended || r.status >= 300 || r.body?.success === false || r.success === false) throw new Error(`${what}: ${JSON.stringify(r).slice(0, 500)}`); return r; };
+
+  /** Somebody with a therapist of their own (every other one has Google), and an order of the site. */
+  async function order(p, { pack = false } = {}) {
+    last += 1;
+    const n = last;
+    const google = n % 2 ? { access_token: 'own-google', refresh_token: 'r', expiry_date: Date.now() + 864e5 } : null;
+    const t = await add('psychologists', {
+      first_name: 'Anil', last_name: 'Test', email: `anil${n}@example.test`, phone: `+9190000${String(n).padStart(5, '0')}`, individual_session_price: 1500, is_active: true, shown_on_site: true,
+      slug: `anil-${n}`, designation: 'Counselling Psychologist', google_calendar_credentials: google && JSON.stringify(google),
+    });
+    await add('users', { email: t.email, role: 'psychologist' });
+    for (const date of [DAY, DAY2]) await add('availability', { psychologist_id: t.id, date, time_slots: HOURS });
+    const user = await add('users', { email: `client${n}@example.test`, role: 'client' });
+    const client = await add('clients', { user_id: user.id, first_name: `Meera${n}x`, last_name: 'Test', phone_number: `+9190001${String(n).padStart(5, '0')}` });
+    const packageId = pack ? (await add('packages', { psychologist_id: t.id, name: 'Three', package_type: 'package_3', session_count: 3, price: 3900 })).id : 'individual';
+    const amount = pack ? 3900 : 1500;
+    const c = { n, therapist: t.id, client: client.id, package: packageId, user: { id: user.id, role: 'client', client_id: client.id, email: user.email } };
+    const made = good(await p.do('order', { user: c.user, body: {
+      psychologistId: t.id, scheduledDate: DAY, scheduledTime: '11:00:00', clientName: client.first_name, clientEmail: user.email, clientPhone: client.phone_number, clientTimeZone: 'Asia/Kolkata',
+      packageId, sessionType: pack ? 'Package Session' : 'Individual Session', amount,
+    } }), 'create-order');
+    c.order = made.body.data.orderId;
+    c.paid = { id: `pay_${crypto.randomBytes(7).toString('hex')}`, order_id: c.order, amount: amount * 100, currency: 'INR', status: 'captured', method: 'upi', fee: 3540, created_at: Math.floor(Date.now() / 1000) };
+    return c;
+  }
+  const browserCall = (c) => ({ body: { razorpay_order_id: c.order, razorpay_payment_id: c.paid.id, razorpay_signature: crypto.createHmac('sha256', SECRET).update(`${c.order}|${c.paid.id}`).digest('hex') } });
+  /** An order that is booked, linked and told; what went out until now does not count below. */
+  async function booked(p, more) {
+    const c = await order(p, more);
+    good(await p.do('notice', c.paid), 'the first booking');
+    await until(async () => (await q("select 1 from sessions s where s.client_id = $1 and s.notified_at is not null and not exists (select 1 from session_work w where w.session_id = s.id and w.finished_at is null)", [c.client])).length, `booking ${c.n}`);
+    [c.first] = await q('select * from sessions where client_id = $1', [c.client]);
+    c.base = { mails: of(c.n).mails.length, whatsapps: of(c.n).whatsapps.length, events: of(c.n).events.length };
+    return c;
+  }
+  const nextOf = async (c) => { [c.purchase] = await q('select id from client_packages where client_id = $1', [c.client]); return c; };
+
+  // ── The paths. `act`: what is asked; `row`: the session it leaves; `from`: where the kills begin ──
+  const NONE = { mails: 0, whatsapps: 0, events: 0 };
+  const PATHS = {
+    notice: {
+      what: 'Razorpay’s notice without a held time', emails: 3,
+      begin: async (p) => { const c = await order(p); await q("update slot_locks set order_id = 'gone_' || order_id where order_id = $1", [c.order]); return { ...c, base: NONE }; },
+      act: (p, c) => p.do('notice', c.paid),
+      row: (c) => q('select s.*, p.status as paid, p.session_id as linked from sessions s join payments p on p.id = s.payment_id where p.razorpay_order_id = $1', [c.order]),
+    },
+    browser: {
+      what: 'the browser’s call, the notice’s way without an answer', emails: 3,
+      begin: async (p) => ({ ...(await order(p)), base: NONE }),
+      act: async (p, c) => { await p.do('noAnswer', true); const r = await p.do('browser', browserCall(c)); await p.do('noAnswer', false); return r; },
+      row: (c) => q('select s.*, p.status as paid, p.session_id as linked from sessions s join payments p on p.id = s.payment_id where p.razorpay_order_id = $1', [c.order]),
+    },
+    next: {
+      what: 'a client books the next session of a package', emails: 3,
+      begin: async (p) => nextOf(await booked(p, { pack: true })),
+      act: (p, c) => p.do('next', { user: c.user, body: { package_id: c.purchase.id, scheduled_date: DAY2, scheduled_time: '15:00:00' } }),
+      row: (c) => q('select * from sessions where client_id = $1 and id <> $2', [c.client, c.first.id]),
+    },
+    staffNext: {
+      what: 'staff book the next session of a package without a plan', emails: 3,
+      // One without a plan, as staff sell them: the only way to claim_next_session (0079, 0085)
+      begin: async (p) => { const c = await booked(p); await q("update sessions set session_type = 'package', session_count = 3 where id = $1", [c.first.id]); return c; },
+      act: (p, c) => p.do('staffNext', { user: staff, body: { session_id: c.first.id, scheduled_date: DAY2, scheduled_time: '15:00' } }),
+      row: (c) => q('select * from sessions where client_id = $1 and id <> $2', [c.client, c.first.id]),
+    },
+    move: {
+      what: 'a client moves a session', emails: 2,
+      begin: (p) => booked(p),
+      act: (p, c) => p.do('move', { user: c.user, params: { sessionId: c.first.id }, body: { new_date: DAY2, new_time: '15:00:00', psychologist_id: c.therapist } }),
+      row: (c) => q("select * from sessions where id = $1 and status = 'rescheduled'", [c.first.id]),
+    },
+  };
+  const there = (c) => [...calendars].filter(([, e]) => e.status !== 'cancelled' && JSON.stringify(e).includes(`Meera${c.n}x`));
+  /** What was made since the act: [entries that are there, emails, WhatsApp]; the package's first entry is not counted. */
+  const counts = (c, name) => {
+    const g = of(c.n);
+    return [there(c).length - (['next', 'staffNext'].includes(name) ? 1 : 0), g.mails.length - c.base.mails, g.whatsapps.length - c.base.whatsapps];
+  };
+  const openWork = async (c) => (await q('select w.id from session_work w join sessions s on s.id = w.session_id where s.client_id = $1 and w.finished_at is null', [c.client])).length;
+  const later = () => q("update session_work set work_until = least(work_until, now()), created_at = created_at - interval '2 minutes' where finished_at is null");
+  const finished = async (c, name) => (await PATHS[name].row(c)).length === 1 && !(await openWork(c));
+
+  const [a, b] = [await koott(), await koott()];
+
+  // ── How long the answer takes, with everything outside slow (criterion 8) ─────────────────────
+  if (only.includes('time')) {
+    const out = {};
+    for (const [name, way] of Object.entries(PATHS)) {
+      const all = [];
+      outside.slowMs = 0;
+      const some = [];
+      for (let i = 0; i < 50; i += 1) some.push(await way.begin(a));
+      outside.slowMs = 3000;
+      for (const c of some) { const r = good(await way.act(a, c), name); all.push(r.ms); }
+      all.sort((x, y) => x - y);
+      out[name] = { half: all[25], most: all[47] };
+      // The queue of this program is not waited for: a new one takes the next path
+      a.kill(); Object.assign(a, await koott());
+    }
+    console.log(`times ${JSON.stringify(out)}`);
+    return;
+  }
+
+  for (const [name, way] of Object.entries(PATHS)) {
+    if (only.length && !only.includes(name)) continue;
+    const claim = name === 'browser' || name === 'notice' ? 'rpc/claim_therapist_time' : 'rpc/claim_';
+    const plain = await way.begin(a);
+    await a.do('stop', { from: claim });
+    const answer = await way.act(a, plain);
+    check(!answer.threw && !(answer.status >= 300), `${name}: ${way.what}: answered`, answer);
+    await until(() => finished(plain, name), `${name}: ${a.said()}`);
+    const steps = (await a.do('stop', { from: 'nowhere' })).seen;
+    is(counts(plain, name), [1, way.emails, 2], `  without a stop: 1 entry, ${way.emails} emails, 2 WhatsApp messages; ${steps} requests to the database`);
+
+    const cases = [];
+    for (let at = 1; at <= steps; at += 1) for (const when of ['before', 'after']) cases.push({ at, when, what: `${when} request ${at}` });
+    for (const [kind, times] of [['events', 1], ['mails', way.emails], ['whatsapps', 2]]) for (let nth = 1; nth <= times; nth += 1) cases.push({ kind, nth, what: `${kind} ${nth} taken, no answer yet` });
+    const waiting = new Map();
+    outside.onGot = (kind, n, nth) => {
+      const c = waiting.get(n);
+      if (!c || c.kind !== kind || c.nth !== nth - c.base[kind]) return false;
+      waiting.delete(n);
+      c.p.kill();
+      return true;
+    };
+    const todo = [...cases];
+    const lane = async () => {
+      for (let c = todo.shift(); c; c = todo.shift()) {
+        Object.assign(c, await way.begin(a));
+        c.p = await koott();
+        if (c.kind) waiting.set(c.n, c); else await c.p.do('stop', { from: claim, at: c.at, when: c.when });
+        way.act(c.p, c);
+        await Promise.race([c.p.ended, until(() => finished(c, name), `an end of ${c.what}`)]);
+        c.p.kill();
+        c.before = counts(c, name);
+        waiting.delete(c.n);
+      }
+    };
+    await Promise.all([lane(), lane(), lane()]);
+    outside.onGot = null;
+    await later();
+    const swept = await Promise.all([a.do('sweep'), b.do('sweep'), a.do('sweep')]);
+    check(swept.every((r) => r.success), `  ${cases.length} more, each one’s program killed at another moment; three sweepers at once finish them`, swept);
+
+    const table = {};
+    const wrong = [];
+    let notWritten = 0;
+    for (const c of cases) {
+      let rows = await way.row(c);
+      if (!rows.length) {
+        notWritten += 1;
+        const sent = counts(c, name);
+        if (sent[1] || sent[2] || c.at !== 1 || c.when !== 'before') { wrong.push([c.what, 'nothing was written', sent]); continue; }
+        await way.act(a, c); // asked again
+        await until(() => finished(c, name), `asked again after ${c.what}`);
+        rows = await way.row(c);
+      }
+      const [row] = rows;
+      const [events, mails, whatsapps] = counts(c, name);
+      const g = of(c.n);
+      const twice = [g.mails.slice(c.base.mails), g.whatsapps.slice(c.base.whatsapps)].some((l) => new Set(l).size !== l.length);
+      const lines = await q('select kind, ended, steps from session_work where session_id = $1 order by created_at', [row.id]);
+      const noted = name === 'move' ? Object.entries(lines.find((l) => l.kind === 'moved')?.steps || {}).filter(([k, v]) => k.startsWith('email:') && v === 'may have arrived').length : (`${row.email_error || ''}`.match(/may have arrived/g) || []).length;
+      const waNoted = (await q("select count(*)::int as n from whatsapp_messages where subject = $1 and state in ('sending', 'not_known')", [`session:${row.id}`]))[0].n;
+      const told = (await q('select count(*)::int as n from tasks where auto_key like $1', [`%_email_not_known:${row.id}%`]))[0].n;
+      const now = there(c).filter(([key]) => key.split('|')[1] === row.google_calendar_event_id);
+      let fine = rows.length === 1 && events === 1 && now.length === 1 && now[0][1].hangoutLink === row.google_meet_link && !twice && lines.every((l) => l.ended === 'done')
+        && (mails === way.emails || (mails === way.emails - 1 && noted === 1)) && (whatsapps === 2 || (whatsapps === 1 && waNoted === 1)) && told === noted;
+      if (row.linked !== undefined) fine = fine && row.paid === 'success' && row.linked === row.id;
+      if (row.package_group_id) {
+        // Without a plan the group is the first session, and there is no purchase to count down
+        const bought = c.purchase ? (await q('select remaining_sessions from client_packages where id = $1', [c.purchase.id]))[0] : { remaining_sessions: 1 };
+        if (row.package_group_id !== (c.purchase || c.first).id || row.package_session_number !== 2 || bought.remaining_sessions !== 1) { fine = false; c.notices = ['purchase', row.package_session_number, bought.remaining_sessions]; }
+      }
+      if (name === 'move') {
+        const [{ n: notices }] = await q("select count(*)::int as n from notifications where related_id = $1 and title = 'Session Rescheduled'", [row.id]);
+        const receipts = await q('select receipt_details from receipts where session_id = $1', [row.id]);
+        // Killed between "it begins" and its write, the notice inside koott-b may be missing; never two
+        if (notices > 1 || (notices < 1 && c.kind) || (receipts.length && receipts[0].receipt_details.session_date !== DAY2)) { fine = false; c.notices = [notices, receipts.length]; }
+        c.noNotice = !notices;
+      }
+      if (!fine) wrong.push([c.what, c.before, [events, mails, whatsapps], { rows: rows.length, now: now.length, noted, waNoted, told, lines, paid: row.paid, linked: row.linked === row.id, notices: c.notices }]);
+      const kind = `${events} entry, ${mails} emails${noted ? ` (${noted} not known, 1 task)` : ''}, ${whatsapps} WhatsApp${waNoted ? ` (${waNoted} not known)` : ''}${c.noNotice ? ', no notice inside koott-b' : ''}`;
+      table[kind] = (table[kind] || 0) + 1;
+    }
+    is(wrong, [], `  each has 1 entry, the one the session has, no message twice, and one that is missing is noted${notWritten ? ` (${notWritten} was not written, and came when asked again)` : ''}`);
+    Object.entries(table).forEach(([kind, times]) => console.log(`       ${String(times).padStart(3)} × ${kind}`));
+    const all = () => outside.made + cases.reduce((sum, c) => sum + of(c.n).mails.length + of(c.n).whatsapps.length, 0);
+    const before = all();
+    await later();
+    await b.do('sweep');
+    is(all() - before, 0, '  one more run makes and sends nothing');
+  }
+
+  // ── Google refuses the entry of a move, and works later ───────────────────────────────────────
+  if (!only.length || only.includes('refused') || only.includes('move')) for (const how of ['no', 'late']) {
+    const c = await booked(a);
+    const [[key, old]] = there(c);
+    const link = c.first.google_meet_link;
+    outside.refuse = how;
+    const answer = await PATHS.move.act(a, c);
+    const heard = () => [of(c.n).mails.length - c.base.mails, of(c.n).whatsapps.length - c.base.whatsapps];
+    await sleep(1500);
+    for (let i = 0; i < 40 && heard()[1] < 2; i += 1) {
+      await q("update session_work set work_until = least(work_until, now()), created_at = created_at - interval '31 minutes' where finished_at is null and created_at > now() - interval '30 minutes'");
+      await b.do('sweep');
+      await sleep(250);
+    }
+    is([answer.status, heard(), await openWork(c)], [200, [2, 2], 1], `Google ${how === 'no' ? 'refuses' : 'makes the entry and answers with an error'}: people hear, the work stays open`);
+    outside.refuse = null;
+    await q('update session_work set work_until = least(work_until, now()) where finished_at is null');
+    await Promise.all([a.do('sweep'), b.do('sweep')]);
+    const [now] = await q('select * from sessions where id = $1', [c.first.id]);
+    const left = there(c);
+    is([heard(), await openWork(c), now.google_meet_link === link, now.google_calendar_event_id === key.split('|')[1], left.length, left[0]?.[1] === old, left[0]?.[1].start.dateTime.slice(0, 16)],
+      [[2, 2], 0, true, true, 1, true, `${DAY2}T15:00`], '  it works again: the same link, its entry at the new time, no second entry or message');
+  }
+
+  if (only.length && !only.includes('others')) return;
+
+  // ── Moved away by the client, killed, and moved back by staff ─────────────────────────────────
+  const back = await booked(a);
+  const gone = await koott();
+  await gone.do('stop', { from: 'rpc/claim_', at: 1, when: 'after' });
+  PATHS.move.act(gone, back);
+  await gone.ended;
+  const moved = await a.do('staffMove', { user: staff, params: { sessionId: back.first.id }, body: { scheduled_date: DAY, scheduled_time: '11:00:00' } });
+  check(!moved.threw && moved.status < 300, 'a client moves a session, the program is killed, and staff move it back', moved);
+  await sleep(1500); // what follows the staff's answer
+  await later();
+  await b.do('sweep');
+  const [is1] = await q('select * from sessions where id = $1', [back.first.id]);
+  is([there(back).map(([k]) => k.split('|')[1]), await openWork(back)], [[is1.google_calendar_event_id], 0], '  one entry is there: the one the session has; no work is left');
+
+  // ── A deleted client ─────────────────────────────────────────────────────────────────────────
+  const left = await booked(a);
+  const dead = await koott();
+  await dead.do('stop', { from: 'rpc/claim_', at: 1, when: 'after' });
+  PATHS.move.act(dead, left);
+  await dead.ended;
+  await later();
+  const hold = [crypto.randomUUID()];
+  const took = (await q('select take_session_work($1, $2, 90) as r', [left.first.id, hold[0]]))[0].r;
+  const entries = took.work[0].details.entries;
+  await q('insert into client_erasures (client_id, finished_at) values ($1, now())', [left.client]); // as erase_client ends (0080)
+  const kept = (await q('select keep_session_work($1, $2, 90) as r', [left.first.id, hold[0]]))[0].r;
+  const work = await q("select what ->> 'event' as event, what ->> 'psychologist_id' as therapist from client_erasure_work where client_id = $1 and kind = 'calendar' order by 1", [left.client]);
+  const [{ finished_at: ended }] = await q('select finished_at from client_erasures where client_id = $1', [left.client]);
+  is([(await q('select 1 from session_work where session_id = $1', [left.first.id])).length, kept, work.map((w) => [w.event, w.therapist]), ended],
+    [0, false, [...entries].sort().map((e) => [e, left.therapist]), null], 'a deleted client: the work is gone, the program at it loses its hold, the old entries are the job’s');
+  await b.do('sweep');
+  is([of(left.n).mails.length, of(left.n).whatsapps.length], [left.base.mails, left.base.whatsapps], '  and nothing is sent');
+
+  // ── Rows from before the upgrade ─────────────────────────────────────────────────────────────
+  const old = await booked(a);
+  await q("update sessions set notified_at = null, email_sent_at = null, whatsapp_sent_at = null, google_meet_link = null, status = 'rescheduled' where id = $1", [old.first.id]);
+  const calls = outside.made;
+  await b.do('sweep');
+  is([outside.made - calls, of(old.n).mails.length - old.base.mails, of(old.n).whatsapps.length - old.base.whatsapps], [0, 0, 0], 'a session without a line, as a copied one: nothing is made or sent');
+
+  // ── The next session of a package, twice at once, and the function’s rights ───────────────────
+  const twice = await nextOf(await booked(a, { pack: true }));
+  const two = await Promise.all([PATHS.next.act(a, twice), PATHS.next.act(b, twice)]);
+  await until(async () => !(await openWork(twice)), 'the next session');
+  is([two.map((r) => r.status).sort(), counts(twice, 'next')], [[200, 409], [1, 3, 2]], 'the next session asked for twice at once: one is booked, and told once');
+  const rights = await q("select r, has_function_privilege(r, 'public.claim_next_session(uuid,date,date,text[],text[],timestamptz,text[],jsonb,jsonb)', 'execute') as may from unnest(array['anon', 'authenticated', 'service_role']) r");
+  is(rights.map((r) => r.may), [false, false, true], 'claim_next_session of 0085: the service role’s only');
+  const stored = JSON.stringify(await q('select * from session_work'));
+  check(!/Meera|example\.test|meet\.|\+91/.test(stored), 'no name, address, number or link in session_work');
+}
+
+(async () => {
+  let db;
+  const run = require('./ownRun').ownRun('koott-work-paths', { plain: [55882, 55883] });
+  run.atEnd(() => running.forEach((child) => child.kill('SIGKILL')));
+  try {
+    const ports = [await listen(world), await listen(interakt)];
+    const s = stack.start(run.plain, { stdio: 'ignore' });
+    settings = {
+      PATH: process.env.PATH, NODE_ENV: 'test', LIVE_JOBS: 'on', KOOTT_ENV: 'local', TZ: 'UTC', CODE,
+      DATABASE_URL: s.DATABASE_URL, DATABASE_API_URL: s.DATABASE_API_URL, DATABASE_API_KEY: s.DATABASE_API_KEY,
+      SUPABASE_URL: 'http://127.0.0.1:9', SUPABASE_ANON_KEY: 'none', SUPABASE_SERVICE_ROLE_KEY: 'none',
+      JWT_SECRET: 'prove', FRONTEND_URL: 'http://localhost:3000', ALLOWED_ORIGINS: 'http://localhost:3000',
+      RAZORPAY_TEST_KEY_ID: 'rzp_test_proof', RAZORPAY_TEST_KEY_SECRET: SECRET, RAZORPAY_TEST_WEBHOOK_SECRET: SECRET,
+      EMAIL_USER: 'koott@example.test', EMAIL_PASSWORD: 'none', EMAILS_OFF: 'off', COMPANY_ADMIN_EMAIL: 'staff@example.test',
+      GOOGLE_CLIENT_ID: 'made-up', GOOGLE_CLIENT_SECRET: 'made-up', GOOGLE_SERVICE_ACCOUNT_JSON: JSON.stringify({ client_email: 'robot@example.test', private_key: 'made-up' }),
+      INTERAKT_API_KEY: 'made-up', OUTSIDE_PORT: String(ports[0]), INTERAKT_PORT: String(ports[1]),
+    };
+    db = new Client({ connectionString: s.DATABASE_URL });
+    db.on('error', () => {});
+    await db.connect();
+    await prove(db, (process.argv[2] || '').split('|').filter(Boolean));
+  } catch (err) {
+    check(false, `stopped: ${err.stack}`, logs.join('').slice(-2500));
+  } finally {
+    running.forEach((child) => child.kill('SIGKILL'));
+    if (db) await db.end().catch(() => {});
+    [world, interakt].forEach((server) => { server.closeAllConnections(); server.close(); });
+  }
+  console.log(failed ? `${failed} failed` : 'all passed');
+  process.exitCode = failed ? 1 : 0;
+})();

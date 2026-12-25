@@ -36,10 +36,9 @@ const { generateCertificate } = require('../utils/certificateService');
 const { markManualChannel, manualChannelFields } = require('../utils/paymentChannel');
 const { logChanges, change } = require('../utils/accessLog');
 // The one place a session row is written (story 12.1, requirement 3; CH-06).
-const { insertSessionRow } = require('../services/sessionCreationService');
+const { insertSessionRow, startWork } = require('../services/sessionCreationService');
 const { searchTerm, ilikeAny, ilikeValue } = require('../utils/searchTerm');
 const { isValidEmail } = require('../utils/emailAddress');
-const { saysInOrder } = require('../utils/linearText');
 
 /** Statuses that still occupy a therapist's slot (a cancelled/no-show/completed row does not). */
 const SLOT_OCCUPYING_STATUSES = ['booked', 'scheduled', 'confirmed', 'reschedule_requested', 'rescheduled'];
@@ -136,21 +135,6 @@ function slotConflictMessage(conflicts) {
   const first = conflicts[0];
   const what = first?.source === 'checkout_hold' ? 'a client checking out' : first?.source === 'assessment' ? 'an assessment' : 'a session';
   return `This overlaps ${what} at ${busyLabel(first)} IST. Sessions run 50 min (couple 1 hr 20 min) with a 10-min break after each — pick another time.`;
-}
-
-async function writeSessionDeliveryMarkers(sessionId, fields) {
-  if (!sessionId || !fields || Object.keys(fields).length === 0) return;
-  try {
-    const { error } = await supabaseAdmin
-      .from('sessions')
-      .update(fields)
-      .eq('id', sessionId);
-    if (!error) return;
-    if (saysInOrder(error.message, 'column ', 'email_sent_at', ' does not exist')) return;
-    console.warn('[admin delivery markers] update failed:', error.message || error);
-  } catch (err) {
-    console.warn('[admin delivery markers] unexpected error:', err?.message || err);
-  }
 }
 
 // Escape SQL LIKE/ILIKE special characters (%, _, \) so search string is treated literally
@@ -4652,9 +4636,25 @@ const bookPackageNextSession = async (req, res, _next, tries = 0) => {
       booking_created_at: nowIso,
     };
 
+    const totalSessions = deriveSessionCount(clientPackage);
+    // Remaining = package size − this purchase's live sessions (now including the new one).
+    const updatedRemaining = Math.max(totalSessions - completedCount - bookedCount - 1, 0);
+    // What follows (Meet link, emails, WhatsApp) is saved with the session, with the package's numbers
+    // for the email, and done as after any booking (services/sessionCreationService.js).
+    // A session of the past, noted afterwards: nobody is told and no event is made (story 5.3).
+    const work = past ? null : {
+      kind: 'next',
+      details: {
+        by: 'staff',
+        soon: true,
+        package: { totalSessions, completedSessions: completedCount, remainingSessions: updatedRemaining, packageType: clientPackage.package?.package_type || null },
+      },
+    };
+
     const { data: session, error: sessionError } = await insertSessionRow(sessionData, {
       source: 'bookPackageNextSession',
       bookedBy: 'staff',
+      work,
       place: {
         group: purchaseGroupId, total: totalSessionsCount,
         ...(withoutPlan ? { first: withoutPlan.first, numbers: missingNumbers(packageSessions) } : {}),
@@ -4679,10 +4679,6 @@ const bookPackageNextSession = async (req, res, _next, tries = 0) => {
 
     if (others.length) await auditLogger.logRequest(req, AUDIT.PACKAGE_CONFIRMED_SEPARATE, 'session', session_id, { other_sessions: others.map((s) => s.id), booked: session.id });
 
-    const totalSessions = deriveSessionCount(clientPackage);
-    // Remaining = package size − this purchase's live sessions (now including the new one).
-    const updatedRemaining = Math.max(totalSessions - completedCount - bookedCount - 1, 0);
-
     await supabaseAdmin
       .from('client_packages')
       .update({
@@ -4703,122 +4699,7 @@ const bookPackageNextSession = async (req, res, _next, tries = 0) => {
       })
     );
 
-    // A session of the past, noted afterwards: nobody is told and no event is made (story 5.3).
-    if (past) return undefined;
-
-    setImmediate(async () => {
-      try {
-        const meetLinkService = require('../utils/meetLinkService');
-        const emailService = require('../utils/emailService');
-        const whatsapp = require('../utils/whatsapp');
-        const { data: clientDetails } = await supabaseAdmin
-          .from('clients')
-          .select('first_name, last_name, child_name, phone_number, user:users(email)')
-          .eq('id', client_id)
-          .single();
-        const { data: psychologistDetails } = await supabaseAdmin
-          .from('psychologists')
-          .select('first_name, last_name, email, phone')
-          .eq('id', psychologistId)
-          .single();
-
-        const clientEmail = Array.isArray(clientDetails?.user) ? clientDetails?.user?.[0]?.email : clientDetails?.user?.email;
-        const nextPkgMeetMinutes = await minutesOf(session);
-        const clientName = getClientDisplayName(clientDetails, 'Client');
-        const psychologistName = getPsychologistDisplayName(psychologistDetails);
-        const meetSessionData = {
-          summary: buildKoottSessionTitle({ clientName, psychologistName }),
-          description: buildKoottSessionDescription({
-            clientName,
-            psychologistName,
-            clientPhone: clientDetails?.phone_number,
-          }),
-          startDate: scheduled_date,
-          startTime: scheduled_time,
-          endTime: addMinutesToTime(scheduled_time, nextPkgMeetMinutes),
-          clientEmail: clientEmail || undefined,
-          psychologistEmail: psychologistDetails?.email || undefined
-        };
-        let userAuth = null;
-        const { data: psychAuth } = await supabaseAdmin
-          .from('psychologists')
-          .select('google_calendar_credentials')
-          .eq('id', psychologistId)
-          .single();
-        if (psychAuth?.google_calendar_credentials) {
-          const c = psychAuth.google_calendar_credentials;
-          userAuth = { access_token: c.access_token, refresh_token: c.refresh_token, expiry_date: c.expiry_date };
-        }
-        const meetResult = await meetLinkService.generateSessionMeetLink(meetSessionData, userAuth);
-        // Only use real Meet link in email/WhatsApp — never send fallback link to avoid confusion
-        const effectiveMeetLink = (meetResult.success && meetResult.meetLink && !meetResult.meetLink.includes('meet.google.com/new'))
-          ? meetResult.meetLink
-          : null;
-
-        if (meetResult.success && meetResult.meetLink && !meetResult.meetLink.includes('meet.google.com/new')) {
-          await supabaseAdmin
-            .from('sessions')
-            .update({
-              google_calendar_event_id: meetResult.eventId,
-              google_meet_link: meetResult.meetLink,
-              google_meet_join_url: meetResult.meetLink,
-              google_meet_start_url: meetResult.meetLink,
-              google_calendar_link: meetResult.eventLink || null,
-              updated_at: new Date().toISOString()
-            })
-            .eq('id', session.id);
-        }
-
-        const packageInfo = {
-          totalSessions,
-          completedSessions: completedCount,
-          remainingSessions: updatedRemaining,
-          packageType: clientPackage.package?.package_type || null
-        };
-
-        // Notifications: email + WhatsApp to BOTH client and therapist (same as manual booking).
-        // Only send the real Meet link — never the fallback placeholder.
-        try {
-          const emailResult = await emailService.sendSessionConfirmation({
-            clientName, psychologistName,
-            sessionDate: scheduled_date, sessionTime: scheduled_time,
-            durationMinutes: nextPkgMeetMinutes, sessionDuration: `${nextPkgMeetMinutes} minutes`,
-            clientEmail: clientEmail || undefined,
-            psychologistEmail: psychologistDetails?.email || undefined,
-            googleMeetLink: effectiveMeetLink, meetLink: effectiveMeetLink,
-            googleCalendarEventId: meetResult?.eventId || null,
-            sessionId: session.id, amount: 0, price: 0,
-            status: 'booked', psychologistId, clientId: client_id, packageInfo,
-          });
-          if (emailResult?.clientEmailSent === true) {
-            await writeSessionDeliveryMarkers(session.id, { email_sent_at: new Date().toISOString() });
-          }
-        } catch (e) { console.error('[BOOK PACKAGE NEXT] email failed:', e.message); }
-
-        try {
-          if (clientDetails?.phone_number) {
-            const res = await whatsapp.sendBookingConfirmation(clientDetails.phone_number, { event: { session: session.id, therapist: psychologistId },
-              clientName, psychologistName, date: scheduled_date, time: scheduled_time, meetLink: effectiveMeetLink,
-            });
-            if (res?.success) await writeSessionDeliveryMarkers(session.id, { whatsapp_sent_at: new Date().toISOString() });
-          }
-          if (psychologistDetails?.phone) {
-            await whatsapp.sendSessionNotificationPsychologist(psychologistDetails.phone, { event: { session: session.id, therapist: psychologistId },
-              therapistName: psychologistName, clientName, date: scheduled_date, time: scheduled_time, meetLink: effectiveMeetLink,
-            });
-          }
-        } catch (e) { console.error('[BOOK PACKAGE NEXT] whatsapp failed:', e.message); }
-
-        try {
-          const sessionReminderService = require('../services/sessionReminderService');
-          sessionReminderService.checkAndSendReminderForSessionId(session.id).catch(err =>
-            console.error('Priority reminder check error:', err)
-          );
-        } catch (_) {}
-      } catch (asyncErr) {
-        console.error('Book package next session async error:', asyncErr);
-      }
-    });
+    if (work) startWork(session, work);
   } catch (error) {
     console.error('bookPackageNextSession error:', error);
     res.status(500).json(

@@ -1244,6 +1244,7 @@ class EmailService {
     return this.post(mailOptions, { kind: 'New account email to staff', id: emailData.clientId || emailData.userId });
   }
 
+  /** `sendOnly`, `begin(who)` and `ended(who, state)`: as sendSessionConfirmation has them, for client and therapist. */
   async sendRescheduleNotification(sessionData, oldDate, oldTime) {
     try {
       const {
@@ -1341,9 +1342,16 @@ class EmailService {
       }
 
       const each = oneByOne();
+      const sendTo = async (who, send) => {
+        if (sessionData.sendOnly && !sessionData.sendOnly.includes(who)) return;
+        if (sessionData.begin && !(await sessionData.begin(who))) return;
+        let state = 'sent';
+        await each(async () => { try { await send(); } catch (e) { state = copyState(e); throw e; } });
+        if (sessionData.ended) await sessionData.ended(who, state);
+      };
       // Send reschedule notifications
       if (clientEmail) {
-        await each(() => this.sendRescheduleEmail({
+        await sendTo('client', () => this.sendRescheduleEmail({
           to: clientEmail,
           name: clientName,
           oldDate: clientOld ? clientOld.dateShort : formattedOldDate,
@@ -1353,6 +1361,7 @@ class EmailService {
           sessionId,
           meetLink,
           type: 'client',
+          own: sessionData.own,
           isFreeAssessment,
           googleCalendarLink,
           outlookCalendarLink,
@@ -1361,7 +1370,7 @@ class EmailService {
       }
 
       if (psychologistEmail) {
-        await each(() => this.sendRescheduleEmail({
+        await sendTo('therapist', () => this.sendRescheduleEmail({
           to: psychologistEmail,
           name: psychologistName,
           oldDate: formattedOldDate,
@@ -1371,6 +1380,7 @@ class EmailService {
           sessionId,
           meetLink,
           type: 'psychologist',
+          own: sessionData.own,
           isFreeAssessment,
           googleCalendarLink,
           outlookCalendarLink,
@@ -1585,7 +1595,7 @@ class EmailService {
       `
     };
 
-    return this.post(mailOptions, { kind: `Reschedule email to the ${type === 'psychologist' ? 'therapist' : 'client'}`, id: sessionId });
+    return this.post(mailOptions, { kind: `Reschedule email to the ${type === 'psychologist' ? 'therapist' : 'client'}`, id: sessionId, own: emailData.own });
   }
 
   async sendFreeAssessmentConfirmation(assessmentData) {
