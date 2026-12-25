@@ -142,6 +142,20 @@ describe('status', () => {
     expect((await told({ state: 'healthy', held: 1024 ** 3 }))[0]).toBe(0);
   });
 
+  // Nobody may be sent to a command that undoes the site's bookings.
+  it.each(['stopped', 'lost', 'partly', 'behind', 'none', 'clash'])('once the site was opened (%s): says so, and never to resume, repair or start again', (state) => {
+    const s = report({ state, byHand: true, trouble: { kind: 'value', table: 'users', id: ID }, gate: { off: ['users'] }, unrepaired: [{ table: 'users', id: ID }], opening: { moment: '2027-01-10 23:30' } });
+    s.warning = { held: 2 * 1024 ** 3, most: 1024 ** 3 };
+    const said = words(s).join('\n');
+    expect(said).toMatch(/OPENED\. The site was opened on 2027-01-10 23:30 \(India\).*Do not resume/);
+    expect([...said.matchAll(/copy\.js ([a-z-]+)/g)].map((m) => m[1]).filter((c) => !['remove', 'stop'].includes(c))).toEqual([]);
+    expect([...said.matchAll(/Answer: (\d+) /g)].map((m) => m[1])).toEqual(state === 'none' ? [] : ['15']);
+    expect(exitCode({ ...s, warning: null })).toBe(state === 'none' ? 0 : 1);
+    expect(words({ ...s, keptAside: 'PERSONAL DATA' })).toContain('PERSONAL DATA');
+    expect(exitCode({ ...s, warning: null, keptAside: 'PERSONAL DATA' })).toBe(1);
+    if (state !== 'none') expect(exitCode(s)).toBe(4);
+  });
+
   it('every command the answers name is one that is there', () => {
     const named = [...answers.matchAll(/copy\.js ([a-z-]+)/g)].map((m) => m[1]);
     expect(named.length).toBeGreaterThan(20);

@@ -5,7 +5,7 @@
  * fixed day) Razorpay pays out what it collected minus its fee + GST. Finance records each
  * payout here: gross collected and amount received. The difference is saved as an expense in
  * the "Razorpay fees" category (normal approval flow), so net profit counts the fee like any
- * other expense. "Still with Razorpay" = Razorpay payments collected − gross settled so far. After
+ * other expense. "Still with Razorpay" = Razorpay payments collected − gross settled so far − what it refunded. After
  * a switch from the old system it starts from what Razorpay held then; until a person has entered that
  * it is null and from_old_system says which payments are not known about (utils/oldSystem.js).
  *
@@ -17,11 +17,10 @@ const { supabaseAdmin } = require('../config/supabase');
 const { successResponse, errorResponse } = require('../utils/helpers');
 const { channelOf, RAZORPAY_EXPENSE_CATEGORY, isRazorpayExpense } = require('../utils/paymentChannel');
 
-const PAID_STATUSES = new Set(['success', 'paid', 'completed', 'captured']);
 const money = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
 const { schemaReady } = require('../utils/schemaReady');
-const { handover, istDay, isOld, refundsSince, razorpayStill } = require('../utils/oldSystem');
+const { handover, istDay, refundsMade, razorpayStill } = require('../utils/oldSystem');
 const { fetchAll } = require('../utils/fetchAll');
 function settlementColumnsReady() {
   return schemaReady('expenses', 'settlement_gross, settlement_received', { strict: true }); // remembered
@@ -85,19 +84,18 @@ const getSummary = async (req, res) => {
     const ready = await settlementColumnsReady();
     const from = await handover();
     const [refunds, payments, expenses] = await Promise.all([
-      refundsSince(from?.opened_at),
+      refundsMade(),
       allRows('payments', 'id, amount, status, payment_channel, payment_method, provider, razorpay_order_id, razorpay_payment_id, completed_at, created_at'),
       allRows('expenses', ready
         ? 'id, date, category, custom_category, amount, total_amount, approval_status, status, reference_number, settlement_gross, settlement_received, created_at'
         : 'id, date, category, custom_category, amount, total_amount, approval_status, status, reference_number, created_at'),
     ]);
     const throughRazorpay = payments.filter((p) => channelOf(p) === 'razorpay').map((p) => ({ ...p, at: p.completed_at || p.created_at }));
-    const oldIds = new Set(throughRazorpay.filter((p) => isOld(p.at, from?.opened_at)).map((p) => p.id));
     const rows = expenses.filter((e) => isRazorpayExpense(e) && String(e.approval_status || e.status || '').toLowerCase() !== 'rejected');
     const razorpay = razorpayStill({
-      payments: throughRazorpay.filter((p) => PAID_STATUSES.has(String(p.status || '').toLowerCase())),
+      payments: throughRazorpay,
       settlements: rows.map((e) => ({ gross: e.settlement_gross, date: e.date || e.created_at })),
-      refunds: refunds.filter((r) => oldIds.has(r.payment_id)), from,
+      refunds, from,
     });
     const settledReceived = rows.reduce((s, e) => s + (Number(e.settlement_received) || 0), 0);
     const fees = rows.reduce((s, e) => s + (Number(e.total_amount ?? e.amount) || 0), 0);

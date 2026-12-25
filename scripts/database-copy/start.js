@@ -16,7 +16,7 @@ const { Query } = require('pg');
 const { NAME, TABLES, PRODUCTION_COLUMNS, Say, q, literal, pause, login, connectionText, oldAsCopy, connect, safeError } = require('./sides');
 const { readOld, readNew } = require('./state');
 const { close, gate, inOne } = require('./writes');
-const { noted, note, forget, opening, forgetOpening } = require('./notes');
+const { noted, note, forget, opening, forgetOpening, keptAside } = require('./notes');
 const { notArrived, listed } = require('./waiting');
 const { isUpgraded } = require('../production-upgrade/command');
 const { scramVerifier } = require('../bootstrap-database');
@@ -222,7 +222,10 @@ async function stop({ old, fresh, out }) {
 }
 
 async function oldLeads({ fresh, out }) {
-  if (await forgetOpening(fresh)) out('The old system leads again, so the moment of open and what Razorpay held then are forgotten.');
+  const was = await opening(fresh);
+  if (!was) return;
+  await forgetOpening(fresh);
+  out(`The old system leads again. Forgotten: the site was opened on ${was.moment} (India), and ${was.held === null ? 'what Razorpay held then was not written down' : `Razorpay held ${was.held} rupees then (${was.by})`}.`);
 }
 
 async function resume({ old, fresh, out }) {
@@ -315,6 +318,8 @@ async function remove(ctx) {
   if (left.slot || left.publication || left.login) throw new Say(`NOT removed: the old side still has ${[left.slot && 'the slot', left.publication && 'the publication', left.login && 'the login'].filter(Boolean).join(', ')} ${NAME}`);
   if (slots.length) throw new Say(`the old side still has ${slots.length} slot(s) of a first load: ${slots.map((s) => s.name).join(', ')}. If no other copy runs there, remove each: select pg_drop_replication_slot('<name>')`);
   out(`Removed, and looked at again: the old side has no slot, no publication and no login ${NAME}.${fresh ? ` The rows on the new side stay, and its tables ${(await gate(fresh)).on.length ? 'stay closed to other writes (copy.js open)' : 'are open to other writes, as before'}.` : ''}`);
+  const aside = fresh && await keptAside(fresh);
+  if (aside) out(aside);
   return 0;
 }
 
@@ -350,6 +355,7 @@ async function again(ctx) {
     await fresh.query("select set_config('koott.allow_write', 'on', true)");
     await fresh.query(`truncate ${TABLES.map((t) => `public.${q(t)}`).join(', ')}`);
     await forget(fresh, 'stopped', 'compared'); // whatever they said, it was about the rows that are gone
+    await oldLeads(ctx); // with them, or open would give the site empty tables
     // Unchecked until the rows are back: copy.js fill-in checks them (fillIn.js).
     for (const l of links) await fresh.query(`alter table ${l.t} add constraint ${q(l.name)} ${l.is.replace(/ NOT VALID$/, '')} not valid`);
     await fresh.query('update production_upgrade.skipped_rows set repaired_at = now() where repaired_at is null');

@@ -22,7 +22,9 @@ Every command is run in the koott-b folder and begins the same way:
 
 Status changes nothing. It says how the copy is, and "Answer: 3" for number 3 below. Its exit code is 0 when all is well, 1 when somebody must look, 3 when changes are on their way, 2 when it could not look, and 4 when somebody must act now (answer 16).
 
-After every answer, run these two. You are done when the first says HEALTHY and the second says EQUAL:
+**When status says OPENED, the site already works on the new side.** Its new bookings and payments are only there. Answers 1 to 14 no longer hold, NOT EQUAL is then normal, and nobody resumes, repairs or starts the copy again. Only answers 15 to 18 count.
+
+Before that, after every answer, run these two. You are done when the first says HEALTHY and the second says EQUAL:
 
     node scripts/database-copy/copy.js status
     node scripts/database-copy/copy.js compare
@@ -158,11 +160,13 @@ At the switch the new site may only write when nothing is missing. `open` change
 - **Rows changed after the copy was stopped:** the old side took a booking or a payment after `stop`, and it is not here. Close the old side first. Then `copy.js resume`, wait until status says HEALTHY, `stop`, `compare`, `open`.
 - **The old side keeps no list any more, and the two sides are not equal:** the copy was removed too early. `copy.js compare` names the rows. Call the builder.
 
-**A site that was opened before** is not compared again (only the five rules must be on): after `close`, a second `open` gives the tables back as they are, with everything the site wrote in between. The first moment and the amount Razorpay held stay, so nothing has to be entered again. What came late on the old side is still named by `remove`. It is different when the old system leads again: `copy.js resume`, `start` and `again` forget the moment and the amount, and the next `open` is a first one. What the site wrote in between is not on the old side: `compare` names it, and it must be entered in the old system by hand before it is repaired away. koott-b reads the moment afresh each time, so it needs no restart.
+**A site that was opened before** is not compared again (only the five rules must be on): after `close`, a second `open` gives the tables back as they are, with everything the site wrote in between. The first moment and the amount Razorpay held stay, so nothing has to be entered again. What came late on the old side is still named by `remove`. It is different when the old system leads again: `copy.js resume`, `start` and `again` forget the moment and the amount, and the next `open` is a first one. They refuse as long as nobody says that Koott goes back to the old system: answer 18. koott-b reads the moment afresh each time, so it needs no restart.
 
 `open` looks at the old side itself, at the last moment. Only when that database is gone for good: `copy.js open --old-side-gone`. Then nobody knows whether something came at the end.
 
 The whole order at the switch: the old side is closed, so that it refuses every write; the last changes arrive and `status` says HEALTHY, `stop`, `fill-in --last`, `compare`, `rules.js --on`, what Razorpay holds looked up (answer 17), `open`, and when everybody is content, `remove`.
+
+**After the switch, and before the first client is deleted on the new system:** `production_upgrade.taken_out` keeps whole rows that were taken out of the new side, so personal data, and a deletion does not reach them. Staff look at its rows; then the owner of the database runs `drop table if exists production_upgrade.taken_out;` by hand. No command does that. `remove` and `status` say PERSONAL DATA until it is gone.
 
 ### 15. `remove` says that rows never reached the new side
 
@@ -183,12 +187,29 @@ The live database keeps every change on its own disk until the copy takes it. St
 
 ### 17. MISSING: what Razorpay held at the switch
 
-Razorpay pays out some days after a client paid, and the old system never noted what it had paid out. So the new one counts from one amount: what Razorpay had collected and not yet paid out at the moment of `open`. Until it is there, "Still with Razorpay" and the balance sheet show no amount and say so. The site works without it.
+Razorpay pays out some days after a client paid, and the old system never noted what it had paid out. So the new one counts from one amount: what Razorpay had collected at the moment of `open` and the bank did not have yet. Until it is there, "Still with Razorpay" and the balance sheet show no amount and say so. The site works without it.
 
-1. On the night of the switch, when the old system is closed and before `open`, look up at Razorpay what is collected and not yet settled, before its fees (gross). Write it down with the time.
+1. On the night of the switch, when the old system is closed and before `open`, look up at Razorpay what is collected and not yet settled, before its fees (gross) and after its refunds. Write it down with the time.
+   - **Add a payout that Razorpay has sent already** when it reaches the bank on the day of step 3 or later. Finance enters it then, and it is taken off the amount.
+   - **Leave out what reaches the bank before that day**, so after an `open` past noon also what still arrives on the same day.
+   - Example: `open` on 10 January at 23:00, so payouts count from 11 January. Razorpay shows 20,000 not yet settled. A payout of 9,000 left Razorpay on the 10th and is in the bank on the 11th: add it. One of 5,000 came into the bank on the 10th: leave it out. The amount is 29,000. On the 11th finance enters the 9,000, and 20,000 is left, as Razorpay shows.
 2. `copy.js open --razorpay-holds=<rupees> --by=AB`, or afterwards `copy.js razorpay-holds <rupees> --by=AB`. Digits only, such as `41250.50`.
 3. The command says from which day on Razorpay's payouts are taken off the amount: the day of `open` when that was before noon in India, else the day after.
 4. Was it wrong? The same command again corrects it at once. The last person and time are kept, and the earlier amount is printed once.
+
+Finance enters each payout's gross **before Razorpay's fee and after its refunds**: 10,000 paid and 400 refunded is a gross of 9,600. Koott takes the refunds off by itself, so with 10,000 the 400 would count twice.
+
+### 18. Going back to the old system after the switch
+
+Only when Koott decides that the old system leads again. What the site wrote since `open` is not in the old system.
+
+1. `copy.js close`. The site cannot write from here on.
+2. `copy.js resume --old-system-leads-again` names every row only the new side has or that is not the same, with counts. It changes nothing yet. If the copy was removed already, use `copy.js again --old-system-leads-again`: it does the same, and with `--yes` it empties the copied tables.
+3. Keep the list. Staff enter those bookings and payments in the old system. A row that is named as not the same can also be one the old side changed since.
+4. The same command with `--yes`. It prints the moment of `open` and the amount Razorpay held, and forgets both. After `resume` the site's own rows still stand on the new side: `compare` names them. Once they are in the old system, take each away with `copy.js take-out`, which keeps it aside.
+5. Let the old system write again, as the switch plan says.
+
+If the schema `production_upgrade`, or `taken_out` in it, was dropped already, call the builder.
 
 ## What these commands do not notice, or do slowly
 

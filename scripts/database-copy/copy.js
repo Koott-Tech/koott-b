@@ -34,6 +34,10 @@
  *                Finance's page and the balance sheet count from it. Again to correct it
  *   close        only the copy writes there again
  *
+ * Once the site was opened, start, resume, again, skip, repair, take-out and fill-in refuse: the rows are
+ * the site's own. Back to the old system: resume or again with --old-system-leads-again. It says first
+ * what would be lost, and does it with --yes.
+ *
  * Settings: sides.js. Nothing printed holds a password, an address of a person or what a row says.
  */
 const path = require('path');
@@ -42,19 +46,25 @@ const { describeTarget } = require('../migrate');
 
 const BOTH = ['OLD_DATABASE_URL', 'DATABASE_URL'];
 /** command → { needs, flags, words, run }. `words`: how many names it takes at most. */
+/**
+ * Once the site was opened, the rows of the new side are its own bookings and payments. `after` says
+ * what a command that brings the old side's version back, or takes rows away, does then: 'never', or
+ * 'back', only with this flag: Koott goes back to the old system.
+ */
+const BACK = '--old-system-leads-again';
 const COMMANDS = {
   status: { needs: BOTH, mayMiss: true, run: status },
-  start: { needs: [...BOTH, 'COPY_LOGIN_URL'], run: (c) => require('./start').start(c) },
-  again: { needs: [...BOTH, 'COPY_LOGIN_URL'], flags: /^--yes$/, run: (c) => require('./start').again(c) },
+  start: { after: 'back', needs: [...BOTH, 'COPY_LOGIN_URL'], flags: /^--(yes|old-system-leads-again)$/, run: (c) => require('./start').start(c) },
+  again: { after: 'back', needs: [...BOTH, 'COPY_LOGIN_URL'], flags: /^--(yes|old-system-leads-again)$/, run: (c) => require('./start').again(c) },
   stop: { needs: BOTH, run: (c) => require('./start').stop(c) },
-  resume: { needs: BOTH, run: (c) => require('./start').resume(c) },
+  resume: { after: 'back', needs: BOTH, flags: /^--(yes|old-system-leads-again)$/, run: (c) => require('./start').resume(c) },
   remove: { needs: BOTH, flags: /^--(old-side-only|leave=(\d+|all))$/, run: (c) => require('./start').remove(c) },
-  skip: { needs: BOTH, flags: /^--(yes|by)=\S+$/, run: (c) => require('./repair').skip(c) },
-  repair: { needs: BOTH, flags: /^--(yes|by=\S+)$/, words: 2, run: (c) => require('./repair').repair(c) },
-  'take-out': { needs: BOTH, flags: /^--(yes|by=\S+)$/, words: 2, run: (c) => require('./repair').takeOut(c) },
+  skip: { after: 'never', needs: BOTH, flags: /^--(yes|by)=\S+$/, run: (c) => require('./repair').skip(c) },
+  repair: { after: 'never', needs: BOTH, flags: /^--(yes|by=\S+)$/, words: 2, run: (c) => require('./repair').repair(c) },
+  'take-out': { after: 'never', needs: BOTH, flags: /^--(yes|by=\S+)$/, words: 2, run: (c) => require('./repair').takeOut(c) },
   'add-column': { needs: BOTH, words: 1, run: (c) => require('./repair').addColumn(c) },
   compare: { needs: BOTH, words: 1, run: compare },
-  'fill-in': { needs: ['DATABASE_URL'], flags: /^--(last|file)$/, words: 1, run: (c) => require('./fillIn').fillIn(c) },
+  'fill-in': { after: 'never', needs: ['DATABASE_URL'], flags: /^--(last|file)$/, words: 1, run: (c) => require('./fillIn').fillIn(c) },
   open: { needs: BOTH, flags: /^--(old-side-gone|razorpay-holds=\S*|by=\S+)$/, run: async (ctx) => {
     const { old, fresh, argv, out } = ctx;
     const given = argv.find((a) => a.startsWith('--razorpay-holds='))?.slice(17);
@@ -90,14 +100,16 @@ async function razorpayHeld({ fresh, out }, held) {
   if (!was) throw new Say('the tables have not been opened with copy.js open, so there is no moment this amount could be for');
   if (held) await notes.noteHeld(fresh, held.rupees, held.by);
   const { held: now, moment, from_day: day } = await notes.opening(fresh);
-  if (now === null) out(`MISSING: what Razorpay held for Koott at ${moment} (India), collected and not yet paid out. Until it is there finance's page and the balance sheet cannot say what is still with Razorpay. Look it up at Razorpay, then: copy.js razorpay-holds <rupees> --by=<initials>. ANSWERS.md, 17`);
-  else out(`Razorpay held ${now} rupees at ${moment} (India)${held && was.held !== null && was.held !== now ? `; before, ${was.held} was written down` : ''}. Its payouts dated ${day} and later are taken off that.`);
+  if (now === null) out(`MISSING: what Razorpay held for Koott at ${moment} (India), collected and in the bank on ${day} or later. Until it is there finance's page and the balance sheet cannot say what is still with Razorpay. Look it up at Razorpay, then: copy.js razorpay-holds <rupees> --by=<initials>. ANSWERS.md, 17`);
+  else out(`Razorpay held ${now} rupees at ${moment} (India)${held && was.held !== null && was.held !== now ? `; before, ${was.held} was written down` : ''}. Payouts that reach the bank on ${day} or later are taken off that, so it must hold those Razorpay had sent already, and none that reached the bank before that day. ANSWERS.md, 17`);
 }
 
 async function status({ old, fresh, out, log, waitMs, limit }) {
   const { look } = require('./state');
   const { words, exitCode } = require('./words');
   const s = await look({ old, fresh, log, waitMs });
+  s.opening = fresh && await require('./notes').opening(fresh);
+  s.keptAside = s.opening && await require('./notes').keptAside(fresh);
   s.warning = await require('./waiting').warning({ old, s, limit });
   words(s).forEach((line) => out(line));
   return exitCode(s);
@@ -125,7 +137,34 @@ async function compare({ old, fresh, argv, out }) {
   const equal = result.equal && !waiting.length;
   if (!table) await notes.note(fresh, 'compared', { equal }, began);
   if (equal) { out(`EQUAL: ${rows} rows in ${result.tables.length} table(s), every value.`); return 0; }
+  const open = await notes.opening(fresh);
+  if (open) { out(`NOT EQUAL. The site was opened on ${open.moment} (India), so what is only here, or not the same, can be its own bookings and payments. Do not repair. What came late on the old side: ANSWERS.md, 15.`); return 1; }
   out('NOT EQUAL. A change that is still on its way counts too: run it again at a quiet moment, then copy.js repair <table> <id> for each. ANSWERS.md, 13.');
+  return 1;
+}
+
+/** Before a command of `after` while the site has its tables: null to go on, or an exit code. */
+async function siteWasOpened({ old, fresh, argv, out }, name, after) {
+  const open = await require('./notes').opening(fresh);
+  if (!open) return null;
+  if (after === 'never' || !argv.includes(BACK)) {
+    throw new Say(`the site was opened on ${open.moment} (India), and its bookings and payments are in these tables. This command could undo them. Nothing was changed. What came late on the old side: ANSWERS.md, 15. Only if Koott goes back to the old system: ANSWERS.md, 18, copy.js ${after === 'never' ? 'resume' : name} ${BACK}`);
+  }
+  out(`Going back to the old system. Since ${open.moment} (India) the site wrote here, and the old side does not have that:`);
+  let result;
+  try { result = await require('./compare').compare({ old, fresh }); } catch (err) {
+    if (!(err instanceof Say)) throw err;
+    out(`  It cannot be counted: ${err.message}`);
+  }
+  const some = (ids) => `${ids.slice(0, 100).join(', ')}${ids.length > 100 ? ` and ${ids.length - 100} more` : ''}`;
+  const count = (kind) => (result?.tables || []).reduce((n, t) => n + t[kind].length, 0);
+  for (const t of result?.tables || []) {
+    if (t.extra.length) out(`  ${t.table}: ${t.extra.length} row(s) only on the new side: ${some(t.extra)}`);
+    if (t.differ.length) out(`  ${t.table}: ${t.differ.length} row(s) not the same: ${some(t.differ)}`);
+  }
+  if (result) out(`WOULD BE LOST: ${count('extra')} row(s) only the new side has, and what differs in ${count('differ')}. Staff enter them in the old system first; keep this list.`);
+  if (argv.includes('--yes')) return null;
+  out(`Nothing was changed. To go back: copy.js ${name} ${BACK} --yes`);
   return 1;
 }
 
@@ -151,7 +190,8 @@ async function run({ argv, env, out, Client, waitMs, slotMs, limit }) {
       }
     }
     if (command.mayMiss && !ctx.old && !ctx.fresh) { out('PROBLEM. Neither database could be reached.'); return 2; }
-    return await command.run(ctx);
+    const said = command.after ? await siteWasOpened(ctx, name, command.after) : null;
+    return said ?? await command.run(ctx);
   } catch (err) {
     out(`${name} did not finish: ${safeError(err)}`);
     return name === 'status' || name === 'compare' ? 2 : 1;

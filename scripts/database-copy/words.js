@@ -24,6 +24,7 @@ function words(s) {
   const lines = [];
   const answer = (n) => { const line = `Answer: ${n} in scripts/database-copy/ANSWERS.md`; if (!lines.includes(line)) lines.push(line); };
   const t = s.trouble;
+  if (s.opening) return opened(s);
   if (s.state === 'none') lines.push('NO COPY. Neither side has anything of it.');
   if (s.state === 'healthy') lines.push('HEALTHY. Everything the old side had at this moment has arrived.');
   if (s.state === 'loading') lines.push(`FIRST LOAD. ${s.loading.length} table(s) are not done yet: ${s.loading.join(', ')}.`);
@@ -78,9 +79,23 @@ function words(s) {
   return lines;
 }
 
+/** The site has its tables: nothing the copy could still do is wanted, only what came late counts. */
+function opened(s) {
+  const lines = [`OPENED. The site was opened on ${s.opening.moment} (India) and has its own rows since. Do not resume, repair or start the copy again.`];
+  if (s.keptAside) lines.push(s.keptAside);
+  if (s.state === 'none') return [...lines, 'NO COPY. Neither side has anything of it any more.'];
+  if (s.on) lines.push('The copy is running all the same, and writes in the site\'s tables. At once: copy.js stop. Then call the builder.');
+  if (s.missing) lines.push(`The ${s.missing} database could not be reached.`);
+  if (s.state === 'lost') lines.push('The old side no longer has the list of what came late.');
+  if (s.held !== null) lines.push(`The old side holds ${size(s.held)} of changes until the copy is taken away.`);
+  if (s.warning) lines.push('ACT NOW. The live database\'s own disk holds too much, or for too long. It grows until the copy is taken away.');
+  return [...lines, 'What is left to do: copy.js remove. It names first what came late on the old side.', 'Answer: 15 in scripts/database-copy/ANSWERS.md'];
+}
+
 /** 0 all is well; 1 somebody must look; 3 it is on its way (first load, behind); 4 act now (waiting.js, LIMIT). */
 function exitCode(s) {
   if (s.warning) return 4;
+  if (s.opening) return s.state === 'none' && !s.keptAside ? 0 : 1;
   const attention = s.unrepaired.length || s.news?.tables.length || missingThere(s).length || (s.news?.columns.length && s.state !== 'none') || (s.gate?.off.length && !['none', 'partly'].includes(s.state));
   if (['loading', 'behind'].includes(s.state)) return attention ? 1 : 3;
   return ['healthy', 'none'].includes(s.state) && !attention ? 0 : 1;

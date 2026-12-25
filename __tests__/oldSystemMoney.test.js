@@ -63,6 +63,55 @@ describe('still with Razorpay', () => {
     expect(await both({ payments, refund_requests }, held(2400))).toMatchObject({ still_with_razorpay: 2000 });
   });
 
+  /**
+   * Refunds as the site makes them: a request, then claim_refund and settle_refund of 0063
+   * (guardsModel.cjs follows the SQL), which also say when the payment itself is refunded.
+   */
+  describe.each([['after a switch', { opened_at: OPENED, razorpay_held: 0 }], ['where nothing was copied', null]])('refunds, %s', (_where, handover) => {
+    const PAID = '2026-12-12T10:00:00+05:30';
+    async function after({ payments, paidOut = 0, refunds = [], dashboard = null, asOf }) {
+      const s = server({ payments, sessions: [], expenses: paidOut ? [settlement('s', paidOut, '2026-12-15')] : [] }, handover);
+      const { guards } = require('./support/guardsModel.cjs');
+      const site = guards({ table: s.db.table, insert: (name, row) => { const made = { id: seed.id(`made ${s.db.table(name).length}`), ...row }; s.db.table(name).push(made); return made; } });
+      refunds.forEach(({ of, amount, how }, i) => {
+        const id = seed.id(`refund ${i}`);
+        const p = s.db.table('payments').find((x) => x.id === of.id);
+        s.db.table('refund_requests').push({ id, payment_id: p.id, session_id: null, razorpay_payment_id: null, amount_paid: p.amount, amount_suggested: amount, amount_refunded: null, status: 'pending', package_rule: 'share', slot_taken: false, razorpay_refund_id: null, razorpay_status: null, refund_key: null, decided_at: null, refunded_at: null });
+        const claim = site.claim_refund({ p_request_id: id, p_amount: amount, p_by_hand: how === 'by hand', p_outside: [], p_decided_by: ASHA.id, p_note: 'made up' });
+        if (!claim.ok) throw new Error(claim.reason);
+        if (how === 'by hand') { // refundsController.markPaymentIfAllBack
+          const back = s.db.table('refund_requests').filter((r) => r.payment_id === p.id && ['refunded', 'processing'].includes(r.status)).reduce((n, r) => n + r.amount_refunded, 0);
+          if (back >= p.amount) p.status = 'refunded';
+        } else if (how !== 'asked') site.settle_refund({ p_request_id: id, p_refund_id: `rfnd_${i}`, p_amount: amount, p_status: how, p_key: claim.request.refund_key });
+      });
+      if (dashboard) s.db.table('payments').find((x) => x.id === dashboard.id).status = 'refunded'; // the webhook, for a whole one
+      const sheet = receivable(await s.sheet(asOf));
+      if (!asOf) expect((await s.razorpay()).data.still_with_razorpay).toBe(sheet);
+      return sheet;
+    }
+    const one = payment('one', 1000, PAID);
+    const two = payment('two', 1000, PAID);
+    test.each([
+      ['a package session\'s share of 400, 600 paid out', { payments: [one], paidOut: 600, refunds: [{ of: one, amount: 400, how: 'processed' }] }, 0],
+      ['the same before the payout', { payments: [one], refunds: [{ of: one, amount: 400, how: 'processed' }] }, 600],
+      ['two shares of one payment', { payments: [one], refunds: [{ of: one, amount: 400, how: 'processed' }, { of: one, amount: 250, how: 'processed' }] }, 350],
+      ['Razorpay has taken it and is not done', { payments: [one], paidOut: 600, refunds: [{ of: one, amount: 400, how: 'pending' }] }, 0],
+      ['asked for, no answer of Razorpay yet', { payments: [one], refunds: [{ of: one, amount: 400, how: 'asked' }] }, 1000],
+      ['it failed', { payments: [one], refunds: [{ of: one, amount: 400, how: 'failed' }] }, 1000],
+      ['all of it back through Razorpay, another payment stays', { payments: [one, two], refunds: [{ of: one, amount: 1000, how: 'processed' }] }, 1000],
+      ['all of it back in two', { payments: [one, two], refunds: [{ of: one, amount: 400, how: 'processed' }, { of: one, amount: 600, how: 'processed' }] }, 1000],
+      ['asked for here, then all of it sent back in Razorpay\'s dashboard', { payments: [one, two], refunds: [{ of: one, amount: 400, how: 'asked' }], dashboard: one }, 1000],
+      ['a part by hand, from the bank', { payments: [one], paidOut: 1000, refunds: [{ of: one, amount: 400, how: 'by hand' }] }, 0],
+      ['400 by Razorpay, the other 600 by hand', { payments: [one], paidOut: 600, refunds: [{ of: one, amount: 400, how: 'processed' }, { of: one, amount: 600, how: 'by hand' }] }, 0],
+      ['the same before the payout', { payments: [one], refunds: [{ of: one, amount: 400, how: 'processed' }, { of: one, amount: 600, how: 'by hand' }] }, 600],
+      ['all of it by hand, before the payout', { payments: [one], refunds: [{ of: one, amount: 1000, how: 'by hand' }] }, 1000],
+    ])('%s', async (_name, rows, expected) => { expect(await after(rows)).toBe(expected); });
+
+    test('the sheet of a day before the refund does not have it yet', async () => {
+      expect(await after({ payments: [one], refunds: [{ of: one, amount: 400, how: 'processed' }], asOf: '2026-12-13' })).toBe(1000);
+    });
+  });
+
   test('a corrected amount counts at once, without a restart', async () => {
     const s = server({ payments: OLD }, held(100));
     expect((await s.razorpay()).data.still_with_razorpay).toBe(100);

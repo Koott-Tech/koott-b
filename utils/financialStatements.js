@@ -99,7 +99,7 @@ function bookValue(a, ymd) {
 
 // ---------------------------------------------------------------- loaders
 const { schemaReady, isMissing } = require('./schemaReady');
-const { handover, isOld, refundsSince, razorpayStill, tdsByMonth } = require('./oldSystem');
+const { handover, refundsMade, razorpayStill, tdsByMonth } = require('./oldSystem');
 function tableReady(table, cols = 'id') {
   return schemaReady(table, cols, { strict: true }); // remembered: no round trip per request
 }
@@ -281,7 +281,7 @@ async function manualItemsAsOf(asOf) {
 /** What Razorpay still holds at a date, or null and what is not known (utils/oldSystem.js). */
 async function razorpayReceivable(asOf, from) {
   const [refunds, payments, settlements] = await Promise.all([
-    refundsSince(from?.opened_at),
+    refundsMade(),
     schemaReady('payments', 'payment_channel', { strict: true }).then((ready) => allRows(() => supabaseAdmin.from('payments')
       .select(`id, amount, status, ${ready ? 'payment_channel, ' : ''}payment_method, provider, razorpay_order_id, razorpay_payment_id, completed_at, created_at`).order('id'))),
     schemaReady('expenses', 'settlement_gross', { strict: true }).then((ready) => (ready
@@ -296,11 +296,7 @@ async function razorpayReceivable(asOf, from) {
   const settled = settlements
     .filter((e) => isRazorpayExpense(e) && String(e.approval_status || '').toLowerCase() !== 'rejected')
     .map((e) => ({ gross: e.settlement_gross, date: e.date }));
-  const oldIds = new Set(throughRazorpay.filter((p) => isOld(p.at, from?.opened_at)).map((p) => p.id));
-  return razorpayStill({
-    payments: throughRazorpay.filter((p) => ['success', 'paid', 'completed', 'captured'].includes(String(p.status || '').toLowerCase())),
-    settlements: settled, refunds: refunds.filter((r) => oldIds.has(r.payment_id) && ist(r.at) <= asOf), from, asOf,
-  });
+  return razorpayStill({ payments: throughRazorpay, settlements: settled, refunds, from, asOf });
 }
 
 async function therapistPayouts(asOf) {

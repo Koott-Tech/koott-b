@@ -27,11 +27,20 @@ async function handover() {
 
 const isOld = (at, opened) => Boolean(opened && at && Date.parse(at) < Date.parse(opened));
 
-/** Money that went back to clients through Razorpay since the switch: [{ payment_id, amount, at }]. */
-async function refundsSince(opened) {
-  if (!opened) return [];
-  const rows = await fetchAll(() => supabaseAdmin.from('refund_requests').select('id, payment_id, amount_refunded, razorpay_refund_id, refunded_at').gte('refunded_at', opened).order('id'));
-  return rows.filter((r) => r.razorpay_refund_id).map((r) => ({ payment_id: r.payment_id, amount: r.amount_refunded, at: r.refunded_at }));
+/** A payment whose money Razorpay collected and that is not refunded in full. */
+const isPaid = (p) => ['success', 'paid', 'completed', 'captured'].includes(String(p.status || '').toLowerCase());
+
+/**
+ * What went back to clients (0063): [{ payment_id, razorpay_payment_id, amount, by, at }]. `by` is
+ * 'razorpay' from when it has taken the refund, which is when the money leaves what it holds, or 'hand',
+ * when Koott paid it from the bank. One that failed or is only asked for is in neither.
+ */
+async function refundsMade() {
+  const rows = await fetchAll(() => supabaseAdmin.from('refund_requests').select('id, payment_id, razorpay_payment_id, status, amount_refunded, razorpay_refund_id, razorpay_status, decided_at, refunded_at, updated_at').gt('amount_refunded', 0).order('id'));
+  return rows.flatMap((r) => {
+    const by = r.razorpay_refund_id ? r.razorpay_status !== 'failed' && 'razorpay' : r.status === 'refunded' && 'hand';
+    return by ? [{ payment_id: r.payment_id, razorpay_payment_id: r.razorpay_payment_id, amount: Number(r.amount_refunded), by, at: r.decided_at || r.refunded_at || r.updated_at }] : [];
+  });
 }
 
 /**
@@ -41,33 +50,54 @@ async function refundsSince(opened) {
 const firstPayoutDay = (opened) => istDay(Date.parse(opened) + 12 * 3600000);
 
 /**
- * What Razorpay still holds. Payouts do not say which payments they are for, so after a switch it is
+ * What Razorpay still holds:
  *
- *   what it held at the switch + collected since - paid out since - old payments refunded since
+ *   collected - paid out - what it sent back of payments that are still counted as collected
  *
- * (a refunded payment of the new system is no longer among `payments`). Null, not a guess, while
- * nobody has said what it held, and for a day before the switch.
+ * A payment refunded in full is not counted as collected any more, so what Razorpay sent back of it is
+ * not taken off again; what Koott paid back of it by hand never left Razorpay, and is added. Payouts do
+ * not say which payments they are for, so after a switch old money comes in as one amount:
  *
- * @param payments     collected through Razorpay: [{ amount, at }], `at` an ISO time
+ *   held at the switch + the same for payments, payouts and refunds since, old payments' refunds too
+ *
+ * Null, not a guess, while nobody has said what it held, and for a day before the switch.
+ *
+ * @param payments     all that went through Razorpay: [{ id, razorpay_payment_id, status, amount, at }]
  * @param settlements  Razorpay's payouts: [{ gross, date }], `date` YYYY-MM-DD
+ * @param refunds      refundsMade()
  * @param from         handover()
- * @param refunds      of old payments, by refundsSince(): [{ amount }]
  * @param asOf         the day all of these are cut at, or null for now
  * @returns { collected, settled, still, unknown }: unknown is null, or { count, amount } of the old payments
  */
-function razorpayStill({ payments, settlements, from = null, refunds = [], asOf = null }) {
+function razorpayStill({ payments, settlements, refunds, from = null, asOf = null }) {
   const total = (rows, field) => rows.reduce((s, x) => s + (Number(x[field]) || 0), 0);
-  const [collected, settled] = [total(payments, 'amount'), total(settlements, 'gross')];
+  const old = (p) => isOld(p.at, from?.opened_at);
+  const paid = payments.filter(isPaid);
+  const [collected, settled] = [total(paid, 'amount'), total(settlements, 'gross')];
   const answer = (still, unknown = null) => ({ collected, settled, still: still === null ? null : Math.max(0, r2(still)), unknown });
-  if (!from) return answer(collected - settled);
 
-  const old = payments.filter((p) => isOld(p.at, from.opened_at));
-  const before = asOf !== null && asOf < istDay(from.opened_at);
-  let held = before ? null : from.razorpay_held ?? null;
-  if (held === null && !old.length) held = 0;
-  if (held === null) return answer(null, { count: old.length, amount: r2(total(old, 'amount')) });
-  const since = settlements.filter((s) => String(s.date).slice(0, 10) >= firstPayoutDay(from.opened_at));
-  return answer(Number(held) + collected - total(old, 'amount') - total(since, 'gross') - total(refunds, 'amount'));
+  let held = 0;
+  let since = settlements;
+  if (from) {
+    const oldPaid = paid.filter(old);
+    held = asOf !== null && asOf < istDay(from.opened_at) ? null : from.razorpay_held ?? null;
+    if (held === null && !oldPaid.length) held = 0;
+    if (held === null) return answer(null, { count: oldPaid.length, amount: r2(total(oldPaid, 'amount')) });
+    since = settlements.filter((s) => String(s.date).slice(0, 10) >= firstPayoutDay(from.opened_at));
+  }
+
+  const of = new Map(payments.flatMap((p) => [[p.id, p], ...(p.razorpay_payment_id ? [[p.razorpay_payment_id, p]] : [])]));
+  const byHand = new Map();
+  let sentBack = 0;
+  for (const r of refunds) {
+    const p = of.get(r.payment_id) || of.get(r.razorpay_payment_id);
+    if (!p || (asOf !== null && r.at && istDay(r.at) > asOf)) continue;
+    if (r.by === 'hand') byHand.set(p, (byHand.get(p) || 0) + r.amount);
+    else if (old(p) ? !isOld(r.at, from.opened_at) : isPaid(p)) sentBack += r.amount;
+  }
+  const kept = payments.filter((p) => !old(p) && String(p.status || '').toLowerCase() === 'refunded')
+    .reduce((s, p) => s + Math.min(Number(p.amount) || 0, byHand.get(p) || 0), 0);
+  return answer(Number(held) + total(paid.filter((p) => !old(p)), 'amount') + kept - total(since, 'gross') - sentBack);
 }
 
 /**
@@ -96,4 +126,4 @@ function tdsByMonth(payouts, deposits, opened) {
   return months;
 }
 
-module.exports = { handover, isOld, istDay, refundsSince, razorpayStill, tdsByMonth };
+module.exports = { handover, istDay, refundsMade, razorpayStill, tdsByMonth };
