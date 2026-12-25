@@ -239,7 +239,6 @@ function countryFromCode(code) {
   if (ISO_EXCEPTIONS[code]) return ISO_EXCEPTIONS[code];
   try { regionNames ||= new Intl.DisplayNames(['en'], { type: 'region' }); return regionNames.of(code) || null; } catch (_) { return null; }
 }
-const cityOf = (v) => (typeof v === 'string' && v.trim().length <= 60 && /^[\p{L}\p{M} .'’-]+$/u.test(v.trim()) ? v.trim() : null);
 
 function regionOf(tz) {
   if (typeof tz !== 'string' || !tz) return null;
@@ -252,5 +251,5 @@ function regionOf(tz) {
 
 module.exports = {
   ID, UUID, BROWSER_EVENTS, SERVER_EVENTS, BOOKING_STEPS,
-  classifyPath, classifyTouch, topicOf, deviceOf, isBot, regionOf, countryFromCode, cityOf, hostOf, UNTRACKED,
+  classifyPath, classifyTouch, topicOf, deviceOf, isBot, regionOf, countryFromCode, hostOf, UNTRACKED,
 };

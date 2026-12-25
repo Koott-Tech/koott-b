@@ -10,7 +10,7 @@ const settings = require('../config/env');
 const crypto = require('crypto');
 const { supabaseAdmin } = require('../config/supabase');
 const {
-  UUID, BROWSER_EVENTS, SERVER_EVENTS, classifyPath, classifyTouch, deviceOf, isBot, regionOf, countryFromCode, cityOf, UNTRACKED,
+  UUID, BROWSER_EVENTS, SERVER_EVENTS, classifyPath, classifyTouch, deviceOf, isBot, regionOf, countryFromCode, UNTRACKED,
 } = require('./registry');
 
 const MAX_BATCH = 50;
@@ -32,18 +32,7 @@ function isMissingTable(error) {
 }
 const logError = (where, error) => { if (!isMissingTable(error)) console.error(`❌ analytics ${where}:`, error?.message || error); };
 
-// analytics_events.city arrives with migration 0013; until then write without it.
-let hasCity = true;
-async function upsertEvents(rows) {
-  const list = Array.isArray(rows) ? rows : [rows];
-  const strip = (r) => { const { city, ...rest } = r; return rest; };
-  let res = await supabaseAdmin.from('analytics_events').upsert(hasCity ? list : list.map(strip), { onConflict: 'event_id', ignoreDuplicates: true });
-  if (res.error && hasCity && /city/.test(res.error.message || '') && (res.error.code === 'PGRST204' || res.error.code === '42703')) {
-    hasCity = false;
-    res = await supabaseAdmin.from('analytics_events').upsert(list.map(strip), { onConflict: 'event_id', ignoreDuplicates: true });
-  }
-  return res;
-}
+const upsertEvents = (rows) => supabaseAdmin.from('analytics_events').upsert([rows].flat(), { onConflict: 'event_id', ignoreDuplicates: true });
 
 const ownHosts = () => {
   const hosts = [];
@@ -99,9 +88,8 @@ function readContext(raw) {
     touch,
     first,
     landingPath: cleanPath(raw.landingPath),
-    // country + city from Vercel's edge headers (via /api/geo); time zone as the fallback
+    // The country from the edge's headers (via /api/geo); time zone as the fallback. Never the city: it is not recorded.
     region: countryFromCode(raw.geo?.country) || regionOf(clip(raw.tz, 60)),
-    city: cityOf(raw.geo?.city),
     ids: {
       fbp: clip(ids.fbp, 200), fbc: clip(ids.fbc, 500),
       gaClientId: clip(ids.gaClientId, 100), gaSessionId: clip(ids.gaSessionId, 60),
@@ -170,7 +158,6 @@ async function recordBrowserBatch({ body, userId, userAgent }) {
       referrer_host: ctx.touch.referrer_host,
       device_class: device,
       region: ctx.region,
-      city: ctx.city,
       is_bot: bot,
       psychologist_id: def.psychologist ? uuidOr(e.psychologistId) : null,
       value: def.value ? money(e.value) : null,
@@ -272,7 +259,6 @@ async function recordServerEvent({ eventId, name, ctx, userId, userAgent, at, pa
     utm_campaign: ctx?.touch?.campaign || null,
     device_class: userAgent ? deviceOf(userAgent) : null,
     region: ctx?.region || null,
-    city: ctx?.city || null,
     payment_id: paymentId || null,
     psychologist_id: psychologistId || null,
     value: value ?? null,

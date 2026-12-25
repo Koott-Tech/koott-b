@@ -121,6 +121,13 @@ describe('recordBrowserBatch', () => {
     expect(checkout).toMatchObject({ channel: 'paid_social', utm_campaign: 'uae', value: 1299, currency: 'INR', device_class: 'desktop' });
   });
 
+  test('the country that the site sends is kept; the city is not handed to the database', async () => {
+    await service.recordBrowserBatch({ userAgent: UA, body: { context: ctx({ geo: { country: 'IN', city: 'Madeupcity' } }), events: [ev('page_view')] } });
+    await service.recordServerEvent({ name: 'booking_completed', eventId: 'made-up', ctx: service.readContext(ctx({ geo: { country: 'IN', city: 'Madeupcity' } })) });
+    expect(__inserted.map((r) => r.region)).toEqual(['India', 'India']);
+    expect(JSON.stringify(__inserted)).not.toMatch(/city/i);
+  });
+
   // Story 8.2, requirement 9 (R8; OKR-2): a plan bought on Pricing is funnel item kind `plan`.
   test('item kind plan is accepted for plan_selected, checkout_started and payment_opened; anything else still dropped', async () => {
     const r = await service.recordBrowserBatch({

@@ -16964,6 +16964,16 @@
    "volatile": "s"
   },
   {
+   "name": "mkt_path_visitors",
+   "args": "p_from date, p_to date, p_env text, p_paths text[]",
+   "returns": "TABLE(visitors bigint)",
+   "definer": true,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "s"
+  },
+  {
    "name": "mkt_period_stats",
    "args": "p_from date, p_to date, p_env text, p_grain text DEFAULT 'day'::text",
    "returns": "TABLE(period text, page_views bigint, sessions bigint, visitors bigint, bounce_rate numeric, avg_duration_seconds numeric)",

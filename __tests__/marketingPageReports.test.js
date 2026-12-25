@@ -1,6 +1,6 @@
 /**
- * Traffic over Time, Page Visits and Top Blog Posts: what the database is asked (0083), and what the
- * page gets. The counting itself is proved on a real Postgres: deploy/local-aws/marketingProof.js.
+ * Traffic over Time, Page Visits, Top Blog Posts, Button Clicks and Traffic by Location: what the
+ * database is asked (0083, 0086), and what the page gets. The counting itself is proved on a real Postgres: deploy/local-aws/marketingProof.js.
  */
 jest.mock('../config/supabase', () => require('./support/pagedDatabase.cjs').mockModule());
 
@@ -27,6 +27,7 @@ beforeEach(() => {
   answers('mkt_event_counts', () => [{ dims: {}, events: 30, visitors: 6, sessions: 8, value: 0 }]);
   answers('mkt_session_stats', () => [{ sessions: 7, page_views: 21, avg_duration_seconds: 90, bounce_rate: 0.25 }]);
   answers('mkt_period_stats', () => [{ period: '2026-09-01', page_views: 6, sessions: 4, visitors: 3, bounce_rate: 0.5, avg_duration_seconds: 61.5 }]);
+  answers('mkt_path_visitors', () => [{ visitors: 2 }]);
   answers('mkt_path_stats', ({ p_prefix }) => PATHS.filter((r) => r.page_path.startsWith(p_prefix)));
 });
 const report = async (name, more = {}) => {
@@ -65,6 +66,32 @@ test('Top Blog Posts has the published posts only', async () => {
   expect(d.rows).toEqual([{ path: '/blog/one', title: 'Post one', image: null, publishedAt: '2026-08-01', views: 12, visitors: 2, clicks: 1, avgReadSeconds: 75.5 }]);
 });
 
+test('Top Blog Posts: one who read two posts is one visitor in the summary', async () => {
+  db.load({ blogs: ['one', 'two'].map((slug) => ({ id: slug, slug, title: slug, status: 'published', featured_image_url: null, published_at: '2026-08-01' })) });
+  answers('mkt_path_stats', () => ['/blog/one', '/blog/two', '/blog/draft'].map((page_path) => ({ page_path, views: 2, sessions: 2, visitors: 2, clicks: 0, avg_seconds: 0 })));
+  answers('mkt_path_visitors', () => [{ visitors: 3 }]);
+  expect((await report('blog-posts')).summary).toEqual({ views: 4, visitors: 3 });
+  expect(argsOf('mkt_path_visitors').map((a) => ({ ...a, p_paths: [...a.p_paths].sort() }))).toEqual([{ ...RANGE, p_paths: ['/blog/one', '/blog/two'] }]);
+});
+
+test('Traffic by Location is by country, and no report asks for a city', async () => {
+  const groups = { '': [[null, 30, 6, 8]], region: [['India', 20, 4, 5], ['United States of America', 6, 1, 2], [null, 4, 1, 1]] };
+  const rpc = jest.spyOn(require('../config/supabase').supabaseAdmin, 'rpc').mockImplementation(async (fn, { p_dims }) => { // the stand-in keeps one answer per function, and these are asked at once
+    asked.push([fn, { p_dims }]);
+    return { data: (groups[p_dims.join()] || []).map(([region, events, visitors, sessions]) => ({ dims: p_dims.length ? { region } : {}, events, visitors, sessions, value: 0 })), error: null };
+  });
+  const d = await report('location');
+  expect(d.rows).toEqual([
+    { city: null, country: 'India', pageViews: 20, sessions: 5, visitors: 4 },
+    { city: null, country: 'United States', pageViews: 6, sessions: 2, visitors: 1 },
+    { city: null, country: 'Unknown', pageViews: 4, sessions: 1, visitors: 1 },
+  ]);
+  expect(d.countries.map((c) => c.country)).toEqual(['India', 'United States of America']);
+  expect((await report('custom', { dims: 'city' })).available.dimensions).not.toContain('city');
+  expect(argsOf('mkt_event_counts').flatMap((a) => a.p_dims)).not.toContain('city');
+  rpc.mockRestore();
+});
+
 test('nothing in the range: no rows and zeros', async () => {
   ['mkt_event_counts', 'mkt_session_stats', 'mkt_period_stats', 'mkt_path_stats'].forEach((fn) => answers(fn, () => []));
   for (const name of ['traffic-over-time', 'page-visits', 'blog-posts']) {
@@ -84,4 +111,20 @@ test('every reporting function the marketing pages call is made by a migration, 
   const calls = [...code.matchAll(/rpc(?:All)?\('(mkt_\w+)', \{([^}]*)\}/g)];
   expect(calls.map(([, name]) => name)).toEqual(expect.arrayContaining(['mkt_period_stats', 'mkt_path_stats', 'mkt_session_stats']));
   for (const [, name, args] of calls) expect([name, args.match(/\bp_\w+/g).filter((p) => !(made[name] || []).includes(p))]).toEqual([name, []]);
+});
+
+test('mkt_event_counts knows every dimension the controller can ask for', () => {
+  const root = path.join(__dirname, '..');
+  const folder = path.join(root, 'supabase/migrations');
+  const last = fs.readdirSync(folder).sort().map((f) => fs.readFileSync(path.join(folder, f), 'utf8')).filter((sql) => /create or replace function mkt_event_counts/.test(sql)).pop();
+  const known = [...last.matchAll(/^\s+when '(\w+)'\s+then/gm)].map((m) => m[1]);
+  const code = fs.readFileSync(path.join(root, 'controllers/marketingController.js'), 'utf8');
+  const words = (text) => [...text.matchAll(/'(\w+)'/g)].map((m) => m[1]);
+  const asked = [
+    ...words(/const DIMENSIONS = \[([^\]]*)\]/.exec(code)[1]),
+    ...words(/const dims = \[([^\]]*)\]/.exec(code)[1]),
+    ...[...code.matchAll(/counts\(s, (?:null|\[[^\]]*\]), \[([^\]]*)\]/g)].flatMap((m) => words(m[1])),
+  ];
+  expect(asked).toEqual(expect.arrayContaining(['target', 'region', 'page_path', 'code', 'landing_group']));
+  expect([...new Set(asked)].filter((d) => !known.includes(d))).toEqual([]);
 });

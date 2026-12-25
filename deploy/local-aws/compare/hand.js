@@ -209,6 +209,8 @@ for (const p_model of ['last', 'first', 'last_non_direct', 'last_non_direct_face
 read('functions', 'mkt_visitor_split, some seen before', (db) => db.rpc('mkt_visitor_split', { ...SPAN, p_from: '2021-04-01', p_env: 'production' }));
 for (const p_grain of ['day', 'week', 'month']) read('functions', `mkt_period_stats by ${p_grain}`, (db) => db.rpc('mkt_period_stats', { ...SPAN, p_env: 'production', p_grain }));
 read('functions', 'mkt_path_stats, by path', (db) => db.rpc('mkt_path_stats', { ...SPAN, p_env: 'production', p_prefix: '' }).order('page_path'));
+read('functions', 'mkt_event_counts by target', (db) => db.rpc('mkt_event_counts', { ...SPAN, p_env: 'production', p_dims: ['target'] }));
+read('functions', 'mkt_path_visitors', (db) => db.rpc('mkt_path_visitors', { ...SPAN, p_env: 'production', p_paths: ['/', '/blog/one'] }));
 read('functions', 'mkt_vitals', (db) => db.rpc('mkt_vitals', { ...SPAN, p_env: 'production' }));
 read('functions', 'mkt_sessions, second page', (db) => db.rpc('mkt_sessions', { ...SPAN, p_env: 'production', p_limit: 20, p_offset: 20 }));
 read('functions', 'slot_events_tracking_since', (db) => db.rpc('slot_events_tracking_since'));

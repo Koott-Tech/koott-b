@@ -322,7 +322,7 @@ const LABEL_AT = Object.fromEntries(FUNNEL.map(([step, label], i) => [i + 1, lab
 /** What a custom report may group by — the dimensions mkt_event_counts allows. */
 const DIMENSIONS = [
   'day', 'dow', 'hour', 'channel', 'utm_source', 'utm_medium', 'utm_campaign',
-  'device_class', 'region', 'city', 'page_path', 'page_group', 'page_topic',
+  'device_class', 'region', 'page_path', 'page_group', 'page_topic',
   'landing_group', 'landing_topic', 'element', 'target', 'psychologist_id',
 ];
 /** Events worth grouping by name in a custom report. */
@@ -417,24 +417,22 @@ const REPORTS = {
     };
   },
 
-  /** Traffic by Location: city (with country) and country totals for the map. */
+  /** Traffic by Location: by country. The visitor's city is not recorded; `city` is null, and the page shows a dash. */
   async location(s) {
-    const [cities, views, countries, countryViews, tot, totViews] = await Promise.all([
-      counts(s, null, ['region', 'city'], { limit: 2000 }),
-      counts(s, ['page_view'], ['region', 'city'], { limit: 2000 }),
+    const [countries, countryViews, tot, totViews] = await Promise.all([
       counts(s, null, ['region'], { limit: 300 }),
       counts(s, ['page_view'], ['region'], { limit: 300 }),
       counts(s, null, []),
       counts(s, ['page_view'], []),
     ]);
-    const pv = Object.fromEntries(views.map((r) => [`${r.region}|${r.city}`, r.events]));
+    const pageViews = (region) => countryViews.find((v) => v.region === region)?.events || 0;
     return {
       summary: { pageViews: totViews[0]?.events || 0, sessions: tot[0]?.sessions || 0, visitors: tot[0]?.visitors || 0 },
       countries: countries.filter((c) => c.region).map((c) => ({
         country: c.region, label: displayCountry(c.region), sessions: c.sessions, visitors: c.visitors,
-        pageViews: countryViews.find((v) => v.region === c.region)?.events || 0,
+        pageViews: pageViews(c.region),
       })),
-      rows: cities.map((r) => ({ city: r.city || 'Unknown', country: r.region ? displayCountry(r.region) : 'Unknown', pageViews: pv[`${r.region}|${r.city}`] || 0, sessions: r.sessions, visitors: r.visitors }))
+      rows: countries.map((r) => ({ city: null, country: r.region ? displayCountry(r.region) : 'Unknown', pageViews: pageViews(r.region), sessions: r.sessions, visitors: r.visitors }))
         .sort((a, b) => b.sessions - a.sessions),
     };
   },
@@ -490,7 +488,7 @@ const REPORTS = {
     };
   },
 
-  /** Top Blog Posts: views and unique visitors per post. */
+  /** Top Blog Posts: views and unique visitors per post. One who read two posts is one visitor in the summary. */
   async 'blog-posts'(s, q) {
     const split = splitOf(q);
     const [paths, posts, bySplit] = await Promise.all([
@@ -503,9 +501,10 @@ const REPORTS = {
       const p = bySlug[r.page_path];
       return { path: r.page_path, title: p.title, image: p.featured_image_url, publishedAt: p.published_at, views: Number(r.views), visitors: Number(r.visitors), clicks: Number(r.clicks), avgReadSeconds: Number(r.avg_seconds) };
     }).sort((a, b) => b.views - a.views);
+    const [readers] = rows.length ? await rpc('mkt_path_visitors', { p_from: s.from, p_to: s.to, p_env: s.env, p_paths: rows.map((r) => r.path) }) : [];
     return {
       split,
-      summary: { views: rows.reduce((t, r) => t + r.views, 0), visitors: rows.reduce((t, r) => t + r.visitors, 0) },
+      summary: { views: rows.reduce((t, r) => t + r.views, 0), visitors: Number(readers?.visitors) || 0 },
       rows,
       splits: bySplit.filter((r) => bySlug[r.page_path]).map((r) => ({ key: bySlug[r.page_path].title, device: r.device_class || 'unknown', views: r.events, visitors: r.visitors })),
     };
@@ -918,7 +917,7 @@ async function report(req, res) {
     res.set('Cache-Control', 'private, max-age=60');
     res.json({ success: true, scope: s, data });
   } catch (e) {
-    if (e instanceof NotReady || /mkt_period_stats|mkt_path_stats|mkt_source_stats|mkt_funnel|mkt_therapist_stats|dimension not allowed|city/.test(e?.message || '')) {
+    if (e instanceof NotReady || /mkt_period_stats|mkt_path_stats|mkt_source_stats|mkt_funnel|mkt_therapist_stats|dimension not allowed/.test(e?.message || '')) {
       return res.status(503).json({ success: false, code: 'NOT_MIGRATED', message: 'Run supabase/migrations/0013_marketing_detail_reports.sql to switch on the detailed reports.' });
     }
     console.error(`❌ marketing report ${req.params.name}:`, e?.message || e);

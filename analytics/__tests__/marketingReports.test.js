@@ -107,7 +107,7 @@ describe('custom reports', () => {
   });
 
   test('group by at most three dimensions', async () => {
-    const { data } = await call('custom', { dims: 'day,channel,device_class,region,city' });
+    const { data } = await call('custom', { dims: 'day,channel,device_class,region' });
     expect(data.dims).toHaveLength(3);
   });
 

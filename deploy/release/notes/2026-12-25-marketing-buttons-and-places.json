@@ -1,0 +1,12 @@
+{
+  "story": "Button Clicks and Traffic by Location answer (marketing reports)",
+  "why": "Both reports asked the database for something it does not have, so staff saw an error. The visitor's city is no longer asked for or sent to the database: the report is by country. Top Blog Posts counts one who read two posts once.",
+  "migrations": [
+    "0086_marketing_buttons_and_places"
+  ],
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "after": [
+    "Open Button Clicks and Traffic by Location as a marketing user: each shows numbers or \"No data yet for this period\", and no error. The column City shows a dash until the site leaves it out."
+  ]
+}
