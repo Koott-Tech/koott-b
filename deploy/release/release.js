@@ -36,6 +36,8 @@ const { askSite } = require('./siteCode');
 
 const ROOT = path.resolve(__dirname, '../..');
 const KEEP = 5;
+/** So many commits of one repository stand on the page by name. GitHub shows no page above 1 MB. */
+const LISTED = 200;
 const MIGRATIONS = 'supabase/migrations/';
 
 // ── The two repositories ─────────────────────────────────────────────────────────
@@ -47,6 +49,8 @@ function gitOf(repo) {
     /** The whole name, or null. Never a branch or a tag: those can move between the plan and the build. */
     commit(name) { if (!/^[0-9a-f]{7,40}$/.test(name || '')) return null; try { return git('rev-parse', '--verify', '--quiet', `${name}^{commit}`).trim(); } catch (_) { return null; } },
     subject: (commit) => git('log', '-1', '--format=%s', commit).trim(),
+    /** Every commit that `newer` has and `older` has not, the newest first: ['abc1234 its first line']. */
+    between: (older, newer) => lines('log', '--format=%H %s', `${older}..${newer}`).map((l) => `${l.slice(0, 7)} ${l.slice(41)}`),
     holds,
     files: (commit, folder) => lines('ls-tree', '-r', '--name-only', commit, folder),
     read: (commit, file) => git('show', `${commit}:${file}`),
@@ -244,6 +248,8 @@ async function plan({ target, records, apiRepo, siteRepo, api, site, notOnStagin
     commits,
     program: programCommit(),
     subjects: { api: git.api.subject(commits.api), site: git.site.subject(commits.site) },
+    // Counted from what runs, not from a release that stopped: whoever approves sees all that is new.
+    brings: Object.fromEntries(['api', 'site'].map((app) => { const old = previous && git[app].commit(previous.images[app].commit); return [app, old ? git[app].between(old, commits[app]) : null]; })),
     said,
     previous,
     turn: (await records.lastTurn()).n,
@@ -267,6 +273,17 @@ async function plan({ target, records, apiRepo, siteRepo, api, site, notOnStagin
   };
 }
 
+/** Somebody else's words on the page: shown as they are, never as a picture, a table, or a link that hides its address. */
+const plain = (text) => text.replace(/[\\`*_[\]<>|~#!]/g, '\\$&');
+
+/** What one repository brings, commit by commit. */
+function brought(repo, commits) {
+  if (!commits) return `${repo}: the first release here, so everything up to this commit.`;
+  if (!commits.length) return `${repo}: nothing new, the same commit as now.`;
+  const more = commits.length - LISTED;
+  return [`${repo}, ${commits.length} new:`, ...commits.slice(0, LISTED).map((c) => `  - ${c.slice(0, 7)} ${plain(c.slice(8))}`), ...(more > 0 ? [`  - and ${more} older ones: \`git log\` in ${repo} names them`] : [])].join('\n');
+}
+
 /** The page a person approves, in Markdown and in plain words. */
 function page(p) {
   if (p.problems.length) return ['# This release cannot go out', '', 'Nothing was changed. What is missing:', '', ...p.problems.map((x) => `- ${x}`), ''].join('\n');
@@ -276,8 +293,8 @@ function page(p) {
   return [
     `# Release to ${p.environment}`, '',
     '| | Runs now | Will run | Last change |', '|---|---|---|---|',
-    `| koott-b (API and jobs) | ${was('api')} | ${p.commits.api.slice(0, 7)} | ${p.subjects.api.replace(/\|/g, '/')} |`,
-    `| koott-f (site) | ${was('site')} | ${p.commits.site.slice(0, 7)} | ${p.subjects.site.replace(/\|/g, '/')} |`,
+    `| koott-b (API and jobs) | ${was('api')} | ${p.commits.api.slice(0, 7)} | ${plain(p.subjects.api)} |`,
+    `| koott-f (site) | ${was('site')} | ${p.commits.site.slice(0, 7)} | ${plain(p.subjects.site)} |`,
     ...list('Before you approve', [...new Set([
       ...p.notes.flatMap((n) => n.before || []), ...p.notices,
       ...(p.stopOldFirst ? ['No refunds by hand from the approval until the release has ended.'] : []),
@@ -292,6 +309,7 @@ function page(p) {
       'A change to the database is never taken back.',
     ]),
     ...list('Changes to the database', p.unknownDatabase ? [`This is the first release here, so it is not known which of the ${p.migrations.length} changes the database has. It takes those that are missing.`] : p.migrations.length ? p.migrations : ['None.']),
+    ...list('Every commit this brings', [brought('koott-b', p.brings.api), brought('koott-f', p.brings.site)]),
     ...list('Settings that differ from the running version', p.differ.map((d) => `${d.name} (${d.app === 'site' ? 'site' : 'koott-b'}): ${d.change}${d.from ? `, from "${d.from}" to "${d.to}"` : ''}`)),
     ...list('The set-up on AWS changes too', Object.entries(p.setUp || {}).filter(([, v]) => p.previous && v.now !== v.next).map(([app, v]) => `${SET_UP_OF[app]}: from version ${versionOf(v.now)} to version ${versionOf(v.next)}`)),
     ...list('What the changes need', p.notes.map((n) => `${n.story}: ${n.why}`)),

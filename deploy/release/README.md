@@ -84,10 +84,20 @@ Story 9.1 makes all of this. A release creates none of it, and names what is mis
 | GitHub repository | `release.yml` on the default branch, or GitHub shows no button (today that is `main`, not `hari-dev`). The variable `RELEASES_SET_UP`: `staging`, later `staging production`. Last of all: until then each run ends with "Not set up yet" |
 
 **One person or two.** For the time being one person starts a release and approves it (`selfApproval` in
-`names.js`, decided on 25 December 2026). The run still stops and waits for that approval. As soon as there
-is a second person, in this order: add them as a required reviewer of `staging` and `production` on GitHub,
-switch on "Prevent self-review" for both, then make `selfApproval` empty and commit. From then on a release
-refuses to run when the switch is off.
+`names.js`, decided on 25 December 2026). **With one person, a stolen GitHub sign-in is enough to bring a
+change live.** What stays: the run stops and waits for the approval, as a step of its own, and the page
+names every commit that is new in koott-b and koott-f, so there is something to look at before saying yes.
+The branch `hari-dev` is guarded as in `infra/README.md`, step 10.
+
+When there is a second person, all of this at once, in this order:
+
+1. In koott-b and in koott-f, the ruleset "hari-dev: who may change it": add "Require a pull request before
+   merging" with 1 required approval and "Require approval of the most recent reviewable push", and take
+   everybody off its bypass list; take "Restrict updates" out. From then on nobody changes the branch alone.
+2. In koott-b, the environments `staging` and `production`: the second person as a required reviewer, and
+   "Prevent self-review" on.
+3. `selfApproval` empty in `names.js`, by a pull request that the other person approves. From then on a
+   release refuses to run when "Prevent self-review" is off.
 
 What each role itself demands before it lets anybody in (its trust policy; each compared whole with
 `StringEquals`, never with a `*`). AWS holds to this whatever a workflow says:

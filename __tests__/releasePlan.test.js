@@ -37,8 +37,8 @@ const NOTE = (n) => `deploy/release/notes/${n}.json`;
 const SQL = (n) => `supabase/migrations/${n}.sql`;
 
 /** A place where the first commit of each repository runs and 0001_first is applied. */
-function setUp({ first = false } = {}) {
-  const api = repo('api'); const site = repo('site');
+function setUp({ first = false } = {}, dirOf = '') {
+  const api = repo(`${dirOf}api`); const site = repo(`${dirOf}site`);
   const from = { api: api.commit({ 'server.js': '1', [SQL('0001_first')]: 'create table a (id int);', [NOTE('first')]: { ...GOOD, migrations: ['0001_first'] } }), site: site.commit() };
   const w = createWorld({ first });
   w.target.task = async (_, args) => { w.log.push(args.join(' ')); return { code: 0, out: w.status || 'applied  0001_first.sql  (applied x)\n1 recorded, 0 pending.' }; };
@@ -61,6 +61,22 @@ describe('the plan', () => {
     const text = page(p);
     for (const words of ['# Release to local', 'feat: more', '0002_more', 'Tell finance.', 'No refunds by hand', 'stop completely before the new ones start', 'does NOT go back by itself', 'the founder decides', 'It could refund twice.', 'Nothing more is asked', 'The release program itself is from koott-b ']) expect(text).toContain(words);
     expect(s.w.log).toEqual(['node scripts/migrate.js --status']);
+  });
+
+  it('names every commit of both repositories that is new, and lets nobody write a link into the page', async () => {
+    const s = setUp();
+    const one = s.site.commit({}, 'first of three'); s.site.commit({}, '[click me](https://bad.example) <img src=x> | `x` _y_'); s.site.commit({}, 'third');
+    const p = await s.ask();
+    expect(p.brings.api).toEqual([]);
+    expect(p.brings.site.map((c) => c.slice(8))).toEqual(['third', '[click me](https://bad.example) <img src=x> | `x` _y_', 'first of three']);
+    const text = page(p);
+    expect(text).toContain('## Every commit this brings\n\n- koott-b: nothing new, the same commit as now.\n- koott-f, 3 new:\n');
+    expect(text).toContain(`  - ${one.slice(0, 7)} first of three\n`);
+    expect(text).toContain('\\[click me\\](https://bad.example) \\<img src=x\\> \\| \\`x\\` \\_y\\_');
+    expect(text).not.toContain('[click me]');
+    const many = page({ ...p, brings: { ...p.brings, site: Array.from({ length: 203 }, (_, i) => `abcdef0 change ${i}`) } });
+    expect(many).toContain('koott-f, 203 new:'); expect(many).toContain('change 199\n  - and 3 older ones'); expect(many).not.toContain('change 200');
+    expect(page(await setUp({ first: true }, 'first-').ask())).toContain('- koott-f: the first release here, so everything up to this commit.');
   });
 
   it('names everything that is missing at once', async () => {
