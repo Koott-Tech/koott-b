@@ -6,7 +6,7 @@
  */
 
 const { supabaseAdmin } = require('../config/supabase');
-const { fetchAll, fetchAllByIds } = require('../utils/fetchAll');
+const { fetchAll } = require('../utils/fetchAll');
 const googleCalendarService = require('../utils/googleCalendarService');
 const calendarSyncService = require('./calendarSyncService');
 const dayjs = require('dayjs');
@@ -255,7 +255,7 @@ class CalendarConflictMonitorService {
       }
 
     } catch (error) {
-      console.error(`Error checking psychologist ${psychologist.email}:`, error);
+      console.error(`Error checking psychologist ${psychologist.id}:`, error);
     }
 
     return conflicts;
@@ -298,7 +298,7 @@ class CalendarConflictMonitorService {
       console.log(`\n🔄 Step 1: Syncing Google Calendar and blocking slots...\n`);
       for (const psychologist of validPsychologists) {
         try {
-          console.log(`🔄 Syncing calendar for: ${psychologist.first_name} ${psychologist.last_name} (ID: ${psychologist.id})...`);
+          console.log(`🔄 Syncing calendar for psychologist ${psychologist.id}...`);
           
           // Sync calendar events and block conflicting slots
           // syncPsychologistCalendar handles date range internally (21 days by default)
@@ -306,7 +306,7 @@ class CalendarConflictMonitorService {
           
           console.log(`   ✅ Calendar synced and slots blocked`);
         } catch (syncError) {
-          console.error(`   ⚠️  Error syncing calendar for ${psychologist.first_name} ${psychologist.last_name}:`, syncError.message);
+          console.error(`   ⚠️  Error syncing calendar for psychologist ${psychologist.id}:`, syncError.message);
           // Continue with conflict check even if sync fails
         }
       }
@@ -314,7 +314,7 @@ class CalendarConflictMonitorService {
       // Step 2: Check for conflicts after syncing
       console.log(`\n🔍 Step 2: Checking for conflicts after sync...\n`);
       for (const psychologist of validPsychologists) {
-        console.log(`🔍 Checking: ${psychologist.first_name} ${psychologist.last_name} (ID: ${psychologist.id})...`);
+        console.log(`🔍 Checking psychologist ${psychologist.id}...`);
         
         const conflicts = await this.checkPsychologistConflicts(psychologist);
         
@@ -384,23 +384,11 @@ class CalendarConflictMonitorService {
         return 0;
       }
 
-      // Resolve names for the clashing rows
-      const [psychs, clients] = await Promise.all([
-        fetchAllByIds(clashes.flat().map(s => s.psychologist_id), (part) => supabaseAdmin
-          .from('psychologists').select('id, first_name, last_name').in('id', part).order('id')),
-        fetchAllByIds(clashes.flat().map(s => s.client_id), (part) => supabaseAdmin
-          .from('clients').select('id, first_name, last_name, phone_number').in('id', part).order('id')),
-      ]);
-      const pName = new Map(psychs.map(p => [p.id, `${p.first_name || ''} ${p.last_name || ''}`.trim()]));
-      const cMap = new Map(clients.map(c => [c.id, c]));
-
       for (const g of clashes) {
         const [{ psychologist_id, scheduled_date, scheduled_time }] = g;
-        console.error(`   🚨 DOUBLE-BOOKED: ${pName.get(psychologist_id) || psychologist_id} on ${scheduled_date} ${scheduled_time} → ${g.length} active sessions:`);
+        console.error(`   🚨 DOUBLE-BOOKED: psychologist ${psychologist_id} on ${scheduled_date} ${scheduled_time} → ${g.length} active sessions:`);
         for (const s of g) {
-          const c = cMap.get(s.client_id);
-          const who = c ? `${c.first_name || ''} ${c.last_name || ''}`.trim() + (c.phone_number ? ` (${c.phone_number})` : '') : '(no client)';
-          console.error(`        • ${who} | status=${s.status} | src=${s.source || '-'} | sid=${s.id}`);
+          console.error(`        • client=${s.client_id || '-'} | status=${s.status} | src=${s.source || '-'} | sid=${s.id}`);
         }
       }
       console.log(`   ⚠️  Found ${clashes.length} double-booked slot(s)`);
