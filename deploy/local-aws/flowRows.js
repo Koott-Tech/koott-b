@@ -11,8 +11,8 @@ const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 const MOMENT = /\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d(:?\d\d)?)?/g;
 /** Rows of the proof itself or of the migrations, not of the flow. */
 const SKIP = new Set(['schema_migrations']);
-/** Columns that are random or a clock by nature. */
-const RANDOM = new Set(['devCode', 'password_hash', 'code_hash', 'secret', 'token_hash', 'access_token', 'refresh_token', 'signature']);
+/** Columns that are random or a clock by nature. For Meta: event_time in seconds, external_id the hash of the client's id. */
+const RANDOM = new Set(['devCode', 'password_hash', 'code_hash', 'secret', 'token_hash', 'access_token', 'refresh_token', 'signature', 'event_time', 'external_id']);
 
 const plainText = (text) => text
   .replace(MOMENT, '<moment>')

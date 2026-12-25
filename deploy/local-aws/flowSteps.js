@@ -382,9 +382,10 @@ async function run(ctx) {
   check(took < 60 && world.site.length === refreshes + 1 && world.site[refreshes].secret === made.revalidate, `an edit reaches koott-b's own /api/internal/listing-changed, and koott-f hears once, ${took.toFixed(1)} s later${which === 'plain' ? ', with two workers on the same clock' : ', by pg_net'}`, `${world.site.length - refreshes} calls`);
   check(JSON.stringify(shown.body).includes('Clinical Psychologist') && (await count('listing_changes')) === 0 && hookCalls() === hooksBefore + 1, 'the public list shows it, and no change is left waiting');
 
-  // Story 6.1: they all accepted advertising, and one of those whose payment stands took it back since.
+  // Story 6.1: they all accepted advertising, and one of those whose payment stands took it back since:
+  // the first that was paid, so that it is the same one on both databases.
   const paidNow = (await q("select payment_id from analytics_outbox where status = 'pending' and event_name = 'payment_completed'")).map((r) => r.payment_id);
-  const stand = (await q("select id from payments p where id = any($1) and status = 'success' and not exists (select 1 from refund_requests r where r.payment_id = p.id and r.status <> 'rejected' and r.amount_suggested >= r.amount_paid) order by exists (select 1 from refund_requests r where r.payment_id = p.id), id", [paidNow])).map((r) => r.id);
+  const stand = (await q("select id from payments p where id = any($1) and status = 'success' and not exists (select 1 from refund_requests r where r.payment_id = p.id and r.status <> 'rejected' and r.amount_suggested >= r.amount_paid) order by exists (select 1 from refund_requests r where r.payment_id = p.id), created_at, id", [paidNow])).map((r) => r.id);
   // One session of a package cancelled: part of the money goes back, the purchase was one all the same.
   const inPart = (await q("select payment_id from refund_requests where payment_id = any($1) and status <> 'rejected' and amount_suggested < amount_paid", [stand])).map((r) => r.payment_id);
   await q('update booking_attribution set consent_advertising = true, anonymous_id = payment_id where payment_id = any($1)', [paidNow]);
