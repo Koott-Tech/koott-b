@@ -65,7 +65,7 @@ const VISITS = [
 const PERSONAL = ['/profile/sessions/3f2b8c1e-7a4d-4e5f-9b6a-1c2d3e4f5a6b', '/blog/9876543210', '/service-page/someone@example.invalid', '/profile/made-up-name'];
 /** Another environment, for the buttons and for one who reads two posts. */
 const CLICKS = [
-  ['b1', 'A', 'ui_click', '/', '/service-page/made-up-name'], ['b1', 'A', 'ui_click', '/', '/service-page/made-up-name'],
+  ['b1', 'A', 'ui_click', '/', '/service-page/made-up-name'], ['b1', 'A', 'ui_click', '/', '/service-page/made-up-name'], ['b1', 'A', 'ui_click', '/', 'wa.me'],
   ['b2', 'B', 'ui_click', '/', PERSONAL[0]], ['b3', 'C', 'ui_click', '/', 'wa.me'], ['b4', 'D', 'ui_click', '/', PERSONAL[1]],
   ['b5', 'E', 'ui_click', '/', null], ['b5', 'E', 'ui_click', '/', PERSONAL[2]], ['b5', 'E', 'ui_click', '/', PERSONAL[3]],
   ['b1', 'A', 'page_view', '/blog/one'], ['b1', 'A', 'page_view', '/blog/two'], ['b2', 'B', 'page_view', '/blog/two'], ['b3', 'C', 'page_view', '/blog/not-published'],
@@ -217,8 +217,8 @@ async function prove(open) {
     // ── 8: Button Clicks and Traffic by Location ──
     const clicked = await report('button-clicks', `${RANGE}&env=development`);
     const line = (target, uniqueClicks, clicks) => ({ element: 'book_now', path: '/', target, visitors: 5, uniqueClicks, clicks });
-    same('8: Button Clicks', [clicked.status, clicked.d?.summary, [...(clicked.d?.rows || [])].sort((a, b) => b.clicks - a.clicks)],
-      [200, { visitors: 5, uniqueClicks: 5, clicks: 8 }, [line(null, 3, 5), line('/service-page/made-up-name', 1, 2), line('wa.me', 1, 1)]]);
+    same('8: Button Clicks, and one who clicks a button in two places once for that button', [clicked.status, clicked.d?.summary, clicked.d?.buttons, [...(clicked.d?.rows || [])].sort((a, b) => b.clicks - a.clicks)],
+      [200, { visitors: 5, uniqueClicks: 5, clicks: 9 }, [{ element: 'book_now', uniqueClicks: 5, clicks: 9 }], [line(null, 3, 5), line('wa.me', 2, 2), line('/service-page/made-up-name', 1, 2)]]);
     const asked = await report('custom', `${RANGE}&env=development&dims=target`);
     check(asked.status === 200 && [clicked, asked].every((r) => !PERSONAL.some((p) => JSON.stringify(r.d).includes(p))), '8: an address that could point to a person is counted and not shown, also in a custom report', asked);
     const places = await report('location', RANGE);
