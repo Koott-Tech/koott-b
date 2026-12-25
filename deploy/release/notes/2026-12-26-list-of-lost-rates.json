@@ -1,0 +1,9 @@
+{
+  "story": "Finance can find rate sheets that lack what an earlier one had (5.8)",
+  "why": "The old system wrote a new day's rate sheet with only what the page sent, so saving one rate could lose another, and nobody was told. scripts/list-lost-rates.js names each therapist, the value that is missing and the newest earlier sheet that had it. It only reads. A value may also have been emptied on purpose, so a person decides.",
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "before": [
+    "Finance looks at each therapist that scripts/list-lost-rates.js lists: was the value lost, or emptied on purpose? A lost one is typed again."
+  ]
+}

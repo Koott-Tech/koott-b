@@ -32,6 +32,7 @@
 !scripts/migrate.js
 !scripts/list-missing-prices.js
 !scripts/list-couple-rates.js
+!scripts/list-lost-rates.js
 !scripts/healthcheck.js
 !scripts/setListingWebhook.js
 !scripts/closeKnownPasswords.js
