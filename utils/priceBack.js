@@ -2,7 +2,7 @@
  * A reopened session gets its price back (story 5.8, criterion 15).
  *
  * The staff forms send price 0 when somebody picks Cancelled or Refund request. Put back without a
- * price, the session has the price again that the change log has from that very change.
+ * price, or set to a no-show, the session has the price again that the change log has from that very change.
  *
  *   priceOnReturn(session, patch)   asked just before the save. session: the whole row as read
  *     → null                        nothing to do: it does not come back, has or gets a price, or was free
@@ -27,6 +27,7 @@ const { A: AUDIT } = require('./auditActions');
 const { LIVE_STATUSES } = require('./originalDate');
 
 const BACK = [...LIVE_STATUSES, 'pending', 'completed'];
+const NO_SHOW = ['no_show', 'noshow']; // the therapist is paid for it, so it needs its price too
 const ENDED = ['cancelled', 'canceled', 'refund_request'];
 const PAID = ['success', 'completed', 'captured', 'paid'];
 const DAY_MS = 864e5;
@@ -125,7 +126,8 @@ async function refundOf(session, payments, since) {
 
 async function priceOnReturn(session, patch) {
   const to = low(patch.status);
-  if (!BACK.includes(to) || BACK.includes(low(session.status)) || Number(session.price) !== 0) return null;
+  const from = low(session.status);
+  if (!(BACK.includes(to) || (NO_SHOW.includes(to) && !NO_SHOW.includes(from))) || BACK.includes(from) || Number(session.price) !== 0) return null;
   // Typed. A ₹0 on a ₹0 is no change, so the log says it here: it stays typed the next time too.
   if (has(patch, 'price')) return Number(patch.price) === 0 ? { patch: {}, was: {}, details: { restored: false, code: 'TYPED' } } : null;
   try {

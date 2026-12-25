@@ -3,7 +3,13 @@
   "why": "The staff form sets the price to 0 when a session is cancelled. Put back without a price it stayed at 0; now it gets the price koott-b recorded, unless money for it was refunded or that is not certain. Then the answer says why. Sessions that came at 0 from the old system are not changed: scripts/count-zero-prices.js lists them for finance.",
   "swap": "may run side by side",
   "backIsSafe": true,
+  "site": {
+    "needs": "e8697862",
+    "needsWhy": "It shows staff koott-b's sentence when a cancelled session gets its price back, or stays at 0. An older site shows nothing, and nobody is told to look at a price that stayed 0.",
+    "order": "together"
+  },
   "after": [
-    "Finance looks at the sessions that came at ₹0 although they were paid for: scripts/count-zero-prices.js lists them, and changes nothing."
+    "Finance looks at the sessions that came at ₹0 although they were paid for: scripts/count-zero-prices.js lists them, and changes nothing.",
+    "If the release went back to the older version and comes forward again: the older version writes down no part refund made in Razorpay's dashboard, so such a session could get its price back. Finance compares the dashboard's refunds of that time with those sessions first."
   ]
 }

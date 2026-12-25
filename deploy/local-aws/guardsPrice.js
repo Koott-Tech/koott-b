@@ -8,6 +8,10 @@
  *
  *   cancelled or refund request, then a live status without a price     1000            back 1000
  *   completed instead, on both of the staff's ways                      1000            back 1000
+ *   no-show instead, in the form or with its own button                 1000            back 1000
+ *   no-show: undone, then again                                         0, then 1000    back 1000
+ *   no-show: a part refunded by hand / a free one                       0               refused, 409 / -
+ *   no-show: a package's first / a later session                        4500/0/0        back 4500 / -
  *   with a coupon of 20 % on ₹1,000                                     as before       back as before
  *   paid in cash, entered by staff                                      1500            back 1500
  *   a package of ₹4,500, its first session                              4500/0/0        back 4500
@@ -117,6 +121,7 @@ exports.cases = (c) => {
   /** Finance works out the shares of the month and pays them: “Mark as paid”. */
   const payOut = async (w) => good(await http(staff, 'POST', '/finance/payouts/mark-paid', { psychologist_id: w.t, year, month }), 'mark as paid');
   const plain = (make, status, _ = '', how = back) => async () => { const w = await make(); await off(w, status); return end(w, await how(w)); };
+  const noShow = async (w, id = w.sid) => { const before = asked; const r = await http(staff, 'PUT', `/admin/sessions/${id}/no-show`, {}); if (asked !== before) throw new Error('Razorpay was asked'); return said(r); };
   const complete = async (w) => said(await http(staff, 'POST', `/admin/sessions/${w.sid}/complete`, { summary: 'A made-up summary.', report: 'A made-up report.' }));
 
   const LIST = [
@@ -125,6 +130,22 @@ exports.cases = (c) => {
     ['at finance’s address', '1000 booked, back 1000', plain(single, 'cancelled', '', async (w) => said(await http(staff, 'PUT', `/finance/sessions/${w.sid}`, { status: 'booked', status_was: 'cancelled' })))],
     ['set to completed', '1000 completed, back 1000', plain(single, 'cancelled', '', (w) => back(w, { status: 'completed' }))],
     ['completed with its report', '1000 completed, back 1000', plain(single, 'cancelled', '', complete)],
+    ['no-show in the form', '1000 no_show, back 1000', plain(single, 'cancelled', '', (w) => back(w, { status: 'no_show' }))],
+    ['no-show with its button', '1000 no_show, back 1000, entries 1', async () => { const w = await single(); await off(w); return `${await end(w, await noShow(w))}, entries ${await entries(w.sid)}`; }],
+    ['refund request, then no-show', '1000 no_show, back 1000, open 0', async () => { const w = await single(); await askBack(w); return `${await end(w, await noShow(w))}, open ${await count("refund_requests where session_id = $1 and status in ('pending', 'processing', 'failed')", [w.sid])}`; }],
+    ['no-show, undone, again', '0 cancelled, then 1000 no_show, back 1000', async () => {
+      const w = await single(); await off(w); await noShow(w);
+      good(await http(staff, 'POST', `/admin/sessions/${w.sid}/revert`, { field: 'status', to: 'cancelled' }), 'undo');
+      const [s] = await rows(w);
+      return `${s.price} ${s.status}, then ${await end(w, await noShow(w))}`;
+    }],
+    ...[['form', (w) => back(w, { status: 'no_show' })], ['button', (w) => noShow(w)]].flatMap(([way, run]) => [
+      [`no-show, a part refunded, ${way}`, '0 refunded, refused, 409', async () => { const w = await single(); await askBack(w); good(await refund(w.sid, 'manual', { amount: 400, note: 'made-up transfer' }), 'by hand'); return end(w, await run(w)); }],
+      [`no-show, a refund on its way in Razorpay, ${way}`, '0 no_show, REFUND_UNDER_WAY', async () => { const w = await single(); await off(w); await told(w, 'refund.created', `rfnd_${uuid().slice(0, 12)}`); return end(w, await run(w)); }],
+      [`no-show, a free one, ${way}`, '0 no_show, -', async () => { const w = await single(); good(await put(w.sid, { price: 0 }), 'free'); await off(w); return end(w, await run(w)); }],
+      [`no-show, a package's first, ${way}`, '4500/0/0 no_show, back 4500', plain(packageOf3, 'cancelled', '', run)],
+      [`no-show, a package's later one, ${way}`, '4500/0/0 booked, -', async () => { const w = await packageOf3(); await off(w, 'cancelled', w.second); return end(w, way === 'form' ? await back(w, { status: 'no_show' }, w.second) : await noShow(w, w.second)); }],
+    ]),
     ['with a coupon', 'as before', async () => { const w = await coupon(); const [{ price }] = await rows(w); await off(w); const got = await end(w, await back(w)); return price > 0 && got === `${price} booked, back ${price}` ? 'as before' : `${price}: ${got}`; }],
     ['paid in cash', '1500 booked, back 1500', plain(cash)],
     ['a package, its first session', '4500/0/0 booked, back 4500', plain(packageOf3)],

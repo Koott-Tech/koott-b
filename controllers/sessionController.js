@@ -2396,7 +2396,7 @@ const completeSession = async (req, res) => {
  * only a client no-show on their own session. Needs sessions.no_show_by (SQL 0025) for the
  * therapist kind.
  */
-const markSessionAsNoShow = async (req, res) => {
+const markSessionAsNoShow = async (req, res, _next, again = 0) => {
   try {
     const { sessionId } = req.params;
     const { reason } = req.body; // Optional reason for no-show
@@ -2479,8 +2479,15 @@ const markSessionAsNoShow = async (req, res) => {
       }
     }
     const { changeSession, refuseChange } = require('../utils/bookingGuard');
-    const marked = await changeSession(session, noShowPatch);
+    // Staff set a cancelled one to a no-show: the price it had, or why not (story 5.8, criterion 15).
+    const { priceOnReturn, logReturn } = require('../utils/priceBack');
+    const { client: _client, psychologist: _psychologist, ...plain } = session;
+    const priceBack = userRole === 'psychologist' ? null : await priceOnReturn(plain, noShowPatch);
+    const marked = await changeSession(session, { ...noShowPatch, ...priceBack?.patch }, priceBack ? { was: { status: session.status, ...priceBack.was } } : undefined);
+    // Somebody saved in between: it is read and worked out again.
+    if (!marked.ok && marked.reason === 'session_changed' && priceBack?.answer?.restored && again < 5) return markSessionAsNoShow(req, res, null, again + 1);
     if (!marked.ok) return refuseChange(res, marked);
+    if (priceBack) await logReturn(req, session, { status: 'no_show', ...priceBack.patch }, priceBack, 'no-show');
     const { data: updatedSession, error: updateError } = await supabaseAdmin
       .from('sessions')
       .select(`
@@ -2517,8 +2524,10 @@ const markSessionAsNoShow = async (req, res) => {
     // Audit trail (S2.7); undoable for a few seconds from the admin pages (S2.6).
     await logChanges(req, res, 'session', sessionId, [change('status', session.status, 'no_show', {
       via: 'no-show', undoable: true, no_show_by: noShowBy, prev_no_show_by: session.no_show_by ?? null,
+      ...(priceBack?.patch.price ? { price_back: priceBack.patch.price } : {}), // undone, it goes too
     })]);
 
+    if (priceBack?.answer) updatedSession.price_back = priceBack.answer;
     console.log(`✅ Session ${sessionId} marked as no-show by ${userRole} ${userId}`);
 
     res.json(

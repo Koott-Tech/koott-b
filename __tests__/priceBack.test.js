@@ -67,6 +67,14 @@ it.each([
   ['₹0 typed while putting back', { log: [CANCELLED, { ...entry({ status: { from: 'cancelled', to: 'booked' } }, { id: 't', timestamp: ago(0) }), details: { changes: {}, price_back: { code: 'TYPED' } } }] }, null],
 ])('%s', async (_name, given, want) => { seed(given); expect(await ask()).toBe(want); });
 
+it.each([
+  ['the price it had', {}, 1000],
+  ['its own open request, which a no-show withdraws too', { requests: [request()] }, 1000],
+  ['refunded', { requests: [request({ status: 'refunded' })] }, 'REFUNDED'],
+  ['not known', { requests: [request({ status: 'failed', razorpay_status: 'unknown' })] }, 'REFUND_NOT_KNOWN'],
+  ['it was free', { log: [], payment: null }, null],
+])('set to a no-show: %s', async (_name, given, want) => { seed(given); expect(await ask({ status: 'no_show' })).toBe(want); });
+
 it.each(['audit_logs', 'client_packages', 'payments', 'refund_requests'])('when %s cannot be read, the price stays ₹0 and staff read why', async (table) => {
   seed();
   fake.failNext(table, 'select', { code: 'XX000', message: 'boom' });
@@ -96,7 +104,8 @@ it('what the old system set to ₹0, or was paid through it, is never put right 
 
 it('only on the way back, without a price in the edit, from a price of ₹0', async () => {
   seed();
-  expect(await ask({ status: 'no_show' })).toBeNull();
+  expect(await ask({ status: 'no_show' }, session({ status: 'booked' }))).toBeNull();
+  expect(await ask({ status: 'no_show' }, session({ status: 'no_show' }))).toBeNull();
   expect(await ask({ notes: 'x' })).toBeNull();
   expect(await ask({ status: 'booked', price: 700 })).toBeNull();
   expect(await ask({ status: 'booked', price: 0 })).toBe('TYPED');
