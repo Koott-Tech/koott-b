@@ -3156,7 +3156,8 @@ The Koott Team
             if (link) {
               const { bucket, key } = link;
               
-              if (bucket && key) {
+              // The address is typed by hand: a client's file must never go out to the participants
+              if (storage.PUBLIC_PROXY_BUCKETS.includes(bucket)) {
                 const { data, error } = await storage.download(bucket, key);
                 if (!error && data) {
                   const buffer = Buffer.from(await data.arrayBuffer());
