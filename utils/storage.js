@@ -59,6 +59,12 @@ const OLD_SYSTEM_BUCKETS = Object.freeze(['blog-images', 'counselling-images', '
 const FILE_ENDPOINT_BUCKETS = Object.freeze(['session-attachments', 'manual-bookings']);
 /** Public media served (and cached) by the image proxy at /api/images/:bucket/:key. */
 const PUBLIC_PROXY_BUCKETS = Object.freeze(['blog-images', 'counselling-images', 'profile-pictures', 'static-files', 'event-materials', 'therapist-voice']);
+/**
+ * A first part of a key in the private S3 bucket that is no folder of files: the reports of scripts/file-copy
+ * (story 3.2) hold file names. Every call below answers "not found" for it, in every STORAGE_MODE.
+ */
+const REPORTS_FOLDER = 'file-copy-reports';
+const isClosed = (bucket) => String(bucket).split('/')[0] === REPORTS_FOLDER;
 const MAX_PRIVATE_LINK_SECONDS = 300;
 const LIST_PAGE = 1000;
 
@@ -376,25 +382,29 @@ function makeStorage(getClient) {
 
 const supabaseFiles = makeStorage(defaultClient);
 
+const plain = (value) => value && value.trim(); // the start check looks at them without spaces around
+const s3Client = () => require('./s3Client').createS3Client({
+  region: plain(env.S3_REGION),
+  endpoint: plain(env.S3_ENDPOINT),
+  credentials: env.S3_ACCESS_KEY_ID ? { accessKeyId: plain(env.S3_ACCESS_KEY_ID), secretAccessKey: plain(env.S3_SECRET_ACCESS_KEY) } : undefined,
+});
+/** Where scripts/file-copy/papers.js, and nothing else, keeps its reports: { s3, Bucket, folder }. */
+const reportsInS3 = () => ({ s3: s3Client(), Bucket: plain(env.S3_PRIVATE_BUCKET), folder: REPORTS_FOLDER });
+
 /** The stores for STORAGE_MODE both and s3, made on first use. */
 let elsewhere = null;
 function filesElsewhere(mode) {
   if (elsewhere?.mode === mode) return elsewhere.files;
   const problems = env.fileStoreProblems(); // scripts/ do not run env.check()
   if (problems.length) throw new Error(env.describe(problems));
-  const { createS3Client } = require('./s3Client');
   const { createS3Files } = require('./s3Files');
-  const plain = (value) => value && value.trim(); // the start check looks at them without spaces around
   const s3 = createS3Files({
-    s3: createS3Client({
-      region: plain(env.S3_REGION),
-      endpoint: plain(env.S3_ENDPOINT),
-      credentials: env.S3_ACCESS_KEY_ID ? { accessKeyId: plain(env.S3_ACCESS_KEY_ID), secretAccessKey: plain(env.S3_SECRET_ACCESS_KEY) } : undefined,
-    }),
+    s3: s3Client(),
     privateBucket: plain(env.S3_PRIVATE_BUCKET),
     publicBucket: plain(env.S3_PUBLIC_BUCKET),
     mediaUrl: env.MEDIA_URL,
     isPrivate: isPrivateBucket,
+    isClosed,
     limitsOf,
     maxLinkSeconds: MAX_PRIVATE_LINK_SECONDS,
   });
@@ -416,7 +426,10 @@ function files() {
   return mode === 'supabase' ? supabaseFiles : filesElsewhere(mode);
 }
 /** walk and folders are one store's own; the copy asks for them by store: inBoth().side(store). */
-const api = Object.fromEntries(Object.keys(supabaseFiles).filter((name) => !['walk', 'folders'].includes(name)).map((name) => [name, (...args) => files()[name](...args)]));
+const api = Object.fromEntries(Object.keys(supabaseFiles).filter((name) => !['walk', 'folders'].includes(name)).map((name) => [name, (bucket, ...args) => {
+  if (!isClosed(bucket) || name === 'publicUrl') return files()[name](bucket, ...args); // no private folder has a public address
+  return Promise.resolve({ data: null, url: null, error: Object.assign(new Error('Object not found'), { statusCode: '404' }) });
+}]));
 const inBoth = () => (env.storageMode() === 'both' ? files() : null);
 const withClient = (client) => makeStorage(() => client);
 
@@ -524,6 +537,8 @@ function generateCounsellingFileName(originalName, slug, imageType) {
 module.exports = {
   ...api,
   withClient,
+  reportsInS3,
+  REPORTS_FOLDER,
   inBoth,
   PUBLIC_BUCKETS,
   OLD_SYSTEM_BUCKETS,

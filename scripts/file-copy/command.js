@@ -4,6 +4,7 @@
 const env = require('../../config/env');
 const migrate = require('../migrate');
 const { PUBLIC_BUCKETS, OLD_SYSTEM_BUCKETS } = require('../../utils/storage');
+const { IN_S3 } = require('./papers');
 
 const STORES = Object.freeze(['s3', 'supabase']);
 const EXIT = Object.freeze({ clean: 0, different: 1, notCompared: 2, refused: 3, stopped: 4 });
@@ -12,7 +13,8 @@ const USAGE = `Usage: node scripts/file-copy/run.js copy | check --from supabase
   copy    copies what the other side lacks or has otherwise, then checks everything
   check   only compares: writes in no store
   --expect <folder>=<n>[,...]    how many files the --from side has in a folder, or total=<n>. An empty folder needs its 0
-  --reports <folder>             where the report with the files' names goes (needed when KOOTT_ENV is staging or production)
+  --reports <folder>             where the report with the files' names goes (needed when KOOTT_ENV is staging or production),
+                                 or s3:file-copy-reports/<name>: in S3's private bucket, the same name for every run
   --allow-production             KOOTT_ENV is production; the user's own act (AD-22)
   --read-production-files <ref>  the approval to read production's files, with the project it is for
 Exit: 0 clean, 1 differences, 2 could not compare, 3 refused to start, 4 stopped: run it again`;
@@ -43,6 +45,7 @@ function parseArgs(argv) {
     } else args.problems.push('there is an argument this command does not know');
   }
   Object.assign(args, { from: given['--from'], to: given['--to'], reports: given['--reports'], readProduction: given['--read-production-files'] });
+  if (/^s3:/i.test(args.reports || '') && !IN_S3.test(args.reports)) args.problems.push('--reports in S3 is s3:file-copy-reports/<name>, with letters, digits, - and _ in the name');
   if (!STORES.includes(args.from) || !STORES.includes(args.to) || args.from === args.to) args.problems.push('name the direction: --from supabase --to s3, or --from s3 --to supabase');
   return args;
 }
@@ -74,7 +77,7 @@ function refusals(args, source = process.env) {
   if (production && args.readProduction !== production) {
     out.push('The files are production’s. Reading them needs the user’s own approval for that project: --read-production-files <the project’s ref>.');
   }
-  if (['staging', 'production'].includes(env.koottEnv(source)) && !args.reports) out.push('--reports is needed here: a folder outside the app that outlasts this task.');
+  if (['staging', 'production'].includes(env.koottEnv(source)) && !args.reports) out.push('--reports is needed here: a folder outside the app that outlasts this task, or s3:file-copy-reports/<name>.');
   return out;
 }
 

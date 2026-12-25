@@ -8,12 +8,26 @@
  * day the Operations team gets a task with the number of them, never a file's name. A person mends the
  * cause and then saves the file again, or runs storage.inBoth().repairFile(bucket, key).
  *
+ * About every five minutes, with both only, one line says how many files wait, also at 0:
+ *   {"event":"files.waiting","count":<n>}
+ * AWS rings when the number stays up, and when the line stays away: no line is written when the number
+ * cannot be read, nor while live jobs are off or the worker does not run.
+ *
  * Resolves { idle: true } | { success: true, repaired } | { success: false, reason }.
  */
 const env = require('../config/env');
 
 /** One run ends well before the next begins, and before a stopping worker is cut off. */
 const RUN_MS = 15 * 1000;
+/** The job runs once a minute, a little early or late: so the fifth run after a line writes the next. */
+const SAY_EVERY_MS = 4.5 * 60 * 1000;
+let saidAt = -Infinity;
+
+function sayWaiting(count) {
+  if (!Number.isInteger(count) || performance.now() - saidAt < SAY_EVERY_MS) return;
+  saidAt = performance.now();
+  require('../utils/logger').info({ event: 'files.waiting', count }, 'Files on the repair list');
+}
 
 async function tellStaff(count) {
   const { teamByName } = require('../utils/people');
@@ -37,7 +51,8 @@ async function runFileRepair() {
   }
   const files = require('../utils/storage').inBoth();
   const { repaired, failed } = await files.repairDue(RUN_MS);
-  const { needsPerson } = await files.repairCounts();
+  const { waiting, needsPerson } = await files.repairCounts();
+  sayWaiting(waiting);
   if (needsPerson) await tellStaff(needsPerson);
   if (failed || needsPerson) return { success: false, reason: `${failed} could not be repaired now, ${needsPerson} need a person` };
   return repaired ? { success: true, repaired } : { idle: true };

@@ -18,15 +18,24 @@ const sleep = (seconds) => new Promise((r) => { setTimeout(r, seconds * 1000); }
 /**
  * → { copied, same, left: [{ folder, name, reason }], lists: [{ folder, reason }], halt, stopped }
  * mayGoOn(): null, or why the copy has to end now. same(folder, name, { sha256, size, type }) is told of each
- * file that is now equal. `wanted`: [{ folder, name, size }], files no list has; `folders` may then be empty.
+ * file that is now equal; tell(soFar) hands out a function that gives this answer at any moment. `wanted`: [{ folder, name, size }], files no list has; `folders` may then be empty.
  */
-async function copyAll({ files, folders, wanted = [], from, to, mayGoOn, same, stopped, waits = WAITS, slow = SLOW }) {
+async function copyAll({ files, folders, wanted = [], from, to, mayGoOn, same, stopped, waits = WAITS, slow = SLOW, tell = () => {} }) {
   const seen = new Map(); // folder/name → { folder, name, stamp, reason: null when equal }
   const lists = new Map();
   const equal = { copied: new Set(), same: new Set() };
   let halt = null;
   let silent = 0;
   const ended = () => Boolean(halt) || stopped();
+  const soFar = () => ({
+    copied: equal.copied.size,
+    same: equal.same.size,
+    left: [...seen.values()].filter((f) => f.reason).map(({ folder, name, reason }) => ({ folder, name, reason })),
+    lists: [...lists].map(([folder, reason]) => ({ folder, reason })),
+    halt,
+    stopped: stopped(),
+  });
+  tell(soFar);
 
   for (let round = 0; round <= waits.length && !ended() && silent < SILENT_ROUNDS; round += 1) {
     const todo = [];
@@ -81,14 +90,7 @@ async function copyAll({ files, folders, wanted = [], from, to, mayGoOn, same, s
     const waiting = listsAgain || [...seen.values()].some((f) => AGAIN.includes(f.reason));
     for (let left = waiting ? waits[round] : 0; left > 0 && !ended(); left -= 1) await sleep(Math.min(left, 1)); // eslint-disable-line no-await-in-loop
   }
-  return {
-    copied: equal.copied.size,
-    same: equal.same.size,
-    left: [...seen.values()].filter((f) => f.reason).map(({ folder, name, reason }) => ({ folder, name, reason })),
-    lists: [...lists].map(([folder, reason]) => ({ folder, reason })),
-    halt,
-    stopped: stopped(),
-  };
+  return soFar();
 }
 
 /**

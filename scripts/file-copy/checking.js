@@ -37,13 +37,19 @@ const same = (a, b) => a.sha256 === b.sha256 && a.size === b.size;
  * expected: Map(folder or 'total' → number); state: papers.state(); accepted: papers.accepted().files.
  * → { folders, faults, differences, accepted, unused, leftOut, others, equal, at, stopped, named, has(folder, name) }
  */
-async function checkAll({ files, from, to, expected, state, accepted, stopped, wait = pause, slow = SLOW }) {
+async function checkAll({ files, from, to, expected, state, accepted, stopped, wait = pause, slow = SLOW, tell = () => {} }) {
   const faults = [];
   const unsure = new Set(); // folders with a fault: their numbers say nothing
   const fault = (what, more = {}) => { faults.push({ what, ...more }); if (more.folder) unsure.add(more.folder); };
   const sides = { [from]: files.side(from), [to]: files.side(to) };
   const read = new Map(); // folder → Map(name → { stamp, listed: [bool, bool], a, b })
   let at;
+  /** For a run that is killed: what was read, and is not the same or could not be read. */
+  tell(() => ({
+    faults,
+    notTheSame: [...read.values()].flatMap((m) => [...m.values()]).filter((f) => f.error || ('a' in f && !(f.a && f.b && same(f.a, f.b) && f.a.type === f.b.type)))
+      .map(({ folder, name, error, a, b }) => ({ folder, name, ...(error ? { could: 'not be read', ...error } : { [from]: a && facts(a), [to]: b && facts(b) }) })),
+  }));
 
   // A side that takes calls and never answers costs a minute a call: from then on it is not asked any more.
   const silent = new Set();

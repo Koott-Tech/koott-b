@@ -9,7 +9,7 @@
  *                                               run ends by itself, says so and is not clean
  *
  * Servers of its own (ownRun.js), removed at the end, pass or fail. No call leaves this Mac: see filesFlow.js.
- * Its reports go to the run's own folder, removed too. Times are of this Mac, not of Mumbai. Exit 0 when all pass.
+ * Its papers go to S3's private bucket there, as on AWS. Times are of this Mac, not of Mumbai. Exit 0 when all pass.
  */
 const crypto = require('crypto');
 const fs = require('fs');
@@ -41,7 +41,7 @@ const asked = { deletes: 0, supabase: 0, s3: 0 };
 async function main() {
   Object.keys(process.env).filter((k) => k.startsWith('AWS_')).forEach((k) => { delete process.env[k]; });
   Object.assign(process.env, NO_ACCOUNT);
-  const reports = path.join(run.folder, 'reports');
+  const REPORTS = 'file-copy-reports/proof';
   let failed = 0;
   const say = (ok, what, detail = '') => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${ok ? '' : `\n     ${typeof detail === 'string' ? detail : JSON.stringify(detail)}`}`); };
   try {
@@ -73,16 +73,20 @@ async function main() {
     const putS3 = (folder, name, text, ContentType, Metadata) => s3.send('PutObject', { ...at(folder, name), Body: Buffer.from(text), ContentType, Metadata });
     const small = (folder, name, text, type = 'image/png') => ({ folder, name, type, size: Buffer.byteLength(text), body: () => Buffer.from(text) });
 
+    const paper = async (Key) => JSON.parse(Buffer.from(await (await s3.send('GetObject', { Bucket: 'koott-private', Key })).Body.transformToByteArray()).toString());
+    const papers = async (Bucket) => ((await s3.send('ListObjectsV2', { Bucket, Prefix: 'file-copy-reports/' })).Contents || []).map((o) => o.Key);
+    let begun = 0;
     /** The command as its own process → { code, text, report, seconds, child }. */
-    const start = (args, more = {}) => {
+    const start = (args, { reports = `s3:${REPORTS}`, ...more } = {}) => {
       const from = Date.now();
       const child = spawn(process.execPath, ['scripts/file-copy/run.js', ...args, '--reports', reports], { cwd: REPO, env: { PATH: process.env.PATH, ...NO_ACCOUNT, ...settings, ...more } });
       run.atEnd(() => child.kill('SIGKILL'));
       let text = '';
       [child.stdout, child.stderr].forEach((s) => s.on('data', (d) => { text += d; }));
-      const done = new Promise((r) => { child.on('exit', (code, signal) => {
-        const named = /Report with names: (.*)$/m.exec(text);
-        r({ code, signal, text, seconds: (Date.now() - from) / 1000, report: named ? JSON.parse(fs.readFileSync(named[1], 'utf8')) : null });
+      const done = new Promise((r) => { child.on('exit', async (code, signal) => {
+        const named = /Report with names: s3:(\S+) in the private bucket$/m.exec(text);
+        if (named || signal) begun += 1; // it left a report
+        r({ code, signal, text, seconds: (Date.now() - from) / 1000, report: named ? await paper(named[1]).catch(() => null) : null });
       }); });
       return { child, done };
     };
@@ -142,9 +146,15 @@ async function main() {
     const part = cut.report?.copy.copied;
     say(cut.code === 4 && part > 0 && part < files.length, `asked to stop: exit 4 after ${part} files`, tail(cut));
     const killed = start(['copy', ...FORTH]);
-    await untilSaves(100);
+    let left;
+    for (let i = 0; i < 80 && !(left?.unfinished && left.copy?.copied); i += 1) {
+      await sleep(500);
+      const last = (await papers('koott-private')).filter((k) => /report-/.test(k)).sort().at(-1);
+      if (last) left = await paper(last);
+    }
     killed.child.kill('SIGKILL');
-    await killed.done;
+    const dead = await killed.done;
+    say(dead.signal === 'SIGKILL' && left?.unfinished && left.copy?.copied > 0, `killed: its report in S3 says what it had found so far (${left?.copy?.copied} copied, ${left?.copy?.left.length} not yet)`, `${dead.signal} ${tail(dead)}`);
     const held = (await owner.query('select count(*)::int as n from public.file_repairs')).rows[0].n;
     // Two and a half minutes go by: a killed copy holds its files for three, and the next one waits for the rest.
     await owner.query("update public.file_repairs set held_until = held_until - interval '150 seconds', next_try_at = next_try_at - interval '150 seconds', s3_late_until = s3_late_until - interval '150 seconds', supabase_late_until = supabase_late_until - interval '150 seconds'");
@@ -198,7 +208,9 @@ async function main() {
     // ── Never "clean" without a comparison ─────────────────────────────────────────────────────
     const never = async (what, r) => say(r.code === 2 && /COULD NOT COMPARE/.test(r.text) && !/^CLEAN/m.test(r.text), `${what}: could not compare (exit 2)`, `exit ${r.code}\n     ${tail(r)}`);
     s3Front.mode = 'refuse';
-    await never('S3 refuses', await go('check', FORTH));
+    await never('S3 refuses, with the papers on disk', await go('check', FORTH, { reports: path.join(run.folder, 'reports') }));
+    const shut = await go('copy', FORTH);
+    say(shut.code === 3 && /cannot be read in S3 \(AccessDenied, 403\)/.test(shut.text), 'S3 refuses the papers too: nothing begins (exit 3)', tail(shut));
     s3Front.mode = null; front.mode = 'dead';
     await never('Supabase is not there', await go('check', FORTH));
     front.mode = null;
@@ -246,6 +258,13 @@ async function main() {
     say(back.code === 1 && JSON.stringify(named(back)) === '{"extra":["twice.png"]}' && back.report.copy.copied === 2 && (await inSupabase('manual-bookings', 'back-saved.png')) === 'saved' && (await inSupabase('manual-bookings', 'six-gone.png')) === 'replaced',
       'back: the new and the replaced file are in Supabase, the deleted one is named, and stays', tail(back));
     say(back.report?.leftOut.some((l) => l.folder === 'task-files' && l.files === 1), 'a folder of the new system only is counted and left out');
+    const kept = (await papers('koott-private')).filter((k) => /report-/.test(k));
+    const [inPublic, onDisk] = [await papers('koott-public'), path.join(REPO, 'file-copy-reports')];
+    say(begun > 0 && kept.length === begun, `papers: ${kept.length} reports in the private bucket, of ${begun} runs that began`, kept);
+    say(!inPublic.length, 'papers: none in the public bucket', inPublic);
+    say(!fs.existsSync(onDisk), 'papers: no folder for them beside the command', `${onDisk} is there`);
+    const { data: made } = await direct.listBuckets();
+    say(!made.some((b) => b.name === 'file-copy-reports') && !back.report.leftOut.some((l) => l.folder === 'file-copy-reports'), 'Supabase knows nothing of them, and the comparison does not count them');
     say(asked.deletes === 0, 'in all these runs the command asked neither store to delete anything', `${asked.deletes}`);
     await owner.end();
     return failed;

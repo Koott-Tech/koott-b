@@ -74,11 +74,14 @@ function pageOf(entries, { limit = 100, offset = 0, sortBy } = {}) {
 }
 
 /**
- * s3: utils/s3Client.js. isPrivate(folder), limitsOf(folder, create) → { allowedMimeTypes, fileSizeLimit }
+ * s3: utils/s3Client.js. isPrivate(folder), isClosed(folder) (not there for anybody), limitsOf(folder, create) → { allowedMimeTypes, fileSizeLimit }
  * and maxLinkSeconds come from utils/storage.js, which holds those rules.
  */
-function createS3Files({ s3, privateBucket, publicBucket, mediaUrl, isPrivate, limitsOf, maxLinkSeconds }) {
-  const place = (folder, key) => ({ Bucket: isPrivate(folder) ? privateBucket : publicBucket, Key: `${folder}/${cleanKey(key)}` });
+function createS3Files({ s3, privateBucket, publicBucket, mediaUrl, isPrivate, isClosed = () => false, limitsOf, maxLinkSeconds }) {
+  const place = (folder, key) => {
+    if (isClosed(folder)) throw notFound();
+    return { Bucket: isPrivate(folder) ? privateBucket : publicBucket, Key: `${folder}/${cleanKey(key)}` };
+  };
   const endsAt = (ms, signal) => (signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms));
   const send = async (name, input, signal) => {
     try {
@@ -242,7 +245,7 @@ function createS3Files({ s3, privateBucket, publicBucket, mediaUrl, isPrivate, l
     for (const [bucket, Bucket] of [['private', privateBucket], ['public', publicBucket]]) {
       await eachPage({ Bucket, Prefix: '', Delimiter: '/' }, signal, (page) => { // eslint-disable-line no-await-in-loop
         loose += (page.Contents || []).length;
-        (page.CommonPrefixes || []).forEach(({ Prefix }) => { const name = Prefix.slice(0, -1); found.push({ name, bucket, misplaced: isPrivate(name) !== (bucket === 'private') }); });
+        (page.CommonPrefixes || []).forEach(({ Prefix }) => { const name = Prefix.slice(0, -1); if (!isClosed(name) || bucket !== 'private') found.push({ name, bucket, misplaced: isPrivate(name) !== (bucket === 'private') }); });
       });
     }
     return { folders: found, loose };
@@ -281,8 +284,7 @@ function createS3Files({ s3, privateBucket, publicBucket, mediaUrl, isPrivate, l
     const s = Number(seconds);
     if (!Number.isInteger(s) || s < 1) throw new RangeError('signedUrl: seconds must be a positive whole number');
     if (isPrivate(folder) && s > maxLinkSeconds) throw new RangeError(`signedUrl: a private bucket's link lasts at most ${maxLinkSeconds} seconds`);
-    const at = place(folder, key);
-    const res = await answered(async () => { await head(at); return s3.signedGet(at, s); });
+    const res = await answered(async () => { const at = place(folder, key); await head(at); return s3.signedGet(at, s); });
     return { url: res.data, error: res.error };
   }
 

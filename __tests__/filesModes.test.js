@@ -107,6 +107,60 @@ test('in a process of its own: Supabase gets the calls it always got, and nothin
   ]);
 });
 
+describe.each(['supabase', 'both', 's3'])('%s: the reports of the file copy are there for nobody', (mode) => {
+  const CLOSED = 'file-copy-reports';
+  const KEY = 'move/report-1.json';
+  let from;
+  beforeEach(() => {
+    setMode(mode);
+    s3.files('koott-private').set(`${CLOSED}/${KEY}`, { body: Buffer.from('NAMES'), type: 'application/json', at: new Date() });
+    from = jest.spyOn(require('../config/supabase').supabaseAdmin.storage, 'from');
+  });
+  afterEach(() => { s3.files('koott-private').delete(`${CLOSED}/${KEY}`); jest.restoreAllMocks(); });
+
+  test('no call of utils/storage.js reaches them, reads or changes them, or makes a folder for them', async () => {
+    const before = s3.state.calls.length;
+    for (const folder of [CLOSED, `${CLOSED}/move`]) {
+      const key = folder === CLOSED ? KEY : 'report-1.json';
+      const answers = {
+        download: await storage.download(folder, key), parts: await storage.parts(folder, key), look: await storage.look(folder, key), list: await storage.list(folder, ''), signedUrl: await storage.signedUrl(folder, key, 60),
+        put: await storage.put(folder, key, PNG, { upsert: true, create: {} }), remove: await storage.remove(folder, [key]), ensureBucket: await storage.ensureBucket(folder), getBucket: await storage.getBucket(folder), setBucketPrivate: await storage.setBucketPrivate(folder),
+      };
+      Object.entries(answers).forEach(([call, a]) => expect([call, a.data ?? a.url ?? null, a.error?.statusCode]).toEqual([call, null, '404']));
+      expect(() => storage.publicUrl(folder, key)).toThrow(/no public URL/);
+    }
+    expect(s3.state.calls.length).toBe(before);
+    expect(from).not.toHaveBeenCalled();
+    expect(s3.files('koott-private').get(`${CLOSED}/${KEY}`).body.toString()).toBe('NAMES');
+  });
+
+  test('no address opens them, for no role, and no upload lands there', async () => {
+    for (const role of [undefined, ...Object.keys(ROLES)]) {
+      const file = await as('get', `/api/files/${CLOSED}/${KEY}`, role);
+      expect([401, 404]).toContain(file.status);
+      const image = await as('get', `/api/images/${CLOSED}/${KEY}`, role);
+      expect(image.status).toBe(403);
+      const climbing = await as('get', `/api/files/manual-bookings/..%2F${CLOSED}%2F${KEY}`, role);
+      expect([401, 403, 404]).toContain(climbing.status);
+      [file, image, climbing].forEach((r) => { expect(r.headers.location).toBeUndefined(); expect(r.text).not.toContain('NAMES'); });
+    }
+    const upload = await as('post', '/api/admin/upload/image', 'admin').field('bucket', CLOSED).attach('file', PNG, { filename: 'a.png', contentType: 'image/png' });
+    expect(upload.body.bucket ?? upload.body.data?.bucket).toBe('profile-pictures'); // what that address does with a folder it does not know
+    expect(inPrivate().filter((k) => k.startsWith(CLOSED))).toEqual([`${CLOSED}/${KEY}`]);
+  });
+});
+
+test('S3 itself, asked for one store: the reports are no folder and no file there, but a public copy of them is a fault', async () => {
+  setMode('both');
+  s3.files('koott-private').set('file-copy-reports/move/r.json', { body: PNG, type: 'x', at: new Date() });
+  s3.files('koott-public').set('file-copy-reports/move/r.json', { body: PNG, type: 'x', at: new Date() });
+  const side = storage.inBoth().side('s3');
+  expect((await side.folders()).data.folders.filter((f) => f.name === 'file-copy-reports')).toEqual([{ name: 'file-copy-reports', bucket: 'public', misplaced: true }]);
+  expect((await side.walk('file-copy-reports')).error.statusCode).toBe('404');
+  expect((await side.look('file-copy-reports', 'move/r.json')).error.statusCode).toBe('404');
+  ['koott-private', 'koott-public'].forEach((b) => s3.files(b).delete('file-copy-reports/move/r.json'));
+});
+
 /** What each address answers, and who may open the file after it. */
 const UPLOADS = [
   ['profile picture', 'hr', '/api/admin/upload/image', { bucket: 'profile-pictures' }, PNG, 'a.png', 'image/png', /^\/api\/images\/profile-pictures\/[0-9a-f-]{36}\.png$/],

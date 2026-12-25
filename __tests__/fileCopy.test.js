@@ -54,11 +54,13 @@ const tables = (rows = {}) => {
   Object.keys(ADDRESS_COLUMNS).forEach((c) => { const [t, col] = c.split('.'); (all[t] = all[t] || { columns: [], rows: rows[t] || [] }).columns.push(col); });
   return all;
 };
-const go = async (action, way, more = EMPTY, options = {}) => {
+const go = async (action, way, more = EMPTY, { reports = dir, ...options } = {}) => {
   out = [];
-  const code = await run({ argv: [action, ...way, '--reports', dir, ...more], out: (l) => out.push(l), Client: FakeClient, waits: [0, 0], wait: async () => {}, ...options });
+  const code = await run({ argv: [action, ...way, '--reports', reports, ...more], out: (l) => out.push(l), Client: FakeClient, waits: [0, 0], wait: async () => {}, ...options });
   const named = /Report with names: (.*)$/m.exec(out.join('\n'));
-  return { code, text: out.join('\n'), report: named ? JSON.parse(fs.readFileSync(named[1], 'utf8')) : null, file: named?.[1] };
+  const inS3 = /^s3:(\S+) in the private bucket$/.exec(named?.[1] || '');
+  const text = named && (inS3 ? mockS3.files('koott-private').get(inS3[1]).body.toString() : fs.readFileSync(named[1], 'utf8'));
+  return { code, text: out.join('\n'), report: text ? JSON.parse(text) : null, file: named?.[1] };
 };
 const inS3 = (folder) => mockS3.files(storage.isPrivateBucket(folder) ? 'koott-private' : 'koott-public');
 const putS3 = (folder, name, text, type = 'image/png', metadata) => inS3(folder).set(`${folder}/${name}`, { body: Buffer.from(text), type, metadata, at: new Date() });
@@ -588,4 +590,121 @@ test('a file too large to read is named, not read', async () => {
   mockSupabase.state.page = (page) => ({ ...page, objects: page.objects.map((e) => (e.name === 'twice.png' ? { ...e, metadata: { ...e.metadata, size: LARGEST + 1 } } : e)) });
   const res = await go('copy', FORTH);
   expect([res.code, res.report.copy.left.map((l) => l.reason)]).toEqual([2, ['large', 'large']]);
+});
+
+describe('the papers in S3, for a task whose disk is gone afterwards', () => {
+  const PLACE = 'file-copy-reports/move';
+  const HERE = { reports: `s3:${PLACE}` };
+  const papers = () => [...mockS3.files('koott-private')].filter(([k]) => k.startsWith('file-copy-reports/'));
+  const put = (name, content) => mockS3.files('koott-private').set(`${PLACE}/${name}`, { body: Buffer.from(typeof content === 'string' ? content : JSON.stringify(content)), at: new Date() });
+
+  test('the report, what a person accepts, and the numbers of the last good run; none of it on disk, in Supabase, on the screen or in the comparison', async () => {
+    const from = jest.spyOn(mockSupabase.client.storage, 'from');
+    putS3('manual-bookings', 'a-secret-name.png', 'x');
+    db.tables.payments.rows = [{ id: 'p1', receipt_url: '/api/files/manual-bookings/lost-secret.png' }];
+    const first = await go('copy', FORTH, EMPTY, HERE);
+    expect([first.code, first.report.differences.extra[0].name]).toEqual([1, 'a-secret-name.png']);
+    expect(first.report).toMatchObject({ exit: 1, clean: false, faults: [], leftOut: [] });
+    expect(first.report.unfinished).toBeUndefined();
+    expect(first.text).toMatch(/Report with names: s3:file-copy-reports\/move\/report-[\w-]+-copy\.json in the private bucket$/);
+    expect(first.text).not.toMatch(/secret/);
+    papers().forEach(([, f]) => expect([f.type, f.cacheControl]).toEqual(['application/json', 'private, no-store']));
+
+    const { folder, name, sha256, type } = first.report.differences.extra[0];
+    const { table, id, column, address } = first.report.rows.nowhere[0];
+    const said = { reason: 'looked at it', date: '2027-01-02', by: 'H' };
+    put('accepted.json', { files: [{ folder, name, sha256, type, ...said }], rows: [{ table, id, column, address, ...said }] });
+    const second = await go('check', FORTH, EMPTY, HERE);
+    expect([second.code, second.text]).toEqual([0, expect.stringContaining('apart from 1 files and 1 rows a person accepted')]);
+
+    const [, gone] = mockNames.find(([f]) => f === 'static');
+    await mockSupabase.client.storage.from('static').remove([gone]);
+    mockS3.files('koott-private').delete(`static/${gone}`);
+    const third = await go('check', FORTH, EMPTY, HERE);
+    expect([third.code, third.text]).toEqual([2, expect.stringMatching(/static: \d+ files, and \d+ at the last good run/)]);
+
+    expect(fs.readdirSync(dir)).toEqual([]);
+    expect(from.mock.calls.flat()).not.toContain('file-copy-reports');
+    expect(papers().every(([k]) => k.startsWith(`${PLACE}/`))).toBe(true);
+  });
+
+  test('a row that points into the reports is one whose file is not there', async () => {
+    put('report-1.json', '{}');
+    db.tables.payments.rows = [{ id: 'p1', receipt_url: `/api/files/${PLACE}/report-1.json` }];
+    expect((await go('copy', FORTH, EMPTY, HERE)).report.rows.nowhere).toHaveLength(1);
+  });
+
+  test.each(['s3', 'disk'])('killed in the middle (%s): what it had found so far is there', async (where) => {
+    const reports = where === 's3' ? HERE.reports : dir;
+    const texts = () => (where === 's3' ? papers().map(([k, f]) => [k, f.body.toString()]) : fs.readdirSync(dir).filter((f) => !f.startsWith('.')).map((f) => [f, fs.readFileSync(path.join(dir, f), 'utf8')]));
+    const seen = {};
+    const look = (at) => { const found = Object.fromEntries(texts().map(([k, t]) => [/state/.test(k) ? 'state' : 'report', JSON.parse(t)])); seen[at] = found; };
+    const { copyOne } = storage.inBoth();
+    let n = 0;
+    jest.spyOn(storage.inBoth(), 'copyOne').mockImplementation(async (...args) => {
+      n += 1;
+      if (n === 1) look('first');
+      if (n === total()) { await new Promise((r) => { setTimeout(r, 200); }); look('copying'); }
+      return n === 10 ? { data: null, error: { reason: 'file' } } : copyOne(...args);
+    });
+    const done = await go('copy', FORTH, EMPTY, { reports, keepEvery: 0.02 });
+    expect(seen.first.report).toMatchObject({ unfinished: true, clean: false, action: 'copy' });
+    expect(seen.copying.report).toMatchObject({ unfinished: true, clean: false, doing: 'copying' });
+    expect(seen.copying.report.copy.copied).toBeGreaterThan(0);
+    expect(seen.copying.report.copy.left).toContainEqual(expect.objectContaining({ reason: 'file', name: expect.any(String) }));
+    expect(Object.keys(seen.copying.state.files).length).toBeGreaterThan(0);
+    expect(done.code).toBe(1);
+    expect(texts().filter(([k]) => /report-20/.test(k)).map(([, t]) => JSON.parse(t).unfinished)).toEqual([undefined]);
+  });
+  test('a note of the way that is still being saved never lands on the last report', async () => {
+    const send = mockS3.send;
+    const slow = () => new Promise((r) => { setTimeout(r, 150); });
+    let notes = 0;
+    jest.spyOn(mockS3, 'send').mockImplementation(async (name, input, ...rest) => { if (name === 'PutObject' && /reports.*report-/.test(input.Key) && JSON.parse(input.Body).unfinished && (notes += 1) > 1) await slow(); return send(name, input, ...rest); });
+    // From the last file on, one is always being saved.
+    const { waitingRepairs } = storage.inBoth();
+    jest.spyOn(storage.inBoth(), 'waitingRepairs').mockImplementation(async () => { const n = notes; while (notes === n) await new Promise((r) => { setTimeout(r, 2); }); return waitingRepairs(); });
+    expect((await go('check', FORTH, EMPTY, { ...HERE, keepEvery: 0.01 })).report.unfinished).toBeUndefined();
+    await slow(); await slow();
+    expect(JSON.parse(papers().find(([k]) => /report-/.test(k))[1].body).unfinished).toBeUndefined();
+  });
+  test('killed while it compares: the differences read so far are named', async () => {
+    putS3('manual-bookings', 'only-here.png', 'x');
+    let at;
+    const { client } = mockSupabase;
+    const { from } = client.storage;
+    jest.spyOn(client.storage, 'from').mockImplementation((f) => { const b = from(f); const { download } = b; if (f === 'static') b.download = async function slow(...a) { await new Promise((r) => { setTimeout(r, 200); }); at = at || JSON.parse(papers().find(([k]) => /report-/.test(k))[1].body.toString()); return download.apply(this, a); }; return b; });
+    await go('check', FORTH, EMPTY, { ...HERE, keepEvery: 0.02 });
+    expect(at).toMatchObject({ unfinished: true, doing: 'checking' });
+    expect(at.check.notTheSame).toContainEqual(expect.objectContaining({ name: 'only-here.png', supabase: null }));
+  });
+
+  test.each([['PutObject', 'the report cannot be written'], ['GetObject', 'state-']])('S3 refuses %s of the papers: nothing begins', async (call, why) => {
+    const send = mockS3.send;
+    jest.spyOn(mockS3, 'send').mockImplementation((name, input, ...rest) => { if (name === call && /^file-copy-reports/.test(input.Key)) throw Object.assign(new Error('a-secret-name.png'), { name: 'AccessDenied', $metadata: { httpStatusCode: 403 } }); return send(name, input, ...rest); });
+    const res = await go('copy', FORTH, EMPTY, HERE);
+    expect([res.code, res.text]).toEqual([3, expect.stringMatching(new RegExp(`Refusing: ${why}.*in S3 \\(AccessDenied, 403\\)`))]);
+    expect(res.text).not.toContain('secret');
+    expect(mockS3.state.calls.filter(([c]) => c === 'PutObject')).toEqual([]);
+  });
+  test('one failed answer is asked again; a last report that is not saved is never "clean"', async () => {
+    const send = mockS3.send;
+    const refusing = (when) => (name, input, ...rest) => { if (name === 'PutObject' && /reports.*report-/.test(input.Key) && when()) throw Object.assign(new Error('x'), { name: 'SlowDown', $metadata: { httpStatusCode: 503 } }); return send(name, input, ...rest); };
+    let left = 2;
+    jest.spyOn(mockS3, 'send').mockImplementation(refusing(() => { left -= 1; return left >= 0; }));
+    expect((await go('copy', FORTH, EMPTY, HERE)).code).toBe(0);
+    let begun = false;
+    mockS3.send.mockImplementation(refusing(() => { const was = begun; begun = true; return was; }));
+    const res = await go('check', FORTH, EMPTY, HERE);
+    expect([res.code, res.text]).toEqual([2, expect.stringContaining('COULD NOT COMPARE: the report cannot be written in S3 (SlowDown, 503)')]);
+    expect(res.text).not.toMatch(/^CLEAN/m);
+  });
+  test('accepted.json that is not JSON is refused', async () => {
+    put('accepted.json', 'no');
+    expect(await go('check', FORTH, EMPTY, HERE)).toMatchObject({ code: 3, text: expect.stringContaining('accepted.json of --reports is not JSON') });
+  });
+  test.each(['s3:', 's3://koott-private/x', 's3:file-copy-reports', 's3:file-copy-reports/', 's3:file-copy-reports/a/b', 's3:file-copy-reports/..', 's3:manual-bookings/x', 'S3:file-copy-reports/x'])('%s is no place for them', async (reports) => {
+    expect(await go('copy', FORTH, EMPTY, { reports })).toMatchObject({ code: 3, text: expect.stringContaining('--reports in S3 is s3:file-copy-reports/<name>') });
+    expect(papers()).toEqual([]);
+  });
 });

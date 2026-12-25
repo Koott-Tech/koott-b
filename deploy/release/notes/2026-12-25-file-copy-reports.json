@@ -1,0 +1,14 @@
+{
+  "story": "The file copy keeps its reports in S3, and the jobs say how many files wait (3.2)",
+  "why": "The copy runs on AWS as a task whose disk is gone afterwards. Its reports hold file names, so they lie in a part of the private bucket that koott-b opens for nobody. The alarm files-to-repair counts a line that only this version writes.",
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "before": [
+    "The setting filesInBoth of the set-up on AWS stays off until this version runs with STORAGE_MODE=both: without the line its alarm rings."
+  ],
+  "after": [
+    "With STORAGE_MODE=both and LIVE_JOBS=on: within 6 minutes the log of the jobs has a line with files.waiting. Only then switch filesInBoth on.",
+    "Before going back to an older version, or setting STORAGE_MODE to s3: switch filesInBoth off, because the line stops then.",
+    "After the switch from the old system the owner of the AWS account deletes file-copy-reports/ in the private bucket: it holds names of clients' files."
+  ]
+}
