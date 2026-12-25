@@ -39,10 +39,27 @@ const clientRef = (id) => `K-${String(id || '').replace(/-/g, '').slice(0, 6).to
 
 let lastDaily = null;
 let running = false;
+/** What could not be read or written in this run: the rule goes on with the next one, the job says it failed. */
+let failures = 0;
+const missed = (what, e) => { failures += 1; console.warn(`autoTasks: ${what} failed:`, e.message); };
 
+/** The rows of a read; a read that failed is an error, not "nothing to do". */
+async function read(query) {
+  const { data, error } = await query;
+  if (error) throw error;
+  return data || [];
+}
+
+/** The new task, or null when it was there already or could not be written. */
 async function make(fields) {
   const { createTask } = require('../controllers/tasksController');
-  return createTask(fields, { type: 'system' });
+  try {
+    return await createTask(fields, { type: 'system' });
+  } catch (e) {
+    if (isMissingTable(e)) throw e;
+    missed('a task', e);
+    return null;
+  }
 }
 
 /** Rows about clients, without those of a deleted client: there is nobody to call (story 5.8). */
@@ -52,7 +69,10 @@ async function withClient(rows) {
   let gone;
   try {
     gone = new Set((await fetchAllByIds(ids, (part) => supabaseAdmin.from('clients').select('id').in('id', part).not('erased_at', 'is', null).order('id'))).map((c) => c.id));
-  } catch { return rows; } // a database before 0080
+  } catch (e) {
+    if (e.code === '42703') return rows; // a database before 0080
+    throw e; // not known who is deleted: nobody is told to call them
+  }
   return rows.filter((r) => !gone.has(r.client_id));
 }
 
@@ -67,7 +87,7 @@ async function safe(name, fn) {
       if (!warnedMissing.has(name)) { console.warn(`autoTasks: ${name} off until its SQL migration is run.`); warnedMissing.add(name); }
       return 0;
     }
-    console.warn(`autoTasks: ${name} skipped:`, e.message);
+    missed(name, e);
     return 0;
   }
 }
@@ -75,11 +95,11 @@ async function safe(name, fn) {
 /* --------------------------------------------------------------- the rules */
 
 async function uncontactedLeads(ops) {
-  const { data } = await supabaseAdmin.from('leads').select('id, name, source, source_detail, created_at')
+  const data = await read(supabaseAdmin.from('leads').select('id, name, source, source_detail, created_at')
     .eq('stage', 'new').is('contacted_at', null)
     .lt('created_at', new Date(Date.now() - 2 * 3600 * 1000).toISOString())
     .gt('created_at', new Date(Date.now() - 3 * 864e5).toISOString()) // not the backfilled history
-    .limit(100);
+    .limit(100));
   let n = 0;
   for (const l of data || []) {
     const t = await make({
@@ -95,8 +115,8 @@ async function uncontactedLeads(ops) {
 async function cancelledSessions(ops) {
   const today = istDay();
   // 'cancelled' (admin) and 'canceled' (the client cancelled from their dashboard)
-  const { data } = await supabaseAdmin.from('sessions').select('id, client_id, scheduled_date, scheduled_time')
-    .in('status', ['cancelled', 'canceled']).gte('updated_at', new Date(Date.now() - 2 * 864e5).toISOString()).gte('scheduled_date', today).limit(100);
+  const data = await read(supabaseAdmin.from('sessions').select('id, client_id, scheduled_date, scheduled_time')
+    .in('status', ['cancelled', 'canceled']).gte('updated_at', new Date(Date.now() - 2 * 864e5).toISOString()).gte('scheduled_date', today).limit(100));
   let n = 0;
   for (const s of await withClient(data)) {
     if (await make({
@@ -132,8 +152,8 @@ async function renewals(ops) {
 }
 
 async function missedSessions(ops) {
-  const { data } = await supabaseAdmin.from('sessions').select('id, client_id, psychologist_id, scheduled_date')
-    .eq('status', 'no_show').gte('updated_at', new Date(Date.now() - 2 * 864e5).toISOString()).limit(100);
+  const data = await read(supabaseAdmin.from('sessions').select('id, client_id, psychologist_id, scheduled_date')
+    .eq('status', 'no_show').gte('updated_at', new Date(Date.now() - 2 * 864e5).toISOString()).limit(100));
   let n = 0;
   const { notify } = require('../controllers/tasksController');
   for (const s of await withClient(data)) {
@@ -152,7 +172,7 @@ async function missedSessions(ops) {
 
 async function quietClients(ops) {
   const day = addDays(istDay(), -30);
-  const { data: done } = await supabaseAdmin.from('sessions').select('client_id').eq('status', 'completed').eq('scheduled_date', day).limit(200);
+  const done = await read(supabaseAdmin.from('sessions').select('client_id').eq('status', 'completed').eq('scheduled_date', day).limit(200));
   const ids = [...new Set((await withClient(done)).map((s) => s.client_id).filter(Boolean))];
   // Which of these clients have any session after that day: one read for all of them
   // (was a count per client; "any row" is the same test as count > 0).
@@ -160,7 +180,7 @@ async function quietClients(ops) {
   for (let i = 0; i < ids.length; i += 100) {
     const rows = await fetchAll(() => supabaseAdmin.from('sessions').select('id, client_id')
       .in('client_id', ids.slice(i, i + 100)).gt('scheduled_date', day)
-      .order('id')).catch(() => []); // as before: a failed lookup counts as "no later session"
+      .order('id'));
     rows.forEach((r) => bookedSince.add(r.client_id));
   }
   let n = 0;
@@ -176,9 +196,9 @@ async function quietClients(ops) {
 }
 
 async function failedPayments(ops) {
-  const { data } = await supabaseAdmin.from('payments').select('id, client_id, amount, created_at')
+  const data = await read(supabaseAdmin.from('payments').select('id, client_id, amount, created_at')
     .eq('status', 'failed').not('razorpay_order_id', 'is', null)
-    .gte('created_at', new Date(Date.now() - 2 * 864e5).toISOString()).limit(100);
+    .gte('created_at', new Date(Date.now() - 2 * 864e5).toISOString()).limit(100));
   let n = 0;
   const { notify } = require('../controllers/tasksController');
   const finance = await teamByName('Finance');
@@ -191,9 +211,10 @@ async function failedPayments(ops) {
     if (!prev || new Date(p.created_at) > new Date(prev.created_at)) latest.set(p.client_id, p);
   });
   for (const p of latest.values()) {
-    const { count: paidAfter } = await supabaseAdmin.from('payments').select('id', { count: 'exact', head: true })
+    const { count: paidAfter, error } = await supabaseAdmin.from('payments').select('id', { count: 'exact', head: true })
       .eq('client_id', p.client_id).eq('status', 'success').gt('created_at', p.created_at);
-    if (paidAfter) continue;
+    if (error) missed('a look for a later payment', error);
+    if (error || paidAfter) continue;
     const t = await make({
       title: `Payment follow-up: client ${clientRef(p.client_id)} — ₹${Number(p.amount || 0).toLocaleString('en-IN')} not paid`,
       assignee_type: 'team', assignee_id: ops.id, priority: 'high', deadline: inHours(24),
@@ -210,9 +231,9 @@ async function failedPayments(ops) {
 
 async function sessionsNotCompleted() {
   const today = istDay();
-  const { data } = await supabaseAdmin.from('sessions').select('id, psychologist_id, client_id, scheduled_date, scheduled_time, status')
+  const data = await read(supabaseAdmin.from('sessions').select('id, psychologist_id, client_id, scheduled_date, scheduled_time, status')
     .in('status', ['booked', 'rescheduled', 'confirmed', 'scheduled', 'upcoming'])
-    .gte('scheduled_date', addDays(today, -3)).lte('scheduled_date', today).limit(300);
+    .gte('scheduled_date', addDays(today, -3)).lte('scheduled_date', today).limit(300));
   const cutoff = Date.now() - 2 * 3600 * 1000; // 2 h after the start
   let n = 0;
   for (const s of data || []) {
@@ -230,7 +251,7 @@ async function sessionsNotCompleted() {
 
 async function therapistAvailability() {
   const { getBookableSlotsMany } = require('../utils/sessionSlots');
-  const { data } = await supabaseAdmin.from('psychologists').select('id, designation, is_active').neq('is_active', false);
+  const data = await read(supabaseAdmin.from('psychologists').select('id, designation, is_active').neq('is_active', false));
   const from = istDay();
   const to = addDays(from, 14);
   const week = `${istNow().getUTCFullYear()}-w${Math.ceil(((istNow() - new Date(Date.UTC(istNow().getUTCFullYear(), 0, 1))) / 864e5 + 1) / 7)}`;
@@ -238,10 +259,11 @@ async function therapistAvailability() {
   // a therapist whose slots can't be worked out is skipped, as before.
   const list = data || [];
   const kindById = new Map(list.map((p) => [p.id, /psychiatr/i.test(p.designation || '') ? 'psychiatry_15' : 'individual']));
-  const slotsById = await getBookableSlotsMany(list.map((p) => p.id), from, to, kindById).catch(() => new Map());
+  const slotsById = await getBookableSlotsMany(list.map((p) => p.id), from, to, kindById);
   let n = 0;
   for (const p of list) {
     const got = slotsById.get(p.id);
+    if (got instanceof Error) missed('the open hours of a therapist', got);
     const days = got instanceof Error ? null : (got || null);
     if (!days || days.some((d) => d.slots.length)) continue;
     if (await make({
@@ -254,7 +276,7 @@ async function therapistAvailability() {
 }
 
 async function calendarReconnect() {
-  const { data } = await supabaseAdmin.from('psychologists').select('id, google_calendar_credentials, is_active').neq('is_active', false);
+  const data = await read(supabaseAdmin.from('psychologists').select('id, google_calendar_credentials, is_active').neq('is_active', false));
   const { notify } = require('../controllers/tasksController');
   const hr = await teamByName('HR');
   let n = 0;
@@ -272,8 +294,8 @@ async function calendarReconnect() {
 }
 
 async function staleBlogPosts(mkt) {
-  const { data } = await supabaseAdmin.from('blogs').select('id, title, updated_at')
-    .eq('status', 'published').lt('updated_at', new Date(Date.now() - 182 * 864e5).toISOString()).limit(20);
+  const data = await read(supabaseAdmin.from('blogs').select('id, title, updated_at')
+    .eq('status', 'published').lt('updated_at', new Date(Date.now() - 182 * 864e5).toISOString()).limit(20));
   let n = 0;
   for (const b of data || []) {
     if (await make({
@@ -301,21 +323,26 @@ async function monthEnd(finance) {
 
 /** A client cancelled a paid session → Process the refund (Finance). Admin's "cancel & refund" refunds itself. */
 async function refundRequests(finance) {
-  const { data } = await supabaseAdmin.from('sessions').select('*')
-    .eq('status', 'canceled').gte('updated_at', new Date(Date.now() - 3 * 864e5).toISOString()).order('updated_at', { ascending: false }).limit(100);
+  const data = await read(supabaseAdmin.from('sessions').select('*')
+    .eq('status', 'canceled').gte('updated_at', new Date(Date.now() - 3 * 864e5).toISOString()).order('updated_at', { ascending: false }).limit(100));
   let n = 0;
   // Refunds are Operations' refund requests now (header icon → Refund → Razorpay). This
   // rule is the safety net: a cancelled paid session without a request gets one.
   const { createRefundRequest } = require('../utils/refunds');
-  const { data: existing } = await supabaseAdmin.from('refund_requests').select('session_id')
-    .in('session_id', (data || []).map((s) => s.id).concat(['00000000-0000-0000-0000-000000000000']));
+  const existing = await read(supabaseAdmin.from('refund_requests').select('session_id')
+    .in('session_id', (data || []).map((s) => s.id).concat(['00000000-0000-0000-0000-000000000000'])));
   const has = new Set((existing || []).map((r) => r.session_id));
   for (const s of data || []) {
     // Sessions 2 and on of a package have no payment or price of their own: their group has (story 5.8).
     const paid = s.payment_id || Number(s.price) > 0 || Number(s.amount) > 0 || s.package_group_id;
     // package_cancel_rule: this one was already decided when it was cancelled (request or give_back).
     if (!paid || has.has(s.id) || s.package_cancel_rule) continue;
-    if (await createRefundRequest({ sessionId: s.id, source: 'system', reason: 'Cancelled by the client (found automatically)' })) n += 1;
+    try {
+      if (await createRefundRequest({ sessionId: s.id, source: 'system', reason: 'Cancelled by the client (found automatically)', orThrow: true })) n += 1;
+    } catch (e) {
+      if (isMissingTable(e)) throw e;
+      missed('a refund request', e);
+    }
   }
   return n;
 }
@@ -323,13 +350,13 @@ async function refundRequests(finance) {
 /** Therapist blocks out time that already has booked sessions → reschedule them (Operations). */
 async function unavailableOverBookings(ops) {
   const today = istDay();
-  const { data: blocks } = await supabaseAdmin.from('psychologist_date_blocks')
+  const blocks = await read(supabaseAdmin.from('psychologist_date_blocks')
     .select('id, psychologist_id, date, block_entire_day, time_slots, updated_at')
-    .gte('date', today).gte('updated_at', new Date(Date.now() - 3 * 864e5).toISOString()).limit(200);
+    .gte('date', today).gte('updated_at', new Date(Date.now() - 3 * 864e5).toISOString()).limit(200));
   const toMin = (t) => { const m = /^(\d{1,2}):(\d{2})/.exec(String(t || '')); return m ? Number(m[1]) * 60 + Number(m[2]) : null; };
   // The booked sessions on every blocked day: one read for all the blocks, a page at a time
   // (was one read per block, story 13.4c, CH-18), then matched to each block by therapist and
-  // date. A failed read counts as no sessions, as it did per block.
+  // date.
   const list = blocks || [];
   const onDay = new Map();
   const dayKey = (p, d) => `${p}|${String(d).slice(0, 10)}`;
@@ -340,7 +367,7 @@ async function unavailableOverBookings(ops) {
       .select('id, psychologist_id, client_id, scheduled_date, scheduled_time, session_type, duration_minutes, package:packages(package_type)')
       .in('psychologist_id', psychIds).in('scheduled_date', days)
       .in('status', ['booked', 'rescheduled', 'confirmed', 'scheduled', 'upcoming'])
-      .order('id')).catch(() => []);
+      .order('id'));
     rows.forEach((r) => {
       const k = dayKey(r.psychologist_id, r.scheduled_date);
       if (!onDay.has(k)) onDay.set(k, []);
@@ -377,7 +404,7 @@ function eventDayOf(page) {
   return new Date(Date.UTC(Number(m[3]), MONTHS[m[2].toLowerCase()], Number(m[1]))).toISOString().slice(0, 10);
 }
 async function eventsSoon(mkt, ops) {
-  const { data } = await supabaseAdmin.from('event_pages').select('slug, title, is_published, cms_data, content').eq('is_published', true).limit(200);
+  const data = await read(supabaseAdmin.from('event_pages').select('slug, title, is_published, cms_data, content').eq('is_published', true).limit(200));
   const today = istDay();
   const { notify } = require('../controllers/tasksController');
   let n = 0;
@@ -419,9 +446,9 @@ async function expiringDocuments(hr) {
 async function reminders() {
   const today = istDay();
   const tomorrow = addDays(today, 1);
-  const { data } = await supabaseAdmin.from('tasks').select('*').not('status', 'in', '(done,cancelled)')
+  const data = await read(supabaseAdmin.from('tasks').select('*').not('status', 'in', '(done,cancelled)')
     .gte('deadline', new Date(`${today}T00:00:00+05:30`).toISOString())
-    .lt('deadline', new Date(`${addDays(today, 2)}T00:00:00+05:30`).toISOString()).limit(500);
+    .lt('deadline', new Date(`${addDays(today, 2)}T00:00:00+05:30`).toISOString()).limit(500));
   const { notifyMany } = require('../controllers/tasksController');
   // Members of every team involved, in one query (was one query per task: N+1).
   const teamIds = [...new Set((data || []).filter((t) => t.assignee_type === 'team' && !t.claimed_by_id).map((t) => t.assignee_id))];
@@ -463,9 +490,11 @@ async function leadsThatBooked(hours) {
 
 /* ------------------------------------------------------------------ runner */
 
+/** The counts per rule; with { success: false, reason } when something could not be read or written. */
 async function runAutoTasks({ daily = null } = {}) {
   if (running) return null;
   running = true;
+  failures = 0;
   const out = {};
   try {
     const [ops, finance, mkt] = await Promise.all([teamByName('Operations'), teamByName('Finance'), teamByName('Marketing')]);
@@ -492,7 +521,7 @@ async function runAutoTasks({ daily = null } = {}) {
     const today = istDay();
     const runDaily = daily === true || (daily === null && lastDaily !== today && istNow().getUTCHours() >= 9);
     if (runDaily) {
-      lastDaily = today;
+      const before = failures;
       await together([
         ['quiet', 'quiet clients', () => quietClients(ops)],
         ['availability', 'availability', () => therapistAvailability()],
@@ -504,17 +533,19 @@ async function runAutoTasks({ daily = null } = {}) {
         ['noShare', 'sessions without a share', () => require('./shareMissingTasks').run(finance)],
       ]);
       out.leadsBookedDaily = await safe('leads that booked (3 days)', () => leadsThatBooked(72));
+      // One that failed is tried again in 15 minutes, not tomorrow: "30 days ago" is another day then.
+      if (failures === before) lastDaily = today;
     }
     const made = Object.values(out).reduce((a, b) => a + (Number(b) || 0), 0);
     if (made) console.log('🗂️  Automatic tasks:', out);
-    return out;
+    return failures ? { ...out, success: false, reason: `${failures} read(s) or write(s) failed` } : out;
   } catch (e) {
     if (isMissingTable(e)) {
       if (!runAutoTasks.warned) { console.warn('🗂️  Automatic tasks are off until migration 0021 is run (backend/supabase/RUN_PENDING_0021.sql).'); runAutoTasks.warned = true; }
       return null;
     }
     console.warn('autoTasks: run failed:', e.message);
-    return null;
+    return { success: false, reason: 'the teams could not be read' };
   } finally {
     running = false;
   }

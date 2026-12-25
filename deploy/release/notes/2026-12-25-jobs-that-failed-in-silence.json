@@ -1,0 +1,9 @@
+{
+  "story": "Jobs that failed in silence say so, and a missed night of opening hours is made up (7.3)",
+  "why": "The job that opens the new day for every therapist could fail, or have no worker at midnight, and that day then stayed closed for good. It now runs at the worker's start too, and adds the days that earlier nights missed. A day that a person deleted stays closed. Several other jobs hid failures and now report them, so the alerts may show faults that were there before. Nothing has to be done before.",
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "after": [
+    "Look at the line of daily-availability in the jobs' log: it ends well, soon after the start."
+  ]
+}

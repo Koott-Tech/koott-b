@@ -151,6 +151,7 @@ class OverbookingCrawlerService {
 
   /**
    * Run the crawl once. Sends an email only if overbookings are found.
+   * success: false when it could not look, or could not tell: a double booking may stand unseen.
    */
   async run() {
     if (this.isRunning) {
@@ -185,12 +186,13 @@ class OverbookingCrawlerService {
         console.log(`✅ [OverbookingCrawler] Alert email sent to ${ALERT_EMAIL}`);
       } catch (mailErr) {
         console.error('❌ [OverbookingCrawler] Failed to send alert email:', mailErr.message || mailErr);
+        return { success: false, reason: 'the alert was not sent', clashes: clashes.length, scanned };
       }
 
       return { clashes: clashes.length, scanned };
     } catch (err) {
       console.error('❌ [OverbookingCrawler] error:', err.message || err);
-      return { clashes: 0, error: err.message || String(err) };
+      return { success: false, reason: 'the sessions could not be checked', clashes: 0, error: err.message || String(err) };
     } finally {
       this.isRunning = false;
     }

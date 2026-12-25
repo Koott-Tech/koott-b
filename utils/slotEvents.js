@@ -18,7 +18,7 @@
 
 const { supabaseAdmin } = require('../config/supabase');
 const { normalizeSlotTime } = require('./recurringBlocksHelper');
-const { fetchAllByIds } = require('./fetchAll');
+const { fetchAll, fetchAllByIds } = require('./fetchAll');
 
 /** The `source` of an hour that a weekly block took out of a day, or that came back when it went. */
 const BY_BLOCK = 'block';
@@ -146,6 +146,17 @@ async function lastSlotEvents(psychologistId, dates) {
   return { last, byHand };
 }
 
+/** Who had this day once: the ids of the therapists with an hour written down as made for it. */
+async function therapistsWhoHadDay(date) {
+  try {
+    const rows = await fetchAll(() => supabaseAdmin.from('slot_events').select('id, psychologist_id').eq('slot_date', date).eq('event', 'created').order('id'));
+    return new Set(rows.map((r) => r.psychologist_id));
+  } catch (error) {
+    if (missingTable(error) || error.code === 'PGRST205') return new Set();
+    throw error;
+  }
+}
+
 /** Several days' changes in one write (story 12.3, CH-18): recordSlotChange for each, at once. */
 async function recordSlotChanges(changes) {
   return writeEvents((changes || []).flatMap(slotChangeRows));
@@ -201,7 +212,7 @@ module.exports = {
   recordSlotChanges,
   slotChangeRows,
   recordSlotBooking,
-  lastSlotEvents,
+  lastSlotEvents, therapistsWhoHadDay,
   BY_BLOCK,
   FROM_WEEK,
   currentSlots,

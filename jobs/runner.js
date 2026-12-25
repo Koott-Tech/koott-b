@@ -48,8 +48,8 @@ function createRunner({ lock = null, log = logger } = {}) {
     failures.set(job.name, n);
     if (!job.reportAfter) {
       if (err) captureException(err, { job: job.name });
-    } else if (n === job.reportAfter) {
-      captureException(err || new Error(`Job ${job.name} keeps failing${reason ? `: ${reason}` : ''}`), { job: job.name, failures: n });
+    } else if (n === job.reportAfter || job.reportAfter === 1) {
+      captureException(err || new Error(`Job ${job.name} ${n > 1 ? 'keeps failing' : 'failed'}${reason ? `: ${reason}` : ''}`), { job: job.name, failures: n });
     }
   };
 

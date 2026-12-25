@@ -29,8 +29,8 @@ router.post('/auto/run', async (req, res) => {
   const auto = require('../services/autoTasksService');
   // A run is already going (the 15-minute timer, or another admin pressed it)
   if (auto.isRunning()) return res.status(409).json({ success: false, message: 'The automatic tasks are running right now. Try again in a minute.' });
-  const out = await auto.runAutoTasks({ daily: true });
-  return res.json({ success: true, data: out });
+  const { success, reason, ...counts } = (await auto.runAutoTasks({ daily: true })) || {};
+  return res.json({ success: true, data: Object.keys(counts).length ? counts : null });
 });
 router.post('/', c.createTaskHandler);
 router.get('/:id', c.getTask);

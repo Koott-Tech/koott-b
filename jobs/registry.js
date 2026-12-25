@@ -15,7 +15,8 @@
  *   switch    an older per-job off switch (BOOKING_SWEEPER, AUTO_TASKS,
  *             ANALYTICS_OUTBOX_ENABLED, SHEET_WRITING): set to off, the job stays off even with LIVE_JOBS=on
  *   reportAfter  for a job that runs often: a failure is reported once, when this many runs in a
- *             row have failed, and again only after a run that worked. Without it, every error is
+ *             row have failed, and again only after a run that worked. 1, for a job that runs once a
+ *             day: every failure. Without it, only a thrown error is reported, not { success: false }
  *
  * Times are those the job's code or comment stated before this story; the ones that had no
  * time zone ran 5h30m late on a UTC server (CH-12). The two log cleanups ran every 7 days
@@ -49,15 +50,15 @@ const job = (name, schedule, handler, { live = true, switch: offSwitch = null, r
 const JOBS = Object.freeze([
   job('calendar-sync', `*/${env.CALENDAR_SYNC_INTERVAL_MINUTES} * * * *`,
     () => require('../services/calendarSyncService').syncAllPsychologists(),
-    { doc: "Reads therapists' Google calendars into their availability (CALENDAR_SYNC_INTERVAL_MINUTES, default every 15 minutes)" }),
+    { reportAfter: 3, doc: "Reads therapists' Google calendars into their availability (CALENDAR_SYNC_INTERVAL_MINUTES, default every 15 minutes)" }),
 
   job('session-reminders', '0 * * * *',
     () => require('../services/sessionReminderService').checkAndSendReminders(),
-    { doc: 'WhatsApp reminders for sessions in the next 2 hours (hourly)' }),
+    { reportAfter: 2, doc: 'WhatsApp reminders for sessions in the next 2 hours (hourly)' }),
 
   job('daily-availability', '0 0 * * *',
     () => require('../services/dailyAvailabilityService').runDaily(),
-    { doc: 'Adds the day 3 weeks out to every default availability and removes past days (00:00 IST)' }),
+    { atStart: true, reportAfter: 1, doc: 'Adds the day 3 weeks out to every default availability, and the days that earlier nights missed (00:00 IST, and when the worker starts)' }),
 
   job('calendar-conflict-alert', '0 1 * * *',
     () => require('../services/dailyCalendarConflictAlert').checkForConflicts(),
@@ -65,7 +66,7 @@ const JOBS = Object.freeze([
 
   job('overbooking-crawler', '30 5 * * *',
     () => require('../services/overbookingCrawlerService').run(),
-    { doc: 'Emails operations a list of future double-booked slots, only when there are some (05:30 IST)' }),
+    { reportAfter: 1, doc: 'Emails operations a list of future double-booked slots, only when there are some (05:30 IST)' }),
 
   job('monthly-finance-snapshot', '10 0 * * *',
     () => require('../services/monthlyFinanceSnapshotService').runDaily(),
@@ -89,7 +90,7 @@ const JOBS = Object.freeze([
 
   job('missing-links-crawler', '0 0 * * *',
     () => require('./dailyCrawlerJob').runDailyCrawler(),
-    { doc: "Emails staff today's sessions missing a calendar event, Meet link, email or WhatsApp (00:00 IST)" }),
+    { reportAfter: 1, doc: "Emails staff today's sessions missing a calendar event, Meet link, email or WhatsApp (00:00 IST)" }),
 
   job('daily-booking-report', '0 0 * * *',
     () => require('../services/dailyBookingReport').sendDailyBookingReport(),
@@ -101,7 +102,7 @@ const JOBS = Object.freeze([
 
   job('auto-tasks', '*/15 * * * *',
     () => require('../services/autoTasksService').runAutoTasks(),
-    { switch: 'AUTO_TASKS', doc: 'Creates the automatic staff tasks (every 15 minutes)' }),
+    { switch: 'AUTO_TASKS', reportAfter: 3, doc: 'Creates the automatic staff tasks (every 15 minutes)' }),
 
   job('booking-sweeper', '*/2 * * * *',
     async () => {

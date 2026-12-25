@@ -146,7 +146,8 @@ async function teamMembers(teamId) {
 
 /** A team by name (the teams automatic tasks go to), created on first use. */
 async function teamByName(name) {
-  const { data } = await supabaseAdmin.from('teams').select('id, name, lead_person_type, lead_person_id').eq('name', name).maybeSingle();
+  const { data, error: unread } = await supabaseAdmin.from('teams').select('id, name, lead_person_type, lead_person_id').eq('name', name).maybeSingle();
+  if (unread) throw unread;
   if (data) return data;
   const { data: created, error } = await supabaseAdmin.from('teams').insert({ name }).select('id, name, lead_person_type, lead_person_id').single();
   if (error && error.code === '23505') { // created by a parallel request a moment ago

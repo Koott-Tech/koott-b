@@ -13,7 +13,9 @@ class CalendarSyncService {
   }
 
   /**
-   * Sync calendar events for all psychologists with Google Calendar credentials
+   * Sync calendar events for all psychologists with Google Calendar credentials.
+   * { success: false, reason } when a calendar could not be taken over: an hour that is taken may still
+   * be on sale. One that only its therapist can put right (connect again) is logged, and no failure.
    */
   async syncAllPsychologists() {
     this.isRunning = true;
@@ -29,7 +31,7 @@ class CalendarSyncService {
 
       if (error) {
         console.error('Error fetching psychologists:', error);
-        return;
+        return { success: false, reason: 'the therapists could not be read' };
       }
 
       if (!psychologists || psychologists.length === 0) {
@@ -78,7 +80,8 @@ class CalendarSyncService {
             return { 
               success: false, 
               psychologist: `${psychologist.first_name} ${psychologist.last_name}`,
-              error: error.message 
+              error: error.message,
+              needsPerson: Boolean(error.needsPerson)
             };
           }
         });
@@ -92,7 +95,8 @@ class CalendarSyncService {
           } else {
             errors.push({
               psychologist: batchResult.psychologist,
-              error: batchResult.error
+              error: batchResult.error,
+              needsPerson: batchResult.needsPerson
             });
           }
         });
@@ -113,8 +117,12 @@ class CalendarSyncService {
         console.log(`ℹ️  Skipped ${skipped.length} psychologists (recently synced)`);
       }
 
+      const failed = errors.filter((e) => !e.needsPerson).length + syncResults.filter((r) => r.notSaved).length;
+      if (failed) return { success: false, reason: `${failed} of ${psychologistsToSync.length} calendars could not be taken over` };
+
     } catch (error) {
       console.error('❌ Error in calendar sync service:', error);
+      return { success: false, reason: 'the sync stopped' };
     } finally {
       this.isRunning = false;
     }
@@ -145,36 +153,6 @@ class CalendarSyncService {
       storedSyncToken
     );
     
-    // Store the next sync token for future incremental syncs
-    if (syncResult.success && syncResult.nextSyncToken) {
-      try {
-        // Update sync token in google_calendar_credentials
-        const updatedCredentials = {
-          ...psychologist.google_calendar_credentials,
-          syncToken: syncResult.nextSyncToken,
-          lastSyncAt: new Date().toISOString()
-        };
-        
-        // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
-        const { error: updateError } = await supabaseAdmin
-          .from('psychologists')
-          .update({ 
-            google_calendar_credentials: updatedCredentials
-          })
-          .eq('id', psychologist.id);
-        
-        if (updateError) {
-          console.error(`❌ Failed to update credentials for psychologist ${psychologist.id}:`, updateError);
-          throw updateError;
-        }
-        
-        // Removed verbose sync logs - only keep summary at the end
-      } catch (tokenError) {
-        console.error(`⚠️ Failed to store sync token for ${psychologist.first_name} ${psychologist.last_name}:`, tokenError.message);
-        throw tokenError;
-      }
-    }
-
     if (!syncResult.success) {
       // The events that could be read close their hours, whatever is wrong with another
       if (syncResult.externalEvents?.length) await this.processSyncResult(psychologist, syncResult);
@@ -224,44 +202,14 @@ class CalendarSyncService {
           null // Full sync
         );
         
-        if (retryResult.success && retryResult.nextSyncToken) {
-          // Store new sync token
-          const updatedCredentials = {
-            ...psychologist.google_calendar_credentials,
-            syncToken: retryResult.nextSyncToken,
-            lastSyncAt: new Date().toISOString()
-          };
-          
-          // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
-          const { data: updateData, error: updateError } = await supabaseAdmin
-            .from('psychologists')
-            .update({ google_calendar_credentials: updatedCredentials })
-            .eq('id', psychologist.id)
-            .select('id');
-          
-          if (updateError) {
-            console.error('❌ Error updating sync token:', {
-              psychologistId: psychologist.id,
-              error: updateError.message,
-              code: updateError.code,
-              details: updateError
-            });
-            // Continue processing but log the error
-          } else if (!updateData || updateData.length === 0) {
-            console.warn('⚠️ Sync token update returned no rows:', {
-              psychologistId: psychologist.id
-            });
-          }
-        }
-        
         // Use retry result
         if (!retryResult.success) {
           if (retryResult.externalEvents?.length) await this.processSyncResult(psychologist, retryResult);
-          throw new Error(retryResult.error);
+          throw Object.assign(new Error(retryResult.error), { needsPerson: retryResult.needsPerson });
         }
         
         // Continue with retry result
-        return this.processSyncResult(psychologist, retryResult);
+        return this.takeOver(psychologist, retryResult);
       }
       
       // Handle token expiration gracefully
@@ -275,10 +223,35 @@ class CalendarSyncService {
           errors: ['Google Calendar connection has expired. Please reconnect in settings.']
         };
       }
-      throw new Error(syncResult.error);
+      throw Object.assign(new Error(syncResult.error), { needsPerson: syncResult.needsPerson });
     }
     
-    return this.processSyncResult(psychologist, syncResult);
+    return this.takeOver(psychologist, syncResult);
+  }
+
+  /**
+   * Closes the hours the events take, then keeps Google's sync token. Only in that order: Google tells of
+   * a change once, so with the token kept first, an hour that could not be closed stayed on sale.
+   */
+  async takeOver(psychologist, syncResult) {
+    const done = await this.processSyncResult(psychologist, syncResult);
+    if (!syncResult.nextSyncToken || done.notSaved) return done;
+    // Use supabaseAdmin to bypass RLS (backend service, proper auth already handled)
+    const { error } = await supabaseAdmin
+      .from('psychologists')
+      .update({
+        google_calendar_credentials: {
+          ...psychologist.google_calendar_credentials,
+          syncToken: syncResult.nextSyncToken,
+          lastSyncAt: new Date().toISOString()
+        }
+      })
+      .eq('id', psychologist.id);
+    if (error) {
+      console.error(`❌ Failed to store the sync token for psychologist ${psychologist.id}:`, error.message);
+      throw error;
+    }
+    return done;
   }
 
   /**
@@ -430,6 +403,7 @@ class CalendarSyncService {
     
     // Batch fetch all availability records for all dates at once
     const availabilityMap = new Map();
+    let notSaved = 0; // days the database did not read or change
     if (eventDates.size > 0) {
       const datesArray = Array.from(eventDates);
       for (let i = 0; i < datesArray.length; i += 100) {
@@ -442,6 +416,7 @@ class CalendarSyncService {
       
         if (availError) {
           console.error(`⚠️ Error batch fetching availability:`, availError.message);
+          notSaved += 1;
         } else if (availabilityRecords) {
           // Create a map for O(1) lookup
           availabilityRecords.forEach(avail => {
@@ -554,7 +529,7 @@ class CalendarSyncService {
         const taken = new Set(read.time_slots.filter((slot) => !updatedSlots.includes(slot)));
         updatePromises.push(
           takeOut(read, taken)
-            .catch((error) => errors.push({ event: read.date, error: error.message }))
+            .catch((error) => { notSaved += 1; errors.push({ event: read.date, error: error.message }); })
         );
       }
       
@@ -573,7 +548,8 @@ class CalendarSyncService {
       syncedAt: syncResult.syncedAt,
       totalExternalEvents: syncResult.externalEvents.length,
       blockedSlots: blockedSlots,
-      errors: errors
+      errors: errors,
+      ...(notSaved && { notSaved })
     };
   }
 

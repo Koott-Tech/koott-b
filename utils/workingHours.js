@@ -100,8 +100,8 @@ async function loadPsychologistsForAvailability(id = null) {
     if (id) q = q.eq('id', id);
     return q;
   };
-  let { data, error } = await run('id, designation, working_hours');
-  if (error && missingColumn(error)) ({ data, error } = await run('id, designation'));
+  let { data, error } = await run('id, designation, working_hours, created_at');
+  if (error && missingColumn(error)) ({ data, error } = await run('id, designation, created_at'));
   if (error) throw error;
   return data || [];
 }

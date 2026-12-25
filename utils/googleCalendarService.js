@@ -338,7 +338,8 @@ class GoogleCalendarService {
       // the next sync starts where this one did
       return {
         success: !result.failed,
-        ...(result.failed && { error: result.reason, forPeople: result.forPeople }),
+        // needsPerson: only the therapist can put it right (connect again, or give an event its times)
+        ...(result.failed && { error: result.reason, forPeople: result.forPeople, needsPerson: result.failed === 'disconnected' || Boolean(result.forPeople) }),
         externalEvents: externalEvents,
         totalEvents: busySlots.length,
         syncedAt: new Date(),

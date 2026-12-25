@@ -1,13 +1,13 @@
 const { supabaseAdmin } = require('../config/supabase');
 const { getRecurringBlocksForPsychologist, getRecurringBlocksForPsychologists, filterSlotsByRecurringBlocks, getDayOfWeekFromDate } = require('./recurringBlocksHelper');
-const { recordSlotChange, lastSlotEvents, BY_BLOCK } = require('./slotEvents');
+const { recordSlotChange, lastSlotEvents, therapistsWhoHadDay, BY_BLOCK } = require('./slotEvents');
 const { fetchAll } = require('./fetchAll');
 const { hourOf, hoursOf, tidy, isBlocked, changeDay, mayComeBack } = require('./dayHours');
 // Each therapist's own weekly hours (set by admin) when they have them; the
 // 8 AM–10 PM default below otherwise.
 const { slotsForDate, loadPsychologistsForAvailability } = require('./workingHours');
 // Every "today" here is India's calendar day, whatever zone the server runs in (story 12.3).
-const { todayIst, addDaysYmd } = require('./istDate');
+const { todayIst, addDaysYmd, istParts } = require('./istDate');
 
 /**
  * Generate default working hours: continuous 1-hour blocks from 8:00 AM to 10:00 PM IST.
@@ -198,9 +198,100 @@ const setDefaultAvailability = async (psychologistId) => {
   }
 };
 
+/** The nightly job's own record in app_settings: { through }, the last date that every therapist got. */
+const NIGHTLY = 'daily_availability';
+
 /**
- * Add next day availability (called daily at 12 AM)
- * Adds availability for the day that is 3 weeks from today
+ * The dates tonight's run has to add: today + 21, and those that earlier nights missed, as the
+ * record says. Without a record only today + 21: a date without a row may be one that a person deleted.
+ */
+async function datesToAdd() {
+  const today = todayIst();
+  const last = addDaysYmd(today, 21);
+  const { data, error } = await supabaseAdmin.from('app_settings').select('value').eq('key', NIGHTLY).maybeSingle();
+  if (error) throw error;
+  const through = /^\d{4}-\d\d-\d\d$/.test(data?.value?.through || '') ? data.value.through : addDaysYmd(last, -1);
+  const dates = [];
+  for (let date = [today, addDaysYmd(through, 1)].sort()[1]; date <= last; date = addDaysYmd(date, 1)) dates.push(date);
+  return dates;
+}
+
+/**
+ * One date for every therapist who has no row for it. Not for one who had it: a person deleted it
+ * then, so it stays closed. That is known from slot_events, and for the first three weeks of a new
+ * therapist from the day they came (setDefaultAvailability). Answers { added, skipped, failed }.
+ */
+async function addDate(dateString, therapists) {
+  let added = 0;
+  let failed = 0;
+
+  // Which therapists already have the day: one read for all of them (was one per therapist,
+  // story 13.4c, CH-18). After a failed read the day is tried for all of them: one day per therapist
+  // is the table's own rule, so it is never added twice.
+  const ids = therapists.map((p) => p.id);
+  const haveDay = new Set(therapists.filter((p) => p.created_at && dateString <= addDaysYmd(istParts(new Date(p.created_at)).dateStr, 21)).map((p) => p.id));
+  for (let i = 0; i < ids.length; i += 100) {
+    const { data: rows, error: existingError } = await supabaseAdmin
+      .from('availability')
+      .select('psychologist_id')
+      .in('psychologist_id', ids.slice(i, i + 100))
+      .eq('date', dateString);
+    if (!existingError) (rows || []).forEach((r) => haveDay.add(r.psychologist_id));
+  }
+  if (haveDay.size < ids.length) (await therapistsWhoHadDay(dateString)).forEach((id) => haveDay.add(id));
+  const toAdd = therapists.filter((p) => !haveDay.has(p.id));
+  // Recurring and date blocks for all of them: one read per table.
+  const blocksById = toAdd.length ? await getRecurringBlocksForPsychologists(toAdd.map((p) => p.id)) : new Map();
+
+  // Apply recurring blocks: full-day block -> empty slots; partial block -> filtered slots; no block -> full default
+  const stamp = new Date().toISOString();
+  const rowsToInsert = toAdd.map((psych) => ({
+    psychologist_id: psych.id,
+    date: dateString,
+    time_slots: filterSlotsByRecurringBlocks([...slotsForDate(psych, dateString)], dateString, blocksById.get(psych.id) || []),
+    is_available: true,
+    created_at: stamp,
+    updated_at: stamp,
+  }));
+
+  // One insert for every row; if it fails, each row on its own, as before, so one bad row
+  // does not cost the others their day.
+  let done = rowsToInsert;
+  if (rowsToInsert.length) {
+    const { error: batchError } = await supabaseAdmin.from('availability').insert(rowsToInsert);
+    if (batchError) {
+      done = [];
+      for (const row of rowsToInsert) {
+        const { error: insertError } = await supabaseAdmin.from('availability').insert(row);
+        if (!insertError) done.push(row);
+        else {
+          console.error(`Error adding availability for psychologist ${row.psychologist_id}:`, insertError);
+          if (insertError.code !== '23505') failed += 1; // 23505: the day is there
+        }
+      }
+    }
+    added = done.length;
+  }
+  // The nightly job is the biggest single source of open slots, so it is recorded as 'system'.
+  // Reports separate it from therapist action, or "slots opened" would mostly be measuring the job.
+  // Only for days that were written: the record says who had the day.
+  for (const row of done) {
+    await recordSlotChange({
+      psychologistId: row.psychologist_id,
+      date: dateString,
+      before: [],
+      after: row.time_slots,
+      actor: 'system',
+      source: 'defaultAvailabilityService.addNextDayAvailability',
+      isNewDay: true,
+    });
+  }
+  return { added, skipped: therapists.length - toAdd.length, failed };
+}
+
+/**
+ * Add next day availability (called daily at 12 AM, and when the worker starts): the day that is
+ * 3 weeks from today, and the days of nights that failed or had no worker.
  * @returns {Promise<Object>} Result object
  */
 const addNextDayAvailability = async () => {
@@ -236,83 +327,30 @@ const addNextDayAvailability = async () => {
       return { success: true, message: 'No psychologists found', updated: 0 };
     }
     
-    // The IST date 3 weeks from IST today (the job runs at 00:00 IST; on a UTC server the
-    // local date would still be yesterday's).
-    const dateString = addDaysYmd(todayIst(), 21);
-    
     let successCount = 0;
     let skipCount = 0;
-    
-    // Which therapists already have the day: one read for all of them (was one per therapist,
-    // story 13.4c, CH-18). A failed read counts as "none have it", as a failed per-row read did.
-    const ids = psychologists.map((p) => p.id);
-    const haveDay = new Set();
-    for (let i = 0; i < ids.length; i += 100) {
-      const { data: rows, error: existingError } = await supabaseAdmin
-        .from('availability')
-        .select('psychologist_id')
-        .in('psychologist_id', ids.slice(i, i + 100))
-        .eq('date', dateString);
-      if (!existingError) (rows || []).forEach((r) => haveDay.add(r.psychologist_id));
+    let failCount = 0;
+    const dates = await datesToAdd();
+    for (const date of dates) {
+      const { added, skipped, failed } = await addDate(date, psychologists);
+      successCount += added;
+      skipCount += skipped;
+      failCount += failed;
     }
-    const toAdd = psychologists.filter((p) => !haveDay.has(p.id));
-    skipCount = psychologists.length - toAdd.length;
-    // Recurring and date blocks for all of them: one read per table.
-    const blocksById = toAdd.length ? await getRecurringBlocksForPsychologists(toAdd.map((p) => p.id)) : new Map();
-
-    // Apply recurring blocks: full-day block -> empty slots; partial block -> filtered slots; no block -> full default
-    const rowsToInsert = [];
-    for (const psych of toAdd) {
-      const recurringBlocks = blocksById.get(psych.id) || [];
-      const baseSlots = slotsForDate(psych, dateString);
-      const timeSlotsToInsert = filterSlotsByRecurringBlocks([...baseSlots], dateString, recurringBlocks);
-      // The nightly job is the biggest single source of open slots, so it is
-      // recorded as 'system'. Reports separate it from therapist action, or
-      // "slots opened" would mostly be measuring the cron.
-      await recordSlotChange({
-        psychologistId: psych.id,
-        date: dateString,
-        before: [],
-        after: timeSlotsToInsert,
-        actor: 'system',
-        source: 'defaultAvailabilityService.addNextDayAvailability',
-        isNewDay: true,
-      });
-      const stamp = new Date().toISOString();
-      rowsToInsert.push({
-        psychologist_id: psych.id,
-        date: dateString,
-        time_slots: timeSlotsToInsert,
-        is_available: true,
-        created_at: stamp,
-        updated_at: stamp
-      });
+    // Not after a failure: the next run looks at the same dates again.
+    if (dates.length && !failCount) {
+      const { error } = await supabaseAdmin.from('app_settings')
+        .upsert({ key: NIGHTLY, value: { through: dates[dates.length - 1] }, updated_at: new Date().toISOString() }, { onConflict: 'key' });
+      if (error) throw error;
     }
 
-    // One insert for every row; if it fails, each row on its own, as before, so one bad row
-    // does not cost the others their day.
-    if (rowsToInsert.length) {
-      const { error: batchError } = await supabaseAdmin.from('availability').insert(rowsToInsert);
-      if (!batchError) {
-        successCount = rowsToInsert.length;
-      } else {
-        for (const row of rowsToInsert) {
-          const { error: insertError } = await supabaseAdmin.from('availability').insert(row);
-          if (insertError) {
-            console.error(`Error adding availability for psychologist ${row.psychologist_id}:`, insertError);
-          } else {
-            successCount++;
-          }
-        }
-      }
-    }
-    
     console.log(`✅ Daily availability update: ${successCount} added, ${skipCount} skipped`);
     return { 
       success: true, 
       message: `Updated ${successCount} psychologists, ${skipCount} already had availability`,
       updated: successCount,
-      skipped: skipCount
+      skipped: skipCount,
+      ...(failCount && { failed: failCount })
     };
     
   } catch (error) {

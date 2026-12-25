@@ -38,6 +38,7 @@ class SessionReminderService {
    * Check for sessions and free assessments in the next 1 hour (0-1 hour from now)
    * and send WhatsApp reminders to both clients and psychologists
    * Runs every hour to catch all sessions in the upcoming 1-hour window
+   * { success: false, reason } when the sessions could not be read, or a reminder could not be handled.
    */
   async checkAndSendReminders() {
     this.isRunning = true;
@@ -85,6 +86,7 @@ class SessionReminderService {
           session_type,
           client:clients(
             id,
+            user_id,
             first_name,
             last_name,
             child_name,
@@ -112,8 +114,7 @@ class SessionReminderService {
           hint: sessionsError.hint || '',
           code: sessionsError.code || ''
         });
-        this.isRunning = false;
-        return;
+        return { success: false, reason: 'the sessions could not be read' };
       }
 
       console.log(`📋 Found ${sessions?.length || 0} sessions in date range`);
@@ -167,14 +168,16 @@ class SessionReminderService {
       // This balances speed with API rate limiting
       const BATCH_SIZE = 5; // Process 5 sessions at a time
       const BATCH_DELAY = 1000; // 1 second delay between batches
+      let failed = 0;
       
       for (let i = 0; i < reminderSessions.length; i += BATCH_SIZE) {
         const batch = reminderSessions.slice(i, i + BATCH_SIZE);
         
         // Process batch in parallel (up to 5 sessions concurrently)
-        await Promise.all(
+        const handled = await Promise.all(
           batch.map(session => this.sendReminderForSession(session))
         );
+        failed += handled.filter((ok) => ok === false).length;
         
         // Add delay between batches (except for the last batch)
         if (i + BATCH_SIZE < reminderSessions.length) {
@@ -182,21 +185,33 @@ class SessionReminderService {
         }
       }
 
+      if (failed) return { success: false, reason: `${failed} of ${reminderSessions.length} reminders could not be handled` };
       console.log('✅ Reminder check completed (sessions and free assessments)');
     } catch (error) {
       console.error('❌ Error in session reminder check:', error);
+      return { success: false, reason: 'the check stopped' };
     } finally {
       this.isRunning = false;
     }
   }
 
+  /** Gives the session back to the next run. When the database refuses twice, nobody would remind the client: said in the log. */
+  async release(sessionId) {
+    for (let i = 0; i < 2; i += 1) {
+      const { error } = await supabaseAdmin.from('sessions').update({ reminder_sent: false }).eq('id', sessionId);
+      if (!error) return true;
+      console.error(`❌ Session ${sessionId} is marked as reminded, but was not:`, error.message);
+    }
+    return false;
+  }
+
   /**
-   * Send WhatsApp reminder for a specific session
+   * Send WhatsApp reminder for a specific session. Answers false when the database or the sending
+   * failed on the way; never throws.
    */
   async sendReminderForSession(session) {
+    let open = false; // marked as reminded, and nothing sent yet
     try {
-
-
       // ATOMIC CHECK AND LOCK: Try to update reminder_sent from false/null to true
       // This acts as a distributed lock - only one process can successfully update
       // If update affects 0 rows, it means reminder_sent was already true (or another process got there first)
@@ -206,14 +221,16 @@ class SessionReminderService {
         .eq('id', session.id)
         .or('reminder_sent.eq.false,reminder_sent.is.null')
         .select('id')
-        .single();
+        .maybeSingle();
+      if (lockError) throw lockError;
 
       // If no rows were updated, it means reminder was already sent (or being processed by another instance)
-      if (lockError || !updateData) {
+      if (!updateData) {
         console.log(`⏭️  Reminder already sent or being processed for session ${session.id}, skipping...`);
         return;
       }
 
+      open = true;
       console.log(`🔒 Lock acquired for session ${session.id}, proceeding with reminder...`);
 
       const client = session.client;
@@ -264,6 +281,7 @@ class SessionReminderService {
       // simply carries on sending, exactly as before.
       const wantsWhatsapp = await clientWantsWhatsapp(client.id);
       if (client.phone_number && wantsWhatsapp) {
+        open = false; // from here on it may have arrived
         try {
           const result = await whatsapp.sendSessionReminder(client.phone_number, { event: { session: session.id, therapist: session.psychologist_id },
             clientName,
@@ -294,10 +312,8 @@ class SessionReminderService {
       // If the reminder did NOT go out, release the lock (reminder_sent → false) so a
       // later cron tick can retry while the session is still inside the 2-hour window.
       if (!reminderDelivered) {
-        await supabaseAdmin
-          .from('sessions')
-          .update({ reminder_sent: false })
-          .eq('id', session.id);
+        open = false;
+        if (!(await this.release(session.id))) return false;
         console.log(`↩️  Reverted reminder_sent for session ${session.id} — will retry next run.`);
         return;
       }
@@ -305,12 +321,13 @@ class SessionReminderService {
       // reminder_sent was set to true at the start (atomic lock) and the send succeeded,
       // so it stays true — no duplicate reminders even if multiple cron jobs run concurrently.
 
-      // Create in-app notification for the client only
-      await supabaseAdmin
+      // In-app notification, for a client who has a login: it hangs on the user, not on the client
+      if (!client.user_id) return;
+      const { error: noticeError } = await supabaseAdmin
         .from('notifications')
         .insert([
           {
-            user_id: client.id,
+            user_id: client.user_id,
             user_role: 'client',
             type: 'session_reminder_2h',
             title: 'Session Reminder',
@@ -319,10 +336,13 @@ class SessionReminderService {
             is_read: false
           }
         ]);
+      if (noticeError) throw noticeError;
 
       console.log(`✅ Reminder notification created for session ${session.id}`);
     } catch (error) {
       console.error(`❌ Error sending reminder for session ${session.id}:`, error);
+      if (open) await this.release(session.id).catch(() => {});
+      return false;
     }
   }
 
@@ -372,6 +392,7 @@ class SessionReminderService {
           session_type,
           client:clients(
             id,
+            user_id,
             first_name,
             last_name,
             child_name,
@@ -463,6 +484,7 @@ class SessionReminderService {
           session_type,
           client:clients(
             id,
+            user_id,
             first_name,
             last_name,
             child_name,

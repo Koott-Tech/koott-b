@@ -4,7 +4,7 @@
  *
  *   node worker.js              schedules every job in jobs/registry.js, in Asia/Kolkata
  *                               whatever the server's TZ; at start it runs only
- *                               the jobs marked atStart (the daily booking report)
+ *                               the jobs marked atStart (for a night that was missed)
  *   node worker.js --run <name> runs that one job once, under its lock and the live-jobs
  *                               rule. When a worker is running it just now, it waits for that
  *                               first. Exits 0 when its work is done, or the job is switched off

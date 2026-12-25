@@ -104,7 +104,7 @@ describe('scheduling', () => {
       expect(t.started).toBe(true);
     });
     // At start only the daily booking report, for a night no worker was up (story 5.3).
-    expect(runner.run.mock.calls.map(([j]) => j.name)).toEqual(['daily-booking-report']);
+    expect(runner.run.mock.calls.map(([j]) => j.name)).toEqual(['daily-availability', 'daily-booking-report']);
     await created[0].fn();
     expect(runner.run).toHaveBeenCalledWith(JOBS[0]);
     expect(Object.keys(handlers).sort()).toEqual(['SIGINT', 'SIGTERM']);

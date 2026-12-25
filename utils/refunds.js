@@ -23,13 +23,15 @@ const rupees = (v) => Math.round((Number(v) || 0) * 100) / 100;
 const { isFee: isNoShowFee } = require('./noShowRescheduleFee');
 
 /** The payment behind a session: sessions.payment_id, else a payment row pointing at the session. */
-async function paymentForSession(session) {
+async function paymentForSession(session, { orThrow = false } = {}) {
   if (session.payment_id) {
-    const { data } = await supabaseAdmin.from('payments').select('*').eq('id', session.payment_id).maybeSingle();
+    const { data, error } = await supabaseAdmin.from('payments').select('*').eq('id', session.payment_id).maybeSingle();
+    if (error && orThrow) throw error;
     if (data) return data;
   }
-  const { data } = await supabaseAdmin.from('payments').select('*').eq('session_id', session.id)
+  const { data, error } = await supabaseAdmin.from('payments').select('*').eq('session_id', session.id)
     .in('status', ['success', 'completed', 'captured', 'paid', 'refunded']).order('created_at', { ascending: false }).limit(20);
+  if (error && orThrow) throw error;
   return (data || []).find((p) => !isNoShowFee(p)) || null;
 }
 
@@ -76,12 +78,14 @@ const beingVerified = ({ id, session_id, created_at, razorpay_payment_id }) => (
  * @param {'client'|'staff'|'system'} p.source
  * @param {{type:string,id:string}|null} p.requestedBy
  * @param {string} [p.reason]
+ * @param {boolean} [p.orThrow] for the automatic look, which has to know that it failed
  * @returns {Promise<object|null>} the request, or null when there is nothing to refund
  */
-async function createRefundRequest({ sessionId, source = 'staff', requestedBy = null, reason = null }) {
+async function createRefundRequest({ sessionId, source = 'staff', requestedBy = null, reason = null, orThrow = false }) {
   try {
-    const { data: session } = await supabaseAdmin.from('sessions')
+    const { data: session, error: readError } = await supabaseAdmin.from('sessions')
       .select('*').eq('id', sessionId).maybeSingle();
+    if (readError) throw readError;
     if (!session) return null;
     // A plan session (story 8.2) is given back to its plan when cancelled, as a package session
     // is; it is never refunded on its own (plan refunds are held).
@@ -99,7 +103,7 @@ async function createRefundRequest({ sessionId, source = 'staff', requestedBy = 
       return out.ok ? out.request : null;
     }
 
-    const payment = await paymentForSession(session);
+    const payment = await paymentForSession(session, { orThrow });
     if (payment && payment.status === 'refunded') return null; // already refunded in full
     const amount = sessionAmount(session, payment);
     if (!(amount > 0)) return null; // a free / credit session: nothing to refund
@@ -129,6 +133,7 @@ async function createRefundRequest({ sessionId, source = 'staff', requestedBy = 
     return data;
   } catch (e) {
     if (!/does not exist|Could not find the table/i.test(e.message || '')) console.warn('⚠️ Refund request not saved:', e.message);
+    if (orThrow) throw e;
     return null;
   }
 }

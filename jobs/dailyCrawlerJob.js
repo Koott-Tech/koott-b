@@ -21,7 +21,7 @@ const WHATSAPP = 'whatsapp';
 /**
  * The `missing-links-crawler` job (jobs/registry.js; 00:00 IST in `node worker.js`, story
  * 13.4b): emails staff today's sessions that lack a calendar event, Meet link, email or
- * WhatsApp. Nothing here schedules itself.
+ * WhatsApp. Nothing here schedules itself. { success: false, reason } when it could not look or tell.
  */
 const runDailyCrawler = async () => {
   console.log('🕒 Running Daily Missing Links Crawler...');
@@ -48,7 +48,7 @@ const runDailyCrawler = async () => {
 
     if (error) {
       console.error('Error fetching sessions for crawler:', error);
-      return;
+      return { success: false, reason: 'the sessions could not be read' };
     }
 
     // An added record has no event and no messages on purpose (story 5.3, criterion 9), and neither has
@@ -242,6 +242,7 @@ const runDailyCrawler = async () => {
     }
   } catch (err) {
     console.error('Error in daily missing links crawler:', err);
+    return { success: false, reason: 'the check stopped, or its email was not sent' };
   }
 };
 

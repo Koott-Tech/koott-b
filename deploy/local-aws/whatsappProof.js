@@ -225,6 +225,15 @@ async function prove(s, db) {
   await Promise.all([a, b].map((p) => p.do('remind')));
   is(await count(), [3, 0], 'the reminder job in two processes, twice, the answers lost the first time: 3 sessions, 3 reminders');
 
+  // The notice in the app hangs on the client's login (a foreign key), not on the client.
+  const login = inserted.users.id;
+  await db.query('update clients set user_id = $1 where id = $2', [login, inserted.clients.id]);
+  const soon = new Date(Date.now() + (5.5 * 3600 + 5400) * 1000).toISOString();
+  await db.query('update sessions set reminder_sent = false, scheduled_date = $2, scheduled_time = $3 where id = $1', [ids[1], soon.slice(0, 10), `${soon.slice(11, 16)}:30`]);
+  const reminded = await Promise.all([a, b].map((p) => p.do('remind')));
+  const notices = (await db.query("select user_id, related_id from notifications where type = 'session_reminder_2h'")).rows;
+  is([await count(), reminded.filter((r) => r?.success === false || r?.threw), notices], [[1, 0], [], [{ user_id: login, related_id: ids[1] }]], 'a reminder that arrives: one message, one notice in the app for the client, and the job did not fail');
+
   interakt.answer = 'no';
   const code = '11111111-1111-4111-8111-111111111111';
   await a.do('sendOtp', PHONE, '482913', code);
