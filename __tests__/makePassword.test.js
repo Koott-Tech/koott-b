@@ -73,7 +73,8 @@ const HASHES = {
   'utils/helpers.js': 'hashPassword itself',
   'scripts/createMarketingUser.js': 'made here, or from the environment',
   'scripts/closeKnownPasswords.js': 'nobody\'s: how long one takes',
-  'scripts/seed-initial-data.js': 'made here, or from the environment',
+  'scripts/beta/therapistLogins.js': 'from the environment',
+  'scripts/seed-initial-data.js': 'from the environment',
   'scripts/seedDemoUsers.js': 'from the environment',
 };
 const NOT_A_PERSONS = {
