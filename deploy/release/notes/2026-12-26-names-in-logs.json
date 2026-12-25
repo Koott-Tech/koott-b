@@ -1,0 +1,10 @@
+{
+  "story": "The log names people by id, and long texts of a report are read faster (5.9)",
+  "why": "About 45 log lines still wrote a name, an email address, a phone number, a whole profile or the title of a calendar entry. They now hold the id of the record, a count, or the names of the fields that changed. When the database refuses a row, its error can repeat the row; the log now shows the names of the columns without the values, and in many places only the error's code. Attachment lines and repeated headings in a session's report are read faster, so one very long report no longer holds up everybody else. Nothing has to be done before.",
+  "migrations": [],
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "after": [
+    "Staff who search the log look for the id of a session, client, therapist or registration, no longer for a name or an email address. The id stands in the admin's records. Older lines stay as they were written, so a saved search for a name finds only those."
+  ]
+}
