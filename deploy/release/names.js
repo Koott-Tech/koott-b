@@ -10,11 +10,14 @@ module.exports = {
   branch: 'hari-dev',
 
   /**
-   * THE USER DECIDES: may the person who starts a release also approve it? 'allowed', or empty: no.
-   * With one person only, GitHub would otherwise never let them approve their own run, so every release
-   * would wait for good. With 'allowed' one sign-in to GitHub is enough to change production.
+   * May the person who starts a release also approve it? 'allowed', or empty: no.
+   * The user's decision of 25 December 2026: allowed, for the time being, because one person does both.
+   * GitHub would otherwise never let them approve their own run, and every release would wait for good.
+   * The approval itself stays: a run still stops and waits for a yes. What is lost: one sign-in to
+   * GitHub is enough to change production.
+   * With a second person: make this empty again, and switch on "Prevent self-review" (README.md).
    */
-  selfApproval: '',
+  selfApproval: 'allowed',
 
   /** Who can decide about a release, as roles: the run and its record are public while the repository is. */
   roles: ['founder', 'tech lead', 'operations lead', 'finance lead'],

@@ -79,9 +79,15 @@ Story 9.1 makes all of this. A release creates none of it, and names what is mis
 | S3 | The bucket for the records: private, versioned |
 | Role `koott-<e>-prepare` | Signs in only from koott-b's GitHub environment `<e>-prepare`. Reads the above (`ssm:GetParametersByPath` without the right to use the key), pushes images, writes `images/…` in the bucket for the records and nothing else there. For production also reads staging's records |
 | Role `koott-<e>-release` | Signs in only from the environment `<e>`. Reads and decrypts the settings, changes these three services, registers task definitions, writes `/koott/<e>/running/<api, jobs, site>` (`ssm:PutParameter`, on these three only), runs and stops the one-off task in its own network, writes the records, sends the figure `ReleaseWentBack`, passes the tasks' own roles and no others |
-| GitHub environment `<e>` | A required reviewer, "Prevent self-review" on, "Allow administrators to bypass" off; selected branches: the branch `hari-dev` and nothing else; the secret `AWS_ROLE`. With one person only nobody could then approve: `selfApproval` in `names.js` is the user's decision about that |
+| GitHub environment `<e>` | A required reviewer, "Prevent self-review" off as long as one person starts and approves (see below), "Allow administrators to bypass" off; selected branches: the branch `hari-dev` and nothing else; the secret `AWS_ROLE`. |
 | GitHub environment `<e>-prepare` | No reviewer; selected branches: the branch `hari-dev` and nothing else; the secret `AWS_ROLE`; the site's build settings as variables |
 | GitHub repository | `release.yml` on the default branch, or GitHub shows no button (today that is `main`, not `hari-dev`). The variable `RELEASES_SET_UP`: `staging`, later `staging production`. Last of all: until then each run ends with "Not set up yet" |
+
+**One person or two.** For the time being one person starts a release and approves it (`selfApproval` in
+`names.js`, decided on 25 December 2026). The run still stops and waits for that approval. As soon as there
+is a second person, in this order: add them as a required reviewer of `staging` and `production` on GitHub,
+switch on "Prevent self-review" for both, then make `selfApproval` empty and commit. From then on a release
+refuses to run when the switch is off.
 
 What each role itself demands before it lets anybody in (its trust policy; each compared whole with
 `StringEquals`, never with a `*`). AWS holds to this whatever a workflow says:

@@ -186,12 +186,17 @@ describe('what GitHub is asked', () => {
   it('is content with a reviewer and the one branch', async () => {
     expect(await github.guard('staging')).toEqual([]);
   });
-  it('lets nobody approve their own run until the user decides it in names.js', async () => {
-    expect(names.selfApproval).toBe('');
+  it('one person may start and approve, as the user decided; somebody is still asked', async () => {
+    expect(names.selfApproval).toBe('allowed');
     answers[at('staging')].protection_rules[0].prevent_self_review = false;
-    expect((await github.guard('staging')).join()).toContain('could approve it alone');
-    names.selfApproval = 'allowed';
-    try { expect(await github.guard('staging')).toEqual([]); } finally { names.selfApproval = ''; }
+    expect(await github.guard('staging')).toEqual([]);
+    answers[at('staging')].protection_rules = [];
+    expect((await github.guard('staging')).join()).toContain('GitHub asks nobody');
+  });
+  it.each([['off', false], ['not named by GitHub', undefined]])('with two people, selfApproval empty again: a switch that is %s stops the release', async (_, value) => {
+    answers[at('staging')].protection_rules[0].prevent_self_review = value;
+    names.selfApproval = '';
+    try { expect((await github.guard('staging')).join()).toContain('could approve it alone'); } finally { names.selfApproval = 'allowed'; }
   });
 
   it.each([
@@ -204,7 +209,6 @@ describe('what GitHub is asked', () => {
     ['every branch, with the old list still there', () => { answers[at('staging')].deployment_branch_policy = null; }, 'The environment staging on GitHub must take the branch'],
     ['the same before the approval', () => { answers[at('staging-prepare')] = { deployment_branch_policy: null }; }, 'The environment staging-prepare on GitHub must take the branch'],
     ['protected branches instead of the one', () => { answers[at('staging')].deployment_branch_policy = { protected_branches: true, custom_branch_policies: false }; }, 'must take the branch'],
-    ['no word about approving one\'s own run', () => { delete answers[at('staging')].protection_rules[0].prevent_self_review; }, 'could approve it alone'],
     ['no word about administrators', () => { delete answers[at('staging')].can_admins_bypass; }, 'GitHub does not say whether administrators can go past'],
     ['administrators who can go past it', () => { answers[at('staging')].can_admins_bypass = true; }, 'Administrators can go past'],
   ])('stops at %s', async (_, change, words) => { change(); expect((await github.guard('staging')).join()).toContain(words); });
