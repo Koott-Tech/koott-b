@@ -22,6 +22,9 @@
 !assets/koott-letterhead*.pdf
 !assets/kalyana-couple-comparison-template.pdf
 !templates/*.pdf
+# Who signs the certificate of the new database (Amazon) and of the old one (Supabase): infra/README.md
+!certs/rds-global-bundle.pem
+!certs/supabase-root-2021.crt
 
 # The one-off tasks and the health check; no other script runs in a container.
 # What each is for: scripts/image-check/commands.js

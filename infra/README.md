@@ -124,9 +124,10 @@ If koott-b does not write such a line yet when the setting goes on, the alarm ri
 
 ## The certificate of the database
 
-RDS shows a certificate that Amazon signed itself. Neither image knows Amazon's as a signer yet, so nobody checks today that it is really our database that answers.
+RDS shows a certificate that Amazon signed itself, and Supabase's is signed by Supabase. koott-b's image has both lists of signers, and `__tests__/imageContents.test.js` holds their sums.
 
-- **koott-b**: its Postgres library takes `sslmode=require` as "check it", so without Amazon's certificate every connection to RDS **fails**. Its image needs the file `certs/rds-global-bundle.pem` (Amazon's public list, `https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem`), the line `!certs/rds-global-bundle.pem` in `.dockerignore`, and the end of `DATABASE_URL` is `?sslmode=verify-full&sslrootcert=/app/certs/rds-global-bundle.pem`. The same for the bootstrap of step 7.
+- **koott-b, the new database**: its Postgres library takes `sslmode=require` as "check it", so without the list every connection to RDS **fails**. `DATABASE_URL` ends in `?sslmode=verify-full&sslrootcert=/app/certs/rds-global-bundle.pem`. The same for the bootstrap of step 7. The file is Amazon's `https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem`.
+- **koott-b, the old database**, for the copy and the comparison: `OLD_DATABASE_URL` ends in `?sslmode=verify-full&sslrootcert=/app/certs/supabase-root-2021.crt`. Not so `COPY_LOGIN_URL`: the new database's own server reads it, and has no such file. It ends in `?sslmode=require`. The file is good until April 2031.
 - **PostgREST** (open): `sslmode=require` encrypts, and does not check who answers. `verify-full` needs the same file inside its container, and its image is somebody else's, without a shell. The smallest way that downloads nothing here: once koott-b's image has the file, a first small container of that image copies it into a folder that both share, and PostgREST starts after it. That ties PostgREST to a version of koott-b's image, which a release does not touch. Until this is decided: `PGRST_DB_URI` with `sslmode=require`. The way is inside our own network, and only three parts reach the database.
 
 ## Accepted, or to decide

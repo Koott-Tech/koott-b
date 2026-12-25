@@ -240,6 +240,9 @@ oauth-tokens.json
 **/oauth-tokens.json
 **/tokens.json
 **/*.pem
+# Public lists of who signs a database's certificate, no keys (__tests__/imageContents.test.js)
+!certs/rds-global-bundle.pem
+!certs/supabase-root-2021.crt
 **/*.p12
 
 # Scratch files

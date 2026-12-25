@@ -20,10 +20,11 @@ it('.dockerignore leaves everything out first, then names what goes in', () => {
   expect(rules[0]).toBe('*');
   const allowed = rules.filter((r) => r.startsWith('!')).map((r) => r.slice(1));
   // No whole folder and no bare wildcard: a new kind of file stays out.
-  allowed.forEach((r) => expect(r).toMatch(/\.(js|json|sql|pdf|png|ttf)$/));
+  allowed.forEach((r) => expect(r).toMatch(/\.(js|json|sql|pdf|png|ttf|pem|crt)$/));
   // Everything but the code folders, name by name: nothing more, and nothing koott-b reads is left out.
   expect(allowed.filter((r) => !r.endsWith('/**/*.js')).sort()).toEqual([
-    'assets/Certificate.png', 'assets/GreatVibes-Regular.ttf', 'assets/kalyana-couple-comparison-template.pdf', 'assets/koott-letterhead*.pdf', 'package-lock.json', 'package.json',
+    'assets/Certificate.png', 'assets/GreatVibes-Regular.ttf', 'assets/kalyana-couple-comparison-template.pdf', 'assets/koott-letterhead*.pdf',
+    'certs/rds-global-bundle.pem', 'certs/supabase-root-2021.crt', 'package-lock.json', 'package.json',
     'server.js', 'supabase/migrations/*.sql', 'templates/*.pdf', 'worker.js', ...IN_IMAGE, ...Object.keys(NOT_YET),
   ].sort());
   expect(rules.slice(rules.findLastIndex((r) => r.startsWith('!')) + 1)).toEqual(['**/__tests__', '**/*.test.js', '**/*.spec.js', '**/.*']);
@@ -80,6 +81,23 @@ it('no setting but NODE_ENV and the commit is in the image, and no other label',
   expect(all('ENV')).toEqual(['NODE_ENV=production', 'GIT_COMMIT=$GIT_COMMIT']);
   expect(all('ARG')).toEqual(['GIT_COMMIT=""']);
   expect(all('LABEL')).toEqual(['org.opencontainers.image.revision=$GIT_COMMIT']);
+});
+
+// Whoever can change one of these files decides which server gets the database's password. A new file
+// from Amazon or Supabase is compared with theirs by a person, then its sum is changed here.
+it.each([
+  ['rds-global-bundle.pem', 114, '90a6f1a7978a1b1b096dca6c57511ca48d3b8cf052f8e704baf358f34ea2f21b', 'Amazon RDS ap-south-1 Root CA RSA2048 G1'],
+  ['supabase-root-2021.crt', 1, '700723581420dd1ac98fd7e9ac529f0ef210eadcaf87fc868a3ad7d114c2f3b7', 'Supabase Root 2021 CA'],
+])('certs/%s: the signers that were checked, no key, and the one we need is good for another year', (file, count, sum, signer) => {
+  const crypto = require('crypto');
+  const text = read(`certs/${file}`);
+  expect(crypto.createHash('sha256').update(text).digest('hex')).toBe(sum);
+  expect(text).not.toMatch(/PRIVATE KEY/);
+  const all = text.match(/-----BEGIN CERTIFICATE-----[^-]+-----END CERTIFICATE-----/g).map((c) => new crypto.X509Certificate(c));
+  expect(all).toHaveLength(count);
+  const ours = all.find((c) => c.subject.includes(`CN=${signer}`));
+  expect(ours.ca).toBe(true);
+  expect(new Date(ours.validTo).getTime()).toBeGreaterThan(Date.now() + 365 * 86400000);
 });
 
 it('the assessment letterheads are allowed in: without one, every report fails (story 5.1)', () => {
