@@ -1,0 +1,18 @@
+{
+  "name": "koott-aws-setup",
+  "private": true,
+  "description": "Koott's set-up on AWS as code (story 9.1). Its packages are for writing and checking it only; the API and the worker never load them.",
+  "scripts": {
+    "check": "node check.js",
+    "cost": "node cost/table.js"
+  },
+  "engines": { "node": ">=24 <27" },
+  "dependencies": {
+    "aws-cdk-lib": "2.279.0",
+    "constructs": "10.8.1"
+  },
+  "devDependencies": {
+    "aws-cdk": "2.1152.0",
+    "cdk-nag": "3.1.0"
+  }
+}
