@@ -7,8 +7,9 @@
  * Writes to the database in .env (config/supabase.js). Idempotent: every row
  * is upserted on a natural key, so re-running updates rather than duplicating.
  *
- * Passwords come from the environment when set, otherwise a random one is
- * generated and printed once. Nothing is hard-coded.
+ * The passwords come from SEED_ADMIN_PASSWORD, SEED_PSYCHOLOGIST_PASSWORD and SEED_CLIENT_PASSWORD, and
+ * none is printed: what a script prints can stand in a log for days. The addresses end in .invalid
+ * unless SEED_ADMIN_EMAIL and the like say otherwise, and on staging they always do.
  */
 const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
@@ -16,7 +17,11 @@ require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 const { hash } = require('../utils/passwordHash');
 require('./footer/footerData').stopOnProduction(); // never production; before any client
 const { supabaseAdmin } = require('../config/supabase');
-const { makePassword } = require('../utils/makePassword');
+
+const NEEDED = ['SEED_ADMIN_PASSWORD', 'SEED_PSYCHOLOGIST_PASSWORD', 'SEED_CLIENT_PASSWORD'].filter((name) => !process.env[name]);
+if (NEEDED.length) { console.error(`Set ${NEEDED.join(', ')} first. Nothing done.`); process.exit(1); }
+const REAL = ['SEED_ADMIN_EMAIL', 'SEED_PSYCHOLOGIST_EMAIL', 'SEED_CLIENT_EMAIL'].filter((name) => process.env[name] && !/\.invalid$/i.test(process.env[name].trim()));
+if (REAL.length && String(process.env.KOOTT_ENV).trim().toLowerCase() === 'staging') { console.error(`${REAL.join(', ')} must end in .invalid on staging. Nothing done.`); process.exit(1); }
 
 async function upsertUser({ email, name, role, password }) {
   const password_hash = await hash(password);
@@ -40,28 +45,29 @@ async function upsertUser({ email, name, role, password }) {
 }
 
 (async () => {
+  await require('./footer/footerData').stopByMark(supabaseAdmin);
   const created = [];
 
   // ── 1. Superadmin ─────────────────────────────────────────────────────────
-  const adminEmail = process.env.SEED_ADMIN_EMAIL || 'admin@koott.in';
-  const adminPassword = process.env.SEED_ADMIN_PASSWORD || makePassword();
+  const adminEmail = process.env.SEED_ADMIN_EMAIL || 'admin@demo.koott.invalid';
+  const adminPassword = process.env.SEED_ADMIN_PASSWORD;
   const admin = await upsertUser({
     email: adminEmail, name: 'Koott Admin', role: 'superadmin', password: adminPassword,
   });
-  created.push({ role: 'superadmin', email: admin.email, password: adminPassword });
+  created.push({ role: 'superadmin', email: admin.email });
 
   // ── 2. A therapist, with a users row and a psychologists profile ──────────
-  const psychEmail = process.env.SEED_PSYCHOLOGIST_EMAIL || 'therapist@koott.in';
-  const psychPassword = process.env.SEED_PSYCHOLOGIST_PASSWORD || makePassword();
+  const psychEmail = process.env.SEED_PSYCHOLOGIST_EMAIL || 'therapist@demo.koott.invalid';
+  const psychPassword = process.env.SEED_PSYCHOLOGIST_PASSWORD;
   const psychUser = await upsertUser({
     email: psychEmail, name: 'Test Therapist', role: 'psychologist', password: psychPassword,
   });
-  created.push({ role: 'psychologist', email: psychUser.email, password: psychPassword });
+  created.push({ role: 'psychologist', email: psychUser.email });
 
   const psychRow = {
     user_id: psychUser.id,
     first_name: 'Test', last_name: 'Therapist',
-    email: psychEmail, phone: '+910000000000',
+    email: psychEmail, phone: '+447700900003',
     designation: 'Consultant Psychologist',
     description: 'Seeded profile for local testing.',
     experience_years: 5,
@@ -122,12 +128,12 @@ async function upsertUser({ email, name, role, password }) {
   }
 
   // ── 3. A client ───────────────────────────────────────────────────────────
-  const clientEmail = process.env.SEED_CLIENT_EMAIL || 'client@koott.in';
-  const clientPassword = process.env.SEED_CLIENT_PASSWORD || makePassword();
+  const clientEmail = process.env.SEED_CLIENT_EMAIL || 'client@demo.koott.invalid';
+  const clientPassword = process.env.SEED_CLIENT_PASSWORD;
   const clientUser = await upsertUser({
     email: clientEmail, name: 'Test Client', role: 'client', password: clientPassword,
   });
-  created.push({ role: 'client', email: clientUser.email, password: clientPassword });
+  created.push({ role: 'client', email: clientUser.email });
 
   const { data: existingClient } = await supabaseAdmin
     .from('clients').select('id').eq('user_id', clientUser.id).maybeSingle();
@@ -135,7 +141,7 @@ async function upsertUser({ email, name, role, password }) {
     const { error } = await supabaseAdmin.from('clients').insert([{
       user_id: clientUser.id,
       first_name: 'Test', last_name: 'Client',
-      email: clientEmail, phone_number: '+910000000001',
+      email: clientEmail, phone_number: '+447700900004',
       terms_accepted: true, therapy_agreement_accepted: true,
     }]);
     if (error) throw new Error(`clients: ${error.message}`);
@@ -152,10 +158,9 @@ async function upsertUser({ email, name, role, password }) {
   console.log('\nSeed complete.\n');
   console.log('  Sign in with:');
   for (const c of created) {
-    console.log(`    ${c.role.padEnd(13)} ${c.email.padEnd(24)} ${c.password}`);
+    console.log(`    ${c.role.padEnd(13)} ${c.email}`);
   }
-  console.log('\n  Passwords are shown once. Set SEED_ADMIN_PASSWORD etc. in .env to pin them.');
-  console.log('  Change them before this database is reachable from anywhere but localhost.\n');
+  console.log('\n  The passwords are the ones in SEED_ADMIN_PASSWORD, SEED_PSYCHOLOGIST_PASSWORD and SEED_CLIENT_PASSWORD.\n');
   process.exit(0);
 })().catch((e) => {
   console.error('\nSeed failed:', e.message);

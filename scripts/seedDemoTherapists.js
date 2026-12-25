@@ -151,6 +151,7 @@ const row = (t, i) => ({
 });
 
 (async () => {
+  await require('./footer/footerData').stopByMark(supabaseAdmin);
   const argv = process.argv.slice(2);
 
   const stored = await supabaseAdmin

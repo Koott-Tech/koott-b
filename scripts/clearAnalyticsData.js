@@ -97,6 +97,10 @@ async function clear() {
       console.log(`\nWould clear: ${ENV}${BEFORE ? ` before ${BEFORE}` : ''}. Add --yes to do it.\n`);
       return;
     }
+    // Production's own rows only when production is named, whatever the settings point at (story 10.2).
+    const { throughApi, whyNot } = require('../utils/databaseMark');
+    const refusal = ENV === 'production' || INCLUDE_PROD ? null : await whyNot(throughApi(supabaseAdmin), process.env);
+    if (refusal) throw new Error(`Refusing to clear ${ENV}: ${refusal} Nothing done.`);
     console.log(`Clearing ${ENV}…`);
     await clear();
     await counts();

@@ -63,4 +63,16 @@ function stopOnProduction(argv = process.argv, env = process.env) {
   process.exit(1);
 }
 
-module.exports = { DEFAULT_JSON, validateFooter, loadFooter, countLinks, productionRefusal, stopOnProduction };
+/**
+ * The second look, before the first write: what the database itself says it is and who is in it
+ * (utils/databaseMark.js). The settings above only say what somebody typed.
+ */
+async function stopByMark(supabaseAdmin, env = process.env) {
+  const { throughApi, whyNot } = require('../../utils/databaseMark');
+  const refusal = await whyNot(throughApi(supabaseAdmin), env).catch((err) => `${err.message}, so it may be production.`);
+  if (!refusal) return;
+  process.stderr.write(`Refusing to run: ${refusal} Nothing done.\n`);
+  process.exit(1);
+}
+
+module.exports = { DEFAULT_JSON, validateFooter, loadFooter, countLinks, productionRefusal, stopOnProduction, stopByMark };

@@ -65,7 +65,7 @@ describe('what goes with the list', () => {
     expect(problems({ FRONTEND_URL, FRONTEND_REVALIDATE_URL })).toEqual([]);
   });
   test('in production the visitors behind the site’s server must be told apart', () => {
-    const live = { NODE_ENV: 'production', KOOTT_ENV: 'staging' };
+    const live = { ...require('./support/envTestKit.cjs').STAGING_OK, NODE_ENV: 'production', KOOTT_ENV: 'staging' };
     expect(problems(live).map((p) => p.name)).toEqual(['CONTACT_RELAY_SECRET']);
     expect(problems({ ...live, CONTACT_RELAY_SECRET: 'r'.repeat(32) })).toEqual([]);
   });

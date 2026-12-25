@@ -46,9 +46,11 @@ const STAFF = [
   { email: `demo.staff${DOMAIN}`, role: 'staff', name: 'Demo Developer', dashboard: '/staff' },
 ];
 
+// The phone numbers are from the range Britain's Ofcom keeps for films and examples (07700 900000 to
+// 900999), so they ring nobody. India has no such range.
 const CLIENTS = [
-  { email: `demo.client${DOMAIN}`, first: 'Demo', last: 'Client', phone: '+919000000001', timeZone: 'Asia/Kolkata', label: 'client (India)' },
-  { email: `demo.client.dubai${DOMAIN}`, first: 'Demo', last: 'Client Dubai', phone: '+971500000001', timeZone: 'Asia/Dubai', label: 'client (Dubai)' },
+  { email: `demo.client${DOMAIN}`, first: 'Demo', last: 'Client', phone: '+447700900001', timeZone: 'Asia/Kolkata', label: 'client (India)' },
+  { email: `demo.client.dubai${DOMAIN}`, first: 'Demo', last: 'Client Dubai', phone: '+447700900002', timeZone: 'Asia/Dubai', label: 'client (Dubai)' },
 ];
 
 // Anjali Menon's login now uses a real inbox (Google Calendar testing), so the demo
@@ -61,11 +63,15 @@ const THERAPISTS = [
 const stamp = () => new Date().toISOString();
 const allUserEmails = [...STAFF, ...CLIENTS].map((a) => a.email);
 
+/** Does the row hold these values already? Then it is left alone, so a second run changes nothing. */
+const holds = (row, want) => Object.entries(want).every(([k, v]) => ['updated_at', 'password_hash'].includes(k) || row[k] === v);
+
 async function upsertUser({ email, role, name, phone }, passwordHash) {
-  const { data: existing, error: readErr } = await supabaseAdmin.from('users').select('id').eq('email', email).maybeSingle();
+  const { data: existing, error: readErr } = await supabaseAdmin.from('users').select('id, role, name, phone_number, is_active, password_hash').eq('email', email).maybeSingle();
   if (readErr) throw readErr;
   const fields = { password_hash: passwordHash, role, name, phone_number: phone || null, is_active: true, updated_at: stamp() };
   if (existing) {
+    if (holds(existing, fields) && existing.password_hash && await comparePassword(PASSWORD, existing.password_hash)) return existing.id;
     const { error } = await supabaseAdmin.from('users').update(fields).eq('id', existing.id);
     if (error) throw error;
     return existing.id;
@@ -80,13 +86,14 @@ async function upsertUser({ email, role, name, phone }, passwordHash) {
 }
 
 async function upsertClientProfile(userId, c) {
-  const { data: existing, error: readErr } = await supabaseAdmin.from('clients').select('id').eq('user_id', userId).maybeSingle();
+  const { data: existing, error: readErr } = await supabaseAdmin.from('clients').select('*').eq('user_id', userId).maybeSingle();
   if (readErr) throw readErr;
   const fields = {
     first_name: c.first, last_name: c.last, email: c.email, phone_number: c.phone,
     terms_accepted: true, therapy_agreement_accepted: true, updated_at: stamp(),
   };
   const withZone = { ...fields, time_zone: c.timeZone };
+  if (existing && holds(existing, withZone)) return;
   const write = async (row) => (existing
     ? supabaseAdmin.from('clients').update(row).eq('id', existing.id)
     : supabaseAdmin.from('clients').insert({ user_id: userId, ...row, created_at: stamp() }));
@@ -136,13 +143,14 @@ async function seed() {
       .eq('email', t.email)
       .select('id');
     if (error) rows.push([t.label, t.email, '/psychologist', `NOT SET: ${error.message}`]);
-    else if (!data?.length) rows.push([t.label, t.email, '/psychologist', 'profile missing — run seedDemoTherapists.js first']);
+    else if (!data?.length) rows.push([t.label, t.email, '/psychologist', 'not here (seedDemoTherapists.js makes the profile)']);
     else rows.push([t.label, t.email, '/psychologist', await verify('psychologists', t.email) ? 'ok' : 'CHECK FAILED']);
   }
 
-  console.log('\nDemo logins (password for all: ' + PASSWORD + '):\n');
+  console.log('\nDemo logins (the password is the one in DEMO_USERS_PASSWORD):\n');
   rows.forEach(([role, email, dash, status]) => console.log(`  ${role.padEnd(18)} ${email.padEnd(40)} ${dash.padEnd(17)} ${status}`));
   console.log('\nThese are test accounts. Remove before launch: node scripts/seedDemoUsers.js --remove\n');
+  if (rows.some(([, , , status]) => /^(NOT |CHECK )/.test(status))) process.exit(1);
 }
 
 async function list() {
@@ -167,6 +175,7 @@ async function remove() {
 }
 
 (async () => {
+  await require('./footer/footerData').stopByMark(supabaseAdmin);
   const argv = process.argv.slice(2);
   if (argv.includes('--list')) await list();
   else if (argv.includes('--remove')) await remove();

@@ -54,6 +54,14 @@ const PARTS = [
 const MADE = {
   'data/wix-files.json': 'scripts/wix-backup/import-files.js fetch makes it; without it new-load.js stops',
 };
+/**
+ * What fills the beta (story 10.2), beside what is in the image already. They go into an image of their own,
+ * made on top of this one and used for that one task only: production's image has nothing that makes rows up.
+ */
+const FILL_IMAGE = [
+  ...['fill.js', 'checkMadeUp.js', 'therapistLogins.js'].map((f) => `scripts/beta/${f}`),
+  'scripts/seedDemoUsers.js', 'scripts/seedDemoAvailability.js', 'scripts/importKoottTherapists.js', 'data/koott-therapists.json',
+];
 const isHere = (f) => fs.existsSync(path.join(__dirname, '..', '..', f));
 const NOT_YET = Object.fromEntries(Object.entries(MADE).filter(([f]) => !isHere(f)));
 const IN_IMAGE = [...Object.keys(COMMANDS), ...PARTS, ...Object.keys(MADE).filter(isHere)];
@@ -62,13 +70,14 @@ const IN_IMAGE = [...Object.keys(COMMANDS), ...PARTS, ...Object.keys(MADE).filte
 const LEFT_OUT = {
   'needs the repository, so it runs on a Mac or in CI': [
     'scripts/check-migrations.js', 'scripts/check-production-commits.js', 'scripts/check-staff-list-gone.js', 'scripts/check-staff-list-saved.js',
-    'scripts/env-example.js', 'scripts/image-check/', 'scripts/staff-list/',
+    'scripts/env-example.js', 'scripts/image-check/', 'scripts/staff-list/', 'scripts/beta/settings.js', 'scripts/beta/mark.js',
   ],
   'proofs with containers and made-up rows': ['scripts/finance-check/'],
   'SQL for the database\'s own window, read only': ['scripts/google-accounts-count.sql', 'scripts/known-passwords/'],
+  'fills the beta, in an image of its own (FILL_IMAGE)': FILL_IMAGE.filter((f) => f.startsWith('scripts/')),
   'made-up or first rows for a local or demo database': [
-    'scripts/createMarketingUser.js', 'scripts/demo-therapist-data/', 'scripts/footer/exportFooterDefault.js', 'scripts/footer/__tests__/', 'scripts/insert_events.js', 'scripts/seed-initial-data.js', 'scripts/seedDemoAvailability.js',
-    'scripts/seedDemoProfileExtras.js', 'scripts/seedDemoTherapistData.js', 'scripts/seedDemoTherapists.js', 'scripts/seedDemoUsers.js', 'scripts/seedFooterConfig.js',
+    'scripts/createMarketingUser.js', 'scripts/demo-therapist-data/', 'scripts/footer/exportFooterDefault.js', 'scripts/footer/__tests__/', 'scripts/insert_events.js', 'scripts/seed-initial-data.js',
+    'scripts/seedDemoProfileExtras.js', 'scripts/seedDemoTherapistData.js', 'scripts/seedDemoTherapists.js', 'scripts/seedFooterConfig.js',
   ],
   'one-time corrections of the old database, done': [
     'scripts/backfill-package-commissions.js', 'scripts/backfill-package-groups.js', 'scripts/backfill-session-commissions-from-july.js', 'scripts/check-package-types.js',
@@ -79,8 +88,8 @@ const LEFT_OUT = {
     ...['capture.js', 'check-ids.js', 'fetch-images.js', 'import-files.js', 'media.js', 'parse.js', 'refresh-urls.txt', 'refresh.js'].map((f) => `scripts/wix-backup/${f}`),
   ],
   'older loaders of the old site\'s content; new-load.js took their place (8.3)': [
-    'scripts/importJobsEvents.js', 'scripts/importKoottTherapists.js', 'scripts/importWixContent.js', 'scripts/live-therapists/production/', 'scripts/wix-import-data/',
+    'scripts/importJobsEvents.js', 'scripts/importWixContent.js', 'scripts/live-therapists/production/', 'scripts/wix-import-data/',
   ],
 };
 
-module.exports = { COMMANDS, IN_IMAGE, NOT_YET, LEFT_OUT };
+module.exports = { COMMANDS, IN_IMAGE, FILL_IMAGE, NOT_YET, LEFT_OUT };

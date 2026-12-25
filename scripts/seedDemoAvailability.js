@@ -13,6 +13,8 @@
  *   node scripts/seedDemoAvailability.js --remove   delete what this wrote
  *   node scripts/seedDemoAvailability.js --domain @therapists.koott.invalid
  *        the same for the therapists importKoottTherapists.js brought in
+ *   node scripts/seedDemoAvailability.js --add      only the days that are not there yet; what is
+ *        there stays as staff and therapists left it; bookable therapists only (the beta, scripts/beta/fill.js)
  */
 
 require('dotenv').config();
@@ -35,13 +37,14 @@ const MENUS = [
 const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 (async () => {
+  await require('./footer/footerData').stopByMark(supabaseAdmin);
   const argv = process.argv.slice(2);
   const daysArg = argv.indexOf('--days');
   const days = daysArg > -1 ? Number(argv[daysArg + 1]) || 45 : 45;
 
-  const { data: demo, error } = await supabaseAdmin
-    .from('psychologists').select('id,first_name,last_name')
-    .like('email', `%${DEMO_DOMAIN}`);
+  const found = supabaseAdmin.from('psychologists').select('id,first_name,last_name').like('email', `%${DEMO_DOMAIN}`);
+  // --add: the content load brings therapists who cannot be booked, and they get no free times.
+  const { data: demo, error } = await (argv.includes('--add') ? found.eq('is_active', true) : found);
 
   if (error) { console.error('could not read psychologists:', error.message); process.exit(1); }
   if (!demo.length) { console.log('no demo therapists — run seedDemoTherapists.js first'); process.exit(0); }
@@ -73,15 +76,26 @@ const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0
     }
   });
 
-  // Replace rather than duplicate.
-  await supabaseAdmin.from('availability').delete().in('psychologist_id', ids);
+  // Replace rather than duplicate, or leave out the days that are there.
+  let add = rows;
+  if (argv.includes('--add')) {
+    const there = new Set();
+    for (const id of ids) {
+      const { data, error: unread } = await supabaseAdmin.from('availability').select('date').eq('psychologist_id', id).gte('date', iso(start));
+      if (unread) { console.error('could not read the days that are there:', unread.message); process.exit(1); }
+      data.forEach((d) => there.add(`${id} ${d.date}`));
+    }
+    add = rows.filter((r) => !there.has(`${r.psychologist_id} ${r.date}`));
+  }
+  const cleared = argv.includes('--add') ? {} : await supabaseAdmin.from('availability').delete().in('psychologist_id', ids);
+  if (cleared.error) { console.error('could not clear the old days:', cleared.error.message); process.exit(1); }
 
   const chunk = 500;
   let written = 0;
-  for (let i = 0; i < rows.length; i += chunk) {
-    const { error: insErr } = await supabaseAdmin.from('availability').insert(rows.slice(i, i + chunk));
+  for (let i = 0; i < add.length; i += chunk) {
+    const { error: insErr } = await supabaseAdmin.from('availability').insert(add.slice(i, i + chunk));
     if (insErr) { console.error('insert failed:', insErr.message); process.exit(1); }
-    written += rows.slice(i, i + chunk).length;
+    written += add.slice(i, i + chunk).length;
   }
 
   console.log(`seeded ${written} availability days across ${demo.length} demo therapists`);

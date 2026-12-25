@@ -60,7 +60,7 @@ function start([script, ...args], vars, stopAtRequest = false) {
       cwd: ROOT,
       env: {
         PATH: process.env.PATH, HOME: process.env.HOME, ...REQUIRED_OK, SUPABASE_URL: address, SUPABASE_ANON_KEY: key, SUPABASE_SERVICE_ROLE_KEY: key,
-        DEMO_USERS_PASSWORD: 'Made-up-Pass-2026!', ...vars,
+        DEMO_USERS_PASSWORD: 'Made-up-Pass-2026!', SEED_ADMIN_PASSWORD: 'made-up', SEED_PSYCHOLOGIST_PASSWORD: 'made-up', SEED_CLIENT_PASSWORD: 'made-up', ...vars,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });

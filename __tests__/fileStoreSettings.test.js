@@ -3,11 +3,11 @@
  * both and s3 name what is missing; the stand-in's address and keys stay on a laptop. Never a value.
  */
 const env = require('../config/env');
-const { REQUIRED_OK } = require('./support/envTestKit.cjs');
+const { REQUIRED_OK, STAGING_OK } = require('./support/envTestKit.cjs');
 
 const S3 = { S3_REGION: 'ap-south-1', S3_PRIVATE_BUCKET: 'koott-private', S3_PUBLIC_BUCKET: 'koott-public', MEDIA_URL: 'https://media.example.test' };
 const STAND_IN = { S3_ENDPOINT: 'http://127.0.0.1:4566', S3_ACCESS_KEY_ID: 'key-value-1', S3_SECRET_ACCESS_KEY: 'key-value-2' };
-const names = (vars) => env.check({ ...REQUIRED_OK, ...vars }).map((p) => p.name);
+const names = (vars) => env.check({ ...REQUIRED_OK, ...(vars.KOOTT_ENV === 'staging' && STAGING_OK), ...vars }).map((p) => p.name);
 const AWS = { NODE_ENV: 'production', KOOTT_ENV: 'staging', SUPABASE_URL: 'https://files.example.test' };
 
 test('without it, or with supabase, nothing new is needed', () => {

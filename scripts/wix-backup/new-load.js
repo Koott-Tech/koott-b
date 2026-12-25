@@ -425,6 +425,12 @@ async function run({ argv, env, out, Client = require('pg').Client, library = PI
   const from = Date.now();
   try {
     await client.connect();
+    // What the database itself says it is, beside the settings (utils/databaseMark.js). tell writes nothing.
+    const { throughPg, whyNot } = require('../../utils/databaseMark');
+    const says = what === 'tell' ? null : await throughPg(client).mark();
+    const not = what === 'tell' ? null : target.target !== 'production' ? await whyNot(throughPg(client), { KOOTT_ENV: target.target })
+      : says && says !== 'production' ? `This database says that it is ${says}, and --target is production.` : null;
+    if (not) { out(`Refusing: ${not} Nothing done.`); return 1; }
     if (what === 'tell') return await tell(client, refresh, out);
     let problems;
     let kept = false;

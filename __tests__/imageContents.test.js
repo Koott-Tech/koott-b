@@ -6,7 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const { IN_IMAGE, NOT_YET, LEFT_OUT } = require('../scripts/image-check/commands');
+const { IN_IMAGE, FILL_IMAGE, NOT_YET, LEFT_OUT } = require('../scripts/image-check/commands');
 
 const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
 const rules = read('.dockerignore').split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
@@ -55,6 +55,16 @@ it('every file a script in the image requires exists and is allowed in', () => {
     const found = [file, `${file}.js`, path.join(file, 'index.js')].find((f) => allowed(f) && fs.existsSync(path.join(__dirname, '..', f)));
     return found ? null : `${script} -> ${to}`;
   })).filter(Boolean);
+  expect(missing).toEqual([]);
+});
+
+it('what fills the beta is not in the image, and finds everything it starts or reads there or beside it', () => {
+  expect(FILL_IMAGE.filter((f) => IN_IMAGE.includes(f))).toEqual([]);
+  const there = [...IN_IMAGE, ...FILL_IMAGE];
+  const started = require('../scripts/beta/fill').stepsFor('staging').map((s) => s.run[0]);
+  expect(started.filter((f) => !there.includes(f))).toEqual([]);
+  const missing = FILL_IMAGE.filter((f) => f.endsWith('.js')).flatMap((script) => [...read(script).matchAll(/require\(\s*['"](\.[^'"]+)['"]\s*\)/g)].map(([, to]) => path.join(path.dirname(script), to))
+    .filter((file) => !/^(config|utils)\//.test(file) && !there.includes(file) && !there.includes(`${file}.js`)));
   expect(missing).toEqual([]);
 });
 

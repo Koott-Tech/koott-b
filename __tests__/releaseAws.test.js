@@ -52,7 +52,7 @@ function repository() {
 
 const KEY = 'k'.repeat(40);
 const SETTINGS = {
-  NODE_ENV: 'production', KOOTT_ENV: 'staging', TRUST_PROXY_HOPS: '2', ERROR_TRACKING: 'on', LIVE_JOBS: 'on', EMAILS_OFF: 'off', STORAGE_MODE: 'supabase', DATABASE_API_URL: 'https://rest.staging.example', STORAGE_URL: 'https://files.staging.example', AUTH_URL: 'https://auth.staging.example',
+  NODE_ENV: 'production', KOOTT_ENV: 'staging', TRUST_PROXY_HOPS: '2', ERROR_TRACKING: 'on', LIVE_JOBS: 'on', EMAILS_OFF: 'on', STORAGE_MODE: 'supabase', DATABASE_API_URL: 'https://rest.staging.example', STORAGE_URL: 'https://files.staging.example', AUTH_URL: 'https://auth.staging.example',
   FRONTEND_URL: 'https://staging.example', ALLOWED_ORIGINS: 'https://staging.example', FRONTEND_REVALIDATE_URL: 'https://staging.example/api/revalidate', SESSION_COOKIE_DOMAIN: 'staging.example', SESSION_COOKIE_NAME: 'koott_staging', GOOGLE_SIGN_IN: 'supabase',
   GOOGLE_REDIRECT_URI: 'https://api.staging.example/a', GOOGLE_OAUTH_REDIRECT_URI: 'https://api.staging.example/b', GOOGLE_CLIENT_ID: 'id', RAZORPAY_USE_PRODUCTION: 'off', RAZORPAY_TEST_KEY_ID: 'id', EMAIL_USER: 'someone@example.com', PRODUCTION_SUPABASE_REFS: 'db.production.example',
 };

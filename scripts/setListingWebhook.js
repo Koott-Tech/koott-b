@@ -30,6 +30,8 @@ require('dotenv').config();
     console.error('set LISTING_WEBHOOK_URL and LISTING_WEBHOOK_SECRET');
     process.exit(1);
   }
+  const { data: is } = await sb.from('internal_webhooks').select('url, secret').eq('name', 'listing_changed').maybeSingle();
+  if (is?.url === url && is.secret === secret) { console.log(`listing webhook → ${url}, as before`); return; }
   const { error } = await sb.from('internal_webhooks')
     .upsert({ name: 'listing_changed', url, secret, updated_at: new Date().toISOString() });
   if (error) throw error;

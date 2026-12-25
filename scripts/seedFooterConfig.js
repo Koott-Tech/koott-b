@@ -33,6 +33,7 @@ const FOOTER = loadFooter();
 const { supabaseAdmin } = require('../config/supabase');
 
 (async () => {
+  await require('./footer/footerData').stopByMark(supabaseAdmin);
   const argv = process.argv.slice(2);
   const { data: existing, error: readErr } = await supabaseAdmin
     .from('cms').select('key,data,updated_at').eq('key', KEY).maybeSingle();

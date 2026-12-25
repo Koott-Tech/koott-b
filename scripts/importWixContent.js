@@ -188,6 +188,7 @@ async function check() {
 }
 
 (async () => {
+  await require('./footer/footerData').stopByMark(supabaseAdmin);
   if (!argv.length || has('--check')) { await check(); return process.exit(0); }
   console.log(`importing with status='${STATUS}'\n`);
   if (has('--conditions') || has('--all')) await importConditions();

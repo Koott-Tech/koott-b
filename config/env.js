@@ -202,7 +202,7 @@ const SETTINGS = Object.freeze([
   S('Email', 'EMAIL_FROM_NAME', 'string', { who: 'fixed in code', needed: [], default: 'Koott', doc: 'From name' }),
   S('Email', 'EMAIL_REPLY_TO', 'string', { who: 'the user', needed: [], doc: 'Reply-To address; unset: EMAIL_FROM, then EMAIL_USER' }),
   S('Email', 'EMAIL_UNSUBSCRIBE_URL', 'string', { who: 'fixed in code', needed: [], doc: 'List-Unsubscribe header value (<mailto:…> or <https://…>); unset: no header' }),
-  S('Email', 'EMAILS_OFF', 'flag', { who: 'fixed in code', needed: BOTH, tell: { on: 'no email goes out' }, default: false, doc: 'on (laptop / tests): every email is logged and dropped' }),
+  S('Email', 'EMAILS_OFF', 'flag', { who: 'fixed in code', needed: BOTH, must: { staging: 'on' }, tell: { on: 'no email goes out' }, default: false, doc: 'on (laptop / tests / staging, where it has to be on): every email is logged and dropped' }),
   S('Email', 'SMTP_HOST', 'string', { who: 'the user', needed: [], doc: 'SMTP server; unset, email goes through Gmail' }),
   S('Email', 'SMTP_PORT', 'port', { who: 'the user', needed: [], doc: 'SMTP port (587 when unset)' }),
   S('Email', 'SMTP_SECURE', 'flag', { who: 'the user', needed: [], default: false, doc: 'on: TLS from the start (port 465)' }),
@@ -283,7 +283,7 @@ const SETTINGS = Object.freeze([
   S('Analytics', 'ANALYTICS_OUTBOX_ENABLED', 'flag', { who: 'fixed in code', needed: [], default: true, doc: 'off: the worker skips the analytics outbox and its retention purge even with LIVE_JOBS=on' }),
   S('Analytics', 'ANALYTICS_IP_RETENTION_DAYS', 'int', { who: 'fixed in code', needed: [], default: 30, min: 1, doc: 'Days analytics events keep the visitor IP' }),
   S('Analytics', 'ANALYTICS_EVENT_RETENTION_DAYS', 'int', { who: 'fixed in code', needed: [], default: 395, min: 1, doc: 'Days analytics events are kept' }),
-  S('Analytics', 'META_CAPI_ENABLED', 'flag', { who: 'the founder', needed: [], default: false, doc: 'on: send conversions to the Meta Conversions API' }),
+  S('Analytics', 'META_CAPI_ENABLED', 'flag', { who: 'the founder', needed: [], must: { staging: 'off' }, default: false, doc: 'on: send conversions to the Meta Conversions API' }),
   S('Analytics', 'META_PIXEL_ID', 'string', { who: 'the founder', needed: [], doc: 'Meta pixel id' }),
   S('Analytics', 'META_CAPI_ACCESS_TOKEN', 'string', { who: 'the founder', needed: [], secret: true, doc: 'Meta Conversions API token' }),
   S('Analytics', 'META_GRAPH_API_VERSION', 'string', { who: 'fixed in code', needed: [], default: 'v26.0', doc: 'Meta Graph API version' }),
@@ -705,6 +705,34 @@ function whatsappProblems(source = process.env) {
   return problems;
 }
 
+/**
+ * Names where the live site is, or will be. A cookie for one of them reaches the live site's visitors.
+ * They are here to be refused and are no default.
+ */
+const LIVE_SITE_NAMES = Object.freeze(['koott.in', 'www.koott.in', 'mykoott.com', 'www.mykoott.com']);
+
+/**
+ * Staging stands beside the live site, under the same koott.in (parallel AWS story 10.2). So its sign-in
+ * cookie belongs to its own name only, and has a name of its own: the one that production sets for
+ * koott.in reaches every name below it, and of two cookies with one name koott-b reads the first.
+ * No email goes out and no conversion is sent. Production's rules are not here. Never a value.
+ */
+function stagingProblems(source = process.env) {
+  if (koottEnv(source) !== 'staging') return [];
+  const out = [];
+  const add = (name, problem) => out.push({ name, problem });
+  const plain = (v) => String(v || '').trim().toLowerCase();
+  const [own] = hostsOf(source.FRONTEND_URL);
+  if (LIVE_SITE_NAMES.includes(own)) add('FRONTEND_URL', 'is the live site: staging has a name of its own');
+  const domain = plain(source.SESSION_COOKIE_DOMAIN).replace(/^\./, '');
+  if (domain && (LIVE_SITE_NAMES.includes(domain) || domain !== own)) add('SESSION_COOKIE_DOMAIN', "must be staging's own name, the one of FRONTEND_URL: any other would send its cookie elsewhere, a wider one to the live site");
+  if (plain(source.SITE_ADDRESSES).split(',').some((entry) => LIVE_SITE_NAMES.includes(entry.trim().split(/\s+/)[3]))) add('SITE_ADDRESSES', 'has a cookie domain of the live site');
+  if (['', 'koott_session'].includes(plain(source.SESSION_COOKIE_NAME))) add('SESSION_COOKIE_NAME', "must be set in staging, and not koott_session: production's cookie reaches staging too");
+  if (read('EMAILS_OFF', source) !== true) add('EMAILS_OFF', 'must be on in staging');
+  if (read('META_CAPI_ENABLED', source)) add('META_CAPI_ENABLED', 'must be off in staging');
+  return out;
+}
+
 /** The addresses of SITE_ADDRESSES and what goes with them (parallel AWS story 8.1). */
 const siteProblems = (source) => require('../utils/sites').siteProblems(source);
 
@@ -728,7 +756,7 @@ function check(source = process.env) {
   if (!isUnset(source.SHARE_TASKS_SINCE) && !require('../utils/istDate').isYmd(String(source.SHARE_TASKS_SINCE).trim())) {
     problems.push({ name: 'SHARE_TASKS_SINCE', problem: 'must be a day, as 2027-01-31' });
   }
-  return problems.concat(missingKeyProblems(source), knownPasswordProblems(source), googleSignInProblems(source), whatsappProblems(source), fileStoreProblems(source), dataProblems(source), bypassProblems(source), siteProblems(source));
+  return problems.concat(missingKeyProblems(source), knownPasswordProblems(source), googleSignInProblems(source), whatsappProblems(source), fileStoreProblems(source), dataProblems(source), bypassProblems(source), stagingProblems(source), siteProblems(source));
 }
 
 /** One line naming every problem (names and reasons only, never a value). */
@@ -797,6 +825,8 @@ const api = {
   check,
   dataProblems,
   bypassProblems,
+  stagingProblems,
+  LIVE_SITE_NAMES,
   describe,
   template,
   read,

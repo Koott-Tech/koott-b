@@ -149,6 +149,7 @@ async function importEvents(data) {
 }
 
 (async () => {
+  await require('./footer/footerData').stopByMark(supabaseAdmin);
   if (!fs.existsSync(DATA)) { console.error('missing ' + DATA); process.exit(1); }
   const data = JSON.parse(fs.readFileSync(DATA, 'utf8'));
 

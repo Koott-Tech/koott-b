@@ -5,7 +5,7 @@ const { problems, pairProblems, notices, differences, readBy, ownList, toText } 
 const KEY = 'k'.repeat(40);
 /** A made-up staging that may go out. */
 const STAGING = {
-  NODE_ENV: 'production', KOOTT_ENV: 'staging', TRUST_PROXY_HOPS: '2', ERROR_TRACKING: 'on', LIVE_JOBS: 'on', EMAILS_OFF: 'off',
+  NODE_ENV: 'production', KOOTT_ENV: 'staging', TRUST_PROXY_HOPS: '2', ERROR_TRACKING: 'on', LIVE_JOBS: 'on', EMAILS_OFF: 'on',
   DATABASE_API_URL: 'https://rest.staging.example', DATABASE_API_KEY: KEY, DATABASE_URL: 'postgres://koott:pw@db.staging.example:5432/koott',
   STORAGE_URL: 'https://files.staging.example', STORAGE_KEY: KEY, AUTH_URL: 'https://auth.staging.example', AUTH_KEY: KEY, STORAGE_MODE: 'supabase',
   JWT_SECRET: KEY, CONTACT_RELAY_SECRET: KEY, KNOWN_PASSWORD_RULES: '["example"]', FRONTEND_REVALIDATE_SECRET: KEY,
@@ -17,7 +17,7 @@ const STAGING = {
   PRODUCTION_SUPABASE_REFS: 'db.production.example',
 };
 const PRODUCTION = {
-  ...STAGING, KOOTT_ENV: 'production', PRODUCTION_SUPABASE_REFS: '', RAZORPAY_USE_PRODUCTION: 'on', RAZORPAY_PROD_KEY_ID: 'id', RAZORPAY_PROD_KEY_SECRET: KEY, RAZORPAY_PROD_WEBHOOK_SECRET: KEY,
+  ...STAGING, KOOTT_ENV: 'production', EMAILS_OFF: 'off', PRODUCTION_SUPABASE_REFS: '', RAZORPAY_USE_PRODUCTION: 'on', RAZORPAY_PROD_KEY_ID: 'id', RAZORPAY_PROD_KEY_SECRET: KEY, RAZORPAY_PROD_WEBHOOK_SECRET: KEY,
   SITE_ADDRESSES: 'main https://www.site.example https://api.site.example site.example, portal https://portal.example https://api.portal.example portal.example',
   SITE_CALL_SECRET: KEY, FRONTEND_URL: 'https://www.site.example', FRONTEND_REVALIDATE_URL: 'https://www.site.example/api/revalidate', SESSION_COOKIE_DOMAIN: '',
   INTERAKT_API_KEY: KEY, COMPANY_ADMIN_EMAIL: 'a@example.com', OPERATIONS_WHATSAPP_NUMBER: '910000000000', DAILY_REPORT_RECIPIENTS: 'a@example.com',

@@ -3,6 +3,7 @@ require('./footer/footerData').stopOnProduction(); // never production; before a
 const { supabaseAdmin } = require('../config/supabase');
 
 async function run() {
+  await require('./footer/footerData').stopByMark(supabaseAdmin);
   const event1 = {
     slug: 'connection-to-closure',
     title: 'From Connection to Closure',

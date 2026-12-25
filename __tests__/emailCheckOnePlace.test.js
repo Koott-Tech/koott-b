@@ -86,6 +86,7 @@ const NOT_A_CHECK = {
   'utils/leads.js /^[^@\\s,()]+@[^@\\s,()]+$/': 'keeps an address out of a database filter when a sign in it would change the filter',
   'services/assessmentReportService.js /^[\\w.+%-]+@[a-z0-9-]+(?:\\.[a-z0-9-]+)+$/': 'reads the staff addresses of a setting, stricter than the shared check',
   'scripts/check-production-commits.js /[^\\s@<>()]+@[^\\s@<>()]+/g': 'hides addresses in what the script prints',
+  'scripts/beta/checkMadeUp.js /[\\w.!#$%&\'*+/=?^`{|}~-]+@[a-z0-9-]+(?:\\.[a-z0-9-]+)+/gi': 'counts the addresses inside texts of the beta, so that nobody real is in it',
 };
 
 describe('no other file checks an address with a pattern of its own', () => {

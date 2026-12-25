@@ -1,0 +1,7 @@
+{
+  "story": "Databases say what they are, and staging has rules of its own (10.2)",
+  "why": "Scripts that fill or empty a database ask the database itself first, so that made-up rows never reach production because of a wrong setting. In staging koott-b does not start with a cookie of the live site, with emails on or with conversions to Meta on.",
+  "migrations": ["0089_what_this_database_is"],
+  "swap": "may run side by side",
+  "backIsSafe": true
+}

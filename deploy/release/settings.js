@@ -41,6 +41,12 @@ function namesThisMachine(def, raw) {
   });
 }
 
+/**
+ * A certificate named by its place in the image (/app/certs/…) is looked for in this checkout, which the
+ * image is made from: the release runs outside the image, and would refuse every checked address of AWS's database.
+ */
+const fromImage = (values) => (values.DATABASE_URL ? { ...values, DATABASE_URL: String(values.DATABASE_URL).replace(/([?&]sslrootcert=)\/app\//g, `$1${encodeURI(ROOT)}/`) } : values);
+
 function problems(environment, values) {
   known(environment);
   const found = new Map();
@@ -63,7 +69,7 @@ function problems(environment, values) {
   // koott-b's own checks: it would not start with these. They also know what is needed only with something else.
   // In its own log it may repeat an address of SITE_ADDRESSES; here nothing stored is repeated.
   const parts = text(values.SITE_ADDRESSES).split(/[\s,]+/).filter((p) => p && !['main', 'portal'].includes(p));
-  env.check(values).forEach(({ name, problem }) => say(name, parts.some((p) => problem.includes(p))
+  env.check(fromImage(values)).forEach(({ name, problem }) => say(name, parts.some((p) => problem.includes(p))
     ? 'does not fit SITE_ADDRESSES, or is written in a wrong way (config/env.js)' : problem));
   return [...found.values()];
 }

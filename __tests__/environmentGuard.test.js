@@ -17,7 +17,7 @@ jest.setTimeout(60000);
 const http = require('http');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
-const { ROOT, REQUIRED_OK } = require('./support/envTestKit.cjs');
+const { ROOT, REQUIRED_OK, STAGING_OK } = require('./support/envTestKit.cjs');
 const env = require('../config/env');
 
 const [REF, OLD_REF] = env.KNOWN_PRODUCTION_SUPABASE_REFS;
@@ -86,7 +86,7 @@ describe('every pairing of KOOTT_ENV, NODE_ENV, address and bypass', () => {
   });
 
   it.each(ALL)('KOOTT_ENV %s, NODE_ENV %s, %s, bypass %s: %s', (koott, node, _where, bypass, want, [, setting, address], extra) => {
-    const vars = { ...REQUIRED_OK, NODE_ENV: node, LOCAL_SERVICE_HOSTS: 'postgrest,postgres', ...extra, [setting]: address };
+    const vars = { ...REQUIRED_OK, ...STAGING_OK, NODE_ENV: node, LOCAL_SERVICE_HOSTS: 'postgrest,postgres', ...extra, [setting]: address };
     if (koott !== 'unset') vars.KOOTT_ENV = koott;
     if (bypass === 'on') vars.PHONE_OTP_ANY_NUMBER = 'on';
     const problems = env.check(vars);
@@ -146,7 +146,7 @@ describe('requirement 3: production is named', () => {
 
   it.each(['prod', 'live', 'staging', 'Production', 'production ', ' test', 'TEST', 'constructor'])('NODE_ENV=%j is refused with any KOOTT_ENV, and opens no way past the bypass rule', (word) => {
     ['local', 'demo', 'staging', 'production'].forEach((KOOTT_ENV) => {
-      expect(names(env.check({ ...REQUIRED_OK, SUPABASE_URL: 'http://127.0.0.1:54321', KOOTT_ENV, NODE_ENV: word }))).toEqual(['NODE_ENV']);
+      expect(names(env.check({ ...REQUIRED_OK, ...STAGING_OK, SUPABASE_URL: 'http://127.0.0.1:54321', KOOTT_ENV, NODE_ENV: word }))).toEqual(['NODE_ENV']);
     });
     [undefined, 'demo', 'staging', 'production'].forEach((KOOTT_ENV) => {
       expect(names(env.check({ ...PLAIN, KOOTT_ENV, NODE_ENV: word, PHONE_OTP_ANY_NUMBER: 'on' }))).toEqual(expect.arrayContaining(['NODE_ENV', 'PHONE_OTP_ANY_NUMBER']));
@@ -168,7 +168,7 @@ describe('requirement 3: production is named', () => {
 });
 
 describe('requirement 4: a known production project is production', () => {
-  const others = { ...REQUIRED_OK, NODE_ENV: 'production', PRODUCTION_SUPABASE_REFS: 'someotherref0000000001', LOCAL_SERVICE_HOSTS: 'postgres', DATABASE_API_KEY: 'k', STORAGE_KEY: 'k', AUTH_KEY: 'k' };
+  const others = { ...REQUIRED_OK, ...STAGING_OK, NODE_ENV: 'production', PRODUCTION_SUPABASE_REFS: 'someotherref0000000001', LOCAL_SERVICE_HOSTS: 'postgres', DATABASE_API_KEY: 'k', STORAGE_KEY: 'k', AUTH_KEY: 'k' };
   const encoded = (s) => [...s].map((c) => `%${c.charCodeAt(0).toString(16)}`).join('');
   const wide = (s) => [...s].map((c) => String.fromCodePoint(c.charCodeAt(0) + 0xfee0)).join('');
 

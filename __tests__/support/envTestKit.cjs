@@ -39,6 +39,9 @@ const REQUIRED_OK = Object.freeze({
   ALLOWED_ORIGINS: 'http://localhost:3000',
 });
 
+/** What koott-b wants in staging besides (stagingProblems in config/env.js). */
+const STAGING_OK = Object.freeze({ EMAILS_OFF: 'on', SESSION_COOKIE_NAME: 'koott_made_up_session' });
+
 function withEnv(vars, fn) {
   const saved = { ...process.env };
   try {
@@ -51,4 +54,4 @@ function withEnv(vars, fn) {
   }
 }
 
-module.exports = { ROOT, runtimeFiles, read, REQUIRED_OK, withEnv };
+module.exports = { ROOT, runtimeFiles, read, REQUIRED_OK, STAGING_OK, withEnv };

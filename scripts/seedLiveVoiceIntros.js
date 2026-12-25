@@ -74,6 +74,7 @@ async function main() {
   const at = require('../config/env').serviceAddresses();
   const storage = require('../utils/storage');
   const { supabaseAdmin } = require('../config/supabase');
+  await require('./footer/footerData').stopByMark(supabaseAdmin);
   const { VOICE_BUCKET, AUDIO_TYPES, MAX_AUDIO_BYTES, audioMatches, voiceIntroAddress } = require('../utils/voiceIntro');
   process.stdout.write(`Target: ${new URL(at.database.url).host}, files at ${new URL(at.files.url).host}${dryRun ? ' (dry run)' : ''}\n`);
 

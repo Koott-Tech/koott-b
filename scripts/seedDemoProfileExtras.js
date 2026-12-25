@@ -146,6 +146,7 @@ async function main() {
   const force = argv.includes('--force');
   const env = require('../config/env');
   const { supabaseAdmin } = require('../config/supabase');
+  await require('./footer/footerData').stopByMark(supabaseAdmin);
   const assessment = (env.FREE_ASSESSMENT_PSYCHOLOGIST_EMAIL || 'assessment.koott@gmail.com').toLowerCase();
   process.stdout.write(`Target: ${new URL(env.serviceAddresses().database.url).host}${dryRun ? ' (dry run)' : ''}\n`);
 

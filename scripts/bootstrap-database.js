@@ -55,11 +55,16 @@
  *   select datlocprovider, datlocale, datcollate from pg_database where datname = current_database();
  *
  * Passwords are sent as SCRAM verifiers, so none reaches the server's log or pg_stat_statements,
- * and nothing here prints one. A password left unset keeps the role's present one.
+ * and nothing here prints one. A password left unset keeps the role's present one; for a login that
+ * is not there yet it stops the run before anything is made.
+ *
+ * It writes KOOTT_ENV into the database as what this database is (utils/databaseMark.js).
  */
 const crypto = require('crypto');
 const path = require('path');
 const { refusals, describeTarget } = require('./migrate');
+const { koottEnv } = require('../config/env');
+const { markSql, markIn } = require('../utils/databaseMark');
 
 const OWNER = 'koott_owner';
 const API_ROLES = Object.freeze(['anon', 'authenticated', 'service_role']);
@@ -87,6 +92,9 @@ const withDatabase = (url, name) => {
 async function makeRoles(c, { ownerPassword, authenticatorPassword, out }) {
   const { rows } = await c.query('select rolname, rolbypassrls from pg_roles where rolname = any($1)', [[...API_ROLES, 'authenticator', OWNER]]);
   const have = new Map(rows.map((r) => [r.rolname, r]));
+  // A login made without a password lets nobody in, and that shows only when the database API starts.
+  const open = [['authenticator', authenticatorPassword, 'DB_AUTHENTICATOR_PASSWORD'], [OWNER, ownerPassword, 'DB_OWNER_PASSWORD']].filter(([role, password]) => !have.has(role) && !password);
+  if (open.length) throw new Error(`${open.map(([, , name]) => name).join(' and ')} not set: ${open.map(([role]) => role).join(' and ')} would be made without a password. Nothing was made`);
   const make = async (name, attributes) => {
     if (have.has(name)) return;
     await c.query(`create role ${name} ${attributes}`);
@@ -130,19 +138,40 @@ async function makeDatabase(c, { name, icuLocale, out }) {
     const locale = icuLocale ? ` locale_provider icu icu_locale ${literal(icuLocale)}` : '';
     await c.query(`create database ${name} owner ${OWNER} template template0 encoding 'UTF8'${locale}`);
     out(`made database ${name}`);
-    return;
+    return true;
   }
   if (icuLocale && (rows[0].datlocprovider !== 'i' || rows[0].datlocale !== icuLocale)) {
     throw new Error(`database ${name} exists and sorts by ${rows[0].datlocale || rows[0].datcollate}, not ICU ${icuLocale}. That cannot be changed: drop it if it is empty, or set DB_ICU_LOCALE=none to keep its order`);
   }
   await c.query(`alter database ${name} owner to ${OWNER}`);
+  return false;
+}
+
+/**
+ * The word that says what this database is (utils/databaseMark.js), so that no script fills or empties
+ * production because of a wrong setting. A word that is there is never changed, and one that differs
+ * from KOOTT_ENV stops the run. An older database with tables gets none by itself, except as
+ * production: saying staging about it could be wrong.
+ */
+async function mark(c, { name, environment, isNew, out }) {
+  const { rows: [row] } = await c.query("select shobj_description(oid, 'pg_database') as said, exists (select 1 from pg_class where relnamespace = 'public'::regnamespace and relkind in ('r', 'p')) as used from pg_database where datname = current_database()");
+  const is = markIn(row?.said);
+  if (is && environment && is !== environment) throw new Error(`database ${name} says that it is ${is}, and KOOTT_ENV is ${environment}`);
+  if (is) return;
+  if (!environment || (row?.used && !isNew && environment !== 'production')) {
+    out(`Note: database ${name} does not say what it is${environment ? ', and it has tables already' : ', because KOOTT_ENV is not set'}. With real people in it, it counts as production`);
+    return;
+  }
+  await c.query(markSql(name, environment));
+  out(`database ${name} now says that it is ${environment}`);
 }
 
 /** Inside the new database, as its owner. In one transaction: stopped half-way, none of it is there. */
-async function fillDatabase(c, { name, out }) {
+async function fillDatabase(c, { name, environment, isNew, out }) {
   await c.query('begin');
   await c.query(`set local role ${OWNER}`);
   // Supabase's values: UTC, and floats written with 15 digits.
+  await mark(c, { name, environment, isNew, out });
   await c.query(`alter database ${name} set timezone = 'UTC'`);
   await c.query(`alter database ${name} set extra_float_digits = 0`);
 
@@ -203,10 +232,10 @@ async function run({ argv = [], env = {}, Client = require('pg').Client, out = (
       authenticatorPassword: env.DB_AUTHENTICATOR_PASSWORD,
       out,
     });
-    await makeDatabase(client, { name, icuLocale: icuLocale === 'none' ? null : icuLocale, out });
+    const isNew = await makeDatabase(client, { name, icuLocale: icuLocale === 'none' ? null : icuLocale, out });
     await client.end();
     client = await connect(withDatabase(env.ADMIN_DATABASE_URL, name));
-    await fillDatabase(client, { name, out });
+    await fillDatabase(client, { name, environment: koottEnv(env), isNew, out });
     out(`Database ${name} is ready for scripts/migrate.js as ${OWNER}.`);
     return 0;
   } catch (err) {
