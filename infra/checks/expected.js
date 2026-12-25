@@ -31,7 +31,7 @@ const CONDITIONS = {
 /** What a stack asks for: [type, form, the value when nobody gives one]. Only two of a person's have such a value. */
 const stored = 'AWS::SSM::Parameter::Value<String>';
 const PARAMETERS = (s) => ({
-  CloudFrontList: ['String', '^pl-[0-9a-f]+$'], RepositoryId: ['String', '^[0-9]+$'], AlarmEmail: ['String', '^[^@ ]+@[^@ ]+$'], BudgetDollars: ['String', '^[0-9]+$'], AccountDollars: ['String', '^[0-9]+$'],
+  CloudFrontList: ['String', '^pl-[0-9a-f]+$'], RepositoryId: ['String', '^[0-9]+$'], AlarmEmail: ['String', '^[^@ ]+@[^@ ]+$'], SecondAlarmEmail: ['String', '^[^@ ]+@[^@ ]+$'], BudgetDollars: ['String', '^[0-9]+$'], AccountDollars: ['String', '^[0-9]+$'],
   FrontCertificate: ['String', '^arn:aws:acm:us-east-1:.*$'], BalancerCertificate: ['String', '^arn:aws:acm:ap-south-1:.*$'], FrontLimit: ['String', '^arn:aws:wafv2:us-east-1:.*$'],
   SiteFrontId: ['String', '^[A-Z0-9]+$'], ApiFrontId: ['String', '^[A-Z0-9]+$'],
   WhatsAppNumber: ['String', '^(none|[0-9a-zA-Z]{8,64})$', 'none'], DatabaseReady: ['String', '^(yes|no)$', 'no'],
@@ -128,6 +128,7 @@ function values(s) {
     'front/MediaSign': { OriginAccessControlConfig: { Name: `${prefix(s)}-media`, OriginAccessControlOriginType: 's3', SigningBehavior: 'always', SigningProtocol: 'sigv4' } },
     'front-log/Where': { Name: `${prefix(s)}-front`, OutputFormat: 'json', DestinationResourceArn: 'arn:<partition>:logs:us-east-1:<account>:log-group:<front-log/Log>' },
     'watch/AlarmsByEmail': { Protocol: 'email', Endpoint: '<given AlarmEmail>', TopicArn: '<watch/Alarms>' },
+    'watch/AlarmsByEmail2': { Protocol: 'email', Endpoint: '<given SecondAlarmEmail>', TopicArn: '<watch/Alarms>' },
     [`front/SiteWay${enc}`]: way('site', 80, 443), [`front/ApiWay${enc}`]: way('api', 8080, 8443),
     ...log('Site'), ...log('Api'),
   };

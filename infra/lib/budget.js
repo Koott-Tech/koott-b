@@ -4,7 +4,7 @@
  * switched that label on in the billing console (README.md).
  */
 const { CfnBudget } = require('aws-cdk-lib/aws-budgets');
-const { BUDGET } = require('./parts');
+const { BUDGET, TOLD } = require('./parts');
 const { given } = require('./base');
 
 function budget(stack, { name, amount, label }) {
@@ -17,7 +17,7 @@ function budget(stack, { name, amount, label }) {
     },
     notificationsWithSubscribers: BUDGET.map(([notificationType, threshold]) => ({
       notification: { notificationType, threshold, thresholdType: 'PERCENTAGE', comparisonOperator: 'GREATER_THAN' },
-      subscribers: [{ subscriptionType: 'EMAIL', address: given(stack, 'AlarmEmail') }],
+      subscribers: TOLD.map((who) => ({ subscriptionType: 'EMAIL', address: given(stack, who) })),
     })),
   });
 }

@@ -47,7 +47,7 @@ Never written into this folder: the repository is public. Given as `--parameters
 | Value | Stack | What, and where to find it |
 |---|---|---|
 | `AccountDollars` | account | what the whole account may cost a month before the warnings come |
-| `AlarmEmail` | account, watch | where alarms and budget warnings go. AWS sends a mail first that has to be confirmed |
+| `AlarmEmail`, `SecondAlarmEmail` | account, watch | the two addresses that alarms and budget warnings go to; they must differ. For the alarms AWS sends each a mail first that has to be confirmed |
 | `CloudFrontList` | network | the id of Amazon's list `com.amazonaws.global.cloudfront.origin-facing` in Mumbai: console, VPC, Managed prefix lists |
 | `WhatsAppNumber` | services | AWS's id of the sending number, without `phone-number-id-`. Left out: nobody may send |
 | `DatabaseReady` | services | `yes` once the new database has its logins (step 7). Left out: `no`, and the database API stays off |

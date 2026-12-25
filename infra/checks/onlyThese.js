@@ -115,7 +115,7 @@ function onlyThese({ world, templates, settings, names, wrong }) {
   }
   Object.keys(listed).filter((k) => !doors.has(k)).forEach((k) => wrong('who', k, 'lets nobody in any more'));
   for (const r of of('AWS::IAM::OIDCProvider')) if (r.props.Url !== 'https://token.actions.githubusercontent.com' || same(r.props.ClientIdList) !== '"sts.amazonaws.com"') wrong('who', r, 'takes another sign-in than GitHub\'s for AWS');
-  for (const r of of('AWS::SNS::Subscription')) if (r.props.Protocol !== 'email' || say(r.props.Endpoint, r) !== '<given AlarmEmail>') wrong('who', r, 'tells the alarms to somebody else');
+  for (const r of of('AWS::SNS::Subscription')) if (r.props.Protocol !== 'email' || !['<given AlarmEmail>', '<given SecondAlarmEmail>'].includes(say(r.props.Endpoint, r))) wrong('who', r, 'tells the alarms to somebody else');
   for (const r of of('AWS::Logs::DeliveryDestination')) if (say(r.props.DestinationResourceArn, r) !== 'arn:<partition>:logs:us-east-1:<account>:log-group:<front-log/Log>') wrong('who', r, 'sends the log of the front somewhere else');
 
   // ── Subnets and their ways out ───────────────────────────────────────────────

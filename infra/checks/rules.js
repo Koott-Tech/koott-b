@@ -9,7 +9,7 @@
  * out counts as wrong wherever AWS's own default is the open one.
  */
 const { readAll } = require('./read');
-const { BUDGET, DOORS, ERRORS, KEPT, NEVER_LIMITED, TASKS, watchOf } = require('../lib/parts');
+const { BUDGET, TOLD, DOORS, ERRORS, KEPT, NEVER_LIMITED, TASKS, watchOf } = require('../lib/parts');
 const { DATABASE, SECRET } = require('./lists');
 const { onlyThese } = require('./onlyThese');
 
@@ -263,8 +263,8 @@ function look(templates, settings, names) {
   for (const [what, counts] of [['this environment', `user:koott:environment$${settings.environment}`], ['the whole account', '']]) if (budgets.filter((b) => label(b) === counts).length !== 1) wrong('alarms', 'the budgets', `there must be one for ${what}`);
   for (const budget of budgets) {
     must('alarms', budget, budget.props.Budget?.CostTypes?.IncludeCredit === false, 'takes credits off first, so it is silent as long as they pay');
-    const has = new Set(list(budget.props.NotificationsWithSubscribers).filter((n) => list(n.Subscribers).length).map((n) => `${n.Notification.NotificationType} ${n.Notification.Threshold}`));
-    BUDGET.filter(([type, at]) => !has.has(`${type} ${at}`)).forEach(([type, at]) => wrong('alarms', budget, `does not warn at ${at} % ${type === 'ACTUAL' ? 'spent' : 'expected'}`));
+    const has = new Set(list(budget.props.NotificationsWithSubscribers).filter((n) => TOLD.every((who) => list(n.Subscribers).some((x) => x.SubscriptionType === 'EMAIL' && x.Address?.Ref === who))).map((n) => `${n.Notification.NotificationType} ${n.Notification.Threshold}`));
+    BUDGET.filter(([type, at]) => !has.has(`${type} ${at}`)).forEach(([type, at]) => wrong('alarms', budget, `does not warn both addresses at ${at} % ${type === 'ACTUAL' ? 'spent' : 'expected'}`));
   }
 
   // ── Nothing private in the templates ─────────────────────────────────────────

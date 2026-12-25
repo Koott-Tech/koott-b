@@ -112,6 +112,7 @@ const GIVEN = {
   FrontCertificate: ['^arn:aws:acm:us-east-1:.*$', 'The certificate of the web addresses for CloudFront; only with namesOn'],
   BalancerCertificate: ['^arn:aws:acm:ap-south-1:.*$', 'The same names for the load balancer; only with namesOn'],
   AlarmEmail: ['^[^@ ]+@[^@ ]+$', 'Who is told of alarms and of the budget'],
+  SecondAlarmEmail: ['^[^@ ]+@[^@ ]+$', 'The second one who is told of both, at another address'],
   BudgetDollars: ['^[0-9]+$', 'What this environment may cost a month before the warnings come'],
   AccountDollars: ['^[0-9]+$', 'What the whole AWS account may cost a month before the warnings come'],
   WhatsAppNumber: ['^(none|[0-9a-zA-Z]{8,64})$', "AWS's id of the number that sends WhatsApp messages, without phone-number-id- in front. none: nobody may send", 'none'],
@@ -120,6 +121,9 @@ const GIVEN = {
   SiteFrontId: ['^[A-Z0-9]+$', "The id of the site's CloudFront, an output of the stack front"],
   ApiFrontId: ['^[A-Z0-9]+$', "The id of the API's CloudFront, an output of the stack front"],
 };
+
+/** Everybody who is told, by email. */
+const TOLD = ['AlarmEmail', 'SecondAlarmEmail'];
 
 /** Secrets the site does not go out without. Its own list is in koott-f, deploy/release/settings.mjs. koott-b's: config/env.js. */
 const SITE_SECRETS = ['SITE_CALL_SECRET', 'CONTACT_RELAY_SECRET', 'REVALIDATE_SECRET'];
@@ -150,4 +154,4 @@ const NEVER = [
   'ecr:Delete*', 'ecr:BatchDeleteImage', 'ecr:PutImageTagMutability', 'ecr:SetRepositoryPolicy', 'logs:Delete*', 'ssm:Delete*',
 ];
 
-module.exports = { namesOf, PORTS, DOORS, REPORTS, ACCEPTED_PAPER, NO_REPORTS, TASKS, MAY, mayOf, COPY, WATCH, watchOf, BUDGET, ERRORS, KEPT, GIVEN, SITE_SECRETS, REST, NEVER, NEVER_LIMITED };
+module.exports = { namesOf, PORTS, DOORS, REPORTS, ACCEPTED_PAPER, NO_REPORTS, TASKS, MAY, mayOf, COPY, WATCH, watchOf, BUDGET, TOLD, ERRORS, KEPT, GIVEN, SITE_SECRETS, REST, NEVER, NEVER_LIMITED };

@@ -137,7 +137,7 @@ function world(settings) {
   add(A, 'Alarms', 'AWS::SNS::Topic', {});
   add(A, 'WhoMayTell', 'AWS::SNS::TopicPolicy', { PolicyDocument: doc(...letIn['watch/WhoMayTell']) });
   for (const [name, silence] of Object.entries(watchOf(settings))) add(A, `alarm${cap(name).replace(/-/g, '')}`, 'AWS::CloudWatch::Alarm', { AlarmName: `${names.prefix}-${name}`, AlarmActions: [ref('Alarms')], OKActions: [ref('Alarms')], TreatMissingData: silence === 'bad' ? 'breaching' : 'notBreaching' });
-  for (const [id, filter] of [['budget', { CostFilters: { TagKeyValue: [`user:koott:environment$${e}`] } }], ['accountBudget', {}]]) add(A, id, 'AWS::Budgets::Budget', { Budget: { ...filter, CostTypes: { IncludeCredit: false } }, NotificationsWithSubscribers: BUDGET.map(([NotificationType, Threshold]) => ({ Notification: { NotificationType, Threshold, ComparisonOperator: 'GREATER_THAN' }, Subscribers: [{ SubscriptionType: 'EMAIL', Address: ref('AlarmEmail') }] })) });
+  for (const [id, filter] of [['budget', { CostFilters: { TagKeyValue: [`user:koott:environment$${e}`] } }], ['accountBudget', {}]]) add(A, id, 'AWS::Budgets::Budget', { Budget: { ...filter, CostTypes: { IncludeCredit: false } }, NotificationsWithSubscribers: BUDGET.map(([NotificationType, Threshold]) => ({ Notification: { NotificationType, Threshold, ComparisonOperator: 'GREATER_THAN' }, Subscribers: ['AlarmEmail', 'SecondAlarmEmail'].map((who) => ({ SubscriptionType: 'EMAIL', Address: { Ref: who } })) })) });
 
   if (settings.databaseCopy) {
     const [name, here] = [names.copyLook, (x) => join('arn:', ref('AWS::Partition'), ':ecs:ap-south-1:', ref('AWS::AccountId'), `:${x}`)];

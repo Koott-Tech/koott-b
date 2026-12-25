@@ -9,7 +9,7 @@ const { CfnAlarm } = require('aws-cdk-lib/aws-cloudwatch');
 const { CfnRule } = require('aws-cdk-lib/aws-events');
 const { CfnMetricFilter } = require('aws-cdk-lib/aws-logs');
 const { CfnSubscription, CfnTopic, CfnTopicPolicy } = require('aws-cdk-lib/aws-sns');
-const { watchOf } = require('./parts');
+const { watchOf, TOLD } = require('./parts');
 const copyWatch = require('./copyWatch');
 const { arn, doc, given, part } = require('./base');
 const { budget } = require('./budget');
@@ -26,7 +26,7 @@ const connectionsOf = (size) => Math.floor((DATABASE_MEMORY[size] * GB) / 953139
 module.exports = function watch(stack, x) {
   const { s, names, services, data } = x;
   const topic = new CfnTopic(stack, 'Alarms', { topicName: `${names.prefix}-alarms`, displayName: `Koott ${s.environment}` });
-  new CfnSubscription(stack, 'AlarmsByEmail', { topicArn: topic.ref, protocol: 'email', endpoint: given(stack, 'AlarmEmail') });
+  TOLD.forEach((who, i) => new CfnSubscription(stack, `AlarmsByEmail${i ? i + 1 : ''}`, { topicArn: topic.ref, protocol: 'email', endpoint: given(stack, who) }));
   new CfnTopicPolicy(stack, 'WhoMayTell', { topics: [topic.ref], policyDocument: doc(
     { Sid: 'TheAlarms', Effect: 'Allow', Principal: { Service: 'cloudwatch.amazonaws.com' }, Action: 'sns:Publish', Resource: topic.ref, Condition: { StringEquals: { 'aws:SourceAccount': Aws.ACCOUNT_ID } } },
     { Sid: 'OnlyEncrypted', Effect: 'Deny', Principal: '*', Action: 'sns:Publish', Resource: topic.ref, Condition: { Bool: { 'aws:SecureTransport': 'false' } } },
