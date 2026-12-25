@@ -62,6 +62,8 @@ const PATTERNS = {
   [String.raw`(%(?:25)*40)`]: (n) => `%${fill('25', n - 1)}`,
   [String.raw`^[A-Za-z0-9.-]+\.[A-Za-z]{2,}`]: (n) => fill('a.', n),
   [String.raw`[@%\s]|\d(?:-?\d){9}|eyJ`]: (n) => fill('1-1-1-1-1-1-1-1-1-a', n),
+  [String.raw`([?&](?:search|query|q|name|term)=)[^&#]*`]: (n) => fill('?q', n),
+  [String.raw`^(?:first|last|full|display|client|user|patient|psychologist|therapist|employee|staff|customer|reviewer|author|lead|person|file|original)_?name$|^(?:search|query|q|term)$`]: (n) => fill('original_', n),
   [String.raw`%[sdifjoOc]`]: (n) => fill('%', n),
   [IP]: (n) => fill('1', n),
 };

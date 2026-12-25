@@ -1,5 +1,5 @@
 const env = require('../config/env');
-const { webAddress, browserName } = require('./redact');
+const { webAddress, browserName, withoutSearch } = require('./redact');
 const { visitorOf } = require('./clientIp');
 const { fetchAll } = require('./fetchAll');
 // Lazy load supabaseAdmin to avoid requiring it before dotenv is loaded
@@ -11,10 +11,10 @@ function getSupabaseAdmin() {
   return _supabaseAdmin;
 }
 
-/** A file's address names the file, which a log line never does (parallel AWS story 3.1): its folder is enough. Of a person, only whether an address was given. */
-const FILE_ADDRESS = /(\/api\/files\/[^/?#"]*)\/[^"]*/i;
+/** A file's address names the file, which a log line never does (parallel AWS story 3.1): its folder is enough. A word somebody searched for can be a name. Of a person, only whether an address was given. */
+const FILE_ADDRESS = /(\/api\/+files\/+(?:(?!%2F)[^/])*)(?:\/|%2F).*/i;
 const lineOf = (entry) => {
-  const url = entry.url && String(entry.url).replace(FILE_ADDRESS, '$1/[file]');
+  const url = entry.url && withoutSearch(entry.url).replace(FILE_ADDRESS, '$1/[file]');
   return JSON.stringify({ ...entry, email: !!entry.email, url, event_data: { ...entry.event_data, ...(url ? { url } : {}) } }, null, 2);
 };
 /** The database's text can repeat the row. */

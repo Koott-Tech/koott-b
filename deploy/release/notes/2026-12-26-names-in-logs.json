@@ -1,6 +1,6 @@
 {
   "story": "The log names people by id, and long texts of a report are read faster (5.9)",
-  "why": "About 45 log lines still wrote a name, an email address, a phone number, a whole profile or the title of a calendar entry. They now hold the id of the record, a count, or the names of the fields that changed. When the database refuses a row, its error can repeat the row; the log now shows the names of the columns without the values, and in many places only the error's code. Attachment lines and repeated headings in a session's report are read faster, so one very long report no longer holds up everybody else. Nothing has to be done before.",
+  "why": "About 45 log lines still wrote a name, an email address, a phone number, a whole profile or the title of a calendar entry. They now hold the id of the record, a count, or the names of the fields that changed. When the database refuses a row, its error can repeat the row; the log now shows the names of the columns without the values, and in many places only the error's code. When a row of the audit log cannot be written, the log line that stands in for it still says who, which record and what changed, but no person's name and no word somebody searched for. Attachment lines and repeated headings in a session's report are read faster, so one very long report no longer holds up everybody else. Nothing has to be done before.",
   "migrations": [],
   "swap": "may run side by side",
   "backIsSafe": true,

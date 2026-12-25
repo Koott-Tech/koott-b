@@ -53,6 +53,16 @@ it('a row does not grow with what is sent', async () => {
   expect(row.user_email.length).toBeLessThan(400);
 });
 
+it('a row that cannot be written: the line keeps the record and the facts, but no name and no search word', async () => {
+  const said = []; const spy = ['error', 'warn', 'log'].map((k) => jest.spyOn(console, k).mockImplementation((...a) => { said.push(require('util').inspect(a, { depth: 9, maxStringLength: null })); }));
+  fake.reset({ audit_logs: [] }); fake.failNext('audit_logs', 'insert', { code: 'XX000', message: 'refused (test)' });
+  await auditLogger.logAction({ userId: 'u-1', userEmail: 'staff@example.test', userRole: 'admin', action: 'CLIENT_UPDATED', resource: 'client', resourceId: 'c-1', endpoint: '/api/clients/c-1?search=Zebulon&page=2', details: { field: 'status', from: 'booked', to: 'completed', clientName: 'Zebulon Q', first_name: 'Zebulon', last_name: { from: 'Zebulon', to: 'Zebulon R' }, fileName: 'zebulon.pdf', filters: { search: 'Zebulon', page: '2' } } });
+  spy.forEach((s) => s.mockRestore());
+  const all = said.join('\n');
+  ['c-1', 'booked', 'completed', 'clientName', 'page=2'].forEach((fact) => expect(all).toContain(fact));
+  expect(all).not.toMatch(/zebulon/i);
+});
+
 describe('a row of security_logs: no limit, check or screen reads its address back', () => {
   const securityMonitor = require('../utils/securityMonitor');
   const saved = async (track) => {
@@ -81,6 +91,16 @@ describe('a row of security_logs: no limit, check or screen reads its address ba
     spies.forEach((s) => s.mockRestore());
     expect(said.join('\n')).toContain('/api/files/payment-proof/[file]');
     expect(said.join('\n')).not.toMatch(/meera|2027/);
+  });
+
+  it.each(['/api/files/payment-proof%2Fmeera-scan.pdf', '/api//files/payment-proof/meera-scan.pdf', '/api/files//payment-proof//meera-scan.pdf', '/api/x?search=Meera'])('%s: no file and no search word in the line of a row that cannot be written', async (url) => {
+    fake.reset({}); fake.failNext('security_logs', 'insert', { code: 'XX000', message: 'refused (test)' });
+    const said = []; const spy = jest.spyOn(console, 'error').mockImplementation((...a) => { said.push(require('util').format(...a)); });
+    securityMonitor.trackBlockedRequest({ ...req, url }, 'x');
+    for (let i = 0; i < 20 && said.length < 2; i += 1) await new Promise((done) => { setImmediate(done); });
+    spy.mockRestore();
+    expect(said.join('\n')).toContain('/api');
+    expect(said.join('\n')).not.toMatch(/meera/i);
   });
 
   it('a failed sign-in cannot be written: the line says only that an address was given', async () => {

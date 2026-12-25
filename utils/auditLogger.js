@@ -8,7 +8,7 @@
 const { supabaseAdmin } = require('../config/supabase');
 const env = require('../config/env');
 const auditActions = require('./auditActions');
-const { LIMITS, redactText, webAddress, browserName, newBudget, takeText, copyWithin, fitText } = require('./redact');
+const { LIMITS, redactText, webAddress, browserName, newBudget, takeText, copyWithin, fitText, withoutSearch } = require('./redact');
 
 /**
  * Redact PII from audit log object
@@ -18,6 +18,9 @@ const { LIMITS, redactText, webAddress, browserName, newBudget, takeText, copyWi
  * Bounded like every log line (story 5.9): utils/redact.js LIMITS. A text over the limit is
  * redacted as a log text is and cut with a mark, never passed on unchecked.
  */
+/** A field that holds what a person, or a file of theirs, is called (first_name, clientName, fileName), or what somebody searched for. A bare "name" is an error's, a plan's or a page's. */
+const PERSON_NAME = /^(?:first|last|full|display|client|user|patient|psychologist|therapist|employee|staff|customer|reviewer|author|lead|person|file|original)_?name$|^(?:search|query|q|term)$/i;
+
 // Recursive PII redaction function
 function redactPII(obj, depth = 0, visited = new WeakSet(), budget = newBudget()) {
   // Prevent infinite recursion
@@ -70,6 +73,7 @@ function redactPII(obj, depth = 0, visited = new WeakSet(), budget = newBudget()
   const sensitiveKeys = ['user_email', 'email', 'ip_address', 'ip', 'user_id', 'password', 'token', 'secret'];
   
   return copyWithin(obj, budget, (value, key, room) => {
+    if (PERSON_NAME.test(key) && value) return '[REDACTED]';
     const lowerKey = key.toLowerCase();
     if (!sensitiveKeys.some(sk => lowerKey.includes(sk.toLowerCase()))) {
       // Recursively redact nested objects
@@ -156,7 +160,8 @@ function rowOf(entry) {
  * say the folder only, and of the database's error its code, because its text can repeat the row.
  */
 const PRIVATE_FILES = Object.freeze(['session_attachment', 'payment_proof']);
-function forLog(entry) {
+function forLog(row) {
+  const entry = { ...row, endpoint: row.endpoint && withoutSearch(row.endpoint) };
   if (!PRIVATE_FILES.includes(entry.resource)) return entry;
   const [before, folder, ...file] = String(entry.endpoint || '').split('/'); // "/<folder>/<key>", see routes/files.js
   return { ...entry, resource_id: '[file]', endpoint: before === '' && file.length ? `/${folder}/[file]` : '[file]' };

@@ -400,7 +400,10 @@ const hiddenUpTo = (max) => (v) => (typeof v === 'string' ? redactText(v, max) :
 const webAddress = hiddenUpTo(2000);
 const browserName = hiddenUpTo(1000);
 
+/** An address without the words somebody searched for: they can be a person's name, which no rule recognises. */
+const withoutSearch = (address) => String(address).replace(/([?&](?:search|query|q|name|term)=)[^&#]*/gi, `$1${REDACTED}`);
+
 module.exports = {
   REDACTED, LIMITS, SENSITIVE_WORDS, redactText, redactValue, isSensitiveKey, errorToObject,
-  newBudget, takeText, copyWithin, fitText, redactParts, joinsSecret, webAddress, browserName, // utils/auditLogger.js and logger.js keep to the same limits
+  newBudget, takeText, copyWithin, fitText, redactParts, joinsSecret, webAddress, browserName, withoutSearch, // utils/auditLogger.js and logger.js keep to the same limits
 };

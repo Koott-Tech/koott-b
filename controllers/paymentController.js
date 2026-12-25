@@ -45,7 +45,6 @@ const PAYMENT_ALERT_EMAIL = env.PAYMENT_ALERT_EMAIL || env.COMPANY_ADMIN_EMAIL;
 
 /** A payment row for a log line: who the booking is for is never logged (story 3.14). */
 const withoutBookingFor = ({ booking_for: _bookingFor, ...rest }) => (_bookingFor ? { ...rest, booking_for: '[redacted]' } : rest);
-const { getClientDisplayName } = require('../utils/sessionTitleFormatter');
 
 // Generate and store PDF receipt in Supabase storage
 /**
