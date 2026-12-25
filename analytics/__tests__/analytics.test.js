@@ -88,6 +88,22 @@ describe('device, region, bots', () => {
 });
 
 describe('recordBrowserBatch', () => {
+  const ID = '0e2e0000-0000-4000-8000-0000000000aa';
+  test('whose page it was is not kept, only which kind of page; public addresses stay whole', async () => {
+    __inserted.length = 0;
+    const paths = [`/profile/sessions/${ID}`, '/profile/refunds/412', '/profile/sessions', `/members-area/${ID}`, '/payment/success', '/blog/7-signs-of-burnout', '/therapist-profile/asha-2'];
+    await service.recordBrowserBatch({ userAgent: UA, body: { context: ctx(), events: [...paths.map((path) => ev('page_view', {}, { path })), ev('ui_click', { element: 'made_up', target: `/profile/sessions/${ID}` })] } });
+    expect(__inserted.map((r) => r.page_path)).toEqual(['/profile/sessions/:id', '/profile/refunds/:id', '/profile/sessions', '/members-area/:id', '/payment/success', '/blog/7-signs-of-burnout', '/therapist-profile/asha-2', '/']);
+    expect(JSON.stringify(__inserted)).not.toContain(ID);
+    expect(__inserted.at(-1).props.target).toBe('/profile/sessions/:id');
+  });
+
+  test('staff at work are no visitors', async () => {
+    __inserted.length = 0;
+    const r = await service.recordBrowserBatch({ userAgent: UA, body: { context: ctx(), events: ['/hr/careers', '/operations', '/staff-login', '/tasks/board', '/admin/x', '/finance'].map((path) => ev('page_view', {}, { path })) } });
+    expect([r.accepted, r.rejected, __inserted]).toEqual([0, 6, []]);
+  });
+
   const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)';
   beforeEach(() => { __inserted.length = 0; });
 

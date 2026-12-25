@@ -24,7 +24,7 @@ const t = {
   oneOf: (...opts) => (v) => (opts.includes(v) ? v : undefined),
   label: (v) => (typeof v === 'string' && v.trim().length > 0 && v.length <= 60 && !/[<>{}]/.test(v) ? v.trim() : undefined),
   // where a button leads: a same-site path without query, or another site's host
-  target: (v) => (typeof v === 'string' && v.length <= 120 && /^(\/[^\s?#]*|[a-z0-9.-]+\.[a-z]{2,})$/i.test(v) ? v : undefined),
+  target: (v) => (typeof v === 'string' && v.length <= 120 && /^(\/[^\s?#]*|[a-z0-9.-]+\.[a-z]{2,})$/i.test(v) ? withoutIds(v) : undefined),
 };
 
 const BOOKING_STEPS = ['phone', 'type', 'time', 'plan', 'about', 'review'];
@@ -80,6 +80,15 @@ const SERVICE_PAGES = new Set([
 ]);
 const ACCOUNT_PAGES = new Set(['profile', 'auth', 'messages']);
 
+/**
+ * A client's own pages are addressed by a session, a refund or a member: /profile/sessions/<id>. Which
+ * page it was may be counted; whose it was may not be kept. Other addresses stay as they are.
+ */
+function withoutIds(path) {
+  if (!/^\/(profile|members-area|payment)\//i.test(path)) return path;
+  return path.split('/').map((part) => (/\d/.test(part) || part.length > 24 ? ':id' : part)).join('/');
+}
+
 /** Condition pages collapse into a handful of topics — the finest grain any report shows. */
 const TOPICS = [
   ['anxiety_stress', /anxiety|panic|ocd|phobia|stress|burnout|productivity|sleep/],
@@ -114,7 +123,7 @@ function classifyPath(path, conditionSlugs) {
 }
 
 /** Staff and internal areas are never tracked. */
-const UNTRACKED = /^\/(admin|superadmin|finance|psychologist|event-organizer|marketing|dev)(\/|$)/;
+const UNTRACKED = /^\/(admin|superadmin|finance|hr|operations|staff|staff-login|tasks|psychologist|event-organizer|marketing|dev)(\/|$)/;
 
 /* --------------------------------------------------------------- channels */
 
@@ -251,5 +260,5 @@ function regionOf(tz) {
 
 module.exports = {
   ID, UUID, BROWSER_EVENTS, SERVER_EVENTS, BOOKING_STEPS,
-  classifyPath, classifyTouch, topicOf, deviceOf, isBot, regionOf, countryFromCode, hostOf, UNTRACKED,
+  withoutIds, classifyPath, classifyTouch, topicOf, deviceOf, isBot, regionOf, countryFromCode, hostOf, UNTRACKED,
 };

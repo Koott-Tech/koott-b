@@ -10,7 +10,7 @@ const settings = require('../config/env');
 const crypto = require('crypto');
 const { supabaseAdmin } = require('../config/supabase');
 const {
-  UUID, BROWSER_EVENTS, SERVER_EVENTS, classifyPath, classifyTouch, deviceOf, isBot, regionOf, countryFromCode, UNTRACKED,
+  UUID, BROWSER_EVENTS, SERVER_EVENTS, withoutIds, classifyPath, classifyTouch, deviceOf, isBot, regionOf, countryFromCode, UNTRACKED,
 } = require('./registry');
 
 const MAX_BATCH = 50;
@@ -143,7 +143,7 @@ async function recordBrowserBatch({ body, userId, userAgent }) {
       anonymous_id: ctx.anonymousId,
       user_id: userId || null,
       session_id: ctx.sessionId,
-      page_path: path,
+      page_path: path && withoutIds(path),
       page_group: page.group,
       page_topic: page.topic,
       landing_group: landing.group,
