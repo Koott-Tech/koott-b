@@ -8,6 +8,7 @@
  *   node scripts/wix-backup/new-load.js report --target local | staging | production
  *   node scripts/wix-backup/new-load.js write  --target … --code <the report's code>
  *   node scripts/wix-backup/new-load.js undo   --target …
+ *   node scripts/wix-backup/new-load.js tell   --target …
  *     production also needs  --approve LOAD-NEW-PRODUCTION
  *     --therapist <live address>=<id>   says who it is where the report could not (as often as needed)
  *     --dir, --therapists, --list       other files than the newest in data/
@@ -17,6 +18,12 @@
  * undo    puts the two tables that the old system has too (event_pages, psychologists) back as they were
  *         before the first write: earlier values into changed rows, added rows out. For going back to the
  *         old system before the new one opens (story 2.3). A row somebody changed since stops it.
+ * tell    only the last step of write and undo: the API forgets the public answers it keeps for ten
+ *         minutes, and then the site reads its pages again. The API is asked at the address that
+ *         setListingWebhook.js saved, so that command comes before the load.
+ *
+ * Exit code 0: done. 1: nothing was written. 2: written, but the API or the site could not be told, so
+ * the pages still show what was there before; the last lines say what to do.
  *
  * What happens to rows that are there:
  *   posts, categories, authors, jobs, events   one with the same live address is replaced in place and
@@ -380,12 +387,31 @@ function sharedColumns() {
   }));
 }
 
+/** The API and then the site; the other way round the site would read the API's old answers again. → the exit code; never throws, the rows are saved by now. */
+async function tell(client, refresh, out) {
+  const { callHook } = require('../../utils/listingChanged');
+  const notTold = (who, why, first) => {
+    out(`NOT FINISHED: ${who} was not told (${why}). What was written stays, but the pages show what was there before.`);
+    out(`To do: ${first}, then run this command again with the word tell instead of write or undo.`);
+    return 2;
+  };
+  const hook = await client.query("select url, secret from public.internal_webhooks where name = 'listing_changed'").then((r) => r.rows[0], () => null);
+  if (!hook) return notTold('the API', 'the database has no address for it', 'run scripts/setListingWebhook.js');
+  const why = await callHook(hook, { table: 'content load', op: '' });
+  if (why) return notTold('the API', why, why === 'status 401' ? 'run scripts/setListingWebhook.js, the secret it saved is not the API\'s' : 'start the API again (if it runs, its address is wrong: scripts/setListingWebhook.js)');
+  out('The API forgot the public answers it kept.');
+  const told = await Promise.resolve().then(refresh).catch(() => null);
+  if (told?.status !== 200) return notTold('the site', told?.status ? `status ${told.status}` : told?.reason || told?.error || 'no answer', 'see that the site runs and that FRONTEND_REVALIDATE_URL and its secret are right');
+  out('The site was told to read its pages again.');
+  return 0;
+}
+
 const FLAGS = ['--target', '--approve', '--code', '--therapist', '--dir', '--therapists', '--list'];
 
 /** → the exit code. `storage` and `refresh` are given by a proof. */
 async function run({ argv, env, out, Client = require('pg').Client, library = PICTURES, storage = require('../../utils/storage'), refresh = () => require('../../utils/revalidate').revalidateTags([...require('../../utils/revalidate').TAGS]) }) {
   const [what, ...rest] = argv;
-  if (!['report', 'write', 'undo'].includes(what)) { out('Say report, write or undo (see the top of this file).'); return 1; }
+  if (!['report', 'write', 'undo', 'tell'].includes(what)) { out('Say report, write, undo or tell (see the top of this file).'); return 1; }
   const wrong = rest.find((a, i) => i % 2 === 0 && !FLAGS.includes(a));
   if (wrong !== undefined || rest.length % 2) { out(`unknown argument ${wrong ?? rest.at(-1)}`); return 1; }
   const target = targetOf(rest, env, ['DATABASE_URL']);
@@ -399,6 +425,7 @@ async function run({ argv, env, out, Client = require('pg').Client, library = PI
   const from = Date.now();
   try {
     await client.connect();
+    if (what === 'tell') return await tell(client, refresh, out);
     let problems;
     let kept = false;
     if (what === 'undo') problems = await undo(client, out);
@@ -416,11 +443,7 @@ async function run({ argv, env, out, Client = require('pg').Client, library = PI
     problems.forEach((p) => out(`PROBLEM ${p}`));
     out(`${problems.length ? `${problems.length} problem(s). Nothing was written.` : what === 'write' ? (kept ? 'Written.' : 'Nothing to write.') : ''} ${((Date.now() - from) / 1000).toFixed(1)} s`.trim());
     if (problems.length) return 1;
-    if (kept || what === 'undo') {
-      const told = await refresh();
-      out(told?.status === 200 ? 'The site was told to read its pages again.' : 'The site was NOT told: its pages keep what they read for up to an hour (FRONTEND_REVALIDATE_URL and its secret).');
-    }
-    return 0;
+    return kept || what === 'undo' ? await tell(client, refresh, out) : 0;
   } catch (err) {
     out(`Stopped, nothing written: ${err.message}`);
     return 1;

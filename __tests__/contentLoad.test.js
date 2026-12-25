@@ -18,6 +18,38 @@ const { withOwnAddresses, answersWithOwnAddresses } = require('../utils/imageUrl
 
 const SUPA = 'https://abcdefghijklmnopqrst.supabase.co/storage/v1/object';
 
+describe('tell: the API forgets first, then the site reads again', () => {
+  const HOOK = { url: 'http://api.test/made-up-path', secret: 'made-up-word' };
+  const realFetch = global.fetch;
+  afterEach(() => { global.fetch = realFetch; });
+  const go = async ({ rows = [HOOK], api = async () => ({ ok: true, status: 202 }), site = async () => ({ status: 200 }) } = {}) => {
+    const order = []; const said = [];
+    global.fetch = jest.fn(async (...a) => { order.push('api'); return api(...a); });
+    class Client { on() {} async connect() {} async end() {} async query() { if (rows instanceof Error) throw rows; return { rows }; } }
+    const code = await run({ argv: ['tell', '--target', 'local'], env: { KOOTT_ENV: 'local', DATABASE_URL: 'postgresql://u:p@127.0.0.1:55998/postgres' }, out: (l) => said.push(l), Client, storage: {}, refresh: () => { order.push('site'); return site(); } });
+    return { code, order, text: said.join('\n') };
+  };
+  it('both, in this order', async () => {
+    const { code, order } = await go();
+    expect([code, order]).toEqual([0, ['api', 'site']]);
+    expect(fetch.mock.calls[0]).toEqual([HOOK.url, expect.objectContaining({ method: 'POST', redirect: 'manual', headers: expect.objectContaining({ 'x-webhook-secret': HOOK.secret }) })]);
+  });
+  it.each([
+    ['no address in the database', { rows: [] }, [], /the API was not told .*run scripts\/setListingWebhook\.js/s],
+    ['the database does not answer', { rows: new Error(HOOK.secret) }, [], /the API was not told/],
+    ['the API refuses', { api: async () => ({ ok: false, status: 401 }) }, ['api'], /the API was not told \(status 401\).*run scripts\/setListingWebhook\.js/s],
+    ['the API does not answer', { api: async () => { throw new Error(`${HOOK.url} ${HOOK.secret}`); } }, ['api'], /the API was not told \(unreachable\).*start the API again/s],
+    ['the site refuses', { site: async () => ({ status: 401 }) }, ['api', 'site'], /the site was not told \(status 401\)/],
+    ['the site is not set', { site: async () => ({ skipped: true, reason: 'unset' }) }, ['api', 'site'], /the site was not told \(unset\)/],
+    ['telling the site throws', { site: () => { throw new Error(HOOK.secret); } }, ['api', 'site'], /the site was not told \(no answer\)/],
+  ])('%s: said, with exit code 2, and nothing given away', async (_, given, order, says) => {
+    const done = await go(given);
+    expect([done.code, done.order]).toEqual([2, order]);
+    expect(done.text).toMatch(says);
+    expect(done.text).not.toMatch(/made-up|nothing written/);
+  });
+});
+
 it('a change that JavaScript would round away is a change', async () => {
   const client = (content) => ({ query: async () => ({ rows: [{ id: 'e1', row: `{"id": "e1", "title": "Same", "content": ${content}}` }] }) });
   const between = async (a, b) => differences(await snapshot(client(a), ['event_pages']), await snapshot(client(b), ['event_pages']));
@@ -33,7 +65,7 @@ describe('before the first connection', () => {
   const go = async (argv, env) => { const said = []; Client.mockClear(); const code = await run({ argv, env, out: (l) => said.push(l), Client, storage: {} }).catch((e) => e.message); return { code, text: said.join('\n'), connected: Client.mock.calls.length }; };
 
   it.each([
-    ['no word', [], LOCAL, /Say report, write or undo/],
+    ['no word', [], LOCAL, /Say report, write, undo or tell/],
     ['no target', ['report'], LOCAL, /Name the target/],
     ['a target the settings do not name', ['write', '--target', 'staging', '--code', 'x'], LOCAL, /KOOTT_ENV is local/],
     ['local, but the database is elsewhere', ['report', '--target', 'local'], { ...LOCAL, DATABASE_URL: PRODUCTION.DATABASE_URL }, /not on this machine/],

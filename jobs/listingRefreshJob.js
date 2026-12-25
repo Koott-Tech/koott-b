@@ -14,8 +14,8 @@
  */
 const { supabaseAdmin } = require('../config/supabase');
 const { fetchAll } = require('../utils/fetchAll');
+const { callHook, HOOK_TIMEOUT_MS: TIMEOUT_MS } = require('../utils/listingChanged');
 
-const TIMEOUT_MS = 5000;
 /** Ids in one delete, so the request's address stays short. */
 const DELETE_CHUNK = 200;
 /** One waiting row says as much as a thousand, so old ones go. */
@@ -42,21 +42,6 @@ async function clear(ids) {
   }
 }
 
-async function call({ url, secret }, changes) {
-  try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-webhook-secret': secret },
-      body: JSON.stringify({ table: 'psychologists', op: `${changes} change(s)` }),
-      redirect: 'manual', // the secret goes to this address only
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    });
-    return res.ok ? null : `status ${res.status}`;
-  } catch (_) {
-    return 'unreachable';
-  }
-}
-
 async function runListingRefresh() {
   const rows = await waitingRows();
   if (!rows.length) return { idle: true };
@@ -66,7 +51,7 @@ async function runListingRefresh() {
   if (error) throw error;
   // Turned off (scripts/setListingWebhook.js --off) after the rows were written: nobody to tell.
   if (hook) {
-    const reason = await call(hook, rows.length);
+    const reason = await callHook(hook, { table: 'psychologists', op: `${rows.length} change(s)` });
     if (reason) {
       await clear(tooOld(rows));
       return { success: false, reason };

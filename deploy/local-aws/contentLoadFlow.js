@@ -4,7 +4,9 @@
  *
  *   node deploy/local-aws/contentLoadFlow.js          about two minutes
  *
- *   1  a database made by the migrations, empty: report, write, write again; numbers against the backup
+ *   1  a database made by the migrations, empty: report, write, write again; numbers against the backup.
+ *      The real API runs beside it and has the empty lists in its memory: right after the load it gives the
+ *      full ones, before the site is told; and what is said when the API or the site cannot be told
  *   2  a database that began as production's structure, with made-up rows in every shape: what the load
  *      respects, every other table compared row by row, the leftovers, undo to the last value
  *   3  the copy from the old database, as a subscription of Postgres: running, then stopped
@@ -19,14 +21,48 @@ const path = require('path');
 const { Client } = require('pg');
 const stack = require('./stack');
 const { ownRun } = require('./ownRun');
+const { processes, running } = require('./bookingFlow');
 const { productionRows, insertRows, id } = require('./productionRows');
 const { loadProduction } = require('../../scripts/production-upgrade/structure');
 
-const run1 = ownRun('koott-content-load', { plain: [55694, 55695] });
+const run1 = ownRun('koott-content-load', { plain: [55694, 55695], ports: { api: 55705, nowhere: 55706 } });
 const run2 = ownRun('koott-content-load-old', { plain: [55696, 55697] });
 const EMPTY = run1.plain;
 const UPGRADED = Object.assign(run2.plain, { production: true });
 const ROOT = path.join(__dirname, '..', '..');
+run1.atEnd(() => { for (const child of running) child.kill('SIGKILL'); });
+
+/** What the API keeps in its memory for ten minutes, and how many rows each answer has. */
+const LISTS = { posts: '/api/blogs?limit=100', categories: '/api/blogs/categories', authors: '/api/blogs/authors', therapists: '/api/public/psychologists' };
+const HOOK_SECRET = crypto.randomBytes(24).toString('hex');
+const HOOK = `http://127.0.0.1:${run1.ports.api}/api/internal/listing-changed`;
+
+/** koott-b itself (`node server.js`) on a database of this run; it can reach nothing else. */
+async function startApi(db) {
+  const secret = () => crypto.randomBytes(24).toString('hex');
+  const nowhere = `http://127.0.0.1:${run1.ports.nowhere}`;
+  const ports = [EMPTY.dbPort, EMPTY.restPort, run1.ports.api];
+  const settings = {
+    PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: run1.folder, TZ: 'UTC', NODE_ENV: 'production', KOOTT_ENV: 'local', LOG_LEVEL: 'info', LIVE_JOBS: 'off',
+    DATABASE_URL: db.DATABASE_URL, DATABASE_API_URL: db.DATABASE_API_URL, DATABASE_API_KEY: db.DATABASE_API_KEY, STORAGE_URL: nowhere, STORAGE_KEY: secret(), AUTH_URL: nowhere, AUTH_KEY: secret(),
+    JWT_SECRET: secret(), FRONTEND_URL: 'https://site.example.invalid', ALLOWED_ORIGINS: 'https://site.example.invalid', LISTING_WEBHOOK_SECRET: HOOK_SECRET,
+    RAZORPAY_TEST_KEY_ID: 'rzp_test_none', RAZORPAY_TEST_KEY_SECRET: secret(), RAZORPAY_TEST_WEBHOOK_SECRET: secret(), EMAILS_OFF: 'on', EMAIL_USER: 'koott@example.invalid', EMAIL_PASSWORD: 'none',
+    GOOGLE_CLIENT_ID: 'proof.apps.example.invalid', GOOGLE_CLIENT_SECRET: secret(), GOOGLE_REFRESH_TOKEN: secret(), GOOGLE_OAUTH_REDIRECT_URI: 'https://site.example.invalid/oauth', FLOW_PORTS: ports.join(','),
+  };
+  const api = await processes({ settings, ports, dir: run1.folder, guardLog: path.join(run1.folder, 'outside.log'), name: 'content-load' }).api(run1.ports.api);
+  await api.ready;
+  return api;
+}
+/** The first list in an answer, whatever its key. */
+const listIn = (v) => (Array.isArray(v) ? v : v && typeof v === 'object' ? Object.values(v).map(listIn).find(Boolean) : undefined);
+async function lists() {
+  const all = {};
+  for (const [what, at] of Object.entries(LISTS)) {
+    const res = await fetch(`http://127.0.0.1:${run1.ports.api}${at}`, { signal: AbortSignal.timeout(20000) });
+    all[what] = [res.status, listIn(await res.json())?.length, res.headers.get('x-cache')];
+  }
+  return all;
+}
 
 let failed = 0;
 const say = (ok, what, detail = '') => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${ok ? '' : `\n     ${typeof detail === 'string' ? detail : JSON.stringify(detail)}`}`); };
@@ -66,11 +102,12 @@ async function main() {
     let meanwhile = null; // done once, while a load holds its tables
     const storage = { look: async (bucket, key) => { looked += 1; if (meanwhile) { const now = meanwhile; meanwhile = null; await now(); } return gone.has(key) ? { data: null, error: { message: 'Object not found' } } : { data: { size: 1 }, error: null }; } };
     let told = 0;
+    let onTold = async () => ({ status: 200 }); // the site: it is told, and reads
     let library = PICTURES;
     const loader = (url) => async (...argv) => {
       const said = [];
       const from = Date.now();
-      const code = await run({ argv: [argv[0], '--target', 'local', '--list', listFile, ...argv.slice(1)], env: { KOOTT_ENV: 'local', NODE_ENV: 'development', DATABASE_URL: url }, out: (l) => said.push(l), storage, library, refresh: async () => { told += 1; return { status: 200 }; } });
+      const code = await run({ argv: [argv[0], '--target', 'local', '--list', listFile, ...argv.slice(1)], env: { KOOTT_ENV: 'local', NODE_ENV: 'development', DATABASE_URL: url }, out: (l) => said.push(l), storage, library, refresh: async () => { told += 1; return onTold(); } });
       const text = said.join('\n');
       return { code, text, ms: Date.now() - from, word: /write --code (\w+)/.exec(text)?.[1], problems: said.filter((l) => l.startsWith('PROBLEM')) };
     };
@@ -102,9 +139,37 @@ async function main() {
     say(elsewhere.code === 1 && elsewhere.problems.length === 1 && /would write in zz_elsewhere$/.test(elsewhere.problems[0]), '1: a write in a table that is not one of the load\'s stops it', elsewhere.problems);
     await a.query('drop function public.zz_elsewhere() cascade; drop table public.zz_elsewhere');
     say(!unlike(empty, await everything(a)).length, '1: and nothing was written', unlike(empty, await everything(a)));
+    const api = await startApi(one);
+    const noAddress = await loadA('tell');
+    say(noAddress.code === 2 && /no address for it/.test(noAddress.text) && /setListingWebhook\.js/.test(noAddress.text) && told === 0, '1: without the API\'s address in the database it says so, and the site is not told', noAddress.text);
+    await a.query("insert into public.internal_webhooks (name, url, secret) values ('listing_changed', $1, $2)", [HOOK, HOOK_SECRET]);
+    await lists();
+    const kept = await lists();
+    say(Object.values(kept).every(([status, n, from]) => status === 200 && n === 0 && from === 'HIT'), `1: the running API holds the lists from before: ${JSON.stringify(kept)}`, kept);
+    let atTold = null;
+    onTold = async () => { atTold = await lists(); return { status: 200 }; };
     const wrote = await loadA('write', '--code', first.word);
+    const atOnce = await lists();
+    say(atTold?.posts[1] === Math.min(bundle.posts.length, 100) && atTold.categories[1] === bundle.categories.length && atTold.authors[1] === bundle.members.length && atTold.therapists[1] === pages.length
+      && Object.entries(atOnce).every(([what, x]) => x[1] === atTold[what][1]), `1: when the site is told, the same API already gives the full lists: ${JSON.stringify(atTold)}`, { atTold, atOnce });
     say(wrote.code === 0 && /Written\./.test(wrote.text) && told === 1, `1: written in ${(wrote.ms / 1000).toFixed(1)} s (${looked} looks at the store so far), and the site was told once`, wrote.text);
     const full = await everything(a);
+    // The API or the site cannot be told: the rows stay, the command says what to do, and ends with 2.
+    onTold = async () => ({ status: 200 });
+    const hookTo = (url, secret) => a.query("update public.internal_webhooks set url = $1, secret = $2 where name = 'listing_changed'", [url, secret]);
+    await hookTo(HOOK, 'another-secret');
+    const refused = await loadA('tell');
+    await hookTo(`http://127.0.0.1:${run1.ports.nowhere}/made-up`, HOOK_SECRET);
+    const silentApi = await loadA('tell');
+    say([refused, silentApi].every((r) => r.code === 2 && /NOT FINISHED: the API/.test(r.text) && /setListingWebhook\.js/.test(r.text) && !/another-secret|made-up|internal\/|site was told/.test(r.text) && !r.text.includes(HOOK_SECRET)) && /status 401/.test(refused.text) && /start the API again/.test(silentApi.text) && told === 1, '1: an API that refuses or does not answer: said, what to do, exit code 2, no address or secret, and the site is not told', [refused.text, silentApi.text]);
+    await hookTo(HOOK, HOOK_SECRET);
+    onTold = async () => ({ error: 'unreachable' });
+    const siteDown = await loadA('tell');
+    onTold = async () => ({ status: 200 });
+    const finished = await loadA('tell');
+    say(siteDown.code === 2 && /NOT FINISHED: the site was not told \(unreachable\)/.test(siteDown.text) && finished.code === 0 && /The site was told/.test(finished.text), '1: the same for the site; then "tell" finishes it', [siteDown.text, finished.text]);
+    say(!api.text.includes(HOOK_SECRET), '1: the secret is not in the API\'s log');
+    told = 1;
     const links = bundle.posts.reduce((n, p) => n + new Set((p.categories || []).map((c) => c.slug).filter((s) => bundle.categories.some((c) => c.slug === s))).size, 0);
     const have = {
       posts: await count(a, 'public.blogs'), categories: await count(a, 'public.blog_categories'), authors: await count(a, 'public.blog_authors'), events: await count(a, 'public.event_pages'),
@@ -165,6 +230,7 @@ async function main() {
       await root.query(`insert into public.psychologists (${Object.keys(row).join(', ')}) values (${Object.keys(row).map((_, i) => `$${i + 1}`).join(', ')})`, Object.values(row));
       return row.id;
     };
+    await root.query("insert into public.internal_webhooks (name, url, secret) values ('listing_changed', $1, $2)", [HOOK, HOOK_SECRET]);
     const [filled, doubled, onlyBegins, ...others] = people.map((p) => p.slug);
     const staffText = await person(filled, { seo_title: 'Written by staff', cover_image_url: `${SUPA}/public/profile-pictures/a%20b.webp`, voice_intro_url: `${SUPA}/public/therapist-voice/staff/x.mp3` });
     const twins = [await person(doubled), await person(doubled)];
@@ -208,6 +274,7 @@ async function main() {
     await root.query('begin; set local session_replication_role = replica');
     await root.query("update public.psychologists set seo_description = null, updated_at = '2025-01-02 03:04:05+00' where id = $1", [staffText]);
     await root.query('commit');
+    await b.query('delete from public.listing_changes'); // the notices of those saves
     say(!unlike(before, await everything(b)).length, '2: (as before)', unlike(before, await everything(b)));
     // Staff at work: a save that is not finished stops the load; one that comes while it runs waits and stays.
     const staff = await open(two.DATABASE_URL.replace(/koott_owner:[^@]+/, `postgres:${two.DB_SUPERUSER_PASSWORD}`));
@@ -227,6 +294,7 @@ async function main() {
     await saved;
     say(beside2.code === 0 && beside2.word === sure.word && waited && (await b.query('select seo_title as s from public.psychologists where id = $1', [staffText])).rows[0].s === 'Saved meanwhile', '2: a save that comes while the load runs waits for its end, and then stays', [waited, beside2.text]);
     await silent("update public.psychologists set seo_title = 'Written by staff', updated_at = '2025-01-02 03:04:05+00' where id = $1", [staffText]);
+    await b.query('delete from public.listing_changes'); // the notices of those saves
     say(!unlike(before, await everything(b)).length, '2: (as before)', unlike(before, await everything(b)));
     const done = await loadB('write', '--code', sure.word, ...answers);
     say(done.code === 0 && /Written\./.test(done.text), `2: written in ${(done.ms / 1000).toFixed(1)} s`, done.text);
@@ -289,7 +357,9 @@ async function main() {
     say(!(await b.query("select 1 from pg_trigger where not tgisinternal and tgenabled = 'D' and tgrelid in ('public.event_pages'::regclass, 'public.psychologists'::regclass) and tgname <> 'copy_refuses_writes'")).rowCount, '4: and their triggers are on again');
     say((await loadB('undo')).text.includes('Nothing to put back'), '4: a second undo has nothing to do');
     const redo = await loadB('report', ...answers);
-    say((await loadB('write', '--code', redo.word, ...answers)).code === 0, '4: and the load can be done again');
+    await b.query("update public.internal_webhooks set url = $1 where name = 'listing_changed'", [`http://127.0.0.1:${run1.ports.nowhere}/made-up`]);
+    const alone = await loadB('write', '--code', redo.word, ...answers);
+    say(alone.code === 2 && /^Written\./m.test(alone.text) && /NOT FINISHED: the API/.test(alone.text), '4: and the load can be done again; with the API down it is written all the same, and ends with 2', alone.text);
     if (gate.length) say(await closed(), '3: load, undo and load again went through the closed tables, and left them closed');
 
     // ── 3: the copy ──
