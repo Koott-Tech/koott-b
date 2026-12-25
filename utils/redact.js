@@ -7,6 +7,7 @@
  * redactText(s)   email addresses, phone numbers, meeting links, Bearer tokens and JWTs in free text; an
  *                 address also as a web address writes it (name%40example.com).
  *                 The keys of a value are texts too: an address used as a field's name is hidden.
+ *                 And the row that Postgres repeats in an error: see hideRow.
  *
  * Sensitive keys (any case, camelCase or snake_case): passwords, tokens, secrets, API keys,
  * credentials, the authorization / cookie headers, OTP codes, phone / mobile / WhatsApp
@@ -130,7 +131,54 @@ function hideWrittenAt(run) {
   return out + open;
 }
 
-const replaceAll = (s) => s
+const ROW = 'Failing row contains (';
+const KEY = 'ey ('; // "Key (a, b)=(x, y) already exists." and "... conflicts with existing key (a, b)=(x, y)."
+const KEY_VALUES = ')=(';
+const KEY_NAMES_MAX = 1000; // characters of a list of columns
+// What stands behind the values of a key.
+const KEY_ENDS = [') already exists', ') is not present in table', ') is still referenced from table', ') is duplicated', ') conflicts with '];
+
+/**
+ * A database error can repeat the row it refused: "Failing row contains (1, Meera, ...)." and
+ * "Key (email)=(...) already exists.". The values go; the names of the columns and the rest stay.
+ * A value is a text somebody typed and may hold any sign, also `).`, so the last possible end
+ * counts and never the first; with no end (a text that was cut) all of it goes. No pattern and one
+ * way through the text: each place is looked for from where the last one was found.
+ */
+function hideRow(s, cutAt = -1) {
+  if (!s.includes(ROW) && !s.includes(KEY)) return s;
+  const last = (sign) => (cutAt < 0 ? s.lastIndexOf(sign) : -1);
+  const rowEnd = last(').');
+  const keyEnd = Math.max(...KEY_ENDS.map(last));
+  const stop = cutAt < 0 ? s.length : cutAt;
+  let out = '';
+  let done = 0;
+  let row = s.indexOf(ROW);
+  let key = s.indexOf(KEY);
+  let values = 0;
+  while (row >= 0 || key >= 0) {
+    const isRow = row >= 0 && (key < 0 || row < key);
+    let from;
+    if (isRow) {
+      from = row + ROW.length;
+      row = s.indexOf(ROW, from);
+    } else {
+      const names = key + KEY.length;
+      key = s.indexOf(KEY, names);
+      if (values >= 0 && values < names) values = s.indexOf(KEY_VALUES, names);
+      if (values < 0 || values - names > KEY_NAMES_MAX) continue;
+      from = values + KEY_VALUES.length;
+    }
+    // Behind the end of the values before, or hidden already.
+    if (from < done || from > stop || s.startsWith(`${REDACTED})`, from) || s.startsWith(`${REDACTED}[cut`, from)) continue;
+    const end = [isRow ? rowEnd : keyEnd, rowEnd].find((at) => at >= from) ?? stop;
+    out += s.slice(done, from) + REDACTED;
+    done = end;
+  }
+  return out + s.slice(done);
+}
+
+const replaceAll = (s, cutAt) => hideRow(s, cutAt)
   .replace(BEARER, (m, scheme) => `${scheme} ${REDACTED}`)
   .replace(JWT, (m, rest) => (rest ? REDACTED : m))
   .replace(EMAIL, (m, rest) => (rest ? REDACTED : m.includes('40') ? hideWrittenAt(m) : m))
@@ -139,7 +187,8 @@ const replaceAll = (s) => s
 
 function redactText(s, max = LIMITS.text) {
   if (typeof s !== 'string' || s === '') return s;
-  return replaceAll(cutText(s, max));
+  const text = cutText(s, max);
+  return replaceAll(text, text === s ? -1 : text.lastIndexOf('[cut: '));
 }
 
 function errorToObject(err) {
