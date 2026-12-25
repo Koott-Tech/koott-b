@@ -24,11 +24,11 @@ const SCRIPTS = [
  * releaseMetaQueue, clearAnalyticsData and backfill-package-groups write only with a flag.
  */
 const MAINTENANCE = [
-  'backfill-package-commissions', 'backfill-package-groups', 'backfill-session-commissions-from-july', 'clearAnalyticsData',
+  'backfill-package-commissions', 'backfill-package-groups', 'clearAnalyticsData',
   'createMarketingUser', 'fix-multi-session-package-types', 'releaseMetaQueue', 'seed-doctor-rates-thresiamma-akash', 'setListingWebhook',
 ];
 /** Guarded in their own way (this machine only, or --allow-production), or they write nothing. */
-const OTHERS = ['release-task', 'storage-private-buckets', 'storage-voice-bucket', 'migrate', 'closeKnownPasswords', 'bootstrap-database', 'check-package-types', 'check-migrations', 'check-production-commits', 'check-upload-limits', 'env-example', 'list-missing-prices', 'healthcheck', 'check-staff-list-gone', 'check-staff-list-saved', 'shown-therapists', 'count-odd-report-headings', 'count-packages-without-plan', 'count-old-calendar-entries', 'count-old-money', 'count-zero-prices', 'list-couple-rates', 'list-lost-rates'];
+const OTHERS = ['release-task', 'storage-private-buckets', 'storage-voice-bucket', 'migrate', 'closeKnownPasswords', 'bootstrap-database', 'check-package-types', 'check-migrations', 'check-production-commits', 'check-upload-limits', 'env-example', 'list-missing-prices', 'healthcheck', 'check-staff-list-gone', 'check-staff-list-saved', 'shown-therapists', 'count-odd-report-headings', 'count-packages-without-plan', 'count-old-calendar-entries', 'count-old-money', 'count-zero-prices', 'list-couple-rates', 'list-lost-rates', 'backfill-session-commissions-from-july'];
 
 let server;
 let address;
