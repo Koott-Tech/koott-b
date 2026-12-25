@@ -11,6 +11,6 @@
   "before": [
     "The 481 files are uploaded: scripts/wix-backup/import-files.js, and its check says that none is missing.",
     "The pages and posts of the old site are loaded before the new site opens, never after: scripts/wix-backup/new-load.js.",
-    "After that load, start the API again and only then tell the site to read again. Otherwise the blog, the sitemap and the therapist list stay empty."
+    "Before that load: scripts/setListingWebhook.js, so that the load can tell the running API and the site. The load ends with exit code 0. With 2 its last lines say what to do; until then the blog, the sitemap and the therapist list stay empty."
   ]
 }
