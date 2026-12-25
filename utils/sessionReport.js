@@ -39,12 +39,14 @@ function readReport(report) {
   // Old session notes put "--- Report ---" before the message.
   const parts = { message: visiblePart(text).replace(/^---\s*Report\s*---/, '').trim(), operations: '', opening: '', attachments: '' };
   const found = headingsIn(text);
+  // A heading that stands twice: both texts are kept. They are joined once, at the end: one by one,
+  // thousands of headings took 5 s in a report of 5 MB (story 5.9).
+  const texts = { operations: [], opening: [], attachments: [] };
   found.forEach((h, i) => {
-    const part = partOf(h[0]);
     const under = text.slice(h.index + h[0].length, found[i + 1]?.index).trim();
-    // A heading that stands twice: both texts are kept.
-    parts[part] = [parts[part], under].filter(Boolean).join(part === 'attachments' ? '\n' : '\n\n');
+    if (under) texts[partOf(h[0])].push(under);
   });
+  Object.keys(texts).forEach((part) => { parts[part] = texts[part].join(part === 'attachments' ? '\n' : '\n\n'); });
   return parts;
 }
 
@@ -54,7 +56,7 @@ const writeReport = ({ message, ...parts }) => [
 
 const linesOf = (text) => str(text).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
 // (?=.*$) looks once whether the rest is one line. Without it each `]:` of a long text with a line
-// separator (U+2028) in it read on to that separator: 0.9 s at 40,000 characters (story 5.9).
+// separator (U+2028, U+2029) or a lone \r in it read on to that sign: 0.9 s at 40,000 characters (story 5.9).
 const LINE = /^-\s*\[(?=.*$)(.*?)\]:\s*(\S.*)$/;
 const attachmentsOf = (parts) => linesOf(parts.attachments).map((l) => LINE.exec(l)).filter(Boolean)
   .map(([, filename, url]) => ({ filename, url: url.trim() }));
