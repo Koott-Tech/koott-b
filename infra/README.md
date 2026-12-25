@@ -1,0 +1,152 @@
+# Koott's set-up on AWS, as code
+
+Staging and production, written with AWS CDK in JavaScript (story 9.1). Nothing here has been created in AWS yet.
+A release never uses this folder: it only changes which version runs (`deploy/release/`). A change of the set-up is made by a person, with their own sign-in.
+
+## Check it
+
+```
+cd infra
+npm ci          # once
+npm run check   # about 15 seconds; no network, no sign-in, no account number
+```
+
+It builds both environments in every position of their settings, holds the finished templates against lists of what is allowed (`checks/lists.js`, `checks/rights.js`), against the values that must stand in them (`checks/expected.js`, written by hand: whoever changes a value in `lib` changes it there too) and against the rules (`checks/rules.js`), opens every door on purpose to see that its rule notices (`checks/openings.js`), and runs Amazon's own list of good practice. Warnings that are accepted stand in `checks/accepted.js`, each with its reason.
+
+What is not on a list is an error. So a new kind of part, a new right of a role or a new output is added in `lib/` **and** in the list, and whoever adds it says with that that it opens nothing.
+
+Only the program `cdk` itself looks for a sign-in. The check takes that away from it. **Any other `cdk` command does not**: it uses the sign-in of whoever starts it.
+
+## Where things are
+
+| File | What |
+|---|---|
+| `settings/staging.json`, `settings/production.json` | everything the two may differ in; what each value means is in `settings/index.js` |
+| `lib/parts.js` | the names, the doors, what each task may do, the alarms |
+| `lib/<stack>.js` | one file for each stack |
+| `cost/README.md` | what it costs a month; after a change: `npm run --silent cost > cost/README.md` |
+
+| Stack | Holds |
+|---|---|
+| `koott-account` | once for both: the image stores, GitHub as a sign-in, the budget of the whole account |
+| `koott-<env>-network` | the network and who may speak to whom |
+| `koott-<env>-data` | the database, the files, the key of the secrets. Stays when the stack goes |
+| `koott-<env>-services` | the site, the API, the jobs, PostgREST, the one-off task, the load balancer |
+| `koott-<env>-limit` | the flood limit, in us-east-1; only with `floodLimit` |
+| `koott-<env>-front` | CloudFront |
+| `koott-<env>-front-log` | its log, in us-east-1: AWS takes it nowhere else |
+| `koott-<env>-watch` | the alarms and the budget; with `databaseCopy` also the look at the copy every 5 minutes |
+| `koott-<env>-access` | the two roles of a release, and the right to read the reports of the file copy, attached to nobody |
+
+The names of the parts in the code are their identity. A renamed part is replaced: a database with a new name is an empty database.
+
+## What a person gives when deploying
+
+Never written into this folder: the repository is public. Given as `--parameters <stack>:<name>=<value>`; AWS remembers them for the next time.
+
+| Value | Stack | What, and where to find it |
+|---|---|---|
+| `AccountDollars` | account | what the whole account may cost a month before the warnings come |
+| `AlarmEmail` | account, watch | where alarms and budget warnings go. AWS sends a mail first that has to be confirmed |
+| `CloudFrontList` | network | the id of Amazon's list `com.amazonaws.global.cloudfront.origin-facing` in Mumbai: console, VPC, Managed prefix lists |
+| `WhatsAppNumber` | services | AWS's id of the sending number, without `phone-number-id-`. Left out: nobody may send |
+| `DatabaseReady` | services | `yes` once the new database has its logins (step 7). Left out: `no`, and the database API stays off |
+| `BalancerCertificate` | services | certificate in Mumbai for the addresses of the site and the API; only with `namesOn` |
+| `FrontCertificate` | front | certificate in us-east-1 for all addresses, also the ones that lead on; only with `namesOn` |
+| `FrontLimit` | front | the output `LimitArn` of the stack limit; only with `floodLimit` |
+| `SiteFrontId`, `ApiFrontId` | front-log | the outputs `SiteId` and `ApiId` of the stack front |
+| `BudgetDollars` | watch | what this environment may cost a month before the warnings come |
+| `RepositoryId` | access | GitHub's number of koott-b, so that another repository of the same name gets nothing: `https://api.github.com/repos/Koott-Tech/koott-b`, the first `id` |
+
+## Setting it up, by hand and in this order
+
+None of this has been done, and none of it is part of the check. `cdk` stands for `npx cdk … -c environment=staging`. Look at `cdk diff` before every deploy.
+
+1. `cdk bootstrap` for Mumbai and for us-east-1. It makes wide roles for the person who deploys. No role in this folder can take them on.
+2. In Parameter Store, three plain texts with the value `none`: `/koott/<env>/running/api`, `…/jobs`, `…/site`. Each release writes its version over them. The set-up reads them, so a change here leaves what runs alone.
+3. Deploy `koott-account`, `koott-<env>-network`, `koott-<env>-data`, and then `koott-<env>-services` without `DatabaseReady`.
+4. Deploy the stack limit if `floodLimit` is on, then front, front-log and access.
+5. Store the settings (`deploy/release/` names what is missing). **Every secret as SecureString with the key `alias/koott-<env>`**, never with Amazon's own key. The outputs of the stacks hold the addresses:
+   - `/koott/<env>/api/`: `DATABASE_API_URL` is the output `DatabaseApi`, `S3_PRIVATE_BUCKET` and `S3_PUBLIC_BUCKET` are outputs of data
+   - `/koott/<env>/rest/`: `PGRST_DB_URI` and `PGRST_JWT_SECRET`
+   - `/koott/<env>/site/`: `SITE_CALL_SECRET`, `CONTACT_RELAY_SECRET`, `REVALIDATE_SECRET`
+6. Put a first image of koott-b into its store.
+7. Make the new database, with `scripts/bootstrap-database.js` as a one-off task in the subnet `OneOffSubnet` and the group `OneOffGroup`. It needs the admin's password, which AWS made and keeps in Secrets Manager. **Never give it as an override of the container's settings, and never write it into a task definition**: both stay readable in AWS for whoever may look at tasks, and in the account's history. Instead:
+   1. Store the address with the password in it as a SecureString, `/koott/<env>/bootstrap/DATABASE_URL`, with the key `alias/koott-<env>`. Not under `/api`, `/site`, `/rest`, `/task` or `/release`: a release or an app would read it there.
+   2. Make a temporary role that ECS starts the task with. It may read this one parameter, open it with that key, fetch koott-b's image and write the log of the one-off task, and nothing else.
+   3. Register a task definition of its own, `koott-<env>-bootstrap`, that names the parameter under `secrets` (`valueFrom`) and starts with that role. Not in the family of the one-off task: a release takes its newest version from there.
+   4. Run it once. Then delete the parameter, the task definition and the role, and have Secrets Manager change the admin's password at once.
+   5. Deploy services again with `DatabaseReady=yes`.
+8. Deploy watch. Confirm the mail for the alarms.
+9. Billing console, Cost allocation tags: switch on `koott:environment`. **Without it the budget of each environment sees nothing and never warns.** It can take a day to appear. Figures of a budget are hours late, and a budget warns: it does not stop spending.
+10. GitHub, koott-b, Settings, Environments: `staging`, `production`, `staging-prepare` and `production-prepare`, each for the branch `hari-dev` only. **Protect the branch `hari-dev` itself**: a change only by a pull request with a required review, no force push, for administrators too. The two roles trust the workflow as it stands on that branch, so whoever can write there without a review can change what a release does. For `staging` and `production` also: a required reviewer, "Prevent self-review" on, and "Allow administrators to bypass" off.
+11. Last: the variable `RELEASES_SET_UP` with the value `staging`, later `staging production`. Before it, the release does nothing. A release is started on the branch `hari-dev`; from another one AWS refuses it.
+
+## Settings that need more than a deploy
+
+- **`namesOn`**: needs both certificates. The load balancer changes first and CloudFront after it, so for some minutes nothing answers. Do it before real clients are there. The doors of both positions have groups of their own, because Amazon's list of CloudFront fits into a group only once; so it works in both directions without asking AWS for more.
+- **`databaseCopyWayOut`**: AWS gives a running database its IPv6 address, and refuses it for a new one. So deploy with it off, and switch it on when the database is there. The database may stop for a short time.
+- **`databaseCopy`**, while the copy of story 2.1 runs: every 5 minutes AWS starts `copy.js status` as a one-off task, always with the image that was released last. Two alarms: `copy-behind` (5 minutes behind, or three looks said nothing, also because they did not start) and `copy-act-now` (exit code 4: the old database holds too much for the copy). Switch it on once `copy.js status` says HEALTHY, and after a first release: while the copy still catches up it writes no line, and the silence would ring. Off before `copy.js open`. It needs:
+  - `OLD_DATABASE_URL` stored under `/koott/<env>/task/`: the address of Supabase's **session pooler**, port 5432 (not 6543). It answers over IPv4, and the tasks have no IPv6. Only the one-off task reads that place, never the API, the jobs or the site.
+  - `COPY_LOGIN_URL` in the same place: Supabase's **direct** address. The new database itself uses it, for its subscription. That address has only IPv6, so it needs `databaseCopyWayOut`.
+  - **to try first, on staging**: whether an RDS server gets out over IPv6 for a subscription at all. If not, Supabase's paid IPv4 add-on is the way, and buying it is the user's decision.
+  - the line `copy.behind` (below). koott-b does not write it yet. Without it the alarm `copy-behind` rings all the time.
+  - in production: a step of the user's. Nobody else switches it on there.
+  - a release after each deploy that changes the one-off task. Such a deploy makes a new version of the task without a released image, and every look fails until the next release. For the same reason a release names the version of the set-up on its page, and refuses when it changed after that.
+  - in production the command carries `--allow-production`, which koott-b otherwise leaves to the user alone. `status` changes nothing.
+- **`filesInBoth`**: on as long as koott-b runs with `STORAGE_MODE=both`, because only then the jobs count the files that wait for repair. A switch of its own: the files are copied (`fileCopy`) before that mode begins, and the mode goes on after the copy is done. One switch for both would ring for nothing, or not at all.
+- **`fileCopy`**, for the weeks of the move: the one-off task may read and write (never delete) both buckets.
+
+## The reports of the file copy
+
+`scripts/file-copy` writes them into the private bucket under `file-copy-reports/` (the one place is `REPORTS` in `lib/parts.js`; the last word on the name is koott-b's). They hold names of clients' files. The API, the jobs and the site are shut out of that folder by name, whatever else they may do.
+
+- To read them, a person needs the policy `koott-<env>-read-reports`. The set-up attaches it to nobody. The owner of the AWS account attaches it to the person's own sign-in (IAM, Policies, Attach), and takes it away after the switch.
+- After the switch the owner of the account deletes the folder's files. The bucket keeps deleted ones for 30 more days, and then they are gone.
+
+## Telling the API and the site to read again
+
+The content load (`scripts/wix-backup/new-load.js`) and the listing refresh of the jobs call the API and the site from outside, over CloudFront, like everybody else. No door inside the network is needed, and CloudFront passes these calls on without keeping anything. Give them the public addresses, with `https://`:
+
+- the API: `node scripts/setListingWebhook.js` saves `https://<address of the API>/api/internal/listing-changed`
+- the site: `FRONTEND_REVALIDATE_URL` is `https://<address of the site>/api/revalidate`
+
+While `namesOn` is off, these are the outputs `ApiAddress` and `SiteAddress` of the stack front. They must be the ones in `SITE_ADDRESSES`. An address inside the network does not work: the site answers it with 404. The load looks at the stored pictures too, so on AWS it needs `fileCopy` on.
+
+## Alarms that count lines of koott-b
+
+- `copy-behind` counts the lines `{"event":"copy.behind","seconds":<number>}` that `copy.js status` is to write into the log of the one-off task. It does **not write it yet**: that has to be in koott-b, and released, before `databaseCopy` goes on. Only with `databaseCopy`.
+- `files-to-repair` counts `{"event":"files.waiting","count":<number>}` in the log of the jobs, also when the number is 0. Only with `filesInBoth`.
+
+If koott-b does not write such a line yet when the setting goes on, the alarm rings: silence counts as a problem.
+
+## The certificate of the database
+
+RDS shows a certificate that Amazon signed itself. Neither image knows Amazon's as a signer yet, so nobody checks today that it is really our database that answers.
+
+- **koott-b**: its Postgres library takes `sslmode=require` as "check it", so without Amazon's certificate every connection to RDS **fails**. Its image needs the file `certs/rds-global-bundle.pem` (Amazon's public list, `https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem`), the line `!certs/rds-global-bundle.pem` in `.dockerignore`, and the end of `DATABASE_URL` is `?sslmode=verify-full&sslrootcert=/app/certs/rds-global-bundle.pem`. The same for the bootstrap of step 7.
+- **PostgREST** (open): `sslmode=require` encrypts, and does not check who answers. `verify-full` needs the same file inside its container, and its image is somebody else's, without a shell. The smallest way that downloads nothing here: once koott-b's image has the file, a first small container of that image copies it into a folder that both share, and PostgREST starts after it. That ties PostgREST to a version of koott-b's image, which a release does not touch. Until this is decided: `PGRST_DB_URI` with `sslmode=require`. The way is inside our own network, and only three parts reach the database.
+
+## Accepted, or to decide
+
+- **Inside the network the traffic is plain HTTP**: from the load balancer to the site and the API, from the site to the API, and from the API, the jobs and the one-off tasks to PostgREST, with the key of the database API in it. Also with `namesOn`, which encrypts the way from the visitor to the load balancer. AWS keeps one customer's network apart from another's, and only the listed parts may speak to each other. Encrypting it too needs certificates in every container.
+- **An error of the database can still name one value.** Its log gets no row, no statement and no parameters. But Postgres writes the first line of an error, and some of those quote what was wrong: `invalid input syntax for type integer: "…"`. RDS keeps that log 3 days.
+- **The flood limit counts Google too.** With `floodLimit` on, Google's crawler is counted like anybody and can be blocked, which hurts the search ranking. Start the rule as Count, or exempt verified crawlers, before blocking. The set-up has only the blocking form today, so this is to be built before `floodLimit` goes on.
+
+## What the check cannot know
+
+Only a real account shows these. Each has to be tried on staging first.
+
+- That AWS takes the templates at all: every value, every right that a deploy needs, the account's own limits (Amazon's list of CloudFront counts as 55 rules and a group holds 60; five groups at one load balancer, and it has four).
+- That CloudFront throws away a visitor's own `CloudFront-Viewer-Country` and `CloudFront-Viewer-City`, and keeps nothing it should not. The check plays CloudFront after AWS's description.
+- That RDS for PostgreSQL 17 lets `max_slot_wal_keep_size`, `log_error_verbosity`, `log_min_error_statement` and the two `log_parameter_max_length` be changed. Amazon's pages name `log_statement` and `log_min_duration_statement` as changeable; for the others they do not say it. If one is refused, the deploy of data stops: do not go on without it. Then try with made-up answers that no row, statement or value of a refused insert reaches the log.
+- That ECS names our account (`aws:SourceAccount`) when it takes on the role a task **works** with, as Amazon describes. The roles that **start** a task do not ask for it, because Amazon does not describe it there.
+- That an RDS server gets out over IPv6 for a subscription (see `databaseCopy`).
+- That S3 refuses the prepare role a record that is there already, and a write without `If-None-Match`.
+- That the schedule starts the newest version of the one-off task, and that exit code 4 rings.
+- That a role from `scripts/bootstrap-database.js` gets past row security without a superuser.
+- That S3 refuses a private file without a link, with a changed link and with an old one.
+- That a large upload that waits 60 seconds gets through, and that koott-b sees the visitor's real address behind two proxies.
+- That GitHub's sign-in is refused for another branch, a pull request and another workflow.
+- That the API, the jobs and the site get no report of the file copy, and that a person with the policy gets them.
+- That each alarm rings, and that an AWS event without a receiver is counted (`release-went-back`).

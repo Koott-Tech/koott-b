@@ -1,0 +1,48 @@
+{
+  "region": "ap-south-1",
+  "zones": [
+    "ap-south-1a",
+    "ap-south-1b"
+  ],
+  "network": "10.20.0.0/16",
+  "siteNames": [],
+  "apiNames": [],
+  "leadNames": {},
+  "mediaName": "",
+  "namesOn": false,
+  "site": {
+    "cpu": 512,
+    "memory": 1024
+  },
+  "api": {
+    "cpu": 512,
+    "memory": 1024
+  },
+  "jobs": {
+    "cpu": 256,
+    "memory": 512
+  },
+  "rest": {
+    "cpu": 256,
+    "memory": 512
+  },
+  "task": {
+    "cpu": 256,
+    "memory": 512
+  },
+  "database": "t4g.micro",
+  "databaseGb": 20,
+  "databaseUpToGb": 50,
+  "stoppedCopyGb": 5,
+  "standby": false,
+  "backupDays": 3,
+  "versionDays": 30,
+  "logDays": 7,
+  "wayOut": "public address",
+  "databaseCopyWayOut": false,
+  "fileCopy": false,
+  "filesInBoth": false,
+  "databaseCopy": false,
+  "floodLimit": 0,
+  "canSleep": true
+}

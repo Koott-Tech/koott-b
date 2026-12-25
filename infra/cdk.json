@@ -1,0 +1,8 @@
+{
+  "app": "node app.js",
+  "output": "cdk.out",
+  "versionReporting": false,
+  "pathMetadata": false,
+  "assetMetadata": false,
+  "notices": false
+}

@@ -1,0 +1,57 @@
+{
+  "region": "ap-south-1",
+  "zones": [
+    "ap-south-1a",
+    "ap-south-1b"
+  ],
+  "network": "10.30.0.0/16",
+  "siteNames": [
+    "www.koott.in",
+    "mykoott.com"
+  ],
+  "apiNames": [
+    "api.koott.in",
+    "api.mykoott.com"
+  ],
+  "leadNames": {
+    "koott.in": "www.koott.in",
+    "www.mykoott.com": "mykoott.com"
+  },
+  "mediaName": "media.koott.in",
+  "namesOn": false,
+  "site": {
+    "cpu": 512,
+    "memory": 1024
+  },
+  "api": {
+    "cpu": 512,
+    "memory": 1024
+  },
+  "jobs": {
+    "cpu": 256,
+    "memory": 512
+  },
+  "rest": {
+    "cpu": 256,
+    "memory": 512
+  },
+  "task": {
+    "cpu": 256,
+    "memory": 512
+  },
+  "database": "t4g.small",
+  "databaseGb": 20,
+  "databaseUpToGb": 100,
+  "stoppedCopyGb": 5,
+  "standby": false,
+  "backupDays": 14,
+  "versionDays": 30,
+  "logDays": 30,
+  "wayOut": "public address",
+  "databaseCopyWayOut": false,
+  "fileCopy": false,
+  "filesInBoth": false,
+  "databaseCopy": false,
+  "floodLimit": 0,
+  "canSleep": false
+}

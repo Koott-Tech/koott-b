@@ -1,0 +1,100 @@
+/** The checks of the AWS set-up (story 9.1): every door is opened on purpose, and its rule must notice. */
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { ENVIRONMENTS, check, settingsOf } = require('../infra/settings');
+const { look } = require('../infra/checks/rules');
+const { whileChanging } = require('../infra/checks/changing');
+const { DOORS, namesOf } = require('../infra/lib/parts');
+const release = require('../deploy/release/names');
+const { world } = require('./support/infraWorld.cjs');
+const openings = require('../infra/checks/openings');
+
+const said = (t, s) => look(t, s, namesOf(s.environment)).map((p) => `${p.rule}: ${p.at} ${p.why}`);
+
+describe.each(ENVIRONMENTS)('%s', (environment) => {
+  const settings = settingsOf(environment);
+  it('a set-up that holds everything passes', () => expect(said(world(settings), settings)).toEqual([]));
+
+  it.each(openings.filter((o) => o.when(settings)).map((o) => [o.what, o]))('notices: %s', (_, { open, rule, sees }) => {
+    const t = world(settings);
+    open(t, settings);
+    const found = look(t, settings, namesOf(environment));
+    expect(found.filter((p) => p.rule === rule && sees.test(`${p.at} ${p.why}`)).map((p) => p.why)).not.toEqual([]);
+  });
+});
+
+describe.each([['floodLimit', 1000], ['fileCopy', true], ['filesInBoth', true], ['databaseCopy', true]])('openings that need the setting %s', (name, value) => {
+  const settings = { ...settingsOf('production'), [name]: value };
+  it.each(openings.filter((o) => o.when(settings) && !o.when(settingsOf('production'))).map((o) => [o.what, o]))('notices: %s', (_, { open, rule, sees }) => {
+    const t = world(settings);
+    open(t, settings);
+    expect(look(t, settings, namesOf('production')).filter((p) => p.rule === rule && sees.test(`${p.at} ${p.why}`))).not.toEqual([]);
+  });
+});
+
+describe('every choice of the settings passes too', () => {
+  it.each([['web addresses on', { namesOn: true }], ['a standby database', { standby: true }], ['a NAT gateway', { wayOut: 'NAT gateway' }], ['a way out for the copy', { databaseCopyWayOut: true }], ['a flood limit', { floodLimit: 1000 }], ['the copy of the files', { fileCopy: true }], ['files in both stores', { filesInBoth: true }], ['the look at the database copy', { databaseCopy: true }]])('%s', (_, more) => {
+    const s = { ...settingsOf('production'), ...more };
+    expect(said(world(s), s)).toEqual([]);
+    expect(said(world(settingsOf('production')), s)).not.toEqual([]);
+  });
+});
+
+describe('the settings files', () => {
+  const values = (environment) => { const { environment: _, ...v } = settingsOf(environment); return v; };
+  it('both environments have the same settings', () => expect(Object.keys(values('staging')).sort()).toEqual(Object.keys(values('production')).sort()));
+  it.each([
+    ['a missing value', (v) => { delete v.standby; }, 'standby is missing'],
+    ['an unknown one', (v) => { v.stanby = true; }, 'stanby is not a setting'],
+    ['too little memory for the API', (v) => { v.api = { cpu: 256, memory: 512 }; }, /^api needs 1024 MB/],
+    ['a size Fargate has not', (v) => { v.jobs = { cpu: 256, memory: 4096 }; }, /^jobs Fargate has no size/],
+    ['an address given twice', (v) => { v.mediaName = 'www.koott.in'; }, 'an address stands in two places'],
+    ['an address of the site without one of the API', (v) => { v.apiNames = ['api.koott.in']; }, /one address for each/],
+    ['a copy that may fill the whole storage', (v) => { v.stoppedCopyGb = 20; }, /stoppedCopyGb must be less/],
+    ['production that may sleep', (v) => { v.canSleep = true; }, /canSleep must be false/],
+    ['production with few backups', (v) => { v.backupDays = 7; }, /14 or more/],
+  ])('%s stops the build and is named', (_, change, why) => {
+    const v = structuredClone(values('production'));
+    change(v);
+    expect(check('production', v)).toEqual(expect.arrayContaining([typeof why === 'string' ? why : expect.stringMatching(why)]));
+  });
+  it('says everything that is wrong at once, and knows no third environment', () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'koott-infra-'));
+    try {
+      fs.writeFileSync(path.join(folder, 'staging.json'), '{"zones":["ap-south-1a","ap-south-1a"],"extra":1}');
+      expect(() => settingsOf('staging', folder)).toThrow(/region is missing[\s\S]*zones must name two[\s\S]*extra is not a setting/);
+    } finally { fs.rmSync(folder, { recursive: true }); }
+    expect(() => settingsOf('demo')).toThrow(/no settings for "demo"/);
+  });
+});
+
+it('uses the names that a release uses', () => expect(namesOf('staging')).toMatchObject(release.aws('staging')));
+it('no door names an address range, and only the front comes from outside', () => {
+  expect(DOORS.filter(([from]) => from === 'cloudfront').map(([, to]) => to)).toEqual(['balancer']);
+  expect(DOORS.filter(([, to]) => to === 'database').map(([from]) => from).sort()).toEqual(['jobs', 'rest', 'task']);
+});
+it('a group that would hold the list of CloudFront twice while a setting changes is noticed', () => {
+  const door = (id, group, FromPort) => ({ 'koott-staging-network': { Resources: { Old: { Type: 'AWS::EC2::SecurityGroup' }, New: { Type: 'AWS::EC2::SecurityGroup' }, [id]: { Type: 'AWS::EC2::SecurityGroupIngress', Properties: { GroupId: { 'Fn::GetAtt': [group, 'GroupId'] }, SourcePrefixListId: { Ref: 'CloudFrontList' }, FromPort } } } } });
+  const [plain, sameGroup, ownGroup] = [door('Door', 'Old', 80), door('Door', 'Old', 443), door('Door2', 'New', 443)];
+  for (const [a, b] of [[plain, sameGroup], [sameGroup, plain]]) expect(whileChanging(a, b)).toEqual([expect.stringContaining('koott-staging-network/Old holds the list of CloudFront twice')]);
+  for (const [a, b] of [[plain, ownGroup], [ownGroup, plain], [plain, plain]]) expect(whileChanging(a, b)).toEqual([]);
+});
+it('nothing private stands in the folder', () => {
+  const files = fs.readdirSync(path.join(__dirname, '../infra'), { recursive: true, withFileTypes: true }).filter((f) => f.isFile() && !/node_modules|cdk\.out/.test(f.parentPath) && f.name !== 'package-lock.json');
+  for (const f of files) {
+    const text = fs.readFileSync(path.join(f.parentPath, f.name), 'utf8');
+    expect([f.name, /(?<![\w-])\d{12}(?![\w-])/.exec(text)?.[0], /AKIA[0-9A-Z]{16}/.exec(text)?.[0], /\b[\w.+-]+@[\w-]+\.(com|in|org|net)\b/i.exec(text)?.[0]]).toEqual([f.name, undefined, undefined, undefined]);
+  }
+});
+
+describe('the cost table', () => {
+  const { choices, lines, table, total } = require('../infra/cost/table');
+  const production = settingsOf('production');
+  it('the page in the folder is the one the settings give', () => expect(fs.readFileSync(path.join(__dirname, '../infra/cost/README.md'), 'utf8')).toBe(`${table()}\n`));
+  it('a bigger server and a standby change it', () => {
+    expect(total(lines({ ...production, database: 't4g.medium' })) - total(lines(production))).toBeCloseTo(730 * 0.042, 2);
+    expect(choices(production)[0][1]).toBeCloseTo(730 * 0.042 + 20 * 0.131, 2);
+  });
+  it('an unknown server has no price, and that stops it', () => expect(() => lines({ ...production, database: 't4g.large' })).toThrow('There is no price for t4g.large'));
+});
