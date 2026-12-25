@@ -104,11 +104,23 @@ still needs the reviewer for the second role.
 GitHub offers required reviewers on the smaller plans only while the repository is public. If koott-b
 becomes private, the next run notices that nobody is asked, and stops.
 
+### Changing the AWS set-up beside releases
+
+Going back starts the definition that ran before, with today's settings, role and log group. So:
+
+- Remove a stored setting only after the release that no longer needs it is good. Otherwise the old version
+  comes back without it.
+- Take a role or a log group out of the set-up one release after the last version that used it.
+- Never run a deploy of the set-up and a release at the same time. A set-up that fails and is undone can leave
+  the release's label on a definition that was withdrawn.
+
 ### What the first run on staging has to show
 
 Nothing here ever spoke to AWS or ran on GitHub. The tests answer in their place.
 
 - The words and forms of AWS's answers, and that the two roles are enough and no more.
+- Whether AWS still shows a definition that is inactive: its guide and its API page contradict each other. Going
+  back reads the one that ran before.
 - The limits in `targets/aws.js`: how long a container needs to stop and to become healthy. Until that
   is measured, "back within 5 minutes" holds for the Mac only.
 - That GitHub waits for the reviewer, and that `github.js` reads who it was.
