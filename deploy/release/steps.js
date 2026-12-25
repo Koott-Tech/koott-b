@@ -97,19 +97,22 @@ function createSteps({ target, records, turn, say, now = Date.now, sleep = sleep
     await until(async () => !(await target.running(app)), limits.stop, `${NAMES[app]} did not end`);
   }
 
+  /** With which definition it runs in the end: who goes back to this release one day takes the same again. */
+  const runsAs = (r, app, found) => { if (found.definition) r.definitions = { ...r.definitions, [app]: found.definition }; };
   const isFrom = (found, label) => Boolean(found && found.alive && found.release === label);
 
-  async function launch(r, app, images, label, healthyMs = limits.healthy) {
+  /** `from`: { api, jobs, site }, the definitions they are made of. On AWS only. */
+  async function launch(r, app, images, label, from, healthyMs = limits.healthy) {
     if (!isFrom(await target.running(app), label)) {
       await halt(app); // also what is left of a start that was cut off
       // A site that starts while no API answers shows errors on its price and therapist pages.
       if (app === 'site') await until(() => target.healthy('api'), healthyMs, 'the site was not started: the API did not answer');
-      await change(() => target.start(app, imageOf(images, app), label));
+      await change(() => target.start(app, imageOf(images, app), label, from?.[app]));
     }
-    await until(() => isUp(app, images, label), healthyMs, `${NAMES[app]} did not become healthy`);
+    runsAs(r, app, await until(() => isUp(app, images, label), healthyMs, `${NAMES[app]} did not become healthy`));
   }
 
-  /** Healthy, the image that was built, and it names its commit. A process that ended is not waited for. */
+  /** What runs, when it is healthy, the image that was built, and names its commit; else false. A process that ended is not waited for. */
   async function isUp(app, images, label) {
     const found = await target.running(app);
     const image = imageOf(images, app);
@@ -117,27 +120,27 @@ function createSteps({ target, records, turn, say, now = Date.now, sleep = sleep
     if (!found.alive) throw new Error(`${NAMES[app]} stopped by itself${found.said ? ` (${found.said})` : ''}`);
     if (found.id !== image.id || found.release !== label) throw new Error(`${NAMES[app]} is not the image of this release`);
     if (!(await target.healthy(app))) return false;
-    if (app === 'jobs') return true;
+    if (app === 'jobs') return found;
     const { status, text } = await target.ask(app, '/health');
     if (status !== 200) return false;
     let commit;
     try { commit = JSON.parse(text).commit; } catch (_) { /* said below */ }
     if (commit !== image.commit.slice(0, 7)) throw new Error(`${NAMES[app]} names the commit ${String(commit).slice(0, 12)} and not ${image.commit.slice(0, 7)}`);
-    return true;
+    return found;
   }
 
   async function database(r) {
-    const done = await change(() => target.task(r.images.api, ['node', 'scripts/migrate.js', ...(target.environment === 'production' ? ['--allow-production'] : [])], { ms: limits.database }));
+    const done = await change(() => target.task(r.images.api, ['node', 'scripts/migrate.js', ...(target.environment === 'production' ? ['--allow-production'] : [])], { ms: limits.database, from: r.madeFrom?.task }));
     if (done.code !== 0) throw new Error(`the database changes did not go in: ${failedChange(done)}`);
     if (!r.ask) return;
-    const loaded = await change(() => target.task(r.images.api, ['node', 'scripts/release-task.js', 'knows', r.ask], { ms: 2 * 60 * SECOND }));
+    const loaded = await change(() => target.task(r.images.api, ['node', 'scripts/release-task.js', 'knows', r.ask], { ms: 2 * 60 * SECOND, from: r.madeFrom?.task }));
     if (loaded.code !== 0) throw new Error(loaded.why || loaded.out.trim().split('\n').at(-1));
   }
 
   /** The home page lists therapists, the posts are listed, and no log keeps Google's one-time code. */
   async function pages(r) {
     if (r.kind === 'release') {
-      const told = await change(() => target.task(r.images.api, ['node', 'scripts/release-task.js', 'refresh'], { ms: 60 * SECOND }));
+      const told = await change(() => target.task(r.images.api, ['node', 'scripts/release-task.js', 'refresh'], { ms: 60 * SECOND, from: r.madeFrom?.task }));
       if (told.code !== 0) throw new Error(told.why || told.out.trim().split('\n').at(-1));
     }
     const lists = async (path, slugs, base) => { const { status, text } = await target.ask('site', path); return status === 200 && slugs.some((s) => text.includes(`${base}${encodeURIComponent(s)}`)); };
@@ -183,18 +186,18 @@ function createSteps({ target, records, turn, say, now = Date.now, sleep = sleep
       await step(r, 'The old API stops, because the database change would break it', stopApi);
       await step(r, 'The database changes', () => database(r));
     }
-    const site = () => step(r, 'The site changes', () => launch(r, 'site', r.images, r.id));
+    const site = () => step(r, 'The site changes', () => launch(r, 'site', r.images, r.id, r.madeFrom));
     if (r.order === 'site first') await site();
     await step(r, 'The old API stops and the new one starts', async () => {
       await stopApi();
       r.newStarted = true; // from here on the new code may have written something
       await save(r);
-      await launch(r, 'api', r.images, r.id);
+      await launch(r, 'api', r.images, r.id, r.madeFrom);
       if (r.pauseSeconds === undefined && r.pausedAt) r.pauseSeconds = seconds(r.pausedAt);
     });
     if (r.order !== 'site first') await site();
     await step(r, 'The pages are drawn again and looked at', () => pages(r));
-    await step(r, 'The new jobs start', () => launch(r, 'jobs', r.images, r.id));
+    await step(r, 'The new jobs start', () => launch(r, 'jobs', r.images, r.id, r.madeFrom));
     await step(r, `All three are watched for ${limits.watch / SECOND} s`, () => watch(r));
     await end(r, 'good', r.images);
   }
@@ -215,7 +218,9 @@ function createSteps({ target, records, turn, say, now = Date.now, sleep = sleep
       // Never touched by this release: it goes on as it is. One that an earlier try to go back started is
       // not that: it still has to become healthy.
       const untouched = found && found.alive && found.release !== r.id && found.release !== label;
-      if (!untouched) await launch(r, app, r.previous.images, label, limits.backHealthy);
+      if (untouched) runsAs(r, app, found);
+      // With the definition that ran, not with the set-up's newest: that one may be what is wrong.
+      else await launch(r, app, r.previous.images, label, r.previous.definitions, limits.backHealthy);
     };
     const stopNew = (apps) => Promise.all(apps.map(async (app) => { if (!isFrom(await target.running(app), label) && ((await target.running(app)) || {}).release === r.id) await halt(app); }));
 

@@ -33,7 +33,7 @@ function createAws(environment = 'staging', { stopMs = 40000, startMs = 20000, b
     w.definitions.set(d.taskDefinitionArn, d);
     return d.taskDefinitionArn;
   };
-  const definitionOf = (name) => w.definitions.get(name) || [...w.definitions.values()].filter((d) => d.family === name).at(-1) || refuse('ClientException');
+  const definitionOf = (name) => w.definitions.get(name) || [...w.definitions.values()].find((d) => `${d.family}:${d.revision}` === name) || [...w.definitions.values()].filter((d) => d.family === name).at(-1) || refuse('ClientException');
   const digestOf = (t) => definitionOf(t.taskDefinitionArn).containerDefinitions[0].image.split('@')[1];
   /** RUNNING, then DEACTIVATING, STOPPING, DEPROVISIONING, STOPPED, as the guide's page on a task's life says. */
   const stateOf = (t) => {

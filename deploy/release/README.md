@@ -56,11 +56,13 @@ next plan refuses it: look at it, then remove it from the store or take another 
 in the same way an image of koott-b that staging stored and never released well.
 
 Before the approval the run has a role that can read no secret and start nothing. So the page is made
-without two things, which are checked right after the approval, before the first change:
+without some things. These are checked right after the approval, before the first change:
 
 - the values of secrets (the page only knows that they are stored). A setting that was added, removed or
   changed after the page was made stops the release, and is named. So does writing the same value again,
   such as `off` for `database-copy`;
+- the set-up on AWS. The page names the version of each task definition that the release starts from, and
+  says so when that is another one than what runs now. A change after the page was made stops the release;
 - which changes the database has. The page takes that from the records of earlier releases. If the
   database lacks one that was not on the page, nothing is done.
 
@@ -71,7 +73,7 @@ Story 9.1 makes all of this. A release creates none of it, and names what is mis
 
 | Where | What |
 |---|---|
-| ECS | The cluster; three services (API, jobs, site): one task, 0 and 100 percent, no zone rebalancing, circuit breaker without its own rollback, each container with a health check and its log in CloudWatch; the one-off task's definition. A service and its family of definitions have the same name, and a change of the set-up is a new version in the family. One container of the given name in each |
+| ECS | The cluster; three services (API, jobs, site): one task, 0 and 100 percent, no zone rebalancing, circuit breaker without its own rollback, each container with a health check and its log in CloudWatch; the one-off task's definition. A service and its family of definitions have the same name, and a change of the set-up is a new version in the family. It arrives with the next release. Going back takes the version that ran before, and the change waits for the release after that. One container of the given name in each |
 | Image stores | One for each app. Tags that cannot change |
 | Parameter Store | `/koott/<e>/api/…` and `/koott/<e>/site/…`: the settings, secrets as SecureString. `/koott/<e>/task/…`: for one-off tasks alone, such as `OLD_DATABASE_URL`; all of it is secret, and plain text there is refused. `/koott/<e>/release/…`: the values listed in `names.js`. `/koott/<e>/running/…`: written by the release, the version of the task definition each service has; the set-up reads it and never sets a version of its own |
 | S3 | The bucket for the records: private, versioned |

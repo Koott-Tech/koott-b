@@ -9,7 +9,7 @@ const https = require('https');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { close, run, back, finish, plan, main } = require('../deploy/release/release');
+const { close, run, back, finish, plan, page, main } = require('../deploy/release/release');
 const { records, masked } = require('../deploy/release/record');
 const { METHODS, openTarget } = require('../deploy/release/targets');
 const awsTarget = require('../deploy/release/targets/aws');
@@ -263,16 +263,63 @@ describe('an approved release', () => {
     expect(w.lines.at(-1)).toMatch(/alarm for this could not be raised/);
   });
 
-  it('takes a change of the set-up along: the next version is made from the newest of the family', async () => {
-    const { w, ctx, planned } = setUp();
-    const p = await planned();
-    const newer = w.definitions.get(w.define(w.n.services.api, 'api', 'x', {}));
-    newer.memory = '4096';
-    const { target } = ctx('asha');
-    expect((await target.running('api')).id).toBe(w.old.api); // nothing changes by itself
-    await run(ctx('asha'), p, 'asha');
-    const runs = w.definitions.get(w.services[w.n.services.api].taskDefinition);
-    expect([runs.memory, runs.containerDefinitions[0].image.split('@')[1]]).toEqual(['4096', p.images.api.id]);
+  describe('a change of the set-up', () => {
+    const newSetUp = (w, memory = '4096') => { w.definitions.get(w.define(w.n.services.api, 'api', 'x', {})).memory = memory; };
+    const runs = (w) => { const d = w.definitions.get(w.services[w.n.services.api].taskDefinition); return [d.memory, d.containerDefinitions[0].image.split('@')[1]]; };
+
+    it('is on the page with both numbers, and goes along with the release', async () => {
+      const { w, ctx, planned } = setUp();
+      newSetUp(w);
+      const p = await planned();
+      expect(page(p)).toMatch(/## The set-up on AWS changes too\n\n- the API: from version 1 to version 2\n\n/);
+      expect(page(p)).toContain('The set-up on AWS: the API version 2, the jobs process version 1, the site version 1, one-off tasks version 1');
+      expect(runs(w)).toEqual(['1024', w.old.api]); // nothing changes by itself
+      expect((await run(ctx('asha'), p, 'asha')).state).toBe('good');
+      expect(runs(w)).toEqual(['4096', p.images.api.id]);
+      // Nothing new the next time, although the release made versions of its own.
+      expect(page({ ...p, setUp: await ctx('').target.setUp() })).not.toContain('changes too');
+      expect([...w.files.values()].join()).not.toMatch(new RegExp(ACCOUNT));
+    });
+    it.each(['api', 'jobs', 'site', 'task'])('stops the release when it came after the page (%s)', async (app) => {
+      const { w, ctx, planned } = setUp();
+      const p = await planned();
+      w.define(app === 'task' ? w.n.task : w.n.services[app], app, 'x', {});
+      await expect(run(ctx('asha'), p, 'asha')).rejects.toThrow(/The set-up of .* on AWS changed after the page was made/);
+      expect(w.log).toEqual([]);
+    });
+    it('that comes while the release runs waits for the next one', async () => {
+      const { w, ctx, planned } = setUp();
+      const p = await planned();
+      const c = ctx('asha');
+      const { stop } = c.target;
+      c.target.stop = async (app) => { if (app === 'jobs') newSetUp(w); return stop(app); };
+      expect((await run(c, p, 'asha')).state).toBe('good');
+      expect(runs(w)[0]).toBe('1024');
+      expect((await ctx('').target.setUp()).api).toEqual({ next: 'koott-staging-api:2', now: 'koott-staging-api:1' });
+    });
+    it('that breaks the API is not used for the way back, and is still what the next release takes', async () => {
+      const { w, ctx, planned } = setUp({ behave: { 'sha256:api-new': { unhealthy: true } } });
+      newSetUp(w, '64');
+      expect((await run(ctx('asha'), await planned(), 'asha')).state).toBe('went back');
+      expect(runs(w)).toEqual(['1024', w.old.api]);
+      expect((await ctx('').target.setUp()).api).toEqual({ next: 'koott-staging-api:2', now: 'koott-staging-api:1' });
+    });
+    it('does not go along when somebody goes back by choice: the old pair runs as it ran', async () => {
+      const { w, ctx, planned } = setUp();
+      await run(ctx('asha'), await planned(), 'asha');
+      w.oneOff = () => ({ code: 0, out: 'applied  0001_a.sql  (x)\napplied  0002_b.sql  (x)\n2 recorded, 0 pending.' });
+      const first = w.lines.join().match(/Release (\S+),/)[1];
+      newSetUp(w);
+      const next = await planned();
+      next.images = { ...next.images, api: { ...next.images.api, ref: 'koott-b:newer', id: 'sha256:api-newer' } };
+      w.images.set('koott-b:newer', 'sha256:api-newer'); w.commits['sha256:api-newer'] = next.images.api.commit;
+      w.time += 60000;
+      expect((await run(ctx('asha'), next, 'asha')).state).toBe('good');
+      expect(runs(w)).toEqual(['4096', 'sha256:api-newer']);
+      w.time += 60000;
+      expect((await back(ctx('asha'), { to: first, approvedBy: 'asha' })).state).toBe('good');
+      expect(runs(w)).toEqual(['1024', 'sha256:api-new']);
+    });
   });
 
   it.each([

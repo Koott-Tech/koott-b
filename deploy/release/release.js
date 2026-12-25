@@ -68,13 +68,15 @@ async function whatRuns(target, records) {
   if (!last || last.state === 'nothing runs') return { previous: null, history };
   if (last.state === 'waiting for a decision') return { previous: last.previous, stopped: last, history };
   const problems = [];
+  const definitions = {};
   for (const app of ['api', 'site', 'jobs']) {
     const found = await target.running(app);
+    if (found?.definition) definitions[app] = found.definition;
     const wanted = app === 'site' ? last.runningNow.site : last.runningNow.api;
     if (!found || !found.alive) problems.push(`Now, before the release, nothing runs as ${app}. Going back would not lead to a working version. Somebody has to look first.`);
     else if (found.id !== wanted.id) problems.push(`What runs as ${app} is not what the last release started. Somebody changed it by hand.`);
   }
-  return { previous: { release: last.id, images: last.runningNow }, history, problems };
+  return { previous: { release: last.id, images: last.runningNow, definitions }, history, problems };
 }
 
 async function nobodyElse(records) {
@@ -92,6 +94,13 @@ function changedSince(then, now) {
   return [...new Set([...a.keys(), ...b.keys()])].sort().filter((k) => a.get(k) !== b.get(k))
     .map((k) => `Setting ${k} was ${!a.has(k) ? 'added' : !b.has(k) ? 'removed' : 'changed'} after the page was made.`);
 }
+
+/** The set-up's version that each of the four is made of next: { api: 'family:number', … } | null where there is none. */
+const nextOf = (setUp) => (setUp ? Object.fromEntries(Object.entries(setUp).map(([app, v]) => [app, v.next])) : null);
+const SET_UP_OF = { api: 'the API', jobs: 'the jobs process', site: 'the site', task: 'one-off tasks' };
+const versionOf = (name) => name.split(':').at(-1);
+const setUpChanged = (then, now) => Object.keys({ ...then, ...now }).filter((app) => then?.[app] !== now?.[app])
+  .map((app) => `The set-up of ${SET_UP_OF[app]} on AWS changed after the page was made.`);
 
 /** Names that are missing or wrong, in words, for both apps. Never a value. The site's list is the one of siteCommit. */
 async function settingProblems(target, siteRepo, siteCommit) {
@@ -130,8 +139,8 @@ async function settingProblems(target, siteRepo, siteCommit) {
 
 // ── What the database has ────────────────────────────────────────────────────────
 /** The changes the database itself names, or null when it did not answer. Asked with the image that runs. */
-async function appliedNow(target, image) {
-  const { out } = await target.task(image, ['node', 'scripts/migrate.js', '--status', ...(target.environment === 'production' ? ['--allow-production'] : [])]);
+async function appliedNow(target, image, from) {
+  const { out } = await target.task(image, ['node', 'scripts/migrate.js', '--status', ...(target.environment === 'production' ? ['--allow-production'] : [])], { from });
   return /^\d+ recorded, \d+ pending/m.test(out) ? new Set([...out.matchAll(/^(?:applied|replaced|CHANGED|MISSING)\s+(\S+\.sql)/gm)].map((m) => m[1])) : null;
 }
 /** The same from the records: a release whose database step was done took all changes of its commit. */
@@ -252,6 +261,7 @@ async function plan({ target, records, apiRepo, siteRepo, api, site, notOnStagin
     notes: inForce.map((n) => n.note),
     differ,
     siteBuild: settings.siteBuild || null,
+    setUp: (await target.setUp?.()) || null,
     stored: settings.stored,
     notices: settings.notices,
   };
@@ -283,9 +293,10 @@ function page(p) {
     ]),
     ...list('Changes to the database', p.unknownDatabase ? [`This is the first release here, so it is not known which of the ${p.migrations.length} changes the database has. It takes those that are missing.`] : p.migrations.length ? p.migrations : ['None.']),
     ...list('Settings that differ from the running version', p.differ.map((d) => `${d.name} (${d.app === 'site' ? 'site' : 'koott-b'}): ${d.change}${d.from ? `, from "${d.from}" to "${d.to}"` : ''}`)),
+    ...list('The set-up on AWS changes too', Object.entries(p.setUp || {}).filter(([, v]) => p.previous && v.now !== v.next).map(([app, v]) => `${SET_UP_OF[app]}: from version ${versionOf(v.now)} to version ${versionOf(v.next)}`)),
     ...list('What the changes need', p.notes.map((n) => `${n.story}: ${n.why}`)),
     ...list('Afterwards, by a person', [...new Set(p.notes.flatMap((n) => n.after || []))]),
-    ...list('Checked', [`The release program itself is from koott-b ${p.program}`, `koott-b: ${p.said.api}`, `koott-f: ${p.said.site}`, ...(p.said.staging ? [p.said.staging] : [])]), '',
+    ...list('Checked', [`The release program itself is from koott-b ${p.program}`, `koott-b: ${p.said.api}`, `koott-f: ${p.said.site}`, ...(p.said.staging ? [p.said.staging] : []), ...(p.setUp ? [`The set-up on AWS: ${Object.entries(p.setUp).map(([app, v]) => `${SET_UP_OF[app]} version ${versionOf(v.next)}`).join(', ')}`] : [])]), '',
   ].join('\n');
 }
 
@@ -310,7 +321,7 @@ function newRelease(p, { kind, approvedBy, now }) {
   return {
     id: `${at.slice(0, 19).replace(/[-:]/g, '').replace('T', '-')}-${p.images.api.commit.slice(0, 7)}-${p.images.site.commit.slice(0, 7)}`,
     kind, environment: p.environment, approvedBy, startedAt: at, state: 'running', images: p.images, previous: p.previous, migrations: p.migrations || [], ask: p.ask || null,
-    order: p.order || 'api first', pause: Boolean(p.pause), back: p.back, said: p.said, siteBuild: p.siteBuild || null, newStarted: Boolean(p.newStarted), steps: [],
+    order: p.order || 'api first', pause: Boolean(p.pause), back: p.back, said: p.said, siteBuild: p.siteBuild || null, newStarted: Boolean(p.newStarted), madeFrom: p.madeFrom || nextOf(p.setUp), steps: [],
   };
 }
 
@@ -338,11 +349,11 @@ async function run(ctx, p, approvedBy) {
   await hasImages(target, p.images);
   if (p.previous) await hasImages(target, p.previous.images);
   const settings = await settingProblems(target, siteRepo, p.commits.site);
-  const wrong = [...((await whatRuns(target, records)).problems || []), ...changedSince(p.stored || [], settings.stored), ...settings.problems];
+  const wrong = [...((await whatRuns(target, records)).problems || []), ...changedSince(p.stored || [], settings.stored), ...setUpChanged(nextOf(p.setUp), nextOf(await target.setUp?.())), ...settings.problems];
   if (wrong.length) throw new Refused(`Something changed since the plan. Make a new one:\n${wrong.map((w) => `- ${w}`).join('\n')}`);
   // What was approved is what goes in: the database itself is asked, now that it may be.
   if (target.databaseFromRecords && p.previous) {
-    const applied = await appliedNow(target, p.previous.images.api);
+    const applied = await appliedNow(target, p.previous.images.api, p.setUp?.task.next);
     if (!applied) throw new Refused('The database did not say which changes it has.');
     const more = waitingOf(gitOf(apiRepo), p.commits.api, applied).map((f) => path.basename(f, '.sql')).filter((m) => !p.migrations.includes(m));
     if (more.length) throw new Refused(`The database lacks changes that were not on the page: ${more.join(', ')}. Make a new plan.`);
@@ -384,6 +395,7 @@ async function back(ctx, { to, approvedBy, decidedBy }) {
     environment: target.environment, images: chosen.images, said: decidedBy ? { decidedBy } : {},
     // From a stop there is nothing safe to return to: if this fails too, it is a stop again, with the same reason.
     previous: current, back: stopped ? stopped.back : { safe: true }, newStarted: Boolean(stopped), siteBuild: chosen.siteBuild,
+    madeFrom: chosen.definitions, // it runs as it ran
   };
   return begin(ctx, newRelease(p, { kind: 'back', approvedBy, now }), (await records.lastTurn()).n);
 }

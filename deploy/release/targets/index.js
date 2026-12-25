@@ -16,13 +16,17 @@
  *                           ref never holds the image store's address: records are masked and public
  *   imageId(ref)            the fingerprint, or null when there is no such image
  *   running(app)            null only when nothing of it is left, also nothing that is still stopping.
- *                           Else { id, release, alive, said }: the image's fingerprint, the release given
+ *                           Else { id, release, alive, said, definition }: the image's fingerprint, the release given
  *                           to start(), and alive: false once it ended by itself or was told to stop
- *   start(app, image, release)   only when running(app) is null. Must itself fail when one is there
+ *                           definition: on AWS, which version of the task definition it is
+ *   start(app, image, release, from)   only when running(app) is null. Must itself fail when one is there.
+ *                           from: the definition it is made of. Not given: the newest one of the set-up
+ *   setUp()                 may be missing: { api, jobs, site, task }, each { next, now }: the set-up's version that
+ *                           the next one is made of, and the one that what runs now was made of
  *   stop(app)               tells it to stop, with 30 seconds to finish. May be called again
  *   healthy(app)            its own health check: true | false. Never throws, nor does ask()
  *   ask(app, path)          { status, text }; status 0: no answer
- *   task(image, args)       { code, out, why, where }: a one-off from koott-b's image, inside the network, one at
+ *   task(image, args, { ms, from })   { code, out, why, where }: a one-off from koott-b's image, inside the network, one at
  *                           a time. out can hold what the database holds, so it is never shown as it is.
  *                           why: the target's own words when it did not run to its end. where: its full text
  *   logs(app)               its log since it started
@@ -45,7 +49,7 @@ const { Refused } = require('../record');
 /** Without an approval in this very call, a target can only be looked at. */
 function lookOnly(target) {
   const no = async () => { throw new Refused('Nobody has approved this, so nothing may be changed.'); };
-  return { ...target, start: no, stop: no, task: (image, args) => (args.includes('--status') ? target.task(image, args) : no()) };
+  return { ...target, start: no, stop: no, task: (image, args, more) => (args.includes('--status') ? target.task(image, args, more) : no()) };
 }
 
 function openTarget(environment, { approvedBy, ...options } = {}) {

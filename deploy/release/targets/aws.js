@@ -24,6 +24,12 @@ const { storedAt } = require('../settings');
 
 const SECOND = 1000;
 const LABEL = 'koott.release';
+/**
+ * Two more labels on each version a release makes of a task definition. The set-up (story 9.1) adds its
+ * versions to the same family, so "the newest one" alone does not say which one is the set-up's.
+ */
+const MADE_FROM = 'koott.made-from'; // the set-up's version that its content comes from
+const SET_UP = 'koott.set-up'; // the set-up's newest version at that moment, also when it was made from an older one
 const HIDDEN = 'hidden, version ';
 /** What a new version of a task definition is made of. The rest AWS adds by itself. */
 const DEFINITION = ['family', 'taskRoleArn', 'executionRoleArn', 'networkMode', 'containerDefinitions', 'volumes', 'placementConstraints', 'requiresCompatibilities', 'cpu', 'memory', 'runtimePlatform', 'ephemeralStorage'];
@@ -104,9 +110,9 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
 
   // ── What runs ────────────────────────────────────────────────────────────────
   const definitions = new Map();
-  /** One version by its ARN, or the newest one by the family's name. Only the first never changes, so only that is kept. */
+  /** One version by its ARN or as family:number, or the newest one by the family's name. That one can change, so it is not kept. */
   async function definition(arn) {
-    if (!arn.startsWith('arn:')) return (await call('ecs', 'describe-task-definition', { taskDefinition: arn })).taskDefinition;
+    if (!/:\d+$/.test(arn)) return (await call('ecs', 'describe-task-definition', { taskDefinition: arn })).taskDefinition;
     if (!definitions.has(arn)) definitions.set(arn, (await call('ecs', 'describe-task-definition', { taskDefinition: arn })).taskDefinition);
     return definitions.get(arn);
   }
@@ -115,6 +121,9 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
     if (!c) throw new Error(`The task definition ${d.family} has no container named ${n.containers[app]}`);
     return c;
   };
+  /** Without the account's number, so that a record may hold it. */
+  const shortOf = (d) => `${d.family}:${d.revision}`;
+  const labelOf = (d, app, label) => containerOf(d, app).dockerLabels?.[label] || shortOf(d);
   async function service(app) {
     const { services } = await call('ecs', 'describe-services', { cluster: n.cluster, services: [nameOf[app]] });
     const s = (services || []).find((x) => x.serviceName === nameOf[app] && x.status === 'ACTIVE');
@@ -144,8 +153,10 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
     if (!left.length && s.desiredCount === 0) return null;
     // One of another version is the one that matters: nothing may start beside it.
     const task = left.find((t) => t.taskDefinitionArn !== s.taskDefinition) || left.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))[0];
-    const c = containerOf(await definition(task ? task.taskDefinitionArn : s.taskDefinition), app);
+    const d = await definition(task ? task.taskDefinitionArn : s.taskDefinition);
+    const c = containerOf(d, app);
     return {
+      definition: shortOf(d),
       id: c.image.split('@')[1] || c.image, release: c.dockerLabels?.[LABEL] || null,
       alive: s.desiredCount > 0 && (!task || task.desiredStatus === 'RUNNING'), said: s.desiredCount > 0 ? task?.stoppedReason || '' : 'told to stop',
     };
@@ -154,12 +165,12 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
   const wanted = (app, more) => call('ecs', 'update-service', { cluster: n.cluster, service: nameOf[app], ...more });
 
   /**
-   * A new version of a task definition: another image, and every setting that is stored now. Made from the
-   * newest version of its family, not from the one that runs: a change of the set-up (story 9.1) adds a
-   * version there, and arrives with the next release.
+   * A new version of a task definition: another image, and every setting that is stored now. `from` is the
+   * version it is made of: the set-up's one that was on the page, or on the way back the one that ran.
    */
-  async function register(family, app, image, label) {
-    const base = await definition(family);
+  async function register(family, app, image, label, from) {
+    const setUp = labelOf(await definition(family), app, SET_UP);
+    const base = await definition(from || setUp);
     const { repositories } = await call('ecr', 'describe-repositories', { repositoryNames: [imageName(app)] });
     // What stands under /koott/<environment>/task/ is for one-off tasks alone, such as the login of the old
     // database for the copy: the API and the jobs never get it.
@@ -167,7 +178,7 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
     const secrets = [...all.values()].map((p) => ({ name: p.name, valueFrom: p.Name }));
     const own = new Set(secrets.map((x) => x.name));
     const mine = containerOf(base, app);
-    const changed = { ...mine, image: `${repositories[0].repositoryUri}@${image.id}`, secrets, environment: (mine.environment || []).filter((e) => !own.has(e.name)), dockerLabels: { ...mine.dockerLabels, [LABEL]: label } };
+    const changed = { ...mine, image: `${repositories[0].repositoryUri}@${image.id}`, secrets, environment: (mine.environment || []).filter((e) => !own.has(e.name)), dockerLabels: { ...mine.dockerLabels, [LABEL]: label, [MADE_FROM]: labelOf(base, app, MADE_FROM), [SET_UP]: setUp } };
     const next = Object.fromEntries(DEFINITION.filter((k) => base[k] !== undefined).map((k) => [k, base[k]]));
     const { taskDefinition } = await call('ecs', 'register-task-definition', { ...next, containerDefinitions: base.containerDefinitions.map((c) => (c === mine ? changed : c)) });
     return taskDefinition.taskDefinitionArn;
@@ -227,11 +238,11 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
         if (d.minimumHealthyPercent !== 0 || d.maximumPercent !== 100 || s.availabilityZoneRebalancing === 'ENABLED' || s.desiredCount > 1) return `The service ${nameOf[app]} is set up so that two could run at once. It must be 0 and 100 percent, one task, without zone rebalancing.`;
         if (d.deploymentCircuitBreaker?.rollback) return `The service ${nameOf[app]} goes back by itself, alone. The release does that for all three together, so its own must be off.`;
         containerOf(await definition(s.taskDefinition), app);
-        containerOf(await definition(nameOf[app]), app); // the newest one, which the next version is made from
+        containerOf(await definition(labelOf(await definition(nameOf[app]), app, SET_UP)), app); // the set-up's newest, which the next version is made from
         return null;
       });
     }
-    await look(`The one-off task ${n.task}`, async () => { containerOf(await definition(n.task), 'task'); });
+    await look(`The one-off task ${n.task}`, async () => { containerOf(await definition(labelOf(await definition(n.task), 'task', SET_UP)), 'task'); });
     await look('The image stores', async () => { await call('ecr', 'describe-repositories', { repositoryNames: Object.values(n.images) }); });
     await look('The place for the records', async () => { await call('s3api', 'head-bucket', { Bucket: n.records }); });
     await look('The values of the release', async () => {
@@ -283,6 +294,16 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
       return [...await of('api', 'koott-b'), ...await of('site', 'the site'), ...await of('task', 'one-off tasks'), ...await of('release', 'the release')];
     },
 
+    async setUp() {
+      const out = {};
+      for (const app of ['api', 'jobs', 'site', 'task']) {
+        const newest = await definition(app === 'task' ? n.task : nameOf[app]);
+        const runs = app === 'task' ? newest : await definition((await service(app)).taskDefinition);
+        out[app] = { next: labelOf(newest, app, SET_UP), now: labelOf(runs, app, MADE_FROM) };
+      }
+      return out;
+    },
+
     /** As they were when the task that runs now was started: it read them then, and only then. */
     async runningSettings(app) {
       const [task] = (await tasksLeft(app)).filter((t) => t.desiredStatus === 'RUNNING');
@@ -322,9 +343,9 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
       return { ref, id, made };
     },
 
-    async start(app, image, release) {
+    async start(app, image, release, from) {
       if (await running(app)) throw new Error(`${app} was not started: one is still there`);
-      const taskDefinition = await register(nameOf[app], app, image, release);
+      const taskDefinition = await register(nameOf[app], app, image, release, from);
       // Before the service gets it: the set-up reads this, and so never puts an old version back.
       await call('ssm', 'put-parameter', { Name: storedAt(environment, n.running, app), Value: taskDefinition, Type: 'String', Overwrite: true });
       // First the new version while none is wanted, then one. So AWS never has an old one to start.
@@ -340,7 +361,7 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
       try { const v = await values(); return await front({ front: v[`${app}-front`], address: v[`${app}-address`], where }); } catch (_) { return { status: 0, text: '' }; }
     },
 
-    async task(image, args, { ms = 120 * SECOND } = {}) {
+    async task(image, args, { ms = 120 * SECOND, from } = {}) {
       let end = now() + ms;
       const look = async (arns) => (await call('ecs', 'describe-tasks', { cluster: n.cluster, tasks: arns })).tasks;
       const allEnded = async (arns) => { for (;;) { const tasks = await look(arns); if (tasks.length === arns.length && tasks.every((t) => t.lastStatus === 'STOPPED')) return tasks; if (now() >= end) return null; await sleep(3 * SECOND); } };
@@ -350,7 +371,7 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
       if (theirs.length && !(await allEnded(theirs))) return { code: null, out: '', why: 'an earlier one-off task still runs' };
 
       end = now() + ms; // the wait was not its own time
-      const taskDefinition = await register(n.task, 'task', image, 'one-off');
+      const taskDefinition = await register(n.task, 'task', image, 'one-off', from);
       const networkConfiguration = taskNetwork(await values());
       if (!networkConfiguration) return { code: null, out: '', why: 'the set-up has not written the network of a one-off task' };
       const { tasks, failures } = await call('ecs', 'run-task', {
