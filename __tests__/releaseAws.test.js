@@ -9,7 +9,7 @@ const https = require('https');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { run, back, finish, plan } = require('../deploy/release/release');
+const { close, run, back, finish, plan } = require('../deploy/release/release');
 const { records, masked } = require('../deploy/release/record');
 const { METHODS, openTarget } = require('../deploy/release/targets');
 const awsTarget = require('../deploy/release/targets/aws');
@@ -142,6 +142,7 @@ describe('before anybody approved', () => {
     ['no cluster', (w) => { w.noCluster = true; }, 'a release never makes it'],
     ['a service that lets two run', (w) => { w.services[w.n.services.api].deploymentConfiguration.maximumPercent = 200; }, 'two could run at once'],
     ['a service that goes back alone', (w) => { w.services[w.n.services.site].deploymentConfiguration.deploymentCircuitBreaker.rollback = true; }, 'goes back by itself, alone'],
+    ['a network of one-off tasks that nobody could use', (w) => { w.param('release', 'task-network', 'subnet-1a'); }, '/koott/staging/release/task-network'],
     ['a value of the release that is not stored', (w) => { w.params.delete('/koott/staging/release/database-copy'); }, '/koott/staging/release/database-copy'],
   ])('stops at step 1: %s', async (_, change, words) => {
     const { w } = setUp();
@@ -189,10 +190,28 @@ describe('an approved release', () => {
     expect(JSON.stringify([w.lines, [...w.files.values()]])).not.toContain('task-definition');
   });
 
-  it('runs the one-off tasks in the network of the jobs, which may reach the database', async () => {
+  it('runs the one-off tasks in their own network, which the set-up wrote down', async () => {
     const { w, ctx, images: i } = setUp();
     await ctx('asha').target.task(i.api, ['node', 'x']);
-    expect(w.taskNetwork).toBe('subnet-jobs');
+    expect(w.taskNetwork).toEqual({ subnets: ['subnet-1a'], securityGroups: ['sg-2b'], assignPublicIp: 'ENABLED' });
+    w.param('release', 'task-network', 'subnet-1a');
+    expect(await ctx('asha').target.task(i.api, ['node', 'x'])).toMatchObject({ code: null, why: expect.stringMatching(/has not written the network/) });
+  });
+
+  it('raises no alarm for a good release', async () => {
+    const { w, ctx, planned } = setUp();
+    expect(await close(ctx('asha'), await run(ctx('asha'), await planned(), 'asha'))).toBe(0);
+    expect(w.figures).toBe(undefined);
+  });
+
+  it('raises the alarm when a release went back', async () => {
+    const { w, ctx, planned } = setUp({ behave: { 'sha256:site-new': { unhealthy: true } } });
+    const r = await run(ctx('asha'), await planned(), 'asha');
+    expect(await close(ctx('asha'), r)).toBe(2);
+    expect(w.figures).toEqual([{ Namespace: 'Koott/staging', MetricData: [{ MetricName: 'ReleaseWentBack', Value: 1, Unit: 'Count' }] }]);
+    w.noAlarm = true;
+    expect(await close(ctx('asha'), r)).toBe(2); // how it ended stays the same
+    expect(w.lines.at(-1)).toMatch(/alarm for this could not be raised/);
   });
 
   it('takes a change of the set-up along: the next version is made from the newest of the family', async () => {

@@ -26,6 +26,7 @@
  *                           a time. out can hold what the database holds, so it is never shown as it is.
  *                           why: the target's own words when it did not run to its end. where: its full text
  *   logs(app)               its log since it started
+ *   wentWrong()             may be missing: tells whoever watches that a release did not end good
  *
  *   environment, branch     which, and the git name of the release branch (origin/… on GitHub)
  *   indexed                 whether search engines may list this site: only then has it a sitemap

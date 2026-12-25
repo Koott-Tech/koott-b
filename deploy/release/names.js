@@ -63,8 +63,10 @@ module.exports = {
      *   site-front, api-front       CloudFront's own names. The release asks there, so that it can be
      *                               looked at before the web addresses move
      *   database-copy               on while the database copy runs in either direction, else off
+     *   task-network                <subnet> <group> <public address: ENABLED or DISABLED> of a one-off task.
+     *                               The set-up writes it (infra/lib/services.js), nobody types it
      */
-    values: ['site-address', 'api-address', 'site-front', 'api-front', 'database-copy'],
+    values: ['site-address', 'api-address', 'site-front', 'api-front', 'database-copy', 'task-network'],
     /**
      * /koott/<environment>/running/<api|jobs|site>, plain values the release writes: which version of the task
      * definition the service gets. The set-up takes it from there, so that a change of it leaves the version alone.

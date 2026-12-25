@@ -416,6 +416,15 @@ function ending(r) {
   }
 }
 
+/** Says how it ended, and tells whoever watches when the new pair does not run. → the exit code */
+async function close({ target, say }, r) {
+  const { code, lines } = ending(r);
+  lines.forEach((l) => say(l));
+  // "not changed" is code 2 as well, but the old version ran all the time: nobody has to be woken.
+  if (code && r.state !== 'not changed') await target.wentWrong?.().catch(() => say('The alarm for this could not be raised. Tell the others yourself.'));
+  return code;
+}
+
 async function main(argv, { say = (line) => console.log(mask(line)), open = openTarget, now = Date.now, sleep } = {}) {
   const text = { type: 'string' };
   try {
@@ -458,13 +467,9 @@ async function main(argv, { say = (line) => console.log(mask(line)), open = open
         say(`Built. koott-b: ${built.images.api.id}. koott-f: ${built.images.site.id}.`);
         return 0;
       }
-      const { code, lines } = ending(await run(ctx, p, approvedBy));
-      lines.forEach((l) => say(l));
-      return code;
+      return await close(ctx, await run(ctx, p, approvedBy));
     }
-    const { code, lines } = ending(what === 'back' ? await back(ctx, { to: v.to, approvedBy, decidedBy }) : await finish(ctx, { approvedBy, undo: v.undo }));
-    lines.forEach((l) => say(l));
-    return code;
+    return await close(ctx, what === 'back' ? await back(ctx, { to: v.to, approvedBy, decidedBy }) : await finish(ctx, { approvedBy, undo: v.undo }));
   } catch (err) {
     if (err instanceof Lost) { say(err.message); return 3; }
     say(err instanceof Refused || err.code?.startsWith?.('ERR_PARSE_ARGS') ? err.message : `It stopped: ${err.stack}`);
@@ -474,4 +479,4 @@ async function main(argv, { say = (line) => console.log(mask(line)), open = open
 
 if (require.main === module) main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
 
-module.exports = { main, plan, page, build, run, back, finish, ending };
+module.exports = { main, plan, page, build, run, back, finish, ending, close };

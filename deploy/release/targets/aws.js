@@ -94,6 +94,11 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
     return (Parameters || []).map((p) => ({ ...p, name: p.Name.slice(at.length) }));
   }
   const readable = (p) => (p.Type === 'SecureString' && !approved ? `${HIDDEN}${p.Version}` : p.Value);
+  /** The network of a one-off task: its own group, which alone may reach the reports of the file copy. */
+  const taskNetwork = (v) => {
+    const [, subnet, group, assignPublicIp] = /^(subnet-\w+) (sg-\w+) (ENABLED|DISABLED)$/.exec(v['task-network'] || '') || [];
+    return subnet ? { awsvpcConfiguration: { subnets: [subnet], securityGroups: [group], assignPublicIp } } : null;
+  };
   let kept;
   const values = async () => { kept ||= Object.fromEntries((await stored('release')).map((p) => [p.name, p.Value])); return kept; };
 
@@ -230,7 +235,8 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
       const v = await values();
       const gone = n.values.filter((k) => !v[k]);
       if (gone.length) return `Not stored: ${gone.map((k) => storedAt(environment, 'release', k)).join(', ')}.`;
-      return ['on', 'off'].includes(v['database-copy']) ? null : `${storedAt(environment, 'release', 'database-copy')} must be on or off.`;
+      if (!['on', 'off'].includes(v['database-copy'])) return `${storedAt(environment, 'release', 'database-copy')} must be on or off.`;
+      return taskNetwork(v) ? null : `${storedAt(environment, 'release', 'task-network')} is not what the set-up writes there.`;
     });
     return out;
   }
@@ -340,8 +346,8 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
       if (taskArns.length && !(await allEnded(taskArns))) return { code: null, out: '', why: 'an earlier one-off task still runs' };
 
       const taskDefinition = await register(n.task, 'task', image, 'one-off');
-      // The network of the jobs: they talk to the database. The API does not, and has no door to it.
-      const { networkConfiguration } = await service('jobs');
+      const networkConfiguration = taskNetwork(await values());
+      if (!networkConfiguration) return { code: null, out: '', why: 'the set-up has not written the network of a one-off task' };
       const { tasks, failures } = await call('ecs', 'run-task', {
         cluster: n.cluster, taskDefinition, count: 1, launchType: 'FARGATE', networkConfiguration, clientToken: crypto.randomUUID(),
         overrides: { containerOverrides: [{ name: n.containers.task, command: args }] },
@@ -358,6 +364,10 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
       let out = '';
       for (let i = 0; i < 10; i += 1) { const seen = await logOf('task', ended[0]); if (seen && seen === out) break; out = seen; await sleep(2 * SECOND); }
       return { code: ended[0].containers.find((c) => c.name === n.containers.task)?.exitCode ?? null, out: out || ended[0].stoppedReason || '', where: `CloudWatch, the log of ${n.task}, task ${last(ended[0].taskArn)}` };
+    },
+    /** The alarm "a release went back" counts this. The release has ended: that nobody could be told changes nothing about it. */
+    async wentWrong() {
+      await call('cloudwatch', 'put-metric-data', { Namespace: `Koott/${environment}`, MetricData: [{ MetricName: 'ReleaseWentBack', Value: 1, Unit: 'Count' }] });
     },
     async logs(app) {
       const [task] = (await tasksLeft(app)).filter((t) => t.desiredStatus === 'RUNNING');

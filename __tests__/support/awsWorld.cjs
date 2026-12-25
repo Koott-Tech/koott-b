@@ -92,7 +92,7 @@ function createAws(environment = 'staging', { stopMs = 40000, startMs = 20000, b
     },
     'ecs run-task': ({ taskDefinition, overrides, networkConfiguration }) => {
       if (!networkConfiguration) refuse('InvalidParameterException');
-      w.taskNetwork = networkConfiguration.awsvpcConfiguration.subnets[0];
+      w.taskNetwork = networkConfiguration.awsvpcConfiguration;
       const args = overrides.containerOverrides[0].command;
       w.log.push(`task ${args.slice(1).join(' ')}`);
       const oneOff = w.oneOff(args);
@@ -112,6 +112,7 @@ function createAws(environment = 'staging', { stopMs = 40000, startMs = 20000, b
     'ecr describe-repositories': ({ repositoryNames }) => ({ repositories: repositoryNames.map((r) => ({ repositoryName: r, repositoryUri: `${ACCOUNT}.dkr.ecr.ap-south-1.amazonaws.com/${r}` })) }),
     'ecr describe-images': ({ repositoryName, imageIds }) => { const d = w.images.get(`${repositoryName}:${imageIds[0].imageTag}`); return d ? { imageDetails: [{ imageDigest: d, imageManifestMediaType: w.listed ? 'application/vnd.oci.image.index.v1+json' : 'application/vnd.oci.image.manifest.v1+json' }] } : refuse('ImageNotFoundException'); },
     'logs filter-log-events': ({ logStreamNames }) => { const t = w.tasks.find((x) => logStreamNames[0].endsWith(x.taskArn.split('/').at(-1))); return { events: t.oneOff ? t.oneOff.out.split('\n').map((message) => ({ message })) : [{ message: w.logged || '' }] }; },
+    'cloudwatch put-metric-data': (input) => { if (role() !== n.deployRole || w.noAlarm) refuse('AccessDeniedException'); w.figures = [...(w.figures || []), input]; return {}; },
     's3api head-bucket': () => ({}),
     's3api list-objects-v2': ({ Bucket, Prefix }) => ({ Contents: [...w.files.keys()].filter((k) => k.startsWith(`${Bucket}/${Prefix}`)).map((k) => ({ Key: k.slice(Bucket.length + 1) })) }),
     's3api get-object': ({ Bucket, Key }, [file]) => { const v = w.files.get(`${Bucket}/${Key}`); if (!v) refuse('NoSuchKey'); require('fs').writeFileSync(file, v); return {}; },
@@ -141,7 +142,7 @@ function createAws(environment = 'staging', { stopMs = 40000, startMs = 20000, b
     begin(n.services[app], td, { from: w.time - 3600000 });
   }
   w.define(n.task, 'task', 'x@sha256:none');
-  Object.entries({ 'site-address': 'https://staging.example', 'api-address': 'https://api.staging.example', 'site-front': 'site.front.example', 'api-front': 'api.front.example', 'database-copy': 'off' }).forEach(([k, v]) => w.param('release', k, v));
+  Object.entries({ 'site-address': 'https://staging.example', 'api-address': 'https://api.staging.example', 'site-front': 'site.front.example', 'api-front': 'api.front.example', 'database-copy': 'off', 'task-network': 'subnet-1a sg-2b ENABLED' }).forEach(([k, v]) => w.param('release', k, v));
 
   w.front = async ({ front, where }) => {
     const app = front.startsWith('api') ? 'api' : 'site';
