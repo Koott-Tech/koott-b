@@ -257,15 +257,22 @@ async function prepare() {
   fs.writeFileSync(stackFile, JSON.stringify({ name, network, folder: path.join(folder, 'records'), ports: { api: ports.api, site: ports.site }, volumes: [`${world.certFile}:/stand-ins/cert.pem:ro`],
     env: { api: settings, jobs: {}, site: { API_INTERNAL_URL: 'http://api:5001/api', SESSION_COOKIE_NAME: 'koott_session', CONTACT_RELAY_SECRET: relay, REVALIDATE_SECRET: revalidate } } }), { mode: 0o600 });
 
-  // The commits: this one with the refunds card's gap filled with a made-up answer.
+  // The commits: this one, with a made-up answer in each note that waits for a commit of koott-f or for
+  // one that is younger than the oldest this proof uses.
   execFileSync('git', ['clone', '--quiet', ROOT, apiRepo], { stdio: 'ignore' });
   git('checkout', '-q', '-B', 'hari-dev');
-  const card = `${NOTES}/2026-12-24-refunds-card.json`;
-  const text = JSON.parse(fs.readFileSync(path.join(apiRepo, card), 'utf8'));
+  const oldest = siteCommits.at(-1);
+  const tooYoung = (sha) => spawnSync('git', ['-C', KOOTT_F, 'merge-base', '--is-ancestor', sha, oldest]).status !== 0;
+  const answered = {};
+  for (const f of fs.readdirSync(path.join(apiRepo, NOTES))) {
+    const text = JSON.parse(fs.readFileSync(path.join(apiRepo, NOTES, f), 'utf8'));
+    if (!text.site || (text.site.needs && !tooYoung(text.site.needs))) continue;
+    const { needsWhy, ...site } = text.site;
+    answered[`${NOTES}/${f}`] = { ...text, site: { ...site, needs: oldest } };
+  }
   const unfilled = await command(['plan', '--api', git('rev-parse', 'HEAD'), '--site', siteCommits[10], '--out', path.join(folder, 'out')], { quiet: true }).done;
   check(unfilled.code === 1 && /Refunds that are being checked .*not known yet/.test(unfilled.text), 'today\'s koott-b is refused: the refunds card has no commit yet', unfilled.text);
-  const { needsWhy, ...siteNeeds } = text.site;
-  const first = commit({ [card]: { ...text, site: { ...siteNeeds, needs: siteCommits[11] } } }, 'the first version of this proof');
+  const first = commit(answered, 'the first version of this proof');
   apiImage = `${name}/api:${first.slice(0, 12)}`;
   images.add(apiImage);
   console.log('     building koott-b ...');
