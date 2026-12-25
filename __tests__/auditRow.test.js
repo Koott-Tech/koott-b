@@ -83,6 +83,16 @@ describe('a row of security_logs: no limit, check or screen reads its address ba
     expect(said.join('\n')).not.toMatch(/meera|2027/);
   });
 
+  it('a failed sign-in cannot be written: the line says only that an address was given', async () => {
+    fake.reset({}); fake.failNext('security_logs', 'insert', { code: 'XX000', message: 'refused (test)' });
+    const said = []; const spy = jest.spyOn(console, 'error').mockImplementation((...a) => { said.push(require('util').format(...a)); });
+    securityMonitor.trackAuthFailure(req, 'meera@example.com', 'x');
+    for (let i = 0; i < 20 && said.length < 2; i += 1) await new Promise((done) => { setImmediate(done); });
+    spy.mockRestore();
+    expect(said.join('\n')).toContain('"email": true');
+    expect(said.join('\n')).not.toMatch(/m\*\*\*|example\.com/);
+  });
+
   it('a plain address is stored as before, and a long one is cut', async () => {
     const plain = await saved(() => securityMonitor.trackBlockedRequest({ ...req, url: '/api/slots?day=2026-12-23', headers: { 'user-agent': 'Mozilla/5.0' } }, 'x'));
     expect(plain).toMatchObject({ url: '/api/slots?day=2026-12-23', user_agent: 'Mozilla/5.0', method: 'GET', reason: 'x' });
