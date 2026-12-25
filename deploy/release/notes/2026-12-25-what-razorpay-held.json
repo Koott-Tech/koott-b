@@ -1,0 +1,16 @@
+{
+  "story": "What the old system still owed is told apart (2.1)",
+  "why": "After the switch nobody knows what Razorpay still holds until a person has looked it up. The older finance pages would draw that as ₹0 and call the balance sheet balanced.",
+  "migrations": [
+    "0081_until_when_the_old_system_led"
+  ],
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "site": {
+    "needs": "a949e475",
+    "order": "together"
+  },
+  "after": [
+    "Only after the switch from the old system: look up at Razorpay what it still holds for Koott and enter it with scripts/database-copy/copy.js razorpay-holds. Until then finance reads \"not known yet\"."
+  ]
+}
