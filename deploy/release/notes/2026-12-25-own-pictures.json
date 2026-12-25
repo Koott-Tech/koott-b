@@ -1,0 +1,15 @@
+{
+  "story": "The old site's files and pages come from our own store (8.3)",
+  "why": "The site takes 53 pictures from our own store instead of Wix. Without the files these places on the pages stay empty. For the minutes between site and API some pictures may be missing.",
+  "migrations": [],
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "site": {
+    "needs": "8b6ccd30",
+    "order": "together"
+  },
+  "before": [
+    "The 481 files are uploaded: scripts/wix-backup/import-files.js, and its check says that none is missing.",
+    "The pages and posts of the old site are loaded before the new site opens, never after: scripts/wix-backup/new-load.js."
+  ]
+}
