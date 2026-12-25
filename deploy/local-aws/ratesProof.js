@@ -12,6 +12,7 @@
  *   2  one that begins on another day        200; only the new one is active, the old one ended today
  *   3  the same day again, one rate only     200; no new sheet, still active, the other rates as they were
  *      an ended sheet, saved again         200; it is the active one
+ *      a rate sent as null (0084)          200; it is taken away, one that is not sent stays
  *   4  a wrong one (below zero, no date, no such therapist, no such id, an amount too large)
  *                                            400, 400, 404, 400, 500; every row as before
  *   5  the database fails while it makes the sheet, writes the rates, or ends the old one
@@ -102,6 +103,17 @@ async function prove(open) {
     const again = await save(one, { commission_amounts: { individual: 400 }, effective_from: '2026-01-01' });
     rows = await sheets(one);
     check(again.status === 200 && rows.length === 2 && rows[0].is_active && rows[0].ends === null && rows[0].followup === 700 && !rows[1].is_active, '3: an ended sheet saved again is the active one again', [again, rows]);
+
+    // An emptied rate (0084)
+    const emptied = await therapist();
+    const PACKAGE = { doctor_commission_first_session_package: 1500, doctor_commission_followup_package: 1600 };
+    const four = async (id) => (await q('select doctor_commission_first_session::float8 as a, doctor_commission_followup::float8 as b, doctor_commission_first_session_package::float8 as c, doctor_commission_followup_package::float8 as d, doctor_commission_packages as p from public.doctor_commissions where psychologist_id = $1 and is_active', [id]));
+    await save(emptied, { ...SHEET, ...PACKAGE });
+    const kept = await save(emptied, { commission_amounts: { individual: 400 } });
+    const allKept = await four(emptied);
+    const gone = await save(emptied, { commission_amounts: { individual: 400 }, doctor_commission_followup: null, doctor_commission_followup_package: null, doctor_commission_packages: {} });
+    const twoGone = await four(emptied);
+    check(kept.status === 200 && same(allKept, [{ a: 600, b: 700, c: 1500, d: 1600, p: { package_3_followup: 1800 } }]) && gone.status === 200 && same(twoGone, [{ a: 600, b: null, c: 1500, d: null, p: {} }]), '3: a rate sent as null is taken away on the same day, one that is not sent stays', [allKept, twoGone]);
 
     // ── 4: wrong ones ──
     const nobody = crypto.randomUUID();

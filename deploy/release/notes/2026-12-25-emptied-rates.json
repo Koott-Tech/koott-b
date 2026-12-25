@@ -1,0 +1,9 @@
+{
+  "story": "A rate that Finance empties is taken away (5.3)",
+  "why": "A rate emptied on the day its sheet began stayed, although Finance read that it was saved. The change is one function of the database; koott-f's page sends the empty field, and an older koott-b ignores it.",
+  "migrations": [
+    "0084_an_emptied_rate_is_taken_away"
+  ],
+  "swap": "may run side by side",
+  "backIsSafe": true
+}

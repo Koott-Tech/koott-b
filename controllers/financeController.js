@@ -2500,6 +2500,10 @@ const updateCommissionRate = async (req, res) => {
       commissionData.doctor_commission_followup_package = amount;
     }
     
+    // Sent as null: Finance emptied the field, and the rate is taken away (0084). Not sent: it stays.
+    const emptied = { doctor_commission_first_session, doctor_commission_followup, doctor_commission_first_session_package, doctor_commission_followup_package };
+    for (const [rate, sent] of Object.entries(emptied)) if (sent === null) commissionData[rate] = null;
+
     // Handle package-specific doctor commissions (JSONB object)
     if (doctor_commission_packages && typeof doctor_commission_packages === 'object') {
       // Validate all values are valid numbers ≥ 0

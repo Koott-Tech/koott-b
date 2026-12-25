@@ -39,6 +39,14 @@ test('saved twice on one day: the same sheet, still active, and what was not sen
   expect(sheets()).toHaveLength(2);
 });
 
+test('an emptied rate, sent as null, is taken away on the same day; one that is not sent stays (0084)', async () => {
+  const PACKAGE = { doctor_commission_first_session_package: 1500, doctor_commission_followup_package: 1600 };
+  await save({ ...NEW, ...PACKAGE, doctor_commission_packages: { package_3_followup: 1800 } });
+  const res = await save({ commission_amounts: { individual: 400 }, doctor_commission_first_session: 650, doctor_commission_followup: null, doctor_commission_followup_package: null, doctor_commission_packages: {} });
+  expect(res.body.data).toMatchObject({ doctor_commission_first_session: 650, doctor_commission_followup: null, doctor_commission_first_session_package: 1500, doctor_commission_followup_package: null, doctor_commission_packages: {} });
+  expect(sheets().filter((s) => s.is_active)).toEqual([expect.objectContaining({ doctor_commission_followup: null, doctor_commission_first_session_package: 1500 })]);
+});
+
 test('two sheets left active by a save of before 0082: one is active after the next save', async () => {
   fake.table('doctor_commissions').push({ ...OLD, id: 'middle', effective_from: '2026-03-01' });
   await save(NEW);
