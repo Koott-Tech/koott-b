@@ -103,6 +103,7 @@
 !scripts/live-therapists/load.js
 !scripts/live-therapists/parse.js
 !scripts/seedLiveVoiceIntros.js
+!scripts/switch/payments.js
 !scripts/wix-backup/addresses.js
 !scripts/wix-backup/fetch.js
 !scripts/wix-backup/html.js

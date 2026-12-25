@@ -1,0 +1,7 @@
+{
+  "story": "We can switch and go back without losing a booking (2.3, the payments of the pause)",
+  "why": "One command more that only reads: which payments are open before the pause, the two counts before the jobs start, and what became of every payment of the pause: `check --from` a day before the pause, once after the opening and once more the next day. Nothing that runs by itself changes.",
+  "migrations": [],
+  "swap": "may run side by side",
+  "backIsSafe": true
+}

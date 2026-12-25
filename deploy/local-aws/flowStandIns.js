@@ -71,6 +71,13 @@ function razorpay() {
       const items = [...payments.values()].filter((p) => p.order_id === one);
       return [200, { entity: 'collection', count: items.length, items }];
     }
+    if (method === 'GET' && kind === 'orders' && one && !more) return orders.has(one) ? [200, orders.get(one)] : missing;
+    if (method === 'GET' && kind === 'payments' && !one) { // newest first, 10 unless asked for more, 100 at most
+      const [from, to, count, skip] = ['from', 'to', 'count', 'skip'].map((k) => Number(url.searchParams.get(k)) || 0);
+      if (count > 100) return [400, refusal('The count may not be greater than 100', 'count')];
+      const items = [...payments.values()].reverse().filter((p) => p.created_at >= from && (!to || p.created_at <= to)).sort((a, b) => b.created_at - a.created_at).slice(skip, skip + (count || 10));
+      return [200, { entity: 'collection', count: items.length, items }];
+    }
     const payment = kind === 'payments' && payments.get(one);
     if (!payment) return kind === 'payments' ? missing : [404, refusal('The requested URL was not found on the server')];
     if (method === 'GET' && !more) return [200, payment];
