@@ -85,6 +85,7 @@ it.each([
   ['one thing somewhere after another', 'column .* does not exist', 'i'],
   ['repeats inside repeats', '^(a+)+$', ''],
   ['an attachment line, which needs its opening and a line separator', '^-\\s*\\[(.*?)\\]:\\s*(\\S.*)$', ''],
+  ['the same behind a choice', '^(?:-|\\*)\\s*\\[(.*?)\\]:\\s*(\\S.*)$', ''],
 ])('a slow one is found: %s', (_, pattern, flags) => {
   expect(slow({ pattern, flags })).toBe(true);
 });
@@ -96,6 +97,9 @@ it.each([
   ['^\\d{4}-\\d{2}', '1111-11'],
   ['^(?=a)b', ''],
   ['column .*x', 'column '],
+  ['^(?:-|\\*)\\s*\\[(.*?)\\]', '-['],
+  ['^(a|[)|]|(b|c)\\))d.*', 'ad'],
+  ['^ab|cd', 'ab'],
 ])('the opening of %s is %j', (pattern, opening) => {
   expect(openingOf(pattern)).toBe(opening);
 });

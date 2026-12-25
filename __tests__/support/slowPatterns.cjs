@@ -57,14 +57,27 @@ const CLASS_SIGNS = 'a1 -/.@<_=:"A\n';
 const ATOM = /^(?:\\u[\da-fA-F]{4}|\\x[\da-fA-F]{2}|\\.|\[(?:\\.|[^\]\\])*\]|[^\\[\]()|*+?{}])/;
 const COUNT = /^(?:[*+?]|\{(\d+)(?:,\d*)?\})\??/;
 
+/** What stands behind the other branches of a choice: from its `|` on, up to the `)` of its group. */
+function afterChoice(source) {
+  let depth = 0;
+  for (let i = 0; i < source.length;) {
+    if (source[i] === ')' && depth === 0) return source.slice(i);
+    if (source[i] === '(') depth += 1;
+    if (source[i] === ')') depth -= 1;
+    i += /^(?:\\.|\[(?:\\.|[^\]\\])*\])/.exec(source.slice(i, i + 500))?.[0].length || 1;
+  }
+  return '';
+}
+
 /**
- * The shortest text a pattern asks for before its first `.*` or its first choice: `-[` for
- * /^-\s*\[(.*?)\]/. With ^ in front, a text that starts otherwise fails at once and shows nothing.
+ * The shortest text a pattern asks for before its first `.*`, by the first branch of each choice:
+ * `-[` for /^-\s*\[(.*?)\]/ and for /^(?:-|\*)\s*\[(.*?)\]/. With ^ in front, a text that starts otherwise fails at once and shows nothing.
  */
 function openingOf(source) {
   let rest = source.replace(/^(?:\((?:\?:)?)*\^/, '');
   let text = '';
   for (;;) {
+    if (rest[0] === '|') rest = afterChoice(rest);
     const [atom] = rest.match(ATOM) || [];
     // Into a group, unless it looks ahead or behind, and out of it again.
     if (!atom) {
