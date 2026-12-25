@@ -6,8 +6,8 @@
  *   node deploy/local-aws/sessionWorkProof.js     about six minutes on a quiet Mac
  *
  * Google, the mail server and Interakt are played on this machine (sessionWorkOutside.cjs) and count
- * what they get: nothing can reach anybody. The servers are its own (project koott-session-work),
- * removed at the end, pass or fail. Exit 0 when all pass.
+ * what they get: nothing can reach anybody. The servers are its own (koott-session-work-…, ownRun.js),
+ * removed at the end, pass or fail, so it can run beside another proof. Exit 0 when all pass.
  */
 const http = require('http');
 const path = require('path');
@@ -16,7 +16,6 @@ const { fork, spawn } = require('child_process');
 const ROOT = path.join(__dirname, '..', '..');
 const OUTSIDE = path.join(__dirname, 'sessionWorkOutside.cjs');
 const NO_DOTENV = path.join(ROOT, '__tests__', 'support', 'noDotenv.cjs');
-const STACK = { project: 'koott-session-work', envFile: path.join(__dirname, '.env.session-work'), dbPort: 55880, restPort: 55881 };
 
 // ── A koott-b process: the API's side of a booking, and a sweeper without the job's lock ─────────
 if (process.argv[2] === 'koott-b') {
@@ -308,10 +307,12 @@ async function prove(s, db) {
 
 (async () => {
   let db;
+  // Here and not above: this file is also its own koott-b process, which starts no servers.
+  const run = require('./ownRun').ownRun('koott-session-work', { plain: [55880, 55881] });
+  run.atEnd(() => running.forEach((child) => child.kill('SIGKILL')));
   try {
     const ports = [await listen(world), await listen(interakt)];
-    stack.remove(STACK, { stdio: 'ignore' });
-    const s = stack.start(STACK, { stdio: 'ignore' });
+    const s = stack.start(run.plain, { stdio: 'ignore' });
     settings = {
       PATH: process.env.PATH, NODE_ENV: 'test', LIVE_JOBS: 'on', KOOTT_ENV: 'local', TZ: 'UTC',
       DATABASE_URL: s.DATABASE_URL, DATABASE_API_URL: s.DATABASE_API_URL, DATABASE_API_KEY: s.DATABASE_API_KEY,
@@ -330,7 +331,6 @@ async function prove(s, db) {
   } finally {
     running.forEach((child) => child.kill('SIGKILL'));
     if (db) await db.end().catch(() => {});
-    stack.remove(STACK, { stdio: 'ignore' });
     [world, interakt].forEach((server) => { server.closeAllConnections(); server.close(); });
   }
   console.log(failed ? `${failed} failed` : 'all passed');
