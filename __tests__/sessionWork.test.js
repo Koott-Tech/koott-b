@@ -377,6 +377,18 @@ describe('a message that certainly never left is sent', () => {
     expect([mockInterakt.got.length, session().whatsapp_error, work().ended]).toEqual([tries, note, 'done']);
   });
 
+  it('both types are off: linked, emailed and finished, and WhatsApp is noted as not sent (parallel AWS story 7.1)', async () => {
+    const types = ['WHATSAPP_SEND_BOOKING_CONFIRMATION', 'WHATSAPP_SEND_SESSION_NOTIFICATION'];
+    types.forEach((t) => { process.env[t] = 'off'; });
+    try {
+      expect((await sweep()).success).toBe(true);
+      await sweep();
+      expect(counts()).toEqual([1, 3, 0]);
+      expect(session()).toMatchObject({ google_meet_link: LINK, email_sent_at: expect.any(String), notified_at: expect.any(String), whatsapp_error: 'client: not sent (off); therapist: not sent (off)' });
+      expect(work()).toMatchObject(DONE);
+    } finally { types.forEach((t) => { delete process.env[t]; }); }
+  });
+
   it('the answer to "this email begins" is lost: the email still goes, once', async () => {
     const real = supabaseAdmin.rpc;
     let first = true;

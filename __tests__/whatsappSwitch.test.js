@@ -107,6 +107,52 @@ describe('each type goes where its setting says', () => {
   });
 });
 
+describe('staff are not held up: an urgent task is saved and a safety alert answers as usual (criteria 4 and 6)', () => {
+  const id = (n) => `0e2e0701-0000-4000-8000-${String(n).padStart(12, '0')}`;
+  const ME = { id: id(1), role: 'admin', email: 'staff@example.test' };
+  const call = async (handler, body) => {
+    const res = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(b) { this.body = b; return this; } };
+    await handler({ user: ME, body, query: {}, params: {}, headers: {} }, res);
+    return [res.statusCode, res.body];
+  };
+  const DO = {
+    URGENT_TASK: () => call(require('../controllers/tasksController').createTaskHandler, { title: 'Call back', priority: 'urgent', assignee_type: 'user', assignee_id: id(2) }),
+    SAFETY_ALERT: () => call(require('../controllers/hrExtrasController').raiseAlert, { summary: 'Made up' }),
+  };
+  const SAVED = { URGENT_TASK: 'tasks', SAFETY_ALERT: 'safety_alerts' };
+  beforeEach(() => {
+    process.env.TASK_EMAILS = 'off';
+    fake.reset({
+      users: [{ ...ME, is_active: true }, { id: id(2), role: 'admin', email: 'other@example.test', phone_number: INDIA, is_active: true }],
+      app_settings: [{ key: 'clinical_lead', value: { type: 'user', id: id(2), phone: INDIA } }],
+    });
+  });
+  afterEach(() => { delete process.env.TASK_EMAILS; wire.reachable = true; });
+
+  const off = (type) => set(type, 'off');
+  const answers = (answer) => (type) => { set(type, 'interakt'); wire.answer = () => answer; };
+  const CAUSES = [
+    ['is off', off, 'off'],
+    ['is sent', answers({ status: 200, body: '{"result":true,"id":"m-1"}' }), 'accepted'],
+    ['is refused', answers({ status: 400, body: '{}' }), 'refused'],
+    ['gets no clear answer', answers({ status: 500, body: '{}' }), 'not_known'],
+    ['has a sender that never answers', answers('hang'), 'sending'],
+    ['has a sender nobody can reach', (type) => { set(type, 'interakt'); wire.reachable = false; }, 'refused'],
+    ['fails at AWS', (type) => { set(type, 'aws'); aws.answer = async () => { throw aws.awsError(400); }; }, 'refused'],
+  ];
+  test.each(Object.keys(DO).flatMap((type) => CAUSES.map((cause) => [type, ...cause])))('%s %s', async (type, _, cause, state) => {
+    cause(type);
+    const [status, body] = await DO[type]();
+    expect([status, body.success]).toEqual([201, true]);
+    expect(fake.rows(SAVED[type])).toHaveLength(1);
+    if (type === 'URGENT_TASK') expect(body.data.task).toMatchObject({ id: fake.rows('tasks')[0].id, title: 'Call back', priority: 'urgent' });
+    else expect(body.data).toMatchObject({ alert: { id: fake.rows('safety_alerts')[0].id, summary: 'Made up' }, leadSet: true, emailed: 0 });
+    // The message is its own matter: it got as far as its cause lets it.
+    for (let i = 0; i < 200 && lines()[0]?.state !== state; i += 1) await new Promise((r) => { setTimeout(r, 10); });
+    expect(lines()).toMatchObject([{ message_type: type, state }]);
+  });
+});
+
 describe('the settings', () => {
   const problems = (more) => env.check({ ...REQUIRED_OK, ...more }).map((p) => p.name);
   const ON_AWS = { WHATSAPP_SEND_OTP: 'aws', WHATSAPP_AWS_PHONE_NUMBER_ID: NUMBER, WHATSAPP_AWS_TPL_OTP: 'login_code' };
@@ -269,6 +315,34 @@ describe('one message for one event', () => {
     await move('2027-01-12', {});
     await remind('18:00:00');
     expect(lines().filter((l) => l.message_type === 'SESSION_REMINDER')).toHaveLength(2);
+  });
+
+  test('the follow-up of one session goes once: twice at once, later again, and with another note', async () => {
+    const both = await Promise.all([SEND.SESSION_FOLLOW_UP(), SEND.SESSION_FOLLOW_UP()]);
+    expect(both.filter((r) => r.success && !r.repeated)).toHaveLength(1);
+    expect(await SEND.SESSION_FOLLOW_UP()).toMatchObject({ success: true, repeated: true });
+    await whatsapp.sendSessionFollowUp(INDIA, { event: EVENT, ...NAMES, completedAt: '2027-01-13', therapistNote: 'Walk daily.' });
+    expect([wire.requests.length, lines().length]).toEqual([1, 1]);
+    await whatsapp.sendSessionFollowUp(INDIA, { event: { ...EVENT, session: 502 }, ...NAMES, completedAt: '2027-01-12' });
+    expect(wire.requests).toHaveLength(2); // another session has its own
+  });
+
+  test('a sent line says when it was last tried and when it was finished', async () => {
+    const began = Date.now();
+    let during;
+    wire.answer = (n) => {
+      if (n === 1) return { status: 429, body: '{}' };
+      [during] = lines();
+      return { status: 200, body: '{"result":true,"id":"m-1"}' };
+    };
+    await SEND.BOOKING_CONFIRMATION();
+    const [line] = lines();
+    expect(during.finished_at ?? null).toBeNull();
+    expect(line).toMatchObject({ state: 'accepted', tries: 2, last_try_at: during.last_try_at });
+    const [tried, finished] = [line.last_try_at, line.finished_at].map(Date.parse);
+    expect(tried).toBeGreaterThanOrEqual(began + 900); // the second try, a second after the first
+    expect(finished).toBeGreaterThanOrEqual(tried);
+    expect(finished).toBeLessThanOrEqual(Date.now());
   });
 
   test('"send again" by staff sends one more each time', async () => {
