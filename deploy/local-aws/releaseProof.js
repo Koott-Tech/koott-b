@@ -268,8 +268,12 @@ async function prepare() {
     const { needsWhy, ...site } = text.site;
     answered[`${NOTES}/${f}`] = { ...text, site: { ...site, needs: oldest } };
   }
+  // One that waits for a commit of koott-f that is not known yet.
+  const waiting = `${NOTES}/2026-12-25-waits-for-the-site.json`;
+  commit({ [waiting]: note({ site: { needs: null, needsWhy: 'The page is not there yet.', order: 'together' } }) }, 'waits for the site');
+  answered[waiting] = note({ site: { needs: oldest, order: 'together' } });
   const unfilled = await command(['plan', '--api', git('rev-parse', 'HEAD'), '--site', siteCommits[10], '--out', path.join(folder, 'out')], { quiet: true }).done;
-  check(unfilled.code === 1 && /Refunds that are being checked .*not known yet/.test(unfilled.text), 'today\'s koott-b is refused: the refunds card has no commit yet', unfilled.text);
+  check(unfilled.code === 1 && /not known yet/.test(unfilled.text), 'a version is refused while a note does not know the commit of koott-f it needs', unfilled.text);
   const first = commit(answered, 'the first version of this proof');
   apiImage = `${name}/api:${first.slice(0, 12)}`;
   images.add(apiImage);
