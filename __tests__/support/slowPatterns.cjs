@@ -6,7 +6,9 @@
  *   runningFiles()        every file koott-b runs (server.js, worker.js and RUNNING_DIRS)
  *   worstText(pattern)    { ms, make }: the text that made the pattern slowest among some
  *                         thousands built from its own words and signs; make(length) makes it
- *                         again at any length. Each is a start, a unit repeated, and an end.
+ *                         again at any length. Each is a start, a unit repeated, and an end; the
+ *                         start may be the opening the pattern asks for (openingOf), and the end
+ *                         may hold a line separator, where `.` stops.
  *   msAt(re, text)        the best of a few runs: a slow pattern is slow every time, a busy
  *                         machine is not.
  */
@@ -37,6 +39,7 @@ function msAt(re, text, { runs = 5, enough = 0 } = {}) {
 }
 
 const PIECES = ['a', 'A', '1', ' ', '.', '@', '-', '_', '/', '=', '!', '\n', '<', 'a@'];
+const LINE_ENDS = ['\u2028a', '\u2029a'];
 const fill = (unit, length) => unit.repeat(Math.ceil(length / unit.length)).slice(0, length);
 
 /** The words and signs the pattern itself looks for: `<li`, `</li>`, `Android`, `column `. */
@@ -45,11 +48,43 @@ function ownPieces(source) {
   return {
     words: [...new Set([...(plain.match(/[A-Za-z]{2,}/g) || []), ...(plain.match(/<\/?[a-z]+[0-9]?>?/gi) || [])])].slice(0, 14),
     signs: [...new Set(plain.match(/[^\w\s[\]]/g) || [])],
+    // [ and ] only where the pattern looks for the sign itself, not where they hold a list.
+    brackets: [...new Set((source.match(/\\[[\]]/g) || []).map((b) => b[1]))],
   };
 }
 
+const CLASS_SIGNS = 'a1 -/.@<_=:"A\n';
+const ATOM = /^(?:\\u[\da-fA-F]{4}|\\x[\da-fA-F]{2}|\\.|\[(?:\\.|[^\]\\])*\]|[^\\[\]()|*+?{}])/;
+const COUNT = /^(?:[*+?]|\{(\d+)(?:,\d*)?\})\??/;
+
+/**
+ * The shortest text a pattern asks for before its first `.*` or its first choice: `-[` for
+ * /^-\s*\[(.*?)\]/. With ^ in front, a text that starts otherwise fails at once and shows nothing.
+ */
+function openingOf(source) {
+  let rest = source.replace(/^(?:\((?:\?:)?)*\^/, '');
+  let text = '';
+  for (;;) {
+    const [atom] = rest.match(ATOM) || [];
+    // Into a group, unless it looks ahead or behind, and out of it again.
+    if (!atom) {
+      const group = rest.match(/^\((?:\?:|\?<\w+>|(?!\?))/) || rest.match(/^\)(?:[*+?]\??)?/);
+      if (!group) return text;
+      rest = rest.slice(group[0].length);
+      continue;
+    }
+    rest = rest.slice(atom.length);
+    const [count, exactly] = rest.match(COUNT) || [''];
+    rest = rest.slice(count.length);
+    if (atom === '.' && count) return text;
+    if (/^\\[bB]$|^\$$/.test(atom) || /^[*?]/.test(count)) continue;
+    const one = [...CLASS_SIGNS, atom.slice(-1)].find((c) => new RegExp(`^${atom}$`).test(c)) || '';
+    text += one.repeat(exactly === undefined ? 1 : Math.min(Number(exactly), 20));
+  }
+}
+
 function* recipes(source) {
-  const { words, signs } = ownPieces(source);
+  const { words, signs, brackets } = ownPieces(source);
   const units = [...new Set([...PIECES, ...signs, ...words, ...words.map((w) => `${w} `)])];
   const pairs = [...new Set([...PIECES, ...signs, ...words.slice(0, 4)])];
   const starts = ['', 'a@', 'a', ...words.slice(0, 6)];
@@ -57,6 +92,12 @@ function* recipes(source) {
   for (const start of starts) for (const a of units) for (const end of ends) yield [start, a, end];
   // Two pieces in turn, with fewer starts and ends: this is most of the texts.
   for (const start of ['', 'a@']) for (const a of pairs) for (const b of pairs) for (const end of ['', '@']) if (a !== b) yield [start, a + b, end];
+  // The pattern's own opening, and an end behind a line separator, where `.` and `$` give up.
+  const opening = openingOf(source);
+  const near = [...new Set([...pairs, ...brackets])];
+  const repeated = [...units, ...brackets, ...(opening.length > 1 ? [opening] : []), ...near.flatMap((a) => near.filter((b) => b !== a).map((b) => a + b))];
+  for (const unit of repeated) for (const end of LINE_ENDS) yield [opening, unit, end];
+  if (opening) for (const unit of repeated) for (const end of ['', '@', ' ', '\u0000']) yield [opening, unit, end];
 }
 
 /** Without *, + or {n,} the work at each place is fixed, so the time is in step with the length. */
@@ -94,4 +135,4 @@ function worstText({ pattern, flags }) {
   return { ms: again[0].ms, make: (n) => textOf(again[0].recipe, n) };
 }
 
-module.exports = { runningFiles, worstText, msAt, fill, RUNNING_DIRS, ROOT };
+module.exports = { runningFiles, worstText, openingOf, msAt, fill, RUNNING_DIRS, ROOT };

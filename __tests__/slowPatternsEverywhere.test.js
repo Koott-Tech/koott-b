@@ -11,7 +11,7 @@
 const fs = require('fs');
 const path = require('path');
 const { regexLiterals, hiddenPatterns } = require('./support/regexScan.cjs');
-const { runningFiles, worstText, msAt, ROOT } = require('./support/slowPatterns.cjs');
+const { runningFiles, worstText, openingOf, msAt, ROOT } = require('./support/slowPatterns.cjs');
 const linear = require('../utils/linearText');
 
 jest.setTimeout(120000);
@@ -84,8 +84,20 @@ it.each([
   ['tags', '<[^>]*>', 'g'],
   ['one thing somewhere after another', 'column .* does not exist', 'i'],
   ['repeats inside repeats', '^(a+)+$', ''],
+  ['an attachment line, which needs its opening and a line separator', '^-\\s*\\[(.*?)\\]:\\s*(\\S.*)$', ''],
 ])('a slow one is found: %s', (_, pattern, flags) => {
   expect(slow({ pattern, flags })).toBe(true);
+});
+
+it.each([
+  ['^-\\s*\\[(.*?)\\]:', '-['],
+  ['^https?:\\/\\/[^/]+\\/', 'http://a/'],
+  ['^(?:Bearer )(\\S+)$', 'Bearer a'],
+  ['^\\d{4}-\\d{2}', '1111-11'],
+  ['^(?=a)b', ''],
+  ['column .*x', 'column '],
+])('the opening of %s is %j', (pattern, opening) => {
+  expect(openingOf(pattern)).toBe(opening);
 });
 
 describe('utils/linearText.js finds what the pattern before it found', () => {
