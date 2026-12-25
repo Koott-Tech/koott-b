@@ -318,7 +318,7 @@ class CalendarSyncService {
         const eventEndIST = toIST(event.end);
         
         if (!eventStartIST || !eventEndIST) {
-          console.warn(`⚠️ Could not convert event "${event.title}" to IST`);
+          console.warn(`⚠️ Could not convert an event of psychologist ${psychologist.id} to IST`);
           continue;
         }
         
@@ -398,7 +398,7 @@ class CalendarSyncService {
           });
         }
       } catch (error) {
-        console.error(`Error processing event "${event.title}":`, error);
+        console.error(`Error processing an event of psychologist ${psychologist.id}:`, error);
         continue; // Skip invalid events
       }
     }
@@ -512,7 +512,7 @@ class CalendarSyncService {
           // Removed verbose slot-by-slot logs - only keep summary at the end
         }
       } catch (error) {
-        console.error(`Error processing event "${eventInfo.title}":`, error);
+        console.error(`Error processing an event of psychologist ${psychologist.id} on ${eventInfo.date}:`, error);
         errors.push({
           event: eventInfo.title,
           error: error.message

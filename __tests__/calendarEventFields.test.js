@@ -47,6 +47,7 @@ function trimmed(e) {
   if (e.extendedProperties && e.extendedProperties.private) out.extendedProperties = { private: e.extendedProperties.private };
   if (e.source) out.source = { title: e.source.title };
   if (e.transparency) out.transparency = e.transparency;
+  if (e.eventType) out.eventType = e.eventType;
   if (e.attendees) out.attendees = e.attendees.map(({ self, responseStatus }) => ({ ...(self && { self }), responseStatus }));
   return out;
 }
@@ -74,7 +75,7 @@ describe('calendar sync asks Google for the fields it reads', () => {
     expect(calls).toHaveLength(1);
     const { fields } = calls[0];
     expect(fields).toBe(
-      'nextSyncToken,nextPageToken,items(id,status,summary,description,location,start,end,updated,hangoutLink,conferenceData,creator/email,extendedProperties/private,source/title,transparency,attendees(self,responseStatus))',
+      'nextSyncToken,nextPageToken,items(id,status,summary,description,location,start,end,updated,hangoutLink,conferenceData,creator/email,extendedProperties/private,source/title,transparency,attendees(self,responseStatus),eventType)',
     );
     expect(fields).not.toMatch(/reminders|organizer|recurrence/);
     expect(askedOfPeople(fields)).toEqual([]);

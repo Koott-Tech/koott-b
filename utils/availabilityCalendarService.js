@@ -125,7 +125,7 @@ class AvailabilityCalendarService {
 
       // Add calendar events (if available)
       if (calendarEvents && calendarEvents.items) {
-        calendarEvents.items.forEach(event => {
+        calendarEvents.items.filter(require('./publicHoliday').isAppointment).forEach(event => {
           // Check if this is a blocked time slot (marked with 🚫 BLOCKED)
           const isBlockedSlot = event.summary && event.summary.includes('🚫 BLOCKED');
           
@@ -134,16 +134,16 @@ class AvailabilityCalendarService {
             
             if (isBlockedSlot) {
               blockedSlots.add(timeSlot);
-              console.log(`   🚫 Blocked slot from Calendar: ${timeSlot} (${event.summary})`);
+              console.log(`   🚫 Blocked slot from Calendar: ${timeSlot}`);
             } else {
               // Regular calendar event - also block this slot
               blockedSlots.add(timeSlot);
-              console.log(`   📅 Blocked slot from Calendar Event: ${timeSlot} (${event.summary})`);
+              console.log(`   📅 Blocked slot from Calendar Event: ${timeSlot}`);
             }
           } else if (event.start && event.start.date) {
             // All-day event (like blocked whole day)
             if (isBlockedSlot) {
-              console.log(`   🚫 Whole day blocked from Calendar: ${event.summary}`);
+              console.log(`   🚫 Whole day blocked from Calendar: ${date}`);
               // Block all time slots for whole day events
               for (let hour = 9; hour < 18; hour++) {
                 const timeSlot = `${hour.toString().padStart(2, '0')}:00:00`;
@@ -453,7 +453,7 @@ class AvailabilityCalendarService {
         const eventTime = istTimeOf(event.start); // HH:MM:SS
         const time12Hour = convertTo12Hour(eventTime);
         googleCalendarSlotsByDate[dateStr].add(time12Hour);
-        console.log(`   📅 Google Calendar Blocked: ${dateStr} at ${time12Hour} (${event.title})`);
+        console.log(`   📅 Google Calendar Blocked: ${dateStr} at ${time12Hour}`);
       });
 
       // Create availability for each date in range

@@ -950,11 +950,11 @@ const syncGoogleCalendar = async (req, res) => {
             const startTimeStr = `${Math.floor(dateInfo.startMinutes/60)}:${String(dateInfo.startMinutes%60).padStart(2,'0')}`;
             const endTimeStr = `${Math.floor(dateInfo.endMinutes/60)}:${String(dateInfo.endMinutes%60).padStart(2,'0')}`;
             const multiDayNote = isMultiDayEvent ? ` (multi-day event)` : '';
-            console.log(`✅ Blocked ${slotsToBlock.length} time slot(s) on ${dateInfo.date} due to external event "${event.title}" (${startTimeStr} - ${endTimeStr})${multiDayNote}`);
+            console.log(`✅ Blocked ${slotsToBlock.length} time slot(s) on ${dateInfo.date} due to an external event (${startTimeStr} - ${endTimeStr})${multiDayNote}`);
           }
         }
       } catch (error) {
-        console.error(`Error blocking slot for event ${event.title}:`, error);
+        console.error(`Error blocking slot for an event:`, error);
         errors.push({
           event: event.title,
           error: error.message

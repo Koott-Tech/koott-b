@@ -277,10 +277,6 @@ router.get('/events', authenticateToken, requirePsychologist, async (req, res) =
     });
     const calendars = calendarListResp.data.items || [];
     
-    // Debug: Log the raw calendar list response
-    console.log('🔍 Raw calendarList response:', JSON.stringify(calendarListResp.data, null, 2));
-    console.log('🔍 OAuth token scopes:', psychologist.google_calendar_credentials.scope);
-
     // Always include primary as a fallback if calendar list is empty
     let calendarsToQuery = calendars.length > 0
       ? calendars
@@ -292,14 +288,6 @@ router.get('/events', authenticateToken, requirePsychologist, async (req, res) =
       console.log('⚠️ Primary calendar missing from calendarList, adding it explicitly');
       calendarsToQuery.unshift({ id: 'primary', summary: 'Primary Calendar', accessRole: 'owner' });
     }
-
-    // Debug: Log all calendars being queried
-    console.log('📅 Calendars to query:', calendarsToQuery.map(c => ({
-      id: c.id,
-      summary: c.summary,
-      accessRole: c.accessRole,
-      primary: c.primary
-    })));
 
     const aggregatedEvents = [];
 
@@ -321,21 +309,7 @@ router.get('/events', authenticateToken, requirePsychologist, async (req, res) =
           });
 
           const items = resp.data.items || [];
-          console.log(`📅 Calendar ${cal.id} (${cal.summary}): ${items.length} events`);
-          
-          // Debug: Log details of events from primary calendar
-          if (cal.primary) {
-            console.log('🔍 Primary calendar events:', items.map(evt => ({
-              id: evt.id,
-              summary: evt.summary,
-              start: evt.start,
-              end: evt.end,
-              status: evt.status,
-              hangoutLink: evt.hangoutLink,
-              conferenceData: evt.conferenceData
-            })));
-          }
-          
+
           // Tag each event with its source calendar for UI filtering/debugging
           items.forEach((evt) => {
             aggregatedEvents.push({

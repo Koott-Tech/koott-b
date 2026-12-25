@@ -1,6 +1,6 @@
 {
   "story": "A whole-day calendar event marked free closes all its days (5.6)",
-  "why": "Google marks whole days as free by itself, so a therapist's leave looked bookable between its first and last day. The owner decided on 25 December: close them all. The first sync after this version reads every calendar whole once, so events Google already told of close their days too. Bookings that stand on such a day stay.",
+  "why": "Google marks whole days as free by itself, so a therapist's leave looked bookable between its first and last day. The owner decided on 25 December: close them all. The first sync after this version reads every calendar whole once, so events Google already told of close their days too. Birthdays and work locations (Google's own kinds of entry) close nothing. Bookings that stand on such a day stay.",
   "swap": "may run side by side",
   "backIsSafe": true,
   "after": [

@@ -1,7 +1,7 @@
 const env = require('../config/env');
 const { google } = require('googleapis');
 const { OAuth2Client } = require('google-auth-library');
-const { isPublicHoliday } = require('./publicHoliday');
+const { isPublicHoliday, isAppointment } = require('./publicHoliday');
 const { keptToken } = require('./calendarSyncToken');
 
 /**
@@ -17,6 +17,7 @@ const { keptToken } = require('./calendarSyncToken');
  *   creator/email, extendedProperties/private, source/title   adminController's "is this ours?"
  *   transparency, attendees(self,responseStatus)   closesOnlyEnds below. Never an attendee's name,
  *                                              address or comment: those are clients'
+ *   eventType                                  isAppointment (publicHoliday.js)
  *   nextSyncToken, nextPageToken               incremental sync
  *
  * A field a reader needs must be added here, or it arrives undefined. A name Google does not
@@ -28,7 +29,7 @@ const EVENT_LIST_FIELDS = [
   `items(${[
     'id', 'status', 'summary', 'description', 'location', 'start', 'end', 'updated',
     'hangoutLink', 'conferenceData', 'creator/email', 'extendedProperties/private', 'source/title',
-    'transparency', 'attendees(self,responseStatus)',
+    'transparency', 'attendees(self,responseStatus)', 'eventType',
   ].join(',')})`,
 ].join(',');
 
@@ -130,7 +131,7 @@ class GoogleCalendarService {
       const response = await this.calendar.events.list(requestParams);
 
       return {
-        events: response.data.items || [],
+        events: (response.data.items || []).filter(isAppointment),
         nextSyncToken: response.data.nextSyncToken || null
       };
     } catch (error) {
