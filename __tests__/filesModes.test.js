@@ -260,6 +260,77 @@ describe.each(['supabase', 'both', 's3'])('STORAGE_MODE=%s', (mode) => {
   });
 });
 
+describe('nothing can be saved: each upload address answers its message of today (criterion 3)', () => {
+  const rows = require('../utils/fileRepairs');
+  const { supabaseAdmin } = require('../config/supabase');
+  const AUDIO = 'The audio could not be uploaded. Please try again.';
+  const file = [PNG, { filename: 'a.png', contentType: 'image/png' }];
+  const pdf = [PDF, { filename: 'a.pdf', contentType: 'application/pdf' }];
+  const SITE = { slug: 'made-up', imageType: 'hero' };
+  /** name, role, address, fields, the form's field, the file, and the message */
+  const TODAY = [
+    ...['profile-pictures', 'blog-images', 'counselling-images', 'manual-bookings', 'session-attachments'].map((bucket) => [bucket, 'admin', '/api/admin/upload/image', { bucket }, 'file', file, { error: 'Failed to upload to storage' }]),
+    ['event material', 'marketing', '/api/admin/upload/document', {}, 'file', pdf, { error: 'Failed to upload document' }],
+    ['a therapist\'s attachment', 'psychologist', '/api/psychologists/upload/file', {}, 'file', pdf, { error: 'Failed to upload to storage' }],
+    ['a picture of an article', 'marketing', '/api/blogs/admin/upload-image', { blogTitle: 'Made up' }, 'image', file, { message: 'Failed to upload image' }],
+    ['a picture of a counselling page', 'admin', '/api/counselling/admin/upload-image', SITE, 'image', file, { message: 'Failed to upload image' }],
+    ['a picture of an assessment', 'marketing', '/api/assessments/admin/upload-image', SITE, 'image', file, { message: 'Failed to upload image' }],
+  ];
+  const ELSEWHERE = [
+    ['voice intro', 'hr', '/api/admin/upload/audio', {}, 'file', [MP3, { filename: 'a.mp3', contentType: 'audio/mpeg' }], { message: AUDIO }],
+    ['task file', 'admin', `/api/tasks/${TASK}/attachments`, {}, 'file', pdf, { message: 'Could not upload the file.' }],
+    ['staff document', 'hr', '/api/documents', { title: 'Licence', kind: 'other' }, 'file', pdf, { message: 'Could not upload the file.' }],
+  ];
+  const send = (role, path, fields, field, [bytes, how]) => {
+    const req = as('post', path, role);
+    Object.entries(fields).forEach(([k, v]) => req.field(k, v));
+    return req.attach(field, bytes, how);
+  };
+  const supabaseDown = () => {
+    const no = async () => ({ data: null, error: { statusCode: '503', message: 'Service Unavailable' } });
+    jest.spyOn(supabaseAdmin.storage, 'from').mockImplementation(() => ({ upload: no, info: no, list: no, remove: no, download: no }));
+  };
+  const kept = () => [...inPrivate(), ...inPublic()].length;
+  beforeEach(() => ['log', 'warn', 'error'].forEach((m) => jest.spyOn(console, m).mockImplementation(() => {})));
+  afterEach(() => { s3.state.mode = null; rows.state.dead = false; jest.restoreAllMocks(); setMode('supabase'); });
+
+  const down = (mode) => { setMode(mode); s3.state.mode = 'dead'; supabaseDown(); };
+  const cells = (list, modes) => modes.flatMap((mode) => list.map((line) => [mode, ...line]));
+  test.each(cells([...TODAY, ...ELSEWHERE], ['supabase', 'both', 's3']))('STORAGE_MODE=%s, the stores are down: %s', async (mode, _, role, path, fields, field, bytes, message) => {
+    down(mode);
+    const [before, documents] = [kept(), fake.rows('staff_documents').length];
+    const res = await send(role, path, fields, field, bytes);
+    expect(res.status).toBe(500);
+    expect(res.body).toMatchObject({ success: false, ...message });
+    expect(res.body.url ?? res.body.data).toBeUndefined();
+    expect([kept(), fake.rows('staff_documents').length, rows.all().length]).toEqual([before, documents, 0]);
+  });
+
+  test.each(TODAY)('both stores work, but the row cannot be written: %s', async (_, role, path, fields, field, bytes, message) => {
+    setMode('both');
+    rows.state.dead = true;
+    const before = kept();
+    const res = await send(role, path, fields, field, bytes);
+    expect(res.status).toBe(500);
+    expect(res.body).toMatchObject({ success: false, ...message });
+    expect(res.body.url ?? res.body.data).toBeUndefined();
+    expect(kept()).toBe(before);
+  });
+
+  test.each(ELSEWHERE)('what is in S3 only needs no row: %s', async (_, role, path, fields, field, bytes) => {
+    setMode('both');
+    rows.state.dead = true;
+    expect([200, 201]).toContain((await send(role, path, fields, field, bytes)).status);
+  });
+
+  test.each([['supabase', down], ['both', down], ['s3', down], ['both, no row', () => { setMode('both'); rows.state.dead = true; }]])('several pictures of an article at once, %s: each is named as not saved', async (mode, cause) => {
+    cause(mode);
+    const res = await as('post', '/api/blogs/admin/upload-multiple-images', 'marketing').field('blogTitle', 'Made up').attach('images', ...file).attach('images', ...file);
+    expect([res.status, res.body.success, res.body.message]).toEqual([200, false, 'Failed to upload images']); // 200, as today
+    expect(res.body.data).toEqual({ uploadedImages: [], errors: [1, 2].map(() => ({ fileName: 'a.png', error: expect.any(String) })) });
+  });
+});
+
 test('a file the old system saved, once copied to S3 (story 3.2), has the rights of its folder', async () => {
   setMode('both');
   const old = [['manual-bookings', 'old proof.png', PNG, 'image/png'], ['session-attachments', 'old.pdf', PDF, 'application/pdf'], ['static', 'old.png', PNG, 'image/png'], ['blog-images', 'old.png', PNG, 'image/png']];
