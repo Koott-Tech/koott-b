@@ -1,0 +1,6 @@
+{
+  "story": "The list of our own files is whole (8.3)",
+  "why": "The list still had the 11 pictures of Wix's own library open, and each content load stopped there. It now names our replacements. No address changes.",
+  "swap": "may run side by side",
+  "backIsSafe": true
+}

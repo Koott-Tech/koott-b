@@ -117,8 +117,9 @@ async function main() {
     const list = readList(place[3]);
     say(rest.code === 0 && asked === 1, 'the next run fetches only that one', `${JSON.stringify(rest)}, ${asked} requests`);
     const names = Object.keys(list).filter((n) => list[n].path);
-    const theirs = Object.keys(list).filter((n) => !list[n].path);
-    say(theirs.length === 11 && theirs.every((n) => /^11062b_/.test(n) && list[n].replace === true) && !library.length, 'the 11 pictures of Wix\'s own library are listed to be replaced, and none was asked for', [theirs, library].join());
+    const { PICTURES } = require('../../scripts/wix-backup/library');
+    const theirs = Object.entries(PICTURES);
+    say(theirs.length === 11 && theirs.every(([n, { by }]) => list[n].path && JSON.stringify(list[n]) === JSON.stringify(list[by])) && !library.length, 'the 11 pictures of Wix\'s own library are listed as our replacements, and none was asked for', [theirs, library].join());
     say(['row_1~mv2.png', 'row_2~mv2.png', 'row_3~mv2.png', 'row_4~mv2.png'].every((n) => names.includes(n)), 'files named only in a text, a list or a JSON column of the database are found');
     say(names.every((n) => { const b = fs.readFileSync(path.join(place[1], list[n].path.split('/').pop())); return b.length === list[n].bytes && sha256(b) === list[n].sha256 && (list[n].width > 0 || list[n].type === 'audio/mpeg'); }),
       `${names.length} files in the folder, each as listed, each picture with its size (${gave} real pictures)`);
@@ -131,10 +132,11 @@ async function main() {
         // The three voice intros nobody has yet: made-up sound under their names, for this run only.
     const voices = names.filter((n) => n.endsWith('.mp3'));
     say(voices.length === 3, 'the three voice intros that are missing here are among the files to fetch', voices.join(', '));
+    const stored = new Set(names.map((n) => list[n].path)).size; // a replacement is listed under two names
     const up = await times(() => importFiles(['upload', '--target', 'local', ...place]));
     const objects = async () => { let token; const out = []; do { const r = await s3.send('ListObjectsV2', { Bucket: 'koott-public', Prefix: 'static-files/site/', ContinuationToken: token }); out.push(...(r.Contents || [])); token = r.NextContinuationToken; } while (token); return out; };
     const saved = await objects();
-    say(up.code === 0 && saved.length === names.length, `all ${names.length} are in the public bucket (${(saved.reduce((n, o) => n + o.Size, 0) / 1e6).toFixed(1)} MB in ${up.ms} ms)`, `${saved.length} there, exit ${up.code}`);
+    say(up.code === 0 && saved.length === stored, `all ${stored} are in the public bucket (${(saved.reduce((n, o) => n + o.Size, 0) / 1e6).toFixed(1)} MB in ${up.ms} ms)`, `${saved.length} there, exit ${up.code}`);
     const twice = await times(() => importFiles(['upload', '--target', 'local', ...place]));
     say(twice.code === 0 && JSON.stringify(await objects()) === JSON.stringify(saved), `a second upload changes nothing (${twice.ms} ms)`);
     const spoken = await s3.send('ListObjectsV2', { Bucket: 'koott-public', Prefix: 'therapist-voice/live/' });

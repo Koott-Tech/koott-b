@@ -93,7 +93,10 @@ async function main() {
     const bundle = readBundle(bundleDir);
     const pages = JSON.parse(fs.readFileSync(pagesFile, 'utf8')).therapists;
     const { files } = await collect([bundleDir, pagesFile, path.join(ROOT, 'data', 'wix-more-files.txt')]);
-    const list = readList(path.join(ROOT, 'data', 'wix-files.json'));
+    const ours = readList(path.join(ROOT, 'data', 'wix-files.json'));
+    // Part 1 begins with the 11 pictures of Wix's own library open, as they were before their replacements were named.
+    const OPEN = Object.fromEntries(Object.keys(PICTURES).map((name) => [name, { by: null }]));
+    const list = { ...ours, ...Object.fromEntries(Object.keys(PICTURES).map((name) => [name, { replace: true }])) };
     say([...files.keys()].every((name) => list[name]), '0: the list of our own files has every one that the backups name', [...files.keys()].filter((name) => !list[name]));
     const listFile = path.join(work, 'list.json');
     fs.writeFileSync(listFile, JSON.stringify(list));
@@ -103,7 +106,7 @@ async function main() {
     const storage = { look: async (bucket, key) => { looked += 1; if (meanwhile) { const now = meanwhile; meanwhile = null; await now(); } return gone.has(key) ? { data: null, error: { message: 'Object not found' } } : { data: { size: 1 }, error: null }; } };
     let told = 0;
     let onTold = async () => ({ status: 200 }); // the site: it is told, and reads
-    let library = PICTURES;
+    let library = OPEN;
     const loader = (url) => async (...argv) => {
       const said = [];
       const from = Date.now();
@@ -194,11 +197,11 @@ async function main() {
     const bare = await postAt();
     say(theirs.length === 11 && theirs.every((t) => first.text.includes(`${t}, from Wix's own library, to be replaced: `)), '1: the report names the 11 pictures of Wix\'s own library, with their posts');
     say(!Object.values(full).flat().some((r) => r.includes('11062b_')) && bare.cover === null && bare.title === at.title && bare.blocks.length === at.blocks.filter((x) => !isLibrary(x.uri)).length, '1: no row holds one: the post stays, its picture blocks are gone and its cover is empty');
-    const inProduction = (pictures) => load(a, { target: ['production', 'x'], bundle, profiles: pages, list, answers: [], storage, code: null, out: () => {}, library: pictures });
-    const openThere = (await inProduction(PICTURES)).problems;
+    const inProduction = (pictures, files = list) => load(a, { target: ['production', 'x'], bundle, profiles: pages, list: files, answers: [], storage, code: null, out: () => {}, library: pictures });
+    const openThere = (await inProduction(OPEN)).problems;
     say(openThere.length === 11 && openThere.every((p) => /to be replaced/.test(p)), '1: a load into production stops while they are open', openThere);
     say(!(await inProduction(Object.fromEntries(theirs.map((t) => [t, { by: null, leaveOut: 'made up' }])))).problems.length, '1: and not when each is to be left out');
-    library = { ...PICTURES, [cover]: { by: 'tea.jpg', alt: 'Tea' } };
+    library = { ...OPEN, [cover]: { by: 'tea.jpg', alt: 'Tea' } };
     fs.writeFileSync(listFile, JSON.stringify({ ...list, [cover]: { path: '/api/images/static-files/site/tea.jpg', width: 70, height: 50, bytes: 1, type: 'image/jpeg', sha256: 'x' } }));
     const named = await loadA('report');
     const later = await loadA('write', '--code', named.word);
@@ -207,8 +210,22 @@ async function main() {
     say(later.code === 0 && shown.id === bare.id && shown.cover === '/api/images/static-files/site/tea.jpg' && shown.blocks[place].src === shown.cover && shown.blocks[place].alt === 'Tea' && shown.content.includes(shown.cover), '1: a replacement named later stands in the same place after the next load', [later.text, shown.blocks[place]]);
     const [x1, x2] = [full, await everything(a)];
     say(JSON.stringify(unlike(x1, x2)) === '["blogs"]' && x2.blogs.filter((r) => !x1.blogs.includes(r)).length === 1, '1: and only that post changed', unlike(x1, x2));
+    // The real replacements, with the list in git.
     library = PICTURES;
-    fs.writeFileSync(listFile, JSON.stringify(list));
+    fs.writeFileSync(listFile, JSON.stringify(ours));
+    say(!(await inProduction(PICTURES, ours)).problems.length, '1: with the 11 real replacements nothing stops a load into production');
+    const real = await loadA('report');
+    const realIn = await loadA('write', '--code', real.word);
+    const rows = (await a.query('select slug, featured_image_url as cover, structured_content as blocks from public.blogs')).rows;
+    const wrong = bundle.posts.flatMap((p) => {
+      const row = rows.find((r) => r.slug === p.slug);
+      const as = (uri) => ours[uri].path;
+      return [
+        ...(isLibrary(p.cover?.uri) && row.cover !== as(p.cover.uri) ? [`${p.slug}: cover`] : []),
+        ...p.blocks.flatMap((x, i) => (isLibrary(x.uri) && !(row.blocks[i]?.src === as(x.uri) && row.blocks[i].alt === PICTURES[x.uri].alt) ? [`${p.slug}: block ${i}`] : [])),
+      ];
+    });
+    say(realIn.code === 0 && !wrong.length && !JSON.stringify(rows).includes('11062b_'), '1: each of the 11 shows our own picture in its place, with its description', wrong.length ? wrong : realIn.text);
 
     // ── 2: production's rows ──
     const two = stack.start(UPGRADED, { stdio: 'ignore' });

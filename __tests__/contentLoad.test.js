@@ -140,6 +140,9 @@ describe('the rows of the plan with our own copies', () => {
   });
   it('the list in git names every one that the backup has, and has no fault', () => {
     expect(faultsOf()).toEqual([]);
+    // and the list of our own files has each replacement; else a load stops
+    const files = require('../data/wix-files.json');
+    expect(Object.entries(PICTURES).filter(([name, { by }]) => by && !(files[by]?.path && files[name]?.path === files[by].path))).toEqual([]);
     const dir = require('path').join(__dirname, '..', 'data', 'wix-backup-2026-12-10');
     const places = placesIn(require('../scripts/wix-backup/load').readBundle(dir));
     expect([...places.keys()].sort()).toEqual(Object.keys(PICTURES).sort());
