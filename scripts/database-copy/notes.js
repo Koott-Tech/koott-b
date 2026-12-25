@@ -8,6 +8,12 @@
  *                                     whether the two sides were equal
  *   production_upgrade.skipped_rows   the rows of a transaction that was passed over, and when each
  *                                     was repaired
+ *
+ * And one of migration 0081, which stays when production_upgrade is dropped:
+ *
+ *   public.old_system_handover        when open gave the tables to koott-b for the first time, and what
+ *                                     Razorpay held then. koott-b reads it (utils/oldSystem.js). close
+ *                                     leaves it; when the old system leads again (start, resume) it goes
  */
 const there = async (fresh, table) => (await fresh.query('select to_regclass($1) is not null as yes', [`production_upgrade.${table}`])).rows[0].yes;
 
@@ -29,4 +35,11 @@ async function unrepaired(fresh) {
   return (await fresh.query('select table_name as table, row_id as id, does from production_upgrade.skipped_rows where repaired_at is null order by id')).rows;
 }
 
-module.exports = { noted, note, forget, clock, unrepaired };
+const OPENING = "select to_char(opened_at at time zone 'Asia/Kolkata', 'YYYY-MM-DD HH24:MI') as moment, ((opened_at + interval '12 hours') at time zone 'Asia/Kolkata')::date::text as from_day, razorpay_held::text as held from public.old_system_handover";
+/** { moment, from_day, held } of the first open, in India's time, or null. from_day: utils/oldSystem.js, firstPayoutDay. */
+const opening = async (fresh) => ((await fresh.query("select to_regclass('public.old_system_handover') is not null as yes")).rows[0].yes ? (await fresh.query(OPENING)).rows[0] || null : null);
+const noteOpening = (fresh) => fresh.query('insert into public.old_system_handover (opened_at) values (clock_timestamp()) on conflict do nothing');
+const forgetOpening = async (fresh) => ((await opening(fresh)) ? (await fresh.query('delete from public.old_system_handover')).rowCount : 0);
+const noteHeld = (fresh, rupees, by) => fresh.query('update public.old_system_handover set razorpay_held = $1, razorpay_held_by = $2, razorpay_held_at = clock_timestamp()', [rupees, by]);
+
+module.exports = { opening, noteOpening, forgetOpening, noteHeld, noted, note, forget, clock, unrepaired };

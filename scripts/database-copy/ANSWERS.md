@@ -2,6 +2,8 @@
 
 For the person on duty. Postgres copies every change of the old database into the new one. This page says what to do when that stops.
 
+**Nobody starts the copy against production (`start`, `again`) without the user's own yes, given for that day.** It puts a publication, a slot and a login into the live database.
+
 **The old system keeps working whatever happens here.** Clients can book. There is time to read.
 
 ## Three rules
@@ -18,7 +20,7 @@ Every command is run in the koott-b folder and begins the same way:
 
 (On production each command also needs `--allow-production` at the end, and only the owner of the system runs it.)
 
-Status changes nothing. It says how the copy is, and "Answer: 3" for number 3 below. Its exit code is 0 when all is well, 1 when somebody must look, 3 when changes are on their way, 2 when it could not look.
+Status changes nothing. It says how the copy is, and "Answer: 3" for number 3 below. Its exit code is 0 when all is well, 1 when somebody must look, 3 when changes are on their way, 2 when it could not look, and 4 when somebody must act now (answer 16).
 
 After every answer, run these two. You are done when the first says HEALTHY and the second says EQUAL:
 
@@ -80,7 +82,7 @@ First ask whether that was meant. If it was not, call the builder at once: the n
 If it was meant:
 
 1. `copy.js skip`, then the line it prints, as in answer 3. It lists every table that was emptied; emptying one can empty others that belong to it.
-2. For each of those tables: `copy.js repair <table> '*'`, with the quotes. It makes every row of that table what the old side has now, so rows that were added since stay.
+2. For each of those tables: `copy.js repair <table> '*'`, with the quotes. It says how many rows it would add, change and delete. If that is what you expect: `copy.js repair <table> '*' --yes --by=AB`. It makes every row of that table what the old side has now, so rows that were added since stay. The rows it deletes are kept whole in `production_upgrade.taken_out`.
 3. If it says there are too many rows to repair one by one, use answer 7 at a quiet moment instead.
 
 ### 6. One database could not be reached, or they do not reach each other
@@ -89,7 +91,7 @@ Nothing is lost while the old side has room. When both are back, the copy goes o
 
 1. See that both databases run and that the network between them is open.
 2. If status says the old database does not let the copy in, its password was changed. Call the builder.
-3. Look at how much the old side holds. If it is more than half of what it may, and it will take long, decide now: either get it going, or `copy.js remove` and start again later. Do not wait for the limit.
+3. If status says ACT NOW, or it will take longer than an hour: answer 16. Do not wait for the limit.
 
 ### 7. LOST: the pause was too long
 
@@ -106,7 +108,7 @@ If step 2 says that `check.js` does not pass, or that a table is not as `product
 
 This is also what is left when `start` could not begin because somebody's long transaction was open on the old side ("did not end within 300 seconds"). Then nothing is wrong: run `copy.js start` again at a quieter moment. Until then nothing is held for the copy.
 
-Otherwise `copy.js remove` takes it all away and looks whether it is gone. If the new database no longer exists: `copy.js remove --old-side-only`. It is done only when it says "Removed, and looked at again".
+Otherwise `copy.js remove` takes it all away and looks whether it is gone. If it says that rows never reached the new side: answer 15. If the new database no longer exists: `copy.js remove --old-side-only`. It is done only when it says "Removed, and looked at again".
 
 ### 9. Stopped by hand, or behind
 
@@ -138,6 +140,8 @@ For each row: `copy.js repair <table> <id>`. It makes the row on the new side wh
 
 One row is right to be only on the new side: the expense category "Razorpay fees", which `rules.js --on` adds at the switch. `compare` says so itself and does not count it. Leave it there.
 
+If the row is a therapist's, or a package of theirs, and the therapist was deleted on the old side after `fill-in`, the repair fails with code 23503. The copy itself goes on. Call the builder; the way out is `copy.js again` at a quiet moment.
+
 If there are more than about 50, do not do them one by one. Call the builder; something else is wrong.
 
 ### 14. `open` says that the site cannot have these tables yet
@@ -150,8 +154,48 @@ At the switch the new site may only write when nothing is missing. `open` change
 - **Not compared, compared before the stop, or NOT EQUAL:** `copy.js compare`, without a table's name. If it names rows: `copy.js resume`, answer 13, `copy.js stop`, and compare again. The old system must be closed by then, or new bookings are named each time.
 - **Rules still off:** `node scripts/production-upgrade/rules.js --on`. If it names rows that break a rule, staff correct them in the old system; then `copy.js resume`, `stop` and `compare` once more.
 
-The whole order at the switch: the old system is closed, `status` says HEALTHY, `stop`, `fill-in --last`, `compare`, `rules.js --on`, `open`, and when everybody is content, `remove`.
+- **The old side still takes writes:** a booking there would be lost. Close it as the switch plan says; these commands never do that themselves. If a login is named, that login has its own exception.
+- **Rows changed after the copy was stopped:** the old side took a booking or a payment after `stop`, and it is not here. Close the old side first. Then `copy.js resume`, wait until status says HEALTHY, `stop`, `compare`, `open`.
+- **The old side keeps no list any more, and the two sides are not equal:** the copy was removed too early. `copy.js compare` names the rows. Call the builder.
+
+**A site that was opened before** is not compared again (only the five rules must be on): after `close`, a second `open` gives the tables back as they are, with everything the site wrote in between. The first moment and the amount Razorpay held stay, so nothing has to be entered again. What came late on the old side is still named by `remove`. It is different when the old system leads again: `copy.js resume`, `start` and `again` forget the moment and the amount, and the next `open` is a first one. What the site wrote in between is not on the old side: `compare` names it, and it must be entered in the old system by hand before it is repaired away. koott-b reads the moment afresh each time, so it needs no restart.
+
+`open` looks at the old side itself, at the last moment. Only when that database is gone for good: `copy.js open --old-side-gone`. Then nobody knows whether something came at the end.
+
+The whole order at the switch: the old side is closed, so that it refuses every write; the last changes arrive and `status` says HEALTHY, `stop`, `fill-in --last`, `compare`, `rules.js --on`, what Razorpay holds looked up (answer 17), `open`, and when everybody is content, `remove`.
+
+### 15. `remove` says that rows never reached the new side
+
+What `remove` takes away on the old side is the only list of them. It names each table and id, and removes nothing.
+
+- **Before `open`:** `copy.js resume`, wait until status says HEALTHY, then `copy.js stop` and `copy.js remove`.
+- **After `open`:** the old system took something after the switch, such as a payment that was reported late. The copy cannot bring it any more. Look each row up in the old system and enter it in the new one. A row can also be named because it was changed on both sides since; then the new side is right.
+- When each is dealt with, or when they may be lost (a trial that is thrown away): `copy.js remove --leave=<the number it said>`. If more have come since, it refuses again.
+- If it says that what never arrived is **not known**, the list is gone. Only when the new side is not in use, or `compare` says EQUAL: `copy.js remove --leave=all`. After `open` that command says GIVEN UP and names the rows once more when it can. They can be bookings and payments that nobody has entered: keep that list.
+
+### 16. ACT NOW: the old side holds too much, or has waited too long
+
+The live database keeps every change on its own disk until the copy takes it. Status says ACT NOW, with exit code 4, when that is 1 GB or more (or a quarter of what the server allows, if that is less), or when the oldest change has waited an hour. Clients can still book, and there is time until the limit; but not until tomorrow.
+
+1. If the reason above it in the status can be put right at once, do that. Run status again.
+2. If not, take the copy away with the command status prints: `copy.js remove --leave=all`, with `--old-side-only` when the new database cannot be reached. The disk is free again. While the old system leads, nothing is lost: the new side gets everything again with `copy.js again`.
+3. After the switch (`open` was run) the waiting changes are the only list of what came late: answer 15 first.
+
+### 17. MISSING: what Razorpay held at the switch
+
+Razorpay pays out some days after a client paid, and the old system never noted what it had paid out. So the new one counts from one amount: what Razorpay had collected and not yet paid out at the moment of `open`. Until it is there, "Still with Razorpay" and the balance sheet show no amount and say so. The site works without it.
+
+1. On the night of the switch, when the old system is closed and before `open`, look up at Razorpay what is collected and not yet settled, before its fees (gross). Write it down with the time.
+2. `copy.js open --razorpay-holds=<rupees> --by=AB`, or afterwards `copy.js razorpay-holds <rupees> --by=AB`. Digits only, such as `41250.50`.
+3. The command says from which day on Razorpay's payouts are taken off the amount: the day of `open` when that was before noon in India, else the day after.
+4. Was it wrong? The same command again corrects it at once. The last person and time are kept, and the earlier amount is printed once.
+
+## What these commands do not notice, or do slowly
+
+- `status` says HEALTHY also with a login in `OLD_DATABASE_URL` that sees no rows of the old database. `compare` refuses such a login. So "done" is always both.
+- A transaction of the old side with very many changes takes time: with 50,000 of them `status` needs about 14 seconds and `skip` about 39, and `skip` prints a line for each.
+- **Keep the setting `pg_stat_statements.track` at `top`** on the new server (RDS: parameter group). With `all`, one statement that holds the copy's password is kept in that list.
 
 ## When to call the builder
 
-When an answer says so, when a command says something that is not on this page, or when the same answer did not help twice. Until then nothing gets worse, as long as the amount the old side holds is less than half of what it may.
+When an answer says so, when a command says something that is not on this page, or when the same answer did not help twice. Until then nothing gets worse, as long as status does not say ACT NOW.

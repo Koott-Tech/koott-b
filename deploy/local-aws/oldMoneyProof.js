@@ -83,7 +83,8 @@ for (const [name, [dateFrom, dateTo]] of Object.entries(MONTHS)) {
     [`${name} pending`, 'financeController.getPendingPayouts', { query }], [`${name} completed`, 'financeController.getDoctorPayouts', { query: { ...query, status: 'completed' } }]);
   for (const t of [ASHA, BINA]) QUESTIONS.push([`${name} profile ${t.first_name}`, 'financeController.getDoctorFinanceProfile', { params: { psychologistId: t.id }, query }]);
 }
-QUESTIONS.push(['payout', 'financeController.getPayoutDetails', { params: { payoutId: id('payout'), id: id('payout') } }], ['staff list', 'sessionController.getAllSessions', { query: { limit: 30, dateFrom: '2026-08-01', dateTo: '2026-08-31' } }]);
+QUESTIONS.push(['payout', 'financeController.getPayoutDetails', { params: { payoutId: id('payout'), id: id('payout') } }], ['staff list', 'sessionController.getAllSessions', { query: { limit: 30, dateFrom: '2026-08-01', dateTo: '2026-08-31' } }],
+  ['finance list', 'financeController.getSessions', { query: { limit: 30, dateFrom: '2026-08-01', dateTo: '2026-08-31', includeUnpaid: 'true' } }]);
 
 function child(script, env, argv = []) {
   return new Promise((resolve, reject) => {
@@ -194,9 +195,14 @@ async function main() {
     check(!wrong.length, 'August, the four kinds that differ on purpose: koott-b gives what is worked out by hand', wrong);
     const [paid] = here.answers.payout.body.data ? [here.answers.payout.body.data.payout || here.answers.payout.body.data] : [];
     check(Number(paid?.net_payout) === 5400 && Number(paid?.tds_amount) === 600, 'a past payout reads as it was paid', here.answers.payout);
-    const staff = Object.fromEntries((here.answers['staff list'].body.data?.sessions || []).map((s) => [s.id, [s.commission_amount, s.company_revenue, s.net_company_revenue]]));
-    const said = ['moved', 'too large', 'typed'].map((k) => staff[id(`session ${k}`)]);
+    const list = (name) => {
+      const by = new Map((here.answers[name].body.data?.sessions || []).map((s) => [s.id, [s.commission_amount, s.company_revenue, s.net_company_revenue]]));
+      return ['moved', 'too large', 'typed', 'plain'].map((k) => by.get(id(`session ${k}`)));
+    };
+    const said = list('staff list').slice(0, 3);
     check(JSON.stringify(said) === JSON.stringify([[400, 400, 400], [500, 500, 500], [250, 250, 250]]), 'the staff\'s list shows Koott\'s share of the copied rows, never 0 for one that was not copied', said);
+    const finance = list('finance list');
+    check(JSON.stringify(finance) === JSON.stringify([[400, 400, 400], [500, 500, 500], [250, 250, 250], [null, null, null]]), 'finance\'s list shows the same, and nothing where no row says what Koott keeps', finance);
 
     const counted = await child(path.join(ROOT, 'scripts', 'count-old-money.js'), { ...settings(ROOT, p.api), DATABASE_URL: p.env.DATABASE_URL });
     console.log(counted.text.split('\n').filter(Boolean).map((l) => `     | ${l}`).join('\n'));

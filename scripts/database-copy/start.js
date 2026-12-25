@@ -16,7 +16,8 @@ const { Query } = require('pg');
 const { NAME, TABLES, PRODUCTION_COLUMNS, Say, q, literal, pause, login, connectionText, oldAsCopy, connect, safeError } = require('./sides');
 const { readOld, readNew } = require('./state');
 const { close, gate, inOne } = require('./writes');
-const { noted, note, forget } = require('./notes');
+const { noted, note, forget, opening, forgetOpening } = require('./notes');
+const { notArrived, listed } = require('./waiting');
 const { isUpgraded } = require('../production-upgrade/command');
 const { scramVerifier } = require('../bootstrap-database');
 const migrate = require('../migrate');
@@ -183,6 +184,7 @@ async function start(ctx) {
     throw err;
   }
   await forget(fresh, 'stopped', 'compared');
+  await oldLeads(ctx);
   await close(fresh);
   out(`Writes closed: ${TABLES.length} tables of the new side take rows from the copy only.`);
   await makePublication(old);
@@ -219,6 +221,10 @@ async function stop({ old, fresh, out }) {
   return 0;
 }
 
+async function oldLeads({ fresh, out }) {
+  if (await forgetOpening(fresh)) out('The old system leads again, so the moment of open and what Razorpay held then are forgotten.');
+}
+
 async function resume({ old, fresh, out }) {
   const there = await readNew(fresh);
   if (!there) throw new Say('there is no copy to go on with. To begin: copy.js start');
@@ -228,6 +234,7 @@ async function resume({ old, fresh, out }) {
   if (off.length) throw new Say(`${off.length} table(s) of the new side have been open to other writes, such as ${off[0]}, so the two sides may no longer be equal. Close them (copy.js close), compare (copy.js compare), then resume`);
   if (there.on) { out('It is running already. Nothing was changed.'); return 0; }
   await forget(fresh, 'stopped', 'compared');
+  await oldLeads({ fresh, out });
   await fresh.query(`alter subscription ${NAME} enable`);
   await begun(old);
   out('It goes on from where it stopped.');
@@ -268,9 +275,37 @@ async function dropSlots(old, subscription) {
   }
 }
 
+/** The slot is the only list of what never arrived. It is thrown away only when a person says how much. */
+async function nothingLost({ old, fresh, argv, out }, there) {
+  if (!(await readOld(old)).slot) return;
+  if (there?.on) await fresh.query(`alter subscription ${NAME} disable`);
+  const allowed = (argv.find((a) => a.startsWith('--leave=')) || '').slice(8);
+  try {
+    if (!(await quietSlot(old))) throw new Say('the slot is still in use, so nobody can say what waits in it. Nothing was removed. Stop the new server or its copy, then run this again');
+    // Before the switch the old side has every row itself. Afterwards this list is all there is.
+    const after = !fresh || Boolean(await opening(fresh));
+    if (allowed === 'all' && !after) { out('Whatever waits on the old side is given up, uncounted. The old system still has it.'); return; }
+    const { rows, unknown } = await notArrived({ old, fresh });
+    if (allowed === 'all') {
+      if (rows && !rows.length) return;
+      out(`GIVEN UP. ${fresh ? 'The site was opened, so' : 'If the site was already opened,'} these can be bookings and payments that nobody has entered in the new system: ${rows ? `${rows.length} row(s): ${listed(rows)}` : `which ones cannot be said, because ${unknown}`}. Look them up in the old system. ANSWERS.md, 15`);
+      return;
+    }
+    if (unknown) throw new Say(`${unknown}, so what never reached the new side is not known. Nothing was removed. If the new side is not in use, or copy.js compare says EQUAL: copy.js remove --leave=all`);
+    if (rows?.length > (Number(allowed) || 0)) throw new Say(`${rows.length} row(s) changed on the old side and never reached the new one: ${listed(rows)}. Nothing was removed. ANSWERS.md, 15. Only if they may be lost: copy.js remove --leave=${rows.length}`);
+    if (rows?.length) out(`Left behind on the old side: ${listed(rows)}`);
+  } catch (err) {
+    if (there?.on) await fresh.query(`alter subscription ${NAME} enable`); // as it was
+    throw err;
+  }
+}
+
 /** `fresh` may be null, with --old-side-only: when the new database is gone for good. */
-async function remove({ old, fresh, out }) {
+async function remove(ctx) {
+  const { old, fresh, out } = ctx;
+  await old.query('set default_transaction_read_only = off'); // of this session: the old side may be closed by now
   const there = fresh ? await readNew(fresh) : null;
+  await nothingLost(ctx, there);
   if (fresh) await dropSubscription(fresh);
   await dropSlots(old, there?.oid);
   await old.query(`drop publication if exists ${NAME}`);
@@ -279,7 +314,7 @@ async function remove({ old, fresh, out }) {
   const { rows: slots } = await old.query(LOAD_SLOTS);
   if (left.slot || left.publication || left.login) throw new Say(`NOT removed: the old side still has ${[left.slot && 'the slot', left.publication && 'the publication', left.login && 'the login'].filter(Boolean).join(', ')} ${NAME}`);
   if (slots.length) throw new Say(`the old side still has ${slots.length} slot(s) of a first load: ${slots.map((s) => s.name).join(', ')}. If no other copy runs there, remove each: select pg_drop_replication_slot('<name>')`);
-  out(`Removed, and looked at again: the old side has no slot, no publication and no login ${NAME}.${fresh ? ' The rows on the new side stay, and its tables stay closed to other writes (copy.js open).' : ''}`);
+  out(`Removed, and looked at again: the old side has no slot, no publication and no login ${NAME}.${fresh ? ` The rows on the new side stay, and its tables ${(await gate(fresh)).on.length ? 'stay closed to other writes (copy.js open)' : 'are open to other writes, as before'}.` : ''}`);
   return 0;
 }
 

@@ -7,6 +7,7 @@
  *   new lead not contacted within 2 h          → Call this lead            Operations team
  *   session cancelled                           → Reschedule the client      Operations team
  *   package has 1 session left                  → Renewal call               Operations team
+ *     (and was used or bought in the last 60 days)
  *   client missed a session (no-show)           → Check in with the client   Operations team (+ therapist told)
  *   no booking 30 days after a first session    → Follow-up call             Operations team
  *   payment failed / booking left unpaid        → Payment follow-up          Operations team (+ Finance told)
@@ -27,7 +28,7 @@
 const { supabaseAdmin } = require('../config/supabase');
 const { teamByName, teamMembers, isMissingTable } = require('../utils/people');
 const { bookedMinutes } = require('../utils/sessionMeetDuration');
-const { fetchAll } = require('../utils/fetchAll');
+const { fetchAll, fetchAllByIds } = require('../utils/fetchAll');
 
 const IST_OFFSET_MS = 330 * 60 * 1000;
 const istNow = () => new Date(Date.now() + IST_OFFSET_MS);
@@ -97,11 +98,19 @@ async function cancelledSessions(ops) {
   return n;
 }
 
+/** A package that ended long ago needs no call: without a limit, the first night after the switch would ask for one for every old package. */
+const RENEWAL_DAYS = 60;
 async function renewals(ops) {
-  const { data } = await supabaseAdmin.from('client_packages').select('id, client_id, package_type, remaining_sessions, status')
-    .eq('remaining_sessions', 1).limit(200);
+  const since = addDays(istDay(), -RENEWAL_DAYS);
+  const packages = (await fetchAll(() => supabaseAdmin.from('client_packages').select('id, client_id, package_id, remaining_sessions, status, created_at')
+    .eq('remaining_sessions', 1).order('id'))).filter((x) => !x.status || x.status === 'active');
+  const sessions = await fetchAllByIds([...new Set(packages.map((p) => p.client_id).filter(Boolean))], (part) => supabaseAdmin.from('sessions')
+    .select('id, client_id, package_id, package_group_id, status, scheduled_date').in('client_id', part).gte('scheduled_date', since).order('id'));
+  // A purchase's sessions carry its id as their group. Older ones know only which package was bought.
+  const used = (p) => sessions.some((s) => s.client_id === p.client_id && !['cancelled', 'canceled'].includes(s.status)
+    && (s.package_group_id === p.id || (p.package_id && s.package_id === p.package_id)));
   let n = 0;
-  for (const p of (data || []).filter((x) => !x.status || x.status === 'active')) {
+  for (const p of packages.filter((x) => used(x) || istDay(new Date(x.created_at)) >= since)) {
     if (await make({
       title: `Renewal call: client ${clientRef(p.client_id)} has 1 session left`,
       assignee_type: 'team', assignee_id: ops.id, priority: 'normal', deadline: inHours(72),

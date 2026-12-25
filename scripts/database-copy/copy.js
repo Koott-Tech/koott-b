@@ -6,7 +6,8 @@
  *   node scripts/database-copy/copy.js <command> [--allow-production]
  *
  *   status       how the copy is, and which answer to follow. Changes nothing. Exit code 0 all is
- *                well, 1 somebody must look, 3 on its way, 2 it could not be looked at
+ *                well, 1 somebody must look, 3 on its way, 2 it could not be looked at, 4 act now:
+ *                the old side's disk holds too much for the copy, or for too long (waiting.js, LIMIT)
  *   start        looks at both sides, closes the new side to other writes, starts the copy
  *   fill-in      gives copied rows the values only the new system has (fillIn.js)
  *   compare [t]  the rows that are not the same, by table and id. For a quiet moment. Without a
@@ -15,15 +16,22 @@
  *   resume       goes on from where it stopped
  *   skip         passes over the one transaction it stopped at
  *   repair [t i] makes the skipped rows, or one, what the old side has now; '*' for every row of a
- *                table that compare names
+ *                table that compare names: it says how many first, and does it with --yes --by=<initials>
  *   take-out t i removes a row of the new side that is in the way
  *   add-column t.c   gives the new side a column the old one was given
  *   again        empties the copied tables of the new side and copies everything again
  *   remove       takes everything of the copy away, on both sides, and checks it
- *                (--old-side-only when the new database is gone)
+ *                (--old-side-only when the new database is gone). Refused while changes wait that
+ *                never reached the new side, unless --leave=<how many>, or --leave=all, gives them up
  *   open         lets others write in the copied tables of the new side: at the switch, when the copy
  *                is stopped, everything is loaded and repaired, `compare` said EQUAL since, and the
- *                five rules are on (scripts/production-upgrade/rules.js --on). It names what is missing
+ *                five rules are on (scripts/production-upgrade/rules.js --on). It names what is
+ *                missing, and looks itself whether the old side is closed and whether anything came on the old side since the comparison
+ *                (--old-side-gone when that database cannot be reached any more).
+ *                --razorpay-holds=<rupees> --by=<initials>: as the next one, at once
+ *   razorpay-holds <rupees> --by=<initials>
+ *                what Razorpay had collected and not paid out at the moment of open, looked up there.
+ *                Finance's page and the balance sheet count from it. Again to correct it
  *   close        only the copy writes there again
  *
  * Settings: sides.js. Nothing printed holds a password, an address of a person or what a row says.
@@ -40,16 +48,26 @@ const COMMANDS = {
   again: { needs: [...BOTH, 'COPY_LOGIN_URL'], flags: /^--yes$/, run: (c) => require('./start').again(c) },
   stop: { needs: BOTH, run: (c) => require('./start').stop(c) },
   resume: { needs: BOTH, run: (c) => require('./start').resume(c) },
-  remove: { needs: BOTH, flags: /^--old-side-only$/, run: (c) => require('./start').remove(c) },
+  remove: { needs: BOTH, flags: /^--(old-side-only|leave=(\d+|all))$/, run: (c) => require('./start').remove(c) },
   skip: { needs: BOTH, flags: /^--(yes|by)=\S+$/, run: (c) => require('./repair').skip(c) },
-  repair: { needs: BOTH, words: 2, run: (c) => require('./repair').repair(c) },
+  repair: { needs: BOTH, flags: /^--(yes|by=\S+)$/, words: 2, run: (c) => require('./repair').repair(c) },
   'take-out': { needs: BOTH, flags: /^--(yes|by=\S+)$/, words: 2, run: (c) => require('./repair').takeOut(c) },
   'add-column': { needs: BOTH, words: 1, run: (c) => require('./repair').addColumn(c) },
   compare: { needs: BOTH, words: 1, run: compare },
   'fill-in': { needs: ['DATABASE_URL'], flags: /^--(last|file)$/, words: 1, run: (c) => require('./fillIn').fillIn(c) },
-  open: { needs: ['DATABASE_URL'], run: async ({ fresh, out }) => {
-    const { opened, counted, moved } = await require('./writes').open(fresh);
+  open: { needs: BOTH, flags: /^--(old-side-gone|razorpay-holds=\S*|by=\S+)$/, run: async (ctx) => {
+    const { old, fresh, argv, out } = ctx;
+    const given = argv.find((a) => a.startsWith('--razorpay-holds='))?.slice(17);
+    const held = given === undefined ? null : heldBy(argv, given); // refused before anything is opened
+    if (!old) out('The old side cannot be reached, so whatever came there after the comparison is not known and not here.');
+    const { opened, counted, moved, before } = await require('./writes').open({ old, fresh });
     out(opened ? `Open: ${opened} tables of the new side take writes again. ${counted} number counters looked at, ${moved.length} moved on${moved.length ? ` (${moved.join(', ')})` : ''}.` : 'It was open already. Nothing was changed.');
+    if (before) out(`It was open before, since ${before.moment} (India). What the site wrote since then stays, and that moment still counts.`);
+    await razorpayHeld(ctx, held);
+    return 0;
+  } },
+  'razorpay-holds': { needs: ['DATABASE_URL'], flags: /^--by=\S+$/, words: 1, run: async (ctx) => {
+    await razorpayHeld(ctx, heldBy(ctx.argv, ctx.argv.find((a) => !a.startsWith('--')) || ''));
     return 0;
   } },
   close: { needs: ['DATABASE_URL'], run: async ({ fresh, out }) => {
@@ -59,10 +77,28 @@ const COMMANDS = {
   } },
 };
 
-async function status({ old, fresh, out, log, waitMs }) {
+/** The amount and who says so, or a refusal. */
+function heldBy(argv, text) {
+  if (!/^\d{1,9}(\.\d{1,2})?$/.test(text)) throw new Say('say what Razorpay held in rupees, as digits only, such as 41250 or 41250.50');
+  return { rupees: text, by: require('./repair').whoOf(argv) };
+}
+
+/** Writes the amount down when there is one, and says what counts now, or what is missing. */
+async function razorpayHeld({ fresh, out }, held) {
+  const notes = require('./notes');
+  const was = await notes.opening(fresh);
+  if (!was) throw new Say('the tables have not been opened with copy.js open, so there is no moment this amount could be for');
+  if (held) await notes.noteHeld(fresh, held.rupees, held.by);
+  const { held: now, moment, from_day: day } = await notes.opening(fresh);
+  if (now === null) out(`MISSING: what Razorpay held for Koott at ${moment} (India), collected and not yet paid out. Until it is there finance's page and the balance sheet cannot say what is still with Razorpay. Look it up at Razorpay, then: copy.js razorpay-holds <rupees> --by=<initials>. ANSWERS.md, 17`);
+  else out(`Razorpay held ${now} rupees at ${moment} (India)${held && was.held !== null && was.held !== now ? `; before, ${was.held} was written down` : ''}. Its payouts dated ${day} and later are taken off that.`);
+}
+
+async function status({ old, fresh, out, log, waitMs, limit }) {
   const { look } = require('./state');
   const { words, exitCode } = require('./words');
   const s = await look({ old, fresh, log, waitMs });
+  s.warning = await require('./waiting').warning({ old, s, limit });
   words(s).forEach((line) => out(line));
   return exitCode(s);
 }
@@ -93,7 +129,7 @@ async function compare({ old, fresh, argv, out }) {
   return 1;
 }
 
-async function run({ argv, env, out, Client, waitMs, slotMs }) {
+async function run({ argv, env, out, Client, waitMs, slotMs, limit }) {
   const [name, ...rest] = argv;
   const command = Object.hasOwn(COMMANDS, name || '') ? COMMANDS[name] : null;
   if (!command) { out(`Say what to do: ${Object.keys(COMMANDS).join(', ')}. See the top of scripts/database-copy/copy.js`); return 2; }
@@ -104,13 +140,13 @@ async function run({ argv, env, out, Client, waitMs, slotMs }) {
   const refused = problems({ env, allowProduction: rest.includes('--allow-production'), needs: command.needs });
   if (refused.length) { refused.forEach((reason) => out(`Refusing: ${reason}`)); return 2; }
 
-  const ctx = { env, argv: rest, out, Client, waitMs, slotMs, log: env.COPY_LOG, old: null, fresh: null };
+  const ctx = { env, argv: rest, out, Client, waitMs, slotMs, limit, log: env.COPY_LOG, old: null, fresh: null };
   try {
     for (const [side, setting, called] of [['old', 'OLD_DATABASE_URL', 'Old'], ['fresh', 'DATABASE_URL', 'New']]) {
       if (!command.needs.includes(setting) || (side === 'fresh' && rest.includes('--old-side-only'))) continue;
       out(`${called} side: ${describeTarget(env[setting])}`);
       try { ctx[side] = await connect(env[setting], { Client }); } catch (err) {
-        if (!command.mayMiss) throw err;
+        if (!command.mayMiss && !(side === 'old' && rest.includes('--old-side-gone'))) throw err;
         out(`  ${safeError(err)}`);
       }
     }

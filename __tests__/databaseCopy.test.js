@@ -7,6 +7,7 @@ const path = require('path');
 const { readTransactions, lsnNumber, lsnText } = require('../scripts/database-copy/changes');
 const { troubles, rowOf } = require('../scripts/database-copy/clash');
 const { words, exitCode } = require('../scripts/database-copy/words');
+const { warning } = require('../scripts/database-copy/waiting');
 const { problems, connectionText, safeError, TABLES, PRODUCTION_COLUMNS } = require('../scripts/database-copy/sides');
 const { PAIRS, owned, steps } = require('../scripts/database-copy/fillIn');
 const { NEW_COLUMNS, newColumnProblems } = require('../scripts/production-upgrade/newColumns');
@@ -124,9 +125,21 @@ describe('status', () => {
     if (!['healthy', 'loading'].includes(name)) expect(named.length).toBeGreaterThan(0);
   });
 
-  it('warns when more than half of what the old side may hold is used', () => {
-    expect(words(report({ held: 40 * 1048576 })).join(' ')).toMatch(/more than half/);
-    expect(words(report()).join(' ')).not.toMatch(/more than half/);
+  // A scheduled check goes by the code; the sentence names the one command that frees the disk.
+  it('has a code of its own when too much waits or for too long, whatever else is wrong', async () => {
+    const old = (at) => ({ query: async (sql) => ({ rows: /peek/.test(sql) ? [{ data: begin(at) }] : [{ now: Date.UTC(2027, 0, 10, 12) }] }) });
+    const begin = (at) => { const b = Buffer.alloc(21); b.write('B'); b.writeBigInt64BE(BigInt(at - Date.UTC(2000, 0, 1)) * 1000n, 9); return b; };
+    const at = (minutesAgo) => Date.UTC(2027, 0, 10, 12) - minutesAgo * 60000;
+    const told = async (s, minutesAgo = 5) => { const r = report({ state: 'stopped', byHand: true, keep: 4 * 1024 ** 3, ...s }); r.warning = await warning({ old: old(at(minutesAgo)), s: r }); return [exitCode(r), words(r).join(' ')]; };
+    expect((await told({}))[0]).toBe(1);
+    expect((await told({ held: 1024 ** 3 - 1 }))[0]).toBe(1);
+    expect(await told({ held: 1024 ** 3 })).toEqual([4, expect.stringMatching(/ACT NOW\. The live database's own disk holds 1\.0 GB .* copy\.js remove --leave=all\..* Answer: 16 /)]);
+    expect((await told({ held: 16 * 1048576, keep: 64 * 1048576 }))[0]).toBe(4);
+    expect((await told({}, 59))[0]).toBe(1);
+    expect(await told({}, 61)).toEqual([4, expect.stringMatching(/The oldest change has waited 61 minutes/)]);
+    expect(await told({ state: 'apart', missing: 'new' }, 61)).toEqual([4, expect.stringMatching(/copy\.js remove --old-side-only --leave=all/)]);
+    expect((await told({ state: 'behind' }, 61))[0]).toBe(4);
+    expect((await told({ state: 'healthy', held: 1024 ** 3 }))[0]).toBe(0);
   });
 
   it('every command the answers name is one that is there', () => {

@@ -33,7 +33,7 @@ function readMessage(data, relations) {
     return row;
   };
   const what = String.fromCharCode(data[0]);
-  if (what === 'B') return { what, lsn: lsnText(int64()) };
+  if (what === 'B') return { what, lsn: lsnText(int64()), at: Date.UTC(2000, 0, 1) + Number(int64()) / 1000 };
   if (what === 'C') return { what };
   if (what === 'R') {
     const id = int32();
@@ -64,13 +64,13 @@ function readMessage(data, relations) {
 
 const DOES = { I: 'added', U: 'changed', D: 'deleted', T: 'emptied' };
 
-/** Messages → [{ lsn, changes: [{ does, table, id, row }] }], one for each transaction. */
+/** Messages → [{ lsn, at, changes: [{ does, table, id, row }] }], one for each transaction. */
 function readTransactions(messages) {
   const relations = new Map();
   const out = [];
   for (const data of messages) {
     const m = readMessage(data, relations);
-    if (m.what === 'B') out.push({ lsn: m.lsn, changes: [] });
+    if (m.what === 'B') out.push({ lsn: m.lsn, at: m.at, changes: [] });
     else if (m.what === 'T') m.tables.forEach((table) => out.at(-1).changes.push({ does: DOES.T, table, id: '*', row: {} }));
     else if (DOES[m.what]) {
       if (m.was) out.at(-1).changes.push({ does: DOES.D, table: m.table, id: m.was, row: {} });
@@ -84,13 +84,17 @@ function readTransactions(messages) {
  * The waiting transaction that ends at `lsn`, or null when it is no longer waiting. While the copy
  * tries again every few seconds the slot is in use for a moment, so this tries again too.
  */
-async function transactionAt(old, lsn, { tries = 60, waitMs = 250 } = {}) {
+async function transactionAt(old, lsn, more) {
   // "finished at" is where the commit begins, so one further has the commit in it.
-  const upTo = lsnText(lsnNumber(lsn) + 1n);
+  return (await waitingUpTo(old, lsnText(lsnNumber(lsn) + 1n), more)).find((t) => t.lsn === lsnText(lsnNumber(lsn))) || null;
+}
+
+/** Every transaction the slot still holds, up to an LSN or, with null, all of them; with `most: 1` only the first. Takes none away. */
+async function waitingUpTo(old, upTo, { tries = 60, waitMs = 250, most = null } = {}) {
   for (let i = 1; ; i += 1) {
     try {
-      const { rows } = await old.query(`select data from pg_logical_slot_peek_binary_changes('${NAME}', $1, null, 'proto_version', '1', 'publication_names', '${NAME}')`, [upTo]);
-      return readTransactions(rows.map((r) => r.data)).find((t) => t.lsn === lsnText(lsnNumber(lsn))) || null;
+      const { rows } = await old.query(`select data from pg_logical_slot_peek_binary_changes('${NAME}', $1, $2, 'proto_version', '1', 'publication_names', '${NAME}')`, [upTo, most]);
+      return readTransactions(rows.map((r) => r.data));
     } catch (err) {
       if (err.code !== '55006') throw err; // 55006: the slot is in use
       if (i >= tries) throw new Say('the slot is in use all the time, so what waits in it could not be read. Stop the copy first: copy.js stop');
@@ -99,4 +103,4 @@ async function transactionAt(old, lsn, { tries = 60, waitMs = 250 } = {}) {
   }
 }
 
-module.exports = { transactionAt, readTransactions, lsnText, lsnNumber };
+module.exports = { transactionAt, waitingUpTo, readTransactions, lsnText, lsnNumber };

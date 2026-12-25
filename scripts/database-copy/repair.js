@@ -78,8 +78,11 @@ async function skip(ctx) {
 /** One row of the old side as text, or null. */
 const readRow = async (old, table, id, columns) => (await old.query(`select ${columns.map((c) => `${q(c)}::text as ${q(c)}`).join(', ')} from public.${q(table)} where ${q(keyColumn(table))}::text = $1`, [id])).rows[0] || null;
 
-/** Makes one row of the new side what the old side has at this moment. Answers what it did. */
-async function repairRow({ old, fresh }, table, id) {
+/** Keeps a row of the new side aside, whole. */
+const keep = (fresh, table, id, by) => fresh.query(`insert into production_upgrade.taken_out (table_name, row_id, row_was, approved_by) select $1::text, $2::text, to_jsonb(t), $3::text from public.${q(table)} t where t.${q(keyColumn(table))}::text = $2::text`, [table, id, by]);
+
+/** Makes one row of the new side what the old side has at this moment. Answers what it did. A row it deletes is kept aside when `keepFor` names who decided. */
+async function repairRow({ old, fresh }, table, id, keepFor = null) {
   const columns = await columnsOf(old, table);
   const key = keyColumn(table);
   const before = await readRow(old, table, id, [key]);
@@ -92,6 +95,7 @@ async function repairRow({ old, fresh }, table, id) {
     const { rowCount: there } = await fresh.query(`select 1 from public.${q(table)} where ${q(key)}::text = $1`, [id]);
     if (!row) {
       if (!there) return 'is on neither side';
+      if (keepFor) await keep(fresh, table, id, keepFor);
       await fresh.query(`delete from public.${q(table)} where ${q(key)}::text = $1`, [id]);
       return 'deleted, as on the old side';
     }
@@ -110,7 +114,7 @@ async function repairRow({ old, fresh }, table, id) {
   }, { links: true });
 }
 
-/** A table that was emptied in a skipped transaction: every row of it that is not the same now. */
+/** A table that was emptied in a skipped transaction: every row of it that is not the same now. It says how many first. */
 const MOST = 1000;
 async function repairTable(ctx, table) {
   await arrived(ctx);
@@ -118,7 +122,14 @@ async function repairTable(ctx, table) {
   if (t.gone.length) throw new Say(`the old side no longer has the column(s) ${t.gone.join(', ')} of ${table}. Call the builder`);
   const ids = [...t.missing, ...t.extra, ...t.differ];
   if (ids.length > MOST) throw new Say(`${ids.length} rows of ${table} are not the same, too many to repair one by one. Start again at a quiet moment: copy.js again`);
-  for (const id of ids) await repairRow(ctx, table, id);
+  if (ids.length && !ctx.argv.includes('--yes')) {
+    ctx.out(`${table}: this adds ${t.missing.length} row(s), changes ${t.differ.length} and deletes ${t.extra.length} that only the new side has. The deleted ones are kept whole in production_upgrade.taken_out.`);
+    if (t.extra.length) ctx.out(`Only on the new side: ${t.extra.slice(0, 100).join(', ')}${t.extra.length > 100 ? ` and ${t.extra.length - 100} more` : ''}`);
+    ctx.out(`To do it: copy.js repair ${table} '*' --yes --by=<your initials>`);
+    return null;
+  }
+  const by = ids.length ? whoOf(ctx.argv) : null;
+  for (const id of ids) await repairRow(ctx, table, id, by);
   return `${t.missing.length} row(s) added, ${t.differ.length} changed and ${t.extra.length} deleted, as on the old side`;
 }
 
@@ -128,7 +139,9 @@ async function repair(ctx) {
   if (table) {
     copied(table);
     if (!id) throw new Say('say which row: copy.js repair <table> <id>');
-    out(`${table} ${id}: ${await (id === '*' ? repairTable(ctx, table) : repairRow(ctx, table, id))}`);
+    const did = await (id === '*' ? repairTable(ctx, table) : repairRow(ctx, table, id));
+    if (!did) return 1;
+    out(`${table} ${id}: ${did}`);
     await fresh.query('update production_upgrade.skipped_rows set repaired_at = now() where table_name = $1 and row_id = $2 and repaired_at is null', [table, id]);
     return 0;
   }
@@ -174,7 +187,7 @@ async function takeOut(ctx) {
   }
   const by = whoOf(argv);
   await quietly(fresh, table, async () => {
-    await fresh.query(`insert into production_upgrade.taken_out (table_name, row_id, row_was, approved_by) select $1::text, $2::text, to_jsonb(t), $3::text from public.${q(table)} t where t.${key}::text = $2::text`, [table, id, by]);
+    await keep(fresh, table, id, by);
     await fresh.query(`delete from public.${q(table)} where ${key}::text = $1`, [id]);
   }, { links: true });
   await forget(fresh, 'compared');
@@ -201,4 +214,4 @@ async function addColumn({ old, fresh, argv, out }) {
   return 0;
 }
 
-module.exports = { skip, repair, repairRow, takeOut, addColumn, arrived };
+module.exports = { whoOf, skip, repair, repairRow, takeOut, addColumn, arrived };

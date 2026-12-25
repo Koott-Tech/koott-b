@@ -3,7 +3,8 @@
  *
  *   gate(fresh)           { on, off }: tables that refuse writes, and tables that do not
  *   close(fresh)          only the copy writes. start does this before the first row
- *   open(fresh)           everyone may again: at the switch, when nothing of notReady() is left
+ *   open({ old, fresh })  everyone may again: at the switch, when nothing of notReady() is left. `old`
+ *                         is null only when that side is gone for good
  *   quietly(fresh, table, work)   the copy's own commands write here (repair.js, fillIn.js)
  *
  * The trigger is migration 0077's. All of them are turned in one transaction, which first waits
@@ -11,7 +12,7 @@
  */
 const { TABLES, Say, q, pause } = require('./sides');
 const rules = require('../production-upgrade/rules');
-const { noted, unrepaired } = require('./notes');
+const { noted, opening, noteOpening, unrepaired } = require('./notes');
 
 const GATE = 'copy_refuses_writes';
 
@@ -85,22 +86,46 @@ async function notReady(fresh) {
   if (!compared) out.push('the two sides were not compared to the end: copy.js compare');
   else if (stopped && compared.at < stopped.at) out.push('the last comparison was before the copy was stopped: copy.js compare');
   else if (!compared.equal) out.push('the last comparison said NOT EQUAL: repair what it names, then copy.js compare');
+  return [...out, ...(await rulesOff(fresh))];
+}
+async function rulesOff(fresh) {
   const off = (await rules.state(fresh)).filter((r) => !r.on).map((r) => r.rule.says);
-  if (off.length) out.push(`${off.length} rule(s) are still off, such as "${off[0]}": scripts/production-upgrade/rules.js --on`);
-  return out;
+  return off.length ? [`${off.length} rule(s) are still off, such as "${off[0]}": scripts/production-upgrade/rules.js --on`] : [];
 }
 
-async function open(fresh) {
+/**
+ * Whether the old side is closed, and then whether anything came there since it was compared, such as
+ * a payment reported late: it would be missing here for good. [] when not. Looked at last, right
+ * before the tables are opened.
+ */
+async function cameSince({ old, fresh }) {
+  const { notArrived, takesWrites, listed } = require('./waiting');
+  const writes = await takesWrites(old);
+  const out = writes ? [`${writes}. Close it as the switch plan says`] : [];
+  const { rows, unknown } = await notArrived({ old, fresh });
+  if (rows?.length) out.push(`${rows.length} row(s) of the old side changed after the copy was stopped and are not here: ${listed(rows)}. When the old side is closed: copy.js resume, wait for HEALTHY, stop, compare`);
+  if (rows) return out;
+  // The slot does not say, so nothing else than looking at every row tells.
+  const { equal } = await require('./compare').compare({ old, fresh });
+  return equal ? out : [...out, `${unknown}, and the two sides are not equal: copy.js compare names the rows, copy.js again starts over`];
+}
+
+async function open({ old, fresh }) {
   return inOne(fresh, async () => {
     const { rows: [copy] } = await fresh.query("select subenabled as on from pg_subscription where subname = 'koott_copy' and subdbid = (select oid from pg_database where datname = current_database())");
     if (copy?.on) throw new Say('the copy is running. Two would then write in the same tables. Stop it first: copy.js stop');
     const { on } = await gate(fresh);
     if (!on.length) return { opened: 0 };
-    const missing = await notReady(fresh);
+    // Closed for a while after the switch: the site has written here since, so neither the comparison
+    // nor the old side says anything about these rows any more. They go back to it as they are.
+    const before = await opening(fresh);
+    let missing = before ? await rulesOff(fresh) : await notReady(fresh);
+    if (!before && !missing.length && old) missing = await cameSince({ old, fresh });
     if (missing.length) throw new Say(`the site cannot have these tables yet. Missing: ${missing.map((m, i) => `(${i + 1}) ${m}`).join('; ')}. ANSWERS.md, 14`);
     const numbers = await counters(fresh);
     await turn(fresh, on, 'disable');
-    return { opened: on.length, ...numbers };
+    await noteOpening(fresh); // from here on the rows are koott-b's own (0081)
+    return { opened: on.length, before, ...numbers };
   });
 }
 

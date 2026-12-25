@@ -99,6 +99,7 @@ function bookValue(a, ymd) {
 
 // ---------------------------------------------------------------- loaders
 const { schemaReady, isMissing } = require('./schemaReady');
+const { handover, isOld, refundsSince, razorpayStill, tdsByMonth } = require('./oldSystem');
 function tableReady(table, cols = 'id') {
   return schemaReady(table, cols, { strict: true }); // remembered: no round trip per request
 }
@@ -277,8 +278,10 @@ async function manualItemsAsOf(asOf) {
   return { ready: true, bySection };
 }
 
-async function razorpayReceivable(asOf) {
-  const [payments, settlements] = await Promise.all([
+/** What Razorpay still holds at a date, or null and what is not known (utils/oldSystem.js). */
+async function razorpayReceivable(asOf, from) {
+  const [refunds, payments, settlements] = await Promise.all([
+    refundsSince(from?.opened_at),
     schemaReady('payments', 'payment_channel', { strict: true }).then((ready) => allRows(() => supabaseAdmin.from('payments')
       .select(`id, amount, status, ${ready ? 'payment_channel, ' : ''}payment_method, provider, razorpay_order_id, razorpay_payment_id, completed_at, created_at`).order('id'))),
     schemaReady('expenses', 'settlement_gross', { strict: true }).then((ready) => (ready
@@ -286,39 +289,46 @@ async function razorpayReceivable(asOf) {
       : [])),
   ]);
   const ist = (iso) => (iso ? new Date(Date.parse(iso) + 330 * 60000).toISOString().slice(0, 10) : null);
-  const collected = payments
-    .filter((p) => ['success', 'paid', 'completed', 'captured'].includes(String(p.status || '').toLowerCase()) && channelOf(p) === 'razorpay')
-    .filter((p) => { const d = ist(p.completed_at || p.created_at); return d && d <= asOf; })
-    .reduce((s, p) => s + (Number(p.amount) || 0), 0);
+  const throughRazorpay = payments
+    .filter((p) => channelOf(p) === 'razorpay')
+    .map((p) => ({ ...p, at: p.completed_at || p.created_at }))
+    .filter((p) => { const d = ist(p.at); return d && d <= asOf; });
   const settled = settlements
     .filter((e) => isRazorpayExpense(e) && String(e.approval_status || '').toLowerCase() !== 'rejected')
-    .reduce((s, e) => s + (Number(e.settlement_gross) || 0), 0);
-  return Math.max(0, collected - settled);
+    .map((e) => ({ gross: e.settlement_gross, date: e.date }));
+  const oldIds = new Set(throughRazorpay.filter((p) => isOld(p.at, from?.opened_at)).map((p) => p.id));
+  return razorpayStill({
+    payments: throughRazorpay.filter((p) => ['success', 'paid', 'completed', 'captured'].includes(String(p.status || '').toLowerCase())),
+    settlements: settled, refunds: refunds.filter((r) => oldIds.has(r.payment_id) && ist(r.at) <= asOf), from, asOf,
+  });
 }
 
 async function therapistPayouts(asOf) {
-  const rows = await allRows(() => supabaseAdmin.from('payouts').select('id, net_payout, tds_amount, status, payout_date').lte('payout_date', asOf).order('id'));
-  let paid = 0; let tds = 0;
-  for (const p of rows) {
-    if (String(p.status || '').toLowerCase() !== 'paid') continue;
-    const t = Number(p.tds_amount) || 0;
-    paid += (Number(p.net_payout) || 0) + t; // gross settled with the therapist
-    tds += t;
-  }
-  return { paid, tds };
+  const rows = await allRows(() => supabaseAdmin.from('payouts').select('id, net_payout, tds_amount, status, payout_date, created_at').lte('payout_date', asOf).order('id'));
+  const payouts = rows.filter((p) => String(p.status || '').toLowerCase() === 'paid');
+  // Gross: what was settled with the therapist, tax included.
+  return { paid: payouts.reduce((s, p) => s + (Number(p.net_payout) || 0) + (Number(p.tds_amount) || 0), 0), payouts };
 }
 
-/** Balance Sheet as at `asOf`. */
+/**
+ * Balance Sheet as at `asOf`.
+ *
+ * What the old system never noted is not guessed (not_tracked says how much it is about). TDS it
+ * deducted is on neither side: as far as it was paid, it has left the bank balance finance enters.
+ * What Razorpay held at the switch is entered by a person; until then that line is null, and so is
+ * every total it is part of and the difference: such a sheet cannot say that it balances.
+ */
 async function balanceSheet(asOf) {
+  const { depositsUpTo } = require('../controllers/tdsController');
+  const from = await handover();
   const assetsP = loadAssets();
-  const { depositedUpTo } = require('../controllers/tdsController');
-  const [assetsRes, pl, manual, rzp, pay, tdsDeposited] = await Promise.all([
+  const [assetsRes, pl, manual, rzp, pay, tdsDeposits] = await Promise.all([
     assetsP,
     profitAndLoss(null, asOf, { assetsP }),
     manualItemsAsOf(asOf),
-    razorpayReceivable(asOf),
+    razorpayReceivable(asOf, from),
     therapistPayouts(asOf),
-    depositedUpTo(asOf),
+    depositsUpTo(asOf),
   ]);
   const earned = pl.expenses.therapist_fees; // therapist share of everything booked to date
   const live = assetsRes.assets.filter((a) => a.purchase_date <= asOf && !(a.disposed_date && a.disposed_date <= asOf));
@@ -329,7 +339,7 @@ async function balanceSheet(asOf) {
     c.cost += Number(a.cost) || 0; c.depreciation += dep; c.net += (Number(a.cost) || 0) - dep; c.count += 1;
   }
   const fixed = Object.values(byCat).map((c) => ({ ...c, cost: r2(c.cost), depreciation: r2(c.depreciation), net: r2(c.net) }));
-  const sum = (l) => r2(l.reduce((s, x) => s + (Number(x.amount ?? x.net) || 0), 0));
+  const sum = (l) => (l.some((x) => x.amount === null) ? null : r2(l.reduce((s, x) => s + (Number(x.amount ?? x.net) || 0), 0)));
   const m = manual.bySection;
 
   const nonCurrentAssets = [
@@ -338,13 +348,21 @@ async function balanceSheet(asOf) {
   ];
   const currentAssets = [
     ...(m.cash_bank || []).map((x) => ({ ...x, kind: 'cash_bank' })),
-    { name: 'Receivable from Razorpay (not yet settled)', amount: r2(rzp), computed: true },
+    { name: 'Receivable from Razorpay (not yet settled)', amount: rzp.still, computed: true },
     ...(m.current_asset || []),
   ];
+  const tds = Object.values(tdsByMonth(pay.payouts, tdsDeposits, from?.opened_at));
+  const tdsOf = (field) => tds.reduce((s, m) => s + m[field], 0);
+  const [tdsDeducted, tdsPayable] = [tdsOf('tds') - tdsOf('old_tds'), tdsOf('outstanding')];
+  const oldTds = tds.filter((m) => m.old_tds_open > 0);
+  const notTracked = rzp.unknown || oldTds.length ? {
+    razorpay: rzp.unknown || { count: 0, amount: 0 },
+    tds: { payouts: oldTds.reduce((s, m) => s + m.old_payouts, 0), amount: r2(tdsOf('old_tds_open')) },
+  } : null;
   const therapistPayable = r2(earned - pay.paid);
   const currentLiabilities = [
     { name: 'Payable to therapists', amount: therapistPayable, computed: true, detail: `Earned ${rs(earned)} − paid ${rs(pay.paid)}` },
-    { name: 'TDS payable (deducted from therapists, not yet paid to government)', amount: r2(pay.tds - tdsDeposited), computed: true, detail: `Deducted ${rs(pay.tds)} − paid to government ${rs(tdsDeposited)} (Finance → TDS)` },
+    { name: 'TDS payable (deducted from therapists, not yet paid to government)', amount: r2(tdsPayable), computed: true, detail: `Deducted ${rs(tdsDeducted)} − paid to government ${rs(tdsDeducted - tdsPayable)} (Finance → TDS)` },
     ...(m.current_liability || []),
   ];
   const nonCurrentLiabilities = [...(m.non_current_liability || [])];
@@ -359,10 +377,11 @@ async function balanceSheet(asOf) {
     non_current_liabilities: sum(nonCurrentLiabilities),
     equity: sum(equity),
   };
-  totals.assets = r2(totals.non_current_assets + totals.current_assets);
+  const known = totals.current_assets !== null;
+  totals.assets = known ? r2(totals.non_current_assets + totals.current_assets) : null;
   totals.liabilities = r2(totals.current_liabilities + totals.non_current_liabilities);
   totals.equity_and_liabilities = r2(totals.equity + totals.liabilities);
-  totals.difference = r2(totals.assets - totals.equity_and_liabilities);
+  totals.difference = known ? r2(totals.assets - totals.equity_and_liabilities) : null;
   return {
     as_of: asOf,
     ready: { fixed_assets: assetsRes.ready, manual_items: manual.ready },
@@ -370,6 +389,7 @@ async function balanceSheet(asOf) {
     liabilities: { non_current: nonCurrentLiabilities, current: currentLiabilities },
     equity,
     fixed_assets: fixed,
+    not_tracked: notTracked,
     totals,
     cash_bank_entered: (m.cash_bank || []).length > 0,
   };

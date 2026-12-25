@@ -114,7 +114,7 @@ describe('a row not yet paid of another therapist', () => {
 
   test("does not count: ₹600 by the session's own therapist's rate, not ₹900, and it is paid to them", async () => {
     const listed = (await call(finance.getSessions, { query: { ...DEC, includeUnpaid: 'true' } })).data.sessions.find((s) => s.id === HELD);
-    expect(listed).toMatchObject({ commission_amount: 0, paid_to: null });
+    expect(listed).toMatchObject({ commission_amount: null, company_revenue: null, net_company_revenue: null, paid_to: null });
     await agree(GAURI, HELD, [1000, 600, 400]);
     expect(ledger(HELD)).toMatchObject([{ id: id('old row'), psychologist_id: GAURI, payment_status: 'paid' }]);
   });

@@ -278,7 +278,7 @@ async function main() {
   for (const kind of ['tables', 'functions']) for (const n of new Set(parts.flatMap((p) => Object.keys(p[kind])))) {
     const [a, b] = parts.map((p) => p[kind][n]); results.push({ name: `structure: ${n}`, group: 'structure', same: text(a) === text(b), how: '', rows: 0, bare: [], gap: a && b ? firstGap(a.properties || a, b.properties || b) : a ? 'only in A' : 'only in B' });
   }
-  for (const [i, p] of parts.entries()) { const gone = Object.keys(p.tables).filter((n) => n !== 'schema_migrations' && (!TABLES.includes(n) || Object.keys(p.tables[n].properties).some((c) => !col(n, c)))).concat(TABLES.filter((n) => !p.tables[n] || seed.cols[n].some((c) => !p.tables[n].properties[c.name]))); if (gone.length) throw new Error(`${targets[i].name} does not match schema.json: ${gone.join(', ')}. Run the migrations, or make schema.json again (sql.js --schema)`); }
+  for (const [i, p] of parts.entries()) { const gone = Object.keys(p.tables).filter((n) => !seed.NOT_LOADED.includes(n) && (!TABLES.includes(n) || Object.keys(p.tables[n].properties).some((c) => !col(n, c)))).concat(TABLES.filter((n) => !p.tables[n] || seed.cols[n].some((c) => !p.tables[n].properties[c.name]))); if (gone.length) throw new Error(`${targets[i].name} does not match schema.json: ${gone.join(', ')}. Run the migrations, or make schema.json again (sql.js --schema)`); }
 
   for (const t of targets) await claim(t);
   for (const table of TABLES) note(`migration rows: ${table}`, 'migration rows', ...targets.map((t) => ({ status: 200, count: null, data: plain(counted(table, t.own[table] || [], new Map())) })), { lists: new Set(), order: [] });

@@ -5,7 +5,9 @@
  * fixed day) Razorpay pays out what it collected minus its fee + GST. Finance records each
  * payout here: gross collected and amount received. The difference is saved as an expense in
  * the "Razorpay fees" category (normal approval flow), so net profit counts the fee like any
- * other expense. "Still with Razorpay" = Razorpay payments collected − gross settled so far.
+ * other expense. "Still with Razorpay" = Razorpay payments collected − gross settled so far. After
+ * a switch from the old system it starts from what Razorpay held then; until a person has entered that
+ * it is null and from_old_system says which payments are not known about (utils/oldSystem.js).
  *
  * POST /api/finance/razorpay-settlements          { date, gross, received, reference_number?, notes? }
  * GET  /api/finance/razorpay-settlements/summary
@@ -19,6 +21,7 @@ const PAID_STATUSES = new Set(['success', 'paid', 'completed', 'captured']);
 const money = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
 const { schemaReady } = require('../utils/schemaReady');
+const { handover, istDay, isOld, refundsSince, razorpayStill } = require('../utils/oldSystem');
 const { fetchAll } = require('../utils/fetchAll');
 function settlementColumnsReady() {
   return schemaReady('expenses', 'settlement_gross, settlement_received', { strict: true }); // remembered
@@ -80,17 +83,22 @@ const getSummary = async (req, res) => {
       return res.status(403).json(errorResponse('Access denied. Finance role required.'));
     }
     const ready = await settlementColumnsReady();
-    const [payments, expenses] = await Promise.all([
-      allRows('payments', 'id, amount, status, payment_channel, payment_method, provider, razorpay_order_id, razorpay_payment_id'),
+    const from = await handover();
+    const [refunds, payments, expenses] = await Promise.all([
+      refundsSince(from?.opened_at),
+      allRows('payments', 'id, amount, status, payment_channel, payment_method, provider, razorpay_order_id, razorpay_payment_id, completed_at, created_at'),
       allRows('expenses', ready
         ? 'id, date, category, custom_category, amount, total_amount, approval_status, status, reference_number, settlement_gross, settlement_received, created_at'
         : 'id, date, category, custom_category, amount, total_amount, approval_status, status, reference_number, created_at'),
     ]);
-    const collected = payments
-      .filter((p) => PAID_STATUSES.has(String(p.status || '').toLowerCase()) && channelOf(p) === 'razorpay')
-      .reduce((s, p) => s + (Number(p.amount) || 0), 0);
+    const throughRazorpay = payments.filter((p) => channelOf(p) === 'razorpay').map((p) => ({ ...p, at: p.completed_at || p.created_at }));
+    const oldIds = new Set(throughRazorpay.filter((p) => isOld(p.at, from?.opened_at)).map((p) => p.id));
     const rows = expenses.filter((e) => isRazorpayExpense(e) && String(e.approval_status || e.status || '').toLowerCase() !== 'rejected');
-    const settledGross = rows.reduce((s, e) => s + (Number(e.settlement_gross) || 0), 0);
+    const razorpay = razorpayStill({
+      payments: throughRazorpay.filter((p) => PAID_STATUSES.has(String(p.status || '').toLowerCase())),
+      settlements: rows.map((e) => ({ gross: e.settlement_gross, date: e.date || e.created_at })),
+      refunds: refunds.filter((r) => oldIds.has(r.payment_id)), from,
+    });
     const settledReceived = rows.reduce((s, e) => s + (Number(e.settlement_received) || 0), 0);
     const fees = rows.reduce((s, e) => s + (Number(e.total_amount ?? e.amount) || 0), 0);
     const recent = rows
@@ -105,11 +113,12 @@ const getSummary = async (req, res) => {
       }));
     return res.json(successResponse({
       ready,
-      collected_via_razorpay: money(collected),
-      settled_gross: money(settledGross),
+      collected_via_razorpay: money(razorpay.collected),
+      settled_gross: money(razorpay.settled),
       settled_received: money(settledReceived),
       fees_recorded: money(fees),
-      still_with_razorpay: money(Math.max(0, collected - settledGross)),
+      still_with_razorpay: razorpay.still, // null: not known, never 0
+      from_old_system: razorpay.unknown && { ...razorpay.unknown, until: istDay(from.opened_at) },
       recent,
     }));
   } catch (e) {

@@ -68,13 +68,19 @@ function words(s) {
   if (s.held !== null) {
     const share = s.keep ? Math.round((s.held / s.keep) * 100) : null;
     lines.push(`The old side holds ${size(s.held)} of changes for the copy${s.keep ? `, ${share} percent of the ${size(s.keep)} it may` : ', and has no limit for it'}.${s.state === 'lost' ? ' Remove the slot: it is of no use any more.' : ''}`);
-    if (share > 50 && s.state !== 'lost') lines.push('That is more than half. Get the copy going, or remove it, before the limit is reached.');
+  }
+  if (s.warning) {
+    const { held, most, minutes } = s.warning;
+    lines.push(`ACT NOW. ${held ? `The live database's own disk holds ${size(held)} for the copy, and ${size(most)} is the most agreed` : `The oldest change has waited ${minutes} minutes without getting on`}. It grows until the copy goes on or is taken away.`);
+    lines.push(`Taken away with: copy.js remove ${s.missing === 'new' ? '--old-side-only ' : ''}--leave=all. While the old system leads, nothing is lost by that: the copy is started again later. After the switch: answer 15 first.`);
+    answer(16);
   }
   return lines;
 }
 
-/** 0 all is well; 1 somebody must look; 3 it is on its way (first load, behind). */
+/** 0 all is well; 1 somebody must look; 3 it is on its way (first load, behind); 4 act now (waiting.js, LIMIT). */
 function exitCode(s) {
+  if (s.warning) return 4;
   const attention = s.unrepaired.length || s.news?.tables.length || missingThere(s).length || (s.news?.columns.length && s.state !== 'none') || (s.gate?.off.length && !['none', 'partly'].includes(s.state));
   if (['loading', 'behind'].includes(s.state)) return attention ? 1 : 3;
   return ['healthy', 'none'].includes(s.state) && !attention ? 0 : 1;

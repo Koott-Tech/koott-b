@@ -46,6 +46,7 @@
 !scripts/database-copy/sides.js
 !scripts/database-copy/start.js
 !scripts/database-copy/state.js
+!scripts/database-copy/waiting.js
 !scripts/database-copy/words.js
 !scripts/database-copy/writes.js
 !scripts/live-therapists/match.js

@@ -6,7 +6,9 @@
 const schema = require('./schema.json');
 
 const T = schema.tables;
-const TABLES = Object.keys(T).filter((n) => n !== 'schema_migrations');
+// The ledger, and a table koott-b may only read (0081): neither can be loaded through the API.
+const NOT_LOADED = ['schema_migrations', 'old_system_handover'];
+const TABLES = Object.keys(T).filter((n) => !NOT_LOADED.includes(n));
 const cols = Object.fromEntries(TABLES.map((n) => [n, T[n].columns]));
 const col = (table, name) => (cols[table] || []).find((c) => c.name === name);
 const pk = Object.fromEntries(TABLES.map((n) => [n, T[n].constraints.find((k) => k.type === 'p').def.match(/\((.*)\)/)[1].split(', ')]));
@@ -176,4 +178,4 @@ const order = (() => {
 })();
 const size = (table) => LIMITS[table] ?? BIG[table] ?? SMALL;
 
-module.exports = { TABLES, BIG, cols, col, pk, fks, allowed, pools, row, sure, leastRow, uuid, OURS, order, LATE, size, day, stamp, FIRST, LAST, inUnique, schema };
+module.exports = { TABLES, NOT_LOADED, BIG, cols, col, pk, fks, allowed, pools, row, sure, leastRow, uuid, OURS, order, LATE, size, day, stamp, FIRST, LAST, inUnique, schema };

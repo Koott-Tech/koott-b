@@ -36,7 +36,7 @@ const COMMANDS = {
 const PARTS = [
   ...['answers.js', 'command.js', 'facts.js', 'production.json', 'structure.js', 'upgrade.sql'].map((f) => `scripts/production-upgrade/${f}`),
   'scripts/production-upgrade/newColumns.js',
-  ...['changes.js', 'clash.js', 'compare.js', 'fillIn.js', 'notes.js', 'repair.js', 'sides.js', 'start.js', 'state.js', 'words.js', 'writes.js'].map((f) => `scripts/database-copy/${f}`),
+  ...['changes.js', 'clash.js', 'compare.js', 'fillIn.js', 'notes.js', 'repair.js', 'sides.js', 'start.js', 'state.js', 'waiting.js', 'words.js', 'writes.js'].map((f) => `scripts/database-copy/${f}`),
   'scripts/live-therapists/match.js',
   'data/live-therapists-2026-12-09.json',
   // of new-load.js: its rows, and the rules it shares with the older loaders

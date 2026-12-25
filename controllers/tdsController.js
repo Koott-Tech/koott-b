@@ -6,6 +6,9 @@
  * Due dates — monthly deposit by the 7th of the next month (March: 30 April);
  *             quarterly return 26Q by 31 Jul / 31 Oct / 31 Jan / 31 May.
  *
+ * TDS the old system deducted counts in `tds` and not in `outstanding`: it never noted a deposit
+ * (utils/oldSystem.js). It stands in old_tds, old_tds_open and from_old_system.
+ *
  * GET    /finance/tds?fy=2026        financial year starting April 2026 (default: current FY)
  * POST   /finance/tds/deposits       { period_month: 'YYYY-MM', deposit_date, amount, challan_no?, notes? }
  * DELETE /finance/tds/deposits/:id
@@ -14,6 +17,7 @@
 const { supabaseAdmin } = require('../config/supabase');
 const { successResponse, errorResponse } = require('../utils/helpers');
 const { fetchAll: allRows, fetchAllByIds } = require('../utils/fetchAll');
+const { handover, istDay, tdsByMonth } = require('../utils/oldSystem');
 
 const STAFF = ['finance', 'admin', 'superadmin'];
 const TDS_PERCENT = 10;
@@ -60,8 +64,9 @@ const getTds = async (req, res) => {
     for (let i = 0; i < 12; i++) { const d = new Date(Date.UTC(fy, 3 + i, 1)); months.push(`${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}`); }
 
     const ready = await depositsReady();
-    const [payouts, deposits] = await Promise.all([
-      allRows(() => supabaseAdmin.from('payouts').select('id, psychologist_id, payout_date, net_payout, tds_amount, tds_percentage, status, notes')
+    const [since, payouts, deposits] = await Promise.all([
+      handover(),
+      allRows(() => supabaseAdmin.from('payouts').select('id, psychologist_id, payout_date, net_payout, tds_amount, tds_percentage, status, notes, created_at')
         .gte('payout_date', from).lte('payout_date', to).order('id'), { order: [['payout_date']] }),
       ready ? allRows(() => supabaseAdmin.from('tds_deposits').select('*').gte('period_month', `${fy}-04-01`).lte('period_month', `${fy + 1}-03-01`).order('id'), { order: [['deposit_date', 'desc']] }) : [],
     ]);
@@ -90,15 +95,17 @@ const getTds = async (req, res) => {
       byMonth[m].deposited += Number(d.amount) || 0;
       byMonth[m].deposits.push({ id: d.id, deposit_date: d.deposit_date, amount: r2(d.amount), challan_no: d.challan_no, section: d.section, notes: d.notes });
     }
+    const tdsOf = tdsByMonth(paid, deposits, since?.opened_at);
     const monthRows = months.map((m) => {
       const x = byMonth[m];
-      const outstanding = r2(x.tds - x.deposited);
+      const { old_tds: old = 0, old_tds_open: oldOpen = 0, outstanding = 0 } = tdsOf[m] || {};
       const due = depositDue(m);
       const started = `${m}-01` <= today;
       const status = !started ? 'future' : x.tds <= 0 && x.deposited <= 0 ? 'none'
-        : outstanding <= 0.5 ? (x.deposited - x.tds > 0.5 ? 'over' : 'deposited')
+        : x.tds - old <= 0 && oldOpen > 0.5 ? 'old'
+        : outstanding <= 0.5 ? (-outstanding > 0.5 ? 'over' : 'deposited')
           : today > due ? 'overdue' : 'due';
-      return { month: m, quarter: quarterOf(m, fy).q, payouts: x.payouts, gross: r2(x.gross), tds: r2(x.tds), deposited: r2(x.deposited), outstanding, due, status, deposits: x.deposits };
+      return { month: m, quarter: quarterOf(m, fy).q, payouts: x.payouts, gross: r2(x.gross), tds: r2(x.tds), deposited: r2(x.deposited), outstanding, ...(old > 0 && { old_tds: r2(old), old_tds_open: oldOpen }), due, status, deposits: x.deposits };
     });
     const quarters = [1, 2, 3, 4].map((q) => {
       const ms = monthRows.filter((r) => r.quarter === q);
@@ -118,11 +125,16 @@ const getTds = async (req, res) => {
       tds: r2(monthRows.reduce((s, r) => s + r.tds, 0)),
       deposited: r2(monthRows.reduce((s, r) => s + r.deposited, 0)),
     };
-    totals.outstanding = r2(totals.tds - totals.deposited);
+    totals.outstanding = r2(monthRows.reduce((s, r) => s + r.outstanding, 0));
+    const oldMonths = Object.values(tdsOf).filter((m) => m.old_tds > 0);
+    const fromOldSystem = oldMonths.length ? {
+      tds: r2(oldMonths.reduce((s, m) => s + m.old_tds, 0)), open: r2(oldMonths.reduce((s, m) => s + m.old_tds_open, 0)),
+      payouts: oldMonths.reduce((s, m) => s + m.old_payouts, 0), until: istDay(since.opened_at),
+    } : null;
     const nextDue = monthRows.find((r) => r.status === 'overdue') || monthRows.find((r) => r.status === 'due') || null;
     return res.json(successResponse({
       fy, label: `FY ${fy}-${String(fy + 1).slice(2)}`, tds_percent: TDS_PERCENT, section: '194J',
-      deposits_ready: ready, totals, months: monthRows, quarters,
+      deposits_ready: ready, totals, from_old_system: fromOldSystem, months: monthRows, quarters,
       next_due: nextDue && { month: nextDue.month, due: nextDue.due, amount: nextDue.outstanding, overdue: nextDue.status === 'overdue' },
       overdue_count: monthRows.filter((r) => r.status === 'overdue').length,
     }));
@@ -175,11 +187,10 @@ const deleteDeposit = async (req, res) => {
   }
 };
 
-/** TDS deposited on or before a date (for the Balance Sheet). 0 before SQL 0030. */
-async function depositedUpTo(asOf) {
-  if (!(await depositsReady())) return 0;
-  const rows = await allRows(() => supabaseAdmin.from('tds_deposits').select('id, amount').lte('deposit_date', asOf).order('id'));
-  return rows.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+/** TDS deposits made on or before a date (for the Balance Sheet). None before SQL 0030. */
+async function depositsUpTo(asOf) {
+  if (!(await depositsReady())) return [];
+  return allRows(() => supabaseAdmin.from('tds_deposits').select('id, amount, period_month').lte('deposit_date', asOf).order('id'));
 }
 
-module.exports = { getTds, addDeposit, deleteDeposit, depositedUpTo, depositDue, quarterOf, TDS_PERCENT };
+module.exports = { getTds, addDeposit, deleteDeposit, depositsUpTo, depositDue, quarterOf, TDS_PERCENT };

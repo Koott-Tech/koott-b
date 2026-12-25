@@ -257,9 +257,13 @@ async function main() {
     const held = await run(['status']);
     check(held.code === 1 && /STOPPED by hand/.test(held.text) && /The old side holds \d+ (KB|MB) of changes/.test(held.text), '7: a stopped copy is reported, with how much the old side holds', held.text);
     await book(old, 1020);
+    const hour = [];
+    const code4 = await copy.run({ argv: ['status'], env, out: (l) => hour.push(l), limit: { bytes: 1024 ** 3, minutes: 0 } });
+    said.push(hour.join('\n'));
+    check(code4 === 4 && /ACT NOW\. The oldest change has waited 0 minutes/.test(said.at(-1)) && /copy\.js remove --leave=all/.test(said.at(-1)), '7: with changes that wait longer than agreed, status has a code of its own and names the command that frees the disk', said.at(-1));
     // Two sessions in one slot, which the rules do not allow: staff cancel one, in the old system.
     await old.query("update public.sessions set status = 'cancelled' where id = $1", [id('sessions', 7)]);
-    const closed = async (what, pattern) => { const r = await run(['open']); return check(r.code === 1 && pattern.test(r.text) && (await count(fresh, 'pg_trigger', "tgname = 'copy_refuses_writes' and tgenabled = 'O'")) === TABLES.length, `8: writes are not opened ${what}`, r.text); };
+    const closed = async (what, pattern, more = []) => { const r = await run(['open', ...more]); return check(r.code === 1 && pattern.test(r.text) && (await count(fresh, 'pg_trigger', "tgname = 'copy_refuses_writes' and tgenabled = 'O'")) === TABLES.length, `8: writes are not opened ${what}`, r.text); };
     await closed('while the five rules are off, nor before the two sides were compared; both are named', /the last comparison was before the copy was stopped.*5 rule\(s\) are still off/);
     show('open, too early:', said.at(-1));
     await fresh.query("delete from production_upgrade.copy_notes where what = 'compared'");
@@ -287,10 +291,65 @@ async function main() {
     await go(['compare']);
     // A number used far ahead of its counter, as a load leaves it.
     await fresh.query("insert into public.listing_changes (id, table_name, op) overriding system value values (5000, 'made up', 'UPDATE')");
+    // The order at the switch: the old side closed, the last changes here, compared, open. Each step left out is noticed.
+    const slots = () => count(old, 'pg_replication_slots', `slot_name = '${NAME}'`);
+    await closed('while the old side still takes writes, although the last comparison said EQUAL', /Missing: \(1\) the old side still takes writes [^;]*\. ANSWERS\.md, 14/);
+    await book(old, 1021);
+    const late21 = `2 row\\(s\\) of the old side changed after the copy was stopped and are not here: (payments|sessions) .*${idOf('sessions', 1021)}`;
+    await closed('when a booking came in the gap after the last comparison; it is named', new RegExp(`\\(1\\) the old side still takes writes .*\\(2\\) ${late21}`));
+    show('open, the old side not closed and one booking too late:', said.at(-1));
+    const early = await run(['remove']);
+    check(early.code === 1 && /2 row\(s\) changed on the old side and never reached the new one/.test(early.text) && early.text.includes(idOf('payments', 1021)) && (await slots()) === 1 && (await count(fresh, 'pg_subscription')) === 1, '8: nor does remove throw the list of them away', early.text);
+    show('remove, with changes that wait:', early.text);
+    // Closed, as story 2.3 may do it. `old` is a session from before.
+    const [oldDb, boss] = [new URL(env.OLD_DATABASE_URL).pathname.slice(1), await w.open(w.superuser.old)];
+    await boss.query(`alter database ${oldDb} set default_transaction_read_only = on`);
+    const client = await w.open(env.OLD_DATABASE_URL);
+    const tooLate = await book(client, 1023).then(() => 'taken', (err) => err.code);
+    await client.end();
+    check(tooLate === '25006' && (await count(old, 'public.sessions', `id = '${idOf('sessions', 1023)}'`)) === 0, '8: a booking tried after the old side is closed fails there, so it is not lost', tooLate);
+    await boss.query("create role made_up_shop login; alter role made_up_shop set default_transaction_read_only = off");
+    await closed('while one login of the old side may still write; it is named', /still takes writes from the login\(s\) made_up_shop/);
+    await boss.query('drop role made_up_shop');
+    await closed('when the old side is closed but the booking of the gap is not here', new RegExp(`Missing: \\(1\\) ${late21}`));
+    await go(['resume']);
+    await w.healthy();
+    await go(['stop']);
+    await w.equal('8: the old side closed, the last changes here, stopped again');
+    await go(['compare']);
+    await book(old, 1024);
+    await closed('when a session from before the closing still wrote something', new RegExp(`Missing: \\(1\\) 2 row\\(s\\) .*${idOf('sessions', 1024)}`));
+    await go(['resume']);
+    await w.healthy();
+    await go(['stop']);
+    await go(['compare']);
+    const handover = async () => { const r = await askApi(w, 'GET', 'old_system_handover?select=opened_at,razorpay_held'); if (r.status !== 200) throw new Error(`old_system_handover: ${JSON.stringify(r)}`); return r.body[0] || null; };
+    check((await handover()) === null && (await run(['razorpay-holds', '100', '--by=AB'])).code === 1 && /have not been opened/.test(said.at(-1)), '5: until the switch koott-b is told no moment, and no amount is taken for one', said.at(-1));
+    for (const wrong of [['--razorpay-holds=1,000', '--by=AB'], ['--razorpay-holds=1000'], ['--razorpay-holds=', '--by=AB']]) await closed(`with an amount that is not one, or without initials (${wrong[0]})`, /digits only|say who decides/, wrong);
     const opened = await go(['open']);
     show('open:', opened.text);
+    const clock = Number((await fresh.query('select extract(epoch from clock_timestamp()) * 1000 as t')).rows[0].t);
+    const first1 = await handover();
+    check(clock - Date.parse(first1.opened_at) >= 0 && clock - Date.parse(first1.opened_at) < 60000 && first1.razorpay_held === null, '5: from open on koott-b can read when it was', first1);
+    check(/Open: 37 tables/.test(opened.text) && /MISSING: what Razorpay held for Koott at \d{4}-\d\d-\d\d \d\d:\d\d \(India\).*copy\.js razorpay-holds <rupees>/.test(opened.text), '5: open does not fail without the amount Razorpay held, and says plainly that it is missing', opened.text);
     check(/moved on \([^)]*listing_changes/.test(opened.text), '8: a number counter that was behind the numbers used is moved on', opened.text);
-    check(/Open: 37 tables/.test(opened.text) && (await run(['open'])).code === 0 && /open already/.test(said.at(-1)), '8: one command opens the writes again; a second run does no harm', said.at(-1));
+    const write = await askApi(w, 'PATCH', 'old_system_handover?only_row=eq.true', { razorpay_held: 1 });
+    check([401, 403].includes(write.status) && (await handover()).razorpay_held === null, '5: koott-b reads that table and cannot write it', write);
+    // The old system leads again before the site wrote anything: that opening does not count.
+    await go(['close']);
+    check((await handover()).opened_at === first1.opened_at, '5: close alone leaves the moment');
+    check(/moment of open .* forgotten/.test((await go(['resume'])).text) && (await handover()) === null, '5: when the copy goes on, the old system leads again and the moment is forgotten', said.at(-1));
+    await w.healthy();
+    await go(['stop']);
+    await go(['compare']);
+    const reopened = await go(['open', '--razorpay-holds=41250.50', '--by=AB']);
+    const moment = await handover();
+    check(moment.opened_at > first1.opened_at && Number(moment.razorpay_held) === 41250.5 && /Razorpay held 41250\.50 rupees at/.test(reopened.text), '5: opened again, there is a new one, with the amount given at once', [moment, reopened.text]);
+    check((await run(['open'])).code === 0 && /open already/.test(said.at(-1)) && same(await handover(), moment), '8: one command opens the writes again; a second run does no harm, nor moves the moment', said.at(-1));
+    await go(['razorpay-holds', '41000', '--by=CD']);
+    const { rows: [who] } = await fresh.query('select razorpay_held::text as held, razorpay_held_by as by, razorpay_held_at > opened_at as later from public.old_system_handover');
+    check(/before, 41250\.50 was written down/.test(said.at(-1)) && same(who, { held: '41000.00', by: 'CD', later: true }) && (await handover()).opened_at === moment.opened_at, '5: the amount can be corrected; who and when are kept, the moment stays', [who, said.at(-1)]);
+    check((await run(['razorpay-holds', '12.345', '--by=CD'])).code === 1 && (await run(['razorpay-holds', '5'])).code === 1 && Number((await handover()).razorpay_held) === 41000, '5: what is no amount, or has no name to it, changes nothing', said.at(-1));
     await numbers(w);
     const ask = await askApi(w, 'PATCH', `clients?id=eq.${idOf('clients', 9)}`, { location: 'After the switch' });
     check(ask.status === 200 || ask.status === 204, '8: and the API may write again', ask);
@@ -310,6 +369,11 @@ async function main() {
     check(late.code === 1 && /open to other writes/.test(late.text), '5: fill-in is refused once others may write', late.text);
     const back = await run(['resume']);
     check(back.code === 1 && /open to other writes/.test(back.text), '8: the copy does not go on over tables others may have written in', back.text);
+    // Again one reported late, now after open: only remove can still tell.
+    await book(old, 1022);
+    const after = await run(['remove']);
+    check(after.code === 1 && /2 row\(s\) changed on the old side/.test(after.text) && after.text.includes(idOf('sessions', 1022)) && (await slots()) === 1, '8: a booking on the old side after open is named by remove, which removes nothing', after.text);
+    check((await run(['remove', '--leave=1'])).code === 1 && (await slots()) === 1, '8: nor when fewer are given up than there are', said.at(-1));
     await go(['close']);
     await fresh.query(`begin; set local session_replication_role = replica; update public.client_packages set purchased_at = '2026-12-01 10:00+00', psychologist_id = '${idOf('psychologists', 7)}' where id = '${its.id}'; commit`);
     await go(['fill-in', '--last']);
@@ -317,12 +381,23 @@ async function main() {
 
     // ── 2: removed ─────────────────────────────────────────────────────────────────────────
     const rowsBefore = await fingerprint(old);
-    await go(['remove']);
+    await go(['remove', '--leave=all']);
     show('remove:', said.at(-1));
+    check(/GIVEN UP\. The site was opened, so these can be bookings and payments that nobody has entered in the new system: 2 row\(s\): /.test(said.at(-1)) && said.at(-1).includes(idOf('sessions', 1022)) && /its tables stay closed to other writes/.test(said.at(-1)), '8: given up after the switch with --leave=all, they are named, and what they can be', said.at(-1));
     check((await run(['remove'])).code === 0, '9: a second remove does no harm', said.at(-1));
+    // Closed for a while after the switch: the site gets its tables back with what it wrote, whatever the old side has.
+    const reback = await run(['open']);
+    check(reback.code === 0 && /Open: 37 tables/.test(reback.text) && /It was open before, since .* What the site wrote since then stays/.test(reback.text) && same((await handover()).opened_at, moment.opened_at) && (await count(fresh, 'public.client_packages', `id = '${its.id}'`)) === 1, '8: a site closed for a while gets its tables back, and the first moment stays', reback.text);
+    check((await run(['remove'])).code === 0 && /its tables are open to other writes, as before/.test(said.at(-1)) && !/stay closed/.test(said.at(-1)), '8: when the site has the tables, remove does not call them closed', said.at(-1));
     check(same(await added(old), before.added), '2: removed, nothing of the copy is left on the old side: no publication, no slot, no login');
     check(same(await readStructure(old), before.structure), '2: its tables, columns, rules, triggers and rights are what they were');
     check(same(await fingerprint(old), rowsBefore), '2: and its rows are the same');
+    // Cleaning up: the copy's own schema goes, the moment and the amount stay.
+    await fresh.query('drop schema production_upgrade cascade');
+    const kept81 = await handover();
+    await go(['close']);
+    check(kept81.opened_at === moment.opened_at && Number(kept81.razorpay_held) === 41000 && (await run(['open'])).code === 0, '5: with the schema production_upgrade dropped, koott-b still reads both, and close and open still work', said.at(-1));
+    await boss.query(`alter database ${oldDb} reset default_transaction_read_only`);
     const none = await run(['status']);
     check(none.code === 0 && /NO COPY/.test(none.text), '9: status says there is no copy', none.text);
   } finally { await ending(w); }
@@ -789,7 +864,21 @@ async function clashes() {
     const cleared = [...new Set((await fresh.query("select table_name as t from production_upgrade.skipped_rows where repaired_at is null and row_id = '*'")).rows.map((r) => r.t))];
     const asks = await run(['repair']);
     check(cleared.length > 1 && cleared.includes('sessions') && asks.code === 1 && cleared.every((t) => asks.text.includes(`copy.js repair ${t} '*'`)) && (await count(fresh, 'public.sessions')) > 0, '6g: a table is not emptied by the way: repair names the command for each', asks.text);
-    for (const t of cleared) await answer(['repair', t, '*']);
+    const asked = await answer(['repair', 'sessions', '*']);
+    check(asked.code === 1 && /sessions: this adds 0 row\(s\), changes 0 and deletes [1-9]\d* that only the new side has/.test(asked.text) && (await count(fresh, 'public.sessions')) > 0, '6g: repair of a whole table says how many rows first, and changes nothing', asked.text);
+    check((await run(['repair', 'sessions', '*', '--yes'])).code === 1 && (await count(fresh, 'public.sessions')) > 0, '6g: nor without initials', said.at(-1));
+    const aside = () => count(fresh, 'production_upgrade.taken_out', "approved_by = 'CD'");
+    let gone = 0;
+    for (const t of cleared) {
+      const all = (await fresh.query(`select to_jsonb(x) as r from public."${t}" x`)).rows.map((x) => JSON.stringify(x.r)).sort();
+      const had = await aside();
+      await go(['repair', t, '*', '--yes', '--by=CD']);
+      if (all.length !== (await aside()) - had) throw new Error(`${t}: ${all.length} rows deleted, ${(await aside()) - had} kept`);
+      const kept = (await fresh.query("select row_was as r from production_upgrade.taken_out where approved_by = 'CD' and table_name = $1", [t])).rows.map((x) => JSON.stringify(x.r)).sort();
+      if (JSON.stringify(all) !== JSON.stringify(kept)) throw new Error(`${t}: what was kept is not what was there`);
+      gone += all.length;
+    }
+    check(gone > 0, `6g: all ${gone} rows that were deleted are kept aside, whole`);
     check((await count(fresh, 'public.sessions')) === 0, '6g: the same rows are gone on the new side');
     await done('g. emptied in one go, passed over and repaired');
 
@@ -880,7 +969,10 @@ async function lost() {
     // Past the limit.
     w.server('stop', 'new');
     const taking2 = bookings(w, { from: 600000 });
-    for (let i = 0; i < 12; i += 1) { await w.old.query("update public.wix_bookings set payload = payload || jsonb_build_object('again', $1::int, 'more', (select jsonb_agg(md5(random()::text)) from generate_series(1, 3000)))", [i]); await w.old.query('checkpoint'); }
+    let warned = '';
+    for (let i = 0; i < 12; i += 1) { await w.old.query("update public.wix_bookings set payload = payload || jsonb_build_object('again', $1::int, 'more', (select jsonb_agg(md5(random()::text)) from generate_series(1, 3000)))", [i]); await w.old.query('checkpoint'); if (!warned) { const r = await run(['status']); if (r.code === 4) warned = r.text; else if (r.code !== 1) throw new Error(r.text); } }
+    check(/The live database's own disk holds \d+ MB for the copy, and 16 MB is the most agreed/.test(warned) && /copy\.js remove --old-side-only --leave=all/.test(warned), '7: before the limit is reached status says ACT NOW, with a code of its own', warned);
+    show('status, too much waits:', warned);
     await w.old.query("update public.wix_bookings set payload = payload - 'more' - 'again'");
     w.server('start', 'new');
     w.fresh = await until('the new server', () => w.open(w.superuser.fresh));
@@ -1017,7 +1109,9 @@ async function supabase() {
     await more(w.old, 'sessions', 7201, 7201, SMALL, { scheduled_time: "'evening'" });
     const stuck = await until('the clash', async () => { const r = await w.run(['status']); return /STOPPED AT A CLASH/.test(r.text) ? r : null; }, 90000);
     check(stuck.text.includes(`Row: ${idOf('sessions', 7201)}.`), '6: what waits in the slot can be read there, so a clash has its row', stuck.text);
-    await w.go(['remove']);
+    const waits = await w.run(['remove']);
+    check(waits.code === 1 && waits.text.includes(`1 row(s) changed on the old side and never reached the new one: sessions ${idOf('sessions', 7201)}`), '8: remove names the row the copy never took, and removes nothing', waits.text);
+    await w.go(['remove', '--leave=1']);
     check(same([await added(w.old), await readStructure(w.old)], before), '2: removed, nothing is left there');
   } finally { await ending(w); }
 }

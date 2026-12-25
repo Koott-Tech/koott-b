@@ -44,6 +44,9 @@ const EXPECTED = [
   { part: 'roles', line: /^authenticator /, why: 'Supabase loads safeupdate for this role: an update or delete with no filter is refused there by the database, here by koott-b (utils/unfilteredWrite.js)' },
 ];
 
+/** Tables koott-b may read and must not write: the owner puts the row in, and each write of service_role is refused. */
+const READ_ONLY = new Set(['old_system_handover']); // written by scripts/database-copy (0081)
+
 let failed = 0;
 const check = (ok, what, detail = '') => {
   if (!ok) failed += 1;
@@ -112,6 +115,17 @@ async function everyTable(db, tables) {
   for (const t of tables) {
     const row = rowFor(t, inserted);
     const post = await call('POST', t.name, row);
+    if (READ_ONLY.has(t.name)) {
+      const { rows } = await db.client.query(`insert into public."${t.name}" (${Object.keys(row).map((k) => `"${k}"`)}) select ${Object.keys(row).map((k) => `"${k}"`)} from json_populate_record(null::public."${t.name}", $1) returning *`, [JSON.stringify(row)]);
+      inserted[t.name] = JSON.parse(JSON.stringify(rows[0]));
+      const where = `${t.name}?${own(t, inserted[t.name])}`;
+      const column = t.columns.find((c) => !t.pk.includes(c.name)).name;
+      const writes = [post, await call('PATCH', where, { [column]: inserted[t.name][column] }), await call('DELETE', where)];
+      if (writes.some((w) => w.body?.code !== '42501')) problems.push(`${t.name} is for reading only, but a write was answered ${writes.map((w) => w.status)}`);
+      const seen = await call('GET', where);
+      if (seen.status !== 200 || seen.body.length !== 1) problems.push(`${t.name} read ${seen.status}`);
+      continue;
+    }
     if (post.status !== 201) { problems.push(`${t.name} insert ${post.status} ${JSON.stringify(post.body)}`); continue; }
     [inserted[t.name]] = post.body;
     const read = await call('GET', `${t.name}?${own(t, post.body[0])}`);
@@ -135,6 +149,7 @@ async function everyTable(db, tables) {
     }
   }
   for (const t of [...tables].reverse().filter((x) => inserted[x.name])) {
+    if (READ_ONLY.has(t.name)) { await db.client.query(`delete from public."${t.name}"`); continue; }
     const del = await call('DELETE', `${t.name}?${own(t, inserted[t.name])}`);
     if (del.status !== 200 || del.body.length !== 1) problems.push(`${t.name} delete ${del.status} ${JSON.stringify(del.body)}`);
   }
@@ -620,7 +635,7 @@ async function main() {
       db.tables = await readTables(db.client);
       const r = await everyTable(db, db.tables);
       strangers[db.name] = r.strangers;
-      check(!r.problems.length, `${db.name}: all ${db.tables.length} tables inserted, read, updated and deleted as service_role through PostgREST`, r.problems.join('\n       '));
+      check(!r.problems.length, `${db.name}: all ${db.tables.length} tables inserted, read, updated and deleted as service_role through PostgREST; ${[...READ_ONLY]} only read`, r.problems.join('\n       '));
       const leaks = Object.entries(r.strangers).filter(([, a]) => /[1-9]\d* rows|\b201\b/.test(a));
       check(!leaks.length, `${db.name}: anon and authenticated read no row and change none, in every table`, leaks.map((l) => l.join(' ')).join('; '));
     }

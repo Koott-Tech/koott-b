@@ -447,7 +447,8 @@ const getSessions = async (req, res) => {
       const commission = rowCounts(session, history.get(session.id)) ? history.get(session.id) : null;
       const psychologist = psychologistById.get(session.psychologist_id);
       const client = clientById.get(session.client_id);
-      const koott = koottShare(commission) ?? 0;
+      // Null when nothing says what Koott keeps of it, never 0.
+      const koott = koottShare(commission);
       return {
         ...session,
         booking_created_at: getSessionBookingCreatedAtIso(session),
