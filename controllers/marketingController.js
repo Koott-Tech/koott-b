@@ -466,22 +466,18 @@ const REPORTS = {
    */
   async 'button-clicks'(s, q) {
     const split = splitOf(q);
-    const [clicks, clickers, tot, bySplit] = await Promise.all([
+    const [clicks, perButton, clickers, tot, bySplit] = await Promise.all([
       counts(s, ['ui_click'], ['element', 'page_path', 'target'], { limit: 1000 }),
+      counts(s, ['ui_click'], ['element'], { limit: 1000 }), // one who clicks it on two pages is one
       counts(s, ['ui_click'], []),
       counts(s, null, []),
       split ? counts(s, ['ui_click'], ['element', 'device_class'], { limit: 1000 }) : [],
     ]);
     const visitors = tot[0]?.visitors || 0;
-    const byButton = {};
-    clicks.forEach((c) => {
-      byButton[c.element] ||= { element: c.element, uniqueClicks: 0, clicks: 0 };
-      byButton[c.element].uniqueClicks += c.visitors; byButton[c.element].clicks += c.events;
-    });
     return {
       split,
       summary: { visitors, uniqueClicks: clickers[0]?.visitors || 0, clicks: clickers[0]?.events || 0 },
-      buttons: Object.values(byButton).sort((a, b) => b.uniqueClicks - a.uniqueClicks),
+      buttons: perButton.map((c) => ({ element: c.element, uniqueClicks: c.visitors, clicks: c.events })).sort((a, b) => b.uniqueClicks - a.uniqueClicks),
       rows: clicks.map((c) => ({ element: c.element, path: c.page_path, target: c.target || null, visitors, uniqueClicks: c.visitors, clicks: c.events }))
         .sort((a, b) => b.uniqueClicks - a.uniqueClicks),
       splits: bySplit.map((r) => ({ key: r.element, device: r.device_class || 'unknown', uniqueClicks: r.visitors, clicks: r.events })),

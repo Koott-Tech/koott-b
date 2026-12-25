@@ -101,6 +101,17 @@ test('nothing in the range: no rows and zeros', async () => {
   }
 });
 
+test('Button Clicks: one who clicks the same button on two pages is one person for that button', async () => {
+  const row = (dims, visitors, events) => ({ dims, visitors, events, sessions: visitors, value: 0 });
+  answers('mkt_event_counts', ({ p_dims }) => ({
+    'element,page_path,target': [row({ element: 'book_now', page_path: '/', target: null }, 2, 3), row({ element: 'book_now', page_path: '/blog/one', target: null }, 1, 1)],
+    element: [row({ element: 'call_us' }, 1, 1), row({ element: 'book_now' }, 2, 4)],
+  }[p_dims.join()] || [row({}, 2, 5)]));
+  const d = await report('button-clicks');
+  expect(d.buttons).toEqual([{ element: 'book_now', uniqueClicks: 2, clicks: 4 }, { element: 'call_us', uniqueClicks: 1, clicks: 1 }]);
+  expect(d.rows.map((r) => [r.path, r.uniqueClicks])).toEqual([['/', 2], ['/blog/one', 1]]);
+});
+
 test('every reporting function the marketing pages call is made by a migration, with those parameters', () => {
   const root = path.join(__dirname, '..');
   const folder = path.join(root, 'supabase/migrations');
