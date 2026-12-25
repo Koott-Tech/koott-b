@@ -13,6 +13,8 @@
  *   3  the same day again, one rate only     200; no new sheet, still active, the other rates as they were
  *      an ended sheet, saved again         200; it is the active one
  *      a rate sent as null (0084)          200; it is taken away, one that is not sent stays
+ *      on a later day, without the package and couple rates
+ *                                            200; the new sheet has them. Sent as {}, alone: 200; they are gone
  *   4  a wrong one (below zero, no date, no such therapist, no such id, an amount too large)
  *                                            400, 400, 404, 400, 500; every row as before
  *   5  the database fails while it makes the sheet, writes the rates, or ends the old one
@@ -114,6 +116,30 @@ async function prove(open) {
     const gone = await save(emptied, { commission_amounts: { individual: 400 }, doctor_commission_followup: null, doctor_commission_followup_package: null, doctor_commission_packages: {} });
     const twoGone = await four(emptied);
     check(kept.status === 200 && same(allKept, [{ a: 600, b: 700, c: 1500, d: 1600, p: { package_3_followup: 1800 } }]) && gone.status === 200 && same(twoGone, [{ a: 600, b: null, c: 1500, d: null, p: {} }]), '3: a rate sent as null is taken away on the same day, one that is not sent stays', [allKept, twoGone]);
+
+    // Not sent on a later day; and the last field emptied (5.8)
+    const later = await therapist();
+    const RATES = { package_3_followup: 1800, couple_session: 900, couple_followup: 700 };
+    await save(later, { ...SHEET, doctor_commission_packages: RATES, doctor_commission_individual: 850, effective_from: '2026-01-01' });
+    const unsent = await save(later, { commission_amounts: { individual: 400 }, doctor_commission_first_session: 650, doctor_commission_followup: 750 });
+    const carried = await q("select doctor_commission_packages as p, doctor_commission_individual::float8 as i, is_active as on from public.doctor_commissions where psychologist_id = $1 order by effective_from", [later]);
+    check(unsent.status === 200 && carried.length === 2 && !carried[0].on && carried[1].on && carried[1].i === 850 && ['package_3_followup', 'couple_session', 'couple_followup'].every((k) => carried[1].p[k] === RATES[k]),
+      '3: a sheet of a later day has the package and couple rates that were not sent', [unsent, carried]);
+    const last = await save(later, { doctor_commission_packages: {} });
+    const left = active(await sheets(later));
+    check(last.status === 200 && left.length === 1 && same(left[0].doctor_commission_packages, {}) && left[0].commission_amounts.individual === 400 && left[0].followup === 750, '3: {} alone takes them away, and nothing else', [last, left]);
+
+    // A rate nobody typed, sent back as null, stays empty on the same day and on a later one (5.8)
+    const quiet = await therapist();
+    const shown = async () => { const r = (await ask('GET', '/api/finance/commissions?listOnly=true')).body.data.commissions.find((x) => (x.psychologist_id || x.id) === quiet); return [r.rates_on_sheet, r.doctor_commission_first_session, r.doctor_commission_followup]; };
+    await save(quiet, { commission_amounts: { individual: 400 }, doctor_commission_first_session: 600, effective_from: '2026-01-01' });
+    const seen = [await shown()];
+    for (const effective_from of ['2026-01-01', istDay(0)]) {
+      const r = await save(quiet, { commission_amounts: { individual: 400 }, doctor_commission_first_session: 600, doctor_commission_followup: null, effective_from });
+      seen.push(await shown(), r.status, (await four(quiet)).at(-1).b);
+    }
+    const EMPTY = [['doctor_commission_first_session'], 600, 600];
+    check(same(seen, [EMPTY, EMPTY, 200, null, EMPTY, 200, null]), '3: a rate nobody typed, sent as null, stays empty on the same day and on a later one', seen);
 
     // ── 4: wrong ones ──
     const nobody = crypto.randomUUID();

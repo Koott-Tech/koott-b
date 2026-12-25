@@ -15,6 +15,7 @@
  *                             less than the therapist gets is Koott's loss, and shows as one:
  *                             three at ₹2,000 with ₹900 a session are −₹700 together.
  *   money.isFirst(s)          paid at the first-session rate (finance's own choice wins)
+ *   money.hint(s, first)      what sessionShare() has to know besides: first or not, and old system or not
  *   money.history(s)          its commission_history row, or null. A row not yet paid that is still
  *                             another therapist's counts for nothing: the session's own is paid
  *   money.ledger(s)           the row as it is stored, whoever's it is
@@ -30,6 +31,7 @@
  */
 const { supabaseAdmin } = require('../config/supabase');
 const { fetchAll, fetchAllByIds } = require('../utils/fetchAll');
+const { handover, isOld } = require('../utils/oldSystem');
 const {
   computeSessionDoctorWallet, sessionShare, resolveFirstSessionFlags, isPackageSessionLike, isCoupleSession,
   markCoupleSessions, isManualCommission, isPaidCommission, isEmptyRow, storedAmount, COUPLE,
@@ -117,8 +119,9 @@ async function loadHistory(sessions, into = new Map()) {
 
 async function loadSessionMoney(input) {
   const sessions = (input || []).filter((s) => s && s.id);
-  const [rates, history, plans, siblingRows] = await Promise.all([
+  const [rates, opening, history, plans, siblingRows] = await Promise.all([
     loadRates(),
+    handover(),
     loadHistory(sessions),
     rowsFor('packages', 'id, package_type, session_count', 'id', sessions.map((s) => s.package_id)),
     rowsFor('sessions', SIBLING_COLUMNS, 'package_group_id', sessions.map((s) => s.package_group_id)),
@@ -141,6 +144,16 @@ async function loadSessionMoney(input) {
     loadHistory(others, history),
   ]);
 
+  // The site orders one session of a couple plan as "Individual Session"; only the plan says that it is
+  // a couple's. One booked in the old system stays what it was paid as there: one person's.
+  const ofCouplePlan = (s) => /couple|cpl/i.test(String(planById.get(s.package_id)?.package_type || ''));
+  const singles = all.filter((s) => !isPackageSessionLike(s) && (isCoupleSession(s) || ofCouplePlan(s)));
+  // Not every caller reads when a session was booked.
+  const undated = opening ? singles.filter((s) => s.created_at === undefined) : [];
+  const madeAt = new Map((await rowsFor('sessions', 'id, created_at', 'id', undated.map((s) => s.id))).map((s) => [s.id, s.created_at]));
+  const fromOldSystem = (s) => isOld(s.created_at ?? madeAt.get(s.id), opening?.opened_at);
+  singles.forEach((s) => { if (!fromOldSystem(s)) s[COUPLE] = true; });
+
   const purchases = new Map(); // package_group_id → its sessions that were not given back
   for (const s of all) {
     if (!s.package_group_id || MONEY_BACK.includes(String(s.status || '').toLowerCase())) continue;
@@ -161,10 +174,11 @@ async function loadSessionMoney(input) {
     const chosen = /\|SEQ:(first|followup)/.exec(String(historyOf(s)?.notes || ''));
     return chosen ? chosen[1] === 'first' : flags.isFirstSession(s);
   };
-  const shareOf = (s) => sessionShare(s, rateOf(s), historyOf(s), { isFirstSession: isFirst(s) });
+  const hint = (s, first) => ({ isFirstSession: first, fromOldSystem: fromOldSystem(s) });
+  const shareOf = (s) => sessionShare(s, rateOf(s), historyOf(s), hint(s, isFirst(s)));
   const therapist = (s) => r2(shareOf(s).amount);
   /** What the rates alone give, for a session whose own amounts were replaced by hand. */
-  const byRate = (s) => r2(computeSessionDoctorWallet({ ...s, therapist_commission: null }, rateOf(s), null, { isFirstSession: flags.isFirstSession(s) }));
+  const byRate = (s) => r2(computeSessionDoctorWallet({ ...s, therapist_commission: null }, rateOf(s), null, hint(s, flags.isFirstSession(s))));
 
   const koott = (s) => {
     const price = num(s.price);
@@ -243,7 +257,7 @@ async function loadSessionMoney(input) {
     return { amount: r2(amount), therapist: share, koott: r2(amount - share) };
   };
 
-  return { history: historyOf, ledger, payee, countsFor, isFirst, isClientFirst: (s) => flags.firstSessionIds.has(s.id), isPackageFirst: (s) => isPackageSessionLike(s) && flags.isFirstSession(s), therapist, noRate: (s) => shareOf(s).noRate, koott, line, packageType, rate: rateOf };
+  return { history: historyOf, ledger, payee, countsFor, isFirst, hint, isClientFirst: (s) => flags.firstSessionIds.has(s.id), isPackageFirst: (s) => isPackageSessionLike(s) && flags.isFirstSession(s), therapist, noRate: (s) => shareOf(s).noRate, koott, line, packageType, rate: rateOf };
 }
 
 module.exports = {

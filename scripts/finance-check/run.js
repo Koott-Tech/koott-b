@@ -570,14 +570,16 @@ async function tooHigh() {
     } finally { await c.end(); }
   };
   const KIND = {
-    single: {}, 'single with a plan': { package_id: id('plan single') }, couple: { session_type: 'Couple Session' }, 'old, without a type': { session_type: null, package_id: id('plan package') },
+    single: {}, 'single with a plan': { package_id: id('plan single') }, couple: { session_type: 'Couple Session' }, 'one session of a couple plan': { package_id: id('plan one couple') }, 'old, without a type': { session_type: null, package_id: id('plan package') },
     package: { session_type: 'Package Session', package_id: id('plan package'), session_count: 3 }, 'couple package': { session_type: 'Couple Package', package_id: id('plan couple'), session_count: 3 },
   };
   const names = {};
   const fillRows = (withWix) => fill(['noshow', 'couple', 'package'], (rows) => {
     const [GAURI, HEMA, INDU] = ['Gauri', 'Hema', 'Indu'].map((n) => id(`therapist ${n}`));
-    const more = [['Nora', null], ['Omana', { doctor_commission_first_session: 1250, doctor_commission_followup: 1300, doctor_commission_individual: 1500, commission_amounts: { individual: 500, package_3: 1100 }, doctor_commission_packages: { package_3_first_session: 3850, package_3_followup: 3900 } }]]
+    const more = [['Nora', null], ['Omana', { doctor_commission_first_session: 1250, doctor_commission_followup: 1300, doctor_commission_individual: 1500, commission_amounts: { individual: 500, package_3: 1100 }, doctor_commission_packages: { package_3_first_session: 3850, package_3_followup: 3900, couple_followup: 1400 } }]]
       .map(([first, sheet]) => { const t = { id: id(`therapist ${first}`), first_name: first, last_name: 'Rows', email: `${first.toLowerCase()}@therapist.example.test`, is_active: true }; rows.psychologists.push(t); if (sheet) rows.doctor_commissions.push(seed.rate(t, sheet)); return t.id; });
+    rows.doctor_commissions.find((d) => d.psychologist_id === HEMA).doctor_commission_packages.couple_followup = 0; // a typed 0 pays nothing
+    rows.packages.push({ id: id('plan one couple'), psychologist_id: HEMA, name: 'Couple', package_type: 'couple', session_count: 1, price: 2500 });
     rows.packages.push({ id: id('plan single'), psychologist_id: GAURI, name: 'Individual', package_type: 'individual', session_count: 1, price: 1000 });
     if (withWix) seed.build(['couple', 'wix']).sessions.filter((s) => s.wix_payload).forEach((w) => { rows.sessions.find((s) => s.id === w.id).wix_payload = w.wix_payload; });
     let n = 0;
@@ -646,6 +648,10 @@ async function tooHigh() {
   }
   await fillRows(true);
   await compare('with it');
+  // Some of these were booked before the new system took over: they never pay the couple follow-up rate.
+  await db.query("insert into public.old_system_handover (opened_at) values ('2026-12-10T00:30:00+05:30')");
+  await compare('with an old system before');
+  await db.query('delete from public.old_system_handover');
   check('the limit is the one line that was taken out for that', file.split(limit).length, 2);
   const { rows, writes } = await run(file);
   const named = rows.filter((r) => names[r.session_id]);

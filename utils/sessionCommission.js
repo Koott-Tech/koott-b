@@ -48,10 +48,37 @@ function storedAmount(ch) {
   return amount;
 }
 
-/** What the sheet says for a couple's session, or null when it says nothing. */
-const coupleRateOf = (dc) => {
+/**
+ * The sheet's rate for a couple's single session that is not the first, or null when it does not
+ * apply: a first one, or no such rate (missing, null, empty). A typed 0 is a rate: the therapist gets
+ * nothing. A session booked in the old system never pays it (opts.fromOldSystem): nobody was told so
+ * then, and what is worked out on every read must stay what it was. Couple packages ask without opts.
+ */
+const coupleFollowupOf = (dc, opts) => {
+  if (opts?.isFirstSession !== false || opts.fromOldSystem) return null;
+  const rate = parseFloat(dc.doctor_commission_packages?.couple_followup);
+  return rate >= 0 ? rate : null;
+};
+
+/**
+ * What the sheet says for a couple's session, or null when it says nothing. Without a follow-up rate
+ * every couple's session pays the couple rate: so a therapist whose field is empty has one flat rate.
+ */
+const coupleRateOf = (dc, opts) => {
   const sheet = dc.doctor_commission_packages && typeof dc.doctor_commission_packages === 'object' ? dc.doctor_commission_packages : {};
-  return sheet.couple_session ?? sheet.cpl_session ?? dc.doctor_commission_individual ?? null;
+  return coupleFollowupOf(dc, opts) ?? sheet.couple_session ?? sheet.cpl_session ?? dc.doctor_commission_individual ?? null;
+};
+
+/** Where a rate sheet has the therapist's total for a whole package, in the order they count. */
+function packageKeys(isCouple, count) {
+  const fallbackPackageType = `package_${count}`;
+  const packageType = isCouple ? `couple_${fallbackPackageType}` : fallbackPackageType;
+  const keys = (what) => [`${packageType}_${what}`, `${fallbackPackageType}_${what}`, `doctor_commission_${what}_package`];
+  return { packageType, fallbackPackageType, firstKeys: keys('first_session'), followupKeys: keys('followup') };
+}
+const totalOf = (dc, keys) => {
+  const sheet = dc.doctor_commission_packages && typeof dc.doctor_commission_packages === 'object' ? dc.doctor_commission_packages : {};
+  return keys.reduce((value, key) => (value != null ? value : Object.prototype.hasOwnProperty.call(sheet, key) ? sheet[key] : dc[key]), null);
 };
 
 /**
@@ -64,6 +91,7 @@ const coupleRateOf = (dc) => {
  * @param {boolean}     [opts.isFirstSession] - true → first-session rate,
  *                                              false → follow-up rate,
  *                                              undefined → legacy fallback
+ * @param {boolean}     [opts.fromOldSystem] - booked before this system opened (utils/oldSystem)
  * @returns {{ amount: number, noRate: boolean }}
  *   amount   doctor_wallet in rupees (≥ 0)
  *   noRate   it is ₹0 only because the rate sheet has no rate for this session. False for a rate
@@ -117,32 +145,15 @@ function sessionShare(session, dc, ch, opts) {
   if (!dc) return share(0, true);
 
   if (isPackage) {
-    const pkgPackages = (dc.doctor_commission_packages && typeof dc.doctor_commission_packages === 'object')
-      ? dc.doctor_commission_packages : {};
-
     // Package configs store the doctor's WHOLE-package amount. Split that total
     // equally across completed package sessions, using the caller's first/follow-up hint.
-    const packageType = isCouple ? `couple_package_${totalSessions}` : `package_${totalSessions}`;
-    const fallbackPackageType = `package_${totalSessions}`;
+    const { packageType, fallbackPackageType, firstKeys, followupKeys } = packageKeys(isCouple, totalSessions);
     const isFirst = opts?.isFirstSession;
-    const firstKeys = [
-      `${packageType}_first_session`,
-      `${fallbackPackageType}_first_session`,
-      'doctor_commission_first_session_package'
-    ].filter(Boolean);
-    const followupKeys = [
-      `${packageType}_followup`,
-      `${fallbackPackageType}_followup`,
-      'doctor_commission_followup_package'
-    ].filter(Boolean);
     const orderedKeys = isFirst === true
       ? [...firstKeys, ...followupKeys]
       : (isFirst === false ? [...followupKeys, ...firstKeys] : [...followupKeys, ...firstKeys]);
 
-    const pickTotal = (keys) => keys.reduce((value, key) => {
-      if (value != null) return value;
-      return Object.prototype.hasOwnProperty.call(pkgPackages, key) ? pkgPackages[key] : dc[key];
-    }, null);
+    const pickTotal = (keys) => totalOf(dc, keys);
 
     let totalPackageCommission = parseFloat(pickTotal(orderedKeys) ?? 0);
     const noRate = pickTotal(orderedKeys) == null && !(isCouple && coupleRateOf(dc) != null);
@@ -207,8 +218,8 @@ function sessionShare(session, dc, ch, opts) {
 
   // Non-package: couple session
   if (isCouple) {
-    const coupleRate = parseFloat(coupleRateOf(dc) ?? 0);
-    if (coupleRate > 0) return share(price > 0 ? Math.min(coupleRate, price) : coupleRate);
+    const coupleRate = parseFloat(coupleRateOf(dc, opts) ?? 0);
+    if (coupleRate > 0 || coupleFollowupOf(dc, opts) !== null) return share(price > 0 ? Math.min(coupleRate, price) : coupleRate);
   }
 
   // Non-package individual: must have positive price
@@ -235,6 +246,26 @@ function sessionShare(session, dc, ch, opts) {
   const amount = Math.max(0, price - companyInd);
   const noRate = (dc.doctor_commission_first_session ?? dc.doctor_commission_followup ?? (isCouple ? coupleRateOf(dc) : null)) == null;
   return share(amount, !amount && noRate);
+}
+
+/**
+ * What a payout pays the therapist for all sessions of a package together, a client's first or a later
+ * one: for the pages that show the rates. The price stands on its first session, as it is booked. Where
+ * the sheet's total differs only because each session pays whole rupees, it is that total. A plan of one
+ * session (a couple's, a consultation) is no package, and pays what a single session of it pays.
+ */
+function packagePays(dc, { package_type, session_count, price }, isFirstSession) {
+  if (!dc) return 0; // no rate sheet: nothing is paid until there is one
+  const isCouple = saysCouple(package_type);
+  const isSingle = session_count === 1 && !/package|grouped/i.test(package_type);
+  if (isSingle) return sessionShare({ session_type: isCouple ? 'Couple Session' : 'Individual Session', price }, dc, null, { isFirstSession }).amount;
+  let sum = 0;
+  for (let n = 1; n <= session_count; n += 1) {
+    sum += sessionShare({ session_type: isCouple ? 'Couple Package' : 'Package Session', session_count, package_session_number: n, price: n === 1 ? price : 0 }, dc, null, { isFirstSession }).amount;
+  }
+  const { firstKeys, followupKeys } = packageKeys(isCouple, session_count);
+  const total = parseFloat(totalOf(dc, isFirstSession ? [...firstKeys, ...followupKeys] : [...followupKeys, ...firstKeys]));
+  return Math.abs(sum - total) < session_count ? total : sum;
 }
 
 /** The therapist's share alone, in rupees (≥ 0). */
@@ -381,7 +412,10 @@ async function resolveFirstSessionFlags(supabaseAdmin, sessions) {
 
 module.exports = {
   computeSessionDoctorWallet,
+  coupleRateOf,
+  coupleFollowupOf,
   sessionShare,
+  packagePays,
   NOT_ASSESSMENT,
   isCoupleSession,
   markCoupleSessions,

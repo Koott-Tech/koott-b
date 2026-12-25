@@ -1,10 +1,35 @@
 const { supabaseAdmin } = require('../config/supabase');
-const { markCoupleSessions, isCoupleSession: isCouple } = require('../utils/sessionCommission');
+const { markCoupleSessions, isCoupleSession: isCouple, isPackageSessionLike, coupleRateOf, coupleFollowupOf, resolveFirstSessionFlags, COUPLE } = require('../utils/sessionCommission');
 
 /**
  * Commission Calculation Service
  * Automatically calculates commission and company revenue when sessions are completed
  */
+
+/**
+ * What coupleFollowupOf() has to know: is it the client's first session, and was it booked in the old
+ * system. Undefined for one person's. One session of a couple plan is a couple's, although the site
+ * orders it as "Individual Session", unless it was booked in the old system (as financeMoney.js).
+ */
+async function coupleHint(session) {
+  if (!isCouple(session)) {
+    if (!session.package_id) return undefined;
+    const { data: plan, error } = await supabaseAdmin.from('packages').select('package_type').eq('id', session.package_id).maybeSingle();
+    if (error) throw error;
+    if (!/couple|cpl/i.test(String(plan?.package_type || ''))) return undefined;
+  }
+  const { handover, isOld } = require('../utils/oldSystem');
+  const [flags, opening] = await Promise.all([resolveFirstSessionFlags(supabaseAdmin, [session]), handover()]);
+  let madeAt = session.created_at;
+  if (opening && !madeAt) {
+    const { data, error } = await supabaseAdmin.from('sessions').select('created_at').eq('id', session.id).single();
+    if (error) throw error;
+    madeAt = data.created_at;
+  }
+  const fromOldSystem = isOld(madeAt, opening?.opened_at);
+  if (!fromOldSystem) session[COUPLE] = true;
+  return { isFirstSession: flags.isFirstSession(session), fromOldSystem };
+}
 
 /**
  * Calculate and record commission for a completed session
@@ -84,13 +109,23 @@ async function calculateAndRecordCommission(sessionId, sessionData = null) {
     if (commissionRecordError) throw commissionRecordError;
     const commissionRecord = commissionRows?.[0] || null;
 
-    const isPackageSession = session.package_id || sessionCount > 1 || sessionTypeText.includes('package');
     const typedCouple = sessionTypeText.includes('couple') || sessionTypeText.includes('cpl');
     // An old Wix booking can be a couple's while its type does not say so (utils/sessionCommission).
     // A single one without a couple rate keeps the individual rate, as finance shows it.
-    const sheet = commissionRecord?.doctor_commission_packages || {};
-    const hasCoupleRate = parseFloat(sheet.couple_session ?? sheet.cpl_session ?? commissionRecord?.doctor_commission_individual) > 0;
     await markCoupleSessions(supabaseAdmin, [session]);
+    const hint = isPackageSessionLike(session) ? undefined : await coupleHint(session);
+    // One session of a couple plan from the old system pays one person's rates, as every page works out.
+    // As a package it would get couple_followup, so nothing is written down and the pages go on.
+    if (hint && !isCouple(session)) {
+      console.log(`⏭️  No commission recorded for session ${sessionId} - a couple plan's session of the old system`);
+      return null;
+    }
+    // A couple's single session: first or not, by the rule every finance page goes by.
+    const singleCouple = isCouple(session) && !isPackageSessionLike(session);
+    const coupleRate = singleCouple ? parseFloat(coupleRateOf(commissionRecord || {}, hint)) || 0 : 0;
+    const hasCoupleRate = coupleRate > 0 || coupleFollowupOf(commissionRecord || {}, hint) !== null;
+    // The website books it with the therapist's plan for one couple session, which is no package.
+    const isPackageSession = !(singleCouple && hasCoupleRate) && (session.package_id || sessionCount > 1 || sessionTypeText.includes('package'));
     const isCoupleSession = typedCouple || (isCouple(session) && !!(isPackageSession || hasCoupleRate));
     const sessionType = isPackageSession ? 'package' : (isCoupleSession ? 'couple' : 'individual');
     const clientId = session.client_id;
@@ -203,15 +238,7 @@ async function calculateAndRecordCommission(sessionId, sessionData = null) {
     let finalCommissionAmount = commissionAmount;
 
     if (sessionType === 'couple') {
-      const doctorCommissionPackages = commissionRecord?.doctor_commission_packages || {};
-      const doctorCoupleCommission =
-        parseFloat(
-          doctorCommissionPackages.couple_session ??
-            doctorCommissionPackages.cpl_session ??
-            commissionRecord?.doctor_commission_individual ??
-            0
-        ) || 0;
-      finalCommissionAmount = Math.max(0, sessionAmount - doctorCoupleCommission);
+      finalCommissionAmount = Math.max(0, sessionAmount - coupleRate);
     } else if (sessionType === 'individual') {
       if (isInitialCommissionSession) {
         if (

@@ -5,7 +5,7 @@ const { fail, publicMessage } = require('../utils/envelope');
 const { UUID_RE } = require('../utils/staffRoles');
 const { successResponse, errorResponse } = require('../utils/helpers');
 const {
-  computeSessionDoctorWallet, isPackageSessionLike, isCoupleSession, markCoupleSessions, isPaidCommission, isManualCommission, NOT_ASSESSMENT, MANUAL_COMMISSION_EDIT_TAG,
+  computeSessionDoctorWallet, isPackageSessionLike, isCoupleSession, markCoupleSessions, isPaidCommission, isManualCommission, coupleFollowupOf, packagePays, NOT_ASSESSMENT, MANUAL_COMMISSION_EDIT_TAG,
 } = require('../utils/sessionCommission');
 const { refuseChanged, nextStamp, whoWasPaid, refusePaidAmounts, ofTherapist, unchangedSince, becameCouplePackage, forgetOldRate } = require('../utils/settledSession');
 
@@ -2207,21 +2207,22 @@ const getCommissions = async (req, res) => {
         commission_amount_package: amounts.package || 0,
         doctor_commission_first_session: first,
         doctor_commission_followup: isSet(sheet.doctor_commission_followup) ? num(sheet.doctor_commission_followup) : first,
+        // Which of these two were typed (0 too): the others are worked out here, and must not be saved as typed.
+        rates_on_sheet: ['doctor_commission_first_session', 'doctor_commission_followup'].filter((k) => isSet(sheet[k])),
         doctor_commission_couple: isSet(couple) ? num(couple) : null,
+        // Null: there is none, and every couple's session pays the rate above.
+        doctor_commission_couple_followup: isSet(packageRates.couple_followup) ? num(packageRates.couple_followup) : null,
         doctor_commission_individual: sheet.doctor_commission_individual || null,
         doctor_commission_first_session_package: isSet(sheet.doctor_commission_first_session_package) ? num(sheet.doctor_commission_first_session_package) : null,
         doctor_commission_followup_package: isSet(sheet.doctor_commission_followup_package) ? num(sheet.doctor_commission_followup_package) : null,
         doctor_commission_packages: packageRates,
         package_commissions: packages.map((pkg) => {
-          const type = pkg.type || 'package';
-          const company = num(amounts[pkg.type] || amounts.package);
-          const rest = Math.max(0, pkg.price - company);
-          const firstTotal = num(packageRates[`${type}_first_session`] ?? sheet.doctor_commission_first_session_package ?? rest);
+          const plan = { package_type: pkg.type || 'package', session_count: pkg.session_count, price: pkg.price };
           return {
             ...pkg,
-            commission_amount: company,
-            doctor_commission_first_session: firstTotal,
-            doctor_commission_followup: num(packageRates[`${type}_followup`] ?? sheet.doctor_commission_followup_package ?? (listOnly ? rest : firstTotal)),
+            commission_amount: num(amounts[pkg.type] || amounts.package),
+            doctor_commission_first_session: packagePays(rates[psych.id], plan, true),
+            doctor_commission_followup: packagePays(rates[psych.id], plan, false),
           };
         }),
         individual_session_price: individualSessionPrice,
@@ -2348,6 +2349,26 @@ const getCommissions = async (req, res) => {
   }
 };
 
+/** What a new rate sheet takes from the one before when the request says nothing about it. */
+const KEPT_ON_A_NEW_SHEET = ['doctor_commission_packages', 'doctor_commission_individual', 'doctor_commission_first_session_package', 'doctor_commission_followup_package'];
+const KOOTTS_AMOUNTS = ['commission_amounts', 'commission_amount_individual', 'commission_amount_package'];
+
+/**
+ * A sheet that begins on another day starts empty (save_therapist_rates), so rates that were not sent
+ * would be lost without a word. The package and couple rates, and Koott's amounts when none were sent,
+ * are carried over. On the day of an existing sheet the function keeps them itself.
+ */
+async function keepUnsent(psychologistId, from, rates, sentAmounts) {
+  const missing = [...KEPT_ON_A_NEW_SHEET, ...(sentAmounts ? [] : KOOTTS_AMOUNTS)].filter((k) => !(k in rates));
+  if (!missing.length) return;
+  const { data, error } = await supabaseAdmin.from('doctor_commissions').select('*').eq('psychologist_id', psychologistId);
+  if (error) throw error;
+  if ((data || []).some((s) => String(s.effective_from || '').slice(0, 10) === from)) return;
+  const [now] = (data || []).sort((a, b) => Number(b.is_active !== false) - Number(a.is_active !== false)
+    || String(b.effective_from || '').localeCompare(String(a.effective_from || '')) || String(b.created_at || '').localeCompare(String(a.created_at || '')));
+  for (const k of missing) if (now?.[k] !== null && now?.[k] !== undefined) rates[k] = now[k];
+}
+
 /**
  * Update Commission Rate (Fixed Amounts)
  * PUT /api/finance/commissions/:psychologistId
@@ -2378,6 +2399,13 @@ const updateCommissionRate = async (req, res) => {
     }
 
     if (notAnId(psychologistId)) return refuseId(res);
+
+    // A rate that is sent empty is taken away, so it is something to save too: the last field emptied
+    // comes as null, or as {} for the package and couple rates.
+    const sentPackages = doctor_commission_packages && typeof doctor_commission_packages === 'object' && !Array.isArray(doctor_commission_packages);
+    const emptied = { doctor_commission_first_session, doctor_commission_followup, doctor_commission_first_session_package, doctor_commission_followup_package };
+    const hasDoctorCommissionInput = sentPackages || Object.values(emptied).some((v) => v !== undefined && v !== '')
+      || (doctor_commission_individual !== undefined && doctor_commission_individual !== null && doctor_commission_individual !== '');
 
     // Build commission amounts object
     let commissionAmountsObj = {};
@@ -2410,7 +2438,7 @@ const updateCommissionRate = async (req, res) => {
         );
       }
 
-      if (individualAmount === null && packageAmount === null) {
+      if (individualAmount === null && packageAmount === null && !hasDoctorCommissionInput) {
         return res.status(400).json(
           errorResponse('At least one commission amount must be provided')
         );
@@ -2424,14 +2452,6 @@ const updateCommissionRate = async (req, res) => {
       }
     }
 
-    const hasDoctorCommissionInput =
-      (doctor_commission_first_session !== undefined && doctor_commission_first_session !== null && doctor_commission_first_session !== '') ||
-      (doctor_commission_followup !== undefined && doctor_commission_followup !== null && doctor_commission_followup !== '') ||
-      (doctor_commission_individual !== undefined && doctor_commission_individual !== null && doctor_commission_individual !== '') ||
-      (doctor_commission_first_session_package !== undefined && doctor_commission_first_session_package !== null && doctor_commission_first_session_package !== '') ||
-      (doctor_commission_followup_package !== undefined && doctor_commission_followup_package !== null && doctor_commission_followup_package !== '') ||
-      (doctor_commission_packages && typeof doctor_commission_packages === 'object' && Object.keys(doctor_commission_packages).length > 0);
-
     if (Object.keys(commissionAmountsObj).length === 0 && !hasDoctorCommissionInput) {
       return res.status(400).json(
         errorResponse('At least one commission value must be provided')
@@ -2442,7 +2462,9 @@ const updateCommissionRate = async (req, res) => {
     const effectiveDate = effective_from ? String(effective_from).slice(0, 10) : todayIst();
     if (!isYmd(effectiveDate)) return fail(res, 400, 'The day the rates begin must be a date, like 2027-01-31.', 'INVALID_DATE');
 
-    const commissionData = { commission_amounts: commissionAmountsObj };
+    // Koott's amounts that were not sent stay as they are.
+    const sentAmounts = Boolean(commission_amounts && typeof commission_amounts === 'object') || Object.keys(commissionAmountsObj).length > 0;
+    const commissionData = sentAmounts ? { commission_amounts: commissionAmountsObj } : {};
     if (notes !== undefined) commissionData.notes = notes;
 
     // Also set legacy columns for backward compatibility
@@ -2501,23 +2523,26 @@ const updateCommissionRate = async (req, res) => {
     }
     
     // Sent as null: Finance emptied the field, and the rate is taken away (0084). Not sent: it stays.
-    const emptied = { doctor_commission_first_session, doctor_commission_followup, doctor_commission_first_session_package, doctor_commission_followup_package };
     for (const [rate, sent] of Object.entries(emptied)) if (sent === null) commissionData[rate] = null;
 
     // Handle package-specific doctor commissions (JSONB object)
-    if (doctor_commission_packages && typeof doctor_commission_packages === 'object') {
-      // Validate all values are valid numbers ≥ 0
+    if (sentPackages) {
+      // Validate all values are valid numbers ≥ 0. An emptied one (null or '') is taken away.
+      const packageRates = {};
       for (const [key, value] of Object.entries(doctor_commission_packages)) {
+        if (value === null || value === '') continue;
         const amount = parseFloat(value);
         if (isNaN(amount) || amount < 0) {
           return res.status(400).json(
             errorResponse(`Invalid doctor commission amount for ${key}: must be ≥ 0`)
           );
         }
-        doctor_commission_packages[key] = amount; // Ensure it's a number
+        packageRates[key] = amount; // Ensure it's a number
       }
-      commissionData.doctor_commission_packages = doctor_commission_packages;
+      commissionData.doctor_commission_packages = packageRates;
     }
+
+    await keepUnsent(psychologistId, effectiveDate, commissionData, sentAmounts);
 
     // In one step (0082): a new sheet that is not saved leaves the old one active.
     const { data: saved, error } = await supabaseAdmin.rpc('save_therapist_rates', {
@@ -3266,9 +3291,11 @@ const updateSessionCommission = async (req, res) => {
         { ...session, price: inPackage ? session.price : sessionAmount, therapist_commission: null, package_session_number: first ? 1 : 2 },
         money.rate(session),
         null,
-        { isFirstSession: first }
+        money.hint(session, first)
       );
-      if (rate > 0) effectiveCompany = r2(sessionAmount - rate);
+      // A ₹0 is mostly "no rate", so the amount stays; a couple's follow-up rate typed as 0 is meant.
+      const typedZero = !inPackage && isCoupleSession(session) && coupleFollowupOf(money.rate(session) || {}, money.hint(session, first)) === 0;
+      if (rate > 0 || typedZero) effectiveCompany = r2(sessionAmount - rate);
     }
     const doctorWallet = r2(sessionAmount - effectiveCompany);
     if (typedWallet !== null && typedWallet !== doctorWallet) {

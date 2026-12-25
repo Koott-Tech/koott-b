@@ -277,6 +277,7 @@ exports.cases = (c) => {
       ...(k !== 'an assessment' && { want: ONE_TASK_EACH }),
     })))),
     'orders: two tabs, a session': table(twoTabs(SINGLE)),
+    ...require('./guardsCouple').cases({ q, therapist, person, staff, DAY, start, http, good, place, pay, browser, ofType, SINGLE }),
     'orders: two tabs, a package': table(twoTabs(KINDS['a package, its first session'])),
     'orders: two tabs, an assessment': table(twoTabs(sameAssessment())),
     'orders: an assessment that staff delete, or take the money for in cash, before the payment: one task': table([

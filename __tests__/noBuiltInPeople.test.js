@@ -99,6 +99,7 @@ it('only the save on the Receipts page writes to the table, and no migration or 
     'deploy/local-aws/proveUpgrade.js', // two made-up people, rolled back: 0075 stops at one id twice
     'scripts/check-staff-list-saved.js', // reads
     'scripts/finance-check/seed.js', // the made-up people
+    'scripts/list-couple-rates.js', // reads the employee ids, prints no name (5.8)
     'scripts/production-upgrade/answers.js', // production's structure, no rows (2.4)
     'scripts/production-upgrade/newColumns.js', // names of columns, no rows (parallel AWS 2.1)
     'scripts/production-upgrade/production.json',

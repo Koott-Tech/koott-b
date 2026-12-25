@@ -47,6 +47,72 @@ test('an emptied rate, sent as null, is taken away on the same day; one that is 
   expect(sheets().filter((s) => s.is_active)).toEqual([expect.objectContaining({ doctor_commission_followup: null, doctor_commission_first_session_package: 1500 })]);
 });
 
+describe('the last field emptied, and what was not sent (5.8)', () => {
+  const PACKAGES = { package_3_followup: 1800, couple_session: 900, couple_followup: 700 };
+  const active = () => sheets().filter((x) => x.is_active);
+  const AMOUNTS = { commission_amounts: { individual: 400 } };
+
+  test.each([
+    ['alone', { doctor_commission_packages: {} }],
+    ['beside empty amounts of Koott', { doctor_commission_packages: {}, commission_amounts: {} }],
+    ['beside rates sent as null', { doctor_commission_packages: {}, doctor_commission_first_session: null, doctor_commission_followup: null }],
+    ['only rates sent as null', { doctor_commission_followup: null }],
+  ])('{} or null is saved: %s', async (_n, body) => {
+    await save({ ...NEW, doctor_commission_packages: PACKAGES });
+    const res = await save(body);
+    expect(res.statusCode).toBe(200);
+    expect(active()).toHaveLength(1);
+    expect(active()[0].doctor_commission_packages).toEqual('doctor_commission_packages' in body ? {} : PACKAGES);
+    if ('doctor_commission_followup' in body) expect(active()[0].doctor_commission_followup).toBeNull();
+    if (!body.commission_amounts) expect(active()[0].commission_amounts).toEqual({ individual: 400 });
+  });
+
+  test.each([[{}], [{ commission_amounts: {} }], [{ doctor_commission_followup: '', notes: 'x' }], [{ doctor_commission_packages: [] }], [{ doctor_commission_packages: null }]])('a request that holds nothing is still refused: %j', async (body) => {
+    expect((await save(body)).statusCode).toBe(400);
+    expect(sheets()).toEqual([OLD]);
+  });
+
+  test('on a later day the package and couple rates that were not sent go along; {} takes them away', async () => {
+    Object.assign(fake.table('doctor_commissions')[0], { doctor_commission_packages: PACKAGES, doctor_commission_individual: 850, doctor_commission_first_session_package: 1500 });
+    expect((await save({ ...NEW, doctor_commission_first_session_package: null })).statusCode).toBe(200);
+    expect(active()).toEqual([expect.objectContaining({ effective_from: todayIst(), doctor_commission_packages: PACKAGES, doctor_commission_individual: 850, doctor_commission_first_session_package: null })]);
+    await save({ ...AMOUNTS, effective_from: '2027-03-01', doctor_commission_packages: {} });
+    expect(active()).toEqual([expect.objectContaining({ effective_from: '2027-03-01', doctor_commission_packages: {}, doctor_commission_individual: 850 })]);
+  });
+
+  // As the site's form saves: what is not in rates_on_sheet and nobody touched goes back as null.
+  describe.each([['the same day', todayIst()], ['a later day', '2027-03-01']])('a rate nobody typed stays empty and pays the same: %s', (_d, effective_from) => {
+    const { sessionShare } = require('../utils/sessionCommission');
+    const shares = (sheet) => [true, false].map((isFirstSession) => sessionShare({ session_type: 'Individual Session', price: 1000 }, sheet, null, { isFirstSession }).amount);
+    test.each([
+      ['both typed', 600, 700, ['doctor_commission_first_session', 'doctor_commission_followup'], [600, 700]],
+      ['no follow-up rate', 600, null, ['doctor_commission_first_session'], [600, 600]],
+      ['only a follow-up rate', null, 700, ['doctor_commission_followup'], [700, 700]],
+      ['neither', null, null, [], [550, 550]],
+      ['a typed 0', 0, null, ['doctor_commission_first_session'], [550, 550]],
+    ])('%s', async (_n, first, followup, typed, pays) => {
+      fake.reset();
+      fake.table('psychologists').push({ id: THERAPIST, first_name: 'Asha', last_name: 'Test', email: 'asha@example.test', individual_session_price: 1000 });
+      fake.table('doctor_commissions').push({ ...OLD, effective_from: todayIst(), commission_amounts: { individual: 450 }, doctor_commission_first_session: first, doctor_commission_followup: followup });
+      const shown = (await call(finance.getCommissions, { query: { listOnly: 'true' }, user })).body.data.commissions[0];
+      expect(shown.rates_on_sheet).toEqual(typed);
+      expect(shares(active()[0])).toEqual(pays);
+      const sent = (k) => (shown.rates_on_sheet.includes(k) ? shown[k] : null);
+      const res = await save({ effective_from, commission_amounts: shown.commission_amounts, doctor_commission_packages: {}, doctor_commission_first_session: sent('doctor_commission_first_session'), doctor_commission_followup: sent('doctor_commission_followup') });
+      expect(res.statusCode).toBe(200);
+      const [now] = active();
+      expect([now.effective_from, now.doctor_commission_first_session, now.doctor_commission_followup]).toEqual([effective_from, first, followup]);
+      expect(shares(now)).toEqual(pays);
+    });
+  });
+
+  test('when the sheet before cannot be read, nothing is saved', async () => {
+    fake.failNext('doctor_commissions', 'select', { code: 'XX000', message: 'made up' });
+    expect((await save(NEW)).statusCode).toBe(500);
+    expect(sheets()).toEqual([OLD]);
+  });
+});
+
 test('two sheets left active by a save of before 0082: one is active after the next save', async () => {
   fake.table('doctor_commissions').push({ ...OLD, id: 'middle', effective_from: '2026-03-01' });
   await save(NEW);

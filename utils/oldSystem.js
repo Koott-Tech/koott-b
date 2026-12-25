@@ -126,4 +126,4 @@ function tdsByMonth(payouts, deposits, opened) {
   return months;
 }
 
-module.exports = { handover, istDay, refundsMade, razorpayStill, tdsByMonth };
+module.exports = { handover, isOld, istDay, refundsMade, razorpayStill, tdsByMonth };

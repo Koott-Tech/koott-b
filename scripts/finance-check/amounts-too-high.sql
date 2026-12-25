@@ -69,11 +69,16 @@ with plan as (
     lower(coalesce(h.payment_status, '')) = 'paid' as is_paid, h.psychologist_id is null or h.psychologist_id = s.psychologist_id as is_theirs
   from public.commission_history h join session s on s.id = h.session_id
   order by h.session_id, (lower(coalesce(h.payment_status, '')) = 'paid') desc, (h.psychologist_id is null or h.psychologist_id = s.psychologist_id) desc, h.id
+), opening as (
+  -- When the new system took over (0081): a session booked before that never pays the couple follow-up rate.
+  select case when to_regclass('public.old_system_handover') is not null then
+    (xpath('//at/text()', query_to_xml('select opened_at as at from public.old_system_handover', false, false, '')))[1]::text::timestamptz end as at
 ), due as (
-  select s.id, s.scheduled_date, s.price, s.is_package, s.therapist_commission, h.session_id is null as no_row, coalesce(h.koott, 0) as koott_stored,
+  select s.id, s.scheduled_date, s.price, s.is_package, s.therapist_commission, coalesce(s.created_at < (select at from opening), false) as is_old, h.session_id is null as no_row, coalesce(h.koott, 0) as koott_stored,
     coalesce(h.notes, '') like '%MANUAL_COMMISSION_EDIT%' as by_hand, d.*,
     case when h.session_amount = 0 and h.notes not like '%MANUAL_COMMISSION_EDIT%' then null else h.session_amount end as amount,
-    s.kind ~ 'couple|cpl' or s.wix_couple or (s.is_package and (coalesce(p.is_couple, false) or w.purchase is not null)) as is_couple,
+    s.kind ~ 'couple|cpl' or s.wix_couple or (s.is_package and w.purchase is not null)
+      or (coalesce(p.is_couple, false) and (s.is_package or not coalesce(s.created_at < (select at from opening), false))) as is_couple,
     greatest(1, coalesce(nullif(s.session_count, 0), case when s.is_package then p.session_count end, 1)) as n,
     coalesce(nullif(s.package_session_number, 0), 1) <= 1 as is_number_one,
     case when h.notes ~ '\|SEQ:first' then true when h.notes ~ '\|SEQ:followup' then false
@@ -86,13 +91,15 @@ with plan as (
   left join sheet d on d.psychologist_id = s.psychologist_id
   where h.is_paid is not true and s.psychologist_id is not null and s.status in ('completed', 'no_show', 'noshow') and s.kind <> 'free_assessment'
 ), totals as (
-  select due.*,
-    coalesce((therapist ->> 'couple_session')::numeric, (therapist ->> 'cpl_session')::numeric, couple_rate) as per_couple,
+  select due.*, couple_followup is not null as pays_followup,
+    coalesce(couple_followup,
+      (therapist ->> 'couple_session')::numeric, (therapist ->> 'cpl_session')::numeric, couple_rate) as per_couple,
     coalesce((therapist ->> (own || '_first_session'))::numeric, (therapist ->> (plain || '_first_session'))::numeric, first_package) as first_total,
     coalesce((therapist ->> (own || '_followup'))::numeric, (therapist ->> (plain || '_followup'))::numeric, followup_package) as followup_total,
     coalesce((koott ->> own)::numeric, (koott ->> plain)::numeric, (koott ->> 'package')::numeric, koott_package, 0) as koott_total,
     coalesce((koott ->> 'individual')::numeric, koott_individual, 0) as koott_single
   from due cross join lateral (select 'package_' || n as plain, case when is_couple then 'couple_' else '' end || 'package_' || n as own) names
+  cross join lateral (select case when not is_first and not is_old and not is_package and (therapist ->> 'couple_followup')::numeric >= 0 then (therapist ->> 'couple_followup')::numeric end as couple_followup) f
 ), rated as (
   select totals.*,
     case
@@ -101,7 +108,7 @@ with plan as (
       when is_package and coalesce(set_total, 0) > 0 then round(set_total / n)
       when is_package and is_couple and per_couple > 0 then round(per_couple)
       when is_package then round(greatest(0, case when price > 0 then price - koott_total else 0 end) / n)
-      when is_couple and per_couple > 0 then per_couple
+      when is_couple and (per_couple > 0 or pays_followup) then per_couple
       when single > 0 then single
       else greatest(0, price - koott_single)
     end as rate

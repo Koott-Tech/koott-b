@@ -1,0 +1,19 @@
+{
+  "story": "A couple's follow-up session pays the therapist's couple follow-up rate (5.8)",
+  "why": "Finance's page has long saved that rate, but no finance page and no payout worked with it. Only what is written down when a session is completed could use it by mistake, for a session of a couple plan ordered on the site by a client who had come before; scripts/backfill-package-commissions.js writes in the same way. From now on a couple's single session that is not the client's first pays it. Without that rate every couple session pays the couple session rate; a typed 0 means that the therapist gets nothing. One session of a couple plan ordered on the site counts as a couple's session, also the first; until now it was paid at one person's rates, because the site calls it an individual session. Sessions booked in the old system keep what they paid, so no old amount changes. What is recorded or paid stays. A new rate sheet now keeps the package and couple rates that were not sent. Finance's rates say in rates_on_sheet which of one person's two rates were typed. The site's form sends the others back as null, and null leaves them empty: before, the form saved a worked-out rate as a typed one. For a package, Therapist Earnings shows the total a payout pays, also where one of its two rates or both are empty or 0. For a plan of one session, a couple's or a consultation, it shows what one such session pays. Payouts do not change by that.",
+  "swap": "may run side by side",
+  "backIsSafe": false,
+  "backWhy": "Nothing is lost, but amounts change. A share that is recorded or paid at the follow-up rate stays. A completed follow-up session without a recorded share shows the older rate again (the couple session rate, or one person's rate for a session ordered on the site), and Mark as paid would pay that. While old and new run side by side, the two show different amounts for such a session.",
+  "decides": "the founder",
+  "site": {
+    "needs": "6c59f0b0",
+    "needsWhy": "Three commits of koott-f, each holds the one before. d0cab673: finance's rate page leaves an empty couple follow-up field empty. The older page copies the couple session rate into it on every save, and koott-b cannot tell the copy from a typed amount. 2cd712ca: it sends null for a rate that is not in rates_on_sheet. 6c59f0b0: a follow-up rate typed for the first time is no longer dropped for a therapist with a couple plan of one session. So the site goes out before this rule, never after it.",
+    "order": "site first"
+  },
+  "before": [
+    "Finance looks at each therapist that scripts/list-couple-rates.js lists: is the follow-up amount meant, or is it an old copy of the couple session rate? The old system paid the couple session rate for every couple session."
+  ],
+  "after": [
+    "No payout is marked as paid until the old version has stopped."
+  ]
+}
