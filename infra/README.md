@@ -1,6 +1,6 @@
 # Koott's set-up on AWS, as code
 
-Staging and production, written with AWS CDK in JavaScript (story 9.1). Nothing here has been created in AWS yet.
+Staging (the beta) and production, written with AWS CDK in JavaScript (stories 9.1 and 10.2). What of it exists in AWS stands in CloudFormation, not here; `cdk diff` says what a deploy would change.
 A release never uses this folder: it only changes which version runs (`deploy/release/`). A change of the set-up is made by a person, with their own sign-in.
 
 ## Check it
@@ -62,16 +62,28 @@ Never written into this folder: the repository is public. Given as `--parameters
 
 ## Setting it up, by hand and in this order
 
-None of this has been done, and none of it is part of the check. `cdk` stands for `npx cdk … -c environment=staging`. Look at `cdk diff` before every deploy.
+None of it is part of the check. Every `cdk` command here has this form, from the folder `infra/`:
+
+```
+npx cdk diff   <stack> -c environment=staging --exclusively
+npx cdk deploy <stack> -c environment=staging --exclusively --parameters <stack>:<name>=<value>
+```
+
+Always `diff` first, one stack at a time, never `--all`. The **first** deploy of each stack with `--no-rollback`: "What stays when data goes" says why. If a deploy fails half way, put the cause right and give the same command again.
 
 1. `cdk bootstrap` for Mumbai and for us-east-1. It makes wide roles for the person who deploys. No role in this folder can take them on.
 2. In Parameter Store, three plain texts with the value `none`: `/koott/<env>/running/api`, `…/jobs`, `…/site`. Each release writes its version over them. The set-up reads them, so a change here leaves what runs alone.
-3. Deploy `koott-account` and `koott-<env>-budget`, and look in the billing console, Budgets, that both are there with the right addresses. Only then deploy `koott-<env>-network`, `koott-<env>-data`, and `koott-<env>-services` without `DatabaseReady`. One stack at a time, with `--exclusively`, never `--all`. The **first** deploy of network and of data with `--no-rollback`: "What stays when data goes" says why.
-4. Deploy the stack limit if `floodLimit` is on, then front, front-log and access.
-5. Store the settings (`deploy/release/` names what is missing). **Every secret as SecureString with the key `alias/koott-<env>`**, never with Amazon's own key. The outputs of the stacks hold the addresses:
+3. Deploy `koott-account` and `koott-<env>-budget`, and look in the billing console, Budgets, that both are there with the right addresses. Only then what costs money: `koott-<env>-network`, `koott-<env>-data`, and `koott-<env>-services` without `DatabaseReady`. The one-off tasks of step 7 live in services, so it goes up before the database is made; until step 7 it starts nothing, and costs the load balancer alone. The database may be stopped meanwhile.
+4. Deploy the stack limit if `floodLimit` is on, then front, front-log and access. With `sitePassword` the front lets nobody in yet.
+5. Store the settings. On the beta `node scripts/beta/settings.js write` makes and stores all of them from the outputs of data, services and front, and `… type <NAME>` asks for those that only the user has. In production by hand (`deploy/release/` names what is missing):
+   - **Every secret as SecureString with the key `alias/koott-<env>`**, never with Amazon's own key.
    - `/koott/<env>/api/`: `DATABASE_API_URL` is the output `DatabaseApi`, `S3_PRIVATE_BUCKET` and `S3_PUBLIC_BUCKET` are outputs of data
    - `/koott/<env>/rest/`: `PGRST_DB_URI` and `PGRST_JWT_SECRET`
    - `/koott/<env>/site/`: `SITE_CALL_SECRET`, `CONTACT_RELAY_SECRET`, `REVALIDATE_SECRET`
+   - `/koott/<env>/release/`: `site-address` and `api-address` with `https://`, `site-front` and `api-front` (the outputs `SiteAddress` and `ApiAddress` of front), `database-copy` (`off`, or `on` while the copy runs). `task-network` is there already: the set-up writes it
+   - Pairs that must be the same: the site's three secrets and the API's `SITE_CALL_SECRET`, `CONTACT_RELAY_SECRET` and `FRONTEND_REVALIDATE_SECRET`; the password in `DATABASE_URL` and `DB_OWNER_PASSWORD`; the one in `PGRST_DB_URI` and `DB_AUTHENTICATOR_PASSWORD`.
+   - A password inside an address is percent-encoded (`encodeURIComponent`). On its own, as in `DB_OWNER_PASSWORD`, it is not.
+   - With `sitePassword`: give front its fingerprint now ("Settings that need more than a deploy").
 6. Put the first images into koott-b's store: `node deploy/release/once.js images --target <env> --commit <commit>`. They are named `first-<commit>` and, on the beta, `fill-<commit>`. Never the plain commit: its release would refuse an image that no plan made.
 7. Make the new database. `deploy/release/once.js` runs each part as a one-off task inside the network, because the database has no other way in. Its role `OnceStart` alone may read `/koott/<env>/bootstrap/` and, on the beta, `/koott/<env>/fill/`; no app and no release may. **Never give a password as an override of the container's settings, and never write it into a task definition**: both stay readable in AWS for whoever may look at tasks. The database has to be awake.
    1. Store three SecureStrings with the key `alias/koott-<env>` under `/koott/<env>/bootstrap/`: `ADMIN_DATABASE_URL` (the admin's password is made by AWS and kept in Secrets Manager), `DB_OWNER_PASSWORD` and `DB_AUTHENTICATOR_PASSWORD`. On the beta `scripts/beta/settings.js bootstrap` does it.
@@ -79,8 +91,8 @@ None of this has been done, and none of it is part of the check. `cdk` stands fo
    3. Delete the three parameters, and have Secrets Manager change the admin's password at once.
    4. Deploy services again with `DatabaseReady=yes`. The database API starts.
    5. `once.js migrate`, with the same words. Later each release migrates, and this one refuses.
-   6. The beta only: `once.js fill`. It ends with 2 before the first release: the database is filled, and there was no site to tell.
-8. Deploy watch. Confirm the mail for the alarms.
+   6. The beta only: upload the files from the Mac, `node scripts/wix-backup/import-files.js upload --target staging`, then `once.js fill`. It ends with 2 before the first release: the database is filled, and there was no site to tell.
+8. Deploy watch. Confirm the mail for the alarms, at both addresses. Until the first good release nothing runs, and silence counts as a problem: mute them ("Sleeping", the first command), and switch them on after it.
 9. Billing console, Cost allocation tags: switch on `koott:environment`. **Without it the budget of each environment sees nothing and never warns.** It can take a day to appear. A budget counts what is used, also while AWS credits pay for it. Billing console, Credits: look that the credits are on this very account, and write down until when they are good and which services they pay for. Figures of a budget are hours late, and a budget warns: it does not stop spending.
 10. GitHub. The user does this alone, in their own browser. The roles trust the workflow as it stands on `hari-dev`, so whoever can write to that branch can change what a release does. **With one person, a stolen GitHub sign-in is enough to bring a change live**; the rules below keep everybody else out, not somebody who has that sign-in.
     1. **Two-step sign-in** on the user's GitHub account, with a passkey or an authenticator app and not with SMS. Then the organization, Settings, "Authentication security", "Require two-factor authentication for everyone in your organization". GitHub removes outside collaborators who have none, so look at the list of people first.
@@ -93,6 +105,7 @@ None of this has been done, and none of it is part of the check. `cdk` stands fo
 
     No required review on `hari-dev` as long as the user is alone: GitHub lets nobody approve their own pull request. **When a second person comes**, the required review and the rule of two for releases are switched on together: `deploy/release/README.md`, "One person or two".
 11. Last: the variable `RELEASES_SET_UP` with the value `staging`, later `staging production`. Before it, the release does nothing. A release is started on the branch `hari-dev`; from another one AWS refuses it.
+12. The web addresses: `namesOn`, below. The DNS lines come last, once the pages answer on CloudFront's own addresses.
 
 ## Settings that need more than a deploy
 
@@ -111,6 +124,28 @@ None of this has been done, and none of it is part of the check. `cdk` stands fo
 - **`fileCopy`**: the one-off task may read and write (never delete) both buckets. In production for the weeks of the move. On in staging, because the load of the old site's content looks whether each picture is in the store.
 - **`sitePassword`**, on staging only: one shared password in front of the site, as a small program in CloudFront (`lib/password.js`). The first deploy of front goes without a value, and nobody gets in. Once `scripts/beta/settings.js write` has stored the password, before the first release, and again whenever it changes: make the fingerprint with the command at the top of `deploy/release/site-password.js` and deploy front with `--parameters SitePasswordHash=<what it printed>`. A changed password locks out everybody who had the old one. People are told the password by the user; it stands in Parameter Store, `/koott/staging/front/SITE_PASSWORD`. The API and the media stay open, and so do the built files of the site, which hold nothing that is not public on GitHub.
 - **`canSleep`** never together with `databaseCopy`: a copy that sleeps makes the old, live database keep every change until its storage is full.
+
+## Sleeping (the beta only, by hand)
+
+Asleep it costs about $26 a month, awake $88 (`cost/README.md`). To put it to sleep, with nobody's release running:
+
+```
+aws cloudwatch disable-alarm-actions --alarm-names ${=$(aws cloudwatch describe-alarms --alarm-name-prefix koott-staging- --query 'MetricAlarms[].AlarmName' --output text)}
+for app in jobs site api rest; do aws ecs update-service --cluster koott-staging --service koott-staging-$app --desired-count 0 --query service.serviceName; done
+aws rds describe-db-instances --query 'DBInstances[].[DBInstanceIdentifier,DBInstanceStatus]' --output text   # AWS made the name
+aws rds stop-db-instance --db-instance-identifier <the beta's> --query DBInstance.DBInstanceStatus
+```
+
+(`${=…}` is for zsh, the shell of a Mac: it makes one word of each name.) To wake it, the other way round, each once the one before is healthy: `aws rds start-db-instance`, which takes some minutes; then `--desired-count 1` for rest, api, site, jobs; the alarms last, with `enable-alarm-actions`.
+
+- **AWS starts a stopped database again after 7 days, by itself and without a word to us.** Forgotten, it costs about $0.50 a day, $15 a month. So somebody looks every week and stops it again. With everything left awake it is about $2 a day.
+- The alarms are muted, so none of them tells of this. The budget does, hours late.
+- A deploy of services while it sleeps may start the database API again. Look afterwards.
+- A release needs it awake.
+
+## Taking the beta down
+
+Only after the user's yes, by exact name, and with nothing in it that is still needed. Each stack has termination protection: switch it off for this one, then delete it. In this order, because the later ones are used by the earlier: watch, access, front-log, front, services, data, network, budget. What data leaves behind on purpose is in the next part. The images stay in the stores of `koott-account`, which production uses too. The parameters under `/koott/staging/` were made by hand and stay: delete them by name.
 
 ## What stays when data goes
 
@@ -172,6 +207,8 @@ Only a real account shows these. Each has to be tried on staging first.
 - That the schedule starts the newest version of the one-off task, that exit code 4 rings, and that `copy-compare` goes quiet after a good night and rings after one without a comparison.
 - That the comparison fits into the size of the one-off task (`task` in the settings), with the whole database.
 - That a role from `scripts/bootstrap-database.js` gets past row security without a superuser.
+- That `OnceStart` is enough for `deploy/release/once.js` to start its tasks, and that a stopped first deploy goes on with the same command (`--no-rollback`): read in the code of `cdk`, not tried.
+- That the program with the shared password runs at CloudFront as it does here, that browsers ask for the password once, and that the way back from Google's sign-in carries the cookie.
 - That S3 refuses a private file without a link, with a changed link and with an old one.
 - That a large upload that waits 60 seconds gets through, and that koott-b sees the visitor's real address behind two proxies.
 - That GitHub's sign-in is refused for another branch, a pull request and another workflow.
