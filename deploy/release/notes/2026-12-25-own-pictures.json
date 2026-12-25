@@ -10,6 +10,7 @@
   },
   "before": [
     "The 481 files are uploaded: scripts/wix-backup/import-files.js, and its check says that none is missing.",
-    "The pages and posts of the old site are loaded before the new site opens, never after: scripts/wix-backup/new-load.js."
+    "The pages and posts of the old site are loaded before the new site opens, never after: scripts/wix-backup/new-load.js.",
+    "After that load, start the API again and only then tell the site to read again. Otherwise the blog, the sitemap and the therapist list stay empty."
   ]
 }
