@@ -30,8 +30,9 @@ const MADE_UP = { siteNames: ['www.one.example', 'two.example'], apiNames: ['api
 /** Each switch: [off, on]. */
 const SWITCHES = {
   namesOn: [false, true], standby: [false, true], wayOut: ['public address', 'NAT gateway'], databaseCopyWayOut: [false, true],
-  fileCopy: [false, true], filesInBoth: [false, true], databaseCopy: [false, true], floodLimit: [0, 1000], canSleep: [false, true],
+  fileCopy: [false, true], filesInBoth: [false, true], databaseCopy: [false, true], floodLimit: [0, 1000], canSleep: [false, true], sitePassword: [false, true],
 };
+const NEVER_LIVE = ['canSleep', 'sitePassword']; // the settings refuse them in production
 const { environment: _, ...set } = base;
 const fits = (more) => !check(environment, { ...set, ...more }).length;
 /** What must go off with it, when a switch goes on. */
@@ -39,14 +40,14 @@ const WITHOUT = { databaseCopy: { canSleep: false }, canSleep: { databaseCopy: f
 const flips = Object.fromEntries(Object.entries(SWITCHES).map(([name, [off, on]]) => {
   const next = base[name] === off ? on : off;
   return [name, { [name]: next, ...(next === on && WITHOUT[name]), ...(name === 'namesOn' && !base.siteNames.length && MADE_UP) }];
-}).filter(([name, more]) => name !== 'canSleep' || fits(more))); // production may never sleep: the settings refuse it
+}).filter(([name, more]) => !NEVER_LIVE.includes(name) || fits(more)));
 const forgotten = Object.keys(base).filter((k) => typeof base[k] === 'boolean' && !SWITCHES[k]);
 if (forgotten.length) wrong.push(`the check does not try both positions of ${forgotten.join(', ')}`);
 /**
  * Where both environments are built alike, to be compared (check.js). As they are set they may differ: one
  * has its addresses on and the other not yet. What is never on in production stays off here.
  */
-const ALIKE = Object.fromEntries([0, 1].map((i) => [i ? 'everything on' : 'everything off', { ...MADE_UP, ...Object.fromEntries(Object.entries(SWITCHES).map(([k, v]) => [k, v[k === 'canSleep' ? 0 : i]])) }]));
+const ALIKE = Object.fromEntries([0, 1].map((i) => [i ? 'everything on' : 'everything off', { ...MADE_UP, ...Object.fromEntries(Object.entries(SWITCHES).map(([k, v]) => [k, v[NEVER_LIVE.includes(k) ? 0 : i]])) }]));
 const variants = {
   'as set': {}, ...flips, 'all the other way round': Object.assign({}, ...Object.values(flips)), ...ALIKE,
   ...(!Object.keys(base.leadNames).length && { 'addresses that lead to another': { ...MADE_UP, namesOn: true } }),
@@ -111,7 +112,7 @@ if (passes((app) => { app.node.findChild(`${names.prefix}-data`).node.findChild(
 
 // ── What a person gives, and the parts, to be compared with the other environment ─
 const asked = new Set(Object.values(real).flatMap(({ templates }) => Object.values(templates).flatMap((t) => Object.keys(t.Parameters || {}))));
-Object.keys(GIVEN).filter((g) => !asked.has(g)).forEach((g) => wrong.push(`GIVEN names ${g}, but no stack asks for it`));
+Object.keys(GIVEN).filter((g) => !asked.has(g) && !(g === 'SitePasswordHash' && environment === 'production')).forEach((g) => wrong.push(`GIVEN names ${g}, but no stack asks for it`));
 const partsOf = (templates) => Object.entries(templates).flatMap(([s, t]) => Object.entries(t.Resources).map(([id, r]) => `${s.replace(names.prefix, 'koott-<e>')}/${id} ${r.Type}`));
 const parts = Object.fromEntries(Object.keys(ALIKE).map((what) => [what, partsOf(real[what].templates)]));
 console.log(JSON.stringify({ wrong, parts, account: real['as set'].templates['koott-account'], tried: tried.size, positions: Object.keys(variants).length, warnings: ACCEPTED.length }));

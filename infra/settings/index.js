@@ -55,6 +55,7 @@ const SETTINGS = {
   databaseCopy: [yesNo, 'On while the database copy runs (2.1): it is looked at every 5 minutes, with two alarms'],
   floodLimit: [(v) => (v === 0 || (Number.isInteger(v) && v >= 100) ? null : 'must be 0 (off), or 100 and more'), 'Requests one address may make in five minutes in front of the site and the API. Costs money each month'],
   canSleep: [yesNo, 'May be switched off when nobody uses it. Never production'],
+  sitePassword: [yesNo, 'One shared password in front of the site (lib/password.js). The API and the media stay open. Never production'],
 };
 
 /**
@@ -84,6 +85,7 @@ function check(environment, values) {
   // A copy that sleeps makes the old, live database keep its changes until its storage is full.
   if (v.canSleep && v.databaseCopy) problems.push('canSleep must be false while databaseCopy is on: the old database would keep every change for a copy that sleeps');
   if (environment === 'production' && v.canSleep) problems.push('canSleep must be false in production');
+  if (environment === 'production' && v.sitePassword) problems.push('sitePassword must be false in production');
   if (environment === 'production' && v.backupDays < 14) problems.push('backupDays must be 14 or more in production');
   return problems;
 }

@@ -12,6 +12,7 @@ const { CfnBucketPolicy } = require('aws-cdk-lib/aws-s3');
 const { ERRORS, PORTS } = require('./parts');
 const { doc, given, join, keep, part } = require('./base');
 const { leadCode } = require('./lead');
+const { passwordCode } = require('./password');
 
 const cap = (w) => w[0].toUpperCase() + w.slice(1);
 /** Amazon's ready-made rules, the same number in every account. */
@@ -66,9 +67,10 @@ module.exports = function front(stack, { s, names, services, data }) {
     headersConfig: { headerBehavior: 'allViewerAndWhitelistCloudFront', headers: ['CloudFront-Viewer-Country'] },
     cookiesConfig: { cookieBehavior: 'all' }, queryStringsConfig: { queryStringBehavior: 'all' },
   } });
+  const password = s.sitePassword && new cf.CfnFunction(stack, 'SitePassword', { name: `${names.prefix}-password`, autoPublish: true, functionCode: passwordCode(given(stack, 'SitePasswordHash')), functionConfig: { comment: 'One shared password in front of the site', runtime: 'cloudfront-js-2.0' } });
   const site = front1('SiteFront', 'site', 'the site', s.siteNames, {
     origins: [inside('site')], ...limit,
-    defaultCacheBehavior: behaviour({ originRequestPolicyId: withPlace.ref, allowedMethods: EVERY_METHOD }),
+    defaultCacheBehavior: behaviour({ originRequestPolicyId: withPlace.ref, allowedMethods: EVERY_METHOD, ...(password && { functionAssociations: [{ eventType: 'viewer-request', functionArn: password.attrFunctionArn }] }) }),
     cacheBehaviors: [
       behaviour({ pathPattern: '/_next/static/*', cachePolicyId: built.ref }),
       behaviour({ pathPattern: '/_next/image*', cachePolicyId: pictures.ref, compress: false }),

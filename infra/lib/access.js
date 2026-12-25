@@ -88,7 +88,9 @@ module.exports = function access(stack, { s, names, services, data }) {
   ]);
 
   role('Release', names.deployRole, e, `After the approval of a release to ${e}`, [
-    allow('kms:Decrypt', data.key, { StringLike: { 'kms:EncryptionContext:PARAMETER_ARN': ['api', 'site', 'task'].map((app) => data.secretsOf(stack, app)) } }),
+    // It asks the new site for its pages, and the password stands in front of them.
+    ...(s.sitePassword ? [allow('ssm:GetParametersByPath', arn(stack, 'ssm', `parameter/koott/${e}/front`))] : []),
+    allow('kms:Decrypt', data.key, { StringLike: { 'kms:EncryptionContext:PARAMETER_ARN': ['api', 'site', 'task', ...(s.sitePassword ? ['front'] : [])].map((app) => data.secretsOf(stack, app)) } }),
     allow('ssm:PutParameter', ['api', 'jobs', 'site'].map((app) => arn(stack, 'ssm', `parameter/koott/${e}/${names.running}/${app}`))),
     allow('ecs:UpdateService', ['api', 'jobs', 'site'].map(service), inCluster),
     allow('ecs:RegisterTaskDefinition', families.map(familyOf)),

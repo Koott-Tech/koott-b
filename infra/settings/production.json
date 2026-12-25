@@ -53,5 +53,6 @@
   "filesInBoth": false,
   "databaseCopy": false,
   "floodLimit": 0,
-  "canSleep": false
+  "canSleep": false,
+  "sitePassword": false
 }

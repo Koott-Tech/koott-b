@@ -117,6 +117,7 @@ const GIVEN = {
   AccountDollars: ['^[0-9]+$', 'What the whole AWS account may cost a month before the warnings come'],
   WhatsAppNumber: ['^(none|[0-9a-zA-Z]{8,64})$', "AWS's id of the number that sends WhatsApp messages, without phone-number-id- in front. none: nobody may send", 'none'],
   DatabaseReady: ['^(yes|no)$', 'yes once the new database has its logins (scripts/bootstrap-database.js). Before that the database API cannot start, and the set-up would wait for it in vain', 'no'],
+  SitePasswordHash: ['^(none|[0-9a-f]{64})$', 'The fingerprint of the shared password in front of the site (deploy/release/site-password.js); only with sitePassword. none: nobody gets in', 'none'],
   FrontLimit: ['^arn:aws:wafv2:us-east-1:.*$', 'The flood limit, an output of the stack limit; only with floodLimit'],
   SiteFrontId: ['^[A-Z0-9]+$', "The id of the site's CloudFront, an output of the stack front"],
   ApiFrontId: ['^[A-Z0-9]+$', "The id of the API's CloudFront, an output of the stack front"],

@@ -127,6 +127,7 @@ function world(settings) {
     add(into, id, `AWS::${kind}`, real(properties, into), expected.WAITS(settings)[at] && { DependsOn: expected.WAITS(settings)[at] });
   }
   if (settings.namesOn && Object.keys(settings.leadNames).length) add(F, 'Lead', 'AWS::CloudFront::Function', { Name: 'lead' });
+  if (settings.sitePassword) add(F, 'SitePassword', 'AWS::CloudFront::Function', { Name: 'password' });
   add(L, 'Log', 'AWS::Logs::LogGroup', {});
   add(L, 'MayWrite', 'AWS::Logs::ResourcePolicy', { PolicyDocument: JSON.stringify(doc(...letIn['front-log/MayWrite'])) });
 

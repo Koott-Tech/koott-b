@@ -502,11 +502,12 @@ describe('the real command and the real way to CloudFront', () => {
   it('asks CloudFront\'s own name for the page of the real address', async () => {
     const [key, cert] = [path.join(dir, 'k.pem'), path.join(dir, 'c.pem')];
     execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=www.koott.test', '-addext', 'subjectAltName=DNS:www.koott.test', '-keyout', key, '-out', cert], { stdio: 'ignore' });
-    const server = https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, (req, res) => res.end(`${req.headers.host} ${req.url}`));
+    const server = https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, (req, res) => res.end(`${req.headers.host} ${req.url}${req.headers.authorization ? ` ${Buffer.from(req.headers.authorization.slice(6), 'base64')}` : ''}`));
     await new Promise((r) => { server.listen(0, '127.0.0.1', r); });
     const { port } = server.address();
-    const ask = (address) => awsTarget.askFront({ front: '127.0.0.1', address, where: '/health', port, ca: fs.readFileSync(cert) });
+    const ask = (address, password) => awsTarget.askFront({ front: '127.0.0.1', address, where: '/health', port, ca: fs.readFileSync(cert), password });
     expect(await ask('https://www.koott.test')).toEqual({ status: 200, text: 'www.koott.test /health' });
+    expect(await ask('https://www.koott.test', 'made-up')).toEqual({ status: 200, text: 'www.koott.test /health release:made-up' });
     expect(await ask('https://other.koott.test')).toEqual({ status: 0, text: '' }); // its certificate is for another name
     await new Promise((r) => { server.close(r); });
   });
@@ -523,4 +524,17 @@ it('a one-off task of a release waits for one that a person started (once.js)', 
   expect((await target.task(images.api, ['node', 'scripts/migrate.js'])).code).toBe(0);
   // This made-up AWS runs a one-off task for five seconds.
   expect(w.tasks.at(-1).stopAt - 5000).toBeGreaterThanOrEqual(theirs.stopAt);
+});
+
+it('the beta\'s shared password goes to the site of staging alone, and only after the approval', async () => {
+  const sent = async (environment, approvedBy) => {
+    const w = createAws(environment); const seen = [];
+    w.param('front', 'SITE_PASSWORD', 'made-up-password', 'SecureString');
+    const target = w.target(approvedBy, { front: async ({ front, password }) => { seen.push([front.split('.')[0], password]); return { status: 200, text: '' }; } });
+    await target.ask('site', '/'); await target.ask('api', '/health');
+    return seen;
+  };
+  expect(await sent('staging', 'asha')).toEqual([['site', 'made-up-password'], ['api', undefined]]);
+  expect(await sent('staging', '')).toEqual([['site', undefined], ['api', undefined]]);
+  expect(await sent('production', 'asha')).toEqual([['site', undefined], ['api', undefined]]);
 });

@@ -74,7 +74,8 @@ function rights(s, names) {
   ];
   // After it.
   out['access/Release'] = [
-    ...look, allow('kms:Decrypt', KEY, opens(['api', 'site', 'task'])),
+    ...look, allow('kms:Decrypt', KEY, opens(['api', 'site', 'task', ...(s.sitePassword ? ['front'] : [])])),
+    ...(s.sitePassword ? [allow('ssm:GetParametersByPath', arn('ssm', `parameter/koott/${e}/front`))] : []), // the password in front of the site
     allow('ssm:PutParameter', ['api', 'jobs', 'site'].map((app) => arn('ssm', `parameter/koott/${e}/running/${app}`))),
     allow('ecs:UpdateService', ['api', 'jobs', 'site'].map(service), inCluster), allow('ecs:RegisterTaskDefinition', families.map(family)),
     allow('ecs:RunTask', family('task'), inCluster), allow('ecs:StopTask', arn('ecs', `task/${names.cluster}/*`), inCluster),

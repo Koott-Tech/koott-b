@@ -24,6 +24,7 @@ const LIMIT = 'The limit above the two roles gives nothing by itself. It says wh
 const OWN_FILES = 'Its work: the files in this bucket. The one-off task has it only while `fileCopy` is on, and may not delete';
 
 const ACCEPTED = [
+  ['CloudFormation-Validate::W2509', ['front'], 'SitePasswordHash is a fingerprint and no password: it lets nobody in, and stands in the program at CloudFront for whoever may read that. Hidden here it would only be harder to compare', 'staging'],
   ['CloudFormation-Validate::W3010', [...['Tasks', 'Inside', 'Data'].flatMap((k) => [`network/${k}1Subnet`, `network/${k}2Subnet`]), 'network/Exit1Subnet'], 'The zones are named on purpose. Left to AWS, what is deployed could differ from what was checked'],
   ['AwsSolutions-VPC7', ['network/Vpc'], 'A log of every connection costs money each month, and nobody would read it. The apps log who asks for what'],
   ['AwsSolutions-RDS3', ['data/Database'], 'No standby in the second zone: the user starts small. It is the setting `standby`'],

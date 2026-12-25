@@ -28,13 +28,13 @@ const CONDITIONS = {
   },
 };
 
-/** What a stack asks for: [type, form, the value when nobody gives one]. Only two of a person's have such a value. */
+/** What a stack asks for: [type, form, the value when nobody gives one]. Only three of a person's have such a value. */
 const stored = 'AWS::SSM::Parameter::Value<String>';
 const PARAMETERS = (s) => ({
   CloudFrontList: ['String', '^pl-[0-9a-f]+$'], RepositoryId: ['String', '^[0-9]+$'], AlarmEmail: ['String', '^[^@ ]+@[^@ ]+$'], SecondAlarmEmail: ['String', '^[^@ ]+@[^@ ]+$'], BudgetDollars: ['String', '^[0-9]+$'], AccountDollars: ['String', '^[0-9]+$'],
   FrontCertificate: ['String', '^arn:aws:acm:us-east-1:.*$'], BalancerCertificate: ['String', '^arn:aws:acm:ap-south-1:.*$'], FrontLimit: ['String', '^arn:aws:wafv2:us-east-1:.*$'],
   SiteFrontId: ['String', '^[A-Z0-9]+$'], ApiFrontId: ['String', '^[A-Z0-9]+$'],
-  WhatsAppNumber: ['String', '^(none|[0-9a-zA-Z]{8,64})$', 'none'], DatabaseReady: ['String', '^(yes|no)$', 'no'],
+  WhatsAppNumber: ['String', '^(none|[0-9a-zA-Z]{8,64})$', 'none'], DatabaseReady: ['String', '^(yes|no)$', 'no'], SitePasswordHash: ['String', '^(none|[0-9a-f]{64})$', 'none'],
   SiteRunning: [stored, undefined, `/koott/${e(s)}/running/site`], ApiRunning: [stored, undefined, `/koott/${e(s)}/running/api`], JobsRunning: [stored, undefined, `/koott/${e(s)}/running/jobs`],
   BootstrapVersion: [stored, undefined, '/cdk-bootstrap/hnb659fds/version'], // CDK's own
 });
@@ -98,7 +98,7 @@ function fronts(s) {
   const rule = (TargetOriginId, CachePolicyId, more) => ({ TargetOriginId, CachePolicyId, Compress: true, ViewerProtocolPolicy: 'redirect-to-https', AllowedMethods: ['GET', 'HEAD'], ...more });
   return {
     SiteFront: front('the site', s.siteNames, { ...inside('Site'),
-      DefaultCacheBehavior: rule('inside', KEEP_NOTHING, { AllowedMethods: every, OriginRequestPolicyId: '<front/WithPlace>' }),
+      DefaultCacheBehavior: rule('inside', KEEP_NOTHING, { AllowedMethods: every, OriginRequestPolicyId: '<front/WithPlace>', ...(s.sitePassword && { FunctionAssociations: [{ EventType: 'viewer-request', FunctionARN: '<front/SitePassword>' }] }) }),
       CacheBehaviors: [rule('inside', '<front/BuiltFiles>', { PathPattern: '/_next/static/*' }), rule('inside', '<front/Pictures>', { PathPattern: '/_next/image*', Compress: false })] }),
     ApiFront: front('the API', s.apiNames, { ...inside('Api'), DefaultCacheBehavior: rule('inside', KEEP_NOTHING, { AllowedMethods: every, ViewerProtocolPolicy: 'https-only', OriginRequestPolicyId: '216adef6-5c7f-47e4-b989-5492eafa07d3' }) }),
     MediaFront: front('public pictures and voice intros', [s.mediaName], {

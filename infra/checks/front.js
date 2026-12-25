@@ -3,7 +3,9 @@
  * web addresses can get each other's answer. And runs the program that leads the other addresses.
  * It is a model of AWS's description, not CloudFront: README.md says what only the real one can show.
  */
+const crypto = require('crypto');
 const vm = require('vm');
+const { fingerprintOf } = require('../../deploy/release/site-password');
 const { KEPT } = require('../lib/parts');
 
 const KEEP_NOTHING = '4135ea2d-6df8-44a3-9df3-4b5a84be39ad';
@@ -24,6 +26,25 @@ function cloudfront(templates, config, app) {
     if (!store.has(key)) store.set(key, answer());
     return store.get(key);
   } };
+}
+
+/** What the program with the shared password says to one visitor. `fingerprint`: as a person gave it. */
+function askPassword(program, fingerprint, request) {
+  const code = program.Properties.FunctionCode['Fn::Join'][1].map((x) => (typeof x === 'string' ? x : fingerprint)).join('');
+  const event = JSON.stringify({ request: { method: 'GET', uri: '/', querystring: {}, headers: {}, cookies: {}, ...request } });
+  // What CloudFront gives such a program, and nothing more of Node.
+  return JSON.parse(vm.runInNewContext(`${code};JSON.stringify(handler(${event}))`, { Buffer, require: (name) => { if (name !== 'crypto') throw new Error(`CloudFront has no ${name}`); return crypto; } }));
+}
+function passwordWrong(program, settings) {
+  if (Boolean(program) !== settings.sitePassword) return ['the shared password is there when it must not be, or the other way round'];
+  if (!program) return [];
+  const [right, basic] = ['made-up-password', (p) => ({ headers: { host: { value: 'x' }, authorization: { value: `Basic ${Buffer.from(`any:${p}`).toString('base64')}` } } })];
+  const gate = (fingerprint, request) => askPassword(program, fingerprint, request).statusCode;
+  const print = fingerprintOf(right);
+  return [
+    [gate(print, {}) === 401, 'opens without the password'], [gate(print, basic('made-up')) === 401, 'opens with a wrong password'], [gate(print, basic(right)) === undefined, 'refuses the right password'],
+    [gate('none', basic(right)) === 401 && gate('none', {}) === 401, 'opens while nobody has given a password'], [gate(print, { uri: '/api/revalidate' }) === undefined, 'keeps the API from saying "read again"'],
+  ].filter(([ok]) => !ok).map(([, what]) => `the site's shared password ${what}`);
 }
 
 /** What is wrong, in words. */
@@ -54,7 +75,10 @@ function front(templates, settings) {
     if (!rule.AllowedMethods?.includes('POST') || rule.CachePolicyId !== KEEP_NOTHING || !rule.OriginRequestPolicyId) wrong.push(`${part}: a call to ${path} does not arrive as it was sent`);
   }
 
-  const lead = all(templates).map(([, r]) => r).find((r) => r.Type === 'AWS::CloudFront::Function');
+  const programs = Object.fromEntries(all(templates).filter(([, r]) => r.Type === 'AWS::CloudFront::Function'));
+  const { Lead: lead, SitePassword: password, ...others } = programs;
+  if (Object.keys(others).length) wrong.push(`a program nobody knows stands in CloudFront: ${Object.keys(others).join(', ')}`);
+  wrong.push(...passwordWrong(password, settings));
   if (Boolean(lead) !== (settings.namesOn && Object.keys(settings.leadNames).length > 0)) wrong.push('the redirect of the other addresses is there when it must not be, or the other way round');
   if (lead) {
     const run = (host, uri, querystring) => JSON.parse(vm.runInNewContext(`${lead.Properties.FunctionCode};JSON.stringify(handler(event))`, { event: { request: { uri, querystring, headers: { host: { value: host } } } } }));
@@ -71,4 +95,4 @@ function front(templates, settings) {
   return wrong;
 }
 
-module.exports = { front };
+module.exports = { askPassword, front };

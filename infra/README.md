@@ -54,6 +54,7 @@ Never written into this folder: the repository is public. Given as `--parameters
 | `DatabaseReady` | services | `yes` once the new database has its logins (step 7). Left out: `no`, and the database API stays off |
 | `BalancerCertificate` | services | certificate in Mumbai for the addresses of the site and the API; only with `namesOn` |
 | `FrontCertificate` | front | certificate in us-east-1 for all addresses, also the ones that lead on; only with `namesOn` |
+| `SitePasswordHash` | front | the fingerprint of the beta's shared password, only with `sitePassword`; how to get it stands there. Left out: `none`, and nobody gets in |
 | `FrontLimit` | front | the output `LimitArn` of the stack limit; only with `floodLimit` |
 | `SiteFrontId`, `ApiFrontId` | front-log | the outputs `SiteId` and `ApiId` of the stack front |
 | `BudgetDollars` | budget | what this environment may cost a month before the warnings come |
@@ -108,6 +109,7 @@ None of this has been done, and none of it is part of the check. `cdk` stands fo
   - in production the command carries `--allow-production`, which koott-b otherwise leaves to the user alone. `status` changes nothing.
 - **`filesInBoth`**: on as long as koott-b runs with `STORAGE_MODE=both`, because only then the jobs count the files that wait for repair. A switch of its own: the files are copied (`fileCopy`) before that mode begins, and the mode goes on after the copy is done. One switch for both would ring for nothing, or not at all. Switch it on only after the line `files.waiting` stands in the log of the jobs (it also needs `LIVE_JOBS=on`), and off before going back to the version before, or before `STORAGE_MODE=s3`: then the line stops, and the silence would ring.
 - **`fileCopy`**: the one-off task may read and write (never delete) both buckets. In production for the weeks of the move. On in staging, because the load of the old site's content looks whether each picture is in the store.
+- **`sitePassword`**, on staging only: one shared password in front of the site, as a small program in CloudFront (`lib/password.js`). The first deploy of front goes without a value, and nobody gets in. Once `scripts/beta/settings.js write` has stored the password, before the first release, and again whenever it changes: make the fingerprint with the command at the top of `deploy/release/site-password.js` and deploy front with `--parameters SitePasswordHash=<what it printed>`. A changed password locks out everybody who had the old one. People are told the password by the user; it stands in Parameter Store, `/koott/staging/front/SITE_PASSWORD`. The API and the media stay open, and so do the built files of the site, which hold nothing that is not public on GitHub.
 - **`canSleep`** never together with `databaseCopy`: a copy that sleeps makes the old, live database keep every change until its storage is full.
 
 ## What stays when data goes

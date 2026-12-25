@@ -72,11 +72,11 @@ function bucketStore(call, bucket) {
 }
 
 /** Asks CloudFront's own name for a page of another name, as it will be once the address has moved. */
-function askFront({ front, address, where, port = 443, ca }) {
+function askFront({ front, address, where, password, port = 443, ca }) {
   return new Promise((resolve) => {
     const nothing = () => resolve({ status: 0, text: '' });
     const { hostname } = new URL(address);
-    const req = https.request({ host: front, port, servername: hostname, path: where, headers: { host: hostname }, ca, agent: false, signal: AbortSignal.timeout(15 * SECOND) }, (res) => {
+    const req = https.request({ host: front, port, servername: hostname, path: where, headers: { host: hostname, ...(password && { authorization: `Basic ${Buffer.from(`release:${password}`).toString('base64')}` }) }, ca, agent: false, signal: AbortSignal.timeout(15 * SECOND) }, (res) => {
       const parts = [];
       res.on('data', (c) => parts.push(c)).on('error', nothing).on('end', () => resolve({ status: res.statusCode, text: Buffer.concat(parts).toString('utf8') }));
     });
@@ -136,6 +136,14 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
   };
   let kept;
   const values = async () => { kept ||= Object.fromEntries((await stored('release')).map((p) => [p.name, p.Value])); return kept; };
+
+  let gate;
+  /** The shared password in front of the beta's site. Read after the approval only: before it, AWS gives none in clear. */
+  const passwordOf = async (app) => {
+    if (app !== 'site' || environment !== 'staging' || !approved) return undefined;
+    gate ||= (await stored('front')).find((p) => p.name === 'SITE_PASSWORD')?.Value;
+    return gate;
+  };
 
   // ── What runs ────────────────────────────────────────────────────────────────
   const definitions = new Map();
@@ -360,7 +368,7 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
       try { return (await tasksLeft(app)).some((t) => t.desiredStatus === 'RUNNING' && t.lastStatus === 'RUNNING' && t.healthStatus === 'HEALTHY'); } catch (_) { return false; }
     },
     async ask(app, where) {
-      try { const v = await values(); return await front({ front: v[`${app}-front`], address: v[`${app}-address`], where }); } catch (_) { return { status: 0, text: '' }; }
+      try { const v = await values(); return await front({ front: v[`${app}-front`], address: v[`${app}-address`], where, password: await passwordOf(app) }); } catch (_) { return { status: 0, text: '' }; }
     },
 
     async task(image, args, { ms = 120 * SECOND, from } = {}) {

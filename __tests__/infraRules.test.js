@@ -52,6 +52,7 @@ describe('the settings files', () => {
     ['an address given twice', (v) => { v.mediaName = 'www.koott.in'; }, 'an address stands in two places'],
     ['an address of the site without one of the API', (v) => { v.apiNames = ['api.koott.in']; }, /one address for each/],
     ['a copy that may fill the whole storage', (v) => { v.stoppedCopyGb = 20; }, /stoppedCopyGb must be less/],
+    ['production behind the beta\'s password', (v) => { v.sitePassword = true; }, /sitePassword must be false/],
     ['production that may sleep', (v) => { v.canSleep = true; }, /canSleep must be false/],
     ['production with few backups', (v) => { v.backupDays = 7; }, /14 or more/],
   ])('%s stops the build and is named', (_, change, why) => {
