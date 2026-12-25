@@ -34,7 +34,7 @@ const COMMANDS = {
   'scripts/production-upgrade/rules.js': 'switch night: the five rules on',
   'scripts/wix-backup/new-load.js': 'switch night, after the copy has stopped: the live site\'s posts, events, jobs and therapist pages (8.3)',
   'scripts/production-upgrade/times.js': 'before the copy: times that are stored in India time',
-  'scripts/database-copy/copy.js': 'the copy from the old database: begins it, status every day, and the switch: stop, fill-in --last, compare, open, remove (2.1)',
+  'scripts/database-copy/copy.js': 'the copy from the old database: begins it, status and compare every day, and the switch: stop, fill-in --last, compare, open, remove (2.1)',
   'scripts/database-copy/rights.js': 'before the copy, once, by the server\'s admin: the two rights it needs (2.1)',
   'scripts/count-old-money.js': 'after the copy, and again on switch night: old amounts finance should look at (2.1)',
 };
@@ -43,7 +43,7 @@ const PARTS = [
   ...['addresses.js', 'checking.js', 'command.js', 'copying.js', 'papers.js', 'pool.js', 'stage.js'].map((f) => `scripts/file-copy/${f}`),
   ...['answers.js', 'command.js', 'facts.js', 'production.json', 'structure.js', 'upgrade.sql'].map((f) => `scripts/production-upgrade/${f}`),
   'scripts/production-upgrade/newColumns.js',
-  ...['changes.js', 'clash.js', 'compare.js', 'fillIn.js', 'notes.js', 'repair.js', 'sides.js', 'start.js', 'state.js', 'stuck.js', 'waiting.js', 'words.js', 'writes.js'].map((f) => `scripts/database-copy/${f}`),
+  ...['accepted.js', 'agreed.js', 'changes.js', 'clash.js', 'compare.js', 'fillIn.js', 'health.js', 'history.js', 'look.js', 'notes.js', 'repair.js', 'report.js', 'settle.js', 'sides.js', 'start.js', 'state.js', 'stuck.js', 'waiting.js', 'way.js', 'words.js', 'writes.js'].map((f) => `scripts/database-copy/${f}`),
   'scripts/live-therapists/match.js',
   'data/live-therapists-2026-12-09.json',
   // of new-load.js: its rows, and the rules it shares with the older loaders

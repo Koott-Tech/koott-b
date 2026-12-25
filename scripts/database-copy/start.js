@@ -304,7 +304,7 @@ async function nothingLost({ old, fresh, argv, out }, there) {
       out(`GIVEN UP. ${fresh ? 'The site was opened, so' : 'If the site was already opened,'} these can be bookings and payments that nobody has entered in the new system: ${rows ? `${rows.length} row(s): ${listed(rows)}` : `which ones cannot be said, because ${unknown}`}. Look them up in the old system. ANSWERS.md, 15`);
       return;
     }
-    if (unknown) throw new Say(`${unknown}, so what never reached the new side is not known. Nothing was removed. If the new side is not in use, or copy.js compare says EQUAL: copy.js remove --leave=all`);
+    if (unknown) throw new Say(`${unknown}, so what never reached the new side is not known. Nothing was removed. If the new side is not in use, or copy.js compare says match: copy.js remove --leave=all`);
     if (rows?.length > (Number(allowed) || 0)) throw new Say(`${rows.length} row(s) changed on the old side and never reached the new one: ${listed(rows)}. Nothing was removed. ANSWERS.md, 15. Only if they may be lost: copy.js remove --leave=${rows.length}`);
     if (rows?.length) out(`Left behind on the old side: ${listed(rows)}`);
   } catch (err) {

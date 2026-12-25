@@ -120,6 +120,11 @@ function oldAsCopy(env) {
   return u.toString();
 }
 
+/** With these a value has one text, whoever asks; and rows a login may not see are an error, not left out. */
+const SAME_TEXT = { TimeZone: 'UTC', DateStyle: 'ISO, MDY', IntervalStyle: 'postgres', extra_float_digits: '1', bytea_output: 'hex', row_security: 'off' };
+/** `local`: for this transaction only. */
+const asText = (local, more = {}) => `select ${Object.entries({ ...SAME_TEXT, ...more }).map(([k, v]) => `set_config('${k}', '${v}', ${local})`).join(', ')}`;
+
 /**
  * One connection. The settings make a value read as text the same on both sides.
  * Every query has a time limit, so a lost network never leaves a command hanging.
@@ -128,7 +133,7 @@ async function connect(connectionString, { Client = PgClient, limitMs = 10 * 60 
   const client = new Client({ connectionString, application_name: 'koott-database-copy', connectionTimeoutMillis: 10000, query_timeout: limitMs, keepAlive: true });
   client.on('error', () => {});
   await client.connect();
-  await client.query("select set_config('TimeZone', 'UTC', false), set_config('DateStyle', 'ISO, MDY', false), set_config('IntervalStyle', 'postgres', false), set_config('extra_float_digits', '1', false), set_config('bytea_output', 'hex', false), set_config('row_security', 'off', false)");
+  await client.query(asText(false));
   return client;
 }
 
@@ -155,7 +160,7 @@ function safeError(err) {
   }
   if (CERTIFICATE.has(err.code)) return `the server's certificate was not accepted (${err.code}). For Supabase the address must end in ?sslmode=verify-full&sslrootcert=<file>, as scripts/database-copy/sides.js says`;
   if (err.code && /^E[A-Z_]+$/.test(err.code)) return `the database could not be reached (${err.code})`;
-  if (/timeout|terminated|ended|closed|ECONN/i.test(err.message || '')) return 'the database could not be reached, or did not answer in time';
+  if (/timeout|terminated|ended|closed|not queryable|ECONN/i.test(err.message || '')) return 'the database could not be reached, or did not answer in time';
   return `an error this command does not know (${err.name}${err.code ? `, ${err.code}` : ''})`;
 }
 const CERTIFICATE = new Set(['SELF_SIGNED_CERT_IN_CHAIN', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'CERT_HAS_EXPIRED', 'ERR_TLS_CERT_ALTNAME_INVALID']);
@@ -167,5 +172,5 @@ const KNOWN = {
 };
 
 module.exports = {
-  NAME, TABLES, PRODUCTION_COLUMNS, PRODUCTION_TABLES, NOT_COPIED, keyColumn, Say, q, literal, pause, problems, login, connectionText, oldAsCopy, connect, leave, safeError,
+  NAME, TABLES, PRODUCTION_COLUMNS, PRODUCTION_TABLES, NOT_COPIED, keyColumn, Say, q, literal, pause, problems, login, connectionText, oldAsCopy, asText, connect, leave, safeError,
 };

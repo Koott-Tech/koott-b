@@ -28,20 +28,28 @@ Every command is run in the koott-b folder and begins the same way:
 
 Status changes nothing. After a stop, or while the copy is stuck, it can look for about 15 seconds before it answers. It says how the copy is, and "Answer: 3" for number 3 below. Its exit code is 0 when all is well, 1 when somebody must look, 3 when changes are on their way, 2 when it could not look, and 4 when somebody must act now (answer 16).
 
+A check that runs status every five minutes reads the line that begins with `Health:`. So a problem shows there at the next look, but that the new side is behind can show ten minutes after its limit, because the time is counted from look to look while the copy is at work. It says `healthy`, or `problem` with the cause. Two limits belong to it: `--behind-minutes=5` and `--held-percent=50` (of what the old side may keep for the copy). Write other numbers behind `status` to change them.
+
 **HEALTHY means that the copy is running, not that the rows are the same.** A row can be missing while status says HEALTHY; only `compare` finds that. So always run `compare` too, also when the first status says HEALTHY.
 
 **A command that only shows what it would do ends with exit code 1.** `skip`, `take-out`, `again` and `repair <table> '*'` without `--yes` change nothing: they say what they would do and print the command that does it. That 1 is not a failure.
 
-**When status says OPENED, the site already works on the new side.** Its new bookings and payments are only there. Answers 1 to 14 no longer hold, NOT EQUAL is then normal, and nobody resumes, repairs or starts the copy again. Only answers 15 to 18 count.
+**When status says OPENED, the site already works on the new side.** Its new bookings and payments are only there. Answers 1 to 14 no longer hold, `differ` is then normal, and nobody resumes, repairs or starts the copy again. Only answers 15 to 18 count.
 
-Until then, at the beginning and after every answer, run these two. You are done when the first says HEALTHY and the second says EQUAL:
+Until then, at the beginning and after every answer, run these two. You are done when the first says HEALTHY and the last line of the second begins with `match`:
 
     node scripts/database-copy/copy.js status
     node scripts/database-copy/copy.js compare
 
-`compare` reads every row. A change that is still on its way counts as a difference, so if it names a few rows while people are booking, wait a minute and run it again. Rows that stay in the list are real: answer 13.
+`compare` reads every row on both sides and changes nothing in them. Its last line begins with one of three answers:
 
-If a command says "Postgres refused it (code 42501 …): this login may not do that" while it only reads, the login in `OLD_DATABASE_URL` may not see every row of the old database. It was stopped on purpose: it would otherwise see fewer rows, or none, and call that a difference. Use the login that owns the tables (`postgres` on Supabase).
+- `match` (exit code 0): every value of every row is the same. Differences somebody accepted are still listed.
+- `differ` (exit code 1): it names the table, the id and the column of each. Answer 13.
+- `could not compare` (exit code 2): it says why. Then nobody knows whether the two are the same. Answer 19.
+
+It can run while people are booking. A row that is not the same at first is looked at again once the copy has brought everything up to then, so what it names is real and not only on its way.
+
+If a command says "Postgres refused it (code 42501 …): this login may not do that" while it only reads, the login in `OLD_DATABASE_URL` may not see every row of the old database. It was stopped on purpose: it would otherwise see fewer rows, or none, and call that a difference. Use the login that owns the tables (`postgres` on Supabase). For `status` and `compare` the copy's own login, `koott_copy`, is enough, and that one cannot write.
 
 In the commands below, a name alone, such as `stop`, is short for `node scripts/database-copy/copy.js stop`. Write your own initials for `AB`, and the table and id that status printed for `<table>` and `<id>`.
 
@@ -90,7 +98,7 @@ Such as a word in a time. The copy cannot take this change, so it must pass over
 3. Ask staff to correct the value in the old system. Give them the table, the id and the column.
 4. `node scripts/database-copy/copy.js repair` puts every row that was passed over right, with what the old side has now. A row that the new side still refuses is named as NOT repaired and the others are done; do step 3 for it and run it again.
 
-Until every row is repaired, status says NOT EQUAL and names them. If the copy stops again at a later change of the same row, do the same again.
+Until every row is repaired, status says DIFFER and names them. If the copy stops again at a later change of the same row, do the same again.
 
 Other changes of a row that was passed over do not stop the copy. If some of them wait in front of the next bad value, `skip` says how many and lets the copy get past them first. That takes up to 10 seconds for each. If you stop the command meanwhile, nothing is lost: run it again.
 
@@ -103,7 +111,7 @@ Somebody added a column to the old database. Nothing is lost.
 1. `node scripts/database-copy/copy.js add-column <table>.<column>` with the name status printed. Run it once for each column it names.
 2. The copy goes on by itself within about 10 seconds.
 3. `node scripts/database-copy/copy.js compare <table>`. For each row it names: `node scripts/database-copy/copy.js repair <table> <id>`.
-4. Tell the builder. A migration and an answer in the list of differences are needed before the switch.
+4. Tell the builder. A migration and an answer in the list of differences are needed. Until then `compare` says `could not compare` and names the column, and no day counts as clean.
 
 If status says the new side does not have the **table**, call the builder.
 
@@ -160,7 +168,7 @@ For the builder: where the server's log can be read, `COPY_LOG=container:<name>`
 ### 11. A table the copy does not send
 
 - New on the old side: nothing stops, but its rows are not copied. Call the builder before the switch.
-- Missing on the old side, a table or a column: somebody removed or renamed it. The new side still holds what was in it, and `compare` does not say EQUAL. Call the builder at once.
+- Missing on the old side, a table or a column: somebody removed or renamed it. The new side still holds what was in it, and `compare` says `could not compare`. Call the builder at once.
 
 `node scripts/database-copy/copy.js remove` works also then: it takes the copy's login away whatever the tables are called now.
 
@@ -177,6 +185,14 @@ While the old system leads, only the copy may write there.
 
 For each row: `node scripts/database-copy/copy.js repair <table> <id>`. It makes the row on the new side what the old side has: adds it, changes it, or removes it. A row "only on the new side" is removed for good by this. If it could be a real booking, use `node scripts/database-copy/copy.js take-out <table> <id>` instead, which keeps it aside.
 
+**If the difference is meant to stay,** somebody accepts it by name, one column at a time. First the reason, without a name, an address or a number of a person, because it is printed on every report:
+
+    node scripts/database-copy/copy.js accept <table> <id> <column> --reason="<why>" --by=AB
+
+For a row that only one side has, or a row of a skipped transaction, write `'*'` as the column. An accepted difference stays on every report, apart from the others, and `compare` can say `match`. As soon as either side's value changes, it counts as a difference again and has to be accepted anew.
+
+"For staff, and no difference" lists rows that point at a deleted record on both sides. They are the same, and nothing has to be done for the copy.
+
 One row is right to be only on the new side: the expense category "Razorpay fees", which `rules.js --on` adds at the switch. `compare` says so itself and does not count it. Leave it there.
 
 If the row is a therapist's, or a package of theirs, and the therapist was deleted on the old side after `fill-in`, the repair fails with code 23503. The copy itself goes on. Call the builder; the way out is `node scripts/database-copy/copy.js again` at a quiet moment.
@@ -190,7 +206,7 @@ At the switch the new site may only write when nothing is missing. `open` change
 - **Tables never fully loaded:** `node scripts/database-copy/copy.js resume`, wait until status says HEALTHY, then `node scripts/database-copy/copy.js stop`. If the copy was removed meanwhile: answer 7.
 - **Skipped rows not repaired:** `node scripts/database-copy/copy.js resume`, then `node scripts/database-copy/copy.js repair` (answer 3), then `node scripts/database-copy/copy.js stop`.
 - **Not stopped:** `node scripts/database-copy/copy.js stop`.
-- **Not compared, compared before the stop, or NOT EQUAL:** `node scripts/database-copy/copy.js compare`, without a table's name. If it names rows: `node scripts/database-copy/copy.js resume`, answer 13, `node scripts/database-copy/copy.js stop`, and compare again. The old system must be closed by then, or new bookings are named each time.
+- **Not compared, compared before the stop, or the answer was not `match`:** `node scripts/database-copy/copy.js compare`, without a table's name. If it names rows: `node scripts/database-copy/copy.js resume`, answer 13, `node scripts/database-copy/copy.js stop`, and compare again. The old system must be closed by then, or new bookings are named each time.
 - **Rules still off:** `node scripts/production-upgrade/rules.js --on`. If it names rows that break a rule, staff correct them in the old system; then `node scripts/database-copy/copy.js resume`, `stop` and `compare` once more.
 
 - **The old side still takes writes:** a booking there would be lost. Close it as the switch plan says; these commands never do that themselves. If a login is named, that login has its own exception.
@@ -214,7 +230,7 @@ What `remove` takes away on the old side is the only list of them. It names each
 - **Before `open`:** `node scripts/database-copy/copy.js resume`, wait until status says HEALTHY, then `node scripts/database-copy/copy.js stop` and `node scripts/database-copy/copy.js remove`.
 - **After `open`:** the old system took something after the switch, such as a payment that was reported late. The copy cannot bring it any more. Look each row up in the old system and enter it in the new one. A row can also be named because it was changed on both sides since; then the new side is right.
 - When each is dealt with, or when they may be lost (a trial that is thrown away): `node scripts/database-copy/copy.js remove --leave=<the number it said>`. If more have come since, it refuses again.
-- If it says that what never arrived is **not known**, the list is gone. Only when the new side is not in use, or `compare` says EQUAL: `node scripts/database-copy/copy.js remove --leave=all`. After `open` that command says GIVEN UP and names the rows once more when it can. They can be bookings and payments that nobody has entered: keep that list.
+- If it says that what never arrived is **not known**, the list is gone. Only when the new side is not in use, or `compare` says `match`: `node scripts/database-copy/copy.js remove --leave=all`. After `open` that command says GIVEN UP and names the rows once more when it can. They can be bookings and payments that nobody has entered: keep that list.
 
 ### 16. ACT NOW: the old side holds too much, or has waited too long
 
@@ -250,9 +266,27 @@ Only when Koott decides that the old system leads again. What the site wrote sin
 
 If the schema `production_upgrade`, or `taken_out` in it, was dropped already, call the builder.
 
+### 19. `compare` says that it could not compare
+
+It is not a difference, and not a sign that all is well. The last line says why:
+
+- **A database could not be reached, or the login may not read a table:** answer 6, or the login named under "Where to begin".
+- **A table or column nobody has answered for, one that is gone, or another type:** the old side has changed since the copy was built. A new column: answer 4. Anything else: call the builder.
+- **The copy has stopped, is too far behind, or is lost; the first load is not done:** run status and follow its answer. Then compare again.
+- **Stopped, and changed rows still wait:** `node scripts/database-copy/copy.js resume`, wait until status says HEALTHY, and compare again (at the switch: `stop` first).
+- **An id is there more than once:** two rows of one table have the same id, on the side it names, so one of them could be a payment that counts twice. No command here repairs that. Call the builder.
+- **Rows changed at every look:** somebody or something writes the same row all the time. Compare again at a quieter moment. If it names the same row each time, tell the builder.
+- **It was interrupted:** run it again.
+
+### 20. Is it a clean day?
+
+Run `compare` once a day, without a table's name. `node scripts/database-copy/copy.js history` lists every such run with its answer, counts and time, and says how many clean days in a row there were until now.
+
+A clean day has a comparison that said `match`, and none that said `differ`. A day with only `could not compare`, or without a run, is not clean and the count begins again. Days are India's.
+
 ## What these commands do not notice, or do slowly
 
-- `status` says HEALTHY also with a login in `OLD_DATABASE_URL` that sees no rows of the old database. `compare` refuses such a login. So "done" is always both.
+- `status` says HEALTHY also with a login in `OLD_DATABASE_URL` that sees no rows of the old database. `compare` says `could not compare` with such a login. So "done" is always both.
 - A transaction of the old side with very many changes takes time: with 50,000 of them `status` needs about 14 seconds and `skip` about 39, and `skip` prints a line for each.
 - **Keep the setting `pg_stat_statements.track` at `top`** on the new server (RDS: parameter group). With `all`, one statement that holds the copy's password is kept in that list.
 

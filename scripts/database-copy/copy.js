@@ -5,20 +5,31 @@
  *
  *   node scripts/database-copy/copy.js <command> [--allow-production]
  *
- *   status       how the copy is, and which answer to follow. Changes nothing. Exit code 0 all is
+ *   status       how the copy is, and which answer to follow. Changes no row. Exit code 0 all is
  *                well, 1 somebody must look, 3 on its way, 2 it could not be looked at, 4 act now:
  *                the old side's disk holds too much for the copy, or for too long (waiting.js, LIMIT).
+ *                Before that a line for a check that runs every five minutes: "Health: healthy", or
+ *                "Health: problem: <the cause>" (health.js). Two limits of it can be set:
+ *                --behind-minutes=5 and --held-percent=50, of what the old side may keep for the copy
  *                Its last line is for the alarm: {"event":"copy.behind","seconds":<n>}, how long the
  *                oldest change that has not arrived has waited, 0 when all arrived. It also grows
  *                while the copy is stopped or stuck. NO line when it is not known: a database is away,
- *                the slot is lost, or the copy is at work and holds the slot (BEHIND), so let the alarm
+ *                the slot is lost, or it is the first look while the copy is at work and holds the slot
+ *                (BEHIND; from the second look on it is known, too little by the time between two looks at most), so let the alarm
  *                ring for some runs without a line, not for one. During the first load there is none either,
  *                so set the alarm once status says HEALTHY; and none after open, so take the alarm
  *                away before open. Rows that were skipped do not count: exit code 1 tells of them
  *   start        looks at both sides, closes the new side to other writes, starts the copy
  *   fill-in      gives copied rows the values only the new system has (fillIn.js)
- *   compare [t]  the rows that are not the same, by table and id. For a quiet moment. Without a
- *                table it is noted down on the new side, for open
+ *   compare [t]  are the two sides the same? Its last line begins with the answer (report.js):
+ *                  match               exit code 0: every value of every row, but for accepted differences
+ *                  differ              exit code 1: the table, the id and the column of each
+ *                  could not compare   exit code 2, with the reason. Never taken for one of the others
+ *                Also while people book: a change still on its way is waited for. Without a table it is
+ *                noted down on the new side, for open and for history
+ *   accept t i c --reason="…" --by=<initials>   takes one difference as it is, until either side changes.
+ *                c is the column, or '*' for a row only one side has or of a skipped transaction
+ *   history      every whole comparison with its answer, and how many clean days in a row
  *   stop         holds the copy; the old side keeps every change
  *   resume       goes on from where it stopped
  *   skip         passes over the one transaction it stopped at
@@ -32,7 +43,7 @@
  *                (--old-side-only when the new database is gone). Refused while changes wait that
  *                never reached the new side, unless --leave=<how many>, or --leave=all, gives them up
  *   open         lets others write in the copied tables of the new side: at the switch, when the copy
- *                is stopped, everything is loaded and repaired, `compare` said EQUAL since, and the
+ *                is stopped, everything is loaded and repaired, `compare` said match since, and the
  *                five rules are on (scripts/production-upgrade/rules.js --on). It names what is
  *                missing, and looks itself whether the old side is closed and whether anything came on the old side since the comparison
  *                (--old-side-gone when that database cannot be reached any more).
@@ -56,7 +67,7 @@ const { problems, connect, leave, safeError, Say } = require('./sides');
 const { describeTarget } = require('../migrate');
 
 const BOTH = ['OLD_DATABASE_URL', 'DATABASE_URL'];
-/** command → { needs, flags, words, run }. `words`: how many names it takes at most. */
+/** command → { needs, flags, words, run }. `words`: how many names it takes at most. `unnamed`: its output goes into logs and reports, so it does not say where the databases are. */
 /**
  * Once the site was opened, the rows of the new side are its own bookings and payments. `after` says
  * what a command that brings the old side's version back, or takes rows away, does then: 'never', or
@@ -64,7 +75,7 @@ const BOTH = ['OLD_DATABASE_URL', 'DATABASE_URL'];
  */
 const BACK = '--old-system-leads-again';
 const COMMANDS = {
-  status: { needs: BOTH, mayMiss: true, run: status },
+  status: { needs: BOTH, flags: /^--(behind-minutes|held-percent)=\d+$/, mayMiss: true, unnamed: true, run: status },
   start: { after: 'back', needs: [...BOTH, 'COPY_LOGIN_URL'], flags: /^--(yes|old-system-leads-again)$/, run: (c) => require('./start').start(c) },
   again: { after: 'back', needs: [...BOTH, 'COPY_LOGIN_URL'], flags: /^--(yes|old-system-leads-again)$/, run: (c) => require('./start').again(c) },
   stop: { needs: BOTH, run: (c) => require('./start').stop(c) },
@@ -74,7 +85,9 @@ const COMMANDS = {
   repair: { after: 'never', needs: BOTH, flags: /^--(yes|by=\S+)$/, words: 2, run: (c) => require('./repair').repair(c) },
   'take-out': { after: 'never', needs: BOTH, flags: /^--(yes|by=\S+)$/, words: 2, run: (c) => require('./repair').takeOut(c) },
   'add-column': { needs: BOTH, words: 1, run: (c) => require('./repair').addColumn(c) },
-  compare: { needs: BOTH, words: 1, run: compare },
+  compare: { needs: BOTH, words: 1, mayMiss: true, unnamed: true, run: (c) => require('./report').compareCommand(c) },
+  accept: { needs: BOTH, flags: /^--(reason=.+|by=\S+)$/, words: 3, unnamed: true, run: (c) => require('./report').acceptCommand(c) },
+  history: { needs: ['DATABASE_URL'], unnamed: true, run: (c) => require('./report').historyCommand(c) },
   'fill-in': { after: 'never', needs: ['DATABASE_URL'], flags: /^--(last|file)$/, words: 1, run: (c) => require('./fillIn').fillIn(c) },
   open: { needs: BOTH, flags: /^--(old-side-gone|razorpay-holds=\S*|by=\S+)$/, run: async (ctx) => {
     const { old, fresh, argv, out } = ctx;
@@ -115,46 +128,23 @@ async function razorpayHeld({ fresh, out }, held) {
   else out(`Razorpay held ${now} rupees at ${moment} (India)${held && was.held !== null && was.held !== now ? `; before, ${was.held} was written down` : ''}. Payouts that reach the bank on ${day} or later are taken off that, so it must hold those Razorpay had sent already, and none that reached the bank before that day. ANSWERS.md, 17`);
 }
 
-async function status({ old, fresh, out, log, waitMs, limit }) {
+async function status({ old, fresh, argv, out, log, waitMs, limit }) {
   const { look } = require('./state');
   const { words, exitCode } = require('./words');
+  const { health, secondsBehind, limitsOf } = require('./health');
+  const limits = limitsOf(argv);
   out('Looking. After a stop, or while the copy is stuck, this can take about 15 seconds.');
   const s = await look({ old, fresh, log, waitMs });
   s.opening = fresh && await require('./notes').opening(fresh);
   s.keptAside = s.opening && await require('./notes').keptAside(fresh);
   s.warning = await require('./waiting').warning({ old, s, limit });
   words(s).forEach((line) => out(line));
-  const seconds = await require('./waiting').behind({ old, s });
-  if (seconds !== null) out(JSON.stringify({ event: 'copy.behind', seconds })); // read by the alarm (9.1)
-  return exitCode(s);
-}
-
-async function compare({ old, fresh, argv, out }) {
-  const table = argv.find((a) => !a.startsWith('--'));
-  const { TABLES } = require('./sides');
-  if (table && !TABLES.includes(table)) throw new Say(`${table} is not one of the ${TABLES.length} copied tables`);
-  const notes = require('./notes');
-  const began = await notes.clock(fresh);
-  if (!table) await notes.forget(fresh, 'compared'); // until this one is done, there is none
-  const result = await require('./compare').compare({ old, fresh, tables: table ? [table] : undefined });
-  const some = (ids) => `${ids.slice(0, 100).join(', ')}${ids.length > 100 ? ` and ${ids.length - 100} more` : ''}`;
-  for (const t of result.tables) {
-    if (t.missing.length) out(`${t.table}: ${t.missing.length} row(s) are missing on the new side: ${some(t.missing)}`);
-    if (t.extra.length) out(`${t.table}: ${t.extra.length} row(s) are only on the new side: ${some(t.extra)}`);
-    if (t.gone.length) out(`${t.table}: the old side no longer has the column(s) ${t.gone.join(', ')}, and the new side still holds what was in them`);
-    if (t.ours.length) out(`${t.table}: the row ${t.ours[0]} is only on the new side, as it should be: rules.js --on added it. It does not count`);
-    if (t.differ.length) out(`${t.table}: ${t.differ.length} row(s) differ: ${some(t.differ)}`);
-  }
-  const waiting = await notes.unrepaired(fresh);
-  const rows = result.tables.reduce((n, t) => n + t.rows[0], 0);
-  if (waiting.length) out(`${waiting.length} skipped row(s) are not repaired yet, so the two sides do not count as equal: copy.js repair`);
-  const equal = result.equal && !waiting.length;
-  if (!table) await notes.note(fresh, 'compared', { equal }, began);
-  if (equal) { out(`EQUAL: ${rows} rows in ${result.tables.length} table(s), every value.`); return 0; }
-  const open = await notes.opening(fresh);
-  if (open) { out(`NOT EQUAL. The site was opened on ${open.moment} (India), so what is only here, or not the same, can be its own bookings and payments. Do not repair. What came late on the old side: ANSWERS.md, 15.`); return 1; }
-  out('NOT EQUAL. A change that is still on its way counts too: run it again at a quiet moment, then copy.js repair <table> <id> for each. ANSWERS.md, 13.');
-  return 1;
+  const seconds = await secondsBehind({ old, fresh, s });
+  const code = exitCode(s);
+  const is = health({ s, seconds, limits, attention: code === 1 });
+  if (is) out(`Health: ${is.word}${is.cause ? `${is.word === 'problem' ? ':' : ','} ${is.cause}` : ''}`);
+  if (seconds !== null) out(JSON.stringify({ event: 'copy.behind', seconds })); // read by the alarm (9.1), always the last line
+  return is?.word === 'problem' && code !== 4 ? 1 : code;
 }
 
 /** Before a command of `after` while the site has its tables: null to go on, or an exit code. */
@@ -187,7 +177,8 @@ async function siteWasOpened({ old, fresh, argv, out }, name, after) {
 const NAMED = new RegExp(`(?<![\\w/.])copy\\.js (${Object.keys(COMMANDS).join('|')})(?![\\w-])`, 'g');
 const pasted = (line, production) => String(line).replace(NAMED, `node scripts/database-copy/copy.js $1${production ? ' --allow-production' : ''}`);
 
-async function run({ argv, env, out: print, Client, waitMs, slotMs, limit }) {
+/** `way`: another direction for compare and accept than the copy of story 2.1 (way.js). `passMs`: how long the copy may need. */
+async function run({ argv, env, out: print, Client, waitMs, slotMs, limit, way, passMs }) {
   const [name, ...rest] = argv;
   const out = (line) => print(pasted(line, rest.includes('--allow-production')));
   const command = Object.hasOwn(COMMANDS, name || '') ? COMMANDS[name] : null;
@@ -197,23 +188,23 @@ async function run({ argv, env, out: print, Client, waitMs, slotMs, limit }) {
   const names = rest.filter((a) => !a.startsWith('--'));
   if (names.length > (command.words || 0)) { out(`${name} takes ${command.words || 'no'} name(s)`); return 2; }
   const refused = problems({ env, allowProduction: rest.includes('--allow-production'), needs: command.needs });
-  if (refused.length) { refused.forEach((reason) => out(`Refusing: ${reason}`)); return 2; }
+  if (refused.length) { refused.forEach((reason) => out(`Refusing: ${reason}`)); if (name === 'compare') out('could not compare: the settings above'); return 2; }
 
-  const ctx = { env, argv: rest, out, Client, waitMs, slotMs, limit, log: env.COPY_LOG, old: null, fresh: null };
+  const ctx = { env, argv: rest, out, Client, waitMs, slotMs, limit, way, passMs, log: env.COPY_LOG, old: null, fresh: null };
   try {
     for (const [side, setting, called] of [['old', 'OLD_DATABASE_URL', 'Old'], ['fresh', 'DATABASE_URL', 'New']]) {
       if (!command.needs.includes(setting) || (side === 'fresh' && rest.includes('--old-side-only'))) continue;
-      out(`${called} side: ${describeTarget(env[setting])}`);
+      if (!command.unnamed) out(`${called} side: ${describeTarget(env[setting])}`);
       try { ctx[side] = await connect(env[setting], { Client }); } catch (err) {
         if (!command.mayMiss && !(side === 'old' && rest.includes('--old-side-gone'))) throw err;
-        out(`  ${safeError(err)}`);
+        out(`${command.unnamed ? `${called} side:` : ' '} ${safeError(err)}`);
       }
     }
-    if (command.mayMiss && !ctx.old && !ctx.fresh) { out('PROBLEM. Neither database could be reached.'); return 2; }
+    if (name === 'status' && !ctx.old && !ctx.fresh) { out('PROBLEM. Neither database could be reached.'); out('Health: problem: neither database could be reached'); return 2; }
     const said = command.after ? await siteWasOpened(ctx, name, command.after) : null;
     return said ?? await command.run(ctx);
   } catch (err) {
-    out(`${name} did not finish: ${safeError(err)}`);
+    out(name === 'compare' ? `could not compare: ${require('./look').why(err)}` : `${name} did not finish: ${safeError(err)}`);
     return name === 'status' || name === 'compare' ? 2 : 1;
   } finally {
     await Promise.all([ctx.old, ctx.fresh].map((c) => c && leave(c)));
@@ -224,5 +215,8 @@ module.exports = { run, pasted, COMMANDS };
 
 if (require.main === module) {
   require('dotenv').config({ path: path.join(__dirname, '..', '..', '.env'), quiet: true });
+  if (process.argv[2] === 'compare') {
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, () => { console.log('could not compare: it was interrupted'); process.exit(2); });
+  }
   run({ argv: process.argv.slice(2), env: process.env, out: (line) => console.log(line) }).then((code) => process.exit(code));
 }

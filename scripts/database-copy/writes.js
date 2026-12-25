@@ -85,7 +85,7 @@ async function notReady(fresh) {
   if (!stopped) out.push('the copy was not stopped with copy.js stop, so nobody knows since when nothing arrives');
   if (!compared) out.push('the two sides were not compared to the end: copy.js compare');
   else if (stopped && compared.at < stopped.at) out.push('the last comparison was before the copy was stopped: copy.js compare');
-  else if (!compared.equal) out.push('the last comparison said NOT EQUAL: repair what it names, then copy.js compare');
+  else if (!compared.equal) out.push('the last comparison did not say match: repair what it names, then copy.js compare');
   return [...out, ...(await rulesOff(fresh))];
 }
 async function rulesOff(fresh) {

@@ -5,7 +5,10 @@
  *   production_upgrade.copy_notes     `stopped`: since when the copy stands still, and the tables its
  *                                     first load had not finished when it was removed;
  *                                     `compared`: when the last comparison of every table began, and
- *                                     whether the two sides were equal
+ *                                     whether the two sides were equal; `run <when>`: one for each
+ *                                     comparison of every table (history.js); `accepted <table> <id>
+ *                                     <column>`: a difference a person accepted (accepted.js). The last
+ *                                     two stay when the copy starts again
  *   production_upgrade.skipped_rows   the rows of a transaction that was passed over, and when each
  *                                     was repaired
  *
@@ -28,13 +31,24 @@ async function noted(fresh) {
 const note = (fresh, what, details = {}, at = null) => fresh.query(`insert into production_upgrade.copy_notes (what, at, details) values ($1, coalesce($2::timestamptz, clock_timestamp()), $3)
   on conflict (what) do update set at = excluded.at, details = excluded.details`, [what, at, JSON.stringify(details)]);
 const forget = (fresh, ...what) => fresh.query('delete from production_upgrade.copy_notes where what = any($1)', [what]);
+/** The notes whose name begins so, oldest first, with their day and time in India: [{ what, day, time, …details }]. */
+async function beginning(fresh, word) {
+  if (!(await there(fresh, 'copy_notes'))) return [];
+  const { rows } = await fresh.query(`select what, details, to_char(at at time zone 'Asia/Kolkata', 'YYYY-MM-DD') as day, to_char(at at time zone 'Asia/Kolkata', 'HH24:MI') as time
+    from production_upgrade.copy_notes where starts_with(what, $1) order by at, what`, [`${word} `]);
+  return rows.map((r) => ({ ...r.details, what: r.what, day: r.day, time: r.time }));
+}
 const clock = async (fresh) => (await fresh.query('select clock_timestamp()::text as now')).rows[0].now;
 
-/** Rows of skipped transactions nobody repaired yet: [{ table, id, does }]. */
-async function unrepaired(fresh) {
+/** Rows of skipped transactions nobody repaired yet: [{ table, id, does, accepted }]. */
+async function skipped(fresh) {
   if (!(await there(fresh, 'skipped_rows'))) return [];
-  return (await fresh.query('select table_name as table, row_id as id, does from production_upgrade.skipped_rows where repaired_at is null order by id')).rows;
+  return (await fresh.query(`select table_name as table, row_id as id, does, exists (select 1 from production_upgrade.copy_notes n
+      where n.what = 'accepted ' || s.table_name || ' ' || s.row_id || ' *' and n.details->>'void' is null) as accepted
+    from production_upgrade.skipped_rows s where repaired_at is null order by id`)).rows;
 }
+/** Those a person has not accepted as they are either (accepted.js): they still count as a difference. */
+const unrepaired = async (fresh) => (await skipped(fresh)).filter((r) => !r.accepted).map(({ accepted, ...r }) => r);
 
 const OPENING = "select to_char(opened_at at time zone 'Asia/Kolkata', 'YYYY-MM-DD HH24:MI') as moment, ((opened_at + interval '12 hours') at time zone 'Asia/Kolkata')::date::text as from_day, razorpay_held::text as held, razorpay_held_by as by from public.old_system_handover";
 /** { moment, from_day, held, by } of the first open, in India's time, or null. from_day: utils/oldSystem.js, firstPayoutDay. */
@@ -50,4 +64,4 @@ async function keptAside(fresh) {
   return `PERSONAL DATA: the table production_upgrade.taken_out is still there, with ${n} whole row(s) of clients and others that were taken out of the new side. After the switch, once staff have looked at its rows and before the first client is deleted on the new system, somebody must drop it by hand: drop table if exists production_upgrade.taken_out;`;
 }
 
-module.exports = { keptAside, opening, noteOpening, forgetOpening, noteHeld, noted, note, forget, clock, unrepaired };
+module.exports = { keptAside, opening, noteOpening, forgetOpening, noteHeld, noted, note, forget, beginning, clock, skipped, unrepaired };

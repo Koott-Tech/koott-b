@@ -1,7 +1,11 @@
 /**
- * The rows that are not the same on both sides, by table and id (story 2.1). Every value of every
- * column the old side has counts, as text; a fingerprint of each row is worked out inside each
- * database, so no value travels and none is printed. Story 2.2 builds the full report on this.
+ * The rows that are not the same on both sides at this moment, by table and id (story 2.1). A
+ * fingerprint of each row is worked out inside each database, so no value travels and none is
+ * printed. What counts as the same value: look.js.
+ *
+ * This is the plain look, for commands that know that nothing is on its way: open, remove, repair.
+ * A change still on its way counts as a difference here. What `copy.js compare` says, also while the
+ * old side is written to, is report.js (story 2.2).
  *
  *   compare({ old, fresh, tables, ids })   { tables: [{ table, rows, missing, extra, differ, gone, ours }], equal }
  *       ids    only these rows, of the one table named
@@ -9,39 +13,29 @@
  *              what was there, so the two are not equal
  *       ours   the one row that is right to be only here: the category rules.js --on adds
  *
- * Empty and no value at all are two different things.
- * A time without seconds on the old side is the same time with :00 on the new one; as text, so
- * that `10:30 IST` is not. It means something only when the old side is quiet and the copy has
- * caught up: a change still on its way counts as a difference.
+ * It opens no transaction of its own, because open runs it inside one.
  */
-const { TABLES, PRODUCTION_COLUMNS, Say, q, keyColumn } = require('./sides');
-const { TIME_COLUMNS } = require('../production-upgrade/times');
+const { TABLES, PRODUCTION_COLUMNS, Say } = require('./sides');
 const { FEES } = require('../production-upgrade/rules');
+const { typesOf, scan, isTime } = require('./look');
 
-const isTime = (t, c) => TIME_COLUMNS.some(([a, b]) => a === t && b === c);
-const columnsOf = async (client, t) => (await client.query("select attname::text as c from pg_attribute where attrelid = to_regclass('public.' || quote_ident($1)) and attnum > 0 and not attisdropped order by attnum", [t])).rows.map((r) => r.c);
-
-/** id → fingerprint. The columns by name, so their order in the table does not matter. */
-async function fingerprints(client, t, columns, { oldTimes = false, ids = null } = {}) {
-  const value = (c) => (oldTimes && isTime(t, c) ? `case when ${q(c)} ~ '^[0-9]{2}:[0-9]{2}$' then ${q(c)} || ':00' else ${q(c)} end` : `${q(c)}::text`);
-  const { rows } = await client.query(`select ${q(keyColumn(t))}::text as id, md5(${columns.map((c) => `coalesce(md5(${value(c)}), '-')`).join(' || ')}) as f from public.${q(t)}${ids ? ` where ${q(keyColumn(t))}::text = any($1)` : ''}`, ids ? [ids] : []);
-  return new Map(rows.map((r) => [r.id, r.f]));
-}
+const columnsOf = async (client, t) => [...(await typesOf(client, t)).keys()];
+/** Of these ids of the new side's expense categories: the one rules.js --on added. */
+const oursOf = async (fresh, ids) => (await fresh.query('select id::text as id from public.expense_categories where name = $1 and id::text = any($2)', [FEES, ids])).rows.map((r) => r.id);
 
 async function compare({ old, fresh, tables = TABLES, ids = null }) {
   const out = [];
   for (const table of tables) {
-    const columns = (await columnsOf(old, table)).sort();
+    const [here, there] = [await typesOf(old, table), await typesOf(fresh, table)];
+    const columns = [...here.keys()].sort();
     if (!columns.length) throw new Say(`the old side has no table ${table}`);
-    const lacks = columns.filter((c) => !PRODUCTION_COLUMNS[table].includes(c));
-    const there = await columnsOf(fresh, table);
-    const absent = columns.filter((c) => !there.includes(c));
+    const absent = columns.filter((c) => !there.has(c));
     if (absent.length) throw new Say(`the new side has no column ${absent.map((c) => `${table}.${c}`).join(', ')}, so the two cannot be compared`);
-    const [a, b] = [await fingerprints(old, table, columns, { oldTimes: true, ids }), await fingerprints(fresh, table, columns, { ids })];
+    const [a, b] = [await scan(old, table, columns, { types: here, ids, side: 'old' }), await scan(fresh, table, columns, { types: there, ids, side: 'new' })];
     const extra = [...b.keys()].filter((id) => !a.has(id)).sort();
-    const ours = table === 'expense_categories' && extra.length ? (await fresh.query('select id::text as id from public.expense_categories where name = $1 and id::text = any($2)', [FEES, extra])).rows.map((r) => r.id) : [];
+    const ours = table === 'expense_categories' && extra.length ? await oursOf(fresh, extra) : [];
     out.push({
-      table, rows: [a.size, b.size], columns: columns.length, newColumns: lacks,
+      table, rows: [a.size, b.size], columns: columns.length,
       missing: [...a.keys()].filter((id) => !b.has(id)).sort(), extra: extra.filter((id) => !ours.includes(id)), ours, gone: PRODUCTION_COLUMNS[table].filter((c) => !columns.includes(c)),
       differ: [...a].filter(([id, f]) => b.has(id) && b.get(id) !== f).map(([id]) => id).sort(),
     });
@@ -49,4 +43,4 @@ async function compare({ old, fresh, tables = TABLES, ids = null }) {
   return { tables: out, equal: out.every((t) => !t.missing.length && !t.extra.length && !t.differ.length && !t.gone.length) };
 }
 
-module.exports = { compare, isTime, columnsOf };
+module.exports = { compare, isTime, columnsOf, oursOf };

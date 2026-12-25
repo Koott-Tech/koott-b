@@ -65,23 +65,26 @@ async function state(client) {
   return rules;
 }
 
-/** Links that are not checked against the rows already there: how many rows point at nothing. */
-async function lostLinks(client) {
-  const { rows: links } = await client.query(`
-    select c.relname as "table", a.attname as "column", f.relname as target, b.attname as key
-    from pg_constraint k join pg_class c on c.oid = k.conrelid join pg_class f on f.oid = k.confrelid
-      join pg_attribute a on a.attrelid = c.oid and a.attnum = k.conkey[1]
-      join pg_attribute b on b.attrelid = f.oid and b.attnum = k.confkey[1]
-    where k.contype = 'f' and not k.convalidated and k.connamespace = 'public'::regnamespace and cardinality(k.conkey) = 1
-    order by 1, 2`);
+/**
+ * Links that are not checked against the rows already there, and the rows that point at nothing.
+ * `links`: look for those of another database, such as the old side, which has fewer of its own.
+ */
+async function lostLinks(client, links = null) {
   const lost = [];
-  for (const l of links) {
+  for (const l of links || await uncheckedLinks(client)) {
     const { rows } = await client.query(`select t.id::text as id from public."${l.table}" t
       where t."${l.column}" is not null and not exists (select 1 from public."${l.target}" p where p."${l.key}" = t."${l.column}") order by 1`);
     if (rows.length) lost.push({ ...l, ids: rows.map((r) => r.id) });
   }
   return lost;
 }
+const uncheckedLinks = async (client) => (await client.query(`
+    select c.relname as "table", a.attname as "column", f.relname as target, b.attname as key
+    from pg_constraint k join pg_class c on c.oid = k.conrelid join pg_class f on f.oid = k.confrelid
+      join pg_attribute a on a.attrelid = c.oid and a.attnum = k.conkey[1]
+      join pg_attribute b on b.attrelid = f.oid and b.attnum = k.confkey[1]
+    where k.contype = 'f' and not k.convalidated and k.connamespace = 'public'::regnamespace and cardinality(k.conkey) = 1
+    order by 1, 2`)).rows;
 
 const some = (ids) => (ids.length > 100 ? `${ids.slice(0, 100).join(', ')} and ${ids.length - 100} more` : ids.join(', '));
 
@@ -133,6 +136,6 @@ async function run(options) {
   }));
 }
 
-module.exports = { run, state, RULES, FEES };
+module.exports = { run, state, lostLinks, uncheckedLinks, RULES, FEES };
 
 if (require.main === module) start(run);

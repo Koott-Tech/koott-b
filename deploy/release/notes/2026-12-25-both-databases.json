@@ -1,0 +1,11 @@
+{
+  "story": "One command says whether the old and the new database are the same (2.2)",
+  "why": "Koott switches after seven clean days in a row. copy.js compare says match, differ or could not compare, also while people book, and keeps a history of the days.",
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "before": [],
+  "after": [
+    "Only while the database copy runs: scripts/database-copy/copy.js compare once a day as a one-off task, and status every five minutes. The setting databaseCopy of infra starts both; without it somebody runs them. Look at the last line of compare: scripts/database-copy/ANSWERS.md, 13, 19 and 20, says what each answer asks for.",
+    "Whatever waited for the word EQUAL waits for match now, with exit code 0. Exit code 2 means that nobody knows, and is never a clean day."
+  ]
+}

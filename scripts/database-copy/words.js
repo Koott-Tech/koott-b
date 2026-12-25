@@ -60,7 +60,7 @@ function words(s) {
     answer(n);
   }
   if (s.unrepaired.length) {
-    lines.push(`NOT EQUAL: ${s.unrepaired.length} row(s) were skipped and not repaired yet: ${s.unrepaired.slice(0, 100).map((r) => `${r.table} ${r.id}`).join(', ')}${s.unrepaired.length > 100 ? ' and more' : ''}`);
+    lines.push(`DIFFER: ${s.unrepaired.length} row(s) were skipped and not repaired yet: ${s.unrepaired.slice(0, 100).map((r) => `${r.table} ${r.id}`).join(', ')}${s.unrepaired.length > 100 ? ' and more' : ''}`);
     answer(3);
   }
   if (s.news?.tables.length) { lines.push(`NOT COPIED: the old side has ${s.news.tables.length} table(s) the copy does not send: ${s.news.tables.join(', ')}`); answer(11); }

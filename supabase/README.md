@@ -68,14 +68,16 @@ five rules off. Postgres copies the rows of 37 tables, and every later change:
 | `status` | How the copy is, how much the old side holds for it, and which answer of [ANSWERS.md](../scripts/database-copy/ANSWERS.md) to follow. |
 | `start` | Checks all that comes before, closes the copied tables here to every other write, and begins. |
 | `fill-in` | Gives copied rows the values only the new system has. After the first load, again whenever rows came, and with `--last` once the old system has stopped. |
-| `compare` | Every value of every row, both sides. What it said, and when, is kept here for `open`. |
-| `stop`, then `fill-in --last`, `compare`, `rules.js --on`, `open`, `remove` | The order at the switch. `open` refuses, and names why, while a table is not fully loaded, a skipped row is not repaired, the last `compare` was not EQUAL or was before the `stop`, or a rule is off. |
+| `compare` | Every value of every row, both sides, also while people book: `match` (exit 0), `differ` (1) or `could not compare` (2), with table, id and column, the counts and the totals of every amount. What it said, and when, is kept here for `open` and `history`. |
+| `accept`, `history` | Takes one difference as it is, by name, until a value changes. Every comparison so far, and how many clean days in a row. |
+| `stop`, then `fill-in --last`, `compare`, `rules.js --on`, `open`, `remove` | The order at the switch. `open` refuses, and names why, while a table is not fully loaded, a skipped row is not repaired, the last `compare` did not say `match` or was before the `stop`, or a rule is off. |
 
 While the copied tables are closed, a delete in a new-only table that a copied one links to (such as
 `assessments`) is refused too, also when no row points at the deleted one.
 The settings are at the top of `sides.js`; the other commands are for when it stops. The new server's
 admin first runs `node scripts/database-copy/rights.js`, once, after `upgrade.js`.
 `node deploy/local-aws/proveCopy.js main` (and `clashes`, `lost`, `full`, `pause`, `supabase`) proves it;
+`node deploy/local-aws/proveCompare.js kinds` (and `live`, `full`, `health`) proves the comparison and the health check;
 `node deploy/local-aws/practiceCopy.js` keeps a pair running, with a failure to practise on.
 `node deploy/local-aws/oldMoneyProof.js` compares every finance figure of the live site's own code, taken
 from the folder beside this repository, with koott-b's on the copied rows. On the real copy,

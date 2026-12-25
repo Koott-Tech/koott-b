@@ -322,10 +322,10 @@ async function main() {
     show('open, too early:', said.at(-1));
     await fresh.query("delete from production_upgrade.copy_notes where what = 'compared'");
     await closed('without any comparison', /the two sides were not compared to the end/);
-    check((await run(['compare', 'sessions'])).code === 1, '8: a booking that came after the stop is seen by the comparison', said.at(-1));
+    check((await run(['compare', 'sessions'])).code === 2 && /still wait for it/.test(said.at(-1)), '8: a booking that came after the stop is seen by the comparison, as one that still waits', said.at(-1));
     await closed('when only one table was compared', /the two sides were not compared to the end/);
-    check((await run(['compare'])).code === 1, '8: and by the one of every table', said.at(-1));
-    await closed('after a comparison that said NOT EQUAL', /the last comparison said NOT EQUAL/);
+    check((await run(['compare'])).code === 2, '8: and by the one of every table', said.at(-1));
+    await closed('after a comparison that did not say match', /the last comparison did not say match/);
     await go(['resume']);
     check((await run(['resume'])).code === 0 && /running already/.test(said.at(-1)), '9: a second resume does no harm', said.at(-1));
     await w.healthy();
@@ -340,14 +340,14 @@ async function main() {
     check(again8.code === 0 && /expense_categories: the row \S+ is only on the new side, as it should be/.test(again8.text), '8: the category that rules.js adds does not count as a difference afterwards', again8.text);
     await fresh.query("insert into production_upgrade.skipped_rows (lsn, table_name, row_id, does, approved_by) values ('0/1', 'users', $1, 'changed', 'AB')", [idOf('users', 3)]);
     await closed('while a skipped row is not repaired', /1 skipped row\(s\) are not repaired, such as users/);
-    check((await run(['compare'])).code === 1 && /do not count as equal/.test(said.at(-1)) && !/^EQUAL/m.test(said.at(-1)), '6: compare does not say EQUAL while a skipped row is open, although every row is the same', said.at(-1));
+    check((await run(['compare'])).code === 1 && /do not count as equal/.test(said.at(-1)) && !/\bmatch\b/.test(said.at(-1)), '6: compare does not say match while a skipped row is open, although every row is the same', said.at(-1));
     await fresh.query('update production_upgrade.skipped_rows set repaired_at = now()');
     await go(['compare']);
     // A number used far ahead of its counter, as a load leaves it.
     await fresh.query("insert into public.listing_changes (id, table_name, op) overriding system value values (5000, 'made up', 'UPDATE')");
     // The order at the switch: the old side closed, the last changes here, compared, open. Each step left out is noticed.
     const slots = () => count(old, 'pg_replication_slots', `slot_name = '${NAME}'`);
-    await closed('while the old side still takes writes, although the last comparison said EQUAL', /Missing: \(1\) the old side still takes writes [^;]*\. ANSWERS\.md, 14/);
+    await closed('while the old side still takes writes, although the last comparison said match', /Missing: \(1\) the old side still takes writes [^;]*\. ANSWERS\.md, 14/);
     await book(old, 1021);
     const late21 = `2 row\\(s\\) of the old side changed after the copy was stopped and are not here: (payments|sessions) .*${idOf('sessions', 1021)}`;
     await closed('when a booking came in the gap after the last comparison; it is named', new RegExp(`\\(1\\) the old side still takes writes .*\\(2\\) ${late21}`));
@@ -884,7 +884,7 @@ async function clashes() {
     check(listed.code === 1 && inIt.every((l) => listed.text.includes(l)) && (await count(fresh, 'production_upgrade.skipped_rows')) === 0, '6c: skip first lists every table and row of the transaction, and does nothing without a yes', listed.text);
     check((await run(['skip', '--yes=0/1', '--by=AB'])).code === 1 && (await run(['skip', `--yes=${lsn}`])).code === 1 && (await count(fresh, 'production_upgrade.skipped_rows')) === 0, '6c: a yes for another transaction, or without initials, does nothing', said.at(-1));
     check((await answer(['skip', `--yes=${lsn}`, '--by=AB'])).code === 0 && (await count(fresh, 'production_upgrade.skipped_rows', "repaired_at is null and approved_by = 'AB'")) === 6, '6c: skipped, and all six rows are written down');
-    text = await say('skipped rows that are not repaired', /NOT EQUAL: 6 row\(s\)/);
+    text = await say('skipped rows that are not repaired', /DIFFER: 6 row\(s\)/);
     const half = await answer(['repair']);
     check(half.code === 1 && half.text.includes(`sessions ${bad}: scheduled_time still holds something that is not HH:MM`) && (await count(fresh, 'production_upgrade.skipped_rows', 'repaired_at is null')) === 1, '6c: repair puts the other five right, and says which row staff must correct first', half.text);
     check((await run(['compare'])).code === 1 && /1 skipped row\(s\) are not repaired yet/.test(said.at(-1)), '6c: until then the two sides do not count as equal', said.at(-1));
@@ -907,7 +907,7 @@ async function clashes() {
 
     // c3. A skipped row that is the same on both sides already still has to be looked at.
     await fresh.query("insert into production_upgrade.skipped_rows (lsn, table_name, row_id, does, approved_by) values ('0/1', 'users', $1, 'changed', 'AB')", [idOf('users', 3)]);
-    check((await run(['compare'])).code === 1 && /1 skipped row\(s\) are not repaired yet, so the two sides do not count as equal/.test(said.at(-1)) && !/^EQUAL/m.test(said.at(-1)), '6c: compare does not say EQUAL while a skipped row is open, although every row is the same', said.at(-1));
+    check((await run(['compare'])).code === 1 && /1 skipped row\(s\) are not repaired yet, so the two sides do not count as equal/.test(said.at(-1)) && !/\bmatch\b/.test(said.at(-1)), '6c: compare does not say match while a skipped row is open, although every row is the same', said.at(-1));
     await go(['repair']);
     await done('c. and once it was looked at');
 
@@ -920,7 +920,12 @@ async function clashes() {
     await answer(['add-column', 'clients.nickname']);
     await answer(['add-column', 'clients.visits']);
     check((await run(['add-column', 'clients.visits'])).code === 0 && /Nothing was changed/.test(said.at(-1)), '6d: a second run does no harm', said.at(-1));
-    await done('d. a new column, its default included');
+    await w.healthy();
+    const unlisted = await run(['compare']);
+    check((await compare(w)).equal && unlisted.code === 2 && /^could not compare: .*the old side has a column nobody has answered for: clients\.nickname, clients\.visits/m.test(unlisted.text) && !/row\(s\) (differ|are)/.test(unlisted.text), '6d: every value is the same, its default included, and compare still names the columns nobody has answered for', unlisted.text);
+    await old.query('alter table public.clients drop column nickname, drop column visits');
+    await fresh.query('alter table public.clients drop column nickname, drop column visits');
+    await done('d. a new column, and gone again');
 
     // e. A row deleted on the new side, then changed on the old one: Postgres passes over it.
     const lost = idOf('sessions', 12);
@@ -954,7 +959,7 @@ async function clashes() {
     // A copied column that is gone on the old side: the new one still holds what was in it.
     await old.query('create table public.kept_aside as select id, location from public.clients; alter table public.clients drop column location');
     const fewer = await run(['compare']);
-    check(fewer.code === 1 && /clients: the old side no longer has the column\(s\) location/.test(fewer.text) && !/^EQUAL/m.test(fewer.text), '6: with a copied column gone on the old side the two are not equal', fewer.text);
+    check(fewer.code === 2 && /^could not compare: .*the old side has no column clients\.location/m.test(fewer.text) && !/\bmatch\b/.test(fewer.text), '6: with a copied column gone on the old side nobody can say that they are the same', fewer.text);
     text = await say('a column that is gone', /MISSING on the old side: the column clients\.location/);
     check(/Answer: 11 /.test(text), '6: and status says so, with answer 11', text);
     await old.query('alter table public.clients add column location text; update public.clients c set location = k.location from public.kept_aside k where k.id = c.id; drop table public.kept_aside');
@@ -968,6 +973,7 @@ async function clashes() {
     await old.query('drop table public.gift_cards');
 
     // With a column production.json does not know, starting again is refused before anything is emptied.
+    for (const c of [fresh, old]) await c.query('alter table public.clients add column nickname text, add column visits integer');
     const grown = await run(['again', '--yes']);
     check(grown.code === 1 && /check\.js does not pass/.test(grown.text) && /clients\.nickname/.test(grown.text) && (await count(fresh, 'public.users')) > 0 && (await count(fresh, 'pg_subscription')) === 1, '6d: starting again is refused while production.json does not know the new columns, and nothing is taken away', grown.text);
     await old.query('alter table public.clients drop column nickname, drop column visits');
