@@ -628,6 +628,7 @@ class MeetLinkCreationQueue {
         const id = job.session?.id;
         const go = () => { clearTimeout(timer); if (id) this.wake.delete(id); this.queue.push(job); this.processQueue(); };
         const timer = setTimeout(go, this.retryDelay * job.retries);
+        go.timer = timer;
         if (id) this.wake.set(id, go);
       } else {
         // The emails wait for the link: this program sends them itself when that time is over, should
@@ -1314,5 +1315,6 @@ module.exports = {
   purchasedPackage,
   typeOfPaidSession,
   enqueueMeetLinkCreation,
-  startWork
+  startWork,
+  bookingQueue: meetLinkQueue // tests wait until it is empty (__tests__/support/workAtRest.cjs)
 };

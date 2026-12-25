@@ -67,6 +67,7 @@
   },
   "jest": {
     "testEnvironment": "node",
+    "setupFilesAfterEnv": ["<rootDir>/__tests__/support/workAtRest.cjs"],
     "coveragePathIgnorePatterns": [
       "/node_modules/",
       "/__tests__/"
