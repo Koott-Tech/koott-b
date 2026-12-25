@@ -96,12 +96,15 @@ function records(store, { now = Date.now, every = (ms, fn) => { const t = setInt
   }
   const save = (r) => store.put(`releases/${r.id}`, masked(r));
 
-  const imageName = (id) => `images/${id.replace(/[^0-9a-z]/gi, '-')}`;
-  const madeImage = ({ ref, id, commit }) => store.put(imageName(id), { ref, commit, at: new Date(now()).toISOString() });
+  const imageName = (ref, id) => `images/${`${id}-${ref}`.replace(/[^0-9a-z]/gi, '-')}`;
+  /** Only when it is not there: whoever may write one down cannot change what an earlier plan wrote. */
+  const madeImage = ({ ref, id, commit }) => store.create(imageName(ref, id), { ref, commit, at: new Date(now()).toISOString() });
   /** Whether this name and this fingerprint belong together, by an earlier build or a release. */
-  const knowsImage = async (ref, id) => (await store.get(imageName(id)))?.ref === ref
+  const knowsImage = async (ref, id) => (await store.get(imageName(ref, id)))?.ref === ref
     || (await history()).some((r) => Object.values(r.images || {}).some((i) => i.ref === ref && i.id === id));
-  return { lastTurn, unfinished, take, history, release, save, madeImage, knowsImage };
+  /** The same, for the records of staging: only what a person approved there and what ended good. */
+  const wasGood = async (ref, id) => (await history()).some((r) => r.state === 'good' && Object.values(r.images || {}).some((i) => i.ref === ref && i.id === id));
+  return { lastTurn, unfinished, take, history, wasGood, release, save, madeImage, knowsImage };
 }
 
 module.exports = { records, fileStore, mask, masked, Lost, Refused, BEAT_MS, ALIVE_MS };

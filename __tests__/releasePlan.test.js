@@ -126,6 +126,36 @@ describe('the plan', () => {
     expect(notes.unansweredForTheCopy([{ name: 'x', sql: 'alter table public.clients add column time_zone text;' }], { copied: ['clients'], answers: [{ differences: Object.keys(NEW_COLUMNS) }] })).toEqual([]);
   });
 
+  it('production takes the image that staging made, but only one of a release that ended good there', async () => {
+    const s = setUp();
+    s.api.commit({ 'README.md': 'x' });
+    const p = await s.ask();
+    s.w.target.build = async (app) => ({ ref: `koott-b:${app}`, id: `sha256:${app}-1`, made: false });
+    const images = { api: { ref: 'koott-b:api', id: 'sha256:api-1' }, site: { ref: 'koott-b:site', id: 'sha256:site-1' } };
+    const staging = new Map();
+    s.w.target.stagingStore = { list: async (folder) => [...staging.keys()].filter((k) => k.startsWith(`${folder}/`)).map((k) => k.slice(folder.length + 1)), get: async (n) => staging.get(n) ?? null };
+    const build = () => release.build({ ...s.w.ctx(), plan: p });
+    // What staging's plan wrote down before anybody approved proves nothing here.
+    staging.set('images/sha256-api-1-koott-b-api', { ref: 'koott-b:api' });
+    await expect(build()).rejects.toThrow(/no plan or release of ours/);
+    staging.set('releases/1', { kind: 'release', state: 'went back', images });
+    await expect(build()).rejects.toThrow(/no plan or release of ours/);
+    staging.set('releases/2', { kind: 'release', state: 'good', images: { ...images, api: { ...images.api, id: 'sha256:another' } } });
+    await expect(build()).rejects.toThrow(/koott-b:api is stored already/);
+    staging.set('releases/3', { kind: 'release', state: 'good', images });
+    expect((await build()).images.api.id).toBe('sha256:api-1');
+  });
+
+  it('what a plan wrote down about an image is never written over', async () => {
+    const { w } = setUp();
+    const { records } = w.ctx();
+    await records.madeImage({ ref: 'koott-b:a', id: 'sha256:1', commit: 'a' });
+    await records.madeImage({ ref: 'koott-b:a', id: 'sha256:1', commit: 'b' });
+    await records.madeImage({ ref: 'koott-b:c', id: 'sha256:1', commit: 'c' }); // the same content under two names
+    expect((await records.knowsImage('koott-b:a', 'sha256:1')) && (await records.knowsImage('koott-b:c', 'sha256:1'))).toBe(true);
+    expect(JSON.parse(w.files.get('images/sha256-1-koott-b-a')).commit).toBe('a');
+  });
+
   it('production takes only a pair that passed on staging, or a reason', async () => {
     const s = setUp();
     s.w.target.environment = 'production';

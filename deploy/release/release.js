@@ -290,11 +290,14 @@ function page(p) {
 // ── build, run, back, finish ─────────────────────────────────────────────────────
 async function build({ target, records, plan: p }) {
   const images = {};
+  // Both environments have one image store, and koott-b's image is the same in both: production finds
+  // the one that staging made. (The site's holds its addresses, so its name says for which it is.)
+  const known = async (ref, id) => (await records.knowsImage(ref, id)) || Boolean(target.stagingStore && await openRecords(target.stagingStore).wasGood(ref, id));
   for (const app of ['api', 'site']) {
     const { ref, id, made } = await target.build(app, p.commits[app], p.siteBuild);
     // The name alone proves nothing: whoever may store images could have put another one there.
     if (made) await records.madeImage({ ref, id, commit: p.commits[app] });
-    else if (!(await records.knowsImage(ref, id))) throw new Refused(`An image named ${ref} is stored already, and no plan or release of ours made it. Somebody has to look where it comes from, and remove it or take another commit.`);
+    else if (!(await known(ref, id))) throw new Refused(`An image named ${ref} is stored already, and no plan or release of ours made it. Somebody has to look where it comes from, and remove it or take another commit.`);
     images[app] = { ref, id, commit: p.commits[app] };
   }
   return { ...p, images };
