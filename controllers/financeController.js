@@ -2194,7 +2194,8 @@ const getCommissions = async (req, res) => {
       const packageRates = sheet.doctor_commission_packages || {};
       const amounts = sheet.commission_amounts && typeof sheet.commission_amounts === 'object'
         ? sheet.commission_amounts
-        : { individual: num(sheet.commission_amount_individual), package: num(sheet.commission_amount_package) };
+        // An empty column is left out: as 0 it would be saved again as an amount somebody typed.
+        : Object.fromEntries(['individual', 'package'].filter((k) => isSet(sheet[`commission_amount_${k}`])).map((k) => [k, num(sheet[`commission_amount_${k}`])]));
       const packages = packagePricesMap[psych.id] || [];
       const individualSessionPrice = num(psych.individual_session_price ?? individualPriceMap[psych.id]);
       const [FIRST, FOLLOWUP] = ['doctor_commission_first_session', 'doctor_commission_followup'];
@@ -2362,16 +2363,24 @@ const KOOTTS_AMOUNTS = ['commission_amounts', 'commission_amount_individual', 'c
  * A sheet that begins on another day starts empty (save_therapist_rates), so rates that were not sent
  * would be lost without a word. The package and couple rates, and Koott's amounts when none were sent,
  * are carried over. On the day of an existing sheet the function keeps them itself.
+ * When amounts were sent, an old column goes along only where the map beside it lacks that amount: the
+ * payout falls back to it, and finance's page could not show it. One it did show and that is not among
+ * the new amounts was emptied, so it goes.
  */
 async function keepUnsent(psychologistId, from, rates, sentAmounts) {
-  const missing = [...KEPT_ON_A_NEW_SHEET, ...(sentAmounts ? [] : KOOTTS_AMOUNTS)].filter((k) => !(k in rates));
+  const missing = [...KEPT_ON_A_NEW_SHEET, ...KOOTTS_AMOUNTS].filter((k) => !(k in rates));
   if (!missing.length) return;
   const { data, error } = await supabaseAdmin.from('doctor_commissions').select('*').eq('psychologist_id', psychologistId);
   if (error) throw error;
   if ((data || []).some((s) => String(s.effective_from || '').slice(0, 10) === from)) return;
   const [now] = (data || []).sort((a, b) => Number(b.is_active !== false) - Number(a.is_active !== false)
     || String(b.effective_from || '').localeCompare(String(a.effective_from || '')) || String(b.created_at || '').localeCompare(String(a.created_at || '')));
-  for (const k of missing) if (now?.[k] !== null && now?.[k] !== undefined) rates[k] = now[k];
+  const map = now?.commission_amounts;
+  const unseen = (k) => Boolean(map) && typeof map === 'object' && (map[k.replace('commission_amount_', '')] ?? null) === null;
+  for (const k of missing) {
+    if (sentAmounts && KOOTTS_AMOUNTS.includes(k) && !unseen(k)) continue;
+    if (now?.[k] !== null && now?.[k] !== undefined) rates[k] = now[k];
+  }
 }
 
 /**

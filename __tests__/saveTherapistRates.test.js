@@ -118,6 +118,51 @@ describe('the last field emptied, and what was not sent (5.8)', () => {
     expect([shown.doctor_commission_first_session, shown.doctor_commission_followup]).toEqual(want);
   });
 
+  // Koott's amounts can stand in a column beside a map that lacks them (rows of the old system). The
+  // payout falls back to the column, and finance's page cannot show it.
+  describe.each([['the same day', '2026-01-01'], ['a later day', '2027-03-01']])("Koott's amounts in the old columns: %s", (_d, effective_from) => {
+    const { sessionShare } = require('../utils/sessionCommission');
+    const pays = () => [{ session_type: 'Individual Session', price: 1500 }, { session_type: 'Package Session', session_count: 2, package_session_number: 1, price: 2800 }]
+      .map((s) => sessionShare(s, active()[0], null, { isFirstSession: true }).amount);
+    /** The page's own save (koott-f 4deb07a7): the amounts it was shown, without the emptied ones. */
+    const saveShown = async (emptied = []) => {
+      const shown = (await call(finance.getCommissions, { query: { listOnly: 'true' }, user })).body.data.commissions[0];
+      const commission_amounts = Object.fromEntries(Object.entries(shown.commission_amounts).filter(([k]) => !emptied.includes(k)));
+      expect((await save({ effective_from, commission_amounts, doctor_commission_first_session: null, doctor_commission_followup: null })).statusCode).toBe(200);
+      return shown.commission_amounts;
+    };
+    const stored = (row) => {
+      fake.reset();
+      fake.table('psychologists').push({ id: THERAPIST, first_name: 'Asha', last_name: 'Test', email: 'asha@example.test', individual_session_price: 1500 });
+      fake.table('doctor_commissions').push({ ...OLD, commission_amounts: null, doctor_commission_first_session: null, doctor_commission_followup: null, ...row });
+    };
+    test.each([
+      ['the package only in its column', { commission_amounts: { individual: 400 }, commission_amount_package: 700 }, { individual: 400 }, [1100, 1050]],
+      ['the single session only in its column', { commission_amounts: { package: 700 }, commission_amount_individual: 400 }, { package: 700 }, [1100, 1050]],
+      ['an empty map', { commission_amounts: {}, commission_amount_individual: 400, commission_amount_package: 700 }, {}, [1100, 1050]],
+      ['no map: the columns are shown', { commission_amount_individual: 400, commission_amount_package: 700 }, { individual: 400, package: 700 }, [1100, 1050]],
+      ['no map and an empty column: it is not shown as 0', { commission_amount_package: 700, commission_percentage: 20 }, { package: 700 }, [1500, 1050]],
+      ['a map that has 0 beside a column', { commission_amounts: { individual: 0, package: 700 }, commission_amount_individual: 400 }, { individual: 0, package: 700 }, [1500, 1050]],
+    ])('untouched, it pays the same: %s', async (_n, row, shows, want) => {
+      stored(row);
+      expect(pays()).toEqual(want);
+      const shown = await saveShown();
+      expect(pays()).toEqual(want);
+      expect(shown).toEqual(shows);
+      expect(active()[0].commission_amounts).toEqual(shows);
+    });
+    // On the sheet's own day save_therapist_rates (0084) keeps the column.
+    if (effective_from !== '2026-01-01') {
+      test.each([['in the map', { commission_amounts: { individual: 400, package: 700 } }], ['only in the columns', {}]])('one that was shown and emptied does not come back: %s', async (_n, row) => {
+        stored({ commission_amount_individual: 400, commission_amount_package: 700, ...row });
+        await saveShown(['individual']);
+        expect(active()[0]).toMatchObject({ commission_amounts: { package: 700 }, commission_amount_package: 700 });
+        expect(active()[0].commission_amount_individual ?? null).toBeNull();
+        expect(pays()).toEqual([1500, 1050]);
+      });
+    }
+  });
+
   test('when the sheet before cannot be read, nothing is saved', async () => {
     fake.failNext('doctor_commissions', 'select', { code: 'XX000', message: 'made up' });
     expect((await save(NEW)).statusCode).toBe(500);

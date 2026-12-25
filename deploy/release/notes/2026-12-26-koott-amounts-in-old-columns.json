@@ -1,0 +1,6 @@
+{
+  "story": "Saving a therapist's rates untouched changes no payout, also where Koott's amounts stand in the old columns (5.8)",
+  "why": "Koott's amounts stand in one map, and for old sheets also in two columns of their own. A payout uses a column where the map lacks that amount. A save on a later day made a new sheet without those columns, so the therapist was paid more from then on: with 700 for a package only in its column, the first session of a package of two at 2,800 paid 1,400 instead of 1,050. Such a column now goes along to the new sheet. An amount that Finance saw and emptied does not. An empty column is no longer shown as 0, because the page saved that 0 as if somebody had typed it. Sheets that were already saved without their column are not changed.",
+  "swap": "may run side by side",
+  "backIsSafe": true
+}
