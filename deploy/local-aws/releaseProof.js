@@ -25,6 +25,7 @@ const { Client } = require('pg');
 const stack = require('./stack');
 const standIns = require('./flowStandIns');
 const { ownRun } = require('./ownRun');
+const { records, fileStore } = require('../release/record');
 
 const ROOT = path.join(__dirname, '..', '..');
 const KOOTT_F = path.resolve(process.env.KOOTT_F || path.join(ROOT, '../koott-f'));
@@ -60,22 +61,19 @@ function commit(files, subject) {
 const note = (more) => ({ story: 'A made-up change', why: 'It is only for this proof.', swap: 'may run side by side', backIsSafe: true, ...more });
 
 /** An image for a commit, made from another one. release.js finds it by its name and does not build. */
-function derived(app, sha, from, { lines = [], files = {} } = {}) {
+async function derived(app, sha, from, { lines = [], files = {} } = {}) {
   const at = fs.mkdtempSync(path.join(folder, 'image-'));
   for (const [f, text] of Object.entries(files)) fs.writeFileSync(path.join(at, f), text);
   fs.writeFileSync(path.join(at, 'Dockerfile'), [`FROM ${from}`, `ENV GIT_COMMIT=${sha}`, `LABEL org.opencontainers.image.revision=${sha}`, ...lines, ''].join('\n'));
   const ref = `${name}/${app}:${sha.slice(0, 12)}`;
   images.add(ref);
   docker('build', '--quiet', '--tag', ref, at);
-  ours(ref, sha);
+  await ours(ref, sha);
   return ref;
 }
 /** Writes down an image that this proof made, as `build` does: else release.js refuses one it finds. */
-function ours(ref, sha) {
-  const id = docker('image', 'inspect', '--format', '{{.Id}}', ref);
-  const at = path.join(folder, 'records', 'images');
-  fs.mkdirSync(at, { recursive: true });
-  fs.writeFileSync(path.join(at, `${id.replace(':', '-')}.json`), JSON.stringify({ ref, commit: sha }));
+async function ours(ref, sha) {
+  await records(fileStore(path.join(folder, 'records'))).madeImage({ ref, id: docker('image', 'inspect', '--format', '{{.Id}}', ref), commit: sha });
 }
 const standInSite = (sha, is = '') => derived('site', sha, apiImage, { files: { 'site.cjs': fs.readFileSync(path.join(__dirname, 'releaseSite.cjs'), 'utf8') }, lines: ['COPY site.cjs /app/site.cjs', `ENV SITE_IS=${is}`, 'CMD ["node", "site.cjs"]'] });
 let apiImage;
@@ -277,13 +275,13 @@ async function prepare() {
   images.add(apiImage);
   console.log('     building koott-b ...');
   docker('build', '--quiet', '--tag', apiImage, '--build-arg', `GIT_COMMIT=${first}`, apiRepo);
-  ours(apiImage, first);
+  await ours(apiImage, first);
 
   // api.razorpay.com and Google are this Mac's stand-ins, by their real names.
   const pass = `const net=require('net');for(const [from,to] of [[443,${ports.outside}],[8080,${ports.nearby}]])net.createServer((a)=>{const b=net.connect(to,'host.docker.internal');const end=()=>{a.destroy();b.destroy();};a.on('error',end).on('close',end).pipe(b);b.on('error',end).on('close',end).pipe(a);}).listen(from,'0.0.0.0');`;
   docker('run', '--detach', '--name', `${name}-outside`, '--network', network, '--network-alias', 'outside', ...standIns.OUTSIDE_HOSTS.flatMap((h) => ['--network-alias', h]), '--init', '--read-only', '--memory', '128m', apiImage, 'node', '-e', pass);
   listen();
-  standInSite(siteCommits[10]);
+  await standInSite(siteCommits[10]);
   const r = await release(first, siteCommits[10]);
   check(r.code === 0 && same(await now(), seven(first, siteCommits[10], first)), `the first release of all: exit ${r.code} after ${r.seconds} s`, r.text.slice(-1500));
   if (r.code !== 0) throw new Error('nothing more can be proven');
@@ -303,7 +301,7 @@ const parts = {
     const api = withChange({ swap: 'stop old first' });
     const real = process.env.REAL_SITE;
     const site = real ? JSON.parse(docker('image', 'inspect', '--format', '{{json .Config.Labels}}', real))['org.opencontainers.image.revision'] : siteCommits[9];
-    if (real) { const ref = `${name}/site:${site.slice(0, 12)}`; images.add(ref); docker('tag', real, ref); ours(ref, site); } else standInSite(site);
+    if (real) { const ref = `${name}/site:${site.slice(0, 12)}`; images.add(ref); docker('tag', real, ref); await ours(ref, site); } else await standInSite(site);
     const r = await release(api, site);
     console.log(r.page.replace(/^/gm, '     > '));
     const done = record();
@@ -334,9 +332,9 @@ const parts = {
     ];
     for (const [i, [what, how, why]] of cases.entries()) {
       const api = commit({}, what);
-      derived('api', api, apiImage, how.site ? {} : how);
+      await derived('api', api, apiImage, how.site ? {} : how);
       const site = siteCommits[9 - i];
-      standInSite(site, how.site ? 'broken' : '');
+      await standInSite(site, how.site ? 'broken' : '');
       const r = await release(api, site);
       const done = record();
       check(r.code === 2 && /^Went back: /m.test(r.text) && why.test(done.reason), `${what}: exit ${r.code}, "${done.reason}"`, r.text.slice(-1500));
@@ -345,11 +343,11 @@ const parts = {
 
     // A release that is not safe to go back over stops, and the corrected one fails at its database change.
     const unsafe = commit({ [`${NOTES}/2026-12-26-proof.json`]: note({ swap: 'stop old first', backIsSafe: false, backWhy: 'It could send a refund twice.', decides: 'the founder' }) }, 'not safe to go back over');
-    derived('api', unsafe, apiImage, { files: { 'fall.cjs': "if (process.argv[1].endsWith('server.js')) process.exit(1);\n" }, lines: ['COPY fall.cjs /app/fall.cjs', 'CMD ["node", "-r", "/app/fall.cjs", "server.js"]'] });
-    standInSite(siteCommits[5]);
+    await derived('api', unsafe, apiImage, { files: { 'fall.cjs': "if (process.argv[1].endsWith('server.js')) process.exit(1);\n" }, lines: ['COPY fall.cjs /app/fall.cjs', 'CMD ["node", "-r", "/app/fall.cjs", "server.js"]'] });
+    await standInSite(siteCommits[5]);
     const sql = "do $$ begin raise exception 'employee number 4711 is there twice'; end $$;\n";
     const corrected = commit({ [`supabase/migrations/${MIGRATION}.sql`]: sql, [`${NOTES}/2026-12-27-proof.json`]: note({ migrations: [MIGRATION] }) }, 'corrected, and its database change fails');
-    derived('api', corrected, apiImage, { files: { m: sql }, lines: [`COPY m /app/supabase/migrations/${MIGRATION}.sql`] });
+    await derived('api', corrected, apiImage, { files: { m: sql }, lines: [`COPY m /app/supabase/migrations/${MIGRATION}.sql`] });
     const paused = async () => { const [api, site, jobs] = await now(); return api === null && jobs === null && site !== null; };
     const stopped = await release(unsafe, siteCommits[5]);
     check(stopped.code === 3 && await paused(), `a release that is not safe to go back over: exit ${stopped.code}, bookings are paused`, stopped.text.slice(-1500));
@@ -368,8 +366,8 @@ const parts = {
   async back({ client, world, settings, first }) {
     await bookings({ world, client, settings });
     const second = withChange();
-    derived('api', second, apiImage, { files: { m: fs.readFileSync(path.join(apiRepo, `supabase/migrations/${MIGRATION}.sql`), 'utf8') }, lines: [`COPY m /app/supabase/migrations/${MIGRATION}.sql`] });
-    standInSite(siteCommits[9]);
+    await derived('api', second, apiImage, { files: { m: fs.readFileSync(path.join(apiRepo, `supabase/migrations/${MIGRATION}.sql`), 'utf8') }, lines: [`COPY m /app/supabase/migrations/${MIGRATION}.sql`] });
+    await standInSite(siteCommits[9]);
     const r = await release(second, siteCommits[9]);
     check(r.code === 0, `a second release: exit ${r.code} after ${r.seconds} s`, r.text.slice(-1500));
     const looked = await call('back');
@@ -380,8 +378,8 @@ const parts = {
     check(rows[0].n === 1, 'the database change stays');
 
     const unsafe = commit({ [`${NOTES}/2026-12-26-proof.json`]: note({ swap: 'stop old first', backIsSafe: false, backWhy: 'It could send a refund twice.', decides: 'the founder' }) }, 'not safe to go back over');
-    derived('api', unsafe, apiImage, { files: { 'fall.cjs': "if (process.argv[1].endsWith('server.js')) process.exit(1);\n" }, lines: ['COPY fall.cjs /app/fall.cjs', 'CMD ["node", "-r", "/app/fall.cjs", "server.js"]'] });
-    standInSite(siteCommits[8]);
+    await derived('api', unsafe, apiImage, { files: { 'fall.cjs': "if (process.argv[1].endsWith('server.js')) process.exit(1);\n" }, lines: ['COPY fall.cjs /app/fall.cjs', 'CMD ["node", "-r", "/app/fall.cjs", "server.js"]'] });
+    await standInSite(siteCommits[8]);
     const stopped = await release(unsafe, siteCommits[8]);
     const after = await now();
     check(stopped.code === 3 && /BOOKINGS ARE PAUSED/.test(stopped.text) && /the founder decides/.test(stopped.text) && after[0] === null && after[2] === null && after[1] !== null, `where going back is not safe: exit ${stopped.code}, no API, no jobs, the site can be read`, [after, stopped.text.slice(-1500)]);
@@ -397,8 +395,8 @@ const parts = {
     /** Runs a good release and kills the whole program, its docker commands too, once `when` holds. */
     const killWhen = async (i, when) => {
       const api = commit({}, `version ${i}`);
-      derived('api', api, apiImage);
-      standInSite(siteCommits[i]);
+      await derived('api', api, apiImage);
+      await standInSite(siteCommits[i]);
       await planAndBuild(api, siteCommits[i]);
       const p = command(['run', '--plan', planFile, '--approved-by', 'a-made-up-name']);
       while (!when() && p.code === undefined) await sleep(20);
