@@ -30,7 +30,7 @@
 const { execFile, spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
-const { ownLayers, badFiles, missingFiles, secretsIn, patternsIn } = require('./contents');
+const { ownLayers, badFiles, missingFiles, notYet, secretsIn, patternsIn } = require('./contents');
 const { PREFIX, LABEL, newRun, isGone, folderOf, runsWithFolder } = require('./run');
 
 const [, , IMAGE, ONLY] = process.argv;
@@ -180,6 +180,7 @@ async function contents() {
     check(`${Layers.length} layers, ${files} files: none that should not be there`, !bad.length, bad.slice(0, 10).join(', '));
     const missing = missingFiles(names);
     check('every command of a release and of switch night is there (commands.js)', !missing.length, missing.join(', '));
+    notYet(names).forEach((f) => console.log(`NOTE  not in the image yet: ${f}`));
     check(`no secret in the ${scanned} files this Dockerfile adds`, !found.length, found.slice(0, 10).join(', '));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

@@ -1,0 +1,6 @@
+# Files of koott.in at Wix that no page, backup or code of ours names (story 8.3). Read by
+# scripts/wix-backup/import-files.js. Found on the live pages on 23 December 2026 (story 8.2).
+# Voice introductions:
+https://static.wixstatic.com/mp3/624142_c47ca6bbda8b4298b5ad7dd742a2ce08.mp3  Nikita Elizabeth Roy
+https://static.wixstatic.com/mp3/624142_724a1993fbe143c48ba01802aefd893e.mp3  Sreelakshmi N
+https://static.wixstatic.com/mp3/624142_3c60487b56634f3b93db7807945eb071.mp3  Swathi TO

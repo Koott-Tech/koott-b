@@ -33,6 +33,7 @@ const crypto = require('crypto');
 const { get, pool } = require('./fetch');
 const P = require('./parse');
 const { imagesIn } = require('./richContent');
+const { isLibrary } = require('./library');
 
 const SITE = 'https://www.koott.in';
 const CAPTURED_ON = '2026-12-10';
@@ -298,7 +299,7 @@ async function main() {
   const manifest = [];
   const imageFailed = [];
   if (!has('--no-images')) {
-    const list2 = [...images.values()].sort(sortBy('src'));
+    const list2 = [...images.values()].filter((e) => !isLibrary(e.uri)).sort(sortBy('src'));
     await pool(list2, async (e) => {
       const file = fileFor(e.src, e.uri);
       const dest = path.join(imageDir, file);

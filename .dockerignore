@@ -63,6 +63,27 @@
 !scripts/production-upgrade/upgrade.sql
 !scripts/shown-therapists.js
 !data/live-therapists-2026-12-09.json
+# The load of the live site's content (story 8.3); the files themselves go to the store from outside
+!data/wix-backup-2026-12-10/categories.json
+!data/wix-backup-2026-12-10/events.json
+!data/wix-backup-2026-12-10/images.json
+!data/wix-backup-2026-12-10/jobs.json
+!data/wix-backup-2026-12-10/members.json
+!data/wix-backup-2026-12-10/posts.json
+!data/wix-files.json
+!data/wix-library-pictures.json
+!scripts/footer/footerData.js
+!scripts/live-therapists/load.js
+!scripts/live-therapists/parse.js
+!scripts/seedLiveVoiceIntros.js
+!scripts/wix-backup/addresses.js
+!scripts/wix-backup/fetch.js
+!scripts/wix-backup/html.js
+!scripts/wix-backup/library.js
+!scripts/wix-backup/load.js
+!scripts/wix-backup/new-load.js
+!scripts/wix-backup/richContent.js
+!scripts/wix-backup/target.js
 !supabase/migrations/*.sql
 
 # Out again, wherever they are

@@ -6,8 +6,8 @@
 const { spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
-const { ownLayers, badFiles, missingFiles, secretsIn } = require('../scripts/image-check/contents');
-const { IN_IMAGE } = require('../scripts/image-check/commands');
+const { ownLayers, badFiles, missingFiles, notYet, secretsIn } = require('../scripts/image-check/contents');
+const { IN_IMAGE, NOT_YET } = require('../scripts/image-check/commands');
 const { ROOT, REQUIRED_OK, runtimeFiles } = require('./support/envTestKit.cjs');
 
 describe('files', () => {
@@ -22,6 +22,15 @@ describe('files', () => {
     expect(badFiles(names, true)).toEqual([]);
     expect(missingFiles(names)).toEqual([]);
     expect(missingFiles(names.filter((f) => !f.endsWith('setListingWebhook.js')))).toEqual(['scripts/setListingWebhook.js']);
+  });
+
+  it('one that is made later is told as missing, and is no fault either way', () => {
+    const made = { 'data/x.json': 'some command makes it' };
+    expect([notYet([], made), notYet(['app/data/x.json'], made)]).toEqual([['data/x.json: some command makes it'], []]);
+    // The list of our own files (story 8.3): demanded once it is here, told until then.
+    const here = fs.existsSync(path.join(ROOT, 'data/wix-files.json'));
+    expect([IN_IMAGE.includes('data/wix-files.json'), 'data/wix-files.json' in NOT_YET]).toEqual([here, !here]);
+    expect(badFiles(['app/data/wix-files.json'], true)).toEqual([]);
   });
 
   it('a file deleted by a later layer is named, not passed over', () => {

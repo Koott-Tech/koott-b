@@ -6,7 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const { IN_IMAGE, LEFT_OUT } = require('../scripts/image-check/commands');
+const { IN_IMAGE, NOT_YET, LEFT_OUT } = require('../scripts/image-check/commands');
 
 const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
 const rules = read('.dockerignore').split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
@@ -24,7 +24,7 @@ it('.dockerignore leaves everything out first, then names what goes in', () => {
   // Everything but the code folders, name by name: nothing more, and nothing koott-b reads is left out.
   expect(allowed.filter((r) => !r.endsWith('/**/*.js')).sort()).toEqual([
     'assets/Certificate.png', 'assets/GreatVibes-Regular.ttf', 'assets/kalyana-couple-comparison-template.pdf', 'assets/koott-letterhead*.pdf', 'package-lock.json', 'package.json',
-    'server.js', 'supabase/migrations/*.sql', 'templates/*.pdf', 'worker.js', ...IN_IMAGE,
+    'server.js', 'supabase/migrations/*.sql', 'templates/*.pdf', 'worker.js', ...IN_IMAGE, ...Object.keys(NOT_YET),
   ].sort());
   expect(rules.slice(rules.findLastIndex((r) => r.startsWith('!')) + 1)).toEqual(['**/__tests__', '**/*.test.js', '**/*.spec.js', '**/.*']);
 });

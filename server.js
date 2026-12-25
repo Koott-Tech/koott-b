@@ -102,6 +102,8 @@ const requestIdMiddleware = require('./middleware/requestId');
 app.use(requestIdMiddleware);
 // Every failure body leaves as { success: false, message, code } (utils/envelope.js, AD-10).
 app.use(envelopeMiddleware);
+// Stored addresses of files at Supabase go out as addresses of our own (story 8.3)
+app.use(require('./utils/imageUrlConverter').answersWithOwnAddresses);
 // With SITE_ADDRESSES: which address the request belongs to, or its refusal, before CORS, cookies
 // and bodies (utils/sites.js, parallel AWS story 8.1). Without it nothing happens here.
 const { ownPairsOnly, allowedOrigins } = require('./utils/sites');

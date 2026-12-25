@@ -14,8 +14,8 @@
  *
  * For each file: upload it to the public `therapist-voice` bucket as live/<slug>.<ext> (upsert:
  * the same object each time) and set psychologists.voice_intro_url to its address on the site,
- * matched by slug. A row that names the same file by its file store gets that address too. A row whose voice_intro_url is already set to something else (a staff upload)
- * is left alone unless --force (which also uploads the files again). A second run changes nothing.
+ * matched by slug. A row that names the same file by its file store gets that address too. A row whose
+ * voice_intro_url is already set to something else (a staff upload) is left alone unless --force (which also uploads the files again). A second run changes nothing.
  *
  * Not seeded: the 10-second clip "Could you check the profile.aac" that the Team1 collection
  * gives both Midhun Ramesh and Madhuri Anil Pawar: one file on two people, named like a message,
@@ -28,7 +28,7 @@
  *   node scripts/seedLiveVoiceIntros.js --dry-run  print what would change, write nothing
  *   node scripts/seedLiveVoiceIntros.js --force    also replace a voice_intro_url set to another link
  */
-require('dotenv').config({ quiet: true });
+if (require.main === module) require('dotenv').config({ quiet: true }); // the list below is read by others too
 const fs = require('fs');
 const path = require('path');
 const { productionRefusal } = require('./footer/footerData');
@@ -52,7 +52,15 @@ const INTROS = [
   { slug: 'jerin-abraham-k', file: 'jerin-abraham-k.mp3', source: 'Jerin Abraham K — 624142_f51737c5b70d49a084adf799087767ef.mp3 "Jerin Audio.mp3"' },
   { slug: 'pameela-ajithkumar', file: 'pameela-ajithkumar.mp3', source: 'Pameela Ajithkumar — 624142_7681bc287aaa4b4eb9a4cd10c6d66623.mp3 "Pameela (1).mp3"' },
   { slug: 'soumyata-pc', file: 'soumyata-pc.mp3', source: 'Soumyata PC — 624142_3fffa286d6c2459caa404a9438663079.mp3 "Soumyta.mp3"' },
+  // Played by koott.in's pages, found on 23 December (story 8.2). Not in this folder: they come with the
+  // other Wix files (data/wix-more-files.txt; scripts/wix-backup/import-files.js fetch, into data/wix-files/).
+  { slug: 'nikita-elizabeth-roy', wix: '624142_c47ca6bbda8b4298b5ad7dd742a2ce08.mp3', source: 'Nikita Elizabeth Roy' },
+  { slug: 'sreelakshmi-n', wix: '624142_724a1993fbe143c48ba01802aefd893e.mp3', source: 'Sreelakshmi N' },
+  { slug: 'swathi-t-o', wix: '624142_3c60487b56634f3b93db7807945eb071.mp3', source: 'Swathi TO' },
 ];
+/** Where an intro's file is on this machine, and the name it has in the bucket. */
+const fileOf = (intro) => (intro.wix ? path.join(DIR, '..', 'wix-files', intro.wix) : path.join(DIR, intro.file));
+const objectPathOf = (intro) => `${OBJECT_PREFIX}${intro.slug}${path.extname(intro.wix || intro.file)}`;
 
 async function main() {
   const argv = process.argv.slice(2);
@@ -78,12 +86,13 @@ async function main() {
     const row = bySlug.get(intro.slug);
     const label = intro.slug.padEnd(20);
     if (!row) { process.stdout.write(`  ${label} no therapist with this slug, skipped\n`); continue; }
-    const ext = path.extname(intro.file);
-    const mime = MIME[ext];
-    const buf = fs.readFileSync(path.join(DIR, intro.file));
-    if (!mime || !audioMatches(mime, buf)) throw new Error(`${intro.file} is not ${mime || 'a known audio type'}`);
-    if (buf.length > MAX_AUDIO_BYTES) throw new Error(`${intro.file} is over the bucket's size limit`);
-    const objectPath = `${OBJECT_PREFIX}${intro.slug}${ext}`;
+    const file = fileOf(intro);
+    if (intro.wix && !fs.existsSync(file)) { process.stdout.write(`  ${label} not fetched from Wix yet (scripts/wix-backup/import-files.js fetch)\n`); continue; }
+    const mime = MIME[path.extname(file)];
+    const buf = fs.readFileSync(file);
+    if (!mime || !audioMatches(mime, buf)) throw new Error(`${path.basename(file)} is not ${mime || 'a known audio type'}`);
+    if (buf.length > MAX_AUDIO_BYTES) throw new Error(`${path.basename(file)} is over the bucket's size limit`);
+    const objectPath = objectPathOf(intro);
     const url = storage.proxyPath(VOICE_BUCKET, objectPath);
 
     const current = typeof row.voice_intro_url === 'string' ? row.voice_intro_url.trim() : '';
@@ -110,4 +119,4 @@ if (require.main === module) {
   main().catch((e) => { process.stderr.write(`${e.message || e}\n`); process.exit(1); });
 }
 
-module.exports = { INTROS };
+module.exports = { INTROS, fileOf, objectPathOf };

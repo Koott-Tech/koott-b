@@ -78,6 +78,7 @@ const crypto = require('crypto');
 const { isDeepStrictEqual } = require('util');
 const { get, pool, PAGE_HOSTS } = require('./fetch');
 const { squash, textOf, canonicalOf } = require('./html');
+const { isLibrary } = require('./library');
 const { wixImageUrl, mediaId } = require('./richContent');
 const {
   kindOf, norm, fileFor, PARSERS, picturesOf, morePagesOf, feedPostsOf, categoryRecord, newestFirst,
@@ -485,6 +486,7 @@ async function refresh({ targets, outDir, therapistsFile, on, letGo = new Map(),
   const manifest = new Map(imagesDoc.items.map((m) => [m.file, m]));
   const wanted = new Map();
   got.filter((g) => !failed.has(norm(g.url))).sort(sortBy('url')).forEach(({ kind, url, rec }) => picturesFor(kind, rec).forEach((r) => {
+    if (isLibrary(r.uri)) return; // library.js: never fetched
     if (!wanted.has(r.file)) wanted.set(r.file, { file: r.file, src: r.src, uri: r.uri, used_by: new Set() });
     wanted.get(r.file).used_by.add(url);
   }));

@@ -69,7 +69,8 @@ const isDemo = (r) => /@demo\.koott\.invalid$/i.test(r.email || '');
 /**
  * @param profiles  bundle therapists ({ slug, name })
  * @param rows      psychologists rows ({ id, first_name, last_name, email, slug })
- * @returns [{ slug, person, row, how }]  row null when nothing fits; how: 'slug' | 'name' | 'prefix' | null
+ * @returns [{ slug, person, row, how, several }]  row null when nothing fits; how: 'slug' | 'name' | 'prefix' | null;
+ *   several: the rows that fit equally well, so that none was taken
  */
 function matchProfiles(profiles, rows, reference = REFERENCE) {
   const pool = (rows || []).filter((r) => !isDemo(r));
@@ -87,11 +88,12 @@ function matchProfiles(profiles, rows, reference = REFERENCE) {
     if (!want) return;
     const free = pool.filter((r) => !taken.has(r.id) && !r.slug);
     const same = free.filter((r) => keyOf(rowName(r)) === want);
+    if (same.length > 1) m.several = same;
     let hit = same.length === 1 ? same[0] : null;
     let how = hit ? 'name' : null;
     if (!hit && !same.length) {
       const pre = free.filter((r) => { const k = keyOf(rowName(r)); return k && (k.startsWith(want) || want.startsWith(k)); });
-      if (pre.length === 1) { [hit] = pre; how = 'prefix'; }
+      if (pre.length === 1) { [hit] = pre; how = 'prefix'; } else if (pre.length) m.several = pre;
     }
     if (hit) { m.row = hit; m.how = how; taken.add(hit.id); }
   });

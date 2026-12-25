@@ -43,6 +43,7 @@ const fs = require('fs');
 const path = require('path');
 const { blocksToHtml, blocksToMarkdown, imagesIn } = require('./richContent');
 const { squash } = require('./html');
+const { isLibrary, withoutLibrary } = require('./library');
 
 const DEFAULT_DIR = path.join(__dirname, '..', '..', 'data', 'wix-backup-2026-12-10');
 const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
@@ -120,56 +121,60 @@ function resolveTarget(argv = process.argv, env = process.env) {
 /** The URL the API serves a bundle image at. */
 const imageUrl = (file) => (file ? `/api/images/${BUCKET}/${PREFIX}/${file}` : null);
 const srcFor = (b) => imageUrl(b.file);
+const own = (image) => imageUrl(image?.file);
 const tidy = (s) => (s == null ? null : squash(s) || null);
 
-/** Blocks with each image's src pointing at the local copy (and the Wix URL kept as source_url). */
-function localBlocks(blocks) {
+/**
+ * Blocks with each image's src pointing at our copy. With the copies of this loader the Wix URL is kept
+ * as source_url; with `at` (the list of story 8.3, new-load.js) no Wix address stays.
+ */
+function localBlocks(blocks, at = null) {
   const fix = (bs) => (bs || []).map((b) => {
-    if (b.type === 'image') return { ...b, src: imageUrl(b.file), source_url: b.src };
+    if (b.type === 'image') return at ? { ...b, src: at(b) } : { ...b, src: imageUrl(b.file), source_url: b.src };
     if (b.type === 'list') return { ...b, items: b.items.map((it) => (it.blocks ? { ...it, blocks: fix(it.blocks) } : it)) };
     return b;
   });
   return fix(blocks);
 }
 
-function authorRow(m) {
+function authorRow(m, at = own) {
   return {
     slug: m.slug,
     wix_member_id: m.wix_member_id || null,
     name: m.name,
     title: m.title || null,
     bio: m.about || null,
-    avatar_url: imageUrl(m.avatar?.file),
+    avatar_url: at(m.avatar),
     source_url: `${SITE}${m.url}`,
   };
 }
 
-function categoryRow(c) {
+function categoryRow(c, at = own) {
   return {
     slug: c.slug,
     label: c.label,
     description: c.description || null,
     display_position: Number.isInteger(c.display_position) ? c.display_position : null,
     wix_id: c.wix_id || null,
-    cover_image_url: imageUrl(c.cover?.file),
+    cover_image_url: at(c.cover),
     seo_title: tidy(c.seo?.title),
     seo_description: tidy(c.seo?.description),
     source_url: `${SITE}${c.url}`,
   };
 }
 
-function postRow(p, authorSlugs) {
-  const blocks = localBlocks(p.blocks);
+function postRow(p, authorSlugs, at = null) {
+  const blocks = localBlocks(p.blocks, at);
   return {
     slug: p.slug,
     // Left out when the backup has none, so a load never empties one.
     ...(p.wix_post_id && { wix_post_id: p.wix_post_id }),
     title: p.title,
     excerpt: tidy(p.excerpt),
-    content: blocksToHtml(p.blocks, srcFor),
+    content: blocksToHtml(p.blocks, at || srcFor),
     structured_content: blocks,
     content_images: imagesIn(blocks).map((b) => b.src).filter(Boolean),
-    featured_image_url: imageUrl(p.cover?.file),
+    featured_image_url: (at || own)(p.cover),
     author_name: p.author?.name || null,
     author_slug: p.author?.slug && authorSlugs.has(p.author.slug) ? p.author.slug : null,
     status: 'published',
@@ -186,7 +191,7 @@ function postRow(p, authorSlugs) {
   };
 }
 
-function eventRow(e) {
+function eventRow(e, at = null) {
   return {
     slug: e.slug,
     title: e.title,
@@ -209,21 +214,21 @@ function eventRow(e) {
       attendance_mode: e.attendance_mode,
       event_status: e.event_status,
       registration: e.registration,
-      image_url: imageUrl(e.image?.file),
+      image_url: (at || own)(e.image),
       image: e.image ? { width: e.image.width, height: e.image.height, alt: e.image.alt || '' } : null,
-      blocks: localBlocks(e.blocks),
-      html: blocksToHtml(e.blocks, srcFor),
+      blocks: localBlocks(e.blocks, at),
+      html: blocksToHtml(e.blocks, at || srcFor),
       source_url: `${SITE}${e.url}`,
     },
   };
 }
 
-function jobRow(j) {
-  const sections = j.sections.map((s) => ({ heading: s.heading, blocks: localBlocks(s.blocks) }));
+function jobRow(j, at = null) {
+  const sections = j.sections.map((s) => ({ heading: s.heading, blocks: localBlocks(s.blocks, at) }));
   return {
     slug: j.slug,
     title: j.title,
-    description: j.sections.map((s) => `## ${s.heading}\n\n${blocksToMarkdown(s.blocks, srcFor)}`).join('\n\n'),
+    description: j.sections.map((s) => `## ${s.heading}\n\n${blocksToMarkdown(s.blocks, at || srcFor)}`).join('\n\n'),
     location: j.location || null,
     employment_type: j.job_type || null,
     status: 'open',
@@ -246,17 +251,22 @@ function readBundle(dir) {
   };
 }
 
-/** Every row the bundle gives, per table. Pure. */
-function plan(bundle) {
-  const authors = bundle.members.map(authorRow);
+/**
+ * Every row the bundle gives, per table. Pure. `at(image)` says where our copy of an image is; left out,
+ * it is the one this loader uploads. `library(name)` says what becomes of a picture of Wix's own library
+ * (library.js): it goes, unless the caller has a replacement.
+ */
+function plan(given, at, library) {
+  const bundle = withoutLibrary(given, library);
+  const authors = bundle.members.map((m) => authorRow(m, at));
   const authorSlugs = new Set(authors.map((a) => a.slug));
   return {
     authors,
-    categories: bundle.categories.map(categoryRow),
-    posts: bundle.posts.map((p) => postRow(p, authorSlugs)),
+    categories: bundle.categories.map((c) => categoryRow(c, at)),
+    posts: bundle.posts.map((p) => postRow(p, authorSlugs, at)),
     links: bundle.posts.map((p) => ({ post: p.slug, categories: (p.categories || []).map((c) => c.slug) })),
-    events: bundle.events.map(eventRow),
-    jobs: bundle.jobs.map(jobRow),
+    events: bundle.events.map((e) => eventRow(e, at)),
+    jobs: bundle.jobs.map((j) => jobRow(j, at)),
   };
 }
 
@@ -270,6 +280,9 @@ const JSONB = {
 };
 const TIMESTAMPS = new Set(['published_at', 'created_at', 'modified_at', 'starts_at', 'ends_at']);
 
+/** Of these only the keys we give are set. The database does it, so that every other value stays to the last digit. */
+const OTHERS_KEYS_STAY = { event_pages: 'content', careers: 'content' };
+
 /** Upsert on slug; writes only when a value differs. -> 'inserted' | 'updated' | 'unchanged' */
 async function upsert(client, table, row) {
   const cols = Object.keys(row);
@@ -277,21 +290,21 @@ async function upsert(client, table, row) {
   const val = (c) => (jsonb.has(c) ? JSON.stringify(row[c]) : row[c]);
   const cast = (c, i) => `$${i + 1}${jsonb.has(c) ? '::jsonb' : TIMESTAMPS.has(c) ? '::timestamptz' : ''}`;
   const sets = cols.filter((c) => c !== 'slug');
+  const to = (c) => (c === OTHERS_KEYS_STAY[table] ? `coalesce(nullif(${table}."${c}", 'null'), '{}') || excluded."${c}"` : `excluded."${c}"`);
   const sql = `insert into public.${table} (${cols.map((c) => `"${c}"`).join(', ')})
     values (${cols.map(cast).join(', ')})
-    on conflict (slug) do update set ${sets.map((c) => `"${c}" = excluded."${c}"`).join(', ')}
-    where (${sets.map((c) => `${table}."${c}"`).join(', ')}) is distinct from (${sets.map((c) => `excluded."${c}"`).join(', ')})
+    on conflict (slug) do update set ${sets.map((c) => `"${c}" = ${to(c)}`).join(', ')}
+    where (${sets.map((c) => `${table}."${c}"`).join(', ')}) is distinct from (${sets.map(to).join(', ')})
     returning id, (xmax = 0) as inserted`;
-  const { rows } = await client.query(sql, cols.map(val));
+  const { rows } = await client.query(sql, cols.map(val)).catch((e) => { throw new Error(`${table} "${row.slug}": ${e.message}${e.detail ? ` (${e.detail})` : ''}`, { cause: e }); });
   if (!rows.length) return 'unchanged';
   return rows[0].inserted ? 'inserted' : 'updated';
 }
 
-/** content jsonb of event_pages / careers: keep keys others wrote, set ours. */
-async function withContent(client, table, slug, key, value, extra = {}) {
-  const { rows } = await client.query(`select content from public.${table} where slug = $1`, [slug]);
-  const content = { ...(rows[0]?.content || {}), ...extra, [key]: value };
-  return content;
+/** Our keys can only be set in an object: a content that is a text, a number or a list stops the load. */
+async function contentsAreObjects(client, table, slugs) {
+  const { rows } = await client.query(`select slug, jsonb_typeof(content) as is from public.${table} where slug = any($1) and jsonb_typeof(content) not in ('object', 'null') order by slug`, [slugs]);
+  if (rows.length) throw new Error(`the column content holds no object, so nothing can be added to it: ${rows.map((r) => `${table} "${r.slug}" (${r.is})`).join(', ')}`);
 }
 
 async function connect(target) {
@@ -341,6 +354,45 @@ async function uploadImages(target, dir, images, dry) {
   return { already: there.size, uploaded, missingLocal };
 }
 
+/**
+ * Every row of the plan, in the transaction that is open. `count(table, how)` hears of each row.
+ * A row with the same address (slug) is replaced in place and keeps its id; every other row stays.
+ */
+async function writeRows(client, rows, count, out) {
+  for (const a of rows.authors) count('blog_authors', await upsert(client, 'blog_authors', a));
+  for (const c of rows.categories) count('blog_categories', await upsert(client, 'blog_categories', c));
+  for (const p of rows.posts) count('blogs', await upsert(client, 'blogs', p));
+
+  // post <-> category: exactly the live links for the posts in the bundle
+  const { rows: ids } = await client.query('select id, slug from public.blogs where slug = any($1)', [rows.posts.map((p) => p.slug)]);
+  const { rows: cats } = await client.query('select id, slug from public.blog_categories where slug = any($1)', [rows.categories.map((c) => c.slug)]);
+  const postId = new Map(ids.map((r) => [r.slug, r.id]));
+  const catId = new Map(cats.map((r) => [r.slug, r.id]));
+  let added = 0; let removed = 0;
+  for (const l of rows.links) {
+    const bid = postId.get(l.post);
+    const want = l.categories.map((s, i) => ({ id: catId.get(s), position: i })).filter((x) => x.id);
+    const del = await client.query('delete from public.blog_post_categories where blog_id = $1 and not (category_id = any($2::uuid[]))', [bid, want.map((w) => w.id)]);
+    removed += del.rowCount;
+    for (const w of want) {
+      const ins = await client.query(`insert into public.blog_post_categories (blog_id, category_id, position) values ($1, $2, $3)
+        on conflict (blog_id, category_id) do update set position = excluded.position where blog_post_categories.position <> excluded.position`, [bid, w.id, w.position]);
+      added += ins.rowCount;
+    }
+  }
+  out(`blog_post_categories: ${added} added/moved, ${removed} removed`);
+
+  await contentsAreObjects(client, 'event_pages', rows.events.map((e) => e.slug));
+  for (const { wix_event, ...e } of rows.events) {
+    const content = { seo_title: e.seo_title, seo_description: e.seo_description, wix_event };
+    count('event_pages', await upsert(client, 'event_pages', { ...e, content }));
+  }
+  await contentsAreObjects(client, 'careers', rows.jobs.map((j) => j.slug));
+  for (const { wix_job, ...j } of rows.jobs) {
+    count('careers', await upsert(client, 'careers', { ...j, content: { wix_job } }));
+  }
+}
+
 async function main() {
   require('dotenv').config({ quiet: true });
   const target = resolveTarget();
@@ -355,8 +407,9 @@ async function main() {
   console.log(`target: ${target.label}${dry ? ' [dry run]' : ''}; bundle ${path.relative(process.cwd(), dir)}`);
 
   if (!process.argv.includes('--no-images')) {
-    const r = await uploadImages(target, dir, bundle.images, dry);
-    console.log(`images: ${bundle.images.length} in bundle; ${r.uploaded} ${dry ? 'would be ' : ''}uploaded; ${bundle.images.length - r.uploaded - r.missingLocal.length} already in ${BUCKET}/${PREFIX}`);
+    const images = bundle.images.filter((i) => !isLibrary(i.wix_media_id)); // library.js: never stored
+    const r = await uploadImages(target, dir, images, dry);
+    console.log(`images: ${images.length} in bundle without Wix's library; ${r.uploaded} ${dry ? 'would be ' : ''}uploaded; ${images.length - r.uploaded - r.missingLocal.length} already in ${BUCKET}/${PREFIX}`);
     if (r.missingLocal.length) {
       console.error(`  ${r.missingLocal.length} image file(s) not in ${dir}/images: run scripts/wix-backup/fetch-images.js first (it re-downloads them from images.json). Nothing written.`);
       process.exit(1);
@@ -368,37 +421,7 @@ async function main() {
   const count = (table, how) => { tally[table] = tally[table] || { inserted: 0, updated: 0, unchanged: 0 }; tally[table][how] += 1; };
   try {
     await client.query('begin');
-    for (const a of rows.authors) count('blog_authors', await upsert(client, 'blog_authors', a));
-    for (const c of rows.categories) count('blog_categories', await upsert(client, 'blog_categories', c));
-    for (const p of rows.posts) count('blogs', await upsert(client, 'blogs', p));
-
-    // post <-> category: exactly the live links for the posts in the bundle
-    const { rows: ids } = await client.query('select id, slug from public.blogs where slug = any($1)', [rows.posts.map((p) => p.slug)]);
-    const { rows: cats } = await client.query('select id, slug from public.blog_categories where slug = any($1)', [rows.categories.map((c) => c.slug)]);
-    const postId = new Map(ids.map((r) => [r.slug, r.id]));
-    const catId = new Map(cats.map((r) => [r.slug, r.id]));
-    let added = 0; let removed = 0;
-    for (const l of rows.links) {
-      const bid = postId.get(l.post);
-      const want = l.categories.map((s, i) => ({ id: catId.get(s), position: i })).filter((x) => x.id);
-      const del = await client.query('delete from public.blog_post_categories where blog_id = $1 and not (category_id = any($2::uuid[]))', [bid, want.map((w) => w.id)]);
-      removed += del.rowCount;
-      for (const w of want) {
-        const ins = await client.query(`insert into public.blog_post_categories (blog_id, category_id, position) values ($1, $2, $3)
-          on conflict (blog_id, category_id) do update set position = excluded.position where blog_post_categories.position <> excluded.position`, [bid, w.id, w.position]);
-        added += ins.rowCount;
-      }
-    }
-    console.log(`blog_post_categories: ${added} added/moved, ${removed} removed`);
-
-    for (const { wix_event, ...e } of rows.events) {
-      const content = await withContent(client, 'event_pages', e.slug, 'wix_event', wix_event, { seo_title: e.seo_title, seo_description: e.seo_description });
-      count('event_pages', await upsert(client, 'event_pages', { ...e, content }));
-    }
-    for (const { wix_job, ...j } of rows.jobs) {
-      const content = await withContent(client, 'careers', j.slug, 'wix_job', wix_job);
-      count('careers', await upsert(client, 'careers', { ...j, content }));
-    }
+    await writeRows(client, rows, count, (line) => console.log(line));
     if (dry) await client.query('rollback'); else await client.query('commit');
   } catch (e) {
     await client.query('rollback').catch(() => {});
@@ -417,6 +440,6 @@ if (require.main === module) {
 }
 
 module.exports = {
-  upsert, resolveTarget, productionRefIn, plan, readBundle, authorRow, categoryRow, postRow, eventRow, jobRow, localBlocks, imageUrl,
+  upsert, writeRows, resolveTarget, productionRefIn, plan, readBundle, authorRow, categoryRow, postRow, eventRow, jobRow, localBlocks, imageUrl,
   PRODUCTION_REFS, DEMO,
 };

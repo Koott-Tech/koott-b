@@ -120,6 +120,18 @@ describe('plan: rows from the bundle', () => {
     expect(rows.events[0].wix_event.image_url).toBe('/api/images/blog-images/wix-backup/e-w1080.png');
   });
 
+  test('a picture of Wix\'s own library goes out of the post, the cover becomes empty, and nothing else changes', () => {
+    const library = (n) => ({ ...img(`11062b_${n}-mv2-w980.jpg`, `https://static.wixstatic.com/media/11062b_${n}~mv2.jpg/v1/x.jpg`), uri: `11062b_${n}~mv2.jpg` });
+    const [one, ...others] = bundle.posts;
+    const item = { text: 'x', html: 'x', blocks: [library('1')] };
+    const odd = { ...one, cover: library('2'), blocks: [library('3'), ...one.blocks, { type: 'list', ordered: false, items: [item] }] };
+    const [p] = plan({ ...bundle, posts: [odd, ...others] }).posts;
+    expect(JSON.stringify(p)).not.toContain('11062b');
+    expect(p.featured_image_url).toBeNull();
+    expect(p.structured_content).toEqual([...rows.posts[0].structured_content, { type: 'list', ordered: false, items: [{ ...item, blocks: [] }] }]);
+    expect({ ...p, featured_image_url: 0, structured_content: 0, content: 0 }).toEqual({ ...rows.posts[0], featured_image_url: 0, structured_content: 0, content: 0 });
+  });
+
   test('a post: published, live dates, labels, SEO text with whitespace collapsed', () => {
     const [p] = rows.posts;
     expect(p).toMatchObject({

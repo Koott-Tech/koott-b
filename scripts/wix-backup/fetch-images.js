@@ -13,11 +13,12 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { get, pool } = require('./fetch');
+const { isLibrary } = require('./library');
 
 async function main() {
   const i = process.argv.indexOf('--dir');
   const dir = path.resolve(i > -1 ? process.argv[i + 1] : path.join(__dirname, '..', '..', 'data', 'wix-backup-2026-12-10'));
-  const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'images.json'), 'utf8')).items;
+  const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'images.json'), 'utf8')).items.filter((m) => !isLibrary(m.wix_media_id)); // library.js: never fetched
   fs.mkdirSync(path.join(dir, 'images'), { recursive: true });
   let fetched = 0; let present = 0; const bad = [];
   await pool(manifest, async (m) => {

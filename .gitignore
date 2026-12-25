@@ -267,3 +267,7 @@ __pycache__/
 # lists every file with its koott.in source URL and sha256; scripts/wix-backup/fetch-images.js
 # re-downloads them.
 data/wix-backup-*/images/
+
+# The files of the live site (story 8.3). data/wix-files.json lists each with its size and sha256;
+# scripts/wix-backup/import-files.js fetches them again.
+data/wix-files/

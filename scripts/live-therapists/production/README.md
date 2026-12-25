@@ -3,6 +3,10 @@
 `load.js` cannot write production (by design). This folder holds the production run, which
 **you** run by hand at the Wix cut-over. Nothing here connects to any database.
 
+That is for the old production (Supabase). The new production on AWS gets the addresses, together with the
+posts, events and jobs, from `scripts/wix-backup/new-load.js` (story 8.3), by the same rules, except that it
+lists a `prefix` match and does not write it.
+
 - `0041-slug-load.sql` — the script. Generated; do not edit by hand.
 - `build-sql.js` — makes the script from `data/live-therapists-2026-12-09.json`, using the
   same matching rules and new-row fields as `match.js` / `load.js`.

@@ -7,6 +7,9 @@
  *
  * A new script: add it here, and to .dockerignore when it goes in.
  */
+const fs = require('fs');
+const path = require('path');
+
 /** Commands, by when they are run. */
 const COMMANDS = {
   'scripts/healthcheck.js': 'always: the health of the API and the worker',
@@ -24,6 +27,7 @@ const COMMANDS = {
   'scripts/production-upgrade/check.js': 'the same: is production still as we know it',
   'scripts/production-upgrade/rebuild.js': 'the same: production\'s structure, empty',
   'scripts/production-upgrade/rules.js': 'switch night: the five rules on',
+  'scripts/wix-backup/new-load.js': 'switch night, after the copy has stopped: the live site\'s posts, events, jobs and therapist pages (8.3)',
   'scripts/production-upgrade/times.js': 'before the copy: times that are stored in India time',
   'scripts/database-copy/copy.js': 'the copy from the old database: begins it, status every day, and the switch: stop, fill-in --last, compare, open, remove (2.1)',
   'scripts/count-old-money.js': 'after the copy, and again on switch night: old amounts finance should look at (2.1)',
@@ -35,8 +39,19 @@ const PARTS = [
   ...['changes.js', 'clash.js', 'compare.js', 'fillIn.js', 'notes.js', 'repair.js', 'sides.js', 'start.js', 'state.js', 'words.js', 'writes.js'].map((f) => `scripts/database-copy/${f}`),
   'scripts/live-therapists/match.js',
   'data/live-therapists-2026-12-09.json',
+  // of new-load.js: its rows, and the rules it shares with the older loaders
+  ...['addresses.js', 'fetch.js', 'html.js', 'library.js', 'load.js', 'richContent.js', 'target.js'].map((f) => `scripts/wix-backup/${f}`),
+  ...['load.js', 'parse.js'].map((f) => `scripts/live-therapists/${f}`),
+  'scripts/seedLiveVoiceIntros.js', 'scripts/footer/footerData.js',
+  'data/wix-library-pictures.json', ...['categories', 'events', 'images', 'jobs', 'members', 'posts'].map((f) => `data/wix-backup-2026-12-10/${f}.json`),
 ];
-const IN_IMAGE = [...Object.keys(COMMANDS), ...PARTS];
+/** Made by a command that has not run yet: goes in as soon as it is here, and is named as missing until then. */
+const MADE = {
+  'data/wix-files.json': 'scripts/wix-backup/import-files.js fetch makes it; without it new-load.js stops',
+};
+const isHere = (f) => fs.existsSync(path.join(__dirname, '..', '..', f));
+const NOT_YET = Object.fromEntries(Object.entries(MADE).filter(([f]) => !isHere(f)));
+const IN_IMAGE = [...Object.keys(COMMANDS), ...PARTS, ...Object.keys(MADE).filter(isHere)];
 
 /** Not in the image, with the reason. A name that ends in / is a folder. */
 const LEFT_OUT = {
@@ -47,7 +62,7 @@ const LEFT_OUT = {
   'proofs with containers and made-up rows': ['scripts/finance-check/'],
   'SQL for the database\'s own window, read only': ['scripts/google-accounts-count.sql', 'scripts/known-passwords/'],
   'made-up or first rows for a local or demo database': [
-    'scripts/createMarketingUser.js', 'scripts/demo-therapist-data/', 'scripts/footer/', 'scripts/insert_events.js', 'scripts/seed-initial-data.js', 'scripts/seedDemoAvailability.js',
+    'scripts/createMarketingUser.js', 'scripts/demo-therapist-data/', 'scripts/footer/exportFooterDefault.js', 'scripts/footer/__tests__/', 'scripts/insert_events.js', 'scripts/seed-initial-data.js', 'scripts/seedDemoAvailability.js',
     'scripts/seedDemoProfileExtras.js', 'scripts/seedDemoTherapistData.js', 'scripts/seedDemoTherapists.js', 'scripts/seedDemoUsers.js', 'scripts/seedFooterConfig.js',
   ],
   'one-time corrections of the old database, done': [
@@ -55,10 +70,12 @@ const LEFT_OUT = {
     'scripts/clearAnalyticsData.js', 'scripts/fix-multi-session-package-types.js', 'scripts/seed-doctor-rates-thresiamma-akash.js',
   ],
   'folders of a Supabase project': ['scripts/storage-private-buckets.js', 'scripts/storage-voice-bucket.js'],
-  'content of the old site; story 8.3 decides how it gets into the new database': [
-    'scripts/importJobsEvents.js', 'scripts/importKoottTherapists.js', 'scripts/importWixContent.js', 'scripts/live-therapists/load.js', 'scripts/live-therapists/parse.js', 'scripts/live-therapists/production/', 'scripts/seedLiveVoiceIntros.js',
-    'scripts/wix-backup/', 'scripts/wix-import-data/',
+  'reads the old site, or puts its files into the store, from a Mac': [
+    ...['capture.js', 'check-ids.js', 'fetch-images.js', 'import-files.js', 'media.js', 'parse.js', 'refresh-urls.txt', 'refresh.js'].map((f) => `scripts/wix-backup/${f}`),
+  ],
+  'older loaders of the old site\'s content; new-load.js took their place (8.3)': [
+    'scripts/importJobsEvents.js', 'scripts/importKoottTherapists.js', 'scripts/importWixContent.js', 'scripts/live-therapists/production/', 'scripts/wix-import-data/',
   ],
 };
 
-module.exports = { COMMANDS, IN_IMAGE, LEFT_OUT };
+module.exports = { COMMANDS, IN_IMAGE, NOT_YET, LEFT_OUT };

@@ -140,6 +140,27 @@ function sitePathOf(address) {
   return clean.valid ? storage.proxyPath(bucket, clean.normalizedPath.split('/').map(encodeURIComponent).join('/')) : null;
 }
 
+const STORED = /https:\/\/[a-z0-9-]+\.supabase\.co\/storage\/v1\/object\/public\/([a-z0-9-]+)\//gi;
+
+/**
+ * A text with every address of a stored file at a Supabase project's public door as our own: a public
+ * file at /api/images, one of the private folders of GET /api/files there (it asks for the login). The
+ * rows the old system wrote hold such addresses (story 8.3). A signed link, and any other folder, stays.
+ */
+function withOwnAddresses(text) {
+  const { PUBLIC_PROXY_BUCKETS, FILE_ENDPOINT_BUCKETS } = require('./storage');
+  return text.replace(STORED, (all, bucket) => (PUBLIC_PROXY_BUCKETS.includes(bucket) ? `/api/images/${bucket}/` : FILE_ENDPOINT_BUCKETS.includes(bucket) ? `/api/files/${bucket}/` : all));
+}
+
+/** Middleware: every JSON answer goes out like that, so the site shows such rows without Supabase. */
+function answersWithOwnAddresses(req, res, next) {
+  const send = res.send;
+  res.send = function sendOwn(body) {
+    return send.call(this, typeof body === 'string' && body.includes('.supabase.co/storage/v1/object/public/') ? withOwnAddresses(body) : body);
+  };
+  next();
+}
+
 /**
  * Extract file path from Supabase URL
  * Useful for getting just the path part for database storage
@@ -170,6 +191,8 @@ module.exports = {
   convertToSupabaseUrl,
   convertImageUrl,
   sitePathOf,
+  withOwnAddresses,
+  answersWithOwnAddresses,
   extractFilePath,
   extractBucketName
 };
