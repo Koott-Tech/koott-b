@@ -18,4 +18,21 @@ function whileChanging(before, after) {
   return [...new Set(both.map((x) => x.group))].filter((g) => both.filter((x) => x.group === g).length > 1).map((g) => `while the names are switched, ${g} holds the list of CloudFront twice`);
 }
 
-module.exports = { whileChanging };
+/**
+ * The web addresses are switched on when the database is already filled. So nothing that holds data, a key
+ * or a right may be another afterwards: only the doors, the load balancer's two listeners and CloudFront.
+ */
+const MAY_CHANGE = /^koott-\w+-(network\/CloudfrontTo(Site|Api)Balancer(Encrypted)?|services\/(Site|Api)Door|front\/(Site|Api|Media|Lead)Front|front\/(Site|Api)Way(Encrypted)?|front\/Lead)$/;
+const partsIn = (templates) => new Map(Object.entries(templates).flatMap(([s, t]) => Object.entries(t.Resources).map(([id, r]) => [`${s}/${id}`, JSON.stringify(r)])));
+
+/** Every part that differs: { at, how: 'new' | 'gone' | 'changed' }. What `cdk diff` would show, without an account. */
+function differs(before, after) {
+  const [a, b] = [before, after].map(partsIn);
+  return [
+    ...[...b].filter(([at, r]) => a.get(at) !== r).map(([at]) => ({ at, how: a.has(at) ? 'changed' : 'new' })),
+    ...[...a.keys()].filter((at) => !b.has(at)).map((at) => ({ at, how: 'gone' })),
+  ];
+}
+const namesOnlyTouch = (before, after) => differs(before, after).filter((d) => !MAY_CHANGE.test(d.at)).map((d) => `switching the names makes ${d.at} ${d.how}, which is more than the doors and CloudFront`);
+
+module.exports = { differs, namesOnlyTouch, whileChanging };

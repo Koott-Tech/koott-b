@@ -57,8 +57,11 @@ async function main() {
   for (const e of ENVIRONMENTS) if (!Object.keys(got[`${e} plain`]).length || JSON.stringify(got[`${e} plain`]) !== JSON.stringify(got[`${e} account`])) wrong.push(`${e}: building with an account number gives other templates`);
   const [one, two] = ENVIRONMENTS.map((e) => got[`${e} templates`]);
   if (one && two) {
-    const missing = (a, b) => a.parts.filter((p) => !b.parts.includes(p));
-    [...missing(one, two), ...missing(two, one)].forEach((p) => wrong.push(`only one environment has ${p}`));
+    // Not as they are set: one may have its addresses on and the other not yet. Both are built alike for this.
+    for (const what of Object.keys(one.parts)) {
+      const missing = (a, b) => a.parts[what].filter((p) => !b.parts[what].includes(p));
+      [...missing(one, two), ...missing(two, one)].forEach((p) => wrong.push(`with ${what}, only one environment has ${p}`));
+    }
     if (JSON.stringify(one.account) !== JSON.stringify(two.account)) wrong.push('the two environments describe the shared stack differently');
   }
   if (fs.existsSync(path.join(__dirname, 'cdk.context.json'))) wrong.push('cdk.context.json was written');

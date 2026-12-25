@@ -137,7 +137,8 @@ function world(settings) {
   add(A, 'Alarms', 'AWS::SNS::Topic', {});
   add(A, 'WhoMayTell', 'AWS::SNS::TopicPolicy', { PolicyDocument: doc(...letIn['watch/WhoMayTell']) });
   for (const [name, silence] of Object.entries(watchOf(settings))) add(A, `alarm${cap(name).replace(/-/g, '')}`, 'AWS::CloudWatch::Alarm', { AlarmName: `${names.prefix}-${name}`, AlarmActions: [ref('Alarms')], OKActions: [ref('Alarms')], TreatMissingData: silence === 'bad' ? 'breaching' : 'notBreaching' });
-  for (const [id, filter] of [['budget', { CostFilters: { TagKeyValue: [`user:koott:environment$${e}`] } }], ['accountBudget', {}]]) add(A, id, 'AWS::Budgets::Budget', { Budget: { ...filter, CostTypes: { IncludeCredit: false } }, NotificationsWithSubscribers: BUDGET.map(([NotificationType, Threshold]) => ({ Notification: { NotificationType, Threshold, ComparisonOperator: 'GREATER_THAN' }, Subscribers: ['AlarmEmail', 'SecondAlarmEmail'].map((who) => ({ SubscriptionType: 'EMAIL', Address: { Ref: who } })) })) });
+  const [K, M] = [{}, {}];
+  for (const [into, id, filter] of [[M, 'budget', { CostFilters: { TagKeyValue: [`user:koott:environment$${e}`] } }], [K, 'accountBudget', {}]]) add(into, id, 'AWS::Budgets::Budget', { Budget: { ...filter, CostTypes: { IncludeCredit: false } }, NotificationsWithSubscribers: BUDGET.map(([NotificationType, Threshold]) => ({ Notification: { NotificationType, Threshold, ComparisonOperator: 'GREATER_THAN' }, Subscribers: ['AlarmEmail', 'SecondAlarmEmail'].map((who) => ({ SubscriptionType: 'EMAIL', Address: { Ref: who } })) })) });
 
   if (settings.databaseCopy) {
     const [name, here] = [names.copyLook, (x) => join('arn:', ref('AWS::Partition'), ':ecs:ap-south-1:', ref('AWS::AccountId'), `:${x}`)];
@@ -157,14 +158,13 @@ function world(settings) {
   for (const [id, RoleName] of [['Prepare', names.prepareRole], ['Release', names.deployRole]]) add(X, id, 'AWS::IAM::Role', { RoleName, PermissionsBoundary: ref('ReleaseLimit'), AssumeRolePolicyDocument: doc(...letIn[`access/${id}`]), Policies: own(`access/${id}`) });
 
   // Once for both environments
-  const K = {};
   add(K, 'GitHub', 'AWS::IAM::OIDCProvider', { Url: 'https://token.actions.githubusercontent.com', ClientIdList: ['sts.amazonaws.com'] });
   for (const [app, RepositoryName] of Object.entries(names.images)) add(K, `${app}Store`, 'AWS::ECR::Repository', { RepositoryName, ImageTagMutability: 'IMMUTABLE' }, { DeletionPolicy: 'Retain' });
 
   // Each opening changes what it gets, and the lists above are used more than once.
   const parameters = Object.fromEntries(Object.entries(expected.PARAMETERS(settings)).map(([id, [Type, AllowedPattern, Default]]) => [id, { Type, ...(AllowedPattern && { AllowedPattern }), ...(Default && { Default }) }]));
   const tells = expected.OUTPUTS(settings);
-  const templates = structuredClone(Object.fromEntries(Object.entries({ account: K, network: N, data: D, services: V, ...(settings.floodLimit && { limit: C }), front: F, 'front-log': L, watch: A, access: X }).map(([k, { out, ...Resources }]) => {
+  const templates = structuredClone(Object.fromEntries(Object.entries({ account: K, budget: M, network: N, data: D, services: V, ...(settings.floodLimit && { limit: C }), front: F, 'front-log': L, watch: A, access: X }).map(([k, { out, ...Resources }]) => {
     for (const [id, r] of Object.entries(Resources)) {
       const labels = Object.entries(expected.tags(settings, k, id, r.Type));
       if (labels.length > 1 || r.Properties.Tags) r.Properties.Tags = labels.map(([Key, Value]) => ({ Key, Value }));

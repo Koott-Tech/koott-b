@@ -50,7 +50,7 @@ const SETTINGS = {
 
   wayOut: [oneOf('public address', 'NAT gateway'), 'How the tasks reach the internet. A public address lets nothing in; the NAT gateway costs more and is one layer more'],
   databaseCopyWayOut: [yesNo, 'The database\'s own way out to Supabase, over IPv6, for the copy only (2.1). Opens nothing inwards'],
-  fileCopy: [yesNo, 'For the weeks of the move: the one-off task may read and write the files (never delete), for scripts/file-copy'],
+  fileCopy: [yesNo, 'The one-off task may read and write the files (never delete): for scripts/file-copy in the weeks of the move, and for the load of the old site\'s content, which looks whether each picture is there'],
   filesInBoth: [yesNo, 'On while koott-b runs with STORAGE_MODE=both: the alarm for files that wait for repair. Not the same weeks as fileCopy, so its own switch'],
   databaseCopy: [yesNo, 'On while the database copy runs (2.1): it is looked at every 5 minutes, with two alarms'],
   floodLimit: [(v) => (v === 0 || (Number.isInteger(v) && v >= 100) ? null : 'must be 0 (off), or 100 and more'), 'Requests one address may make in five minutes in front of the site and the API. Costs money each month'],
@@ -81,6 +81,8 @@ function check(environment, values) {
   if (v.namesOn && (!v.siteNames.length || !v.mediaName)) problems.push('namesOn needs siteNames, apiNames and mediaName');
   if (v.databaseUpToGb <= v.databaseGb) problems.push('databaseUpToGb must be more than databaseGb');
   if (v.stoppedCopyGb >= v.databaseGb) problems.push('stoppedCopyGb must be less than databaseGb: a stopped copy would fill the whole storage');
+  // A copy that sleeps makes the old, live database keep its changes until its storage is full.
+  if (v.canSleep && v.databaseCopy) problems.push('canSleep must be false while databaseCopy is on: the old database would keep every change for a copy that sleeps');
   if (environment === 'production' && v.canSleep) problems.push('canSleep must be false in production');
   if (environment === 'production' && v.backupDays < 14) problems.push('backupDays must be 14 or more in production');
   return problems;

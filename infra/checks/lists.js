@@ -13,6 +13,9 @@ const HOLDS = {
     'AWS::IAM::OIDCProvider': 'ClientIdList Url',
     'AWS::Budgets::Budget': 'Budget NotificationsWithSubscribers ResourceTags',
   },
+  budget: {
+    'AWS::Budgets::Budget': 'Budget NotificationsWithSubscribers ResourceTags',
+  },
   network: {
     'AWS::EC2::VPC': 'CidrBlock EnableDnsHostnames EnableDnsSupport',
     'AWS::EC2::InternetGateway': '',
@@ -76,7 +79,6 @@ const HOLDS = {
     'AWS::Logs::MetricFilter': 'FilterPattern LogGroupName MetricTransformations',
     'AWS::CloudWatch::Alarm': 'ActionsEnabled AlarmActions AlarmDescription AlarmName ComparisonOperator Dimensions EvaluationPeriods MetricName Metrics Namespace OKActions Period Statistic Threshold TreatMissingData',
     'AWS::Events::Rule': 'Description EventPattern State', // no Targets: it is only counted
-    'AWS::Budgets::Budget': 'Budget NotificationsWithSubscribers ResourceTags',
     'AWS::IAM::Role': 'AssumeRolePolicyDocument Description Policies',
     'AWS::Scheduler::ScheduleGroup': 'Name',
     'AWS::Scheduler::Schedule': 'Description FlexibleTimeWindow GroupName Name ScheduleExpression State Target',

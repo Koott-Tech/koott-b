@@ -5,10 +5,14 @@
     "ap-south-1b"
   ],
   "network": "10.20.0.0/16",
-  "siteNames": [],
-  "apiNames": [],
+  "siteNames": [
+    "beta.koott.in"
+  ],
+  "apiNames": [
+    "api.beta.koott.in"
+  ],
   "leadNames": {},
-  "mediaName": "",
+  "mediaName": "media.beta.koott.in",
   "namesOn": false,
   "site": {
     "cpu": 512,
@@ -40,7 +44,7 @@
   "logDays": 7,
   "wayOut": "public address",
   "databaseCopyWayOut": false,
-  "fileCopy": false,
+  "fileCopy": true,
   "filesInBoth": false,
   "databaseCopy": false,
   "floodLimit": 0,

@@ -11,7 +11,7 @@ npm ci          # once
 npm run check   # about 15 seconds; no network, no sign-in, no account number
 ```
 
-It builds both environments in every position of their settings, holds the finished templates against lists of what is allowed (`checks/lists.js`, `checks/rights.js`), against the values that must stand in them (`checks/expected.js`, written by hand: whoever changes a value in `lib` changes it there too) and against the rules (`checks/rules.js`), opens every door on purpose to see that its rule notices (`checks/openings.js`), and runs Amazon's own list of good practice. Warnings that are accepted stand in `checks/accepted.js`, each with its reason.
+It builds both environments in every position of their settings, compares them where both are built alike (one may have its addresses on and the other not yet), holds the finished templates against lists of what is allowed (`checks/lists.js`, `checks/rights.js`), against the values that must stand in them (`checks/expected.js`, written by hand: whoever changes a value in `lib` changes it there too) and against the rules (`checks/rules.js`), opens every door on purpose to see that its rule notices (`checks/openings.js`), and runs Amazon's own list of good practice. Warnings that are accepted stand in `checks/accepted.js`, each with its reason.
 
 What is not on a list is an error. So a new kind of part, a new right of a role or a new output is added in `lib/` **and** in the list, and whoever adds it says with that that it opens nothing.
 
@@ -29,13 +29,14 @@ Only the program `cdk` itself looks for a sign-in. The check takes that away fro
 | Stack | Holds |
 |---|---|
 | `koott-account` | once for both: the image stores, GitHub as a sign-in, the budget of the whole account |
+| `koott-<env>-budget` | the budget of this environment. Free, and before the first part that costs money |
 | `koott-<env>-network` | the network and who may speak to whom |
 | `koott-<env>-data` | the database, the files, the key of the secrets. Stays when the stack goes |
 | `koott-<env>-services` | the site, the API, the jobs, PostgREST, the one-off task, the load balancer |
 | `koott-<env>-limit` | the flood limit, in us-east-1; only with `floodLimit` |
 | `koott-<env>-front` | CloudFront |
 | `koott-<env>-front-log` | its log, in us-east-1: AWS takes it nowhere else |
-| `koott-<env>-watch` | the alarms and the budget; with `databaseCopy` also the look at the copy every 5 minutes |
+| `koott-<env>-watch` | the alarms; with `databaseCopy` also the look at the copy every 5 minutes |
 | `koott-<env>-access` | the two roles of a release, and the right to read the reports of the file copy, attached to nobody |
 
 The names of the parts in the code are their identity. A renamed part is replaced: a database with a new name is an empty database.
@@ -47,7 +48,7 @@ Never written into this folder: the repository is public. Given as `--parameters
 | Value | Stack | What, and where to find it |
 |---|---|---|
 | `AccountDollars` | account | what the whole account may cost a month before the warnings come |
-| `AlarmEmail`, `SecondAlarmEmail` | account, watch | the two addresses that alarms and budget warnings go to; they must differ. For the alarms AWS sends each a mail first that has to be confirmed |
+| `AlarmEmail`, `SecondAlarmEmail` | account, budget, watch | the two addresses that alarms and budget warnings go to; they must differ. For the alarms AWS sends each a mail first that has to be confirmed |
 | `CloudFrontList` | network | the id of Amazon's list `com.amazonaws.global.cloudfront.origin-facing` in Mumbai: console, VPC, Managed prefix lists |
 | `WhatsAppNumber` | services | AWS's id of the sending number, without `phone-number-id-`. Left out: nobody may send |
 | `DatabaseReady` | services | `yes` once the new database has its logins (step 7). Left out: `no`, and the database API stays off |
@@ -55,7 +56,7 @@ Never written into this folder: the repository is public. Given as `--parameters
 | `FrontCertificate` | front | certificate in us-east-1 for all addresses, also the ones that lead on; only with `namesOn` |
 | `FrontLimit` | front | the output `LimitArn` of the stack limit; only with `floodLimit` |
 | `SiteFrontId`, `ApiFrontId` | front-log | the outputs `SiteId` and `ApiId` of the stack front |
-| `BudgetDollars` | watch | what this environment may cost a month before the warnings come |
+| `BudgetDollars` | budget | what this environment may cost a month before the warnings come |
 | `RepositoryId` | access | GitHub's number of koott-b, so that another repository of the same name gets nothing: `https://api.github.com/repos/Koott-Tech/koott-b`, the first `id` |
 
 ## Setting it up, by hand and in this order
@@ -64,7 +65,7 @@ None of this has been done, and none of it is part of the check. `cdk` stands fo
 
 1. `cdk bootstrap` for Mumbai and for us-east-1. It makes wide roles for the person who deploys. No role in this folder can take them on.
 2. In Parameter Store, three plain texts with the value `none`: `/koott/<env>/running/api`, `…/jobs`, `…/site`. Each release writes its version over them. The set-up reads them, so a change here leaves what runs alone.
-3. Deploy `koott-account`, `koott-<env>-network`, `koott-<env>-data`, and then `koott-<env>-services` without `DatabaseReady`.
+3. Deploy `koott-account` and `koott-<env>-budget`, and look in the billing console, Budgets, that both are there with the right addresses. Only then deploy `koott-<env>-network`, `koott-<env>-data`, and `koott-<env>-services` without `DatabaseReady`. One stack at a time, with `--exclusively`, never `--all`. The **first** deploy of network and of data with `--no-rollback`: "What stays when data goes" says why.
 4. Deploy the stack limit if `floodLimit` is on, then front, front-log and access.
 5. Store the settings (`deploy/release/` names what is missing). **Every secret as SecureString with the key `alias/koott-<env>`**, never with Amazon's own key. The outputs of the stacks hold the addresses:
    - `/koott/<env>/api/`: `DATABASE_API_URL` is the output `DatabaseApi`, `S3_PRIVATE_BUCKET` and `S3_PUBLIC_BUCKET` are outputs of data
@@ -93,7 +94,7 @@ None of this has been done, and none of it is part of the check. `cdk` stands fo
 
 ## Settings that need more than a deploy
 
-- **`namesOn`**: needs both certificates. The load balancer changes first and CloudFront after it, so for some minutes nothing answers. Do it before real clients are there. The doors of both positions have groups of their own, because Amazon's list of CloudFront fits into a group only once; so it works in both directions without asking AWS for more.
+- **`namesOn`**: needs both certificates. Making the database, `migrate` and filling it work with it off. Switch it on after that and before anybody signs in: change `settings/<env>.json`, then deploy network, services (`BalancerCertificate`) and front (`FrontCertificate`), in this order. That touches CloudFront's doors to the load balancer, its two listeners and the CloudFronts, and the check fails when it would touch anything else. For some minutes nothing answers. Do it before real clients are there. The doors of both positions have groups of their own, because Amazon's list of CloudFront fits into a group only once; so it works in both directions without asking AWS for more.
 - **`databaseCopyWayOut`**: AWS gives a running database its IPv6 address, and refuses it for a new one. So deploy with it off, and switch it on when the database is there. The database may stop for a short time.
 - **`databaseCopy`**, while the copy of story 2.1 runs: every 5 minutes AWS starts `copy.js status` as a one-off task, always with the image that was released last. Two alarms: `copy-behind` (5 minutes behind, or three looks said nothing, also because they did not start) and `copy-act-now` (exit code 4: the old database holds too much for the copy). Switch it on once `copy.js status` says HEALTHY, and after a first release: while the copy still catches up it writes no line, and the silence would ring. Off before `copy.js open`. It needs:
   - `OLD_DATABASE_URL` stored under `/koott/<env>/task/`: the address of Supabase's **session pooler**, port 5432 (not 6543). It answers over IPv4, and the tasks have no IPv6. Only the one-off task reads that place, never the API, the jobs or the site.
@@ -105,7 +106,17 @@ None of this has been done, and none of it is part of the check. `cdk` stands fo
   - a release after each deploy that changes the one-off task. Such a deploy makes a new version of the task without a released image, and every look fails until the next release. For the same reason a release names the version of the set-up on its page, and refuses when it changed after that.
   - in production the command carries `--allow-production`, which koott-b otherwise leaves to the user alone. `status` changes nothing.
 - **`filesInBoth`**: on as long as koott-b runs with `STORAGE_MODE=both`, because only then the jobs count the files that wait for repair. A switch of its own: the files are copied (`fileCopy`) before that mode begins, and the mode goes on after the copy is done. One switch for both would ring for nothing, or not at all. Switch it on only after the line `files.waiting` stands in the log of the jobs (it also needs `LIVE_JOBS=on`), and off before going back to the version before, or before `STORAGE_MODE=s3`: then the line stops, and the silence would ring.
-- **`fileCopy`**, for the weeks of the move: the one-off task may read and write (never delete) both buckets.
+- **`fileCopy`**: the one-off task may read and write (never delete) both buckets. In production for the weeks of the move. On in staging, because the load of the old site's content looks whether each picture is in the store.
+- **`canSleep`** never together with `databaseCopy`: a copy that sleeps makes the old, live database keep every change until its storage is full.
+
+## What stays when data goes
+
+The parts of data stay when the stack goes. That is also so when AWS takes back a **first** deploy that failed half way, and then the next try stops at names that are taken: the bucket `koott-<env>-releases` and the two buckets with the account's number at the end. The key stays too, without its name, and costs $1 a month. The same in `koott-account`: the two image stores and GitHub's sign-in.
+
+- Before the first deploy, see whether the one name without our number is free: `aws s3api head-bucket --bucket koott-<env>-releases`. 404 is free. 403 or 301 means that somebody else in the world has it: then ours needs another one, in `deploy/release/names.js`. Nothing of ours could go to theirs: every right on it holds only for a bucket of our own account.
+- Make the first deploy with `--no-rollback`. If it fails, everything that was made stays in the stack (`CREATE_FAILED`). Put the cause right and give the same command again: it goes on from there, and nothing has to be deleted.
+- If AWS took it back all the same (`ROLLBACK_COMPLETE` or `ROLLBACK_FAILED`), `cdk deploy` wants to delete the stack first, and its termination protection refuses that. Read in CloudFormation, Events, which parts stayed. After the user's yes, by exact name: switch the protection of this one stack off, delete the stack, and take away only what this try made and what is empty. A key is set to be deleted after 30 days. The database refuses to be deleted (`DeletionProtection`) and can hold the clean-up: switch that off for this one, only while nothing is in it.
+- Once anything has been stored there, never.
 
 ## The reports of the file copy
 
@@ -122,7 +133,7 @@ The content load (`scripts/wix-backup/new-load.js`) and the listing refresh of t
 - the API: `node scripts/setListingWebhook.js` saves `https://<address of the API>/api/internal/listing-changed`
 - the site: `FRONTEND_REVALIDATE_URL` is `https://<address of the site>/api/revalidate`
 
-While `namesOn` is off, these are the outputs `ApiAddress` and `SiteAddress` of the stack front. They must be the ones in `SITE_ADDRESSES`. An address inside the network does not work: the site answers it with 404. The load looks at the stored pictures too, so on AWS it needs `fileCopy` on.
+While `namesOn` is off, these are the outputs `ApiAddress` and `SiteAddress` of the stack front. `SITE_ADDRESSES` stays empty as long as an environment has one address for the site (staging always): that setting wants a main and a portal entry. Then `FRONTEND_URL`, `ALLOWED_ORIGINS` and `SESSION_COOKIE_DOMAIN` say where the site is. At CloudFront's own addresses nobody can sign in: the site and the API have no name in common there, so no cookie reaches both. An address inside the network does not work: the site answers it with 404. The load looks at the stored pictures too, so on AWS it needs `fileCopy` on.
 
 ## Alarms that count lines of koott-b
 

@@ -12,7 +12,6 @@ const { CfnSubscription, CfnTopic, CfnTopicPolicy } = require('aws-cdk-lib/aws-s
 const { watchOf, TOLD } = require('./parts');
 const copyWatch = require('./copyWatch');
 const { arn, doc, given, part } = require('./base');
-const { budget } = require('./budget');
 
 const cap = (w) => w[0].toUpperCase() + w.slice(1);
 const pascal = (name) => name.split('-').map(cap).join('');
@@ -85,6 +84,5 @@ module.exports = function watch(stack, x) {
       actionsEnabled: true, alarmActions: [topic.ref], okActions: [topic.ref], tags: part('alarm'),
     });
   }
-  budget(stack, { name: names.prefix, amount: 'BudgetDollars', label: s.environment });
 };
 module.exports.connectionsOf = connectionsOf;

@@ -15,7 +15,7 @@ const { ACCEPTED, acknowledge, listOf } = require('./accepted');
 const { front } = require('./front');
 const openings = require('./openings');
 const { look } = require('./rules');
-const { whileChanging } = require('./changing');
+const { namesOnlyTouch, whileChanging } = require('./changing');
 
 const [, , environment, folder] = process.argv;
 const base = settingsOf(environment);
@@ -25,23 +25,32 @@ let count = 0;
 const nextFolder = () => { const at = path.join(folder, String(count += 1)); fs.mkdirSync(at); return at; };
 const templatesOf = (made) => Object.fromEntries(made.stacks.map((s) => [s.stackName, s.template]));
 
-/** Made-up addresses where an environment has none yet, so that both positions of `namesOn` can be built. */
-const addresses = base.siteNames.length ? {} : { siteNames: ['www.one.example', 'two.example'], apiNames: ['api.one.example', 'api.two.example'], leadNames: { 'one.example': 'www.one.example', 'www.two.example': 'two.example' }, mediaName: 'media.one.example' };
-const flips = {
-  namesOn: { namesOn: !base.namesOn, ...addresses },
-  standby: { standby: !base.standby },
-  wayOut: { wayOut: base.wayOut === 'public address' ? 'NAT gateway' : 'public address' },
-  databaseCopyWayOut: { databaseCopyWayOut: !base.databaseCopyWayOut },
-  fileCopy: { fileCopy: !base.fileCopy },
-  filesInBoth: { filesInBoth: !base.filesInBoth },
-  databaseCopy: { databaseCopy: !base.databaseCopy },
-  floodLimit: { floodLimit: base.floodLimit ? 0 : 1000 },
-  // Production may never sleep: the settings refuse it.
-  ...(environment === 'staging' && { canSleep: { canSleep: !base.canSleep } }),
+/** Made-up addresses, so that every position can be built whatever addresses an environment has. */
+const MADE_UP = { siteNames: ['www.one.example', 'two.example'], apiNames: ['api.one.example', 'api.two.example'], leadNames: { 'one.example': 'www.one.example', 'www.two.example': 'two.example' }, mediaName: 'media.one.example' };
+/** Each switch: [off, on]. */
+const SWITCHES = {
+  namesOn: [false, true], standby: [false, true], wayOut: ['public address', 'NAT gateway'], databaseCopyWayOut: [false, true],
+  fileCopy: [false, true], filesInBoth: [false, true], databaseCopy: [false, true], floodLimit: [0, 1000], canSleep: [false, true],
 };
-const forgotten = Object.entries(base).filter(([k, v]) => typeof v === 'boolean' && !flips[k] && k !== 'canSleep').map(([k]) => k);
+const { environment: _, ...set } = base;
+const fits = (more) => !check(environment, { ...set, ...more }).length;
+/** What must go off with it, when a switch goes on. */
+const WITHOUT = { databaseCopy: { canSleep: false }, canSleep: { databaseCopy: false } };
+const flips = Object.fromEntries(Object.entries(SWITCHES).map(([name, [off, on]]) => {
+  const next = base[name] === off ? on : off;
+  return [name, { [name]: next, ...(next === on && WITHOUT[name]), ...(name === 'namesOn' && !base.siteNames.length && MADE_UP) }];
+}).filter(([name, more]) => name !== 'canSleep' || fits(more))); // production may never sleep: the settings refuse it
+const forgotten = Object.keys(base).filter((k) => typeof base[k] === 'boolean' && !SWITCHES[k]);
 if (forgotten.length) wrong.push(`the check does not try both positions of ${forgotten.join(', ')}`);
-const variants = { 'as set': {}, ...flips, 'all the other way round': Object.assign({}, ...Object.values(flips)) };
+/**
+ * Where both environments are built alike, to be compared (check.js). As they are set they may differ: one
+ * has its addresses on and the other not yet. What is never on in production stays off here.
+ */
+const ALIKE = Object.fromEntries([0, 1].map((i) => [i ? 'everything on' : 'everything off', { ...MADE_UP, ...Object.fromEntries(Object.entries(SWITCHES).map(([k, v]) => [k, v[k === 'canSleep' ? 0 : i]])) }]));
+const variants = {
+  'as set': {}, ...flips, 'all the other way round': Object.assign({}, ...Object.values(flips)), ...ALIKE,
+  ...(!Object.keys(base.leadNames).length && { 'addresses that lead to another': { ...MADE_UP, namesOn: true } }),
+};
 
 // ── Every position: builds, holds the rules, warns about nothing new ───────────
 const used = new Set();
@@ -49,7 +58,7 @@ const accepted = new Set(listOf(environment).map((a) => `${a.id} ${a.path}`));
 const real = {};
 for (const [what, more] of Object.entries(variants)) {
   const settings = { ...base, ...more };
-  const { environment: _, ...values } = settings;
+  const { environment: __, ...values } = settings;
   check(environment, values).forEach((w) => wrong.push(`${what}: ${w}`));
   const outdir = nextFolder();
   const app = build(settings, { outdir });
@@ -65,7 +74,7 @@ for (const [what, more] of Object.entries(variants)) {
 const handed = (t) => JSON.stringify(Object.values(t).flatMap((x) => Object.values(x.Outputs || {}).map((o) => o.Export?.Name).filter(Boolean)).sort());
 Object.keys(flips).filter((f) => handed(real[f].templates) !== handed(real['as set'].templates)).forEach((f) => wrong.push(`${f} changes what one stack uses of another, so it could not be switched back`));
 // Switched on or off, the new doors come before the old ones go.
-wrong.push(...whileChanging(real['as set'].templates, real.namesOn.templates));
+wrong.push(...whileChanging(real['as set'].templates, real.namesOn.templates), ...namesOnlyTouch(real['as set'].templates, real.namesOn.templates));
 // Only production reads staging's records.
 const elsewhere = (f) => environment === 'staging' && f.includes('s3:::koott-staging-releases');
 [...accepted].filter((f) => !used.has(f) && !elsewhere(f)).forEach((f) => wrong.push(`accepted, but nothing warns about it any more: ${f}`));
@@ -103,5 +112,6 @@ if (passes((app) => { app.node.findChild(`${names.prefix}-data`).node.findChild(
 // ── What a person gives, and the parts, to be compared with the other environment ─
 const asked = new Set(Object.values(real).flatMap(({ templates }) => Object.values(templates).flatMap((t) => Object.keys(t.Parameters || {}))));
 Object.keys(GIVEN).filter((g) => !asked.has(g)).forEach((g) => wrong.push(`GIVEN names ${g}, but no stack asks for it`));
-const parts = Object.entries(real['as set'].templates).flatMap(([s, t]) => Object.entries(t.Resources).map(([id, r]) => `${s.replace(names.prefix, 'koott-<e>')}/${id} ${r.Type}`));
+const partsOf = (templates) => Object.entries(templates).flatMap(([s, t]) => Object.entries(t.Resources).map(([id, r]) => `${s.replace(names.prefix, 'koott-<e>')}/${id} ${r.Type}`));
+const parts = Object.fromEntries(Object.keys(ALIKE).map((what) => [what, partsOf(real[what].templates)]));
 console.log(JSON.stringify({ wrong, parts, account: real['as set'].templates['koott-account'], tried: tried.size, positions: Object.keys(variants).length, warnings: ACCEPTED.length }));

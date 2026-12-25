@@ -4,6 +4,7 @@
  * So they are never "tidied".
  */
 const { App, Stack, Tags } = require('aws-cdk-lib');
+const { budget } = require('./budget');
 const { namesOf } = require('./parts');
 
 const HERE = 'ap-south-1';
@@ -32,13 +33,15 @@ function build(settings, props = {}) {
   // One for the whole account, the same whichever environment is built: the image stores have one name
   // for both, and AWS takes GitHub as a sign-in only once.
   require('./account')(stack('account', 'image stores, GitHub as a sign-in, the budget of the account', HERE, 'koott'), x);
+  // A stack of its own, so that it can be there before the first part that costs money.
+  budget(stack('budget', 'the budget'), { name: names.prefix, amount: 'BudgetDollars', label: s.environment });
   x.network = require('./network')(stack('network', 'the network and who may speak to whom'), x);
   x.data = require('./data')(stack('data', 'the database, the files and the key of the secrets'), x);
   x.services = require('./services')(stack('services', 'what runs, and the load balancer'), x);
   if (s.floodLimit) require('./limit')(stack('limit', 'the flood limit in front of the site and the API', FAR), x);
   x.front = require('./front')(stack('front', 'CloudFront for the site, the API and public media'), x);
   require('./frontLog')(stack('front-log', 'the log of CloudFront', FAR), x);
-  require('./watch')(stack('watch', 'the alarms and the budget'), x);
+  require('./watch')(stack('watch', 'the alarms'), x);
   require('./access')(stack('access', 'the two roles of a release'), x);
   return app;
 }

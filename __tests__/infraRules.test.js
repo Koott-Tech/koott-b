@@ -4,7 +4,7 @@ const os = require('os');
 const path = require('path');
 const { ENVIRONMENTS, check, settingsOf } = require('../infra/settings');
 const { look } = require('../infra/checks/rules');
-const { whileChanging } = require('../infra/checks/changing');
+const { namesOnlyTouch, whileChanging } = require('../infra/checks/changing');
 const { DOORS, namesOf } = require('../infra/lib/parts');
 const release = require('../deploy/release/names');
 const { world } = require('./support/infraWorld.cjs');
@@ -59,6 +59,18 @@ describe('the settings files', () => {
     change(v);
     expect(check('production', v)).toEqual(expect.arrayContaining([typeof why === 'string' ? why : expect.stringMatching(why)]));
   });
+  it('an environment that sleeps can hold no copy of the live database', () => {
+    const v = { ...values('staging'), canSleep: true };
+    expect(check('staging', v)).toEqual([]);
+    expect(check('staging', { ...v, databaseCopy: true })).toEqual([expect.stringMatching(/^canSleep must be false while databaseCopy is on/)]);
+    expect(check('staging', { ...v, databaseCopy: true, canSleep: false })).toEqual([]);
+  });
+  it('the beta has names of its own, all under one that production does not use', () => {
+    const [beta, live] = ['staging', 'production'].map((e) => settingsOf(e)).map((s) => [...s.siteNames, ...s.apiNames, ...Object.keys(s.leadNames), s.mediaName]);
+    const [site] = settingsOf('staging').siteNames;
+    expect(beta.filter((n) => n !== site && !n.endsWith(`.${site}`))).toEqual([]); // so one sign-in cookie fits the site and the API
+    expect(live.filter((n) => n === site || n.endsWith(`.${site}`))).toEqual([]);
+  });
   it('says everything that is wrong at once, and knows no third environment', () => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'koott-infra-'));
     try {
@@ -79,6 +91,18 @@ it('a group that would hold the list of CloudFront twice while a setting changes
   const [plain, sameGroup, ownGroup] = [door('Door', 'Old', 80), door('Door', 'Old', 443), door('Door2', 'New', 443)];
   for (const [a, b] of [[plain, sameGroup], [sameGroup, plain]]) expect(whileChanging(a, b)).toEqual([expect.stringContaining('koott-staging-network/Old holds the list of CloudFront twice')]);
   for (const [a, b] of [[plain, ownGroup], [ownGroup, plain], [plain, plain]]) expect(whileChanging(a, b)).toEqual([]);
+});
+it('switching the web addresses may touch the doors, the load balancer\'s listeners and CloudFront, and nothing that holds data', () => {
+  const stacks = (more) => ({
+    'koott-staging-network': { Resources: more.namesOn ? { CloudfrontToApiBalancerEncrypted: { port: 9443 } } : { CloudfrontToApiBalancer: { port: 9080 } } },
+    'koott-staging-services': { Resources: { ApiDoor: { encrypted: !!more.namesOn } } },
+    'koott-staging-data': { Resources: { Database: { size: more.size || 20 }, ...(!more.noKey && { SecretsKey: {} }), ...(more.bucket && { Other: {} }) } },
+  });
+  const [off, on] = [stacks({}), stacks({ namesOn: true })];
+  for (const [a, b] of [[off, on], [on, off]]) expect(namesOnlyTouch(a, b)).toEqual([]);
+  expect(namesOnlyTouch(off, stacks({ namesOn: true, size: 30, noKey: true, bucket: true }))).toEqual([
+    expect.stringContaining('koott-staging-data/Database changed'), expect.stringContaining('koott-staging-data/Other new'), expect.stringContaining('koott-staging-data/SecretsKey gone'),
+  ]);
 });
 it('nothing private stands in the folder', () => {
   const files = fs.readdirSync(path.join(__dirname, '../infra'), { recursive: true, withFileTypes: true }).filter((f) => f.isFile() && !/node_modules|cdk\.out/.test(f.parentPath) && f.name !== 'package-lock.json');
