@@ -38,8 +38,8 @@
  *
  * For an 'assessment_reschedule_request' notification (assessmentBookingController). Moves
  * the assessment session after an overlap check, status 'rescheduled', reschedule_count + 1,
- * marks the request read and logs the change (resource 'assessment_session'). As before,
- * no calendar event is moved and no one is notified.
+ * marks the request read and logs the change (resource 'assessment_session'). Its
+ * calendar entry moves along (utils/calendarEntry.js); as before, no one is notified.
  *
  * Logs carry ids only: never names, phones, emails or the reason.
  */
@@ -367,7 +367,9 @@ async function approveAssessmentRescheduleRequest(req, res) {
         .map((f) => change(f, a[f], patch[f], { via: VIA })));
 
       console.log('[rescheduleRequests] assessment approved:', notification.id, 'assessment session', a.id);
-      return res.json(successResponse(updated, 'Assessment reschedule request approved and session rescheduled successfully'));
+      res.json(successResponse(updated, 'Assessment reschedule request approved and session rescheduled successfully'));
+      require('../utils/calendarEntry').moveAssessmentEntry(a, updated); // after the answer; never throws
+      return undefined;
     });
   } catch (error) {
     console.error('[rescheduleRequests] assessment approve failed:', notificationId, error?.code || error?.message);

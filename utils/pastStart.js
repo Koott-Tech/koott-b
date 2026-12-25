@@ -27,15 +27,25 @@ function authOf(therapist) {
   return creds?.access_token ? { access_token: creds.access_token, refresh_token: creds.refresh_token, expiry_date: creds.expiry_date } : null;
 }
 
-/** true when no event is left. When Google refuses, the session keeps the event's id, so it can be found. */
-async function dropOldEvent(eventId, therapistId) {
+/**
+ * true when no event is left. When Google refuses, the session keeps the event's id, so it can be found.
+ * `only`: (Google's event) => may it go? (utils/calendarEntry.js)
+ */
+async function dropOldEvent(eventId, therapistId, { only } = {}) {
   if (!eventId) return true;
   try {
     const { data: therapist } = await supabaseAdmin.from('psychologists').select('google_calendar_credentials').eq('id', therapistId).maybeSingle();
     const ids = String(eventId).split(',').map((id) => id.trim()).filter(Boolean);
     const left = [];
     for (const id of ids) {
-      const out = await require('./meetLinkService').deleteCalendarEvent(id, authOf(therapist), { quiet: true });
+      const drop = (auth) => require('./meetLinkService').deleteCalendarEvent(id, auth, { quiet: true, ...(only && { only }) });
+      let out = await drop(authOf(therapist));
+      // Not in the therapist's own calendar, or only as a guest's copy: made on the company's account,
+      // before they connected theirs. A copy whose owner is not found there stays, and that is said.
+      if (only && (out?.alreadyDeleted || out?.copy) && authOf(therapist)) {
+        const company = await drop(null);
+        if (!/^No auth available/.test(company?.error || '') && !(out.copy && company?.alreadyDeleted)) out = company;
+      }
       if (!out?.success) left.push(out?.error || 'no answer');
     }
     if (!left.length) return true;

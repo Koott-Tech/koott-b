@@ -1857,7 +1857,7 @@ const deleteSession = async (req, res) => {
     // Check if session exists
     const { data: session, error: sessionError } = await supabaseAdmin
       .from('sessions')
-      .select('id, status, psychologist_id, scheduled_date, scheduled_time')
+      .select('id, status, client_id, psychologist_id, scheduled_date, scheduled_time, package_id, session_type, duration_minutes, emergency_contact, google_calendar_event_id')
       .eq('id', sessionId)
       .single();
 
@@ -1868,19 +1868,6 @@ const deleteSession = async (req, res) => {
     }
 
     // Allow deletion of all sessions including completed ones (admin can delete any session)
-    // COMMENTED OUT: Google Calendar sync (Delete from Google Calendar if event exists)
-    /*
-    if (session.google_calendar_event_id) {
-      try {
-        await googleCalendarService.deleteSessionEvent(session.google_calendar_event_id);
-      } catch (googleError) {
-        console.error('Error deleting Google Calendar event:', googleError);
-        // Continue with session deletion even if Google Calendar fails
-      }
-    }
-    */
-    console.log('ℹ️  Google Calendar sync disabled - skipping calendar event deletion');
-
     // Refused while a refund request of it is open, or its money went back: its place in the
     // package and the refund stay with it. A purchase that names it as its first session gets another.
     const { removeSession, refuseChange } = require('../utils/bookingGuard');
@@ -1901,6 +1888,7 @@ const deleteSession = async (req, res) => {
     res.json(
       successResponse(null, 'Session deleted successfully')
     );
+    require('../utils/calendarEntry').removeEntryOf(session); // after the answer; never throws
 
   } catch (error) {
     console.error('Delete session error:', error);

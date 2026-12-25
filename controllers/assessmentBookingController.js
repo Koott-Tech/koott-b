@@ -631,6 +631,7 @@ const rescheduleAssessmentSession = async (req, res) => {
     console.log('✅ Assessment session rescheduled successfully:', updatedSession.id);
 
     res.json(successResponse(updatedSession, 'Assessment session rescheduled successfully'));
+    require('../utils/calendarEntry').moveAssessmentEntry(assessmentSession, updatedSession); // after the answer; never throws
 
   } catch (error) {
     console.error('Reschedule assessment session error:', error);

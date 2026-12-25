@@ -1,0 +1,6 @@
+{
+  "story": "A deleted session or a moved assessment leaves no old calendar entry (7.3)",
+  "why": "The old entry stayed in the therapist's Google calendar, and that hour was then not offered to clients. An entry that somebody changed is never removed; Operations gets a task to look at it. Nothing has to be done before or after.",
+  "swap": "may run side by side",
+  "backIsSafe": true
+}

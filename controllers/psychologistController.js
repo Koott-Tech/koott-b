@@ -1323,7 +1323,7 @@ const deleteSession = async (req, res) => {
 
     const { data: existing, error: fetchError } = await supabaseAdmin
       .from('sessions')
-      .select('id, status, psychologist_id, scheduled_date, scheduled_time')
+      .select('id, status, client_id, psychologist_id, scheduled_date, scheduled_time, package_id, session_type, duration_minutes, emergency_contact, google_calendar_event_id')
       .eq('id', sessionId)
       .eq('psychologist_id', psychologistId)
       .single();
@@ -1341,6 +1341,7 @@ const deleteSession = async (req, res) => {
     if (!removed.ok) return refuseChange(res, removed);
 
     res.json(successResponse(null, 'Session deleted successfully'));
+    require('../utils/calendarEntry').removeEntryOf(existing); // after the answer; never throws
   } catch (error) {
     console.error('Delete session error:', error);
     res.status(500).json(

@@ -135,7 +135,7 @@ function google() {
       if (body?.id && events.has(body.id)) return [409, { error: { code: 409, message: 'The requested identifier already exists.' } }];
       made.push(name);
       const link = `https://meet.google.com/flow-${name}`;
-      const event = { ...body, id: body?.id || `flowevent${name}`, status: 'confirmed', htmlLink: `https://www.google.com/calendar/event?eid=${name}`, hangoutLink: link, organizer: { email: 'calendar@example.invalid' }, conferenceData: { entryPoints: [{ entryPointType: 'video', uri: link }], createRequest: { ...body?.conferenceData?.createRequest, status: { statusCode: 'success' } } } };
+      const event = { ...body, id: body?.id || `flowevent${name}`, status: 'confirmed', htmlLink: `https://www.google.com/calendar/event?eid=${name}`, hangoutLink: link, organizer: { email: 'calendar@example.invalid', self: true }, conferenceData: { entryPoints: [{ entryPointType: 'video', uri: link }], createRequest: { ...body?.conferenceData?.createRequest, status: { statusCode: 'success' } } } };
       events.set(event.id, event);
       return [200, event];
     }

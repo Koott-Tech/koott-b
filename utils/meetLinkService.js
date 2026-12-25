@@ -945,7 +945,7 @@ class MeetLinkService {
    * @param {object|null} userAuth - { access_token, refresh_token, expiry_date }
    * @returns {Promise<{ success, meetLink?, eventId?, error? }>}
    */
-  async updateCalendarEvent(eventId, sessionData, userAuth = null) {
+  async updateCalendarEvent(eventId, sessionData, userAuth = null, { quiet = false, only = null } = {}) {
     if (!eventId) return { success: false, error: 'No eventId provided' };
     try {
       let calendar;
@@ -1001,6 +1001,7 @@ class MeetLinkService {
       if (String(existing.status || '').toLowerCase() === 'cancelled') {
         return { success: false, error: 'Event is cancelled', notFound: true };
       }
+      if (only && !only(existing)) return { success: false, stays: true, error: 'not as koott-b made it' };
 
       // Build new start/end in IST. Normalize to HH:MM first so callers may pass either
       // "HH:MM" or "HH:MM:SS" without producing a malformed "...:00:00" datetime (which
@@ -1019,7 +1020,7 @@ class MeetLinkService {
       const { data: patched } = await calendar.events.patch({
         calendarId: 'primary',
         eventId,
-        sendUpdates: 'all',
+        sendUpdates: quiet ? 'none' : 'all',
         // conferenceDataVersion=1 keeps the Hangouts/Meet conference attached on patch
         conferenceDataVersion: 1,
         requestBody: patchBody,
@@ -1045,7 +1046,11 @@ class MeetLinkService {
     }
   }
 
-  async deleteCalendarEvent(eventId, userAuth = null, { quiet = false } = {}) {
+  /**
+   * `only`: (Google's event) => may it go? When not, it stays: { success: false, stays: true }, with
+   * `copy: true` when this account is only a guest: deleting here would leave the event with its owner.
+   */
+  async deleteCalendarEvent(eventId, userAuth = null, { quiet = false, only = null } = {}) {
     if (!eventId) return { success: false, error: 'No eventId provided' };
     try {
       let calendar;
@@ -1104,6 +1109,12 @@ class MeetLinkService {
         return { success: false, error: 'No auth available to delete event' };
       }
       
+      if (only) {
+        const { data: there } = await calendar.events.get({ calendarId: 'primary', eventId });
+        if (there?.status === 'cancelled') return { success: true, alreadyDeleted: true };
+        if (there?.organizer?.self !== true) return { success: false, stays: true, copy: true, error: 'the event belongs to another account' };
+        if (!only(there)) return { success: false, stays: true, error: 'not as koott-b made it' };
+      }
       // Ensure cancellation propagates to all invited attendees' calendars. `quiet`: the event goes
       // from them too, and nobody gets a message about it (a record that is put right, story 5.3).
       await calendar.events.delete({

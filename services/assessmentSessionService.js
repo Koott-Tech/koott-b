@@ -159,6 +159,12 @@ async function sendAssessmentWhatsapps({ session, clientName, meetLink }) {
   }
 }
 
+/** Title and text of an assessment's calendar entry; utils/calendarEntry.js knows it again by them. */
+const entryOf = ({ assessment, clientName, psychologistName }) => ({
+  summary: `${assessment?.hero_title || assessment?.seo_title || 'Assessment Session'} - ${clientName}`,
+  description: `Assessment session for ${clientName} with ${psychologistName}.`,
+});
+
 /**
  * Finalize assessment session booking by creating a Meet link and sending notifications.
  * Safe to call multiple times; Meet creation and notifications are best-effort.
@@ -194,16 +200,14 @@ async function finalizeAssessmentSessionBooking(sessionId, options = {}) {
     session.psychologist?.first_name,
     session.psychologist?.last_name
   ) || 'Psychologist';
-  const assessmentName = session.assessment?.hero_title ||
-    session.assessment?.seo_title ||
-    'Assessment Session';
+  const entry = entryOf({ assessment: session.assessment, clientName, psychologistName });
 
   let meetData = null;
   try {
     meetData = await meetLinkService.generateSessionMeetLink({
       id: session.id,
-      summary: options.summary || `${assessmentName} - ${clientName}`,
-      description: options.description || `Assessment session for ${clientName} with ${psychologistName}.`,
+      summary: options.summary || entry.summary,
+      description: options.description || entry.description,
       startDate: scheduledDate,
       startTime: scheduledTime,
       endTime
@@ -312,6 +316,7 @@ async function bookPaidAssessment({ payment, razorpayPaymentId, held }) {
 
 module.exports = {
   finalizeAssessmentSessionBooking,
+  entryOf,
   bookPaidAssessment
 };
 
