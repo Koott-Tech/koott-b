@@ -11,6 +11,8 @@ function budget(stack, { name, amount, label }) {
   return new CfnBudget(stack, 'Budget', {
     budget: {
       budgetName: name, budgetType: 'COST', timeUnit: 'MONTHLY', budgetLimit: { amount: given(stack, amount), unit: 'USD' },
+      // What is used counts, also while AWS credits pay for it. Else it shows $0 until the credits are gone.
+      costTypes: { includeCredit: false },
       ...(label && { costFilters: { TagKeyValue: [`user:koott:environment$${label}`] } }),
     },
     notificationsWithSubscribers: BUDGET.map(([notificationType, threshold]) => ({

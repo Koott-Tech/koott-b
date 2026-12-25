@@ -263,6 +263,7 @@ module.exports = [
   ['silence of the jobs counts as fine', 'alarms', /silence as a problem/, (t) => { alarm(t, 'jobs-gone').TreatMissingData = 'notBreaching'; }],
   ['an alarm is gone', 'alarms', /database-storage is missing/, (t) => dropAlarm(t, 'database-storage')],
   ['the budget warns only when it is spent', 'alarms', /does not warn at 50/, (t) => { const b = of(t, 'AWS::Budgets::Budget')[0].Properties; b.NotificationsWithSubscribers = b.NotificationsWithSubscribers.filter((n) => n.Notification.Threshold === 100); }],
+  ['the budget takes credits off first', 'alarms', /takes credits off first/, (t) => { delete of(t, 'AWS::Budgets::Budget')[0].Properties.Budget.CostTypes; }],
   ['nobody watches the whole account', 'alarms', /one for the whole account/, (t) => { for (const s of Object.values(t)) for (const [id, r] of Object.entries(s.Resources)) if (r.Type === 'AWS::Budgets::Budget' && !r.Properties.Budget.CostFilters) delete s.Resources[id]; }],
   ['an account number', 'private', /account number/, (t) => { container(t, 'site').Environment.push({ Name: 'X', Value: `arn:aws:s3:::${'1234'.repeat(3)}` }); }],
   ['an email address', 'private', /email address/, (t) => { container(t, 'site').Environment.push({ Name: 'X', Value: ['someone', 'example.com'].join('@') }); }],

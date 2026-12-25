@@ -262,6 +262,7 @@ function look(templates, settings, names) {
   const label = (b) => list(b.props.Budget?.CostFilters?.TagKeyValue).join();
   for (const [what, counts] of [['this environment', `user:koott:environment$${settings.environment}`], ['the whole account', '']]) if (budgets.filter((b) => label(b) === counts).length !== 1) wrong('alarms', 'the budgets', `there must be one for ${what}`);
   for (const budget of budgets) {
+    must('alarms', budget, budget.props.Budget?.CostTypes?.IncludeCredit === false, 'takes credits off first, so it is silent as long as they pay');
     const has = new Set(list(budget.props.NotificationsWithSubscribers).filter((n) => list(n.Subscribers).length).map((n) => `${n.Notification.NotificationType} ${n.Notification.Threshold}`));
     BUDGET.filter(([type, at]) => !has.has(`${type} ${at}`)).forEach(([type, at]) => wrong('alarms', budget, `does not warn at ${at} % ${type === 'ACTUAL' ? 'spent' : 'expected'}`));
   }
