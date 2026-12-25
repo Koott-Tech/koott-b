@@ -5,7 +5,7 @@ const { fail, publicMessage } = require('../utils/envelope');
 const { UUID_RE } = require('../utils/staffRoles');
 const { successResponse, errorResponse } = require('../utils/helpers');
 const {
-  computeSessionDoctorWallet, isPackageSessionLike, isCoupleSession, markCoupleSessions, isPaidCommission, isManualCommission, coupleFollowupOf, packagePays, NOT_ASSESSMENT, MANUAL_COMMISSION_EDIT_TAG,
+  computeSessionDoctorWallet, isPackageSessionLike, isCoupleSession, markCoupleSessions, isPaidCommission, isManualCommission, coupleFollowupOf, packagePays, sessionShare, NOT_ASSESSMENT, MANUAL_COMMISSION_EDIT_TAG,
 } = require('../utils/sessionCommission');
 const { refuseChanged, nextStamp, whoWasPaid, refusePaidAmounts, ofTherapist, unchangedSince, becameCouplePackage, forgetOldRate } = require('../utils/settledSession');
 
@@ -2197,18 +2197,23 @@ const getCommissions = async (req, res) => {
         : { individual: num(sheet.commission_amount_individual), package: num(sheet.commission_amount_package) };
       const packages = packagePricesMap[psych.id] || [];
       const individualSessionPrice = num(psych.individual_session_price ?? individualPriceMap[psych.id]);
-      const first = isSet(sheet.doctor_commission_first_session)
-        ? num(sheet.doctor_commission_first_session)
-        : Math.max(0, individualSessionPrice - num(amounts.individual));
+      const [FIRST, FOLLOWUP] = ['doctor_commission_first_session', 'doctor_commission_followup'];
+      // A typed rate as it is typed, because the form saves it again; for an empty one what a payout
+      // pays. Without a price nothing can be worked out: then the other rate.
+      const rateShown = (key, other) => {
+        if (isSet(sheet[key])) return num(sheet[key]);
+        if (!(individualSessionPrice > 0)) return num(sheet[other]);
+        return sessionShare({ session_type: 'Individual Session', price: individualSessionPrice }, rates[psych.id], null, { isFirstSession: key === FIRST }).amount;
+      };
       const couple = packageRates.couple_session ?? packageRates.cpl_session;
       return {
         commission_amounts: amounts,
         commission_amount_individual: amounts.individual || 0,
         commission_amount_package: amounts.package || 0,
-        doctor_commission_first_session: first,
-        doctor_commission_followup: isSet(sheet.doctor_commission_followup) ? num(sheet.doctor_commission_followup) : first,
+        doctor_commission_first_session: rateShown(FIRST, FOLLOWUP),
+        doctor_commission_followup: rateShown(FOLLOWUP, FIRST),
         // Which of these two were typed (0 too): the others are worked out here, and must not be saved as typed.
-        rates_on_sheet: ['doctor_commission_first_session', 'doctor_commission_followup'].filter((k) => isSet(sheet[k])),
+        rates_on_sheet: [FIRST, FOLLOWUP].filter((k) => isSet(sheet[k])),
         doctor_commission_couple: isSet(couple) ? num(couple) : null,
         // Null: there is none, and every couple's session pays the rate above.
         doctor_commission_couple_followup: isSet(packageRates.couple_followup) ? num(packageRates.couple_followup) : null,

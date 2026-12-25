@@ -90,6 +90,8 @@ describe('the last field emptied, and what was not sent (5.8)', () => {
       ['only a follow-up rate', null, 700, ['doctor_commission_followup'], [700, 700]],
       ['neither', null, null, [], [550, 550]],
       ['a typed 0', 0, null, ['doctor_commission_first_session'], [550, 550]],
+      ['a follow-up rate of 0', null, 0, ['doctor_commission_followup'], [550, 550]],
+      ['a follow-up rate above the price', null, 1200, ['doctor_commission_followup'], [1000, 1000]],
     ])('%s', async (_n, first, followup, typed, pays) => {
       fake.reset();
       fake.table('psychologists').push({ id: THERAPIST, first_name: 'Asha', last_name: 'Test', email: 'asha@example.test', individual_session_price: 1000 });
@@ -97,6 +99,8 @@ describe('the last field emptied, and what was not sent (5.8)', () => {
       const shown = (await call(finance.getCommissions, { query: { listOnly: 'true' }, user })).body.data.commissions[0];
       expect(shown.rates_on_sheet).toEqual(typed);
       expect(shares(active()[0])).toEqual(pays);
+      // A typed rate as it is typed, an empty one as a payout pays it.
+      expect([shown.doctor_commission_first_session, shown.doctor_commission_followup]).toEqual([first ?? pays[0], followup ?? pays[1]]);
       const sent = (k) => (shown.rates_on_sheet.includes(k) ? shown[k] : null);
       const res = await save({ effective_from, commission_amounts: shown.commission_amounts, doctor_commission_packages: {}, doctor_commission_first_session: sent('doctor_commission_first_session'), doctor_commission_followup: sent('doctor_commission_followup') });
       expect(res.statusCode).toBe(200);
@@ -104,6 +108,14 @@ describe('the last field emptied, and what was not sent (5.8)', () => {
       expect([now.effective_from, now.doctor_commission_first_session, now.doctor_commission_followup]).toEqual([effective_from, first, followup]);
       expect(shares(now)).toEqual(pays);
     });
+  });
+
+  test.each([['no price: the rate that was typed', { doctor_commission_followup: 700 }, null, [700, 700]], ['no rate sheet: nothing is paid', null, 1000, [0, 0]]])('shown with %s', async (_n, sheet, individual_session_price, want) => {
+    fake.reset();
+    fake.table('psychologists').push({ id: THERAPIST, first_name: 'Asha', last_name: 'Test', email: 'asha@example.test', individual_session_price });
+    if (sheet) fake.table('doctor_commissions').push({ ...OLD, doctor_commission_first_session: null, ...sheet });
+    const shown = (await call(finance.getCommissions, { query: { listOnly: 'true' }, user })).body.data.commissions[0];
+    expect([shown.doctor_commission_first_session, shown.doctor_commission_followup]).toEqual(want);
   });
 
   test('when the sheet before cannot be read, nothing is saved', async () => {

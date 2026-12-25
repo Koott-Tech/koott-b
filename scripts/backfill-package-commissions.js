@@ -2,12 +2,10 @@
  * Backfill commission_history for completed package sessions.
  *
  * What it does:
- *   1. Finds all completed sessions that belong to a package.
- *   2. Deletes existing commission_history rows for those sessions
- *      (skips any already marked payment_status = 'paid' to avoid touching settled payouts).
- *   3. Recalculates commission using the updated logic in commissionCalculationService
- *      (all sessions in a package share one first/followup designation based on whether
- *      the client had any prior paid session before the package was booked).
+ *   1. Finds all completed sessions that belong to a package or were booked with a plan.
+ *   2. Leaves alone every session that has a commission_history row, paid or not: what is
+ *      recorded never changes.
+ *   3. Records for the others what a payout pays for them (commissionCalculationService).
  *
  * Run:
  *   node scripts/backfill-package-commissions.js [--dry-run]
@@ -37,21 +35,17 @@ async function main() {
   const sessionIds = sessions.map(s => s.id);
   const { data: histories, error: histErr } = await supabaseAdmin
     .from('commission_history')
-    .select('id, session_id, payment_status')
+    .select('session_id')
     .in('session_id', sessionIds);
 
   if (histErr) throw histErr;
 
-  const paidSessionIds = new Set(
-    (histories || []).filter(h => h.payment_status === 'paid').map(h => h.session_id)
-  );
-  const existingHistoryIds = (histories || []).map(h => h.id);
+  const recorded = new Set((histories || []).map(h => h.session_id));
+  const toSkip = sessions.filter(s => recorded.has(s.id));
+  const toProcess = sessions.filter(s => !recorded.has(s.id));
 
-  const toSkip = sessions.filter(s => paidSessionIds.has(s.id));
-  const toProcess = sessions.filter(s => !paidSessionIds.has(s.id));
-
-  console.log(`  Already paid (skipping): ${toSkip.length}`);
-  console.log(`  To backfill:             ${toProcess.length}\n`);
+  console.log(`  Already recorded (skipping): ${toSkip.length}`);
+  console.log(`  To backfill:                 ${toProcess.length}\n`);
 
   if (DRY_RUN) {
     toProcess.forEach(s => console.log(`  [dry] Would backfill session ${s.id} (package ${s.package_id})`));
@@ -59,27 +53,17 @@ async function main() {
     return;
   }
 
-  // 3. Delete non-paid commission_history rows for sessions we will reprocess
-  const toDeleteIds = (histories || [])
-    .filter(h => !paidSessionIds.has(h.session_id))
-    .map(h => h.id);
-
-  if (toDeleteIds.length > 0) {
-    const { error: delErr } = await supabaseAdmin
-      .from('commission_history')
-      .delete()
-      .in('id', toDeleteIds);
-    if (delErr) throw delErr;
-    console.log(`Deleted ${toDeleteIds.length} existing commission_history rows.\n`);
-  }
-
-  // 4. Recalculate commission for each session
+  // 3. Record the commission of each session
   let success = 0;
+  let skipped = 0;
   let failed = 0;
 
   for (const s of toProcess) {
     try {
-      await calculateAndRecordCommission(s.id);
+      if (!(await calculateAndRecordCommission(s.id))) { // it logged why
+        skipped++;
+        continue;
+      }
       console.log(`  ✅ ${s.id}  package=${s.package_id}  date=${s.scheduled_date}`);
       success++;
     } catch (err) {
@@ -88,7 +72,7 @@ async function main() {
     }
   }
 
-  console.log(`\n=== Done: ${success} recalculated, ${failed} failed ===\n`);
+  console.log(`\n=== Done: ${success} recorded, ${skipped} not recorded, ${failed} failed ===\n`);
 }
 
 main().catch(err => {

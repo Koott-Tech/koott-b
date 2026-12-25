@@ -17,7 +17,6 @@ const month = require('../scripts/finance-check/month');
 const finance = require('../controllers/financeController');
 const admin = require('../controllers/adminController');
 const sessions = require('../controllers/sessionController');
-const { calculateAndRecordCommission } = require('../services/commissionCalculationService');
 
 const { id } = seed;
 const DEC = { dateFrom: '2026-12-01', dateTo: '2026-12-31' };
@@ -338,10 +337,9 @@ describe('a website booking whose completion stored too much', () => {
     const rows = seed.build(['noshow']);
     rows.packages.push({ id: id('one'), psychologist_id: GAURI, package_type: 'individual', price: 1000, session_count: 1 });
     rows.sessions[0].package_id = id('one');
-    Object.assign(rows.doctor_commissions[0], { doctor_commission_first_session_package: 3850, doctor_commission_followup_package: 3850 });
+    // As completion wrote it before it asked the payout's own calculation.
+    rows.commission_history.push({ id: id('too much'), session_id: HELD, psychologist_id: GAURI, session_amount: 1000, commission_amount: -2850, payment_status: 'pending', notes: null });
     db.load(rows);
-    await calculateAndRecordCommission(HELD);
-    expect(ledger(HELD)).toMatchObject([{ session_amount: 1000, commission_amount: -2850 }]);
     await agree(GAURI, HELD, [1000, 1000, 0]);
   });
 

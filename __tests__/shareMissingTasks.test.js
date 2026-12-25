@@ -96,8 +96,8 @@ describe('which sessions', () => {
     await rates({ commission_amounts: { individual: 400 } });
     const s = await sell('couple', day(-2), { amount: 1500 });
     await held(s);
-    await calculateAndRecordCommission(s);
-    expect(fake.rows('commission_history')).toMatchObject([{ session_id: s, commission_amount: 1500, session_amount: 1500 }]);
+    // As completion wrote it before it asked the payout's own calculation.
+    fake.table('commission_history').push({ id: id(2), session_id: s, psychologist_id: IDS.therapist, commission_amount: 1500, session_amount: 1500, payment_status: 'pending' });
     await daily();
     expect(task()).toMatchObject({ status: 'todo', title: '1 session held without a share, no rate for a couple session' });
     await rates({ commission_amounts: { individual: 400 }, doctor_commission_packages: { couple_session: 900 } });

@@ -1,0 +1,6 @@
+{
+  "story": "Therapist Earnings and what is recorded for a session say what the payout pays (5.8)",
+  "why": "Therapist Earnings shows a rate for a client's first session and one for later sessions. Where one of the two is empty, it now shows what a payout pays, worked out by the payout's own calculation. Before, with an empty first rate and a follow-up rate of 500, it showed the price less Koott's share, for example 600, while the payout paid 500. A therapist without a rate sheet shows 0, as nothing is paid until there is one. A typed rate is shown as it was typed. The share that is written down for a completed session now comes from the same calculation. Before, it had rules of its own: a single session booked with a plan could get the amount of a whole package, and the first couple package was split evenly. No payout changes, and no row that is recorded or paid changes. Today nothing calls it when a session is completed, only scripts/backfill-package-commissions.js, which a person starts. That script no longer deletes recorded shares, also not those that Finance typed; it writes only for sessions that have none.",
+  "swap": "may run side by side",
+  "backIsSafe": true
+}
