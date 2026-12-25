@@ -133,7 +133,6 @@ async function getOAuth2Client() {
         console.log('⚠️ WARNING: Access token appears truncated!');
         console.log('   Token length:', accessToken.length);
         console.log('   Expected length: 200+ characters');
-        console.log('   Token ends with:', accessToken.slice(-20));
         console.log('   💡 Connect the calendar account again (/api/oauth) so the database holds a full token');
       }
       
