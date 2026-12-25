@@ -22,6 +22,25 @@ function buildApi({ repo, commit, ref }) {
   } finally { fs.rmSync(folder, { recursive: true, force: true }); }
 }
 
+/**
+ * What fills the beta, on top of an image of koott-b: a few scripts more, named by the commit itself
+ * (FILL_IMAGE). No release ever takes this image: it takes only what a plan of ours wrote down.
+ */
+function buildFill({ repo, commit, from, ref }) {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'koott-b-fill-'));
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { maxBuffer: 1e9 });
+  const LIST = 'scripts/image-check/commands.js';
+  try {
+    const [code, files] = ['code', 'files'].map((f) => { const at = path.join(folder, f); fs.mkdirSync(at); return at; });
+    execFileSync('tar', ['-x', '-C', code], { input: git('archive', commit, LIST) });
+    const { FILL_IMAGE } = require(path.join(code, LIST));
+    if (!FILL_IMAGE?.length) throw new Error(`koott-b ${commit.slice(0, 7)} does not say what fills the beta (${LIST}, FILL_IMAGE).`);
+    execFileSync('tar', ['-x', '-C', files], { input: git('archive', commit, ...FILL_IMAGE) });
+    fs.writeFileSync(path.join(folder, 'Dockerfile'), `FROM ${from}\nCOPY files/ ./\n`);
+    failed('the fill image', spawnSync('docker', ['build', '--quiet', ...ONE_IMAGE, '--platform', names.platform, '--tag', ref, folder], { stdio: ['ignore', 2, 2], env: smallEnv() }));
+  } finally { fs.rmSync(folder, { recursive: true, force: true }); }
+}
+
 function buildSite({ repo, commit, ref, environment, values = {} }) {
   withSiteCode(repo, commit, (folder) => failed('the site', spawnSync(process.execPath, [path.join(folder, 'deploy/release/build-image.mjs'), '--environment', environment, '--commit', commit, '--tag', ref, '--platform', names.platform], { stdio: ['ignore', 2, 2], env: { ...smallEnv(), ...values, BUILDX_NO_DEFAULT_ATTESTATIONS: '1' } })));
 }
@@ -32,4 +51,4 @@ function mustBe(image, { ref, commit }) {
   if (`${image.Os}/${image.Architecture}` !== names.platform) throw new Error(`The image ${ref} is for ${image.Os}/${image.Architecture}, not for ${names.platform}.`);
 }
 
-module.exports = { buildApi, buildSite, mustBe };
+module.exports = { buildApi, buildFill, buildSite, mustBe };

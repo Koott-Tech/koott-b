@@ -51,6 +51,7 @@ module.exports = {
     /** Each is also the name of its task definition's family: the release makes the next version from the newest there. */
     services: { api: `koott-${environment}-api`, jobs: `koott-${environment}-jobs`, site: `koott-${environment}-site` },
     task: `koott-${environment}-task`, // the family of one-off tasks: koott-b's image with another command
+    once: `koott-${environment}-once`, // the family of tasks that a person starts from a Mac (once.js), never a release
     /** The set-up looks at the database copy every five minutes (infra, databaseCopy). It only reads, so a release does not wait for it. */
     copyLook: `koott-${environment}-copy-status`, // the group of those tasks
     containers: { api: 'api', jobs: 'jobs', site: 'site', task: 'task' },

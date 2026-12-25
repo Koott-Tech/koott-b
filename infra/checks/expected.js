@@ -44,7 +44,7 @@ const of = (part, what) => ({ 'Fn::GetAtt': [part, what] });
 const OUTPUTS = (s) => ({
   network: { OneOffGroup: of('TaskGroup', 'GroupId'), OneOffSubnet: { Ref: 'Tasks1Subnet' } },
   data: { DatabaseAddress: of('Database', 'Endpoint.Address'), PrivateBucket: { Ref: 'PrivateFiles' }, PublicBucket: { Ref: 'PublicMedia' } },
-  services: { DatabaseApi: `http://rest.${prefix(s)}.internal:3000`, ApiInside: `http://api.${prefix(s)}.internal:5001/api` },
+  services: { DatabaseApi: `http://rest.${prefix(s)}.internal:3000`, ApiInside: `http://api.${prefix(s)}.internal:5001/api`, OnceRole: of('OnceStart', 'Arn') },
   limit: { LimitArn: of('Limit', 'Arn') },
   front: Object.fromEntries(['Site', 'Api', 'Media'].flatMap((x) => [[`${x}Address`, of(`${x}Front`, 'DomainName')], [`${x}Id`, { Ref: `${x}Front` }]])),
 });

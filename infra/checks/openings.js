@@ -158,6 +158,8 @@ module.exports = [
   ['the API may do everything', 'roles', /not on its list: \* on \*/, (t) => give(taskRole(t, 'api'), '*')],
   ['the jobs may write to every WhatsApp number', 'roles', /not on its list: social-messaging/, (t) => give(taskRole(t, 'jobs'), 'social-messaging:SendWhatsAppMessage')],
   ['the site starts with the API\'s settings', 'roles', /not on its list: ssm:GetParameters/, (t) => { for (const s of Object.values(t)) for (const r of Object.values(s.Resources)) if (r.Type === 'AWS::ECS::TaskDefinition' && tag(r) === 'site') give(s.Resources[r.Properties.ExecutionRoleArn['Fn::GetAtt'][0]].Properties, 'ssm:GetParameters', 'arn:aws:ssm:x:parameter/koott/*'); }],
+  ['the API starts with the secrets of making the database', 'roles', /ApiStart.*not on its list: ssm:GetParameters/, (t) => give(startRole(t, 'api'), 'ssm:GetParameters', 'arn:aws:ssm:x:parameter/koott/staging/bootstrap/*')],
+  ['a release may hand out the role of what a person starts', 'roles', /Release.*not on its list: iam:PassRole/, (t) => give(github(t, 'release'), 'iam:PassRole', 'arn:aws:iam::x:role/once')],
   ['a pull request can release', 'who', /not on its list/, (t) => { says(t, 'release')[key('sub')] = 'repo:Koott-Tech/koott-b:pull_request'; }],
   ['any environment can release', 'who', /not on its list/, (t) => { github(t, 'release').AssumeRolePolicyDocument.Statement[0].Condition.StringLike = { [key('sub')]: 'repo:Koott-Tech/koott-b:*' }; }],
   ['any branch can release', 'who', /not on its list/, (t) => { delete says(t, 'release')[key('ref')]; }],

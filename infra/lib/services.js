@@ -95,6 +95,26 @@ function roles(stack, app, { s, names, data }, log) {
   return { start, role };
 }
 
+/**
+ * AWS starts with it what a person starts from a Mac before the first release: making the database, the first
+ * migration and, on the beta, the fill (deploy/release/once.js). Their secrets stand in places of their
+ * own, which no app and no release can read. Those of `bootstrap` are there for one hour in all.
+ */
+function onceRole(stack, { s, names, data }, log) {
+  const settings = ['api', 'bootstrap', ...(s.environment === 'staging' ? ['fill'] : [])].map((place) => data.secretsOf(stack, place));
+  return new CfnRole(stack, 'OnceStart', {
+    description: `ECS starts with it what a person starts once in ${s.environment}: image, settings, log`,
+    assumeRolePolicyDocument: forService('ecs-tasks.amazonaws.com'),
+    policies: [{ policyName: 'start', policyDocument: doc(
+      allow('ssm:GetParameters', settings),
+      allow('kms:Decrypt', data.key, { StringLike: { 'kms:EncryptionContext:PARAMETER_ARN': settings } }),
+      allow(['logs:CreateLogStream', 'logs:PutLogEvents'], log.attrArn),
+      allow('ecr:GetAuthorizationToken', '*'), // AWS knows no narrower form
+      allow(['ecr:BatchCheckLayerAvailability', 'ecr:BatchGetImage', 'ecr:GetDownloadUrlForLayer'], arn(stack, 'ecr', `repository/${names.images.api}`)),
+    ) }],
+  });
+}
+
 function definition(stack, app, x) {
   const { s, names } = x;
   const t = TASKS[app];
@@ -136,6 +156,8 @@ module.exports = function services(stack, x) {
   const cluster = new ecs.CfnCluster(stack, 'Cluster', { clusterName: names.cluster, clusterSettings: [{ name: 'containerInsights', value: 'disabled' }] });
   const inside = new CfnPrivateDnsNamespace(stack, 'InsideNames', { name: names.inside, vpc: network.vpc, description: `Names inside the network of ${s.environment}` });
   const apps = Object.fromEntries(Object.keys(TASKS).map((app) => [app, definition(stack, app, x)]));
+
+  const once = onceRole(stack, x, apps.task.log);
 
   const ready = new CfnCondition(stack, 'DatabaseIsReady', { expression: Fn.conditionEquals(given(stack, 'DatabaseReady'), 'yes') });
   for (const [app, t] of Object.entries(TASKS).filter(([, one]) => one.service)) {
@@ -179,5 +201,6 @@ module.exports = function services(stack, x) {
 
   new CfnOutput(stack, 'DatabaseApi', { value: `http://rest.${names.inside}:${PORTS.rest}`, description: 'For DATABASE_API_URL' });
   new CfnOutput(stack, 'ApiInside', { value: `http://api.${names.inside}:${PORTS.api}/api`, description: 'API_INTERNAL_URL of the site; it has it already' });
+  new CfnOutput(stack, 'OnceRole', { value: once.attrArn, description: 'For deploy/release/once.js, which reads it itself' });
   return { balancer: front.made, targets: { site: front.doors.site.group, api: front.doors.api.group }, apps, cluster: names.cluster };
 };

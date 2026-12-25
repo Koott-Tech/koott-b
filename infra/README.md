@@ -71,13 +71,14 @@ None of this has been done, and none of it is part of the check. `cdk` stands fo
    - `/koott/<env>/api/`: `DATABASE_API_URL` is the output `DatabaseApi`, `S3_PRIVATE_BUCKET` and `S3_PUBLIC_BUCKET` are outputs of data
    - `/koott/<env>/rest/`: `PGRST_DB_URI` and `PGRST_JWT_SECRET`
    - `/koott/<env>/site/`: `SITE_CALL_SECRET`, `CONTACT_RELAY_SECRET`, `REVALIDATE_SECRET`
-6. Put a first image of koott-b into its store.
-7. Make the new database, with `scripts/bootstrap-database.js` as a one-off task in the subnet `OneOffSubnet` and the group `OneOffGroup`. It needs the admin's password, which AWS made and keeps in Secrets Manager. **Never give it as an override of the container's settings, and never write it into a task definition**: both stay readable in AWS for whoever may look at tasks, and in the account's history. Instead:
-   1. Store the address with the password in it as a SecureString, `/koott/<env>/bootstrap/DATABASE_URL`, with the key `alias/koott-<env>`. Not under `/api`, `/site`, `/rest`, `/task` or `/release`: a release or an app would read it there.
-   2. Make a temporary role that ECS starts the task with. It may read this one parameter, open it with that key, fetch koott-b's image and write the log of the one-off task, and nothing else.
-   3. Register a task definition of its own, `koott-<env>-bootstrap`, that names the parameter under `secrets` (`valueFrom`) and starts with that role. Not in the family of the one-off task: a release takes its newest version from there.
-   4. Run it once. Then delete the parameter, the task definition and the role, and have Secrets Manager change the admin's password at once.
-   5. Deploy services again with `DatabaseReady=yes`.
+6. Put the first images into koott-b's store: `node deploy/release/once.js images --target <env> --commit <commit>`. They are named `first-<commit>` and, on the beta, `fill-<commit>`. Never the plain commit: its release would refuse an image that no plan made.
+7. Make the new database. `deploy/release/once.js` runs each part as a one-off task inside the network, because the database has no other way in. Its role `OnceStart` alone may read `/koott/<env>/bootstrap/` and, on the beta, `/koott/<env>/fill/`; no app and no release may. **Never give a password as an override of the container's settings, and never write it into a task definition**: both stay readable in AWS for whoever may look at tasks. The database has to be awake.
+   1. Store three SecureStrings with the key `alias/koott-<env>` under `/koott/<env>/bootstrap/`: `ADMIN_DATABASE_URL` (the admin's password is made by AWS and kept in Secrets Manager), `DB_OWNER_PASSWORD` and `DB_AUTHENTICATOR_PASSWORD`. On the beta `scripts/beta/settings.js bootstrap` does it.
+   2. `once.js bootstrap --target <env> --commit <commit>`. In production only the user runs it, with `--allow-production`.
+   3. Delete the three parameters, and have Secrets Manager change the admin's password at once.
+   4. Deploy services again with `DatabaseReady=yes`. The database API starts.
+   5. `once.js migrate`, with the same words. Later each release migrates, and this one refuses.
+   6. The beta only: `once.js fill`. It ends with 2 before the first release: the database is filled, and there was no site to tell.
 8. Deploy watch. Confirm the mail for the alarms.
 9. Billing console, Cost allocation tags: switch on `koott:environment`. **Without it the budget of each environment sees nothing and never warns.** It can take a day to appear. A budget counts what is used, also while AWS credits pay for it. Billing console, Credits: look that the credits are on this very account, and write down until when they are good and which services they pay for. Figures of a budget are hours late, and a budget warns: it does not stop spending.
 10. GitHub. The user does this alone, in their own browser. The roles trust the workflow as it stands on `hari-dev`, so whoever can write to that branch can change what a release does. **With one person, a stolen GitHub sign-in is enough to bring a change live**; the rules below keep everybody else out, not somebody who has that sign-in.

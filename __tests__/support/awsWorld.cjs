@@ -78,8 +78,10 @@ function createAws(environment = 'staging', { stopMs = 40000, startMs = 20000, b
       Object.assign(w.definitions.get(made), d);
       return { taskDefinition: w.definitions.get(made) };
     },
+    'ecs deregister-task-definition': ({ taskDefinition }) => { w.log.push(`definition gone ${taskDefinition.split('/').at(-1)}`); return {}; },
+    'cloudformation describe-stacks': ({ StackName }) => ({ Stacks: [{ StackName, Outputs: w.outputs || [] }] }),
     'ecs list-tasks': ({ serviceName, family, desiredStatus }) => ({
-      taskArns: w.tasks.filter((t) => (serviceName ? t.service === serviceName : definitionOf(t.taskDefinitionArn).family === family) && (t.stopAt === null ? 'RUNNING' : 'STOPPED') === desiredStatus && !(t.hidden && desiredStatus === 'STOPPED')).map((t) => t.taskArn),
+      taskArns: w.tasks.filter((t) => (serviceName ? t.service === serviceName : definitionOf(t.taskDefinitionArn).family === family) && (t.stopAt === null || (t.oneOff && w.time < t.stopAt) ? 'RUNNING' : 'STOPPED') === desiredStatus && !(t.hidden && desiredStatus === 'STOPPED')).map((t) => t.taskArn),
     }),
     'ecs describe-tasks': ({ tasks }) => ({ tasks: w.tasks.filter((t) => tasks.includes(t.taskArn)).map(shown), failures: tasks.filter((a) => !w.tasks.some((t) => t.taskArn === a)).map((a) => ({ arn: a, reason: 'MISSING' })) }),
     'ecs update-service': ({ service, taskDefinition, desiredCount }) => {
@@ -93,7 +95,7 @@ function createAws(environment = 'staging', { stopMs = 40000, startMs = 20000, b
     'ecs run-task': ({ taskDefinition, overrides, networkConfiguration }) => {
       if (!networkConfiguration) refuse('InvalidParameterException');
       w.taskNetwork = networkConfiguration.awsvpcConfiguration;
-      const args = overrides.containerOverrides[0].command;
+      const args = overrides ? overrides.containerOverrides[0].command : definitionOf(taskDefinition).containerDefinitions[0].command;
       w.log.push(`task ${args.slice(1).join(' ')}`);
       const oneOff = w.oneOff(args);
       const t = begin(null, taskDefinition, { oneOff, from: w.time - startMs, stopAt: oneOff.never ? null : w.time + 5000 });

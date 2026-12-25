@@ -515,3 +515,12 @@ describe('the real command and the real way to CloudFront', () => {
 it('a record names no account, image store or private address', () => {
   expect(JSON.stringify(masked({ a: `${ACCOUNT}.dkr.ecr.ap-south-1.amazonaws.com/koott-b@sha256:x`, b: [`arn:aws:iam::${ACCOUNT}:role/x`, 'x.abc.ap-south-1.rds.amazonaws.com', '10.0.3.4'] }))).not.toMatch(/\d{12}|amazonaws|10\.0/);
 });
+
+it('a one-off task of a release waits for one that a person started (once.js)', async () => {
+  const { w, ctx, images } = setUp();
+  const theirs = w.begin(null, w.define(w.n.once, 'task', 'x@y'), { oneOff: { code: 0, out: '' }, stopAt: w.time + 30000 });
+  const { target } = ctx('asha');
+  expect((await target.task(images.api, ['node', 'scripts/migrate.js'])).code).toBe(0);
+  // This made-up AWS runs a one-off task for five seconds.
+  expect(w.tasks.at(-1).stopAt - 5000).toBeGreaterThanOrEqual(theirs.stopAt);
+});

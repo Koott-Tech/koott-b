@@ -46,6 +46,14 @@ function rights(s, names) {
     ];
   }
 
+  // What a person starts from a Mac. The secrets of making the database, and of filling the beta, are for this one alone.
+  const once = ['api', 'bootstrap', ...(e === 'staging' ? ['fill'] : [])].map(settings);
+  out['services/OnceStart'] = [
+    allow('ssm:GetParameters', once), allow('kms:Decrypt', KEY, { StringLike: { 'kms:EncryptionContext:PARAMETER_ARN': once } }),
+    allow(['logs:CreateLogStream', 'logs:PutLogEvents'], '<services/TaskLog>'), allow('ecr:GetAuthorizationToken', '*'),
+    allow(['ecr:BatchCheckLayerAvailability', 'ecr:BatchGetImage', 'ecr:GetDownloadUrlForLayer'], store('api')),
+  ];
+
   const before = e === 'production' ? ['arn:<partition>:s3:::koott-staging-releases'] : []; // did this pair pass on staging?
   const stored = ['api', 'site', 'task', 'release', 'running'].map((x) => arn('ssm', `parameter/koott/${e}/${x}`));
   const look = [
@@ -113,6 +121,7 @@ function lets(s, names) {
     'watch/WhoMayTell': [{ Effect: 'Allow', Sid: 'TheAlarms', Action: 'sns:Publish', Resource: '<watch/Alarms>', Principal: { Service: 'cloudwatch.amazonaws.com' }, Condition: equals(ourAccount) }],
     'front-log/MayWrite': [{ Effect: 'Allow', Action: ['logs:CreateLogStream', 'logs:PutLogEvents'], Resource: '<front-log/Log>', Principal: { Service: 'delivery.logs.amazonaws.com' }, Condition: { ...equals(ourAccount), ArnLike: { 'aws:SourceArn': 'arn:<partition>:logs:us-east-1:<account>:*' } } }],
     ...Object.fromEntries(Object.keys(TASKS).flatMap((app) => [['Start'], ['Role', equals(ourAccount)]].map(([kind, only]) => [`services/${cap(app)}${kind}`, role({ Service: 'ecs-tasks.amazonaws.com' }, 'sts:AssumeRole', only)]))),
+    'services/OnceStart': role({ Service: 'ecs-tasks.amazonaws.com' }, 'sts:AssumeRole'),
     'access/Prepare': github(`${e}-prepare`), 'access/Release': github(e),
     ...(s.databaseCopy && { 'watch/CopyLookRole': role({ Service: 'scheduler.amazonaws.com' }, 'sts:AssumeRole', equals({ ...ourAccount, 'aws:SourceArn': arn('scheduler', `schedule-group/${names.copyLook}`) })) }),
   };

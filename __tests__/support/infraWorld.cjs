@@ -113,6 +113,8 @@ function world(settings) {
     }, ['site', 'api'].includes(app) && { DependsOn: [`${Id}Door`] });
   }
 
+  add(V, 'OnceStart', 'AWS::IAM::Role', { AssumeRolePolicyDocument: doc(...letIn['services/OnceStart']), Policies: own('services/OnceStart') });
+
   const [address, oneOff] = [settings.wayOut === 'public address' ? 'ENABLED' : 'DISABLED', [subnets('Tasks')[0], imports(N, 'out', 'TaskGroup', { 'Fn::GetAtt': ['TaskGroup', 'GroupId'] })]];
   add(V, 'TaskNetwork', 'AWS::SSM::Parameter', { Type: 'String', Name: `/koott/${e}/release/task-network`, Value: join(oneOff[0], ' ', oneOff[1], ` ${address}`) });
 

@@ -3,7 +3,7 @@
  * reason (story 9.1, criterion 1). The check fails on a warning that is not here, and on a line here
  * that no longer warns about anything.
  *
- * [rule, where: `stack/part`, why]. <e> stands for the environment.
+ * [rule, where: `stack/part`, why, the only environment that has it]. <e> stands for the environment.
  */
 const { Validations } = require('aws-cdk-lib');
 
@@ -39,9 +39,11 @@ const ACCEPTED = [
   ['AwsSolutions-CFR4', FRONTS, 'Only while no web address is on: CloudFront\'s own address does not let us choose. With addresses it is TLS 1.2 or newer'],
 
   // Rights with a star in them.
-  [on('*'), TASKS.filter((t) => t !== 'Rest').map((t) => `services/${t}Start`), 'ecr:GetAuthorizationToken only. AWS knows no narrower form of it'],
+  [on('*'), TASKS.filter((t) => t !== 'Rest').map((t) => `services/${t}Start`).concat('services/OnceStart'), 'ecr:GetAuthorizationToken only. AWS knows no narrower form of it'],
   [on(arn('ssm', 'parameter/koott/<e>/site/*')), ['services/SiteStart', ...BOTH], ONE_APP],
-  [on(arn('ssm', 'parameter/koott/<e>/api/*')), ['services/ApiStart', 'services/JobsStart', 'services/TaskStart', ...BOTH], ONE_APP],
+  [on(arn('ssm', 'parameter/koott/<e>/api/*')), ['services/ApiStart', 'services/JobsStart', 'services/TaskStart', 'services/OnceStart', ...BOTH], ONE_APP],
+  [on(arn('ssm', 'parameter/koott/<e>/bootstrap/*')), ['services/OnceStart'], 'The secrets of making the database. They stand there only while it is made'],
+  [on(arn('ssm', 'parameter/koott/<e>/fill/*')), ['services/OnceStart'], 'What only the fill of the beta needs', 'staging'],
   [on(arn('ssm', 'parameter/koott/<e>/task/*')), ['services/TaskStart', ...BOTH], 'What only one-off tasks need. The API, the jobs and the site do not have it'],
   [on(arn('ssm', 'parameter/koott/<e>/rest/*')), ['services/RestStart'], ONE_APP],
   [bucket(PRIVATE, '*'), FILES, OWN_FILES],
@@ -63,7 +65,7 @@ const ACCEPTED = [
 ];
 
 /** Each accepted warning, for one environment. */
-const listOf = (environment) => ACCEPTED.flatMap(([rule, where, reason]) => where.map((at) => ({ id: rule.replaceAll('<e>', environment), path: `koott-${environment}-${at}`, reason })));
+const listOf = (environment) => ACCEPTED.filter(([, , , only]) => !only || only === environment).flatMap(([rule, where, reason]) => where.map((at) => ({ id: rule.replaceAll('<e>', environment), path: `koott-${environment}-${at}`, reason })));
 
 /** Tells the build which warnings are accepted. A part that these settings do not build is left out. */
 function acknowledge(app) {

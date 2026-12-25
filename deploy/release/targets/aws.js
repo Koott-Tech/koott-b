@@ -84,6 +84,33 @@ function askFront({ front, address, where, port = 443, ca }) {
   });
 }
 
+async function imageIdOf(call, ref) {
+  const [repositoryName, imageTag] = ref.split(':');
+  const found = await call('ecr', 'describe-images', { repositoryName, imageIds: [{ imageTag }] }).catch(none('ImageNotFoundException'));
+  const image = found?.imageDetails?.[0];
+  if (!image) return null;
+  // ECS names the fingerprint of what it runs. Of a list of images that would be another one than ECR names.
+  if (/index|manifest\.list/.test(image.imageManifestMediaType || '')) throw new Error(`The image ${ref} is a list of images, not one image.`);
+  return image.imageDigest;
+}
+
+/** In the image store, with a sign-in that lives only as long as the push. */
+async function pushTo(call, ref) {
+  const { repositories } = await call('ecr', 'describe-repositories', { repositoryNames: [ref.split(':')[0]] });
+  const uri = repositories[0].repositoryUri;
+  const { authorizationData } = await call('ecr', 'get-authorization-token');
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'koott-docker-'));
+  const docker = (...args) => new Promise((resolve, reject) => {
+    execFile('docker', args, { maxBuffer: 1e8, timeout: 10 * 60 * SECOND, env: { ...process.env, DOCKER_CONFIG: folder } }, (err) => (err ? reject(new Error(`docker ${args[0]} failed`)) : resolve()));
+  });
+  const there = `${uri}:${ref.split(':')[1]}`;
+  try {
+    fs.writeFileSync(path.join(folder, 'config.json'), JSON.stringify({ auths: { [uri.split('/')[0]]: { auth: authorizationData[0].authorizationToken } } }), { mode: 0o600 });
+    await docker('tag', ref, there);
+    await docker('push', '--quiet', there);
+  } finally { fs.rmSync(folder, { recursive: true, force: true }); }
+}
+
 module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call: given, github = require('../github'), sleep = sleepFor, now = Date.now, front = askFront } = {}) {
   const n = names.aws(environment);
   const call = given || cli(n.region);
@@ -92,6 +119,8 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
   const settingsApp = (app) => (app === 'site' ? 'site' : 'api');
   const imageName = (app) => (app === 'site' ? n.images.site : n.images.api);
   const last = (arn) => String(arn).split('/').at(-1);
+  const imageId = (ref) => imageIdOf(call, ref);
+  const push = (ref) => pushTo(call, ref);
 
   // ── What is stored ───────────────────────────────────────────────────────────
   async function stored(app) {
@@ -189,33 +218,6 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
     if (!options?.['awslogs-group']) throw new Error(`The log of ${app} is not in CloudWatch`);
     const { events } = await call('logs', 'filter-log-events', { logGroupName: options['awslogs-group'], logStreamNames: [`${options['awslogs-stream-prefix']}/${n.containers[app]}/${last(task.taskArn)}`] }).catch(none('ResourceNotFoundException')) || {};
     return (events || []).map((e) => e.message).join('\n');
-  }
-
-  async function imageId(ref) {
-    const [repositoryName, imageTag] = ref.split(':');
-    const found = await call('ecr', 'describe-images', { repositoryName, imageIds: [{ imageTag }] }).catch(none('ImageNotFoundException'));
-    const image = found?.imageDetails?.[0];
-    if (!image) return null;
-    // ECS names the fingerprint of what it runs. Of a list of images that would be another one than ECR names.
-    if (/index|manifest\.list/.test(image.imageManifestMediaType || '')) throw new Error(`The image ${ref} is a list of images, not one image.`);
-    return image.imageDigest;
-  }
-
-  /** In the image store, with a sign-in that lives only as long as the push. */
-  async function push(ref) {
-    const { repositories } = await call('ecr', 'describe-repositories', { repositoryNames: [ref.split(':')[0]] });
-    const uri = repositories[0].repositoryUri;
-    const { authorizationData } = await call('ecr', 'get-authorization-token');
-    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'koott-docker-'));
-    const docker = (...args) => new Promise((resolve, reject) => {
-      execFile('docker', args, { maxBuffer: 1e8, timeout: 10 * 60 * SECOND, env: { ...process.env, DOCKER_CONFIG: folder } }, (err) => (err ? reject(new Error(`docker ${args[0]} failed`)) : resolve()));
-    });
-    const there = `${uri}:${ref.split(':')[1]}`;
-    try {
-      fs.writeFileSync(path.join(folder, 'config.json'), JSON.stringify({ auths: { [uri.split('/')[0]]: { auth: authorizationData[0].authorizationToken } } }), { mode: 0o600 });
-      await docker('tag', ref, there);
-      await docker('push', '--quiet', there);
-    } finally { fs.rmSync(folder, { recursive: true, force: true }); }
   }
 
   /** Whoever calls, and whether that is the role meant for this part of a release. */
@@ -366,7 +368,8 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
       const look = async (arns) => (await call('ecs', 'describe-tasks', { cluster: n.cluster, tasks: arns })).tasks;
       const allEnded = async (arns) => { for (;;) { const tasks = await look(arns); if (tasks.length === arns.length && tasks.every((t) => t.lastStatus === 'STOPPED')) return tasks; if (now() >= end) return null; await sleep(3 * SECOND); } };
       // One that a stopped release left behind may still be changing the database: it ends first.
-      const { taskArns } = await call('ecs', 'list-tasks', { cluster: n.cluster, family: n.task, desiredStatus: 'RUNNING' });
+      // The same for one that a person started (once.js): it may be filling the database.
+      const taskArns = (await Promise.all([n.task, n.once].map((family) => call('ecs', 'list-tasks', { cluster: n.cluster, family, desiredStatus: 'RUNNING' })))).flatMap((x) => x.taskArns);
       const theirs = taskArns.length ? (await look(taskArns)).filter((t) => t.group !== n.copyLook).map((t) => t.taskArn) : [];
       if (theirs.length && !(await allEnded(theirs))) return { code: null, out: '', why: 'an earlier one-off task still runs' };
 
@@ -405,3 +408,5 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
 module.exports.askFront = askFront;
 module.exports.bucketStore = bucketStore;
 module.exports.cli = cli;
+module.exports.imageIdOf = imageIdOf;
+module.exports.pushTo = pushTo;
