@@ -124,7 +124,7 @@ function values(s) {
     'front/BuiltFiles': { CachePolicyConfig: { Name: `${prefix(s)}-built-files`, ...key(['Host'], 'none', true) } },
     'front/Pictures': { CachePolicyConfig: { Name: `${prefix(s)}-pictures`, ...key(['Accept', 'Host'], 'all', false) } },
     // Where a visitor is, as CloudFront found it, beside everything he sent.
-    'front/WithPlace': { OriginRequestPolicyConfig: { Name: `${prefix(s)}-with-place`, Comment: 'Everything the visitor sent, with the country and city that CloudFront found', CookiesConfig: { CookieBehavior: 'all' }, HeadersConfig: { HeaderBehavior: 'allViewerAndWhitelistCloudFront', Headers: ['CloudFront-Viewer-Country', 'CloudFront-Viewer-City'] }, QueryStringsConfig: { QueryStringBehavior: 'all' } } },
+    'front/WithPlace': { OriginRequestPolicyConfig: { Name: `${prefix(s)}-with-place`, Comment: 'Everything the visitor sent, with the country that CloudFront found', CookiesConfig: { CookieBehavior: 'all' }, HeadersConfig: { HeaderBehavior: 'allViewerAndWhitelistCloudFront', Headers: ['CloudFront-Viewer-Country'] }, QueryStringsConfig: { QueryStringBehavior: 'all' } } },
     'front/MediaSign': { OriginAccessControlConfig: { Name: `${prefix(s)}-media`, OriginAccessControlOriginType: 's3', SigningBehavior: 'always', SigningProtocol: 'sigv4' } },
     'front-log/Where': { Name: `${prefix(s)}-front`, OutputFormat: 'json', DestinationResourceArn: 'arn:<partition>:logs:us-east-1:<account>:log-group:<front-log/Log>' },
     'watch/AlarmsByEmail': { Protocol: 'email', Endpoint: '<given AlarmEmail>', TopicArn: '<watch/Alarms>' },

@@ -150,7 +150,7 @@ RDS shows a certificate that Amazon signed itself, and Supabase's is signed by S
 Only a real account shows these. Each has to be tried on staging first.
 
 - That AWS takes the templates at all: every value, every right that a deploy needs, the account's own limits (Amazon's list of CloudFront counts as 55 rules and a group holds 60; five groups at one load balancer, and it has four).
-- That CloudFront throws away a visitor's own `CloudFront-Viewer-Country` and `CloudFront-Viewer-City`, and keeps nothing it should not. The check plays CloudFront after AWS's description.
+- That CloudFront throws away a visitor's own `CloudFront-Viewer-Country`, and keeps nothing it should not. The check plays CloudFront after AWS's description.
 - That RDS for PostgreSQL 17 lets `max_slot_wal_keep_size`, `log_error_verbosity`, `log_min_error_statement` and the two `log_parameter_max_length` be changed. Amazon's pages name `log_statement` and `log_min_duration_statement` as changeable; for the others they do not say it. If one is refused, the deploy of data stops: do not go on without it. Then try with made-up answers that no row, statement or value of a refused insert reaches the log.
 - That ECS names our account (`aws:SourceAccount`) when it takes on the role a task **works** with, as Amazon describes. The roles that **start** a task do not ask for it, because Amazon does not describe it there.
 - That an RDS server gets out over IPv6 for a subscription (see `databaseCopy`).

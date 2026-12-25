@@ -62,8 +62,8 @@ module.exports = function front(stack, { s, names, services, data }) {
   // Size and quality stand in the query, and the form depends on what the browser takes.
   const pictures = kept('Pictures', 'pictures', { minTtl: 0, defaultTtl: 0, maxTtl: YEAR }, { headersConfig: { headerBehavior: 'whitelist', headers: ['Accept', 'Host'] }, queryStringsConfig: { queryStringBehavior: 'all' } });
   const withPlace = new cf.CfnOriginRequestPolicy(stack, 'WithPlace', { originRequestPolicyConfig: {
-    name: `${names.prefix}-with-place`, comment: 'Everything the visitor sent, with the country and city that CloudFront found',
-    headersConfig: { headerBehavior: 'allViewerAndWhitelistCloudFront', headers: ['CloudFront-Viewer-Country', 'CloudFront-Viewer-City'] },
+    name: `${names.prefix}-with-place`, comment: 'Everything the visitor sent, with the country that CloudFront found',
+    headersConfig: { headerBehavior: 'allViewerAndWhitelistCloudFront', headers: ['CloudFront-Viewer-Country'] },
     cookiesConfig: { cookieBehavior: 'all' }, queryStringsConfig: { queryStringBehavior: 'all' },
   } });
   const site = front1('SiteFront', 'site', 'the site', s.siteNames, {
