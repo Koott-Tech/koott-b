@@ -5,7 +5,7 @@ const { fail, publicMessage } = require('../utils/envelope');
 const { UUID_RE } = require('../utils/staffRoles');
 const { successResponse, errorResponse } = require('../utils/helpers');
 const {
-  computeSessionDoctorWallet, isPackageSessionLike, isCoupleSession, markCoupleSessions, isPaidCommission, isManualCommission, coupleFollowupOf, packagePays, sessionShare, NOT_ASSESSMENT, MANUAL_COMMISSION_EDIT_TAG,
+  computeSessionDoctorWallet, isPackageSessionLike, isCoupleSession, saysCouple, markCoupleSessions, isPaidCommission, isManualCommission, coupleFollowupOf, packagePays, sessionShare, NOT_ASSESSMENT, MANUAL_COMMISSION_EDIT_TAG,
 } = require('../utils/sessionCommission');
 const { refuseChanged, nextStamp, whoWasPaid, refusePaidAmounts, ofTherapist, unchangedSince, becameCouplePackage, forgetOldRate } = require('../utils/settledSession');
 
@@ -436,14 +436,17 @@ const getSessions = async (req, res) => {
 
     const shown = visible.slice((safePage - 1) * safeLimit, safePage * safeLimit);
     // For the rows on this page: the ledger, how each was paid (Razorpay keeps a fee) and couples.
-    const [history, payInfo] = await Promise.all([
+    const [history, payInfo, plans] = await Promise.all([
       loadHistory(shown),
       paymentsForSessions(shown),
+      // The site orders a couple's session as "Individual Session": only its plan says whose it is.
+      rowsFor('packages', 'id, package_type', 'id', shown.map((s) => s.package_id)),
       markCoupleSessions(supabaseAdmin, shown),
     ]);
 
     const payees = byId(await rowsFor('psychologists', 'id, first_name, last_name', 'id', shown.map((s) => history.get(s.id)?.psychologist_id)));
 
+    const couplePlans = new Set(plans.filter((p) => saysCouple(p.package_type)).map((p) => p.id));
     const paginatedSessions = shown.map((session) => {
       const commission = rowCounts(session, history.get(session.id)) ? history.get(session.id) : null;
       const psychologist = psychologistById.get(session.psychologist_id);
@@ -457,7 +460,7 @@ const getSessions = async (req, res) => {
         session_date: session.scheduled_date,
         amount: session.price,
         session_type: session.session_type || 'Individual', // Default to Individual if not set
-        is_couple: isCoupleSession(session),
+        is_couple: isCoupleSession(session) || couplePlans.has(session.package_id),
         psychologist: psychologist ? {
           id: psychologist.id,
           first_name: psychologist.first_name,
@@ -595,7 +598,7 @@ const buildDoctorFinanceProfilePayload = async (psychologistId, { dateFrom, date
       const ch = money.history(s);
       const status = String(s.status || '').toLowerCase();
       const isPackage = isPackageSessionLike(s);
-      const isCouple = isCoupleSession(s);
+      const isCouple = money.isCouple(s);
       const isPackageFirstForClient = money.isPackageFirst(s);
       const rateIsFirstSession = money.isFirst(s);
       // Its own part of a package, as on the payout lists: the three add up, so saving a row as
@@ -632,6 +635,7 @@ const buildDoctorFinanceProfilePayload = async (psychologistId, { dateFrom, date
         is_first_session: money.isClientFirst(s),
         is_package: isPackage,
         is_couple: isCouple,
+        rate_reason: money.rateReason(s),
         is_package_first_for_client: isPackageFirstForClient,
         session_sequence: rateIsFirstSession ? 'first' : 'followup',
         session_sequence_label: rateIsFirstSession ? 'First' : 'Follow-up',
@@ -1004,7 +1008,8 @@ const getSessionDetails = async (req, res) => {
         status: session.status,
         session_type: session.session_type,
         session_minutes: session.session_minutes,
-        is_couple: isCoupleSession(session),
+        is_couple: money.isCouple(session),
+        rate_reason: money.rateReason(session),
         price: session.price,
         therapist_commission: session.therapist_commission ?? null,
         package_id: session.package_id,

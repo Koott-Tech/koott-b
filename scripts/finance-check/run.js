@@ -630,6 +630,14 @@ async function tooHigh() {
       add(null, { ...kind, psychologist_id, price, package_session_number: 1 + (turn % 3), therapist_commission: turn % 4 ? null : 777, status: turn % 7 ? 'completed' : 'no_show', package_group_id: kind.package_id && turn % 5 ? id(`purchase list ${turn % 11}`) : null, ...(turn % 13 ? {} : { session_count: null }) },
         session_amount === 'no row' ? null : session_amount === "another's" ? { commission_amount: -2850, psychologist_id: psychologist_id === INDU ? GAURI : INDU } : { session_amount, commission_amount, notes: [null, null, 'MANUAL_COMMISSION_EDIT', 'MANUAL_COMMISSION_EDIT|SEQ:first', 'MANUAL_COMMISSION_EDIT|SEQ:followup'][turn % 5], ...(turn % 6 ? {} : { psychologist_id: null }) }, ['client noshow', 'client couple', 'client package'][turn % 3]);
     }
+    for (let i = 0; i < 4; i += 1) for (let k = 0; k < 6; k += 1) rows.clients.push({ ...rows.clients[0], id: id(`client loose ${i} ${k}`), user_id: null });
+    // A package's next session whose number and count were never written, beside its first one (also a cancelled one, and with one of them paid), beside none, without a purchase, and where nothing says how many.
+    for (const [i, [kind, session_type]] of [['package', 'Package Session'], ['couple package', 'couple'], ['single', 'couple'], ['one session of a couple plan', 'Individual Session']].entries()) for (const beside of ['first', 'second', 'none', 'cancelled', 'paid']) for (let k = 0; k < 6; k += 1) {
+      const to = { ...KIND[kind], session_type, psychologist_id: [HEMA, INDU, more[1]][k % 3], package_group_id: id(`purchase loose ${i} ${beside} ${k}`) };
+      if (beside !== 'none') add(null, { ...to, session_count: 3, package_session_number: beside === 'second' ? 2 : 1, price: 4500, ...(beside === 'cancelled' && { status: 'cancelled' }) }, null, `client loose ${i} ${k}`);
+      for (const price of [0, 1200]) add(null, { ...to, session_count: 1, package_session_number: null, price }, beside === 'paid' && price ? { session_amount: null, payment_status: 'paid' } : null, `client loose ${i} ${k}`);
+      if (beside === 'none') add(null, { ...to, package_group_id: null, session_count: 1, package_session_number: null, price: 1200 }, null, `client loose ${i} ${k}`);
+    }
   });
   const compare = async (what) => {
     const { rows } = await run(file.replace(limit, 'where true'));
@@ -651,7 +659,14 @@ async function tooHigh() {
   // Some of these were booked before the new system took over: they never pay the couple follow-up rate.
   await db.query("insert into public.old_system_handover (opened_at) values ('2026-12-10T00:30:00+05:30')");
   await compare('with an old system before');
+  // The couple's rate for sessions booked on the site, off for some days (utils/coupleRate.js).
+  await db.query(`update public.sessions set booked_by = (array['website', 'staff', null])[1 + abs(hashtext(id::text)) % 3]`);
+  await db.query(`insert into public.app_settings (key, value) values ('couple_rate', '{"changes": [{"on": false, "at": "2026-12-05T00:00:00.000Z", "by": null}, {"on": true, "at": "2026-12-14T00:00:00.000Z", "by": null}]}')`);
+  await compare("with an old system before, and the site's couple rate off for some days");
   await db.query('delete from public.old_system_handover');
+  await compare("with the site's couple rate off for some days");
+  await db.query("delete from public.app_settings where key = 'couple_rate'");
+  await db.query('update public.sessions set booked_by = null');
   check('the limit is the one line that was taken out for that', file.split(limit).length, 2);
   const { rows, writes } = await run(file);
   const named = rows.filter((r) => names[r.session_id]);

@@ -21,6 +21,8 @@
  *   money.ledger(s)           the row as it is stored, whoever's it is
  *   money.payee(s)            the therapist it counts for: whoever was paid, else the session's own
  *   money.countsFor(s, id)   it counts for that therapist (always, without an id)
+ *   money.isCouple(s)         it was booked as a couple's: what a list calls it, whatever it pays
+ *   money.rateReason(s)       why such a one pays one person's rate, in words for Finance, or null
  *   money.noRate(s)           the therapist's share is ₹0 only because no rate was found for it
  *   money.packageType(s)      'package_3', 'couple_package_3' …, or null when not a package
  *
@@ -32,9 +34,10 @@
 const { supabaseAdmin } = require('../config/supabase');
 const { fetchAll, fetchAllByIds } = require('../utils/fetchAll');
 const { handover, isOld } = require('../utils/oldSystem');
+const { coupleRateChanges, wasOn } = require('../utils/coupleRate');
 const {
-  computeSessionDoctorWallet, sessionShare, resolveFirstSessionFlags, isPackageSessionLike, isCoupleSession,
-  markCoupleSessions, isManualCommission, isPaidCommission, isEmptyRow, storedAmount, COUPLE,
+  computeSessionDoctorWallet, sessionShare, resolveFirstSessionFlags, isPackageSessionLike, isCoupleSession, saysCouple,
+  markCoupleSessions, isManualCommission, isPaidCommission, isEmptyRow, storedAmount, COUPLE, coupleRateOf, coupleFollowupOf,
 } = require('../utils/sessionCommission');
 
 /** Work done, so the therapist is owed for it: held, or the client did not show up. */
@@ -46,6 +49,11 @@ const isPayable = (s) => PAYABLE_STATUSES.includes(String(s?.status || '').toLow
 const HISTORY_COLUMNS = 'id, session_id, psychologist_id, payment_id, session_amount, commission_amount, payment_status, notes, created_at';
 const RATE_COLUMNS = 'id, psychologist_id, commission_amounts, commission_amount_individual, commission_amount_package, doctor_commission_first_session, doctor_commission_followup, doctor_commission_individual, doctor_commission_first_session_package, doctor_commission_followup_package, doctor_commission_packages, is_active, effective_from, created_at';
 const SIBLING_COLUMNS = 'id, client_id, psychologist_id, status, session_type, session_count, package_id, package_group_id, package_session_number, price, therapist_commission';
+const RATE_REASONS = {
+  off: 'Couple, paid at the one-person rate: the couple’s rate was off when this was booked.',
+  old: 'Couple, paid at the one-person rate, as in the old system.',
+  none: 'Couple, paid at the one-person rate: the therapist has no couple’s rate.',
+};
 const MONEY_BACK = ['cancelled', 'canceled', 'refunded', 'deleted'];
 /** From this many ids on, reading the table in pages takes fewer requests than 100 ids at a time. */
 const WHOLE_TABLE_FROM = 1500;
@@ -130,6 +138,36 @@ async function loadSessionMoney(input) {
   const known = new Set(sessions.map((s) => s.id));
   const others = siblingRows.filter((s) => !known.has(s.id));
   const all = [...sessions, ...others];
+  // When a session was booked, and by whom: not every caller reads it.
+  const booking = new Map();
+  const readBooking = async (columns, list) => (await rowsFor('sessions', `id, ${columns}`, 'id', list.map((s) => s.id))).forEach((s) => booking.set(s.id, s));
+  const madeAt = (s) => s.created_at ?? booking.get(s.id)?.created_at;
+  const fromOldSystem = (s) => isOld(madeAt(s), opening?.opened_at);
+
+  // A client's next session of a package is numbered and counted after it is written. Where that failed
+  // it stands in its purchase as one session of one, and would pay as a single session, or a whole
+  // package's amount. How many there are, its purchase or the plan says; its number is the lowest one that
+  // no session which was not cancelled has. One that is paid keeps its place, and stays as it was paid.
+  const live = (s) => !MONEY_BACK.includes(String(s.status || '').toLowerCase());
+  const loose = all.filter((s) => s.package_group_id && live(s) && !(parseInt(s.package_session_number, 10) > 0) && (parseInt(s.session_count, 10) || 1) === 1);
+  if (loose.length) {
+    const groups = new Map();
+    all.filter((s) => s.package_group_id).forEach((s) => groups.set(s.package_group_id, [...(groups.get(s.package_group_id) || []), s]));
+    await Promise.all([readBooking('created_at', loose.filter((s) => s.created_at === undefined)), loadHistory(loose.filter((s) => !known.has(s.id)), history)]);
+    const places = new Map(); // what each has, also a paid one that is not written on
+    loose.sort((a, b) => Date.parse(madeAt(a)) - Date.parse(madeAt(b)) || String(a.id).localeCompare(String(b.id))).forEach((s) => {
+      const group = groups.get(s.package_group_id);
+      const count = Math.max(...group.map((x) => parseInt(x.session_count, 10) || 1));
+      const total = count > 1 ? count : planById.get(s.package_id)?.session_count;
+      if (!(total > 1) || fromOldSystem(s)) return;
+      const taken = new Set(group.filter(live).map((x) => parseInt(x.package_session_number, 10) || places.get(x.id)));
+      let number = 1;
+      while (taken.has(number)) number += 1;
+      places.set(s.id, number);
+      if (!isPaidCommission(history.get(s.id))) Object.assign(s, { session_count: total, package_session_number: number });
+    });
+  }
+
   // An old package row can lack the number of sessions; its plan has it. A plan sold as a couple
   // plan makes its sessions couple sessions.
   all.forEach((s) => {
@@ -147,12 +185,20 @@ async function loadSessionMoney(input) {
   // The site orders one session of a couple plan as "Individual Session"; only the plan says that it is
   // a couple's. One booked in the old system stays what it was paid as there: one person's.
   const ofCouplePlan = (s) => /couple|cpl/i.test(String(planById.get(s.package_id)?.package_type || ''));
-  const singles = all.filter((s) => !isPackageSessionLike(s) && (isCoupleSession(s) || ofCouplePlan(s)));
-  // Not every caller reads when a session was booked.
-  const undated = opening ? singles.filter((s) => s.created_at === undefined) : [];
-  const madeAt = new Map((await rowsFor('sessions', 'id, created_at', 'id', undated.map((s) => s.id))).map((s) => [s.id, s.created_at]));
-  const fromOldSystem = (s) => isOld(s.created_at ?? madeAt.get(s.id), opening?.opened_at);
-  singles.forEach((s) => { if (!fromOldSystem(s)) s[COUPLE] = true; });
+  const couplesOwn = new Set(all.filter((s) => isCoupleSession(s) || ofCouplePlan(s)).map((s) => s.id));
+  const alone = all.filter((s) => !isPackageSessionLike(s) && couplesOwn.has(s.id));
+  // Only a single session follows the setting: not one that belongs to a purchase, or whose plan has more.
+  const follows = (s) => !s.package_group_id && !(planById.get(s.package_id)?.session_count > 1);
+  // What was set when it was booked says whether one booked on the site pays the couple's rate at all.
+  const changes = alone.some(follows) ? await coupleRateChanges() : [];
+  const lacks = (s) => ((opening || changes.length) && s.created_at === undefined) || (changes.length && s.booked_by === undefined);
+  await readBooking(`created_at${changes.length ? ', booked_by' : ''}`, alone.filter(lacks));
+  // Nobody is named on a row from before 0071: one that only its plan calls a couple's is the site's.
+  const onSite = (s) => {
+    const by = s.booked_by ?? booking.get(s.id)?.booked_by;
+    return by ? by === 'website' : !(s[COUPLE] || saysCouple(s.session_type));
+  };
+  alone.forEach((s) => { if (!fromOldSystem(s)) s[COUPLE] = !(follows(s) && onSite(s) && !wasOn(changes, madeAt(s))); });
 
   const purchases = new Map(); // package_group_id → its sessions that were not given back
   for (const s of all) {
@@ -179,6 +225,20 @@ async function loadSessionMoney(input) {
   const therapist = (s) => r2(shareOf(s).amount);
   /** What the rates alone give, for a session whose own amounts were replaced by hand. */
   const byRate = (s) => r2(computeSessionDoctorWallet({ ...s, therapist_commission: null }, rateOf(s), null, hint(s, flags.isFirstSession(s))));
+
+  /** Why a couple's session pays one person's rate, for the page that shows both; null when it does not, or when its amount was typed. */
+  const rateReason = (s) => {
+    const [sheet, row] = [rateOf(s), historyOf(s)];
+    if (!couplesOwn.has(s.id) || isPackageSessionLike(s) || !live(s) || !(sheet || isPaidCommission(row))) return null;
+    if (isManualCommission(row) || num(s.therapist_commission) > 0) return null;
+    // Only where the amount is that rate: a row settled at another one, or a sheet without it, is not explained by it.
+    const [first, next] = [num(sheet?.doctor_commission_first_session), num(sheet?.doctor_commission_followup)];
+    const one = isFirst(s) ? first || next : next || first;
+    if (!(one > 0) || therapist(s) !== r2(Math.min(one, num(s.price)))) return null;
+    if (!isCoupleSession(s)) return fromOldSystem(s) ? RATE_REASONS.old : RATE_REASONS.off;
+    const asked = hint(s, isFirst(s));
+    return !isPaidCommission(row) && !(num(coupleRateOf(sheet, asked)) > 0) && coupleFollowupOf(sheet, asked) === null ? RATE_REASONS.none : null;
+  };
 
   const koott = (s) => {
     const price = num(s.price);
@@ -257,7 +317,7 @@ async function loadSessionMoney(input) {
     return { amount: r2(amount), therapist: share, koott: r2(amount - share) };
   };
 
-  return { history: historyOf, ledger, payee, countsFor, isFirst, hint, isClientFirst: (s) => flags.firstSessionIds.has(s.id), isPackageFirst: (s) => isPackageSessionLike(s) && flags.isFirstSession(s), therapist, noRate: (s) => shareOf(s).noRate, koott, line, packageType, rate: rateOf };
+  return { history: historyOf, ledger, payee, isCouple: (s) => couplesOwn.has(s.id), rateReason, countsFor, isFirst, hint, isClientFirst: (s) => flags.firstSessionIds.has(s.id), isPackageFirst: (s) => isPackageSessionLike(s) && flags.isFirstSession(s), therapist, noRate: (s) => shareOf(s).noRate, koott, line, packageType, rate: rateOf };
 }
 
 module.exports = {

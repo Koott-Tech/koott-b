@@ -16,16 +16,18 @@ const DEC = { dateFrom: '2026-12-01', dateTo: '2026-12-31' };
 const COUPLE = { session_type: 'Couple Session', price: 2500, package_id: id('plan couple') };
 
 /** koott-b as it just started. `list`: the client's sessions, one a day from 1 December. */
-function server(list, { packages = RATES, opened = null, sheet = {} } = {}) {
+function server(list, { packages = RATES, opened = null, sheet = {}, changes = null } = {}) {
   jest.resetModules();
   jest.useFakeTimers({ now: new Date('2026-12-20T12:00:00+05:30'), doNotFake: ['nextTick', 'setImmediate', 'clearImmediate', 'queueMicrotask', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
   const db = require('./support/pagedDatabase.cjs');
   const sessions = list.map((over, i) => seed.session(`couple ${i + 1}`, { psychologist_id: HEMA.id, client_id: id('client couple'), ...seed.on(`2026-12-0${i + 1}`), ...COUPLE, ...over }));
   db.load({
-    psychologists: [HEMA], sessions, users: [], payouts: [], packages: [{ id: id('plan couple'), psychologist_id: HEMA.id, package_type: 'couple', session_count: 1, price: 2500 }],
+    psychologists: [HEMA], sessions, users: [], payouts: [], packages: [{ id: id('plan couple'), psychologist_id: HEMA.id, package_type: 'couple', session_count: 1, price: 2500 },
+      { id: id('plan of 3'), psychologist_id: HEMA.id, package_type: 'couple_package_3', session_count: 3, price: 6000 }, { id: id('plan one of 3'), psychologist_id: HEMA.id, package_type: 'package_3', session_count: 3, price: 4000 }],
     clients: [{ id: id('client couple'), first_name: 'Tara', last_name: 'Joseph', created_at: '2026-01-05T10:00:00+05:30' }], commission_history: [], payments: [], refund_requests: [],
     doctor_commissions: [seed.rate(HEMA, { doctor_commission_first_session: 600, doctor_commission_followup: 500, commission_amounts: { individual: 400 }, doctor_commission_packages: packages, ...sheet })],
     ...(opened && { old_system_handover: [{ opened_at: opened, razorpay_held: null }] }),
+    ...(changes && { app_settings: [{ key: 'couple_rate', value: { changes: changes.map(([on, at]) => ({ on, at, by: null })) }, updated_at: changes.at(-1)[1] }] }),
   });
   const finance = require('../controllers/financeController');
   const by = (rows) => sessions.map((s) => rows.find((r) => r.session_id === s.id)).filter(Boolean).map((r) => r.doctor_wallet ?? r.doctor_amount);
@@ -57,6 +59,9 @@ const THREE = [{}, {}, {}];
 const SITE = { session_type: 'Individual Session' };
 const one = { session_type: 'Individual Session', price: 1000, package_id: null };
 const PACK = (n, purchase = 'purchase') => ({ session_type: 'Couple Package', package_id: id('plan of 3'), package_group_id: id(purchase), session_count: 3, package_session_number: n, price: n === 1 ? 6000 : 0 });
+/** A client's next session whose number and count were never written (bookRemainingSession only logs that): the database has 1 for the count. */
+const LOOSE = { session_type: 'couple', booked_by: 'website', package_id: id('plan of 3'), package_group_id: id('purchase'), session_count: 1, package_session_number: null, price: 0 };
+const ONE_PACK = (n) => ({ ...PACK(n), session_type: 'Package Session', package_id: id('plan one of 3'), price: n === 1 ? 4000 : 0 });
 const OLDER = { doctor_commission_first_session_package: 2700 };
 
 describe('every page, Mark as paid and what is recorded say the same', () => {
@@ -96,10 +101,90 @@ describe('every page, Mark as paid and what is recorded say the same', () => {
   });
 });
 
+// The setting (utils/coupleRate.js). Booked one a day from 1 December, at 10:00 at the latest.
+const BY = (booked_by, session_type = 'Individual Session') => ({ booked_by, session_type });
+const WEB = BY('website');
+const OFF_FROM = (day) => [[false, `2026-12-0${day}T00:00:00+05:30`]];
+describe('the couple rate for sessions booked on the site, turned off and on: every page, Mark as paid and what is recorded', () => {
+  test.each([
+    ['never touched: on', [WEB, WEB], {}, [900, 700]],
+    ['off before all of them: one person\'s rates', [WEB, WEB, WEB], { changes: OFF_FROM(1) }, [600, 500, 500]],
+    ['off from the third on: the first two keep it', [WEB, WEB, WEB], { changes: OFF_FROM(3) }, [900, 700, 500]],
+    ['off after all of them', [WEB, WEB, WEB], { changes: OFF_FROM(9) }, [900, 700, 700]],
+    ['off, and on again', [WEB, WEB, WEB], { changes: [...OFF_FROM(2), [true, '2026-12-03T00:00:00+05:30']] }, [900, 500, 700]],
+    ['booked by a job or Razorpay\'s notice, whose payment names no type', [BY('website', 'couple'), BY('website', 'couple')], { changes: OFF_FROM(2) }, [900, 500]],
+    ['booked by staff, or noted by them: not the site\'s', [BY('staff', 'couple'), BY('record', 'couple'), BY('staff')], { changes: OFF_FROM(1) }, [900, 700, 700]],
+    ['nobody named: only the plan says couple, so it is the site\'s', [SITE, { session_type: 'couple' }], { changes: OFF_FROM(1) }, [600, 700]],
+    ['the old system\'s stay as they are, on or off', [WEB, WEB, WEB], { opened: '2026-12-03T00:30:00+05:30', changes: [[false, '2026-11-01T00:00:00+05:30'], [true, '2026-11-02T00:00:00+05:30']] }, [600, 500, 700]],
+    ['the old system\'s typed as a couple\'s too', [BY(null, 'Couple Session'), WEB], { opened: '2026-12-02T00:30:00+05:30', changes: OFF_FROM(1) }, [900, 500]],
+    ['a follow-up rate of 0', [WEB, WEB, WEB], { packages: { ...RATES, couple_followup: 0 }, changes: OFF_FROM(3) }, [900, 0, 500]],
+    ['a couple rate of 0', [WEB, WEB], { packages: { couple_session: 0 }, changes: OFF_FROM(2) }, [600, 500]],
+    ['couple packages do not follow it', [PACK(1), PACK(2), PACK(3)].map((s) => ({ ...s, booked_by: 'website' })), { changes: OFF_FROM(1) }, [1100, 800, 800]],
+    ['a couple package\'s next session that was not numbered', [PACK(1), LOOSE], { changes: OFF_FROM(1) }, [1100, 800]],
+    ['the same while on, and the one after it', [PACK(1), LOOSE, PACK(3)], {}, [1100, 800, 800]],
+    ['two of them not numbered', [PACK(1), LOOSE, LOOSE], { changes: OFF_FROM(1) }, [1100, 800, 800]],
+    ['the first was cancelled, the next one not numbered: the first rate', [{ ...LOOSE }, PACK(2)], { changes: OFF_FROM(1) }, [1100, 800]],
+    ['only the first session knows how many there are', [PACK(1), LOOSE].map((s) => ({ ...s, package_id: id('no such plan') })), { changes: OFF_FROM(1) }, [1100, 800]],
+    ['nothing says how many there are: still no single session of the site', [{ ...LOOSE, package_id: null, price: 2500 }], { changes: OFF_FROM(1) }, [900]],
+    ['one person\'s package too: not the whole package\'s amount for one session', [ONE_PACK(1), { ...LOOSE, session_type: 'Package Session', package_id: id('plan one of 3') }], { sheet: { doctor_commission_followup_package: 1500, doctor_commission_first_session_package: 1600 } }, [600, 500]],
+    ['a session of one person does not follow it', [{ ...one, booked_by: 'website' }], { changes: OFF_FROM(1) }, [600]],
+  ])('%s', async (_n, list, more, want) => {
+    const s = server(list, more);
+    expect(await s.pending()).toEqual(want);
+    expect(await s.profile()).toEqual(want);
+    expect(await s.dashboard()).toBe(sum(want));
+    expect(await s.paid()).toEqual(want);
+    expect(await server(list, more).recorded()).toEqual(want);
+  });
+
+  test('moved, edited by staff, worked out again: what counted when it was booked', async () => {
+    const s = server([WEB, WEB], { changes: OFF_FROM(2) });
+    expect(await s.recorded()).toEqual([900, 500]);
+    s.db.table('sessions').forEach((x) => Object.assign(x, { scheduled_date: '2026-12-18', session_type: 'couple', updated_at: '2026-12-18T10:00:00+05:30' }));
+    const { recalculateCommission } = require('../services/commissionCalculationService');
+    for (const x of s.sessions) await recalculateCommission(x.id);
+    expect(s.sessions.map((x) => s.db.rows('commission_history').find((h) => h.session_id === x.id)).map((h) => h.session_amount - h.commission_amount)).toEqual([900, 500]);
+  });
+
+  test('chosen as Follow-up by finance: the rate of the kind it pays', async () => {
+    const s = server([WEB], { changes: OFF_FROM(1) });
+    const r = await call(s.finance.updateSessionCommission, { params: { sessionId: s.sessions[0].id }, body: { commission_amount: 0, session_amount: 2500, session_sequence: 'followup' } });
+    expect(r.data.doctor_wallet).toBe(500);
+  });
+
+  test('a setting that cannot be read, or says nothing that is known: no amount is shown and nothing is recorded', async () => {
+    const s = server([WEB], { changes: OFF_FROM(1) });
+    s.db.fail({ table: 'app_settings', on: 2 }); // the first asks whether the table is there
+    await expect(s.recorded()).rejects.toMatchObject({ code: '57014' });
+    s.db.table('app_settings')[0].value = { on: false };
+    await expect(s.recorded()).rejects.toThrow(/not a list of changes/);
+    expect(s.db.rows('commission_history')).toEqual([]);
+  });
+});
+
 test('the first was cancelled: the next one is the first, on every page and as recorded', async () => {
   const list = [{ status: 'cancelled' }, {}, {}];
   expect(await server(list).pending()).toEqual([900, 700]);
   expect(await server(list).recorded()).toEqual([undefined, 900, 700]);
+});
+
+test('a couple\'s session is called a couple\'s in every list, paid as one person\'s or not', async () => {
+  const s = server([WEB, { ...WEB, session_type: 'couple' }, { ...one, booked_by: 'website' }], { changes: OFF_FROM(2) });
+  const kinds = (rows) => s.sessions.map((x) => rows.find((r) => (r.session_id || r.id) === x.id).is_couple);
+  const want = [true, true, false];
+  const payouts = (await call(s.finance.getPendingPayouts, { query: { ...DEC, psychologistId: HEMA.id } })).data.payouts.flatMap((p) => p.session_details);
+  expect(kinds(payouts)).toEqual(want);
+  expect(s.sessions.map((x) => payouts.find((r) => r.session_id === x.id)).map((r) => [r.session_type_label, r.doctor_wallet])).toEqual([['Couple', 900], ['Couple', 500], ['Individual', 500]]);
+  expect(kinds((await call(s.finance.getSessions, { query: DEC })).data.sessions)).toEqual(want);
+  expect(kinds((await call(s.finance.getDoctorFinanceProfile, { params: { psychologistId: HEMA.id }, query: DEC })).data.sessions)).toEqual(want);
+  for (const [i, x] of s.sessions.entries()) expect((await call(s.finance.getSessionDetails, { params: { sessionId: x.id } })).data.session.is_couple).toBe(want[i]);
+  await s.paid();
+  expect(kinds((await call(s.finance.getDoctorPayouts, { query: { ...DEC, status: 'completed' } })).data.payouts.flatMap((p) => p.session_details))).toEqual(want);
+});
+
+test('a package\'s session that was not numbered: one of the old system stays as it was', async () => {
+  expect(await server([PACK(1), LOOSE], { opened: '2026-12-10T00:30:00+05:30' }).pending()).toEqual([1100, 900]);
+  expect(await server([PACK(1), LOOSE], { opened: '2026-12-02T00:30:00+05:30' }).pending()).toEqual([1100, 800]);
 });
 
 test('a couple package keeps its own rates beside a single session, and its fallback to the couple rate', async () => {

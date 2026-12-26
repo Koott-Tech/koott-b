@@ -103,6 +103,8 @@ const LIST = [
   ['FINANCE_PAYOUT_PROCESSED', 'FINANCE_PAYOUT_PROCESSED', C.MONEY],
   ['FINANCE_PAYOUT_MARKED_PAID', 'FINANCE_PAYOUT_MARKED_PAID', C.MONEY],
   ['FINANCE_COMMISSION_UPDATED', 'FINANCE_COMMISSION_UPDATED', C.MONEY],
+  // the couple's rate for a couple's single session booked on the site, turned on or off; details: { on, from }
+  ['FINANCE_COUPLE_RATE_CHANGED', 'FINANCE_COUPLE_RATE_CHANGED', C.MONEY],
   ['SESSION_COMMISSION_UPDATED', 'SESSION_COMMISSION_UPDATED', C.MONEY],
   // staff recorded a cash payment for a client's reserved assessment (story 12.1; POST
   // /api/payment/cash): details name the assessment session, client, therapist and amount

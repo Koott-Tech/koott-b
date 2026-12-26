@@ -38,6 +38,7 @@ exports.cases = (c) => {
   const real = razorpay.refund;
   const orders = new Map(); // Razorpay's: order → the payment made for it
   let apis;
+  let said = [];
   const start = async () => {
     razorpay.refund = real;
     razorpay.allPayments = ({ from, to, count: size, skip }) => ({ items: [...orders.values()].filter((p) => p.paid && p.at >= from && p.at <= to).map(entity).slice(skip, skip + size) });
@@ -48,6 +49,7 @@ exports.cases = (c) => {
       const gone = new Promise((_, no) => { p.on('exit', (code) => no(new Error(`the API stopped (${code})`))); });
       gone.catch(() => {});
       await Promise.race([p.run('serve'), gone]);
+      said = [...said, p.said];
       return port;
     }));
     for (const port of apis) for (let i = 0; !(await fetch(`http://127.0.0.1:${port}/health`).catch(() => ({}))).ok; i += 1) { if (i > 200) throw new Error('koott-b does not answer'); await sleep(100); }
@@ -293,7 +295,7 @@ exports.cases = (c) => {
       ...(k !== 'an assessment' && { want: ONE_TASK_EACH }),
     })))),
     'orders: two tabs, a session': table(twoTabs(SINGLE)),
-    ...require('./guardsCouple').cases({ q, therapist, person, staff, DAY, start, http, good, place, pay, browser, ofType, SINGLE }),
+    ...require('./guardsCouple').cases({ q, insert, uuid, logs: () => said.map((x) => x()).join('\n'), therapist, person, staff, DAY, start, http, good, place, pay, browser, notice, later, jobs, ofType, SINGLE }),
     'orders: two tabs, a package': table(twoTabs(KINDS['a package, its first session'])),
     'orders: two tabs, an assessment': table(twoTabs(sameAssessment())),
     'orders: an assessment that staff delete, or take the money for in cash, before the payment: one task': table([

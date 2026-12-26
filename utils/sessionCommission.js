@@ -26,7 +26,8 @@ const isPaidCommission = (ch) => String(ch?.payment_status || '').toLowerCase() 
 // a stored row or a log.
 const COUPLE = Symbol('couple');
 const saysCouple = (text) => /couple|cpl/i.test(String(text || ''));
-const isCoupleSession = (s) => !!s && (s[COUPLE] === true || saysCouple(s.session_type));
+// False on the mark: booked on the site while the couple's rate was off, so it pays as one person's (utils/coupleRate.js).
+const isCoupleSession = (s) => !!s && (s[COUPLE] ?? saysCouple(s.session_type));
 
 /**
  * What the system's own ledger row of ₹0 and ₹0 says about a session without a price: nothing.
@@ -384,6 +385,7 @@ async function resolveFirstSessionFlags(supabaseAdmin, sessions) {
         .order('id')),
       getPreExistingClientIds(supabaseAdmin, clientIds),
     ]);
+    const given = new Map(sessions.filter(Boolean).map((s) => [s.id, s]));
     const byClient = {};
     history.forEach((s) => { (byClient[s.client_id] = byClient[s.client_id] || []).push(s); });
     Object.entries(byClient).forEach(([clientId, list]) => {
@@ -393,7 +395,8 @@ async function resolveFirstSessionFlags(supabaseAdmin, sessions) {
         || String(a.id).localeCompare(String(b.id)))[0];
       if (!first) return;
       firstSessionIds.add(first.id);
-      if (isPackageSessionLike(first)) {
+      // As the caller has it: one that lacked its number and count in the table has them there (financeMoney.js).
+      if (isPackageSessionLike(given.get(first.id) || first)) {
         const key = purchaseKeyOf(first);
         if (key) firstPurchaseKeys.add(key);
       }
@@ -418,6 +421,7 @@ module.exports = {
   packagePays,
   NOT_ASSESSMENT,
   isCoupleSession,
+  saysCouple,
   markCoupleSessions,
   COUPLE,
   MANUAL_COMMISSION_EDIT_TAG,

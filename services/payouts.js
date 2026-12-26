@@ -20,7 +20,7 @@ const { fetchAll, fetchAllByIds } = require('../utils/fetchAll');
 const { isUnknownColumn } = require('../utils/optionalColumns');
 const { todayIst } = require('../utils/istDate');
 const { getSessionBookingCreatedAtIso } = require('../utils/sessionBookingCreatedAt');
-const { isPackageSessionLike, isCoupleSession, isPaidCommission, NOT_ASSESSMENT } = require('../utils/sessionCommission');
+const { isPackageSessionLike, isPaidCommission, NOT_ASSESSMENT } = require('../utils/sessionCommission');
 const { PAYABLE_STATUSES, NOT_DUE_STATUSES, isPayable, loadSessionMoney, loadHistory, withPaidSessions, rowsFor, r2 } = require('./financeMoney');
 
 const SESSION_COLUMNS = 'id, psychologist_id, client_id, session_type, package_id, package_session_number, session_count, package_group_id, scheduled_date, original_scheduled_date, completion_date, created_at, updated_at, status, payment_id, price, therapist_commission';
@@ -99,7 +99,7 @@ async function listPending({ from, to, psychologistId = null, listOnly = false, 
     const place = number ? `${number}/${count}` : null;
     if (type.startsWith('couple_package_')) return `Couple Package ${place || type.replace('couple_package_', '')}`;
     if (type.startsWith('package_')) return `Package ${place || type.replace('package_', '')}`;
-    return isCoupleSession(s) ? 'Couple' : 'Individual';
+    return money.isCouple(s) ? 'Couple' : 'Individual';
   };
   const detail = (s, state) => {
     const first = money.isFirst(s);
@@ -113,7 +113,8 @@ async function listPending({ from, to, psychologistId = null, listOnly = false, 
       booked_at: getSessionBookingCreatedAtIso(s) || s.created_at || null,
       session_type: typeOf(s),
       session_type_label: labelOf(s),
-      is_couple: isCoupleSession(s),
+      is_couple: money.isCouple(s),
+      rate_reason: money.rateReason(s),
       session_sequence: first ? 'first' : 'followup',
       session_sequence_label: first ? 'First' : 'Follow-up',
       is_first_session: money.isClientFirst(s),
@@ -214,7 +215,8 @@ async function listSettled({ from, to, psychologistId = null, listOnly = false, 
           client_email: client?.email || null,
           booked_at: getSessionBookingCreatedAtIso(s) || s.created_at || null,
           session_type: typeOf(s),
-          is_couple: isCoupleSession(s),
+          is_couple: money.isCouple(s),
+          rate_reason: money.rateReason(s),
           session_sequence: first ? 'first' : 'followup',
           session_sequence_label: first ? 'First' : 'Follow-up',
           is_first_session: money.isClientFirst(s),

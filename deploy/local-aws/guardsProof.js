@@ -261,7 +261,8 @@ async function prove(which, only) {
       programs.push(p);
       let text = '';
       p.stderr.on('data', (d) => { text += d; if (process.env.SHOW) process.stderr.write(d); });
-      p.stdout.on('data', () => {});
+      let log = '';
+      p.stdout.on('data', (d) => { log += d; });
       const open = new Map();
       let n = 0;
       await new Promise((resolve, reject) => {
@@ -273,6 +274,7 @@ async function prove(which, only) {
           else { open.get(m.done)(m); open.delete(m.done); }
         });
       });
+      p.said = () => log; // its log
       p.run = (name, req = {}) => new Promise((r) => { n += 1; open.set(n, r); p.send({ id: n, name, req }); });
       return p;
     };

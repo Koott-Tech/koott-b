@@ -118,6 +118,10 @@ router.get('/settings/income-sources', financeController.getIncomeSources);
 router.post('/settings/income-sources', financeController.createIncomeSource);
 router.get('/settings/salary-employees', financeController.getSalaryEmployees);
 router.post('/settings/salary-employees', financeController.upsertSalaryEmployee);
+// Does a couple's single session booked on the site pay the couple's rate?
+const coupleRateController = require('../controllers/coupleRateController');
+router.get('/settings/couple-rate', coupleRateController.getCoupleRate);
+router.put('/settings/couple-rate', coupleRateController.putCoupleRate);
 
 // Payouts & Payments
 router.get('/payouts', financeController.getPayouts);

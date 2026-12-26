@@ -28,13 +28,36 @@ begin transaction read only;
 
 with plan as (
   select id, session_count, package_type ~* 'couple|cpl' as is_couple from public.packages
-), typed as (
+), written as (
   -- Of the old Wix booking only what kind it was. A database without that column has none.
   select s.id, s.client_id, s.psychologist_id, s.package_id, s.package_group_id, s.scheduled_date, s.created_at,
     lower(coalesce(s.status, '')) as status, lower(coalesce(s.session_type, '')) as kind, coalesce(s.price, 0) as price,
-    s.session_count, s.package_session_number, s.therapist_commission,
+    s.session_count, s.package_session_number, s.therapist_commission, to_jsonb(s) ->> 'booked_by' as booked_by,
     concat_ws(' ', to_jsonb(s) -> 'wix_payload' ->> 'bookingType', to_jsonb(s) -> 'wix_payload' ->> 'booking_type', to_jsonb(s) -> 'wix_payload' ->> 'session_type') ~* 'couple|cpl' as wix_couple
   from public.sessions s
+), opening as (
+  -- When the new system took over (0081): a session booked before that never pays the couple follow-up rate.
+  select case when to_regclass('public.old_system_handover') is not null then
+    (xpath('//at/text()', query_to_xml('select opened_at as at from public.old_system_handover', false, false, '')))[1]::text::timestamptz end as at
+), loose as (
+  -- A next session of a package whose number and count were never written, and how many there are.
+  select w.id, greatest(g.most, case when g.most <= 1 then p.session_count end) as total, g.has_first,
+    row_number() over (partition by w.package_group_id order by w.created_at, w.id) as place
+  from written w
+  join (select package_group_id, max(coalesce(nullif(session_count, 0), 1)) as most,
+      coalesce(bool_or(package_session_number = 1 and status not in ('cancelled', 'canceled', 'refunded', 'deleted')), false) as has_first
+    from written where package_group_id is not null group by 1) g using (package_group_id)
+  left join plan p on p.id = w.package_id
+  where coalesce(w.package_session_number, 0) <= 0 and coalesce(nullif(w.session_count, 0), 1) = 1
+    and w.status not in ('cancelled', 'canceled', 'refunded', 'deleted')
+    and not coalesce(w.created_at < (select at from opening), false)
+), typed as (
+  select w.id, w.client_id, w.psychologist_id, w.package_id, w.package_group_id, w.scheduled_date, w.created_at, w.status, w.kind, w.price, w.therapist_commission, w.booked_by, w.wix_couple,
+    case when l.total > 1 then l.total else w.session_count end as session_count,
+    case when l.total > 1 then case when l.has_first then 1 else 0 end + l.place else w.package_session_number end as package_session_number
+  from written w left join loose l on l.id = w.id
+    -- One that is paid stays as it was paid.
+    and not exists (select 1 from public.commission_history h where h.session_id = w.id and lower(coalesce(h.payment_status, '')) = 'paid')
 ), session as (
   select t.*, p.is_package,
     case when t.package_group_id is not null then 'g:' || t.package_group_id
@@ -69,16 +92,21 @@ with plan as (
     lower(coalesce(h.payment_status, '')) = 'paid' as is_paid, h.psychologist_id is null or h.psychologist_id = s.psychologist_id as is_theirs
   from public.commission_history h join session s on s.id = h.session_id
   order by h.session_id, (lower(coalesce(h.payment_status, '')) = 'paid') desc, (h.psychologist_id is null or h.psychologist_id = s.psychologist_id) desc, h.id
-), opening as (
-  -- When the new system took over (0081): a session booked before that never pays the couple follow-up rate.
-  select case when to_regclass('public.old_system_handover') is not null then
-    (xpath('//at/text()', query_to_xml('select opened_at as at from public.old_system_handover', false, false, '')))[1]::text::timestamptz end as at
+), couple_rate as (
+  -- When Finance turned the couple's rate for sessions booked on the site on or off (utils/coupleRate.js).
+  select (c ->> 'at')::timestamptz as at, (c ->> 'on')::boolean as is_on
+  from jsonb_array_elements(case when to_regclass('public.app_settings') is not null then
+    (xpath('//v/text()', query_to_xml('select value -> ''changes'' as v from public.app_settings where key = ''couple_rate''', false, false, '')))[1]::text::jsonb end) c
 ), due as (
   select s.id, s.scheduled_date, s.price, s.is_package, s.therapist_commission, coalesce(s.created_at < (select at from opening), false) as is_old, h.session_id is null as no_row, coalesce(h.koott, 0) as koott_stored,
     coalesce(h.notes, '') like '%MANUAL_COMMISSION_EDIT%' as by_hand, d.*,
     case when h.session_amount = 0 and h.notes not like '%MANUAL_COMMISSION_EDIT%' then null else h.session_amount end as amount,
-    s.kind ~ 'couple|cpl' or s.wix_couple or (s.is_package and w.purchase is not null)
-      or (coalesce(p.is_couple, false) and (s.is_package or not coalesce(s.created_at < (select at from opening), false))) as is_couple,
+    (s.kind ~ 'couple|cpl' or s.wix_couple or (s.is_package and w.purchase is not null)
+      or (coalesce(p.is_couple, false) and (s.is_package or not coalesce(s.created_at < (select at from opening), false))))
+      -- Booked on the site while its rate was off: one person's.
+      and not (not s.is_package and s.package_group_id is null and coalesce(p.session_count, 1) <= 1 and not coalesce(s.created_at < (select at from opening), false)
+        and case when s.booked_by is null then not (s.kind ~ 'couple|cpl' or s.wix_couple) else s.booked_by = 'website' end
+        and not coalesce((select r.is_on from couple_rate r where r.at <= s.created_at order by r.at desc limit 1), true)) as is_couple,
     greatest(1, coalesce(nullif(s.session_count, 0), case when s.is_package then p.session_count end, 1)) as n,
     coalesce(nullif(s.package_session_number, 0), 1) <= 1 as is_number_one,
     case when h.notes ~ '\|SEQ:first' then true when h.notes ~ '\|SEQ:followup' then false

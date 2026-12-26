@@ -1,0 +1,11 @@
+{
+  "story": "Finance can turn off the couple's rate for a couple's single session booked on the site (5.8)",
+  "why": "Such a session pays the therapist the couple's rate; that stays so until Finance or Admin turn it off (PUT /api/finance/settings/couple-rate). Off, it pays one person's rates, as the old system did. A change counts for sessions booked from that moment on. Every change is kept in app_settings with who and when, and the session's day of booking says which one counts, so a move, an edit or a commission worked out again changes no amount. Sessions booked by staff, couple packages and sessions of the old system do not follow it. Two things change without the setting. A package's next session whose number and count could not be written after it was booked is now paid as that package's session, not as a single one or with a whole package's amount; sessions of the old system stay as they were, and so does what is typed or paid. And every finance list calls a couple's session booked on the site a couple's; the amounts there do not change, and where it pays one person's rate the row says why (rate_reason). It needs no database change: app_settings is there since 0022.",
+  "swap": "may run side by side",
+  "backIsSafe": false,
+  "backWhy": "Only if the setting was ever turned off: the version before does not know it and pays the couple's rate for every such session that has no recorded or paid share yet.",
+  "decides": "the founder",
+  "after": [
+    "Nobody turns the setting off until the old version has stopped."
+  ]
+}
