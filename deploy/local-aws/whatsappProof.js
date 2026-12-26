@@ -4,6 +4,7 @@
  * (parallel AWS story 7.1, criteria 5, 6 and 8). About three minutes on a quiet Mac:
  *
  *   node deploy/local-aws/whatsappProof.js
+ *   node deploy/local-aws/whatsappProof.js again     only the messages that staff send again (story 7.3)
  *
  * Two koott-b processes at a time send through utils/whatsapp; some are killed in the middle.
  * Interakt is a socket on this machine and AWS a stand-in for its library, and both count what they
@@ -20,6 +21,7 @@ const { fork } = require('child_process');
 const ROOT = path.join(__dirname, '..', '..');
 const SEEN = '2026-12-20T10:00:00.000001+00:00'; // a session's updated_at
 const PHONE = '+919000000001';
+const THERAPIST_PHONE = '+919000000002';
 // Random ids and clock times can hold "90000" by chance.
 const withoutIds = (text) => text.replace(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi, '<id>').replace(/"time":\d+/g, '"time":0');
 const PERSONAL = ['9000000', '90000', 'Meera', 'Anil', 'Vimal', 'meet.google.com/a', '482913', 'Rest well', 'made-up-key'];
@@ -61,6 +63,11 @@ if (process.argv[2] === 'koott-b') {
     spoil: (mode = null, at = 0, table = '') => { const { seen } = spoil; Object.assign(spoil, { mode, at, table, seen: 0 }); return { seen }; },
     tidy: () => require('../../utils/whatsapp/record').tidyRecord(),
     remind: () => require('../../services/sessionReminderService').checkAndSendReminders(),
+    // The real routes with their rights, behind the parsers of server.js
+    listen: () => new Promise((resolve) => {
+      const app = require('../../__tests__/support/journeyApp.cjs').buildApp({ '/api/admin': require('../../routes/admin') });
+      const server = app.listen(0, '127.0.0.1', () => resolve(server.address().port));
+    }),
   };
   process.on('message', async ({ n, call, args }) => {
     let answer;
@@ -91,11 +98,13 @@ const interakt = { got: [], answer: 'yes' };
 interakt.server = http.createServer((req, res) => {
   let body = '';
   req.on('data', (d) => { body += d; });
-  req.on('end', () => {
-    interakt.got.push(JSON.parse(body).template.name);
-    if (interakt.answer === 'hang') return;
-    if (interakt.answer === 'drop') { req.socket.destroy(); return; }
-    const no = interakt.answer === 'no';
+  req.on('end', async () => {
+    const asked = JSON.parse(body);
+    interakt.got.push(asked.template.name);
+    const answer = typeof interakt.answer === 'function' ? await interakt.answer(asked) : interakt.answer;
+    if (answer === 'hang') return;
+    if (answer === 'drop') { req.socket.destroy(); return; }
+    const no = answer === 'no';
     res.writeHead(no ? 400 : 200).end(JSON.stringify(no ? { result: false, message: `Meera Test ${PHONE}` } : { result: true, id: 'm-1' }));
   });
 });
@@ -141,31 +150,40 @@ const details = (session, over = {}, event = {}) => ({
   recipientName: 'Meera Test', recipientRole: 'client', date: '2027-01-12', time: '16:00:00', meetLink: 'https://meet.google.com/abc-defg-hij', ...over,
 });
 
-async function prove(s, db) {
-  // Sessions to talk about, with whatever rows they need.
+const is = (got, want, what) => check(JSON.stringify(got) === JSON.stringify(want), what, got);
+
+/** Sessions to talk about, with whatever rows they need. */
+async function people(db) {
   const inserted = {};
   for (const t of await readTables(db)) {
     if (!['clients', 'psychologists', 'users', 'sessions', 'packages'].includes(t.name)) continue;
     const add = (row) => db.query(`insert into public."${t.name}" (${Object.keys(row).map((k) => `"${k}"`)}) values (${Object.keys(row).map((_, i) => `$${i + 1}`)}) returning *`, Object.values(row));
     const row = rowFor(t, inserted);
     if (t.name === 'clients') Object.assign(row, { first_name: 'Meera', last_name: 'Test', phone_number: PHONE });
-    if (t.name === 'psychologists') Object.assign(row, { first_name: 'Vimal', last_name: 'Test' });
+    if (t.name === 'psychologists') Object.assign(row, { first_name: 'Vimal', last_name: 'Test', phone: THERAPIST_PHONE });
     if (t.name !== 'sessions' && !Object.keys(row).length) continue;
+    if (t.name === 'users') {
+      inserted.staff = {};
+      for (const role of ['operations', 'admin']) inserted.staff[role] = (await add({ ...rowFor(t, inserted), email: `${role}@e2e.test`, role, is_active: true })).rows[0].id;
+    }
     if (t.name !== 'sessions') { inserted[t.name] = (await add(row)).rows[0]; continue; }
     const ist = new Date(Date.now() + (5.5 * 3600 + 3600) * 1000).toISOString();
     Object.assign(row, { client_id: inserted.clients.id, psychologist_id: inserted.psychologists.id, status: 'booked', scheduled_date: ist.slice(0, 10), scheduled_time: ist.slice(11, 19), whatsapp_sent_at: new Date().toISOString() });
     inserted.sessions = [];
-    for (let i = 0; i < 160; i += 1) {
+    for (let i = 0; i < 240; i += 1) {
       const at = i < 3 ? row : { ...row, scheduled_date: `2027-${String(Math.floor(i / 28) + 2).padStart(2, '0')}-${String(i % 28 + 1).padStart(2, '0')}`, scheduled_time: `${String(i % 12 + 8).padStart(2, '0')}:00:00` };
       const id = { ...at };
       if (i < 3) id.scheduled_time = `${ist.slice(11, 16)}:0${i}`;
       inserted.sessions.push((await add(id)).rows[0].id);
     }
   }
-  const ids = inserted.sessions;
+  return inserted;
+}
+
+async function prove(s, db, inserted) {
+  const ids = inserted.sessions.slice(0, 160);
   const line = async (id) => (await db.query('select state, reason, tries, sender from whatsapp_messages where subject = $1 order by created_at', [`session:${id}`])).rows;
   const count = async () => { const n = [interakt.got.length, aws.got]; interakt.got.length = 0; aws.got = 0; return n; };
-  const is = (got, want, what) => check(JSON.stringify(got) === JSON.stringify(want), what, got);
 
   let a = await startProcess(s);
   let b = await startProcess(s);
@@ -342,6 +360,80 @@ async function prove(s, db) {
   check(said.includes('whatsapp.accepted') && said.includes('whatsapp.not-known') && said.includes('whatsapp.refused'), '  which tell how each message ended');
 }
 
+/** Staff send a message again, over HTTP: two people at two koott-b processes at the same moment. */
+async function proveAgain(s, db, inserted) {
+  const ROUNDS = 20;
+  const left = inserted.sessions.slice(160);
+  const from = logs.length;
+  const processes = [await startProcess(s), await startProcess(s)];
+  const ports = await Promise.all(processes.map((p) => p.do('listen')));
+  const roles = ['operations', 'admin'];
+  const tokens = roles.map((role) => require('jsonwebtoken').sign({ userId: inserted.staff[role], role }, 'prove', { expiresIn: '1h' }));
+  let asked = 0;
+  /** who: 0 or 1, the person and the process */
+  const press = async (who, id, to, body) => {
+    asked += 1;
+    const res = await fetch(`http://127.0.0.1:${ports[who]}/api/admin/sessions/${id}/whatsapp-again`, {
+      method: 'POST', body: JSON.stringify({ to, ...body }),
+      headers: { 'Content-Type': 'application/json', Origin: 'http://localhost:3000', Authorization: `Bearer ${tokens[who]}`, 'X-Forwarded-For': `10.5.${asked >> 8}.${asked & 255}` },
+    });
+    const answer = await res.json();
+    return { said: answer.code || (answer.data?.repeated ? 'repeated' : res.status), seen: answer.seen };
+  };
+  const yes = (who, id, seen, to = 'client') => press(who, id, to, { sure: true, seen });
+  const messages = () => interakt.got.splice(0).length;
+  const slowly = () => sleep(30).then(() => 'yes');
+  const each = (got) => got.reduce((all, x) => ({ ...all, [x]: (all[x] || 0) + 1 }), {});
+
+  const refused = left.splice(0, ROUNDS);
+  interakt.answer = 'no';
+  messages();
+  const first = await Promise.all(refused.map((id, i) => yes(i % 2, id, 'none')));
+  const questions = await Promise.all(refused.map((id, i) => press(i % 2, id, 'client')));
+  is([each(first.map((x) => x.said)), each(questions.map((x) => x.said)), messages()], [{ NOT_SENT: ROUNDS }, { ASK_FIRST: ROUNDS }, ROUNDS * 3], `${ROUNDS} messages that staff send again are refused, three tries each, and the next press asks again`);
+  interakt.answer = slowly;
+  const race = [];
+  for (const [i, id] of refused.entries()) {
+    const [old, fresh] = await Promise.all([yes(i % 2, id, 'none'), yes(1 - i % 2, id, questions[i].seen)]);
+    race.push(`${messages()} message, new yes ${fresh.said}, old yes ${['ASK_FIRST', 'STILL_GOING'].includes(old.said) ? 'not sent' : old.said}`);
+  }
+  is(each(race), { '1 message, new yes 200, old yes not sent': ROUNDS }, `  the old yes again beside another person's yes to the new question, ${ROUNDS} rounds: one message each`);
+  await Promise.all(refused.flatMap((id) => processes.map((p) => p.do('sendBookingConfirmation', PHONE, details(id, {}, { again: 'none' })))));
+  is(messages(), 0, '  and the database gives the refused line to nobody again, whoever asks for it');
+
+  const twice = [];
+  for (const id of left.splice(0, ROUNDS)) {
+    const both = await Promise.all([0, 1].map((who) => yes(who, id, 'none')));
+    twice.push(`${messages()} message, ${both.filter((x) => x.said === 200).length} sent it, ${both.filter((x) => ['repeated', 'STILL_GOING'].includes(x.said)).length} heard of it`);
+  }
+  is(each(twice), { '1 message, 1 sent it, 1 heard of it': ROUNDS }, `two people say yes to the same question at once, ${ROUNDS} rounds: one message each`);
+
+  // Both messages are answered at the same moment, so both notes are written at the same moment.
+  const UNKNOWN = 'not known, it may have arrived';
+  const wrong = [];
+  for (const [i, id] of left.splice(0, ROUNDS).entries()) {
+    const lost = [null, THERAPIST_PHONE, PHONE][i % 3]; // whose answer is lost
+    await db.query('update sessions set whatsapp_sent_at = null, whatsapp_error = $2 where id = $1', [id, `client: ${UNKNOWN}; therapist: not sent (x)`]);
+    const waiting = [];
+    interakt.answer = (body) => new Promise((resolve) => {
+      waiting.push(() => resolve(lost?.endsWith(body.phoneNumber) ? 'drop' : 'yes'));
+      if (waiting.length === 2) waiting.forEach((go) => go());
+    });
+    const both = await Promise.all([yes(i % 2, id, 'none', 'client'), yes(1 - i % 2, id, 'none', 'therapist')]);
+    const { rows: [row] } = await db.query('select whatsapp_error, whatsapp_sent_at is not null as told from sessions where id = $1', [id]);
+    const got = [messages(), both.map((x) => x.said), row.whatsapp_error, row.told];
+    const want = {
+      null: [2, [200, 200], null, true],
+      [THERAPIST_PHONE]: [2, [200, 'NOT_KNOWN'], `therapist: not sent (x); therapist: ${UNKNOWN}`, true],
+      [PHONE]: [2, ['NOT_KNOWN', 200], `client: ${UNKNOWN}`, false],
+    }[lost];
+    if (JSON.stringify(got) !== JSON.stringify(want)) wrong.push({ round: i, got, want });
+  }
+  is(wrong, [], `client and therapist sent again at once, ${ROUNDS} rounds, in two of three one answer is lost: what is settled goes from the note, what is not known stays`);
+  await sleep(300);
+  is(PERSONAL.filter((p) => withoutIds(logs.slice(from).join('')).includes(p)), [], '  and nothing about a person in the log of it');
+}
+
 (async () => {
   interakt.port = await listen(interakt.server);
   aws.port = await listen(aws.server);
@@ -352,7 +444,9 @@ async function prove(s, db) {
     db = new Client({ connectionString: s.DATABASE_URL });
     db.on('error', () => {});
     await db.connect();
-    await prove(s, db);
+    const inserted = await people(db);
+    if (process.argv[2] !== 'again') await prove(s, db, inserted);
+    await proveAgain(s, db, inserted);
   } catch (err) {
     check(false, `stopped: ${err.stack}`);
   } finally {
