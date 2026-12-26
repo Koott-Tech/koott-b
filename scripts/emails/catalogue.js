@@ -110,6 +110,7 @@ const KINDS = {
   // ── money ──
   'paid-too-late-refunded': { when: 'A payment came after its time was taken, and was sent back', mails: ['staff', 'client'], make: taken({ refunded: true, refundId: 'rfnd_madeup0001' }) },
   'paid-too-late-waiting': { when: 'The same, and Razorpay has not said yet whether it was sent back', mails: ['staff', 'client'], make: taken({ unknown: true }) },
+  'paid-too-late-not-sent': { when: 'The same, and Razorpay could not be reached for half an hour, so nothing was sent back yet', mails: ['staff', 'client'], make: taken({ refundError: 'a made-up reason', automatic: true }) },
   'paid-too-late-failed': { when: 'The same, and it could not be sent back', mails: ['staff', 'client'], make: taken({ refundError: 'a made-up reason' }) },
   'refund-on-its-way': { when: 'Razorpay takes the refund of a cancelled session', mails: ['client'], make: refund('onItsWay') },
   'refund-by-hand': { when: 'Staff write down a refund they made by hand', mails: ['client'], make: refund('byHand') },
@@ -225,7 +226,7 @@ const KINDS = {
 
 const BOOKED = ['session-booked', 'session-booked-package'];
 const CANCELLED = ['session-cancelled-client', 'session-cancelled-therapist'];
-const LATE = ['paid-too-late-refunded', 'paid-too-late-waiting', 'paid-too-late-failed'];
+const LATE = ['paid-too-late-refunded', 'paid-too-late-waiting', 'paid-too-late-not-sent', 'paid-too-late-failed'];
 /** 'file function': [calls there, kinds they send]. */
 const SITES = {
   'controllers/adminController.js sendEventCertificate': [1, ['event-certificate']],

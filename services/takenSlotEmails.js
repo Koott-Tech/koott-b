@@ -20,6 +20,7 @@
 const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 const logger = require('../utils/logger');
+const { goesByItself } = require('../utils/takenSlotWords');
 const { isValidEmail } = require('../utils/emailAddress');
 
 const MINUTE = 60e3;
@@ -119,7 +120,7 @@ async function tellTakenSlot(requestId, { clashes = [], refundError = null, unma
     to: client.email,
     nobody: () => task(`taken-no-address:${r.id}`, 'Please contact a client: the paid time was taken',
       `Client ${r.client_id || '-'} paid for ${whenIst} (payment ${r.payment_id}, Razorpay ${r.razorpay_payment_id}) after somebody else had booked that time, so nothing was booked. ${refunded ? 'The money was sent back.' : 'The money goes back; the refund request says how far that is.'} koott-b has no email address of the client that works, so they were not told.${isReal(notes.clientEmail) ? ' The order in Razorpay holds an address that was typed in and never checked: please ask the client before you use it.' : ''} Please contact them and offer another time.`, r),
-    ...takenSlotClientMail(said),
+    ...takenSlotClientMail({ ...said, automatic: goesByItself(r) }),
   }, unmarked));
   if (failed.length) throw failed[0];
 }

@@ -10,6 +10,8 @@
  *   stopped               before an email: the job sends it. While it was out: not again, one task
  *   Razorpay away         nobody is told until the refund went, or for half an hour
  *   from before 0088      the job sends nothing
+ *   what comes next       refunded, by itself, by staff, or only that we are checking: the page and the answer after
+ *                         paying say the same (utils/takenSlotWords.js), and the email fits them
  */
 jest.mock('../config/supabase', () => require('./support/fakeSupabase.cjs').mockModule());
 const mockRzp = {
@@ -40,8 +42,8 @@ const id = (n) => `0e2e0000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const ago = (minutes) => new Date(Date.now() - minutes * 60e3).toISOString();
 const quiet = async () => { for (let i = 0; i < 60; i += 1) await new Promise((r) => { setImmediate(r); }); };
 
-const notice = async () => {
-  const raw = JSON.stringify({ entity: 'event', event: 'payment.captured', payload: { payment: { entity: { id: PAY, order_id: ORDER, amount: 150000, currency: 'INR', status: 'captured', created_at: Math.floor(Date.now() / 1000) } } } });
+const notice = async (amount = 150000) => {
+  const raw = JSON.stringify({ entity: 'event', event: 'payment.captured', payload: { payment: { entity: { id: PAY, order_id: ORDER, amount, currency: 'INR', status: 'captured', created_at: Math.floor(Date.now() / 1000) } } } });
   const res = await request(app).post('/api/payment/webhook').set('Content-Type', 'application/json').set('x-razorpay-event-id', 'evt_1').set('x-razorpay-signature', journey.webhookSignature(raw)).send(raw);
   await quiet();
   return res.status;
@@ -231,6 +233,89 @@ it('a request from before 0088: the job sends nothing. Without its columns: told
   expect(to()).toEqual([]);
   await tellTakenSlot(row().id, { unmarked: true });
   expect(to()).toEqual(BOTH);
+});
+
+describe('no session for this payment: the page, the answer right after paying and the email say what comes next', () => {
+  const TAKEN = 'The time you picked was booked by someone else before your payment came through.';
+  const SAYS = {
+    back: `${TAKEN} We have refunded the full amount; it usually reaches your account in 5–7 working days. Our team will contact you to find another time.`,
+    itself: `${TAKEN} Once your payment is verified, we will refund it automatically.`,
+    staff: `${TAKEN} We will refund the full amount.`,
+    checking: 'This time could not be booked. We are checking your payment.',
+  };
+  const MAIL = { back: '<p>We have refunded the full amount. Refunds usually reach your account in 5–7 working days.</p>', itself: '<p>Once your payment is verified, we will refund the full amount automatically.</p>', staff: '<p>We will refund the full amount.</p>' };
+  const NEXT = '<p>Our team will contact you to find another time.';
+  const page = async () => { const { data } = (await request(app).get(`/api/payment/booking-status/${ORDER}`).set('Authorization', `Bearer ${journey.tokenFor(IDS.user, 'client')}`)).body; return [data.status, data.message]; };
+  /** The browser, right after paying. */
+  const paid = async () => { const { body } = await request(app).post('/api/payment/success').send({ razorpay_order_id: ORDER, razorpay_payment_id: PAY, razorpay_signature: journey.checkoutSignature(ORDER, PAY) }); await quiet(); return [body.code, body.message]; };
+  const both = async () => [await paid(), await page()];
+  const say = (who) => [['SLOT_ALREADY_BOOKED', SAYS[who]], ['SLOT_TAKEN', SAYS[who]]];
+  const mail = () => mockSend.mock.calls.map(([m]) => m).find((m) => m.to === 'own@e2e.test')?.html;
+  const away = () => mockRzp.payments.refund.mockClear() && mockRzp.payments.fetch.mockRejectedValue(new Error('no answer'));
+  const silent = () => mockRzp.payments.refund.mockRejectedValue(new Error('no answer'));
+  const change = (values) => Object.assign(fake.table('refund_requests')[0], values);
+
+  it.each([
+    ['it went back', () => {}, 'refunded', 'back'],
+    ['Razorpay cannot be reached, so it is not sent yet', away, 'pending', 'itself'],
+    ['sent without an answer: nothing sends it again', silent, 'processing', 'staff'],
+    ['Razorpay refused it', refuses, 'failed', 'staff'],
+  ])('%s', async (_n, how, status, who) => {
+    how();
+    await taken();
+    expect(await both()).toEqual(say(who));
+    expect(row().status).toBe(status);
+    if (status === 'pending') await job(31); // until then nobody is written to
+    expect(mail()).toContain(MAIL[who]);
+    expect(mail()).toContain(NEXT);
+    expect(mail()).not.toMatch(/has been told|be in touch/);
+  });
+
+  // Only the request says it: the payment is marked refunded a moment later, or not at all
+  it.each([
+    ['Razorpay has taken it', { status: 'processing', razorpay_refund_id: 'rfnd_1', amount_refunded: 1500 }, 'back'],
+    ['refunded', { status: 'refunded', razorpay_refund_id: 'rfnd_1', amount_refunded: 1500 }, 'back'],
+    ['only a part went back', { status: 'refunded', razorpay_refund_id: 'rfnd_1', amount_refunded: 500 }, 'checking'],
+    ['a part went back in Razorpay, staff decide about the rest', { status: 'failed', amount_suggested: 1000 }, 'checking'],
+    ['closed by staff without a refund', { status: 'rejected' }, 'checking'],
+  ])('the request: %s', async (_n, values, who) => {
+    refuses();
+    await taken();
+    await notice();
+    change(values);
+    expect(await both()).toEqual(say(who));
+  });
+
+  it.each([
+    ['another amount was paid, the time is free', 100000, (sessions) => sessions.pop()],
+    ['it is for a session that the client has already', 150000, (sessions) => { sessions.at(-1).client_id = IDS.client; }],
+  ])('no request, as only staff can tell: %s. No promise, and not "someone else"', async (_n, amount, change) => {
+    await taken();
+    change(fake.table('sessions'));
+    await notice(amount);
+    expect([fake.rows('refund_requests'), fake.rows('payments')[0].status, fake.rows('slot_locks')[0].status]).toEqual([[], 'success', 'FAILED']);
+    expect(await page()).toEqual(['SLOT_TAKEN', SAYS.checking]);
+  });
+
+  it('the request cannot be read: nothing is promised', async () => {
+    refuses();
+    await taken();
+    await notice();
+    fake.failNext('refund_requests', 'select', { code: '57014', message: 'made up' });
+    expect(await page()).toEqual(['SLOT_TAKEN', SAYS.checking]);
+  });
+
+  it('refused later: the page changes from the one to the other, the email is not sent again', async () => {
+    away();
+    await taken();
+    await notice();
+    expect(await page()).toEqual(['SLOT_TAKEN', SAYS.itself]);
+    mockRzp.payments.fetch.mockResolvedValue({ status: 'captured', amount: 150000, amount_refunded: 0 });
+    refuses();
+    await job();
+    expect([row().status, await page()]).toEqual(['failed', ['SLOT_TAKEN', SAYS.staff]]);
+    expect(to().filter((x) => x === 'own@e2e.test')).toHaveLength(1);
+  });
 });
 
 it('what counts as an address', () => {

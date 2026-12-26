@@ -15,12 +15,11 @@ const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 const { getSlotLockByOrderId } = require('../services/slotLockService');
 const { getRazorpayInstance, getRazorpayConfig, verifyPaymentSignature: verifyRazorpaySignature } = require('../config/razorpay');
-const { processPaymentCaptured } = require('./razorpayWebhookController');
+const { processPaymentCaptured, takenSlotRequest } = require('./razorpayWebhookController');
+const { takenSlotWords } = require('../utils/takenSlotWords');
 const { signedInClaims } = require('../utils/sessionCookie');
 const doors = require('../utils/switchDoors');
 const { forWhoHasPaid } = require('../utils/razorpayRecovery');
-
-const SLOT_TAKEN_REFUNDED = 'The time you picked was booked by someone else before your payment came through. We have refunded the full amount; it usually reaches your account in 5–7 working days. Our team will contact you to find another time.';
 
 /** Why the last attempt failed ("payment_risk_check_failed"): this one word or sentence, never Razorpay's whole answer. */
 const failureReasonOf = (payment) => {
@@ -167,7 +166,7 @@ const getBookingStatusByOrderId = async (req, res) => {
         message = 'Payment failed. Please try again.';
       } else if (paymentRecord.status === 'refunded' && !session?.id) {
         overallStatus = 'SLOT_TAKEN';
-        message = SLOT_TAKEN_REFUNDED;
+        message = takenSlotWords({ refunded: true });
       } else {
         message = 'Processing...';
       }
@@ -361,11 +360,13 @@ const getBookingStatusByOrderId = async (req, res) => {
     if (!session?.id && paymentRecord.status === 'refunded') {
       // Paid after the time was taken meanwhile: refunded (razorpayWebhookController refundTakenSlot)
       overallStatus = 'SLOT_TAKEN';
-      message = SLOT_TAKEN_REFUNDED;
+      message = takenSlotWords({ refunded: true });
     } else if (!session?.id && paymentRecord.status === 'success' && slotLock.status === 'FAILED') {
-      // Same, but Razorpay refused the automatic refund: ops were alerted to refund by hand
+      // Paid, and not booked: the time was taken and the money is not all back yet, or only staff can tell
+      // (utils/paidForStaff.js). Read anew each time, so the words change with the refund.
       overallStatus = 'SLOT_TAKEN';
-      message = 'The time you picked was booked by someone else before your payment came through. Our team has been told and will refund you.';
+      const request = await takenSlotRequest(paymentRecord.id).catch((e) => { console.warn('⚠️ The refund of a taken time could not be read:', e?.code || e?.message); return null; });
+      message = takenSlotWords({ request });
     } else if (paymentRecord.status === 'failed') {
       overallStatus = 'FAILED';
       message = 'Payment failed. Please try again.';

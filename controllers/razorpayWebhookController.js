@@ -19,6 +19,7 @@ const { recordRazorpayFee } = require('../utils/paymentChannel');
 const { getRazorpayConfig, verifyWebhookSignature } = require('../config/razorpay');
 const { getSlotLockByOrderId, updateSlotLockStatus } = require('../services/slotLockService');
 const { classifyFailedAttempt } = require('../utils/paymentAttempts');
+const { takenSlotWords } = require('../utils/takenSlotWords');
 const { createSessionFromSlotLock, insertSessionRow, sessionOfPayment, recordPurchase, purchasedPackage, typeOfPaidSession, startWork } = require('../services/sessionCreationService');
 const { tellIfOdd, notAsOrdered, unpaidSessionOf, paidAtOf, reasonNotToBook, financeHasIt, FINANCE_DECIDES, forSession, leaveToStaff, isAssessmentPayment } = require('../utils/paidForStaff');
 const { getMeetEventDurationMinutes } = require('../utils/sessionMeetDuration');
@@ -176,14 +177,15 @@ function takenSlotStaffMail({ refunded, unknown, refundId, refundError, notes, a
         <p>Please contact the client to offer another time.</p>`,
   };
 }
-const takenSlotClientMail = ({ refunded, notes, amountInr, whenIst }) => ({
+/** `automatic`: the refund still goes by itself (utils/takenSlotWords.js, goesByItself). */
+const takenSlotClientMail = ({ refunded, automatic, notes, amountInr, whenIst }) => ({
   subject: 'Your Koott booking could not be completed',
   html: `
         <p>Hi ${escapeHtml(notes.clientName || 'there')},</p>
         <p>Your payment of ₹${escapeHtml(amountInr)} came through after the time you picked (${escapeHtml(whenIst)}) had been booked by someone else, so we could not book it for you.</p>
         <p>${refunded
           ? 'We have refunded the full amount. Refunds usually reach your account in 5–7 working days.'
-          : 'We will refund the full amount. Our team has been told and will be in touch.'}</p>
+          : automatic ? 'Once your payment is verified, we will refund the full amount automatically.' : 'We will refund the full amount.'}</p>
         <p>Our team will contact you to find another time. You can also book a new time on koott.in.</p>
         <p>Team Koott</p>`,
 });
@@ -208,7 +210,7 @@ const refundTakenSlot = async ({ paymentRecord, slotLock, paymentId, amount, cla
   const amountInr = (Number(amount) || 0) / 100;
 
   if (paymentRecord.status === 'refunded') {
-    return { success: false, error: 'SLOT_ALREADY_BOOKED', refunded: true, message: 'This payment was already refunded.' };
+    return { success: false, error: 'SLOT_ALREADY_BOOKED', refunded: true, message: takenSlotWords({ refunded: true }) };
   }
 
   const own = await unpaidSessionOf(paymentRecord, (clashes || []).filter((c) => c.source === 'session' && c.id).map((c) => c.id));
@@ -242,7 +244,7 @@ const refundTakenSlot = async ({ paymentRecord, slotLock, paymentId, amount, cla
   // Nothing is sent, asked again or booked, however often Razorpay tells it.
   if (['closed', 'was_booked'].includes(opened?.reason)) {
     await updateSlotLockStatus(orderId, 'FAILED', { paymentId }).catch(() => {});
-    return { success: false, error: 'SLOT_ALREADY_BOOKED', refunded: false, closed: true, message: 'The time you picked was booked by someone else before your payment came through.' };
+    return { success: false, error: 'SLOT_ALREADY_BOOKED', refunded: false, closed: true, message: takenSlotWords() };
   }
   if (!opened?.ok) throw new Error('open_payment_refund gave no answer (migration 0063)');
   await updateSlotLockStatus(orderId, 'FAILED', { paymentId }).catch(() => {});
@@ -268,7 +270,7 @@ const refundTakenSlot = async ({ paymentRecord, slotLock, paymentId, amount, cla
       second = out.status === 409;
       notReached = out.code === 'RAZORPAY_NOT_REACHED'; // it stays open, and refund-check sends it
       leftToStaff = out.code === 'LESS_LEFT';
-      if (out.code === 'ALL_BACK') return { success: false, error: 'SLOT_ALREADY_BOOKED', refunded: true, message: 'This payment was already refunded.' };
+      if (out.code === 'ALL_BACK') return { success: false, error: 'SLOT_ALREADY_BOOKED', refunded: true, message: takenSlotWords({ refunded: true }) };
       refundError = out.ok ? null : out.message;
     } catch (e) {
       refundError = e?.message || String(e);
@@ -285,15 +287,15 @@ const refundTakenSlot = async ({ paymentRecord, slotLock, paymentId, amount, cla
     if (waitForEmails) await told;
   }
 
+  // Read again, so that this says what the page says a moment later
+  const after = await takenSlotRequest(paymentRecord.id).catch(() => null);
   return {
     success: false,
     error: 'SLOT_ALREADY_BOOKED',
     refunded,
     ...(unknown ? { refundUnknown: true } : {}),
     ...(leftToStaff ? { closed: true } : {}),
-    message: refunded
-      ? 'The time you picked was booked by someone else before your payment came through. Your payment has been refunded.'
-      : 'The time you picked was booked by someone else before your payment came through. Our team will refund you.',
+    message: takenSlotWords({ request: after }),
   };
 };
 

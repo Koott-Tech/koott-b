@@ -1,0 +1,11 @@
+{
+  "story": "What a client reads when their paid time was taken and the money is not back yet (5.8)",
+  "why": "The page after paying and the email promised that the team would refund, also when the refund goes by itself, and the page promised it when nobody had taken the time or staff had refused it. Now the page and the answer right after paying take their words from one place (utils/takenSlotWords.js): refunded, once Razorpay has taken it; automatic, while it is not sent yet; that we refund the full amount, when Razorpay refused it or did not answer; and in every other case only that the time could not be booked and we are checking the payment. The email fits them. The page reads it anew each time.",
+  "migrations": [],
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "wayBack": "Only words change.",
+  "after": [
+    "Nothing to do: only words change."
+  ]
+}
