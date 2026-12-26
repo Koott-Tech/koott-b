@@ -8,6 +8,8 @@
  *   ONCE_IMAGE=<image of koott-b> node …/onceProof.js   each in a container of that image, as ECS starts it: read-only disk,
  *                                                       user 1000, 512 MB. The image has to be here already
  *
+ *   node deploy/local-aws/onceProof.js next             another try after a return to the old system: onceNext.js; not with ONCE_IMAGE
+ *
  * A task gets what its definition says and nothing else: the plain words, and the secrets it names, read from where
  * they stand, and only when the role that starts it may read that place (infra/lib/services.js). The environment is
  * called production all the way, so every command needs --allow-production here as there.
@@ -38,9 +40,10 @@ const { loadProduction } = require('../../scripts/production-upgrade/structure')
 const run = ownRun('koott-once-proof', { plain: [55740, 55741] });
 const ROOT = path.join(__dirname, '..', '..');
 const IMAGE = process.env.ONCE_IMAGE;
+const NEXT = process.argv[2] === 'next';
 const COMMIT = 'c'.repeat(40);
 /** As infra/lib/services.js gives them. */
-const MAY_READ = { 'role/once': ['api', 'bootstrap'], 'role/x': ['api', 'task'] };
+const MAY_READ = { 'role/once': ['api', 'bootstrap', 'task/BACK_LOGIN_URL'], 'role/x': ['api', 'task'] };
 
 /** A mail server in a process of its own: a task that runs holds this one up. `heard()` → { logins, to } so far. */
 const MAILBOX = 'mailbox@koott.test';
@@ -75,7 +78,7 @@ function check(ok, what, detail = '') {
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${ok ? '' : `\n     ${detail}`}`);
 }
 
-async function prove(s, clients, folder) {
+async function prove(s, clients, folder, env) {
   const port = run.plain.dbPort;
   const url = (user, password, name) => `postgresql://${user}:${password}@127.0.0.1:${port}/${name}`;
   const open = async (name, user = 'postgres', password = s.DB_SUPERUSER_PASSWORD) => { const c = new Client({ connectionString: url(user, password, name) }); c.on('error', () => {}); await c.connect(); clients.push(c); return c; };
@@ -116,7 +119,7 @@ async function prove(s, clients, folder) {
     const env = Object.fromEntries(c.environment.map((e) => [e.name, e.value]));
     const role = d.executionRoleArn.slice(d.executionRoleArn.lastIndexOf(':') + 1);
     for (const { name, valueFrom } of c.secrets) {
-      if (!MAY_READ[role].includes(valueFrom.split('/')[3])) return { code: null, out: `AccessDenied: ${role} may not read ${valueFrom}` };
+      if (![valueFrom.split('/')[3], valueFrom.split('/').slice(3).join('/')].some((at) => MAY_READ[role].includes(at))) return { code: null, out: `AccessDenied: ${role} may not read ${valueFrom}` };
       env[name] = w.params.get(valueFrom).at(-1).Value;
     }
     const spoken = JSON.stringify(d);
@@ -134,6 +137,10 @@ async function prove(s, clients, folder) {
     return { code: r.status, out: `${r.stdout}${r.stderr}`.trim() };
   };
   const everything = [];
+  const saidNothing = () => {
+    const all = everything.join('\n');
+    check(!passwords.some((p) => all.includes(p)) && !/postgresql:\/\/|@koott\.test/.test(all), 'no password and no address was printed');
+  };
   /** One command as the user types it: { code, text, ran }. */
   const go = async (...words) => {
     const lines = []; const before = started;
@@ -143,6 +150,13 @@ async function prove(s, clients, folder) {
   };
   const is = async (what, words, code, pattern, ran = 1) => { const r = await go(...words); check(r.code === code && r.ran === ran && pattern.test(r.text), `once.js ${words.join(' ')}: ${what}, exit code ${code}`, `exit ${r.code}, ${r.ran} task(s)\n     ${r.text}`); return r; };
   const tables = async (name) => { const c = await open(name); return Number((await c.query("select count(*) as n from information_schema.tables where table_schema = 'public'")).rows[0].n); };
+
+  if (NEXT) {
+    await require('./onceNext')({ s, run, ROOT, COMMIT, w, is, go, check, open, url, secret, drop, root, old, passwords, everything, port,
+      compose: (words) => stack.compose(run.plain, words, { env, stdio: 'ignore' }) });
+    saidNothing();
+    return;
+  }
 
   // ── In the order of infra/README.md, with each step out of order first ───────────────────
   await is('the logins and the database', ['bootstrap'], 0, /database koott now says that it is production[^]*Still stored under \/koott\/production\/bootstrap\/: ADMIN_DATABASE_URL\.[^]*DELETE NOW[^\n]*DB_AUTHENTICATOR_PASSWORD, \/koott\/production\/bootstrap\/DB_OWNER_PASSWORD\.$/);
@@ -375,8 +389,7 @@ async function prove(s, clients, folder) {
 
   await emailsGo('after a release', 2);
 
-  const all = everything.join('\n');
-  check(!passwords.some((p) => all.includes(p)) && !/postgresql:\/\/|@koott\.test/.test(all), 'no password and no address was printed');
+  saidNothing();
 }
 
 async function main() {
@@ -392,7 +405,7 @@ async function main() {
       return [made, its];
     }, remove);
     stack.compose(run.plain, ['exec', '-T', 'db', 'psql', '-q', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-d', 'postgres'], { env, input: stack.adminSql(s.DB_ADMIN_PASSWORD), stdio: ['pipe', 'ignore', 'inherit'] });
-    await prove(s, clients, folder);
+    await prove(s, clients, folder, env);
   } catch (err) {
     check(false, `stopped: ${err.stack}`);
   } finally {

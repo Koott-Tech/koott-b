@@ -31,11 +31,17 @@
  *                     first, and the admin's goes when it has ended with 0. Again the same way after a new password
  *   back-rights-away  takes that login away, after `back.js end`. The admin's address is stored once more for it
  *
+ *   make-next         after a return to the old system: makes the database of another try, koott_next, whole and in one go
+ *                     (scripts/database-copy/nextDatabase.js). koott is only read, and stays. It refuses by itself
+ *                     when koott_next is the one in use, and while anything of the earlier try still stands. The admin's
+ *                     address is stored for it once more. What comes before and after it: infra/README.md, "Another try
+ *                     after a return"
+ *
  *   emails            sends one of each kind of email, with made-up people, to the mailbox koott-b sends from, and says how
  *                     many went (scripts/make-emails.js). Not on the beta, which sends no email. It gets the settings of
  *                     email and no other, so no database. Before the first release and after one
  *
- * After a release only bootstrap-fresh, migrate-fresh, back-rights, back-rights-away and emails start, with --commit the one whose changes went into koott last.
+ * After a release only bootstrap-fresh, migrate-fresh, back-rights, back-rights-away, make-next and emails start, with --commit the one whose changes went into koott last.
  *
  * All but images run inside the network, as one-off tasks: the database has no other way in. Each gets a
  * task definition in a family of its own. In the family of a release's one-off tasks the newest version
@@ -85,6 +91,8 @@ const WORK = {
   // For the way back, so long after the first release. The address stored for the admin names `postgres`: they say which database.
   'back-rights': { image: 'first', command: ['node', 'scripts/database-copy/backRights.js', '--database=koott'], only: { ...ADMIN, BACK_LOGIN_URL: 'task/BACK_LOGIN_URL' }, afterRelease: true, limit: 10 * MINUTE },
   'back-rights-away': { image: 'first', command: ['node', 'scripts/database-copy/backRights.js', '--database=koott', '--away'], only: ADMIN, afterRelease: true, limit: 10 * MINUTE },
+  // It gets the address of the database in use and no other: that of koott_next is made from it, so none can be wrong.
+  'make-next': { image: 'first', command: ['node', 'scripts/database-copy/nextDatabase.js'], only: { ...ADMIN, ...DATABASE }, afterRelease: true, beforeCopy: true, limit: 40 * MINUTE },
   // Production's rows are copied in, so there the files never run on an empty database: nothing could undo that.
   migrate: { image: 'first', command: ['node', 'scripts/migrate.js'], inProduction: ['--after-upgrade'], places: ['api'], needs: ['DATABASE_URL'], beforeCopy: true, limit: 30 * MINUTE },
   'migrate-fresh': { image: 'first', command: ['node', 'scripts/migrate.js', '--only', FRESH], only: { DATABASE_URL: 'task/FRESH_DATABASE_URL' }, starts: 'task', afterRelease: true, limit: 30 * MINUTE },
@@ -95,9 +103,9 @@ const WORK = {
 /** Of copy.js. Not open, razorpay-holds and the way back: they belong to a night long after the first release. */
 const OF_COPY = ['status', 'start', 'compare', 'repair', 'stop', 'resume', 'skip', 'take-out', 'add-column', 'fill-in', 'close', 'again', 'remove'];
 /** Before a release: until the last of these has ended well, the admin's address may still be needed. `emails` and the login of the way back can come at any time between them. */
-const WITH_ADMIN = ['bootstrap', 'bootstrap-fresh', 'rebuild', 'upgrade', 'emails', 'back-rights', 'back-rights-away', 'rights'];
+const WITH_ADMIN = ['bootstrap', 'bootstrap-fresh', 'rebuild', 'upgrade', 'emails', 'back-rights', 'back-rights-away', 'make-next', 'rights'];
 /** After a release each of these is alone in needing it: stored for that one command, and gone after it. */
-const ADMIN_ONCE_MORE = ['bootstrap-fresh', 'back-rights', 'back-rights-away'];
+const ADMIN_ONCE_MORE = ['bootstrap-fresh', 'back-rights', 'back-rights-away', 'make-next'];
 const tookChanges = (r) => (r.steps || []).some((s) => s.step === 'The database changes' && s.seconds !== undefined) || Boolean(r.warnings?.length);
 const KEPT = ['taskRoleArn', 'networkMode', 'requiresCompatibilities', 'runtimePlatform', 'cpu', 'memory'];
 

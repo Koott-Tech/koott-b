@@ -131,6 +131,7 @@ const NEW = [
   ['rights', ['scripts/database-copy/rights.js', '--database=koott'], [ADMIN], 'once'],
   ['back-rights', ['scripts/database-copy/backRights.js', '--database=koott'], [ADMIN, BACK], 'once'],
   ['back-rights-away', ['scripts/database-copy/backRights.js', '--database=koott', '--away'], [ADMIN], 'once'],
+  ['make-next', ['scripts/database-copy/nextDatabase.js'], [ADMIN, OWN], 'once'],
   ['migrate-fresh', ['scripts/migrate.js', '--only', 'koott_fresh'], [['DATABASE_URL', 'task/FRESH_DATABASE_URL']], 'x'],
   ['check', ['scripts/production-upgrade/check.js'], [OWN, SECOND], 'x'],
   ['copy status', ['scripts/database-copy/copy.js', 'status'], [OLD, OWN], 'x'],
@@ -154,7 +155,7 @@ describe('the database production is copied into', () => {
     expect(c.environment.map((e) => `${e.name}=${e.value}`)).toEqual(['KOOTT_ENV=production', 'TRUST_PROXY_HOPS=2', ...(what === 'bootstrap-fresh' ? ['DB_NAME=koott_fresh'] : [])]);
     expect(JSON.stringify([d, s.w.lines])).not.toContain('made-up-value');
   });
-  it.each(NEW.filter(([what]) => !/-fresh$|^back-rights/.test(what)))('%s: nothing is started after a release', async (what) => {
+  it.each(NEW.filter(([what]) => !/-fresh$|^back-rights|^make-next/.test(what)))('%s: nothing is started after a release', async (what) => {
     const s = setUp('production');
     only(s); s.w.param('running', 'api', 'koott-production-api:7');
     expect(await s.once(...what.split(' '), '--allow-production')).toBe(1);
@@ -165,10 +166,11 @@ describe('the database production is copied into', () => {
     ['back-rights', ['scripts/database-copy/backRights.js', '--database=koott'], [ADMIN, BACK], 'once', []],
     ['back-rights-away', ['scripts/database-copy/backRights.js', '--database=koott', '--away'], [ADMIN], 'once', []],
     ['bootstrap-fresh', ['scripts/bootstrap-database.js'], [ADMIN], 'once', ['DB_NAME=koott_fresh']],
+    ['make-next', ['scripts/database-copy/nextDatabase.js'], [ADMIN, OWN], 'once', []],
   ])('%s after a release, and while the copy runs', (what, command, secrets, role, settings) => {
     const LAST = 'd'.repeat(40);
     const after = (records, commit = LAST) => {
-      const s = setUp('production'); only(s);
+      const s = setUp('production'); if (what !== 'make-next') only(s); // that one is for the time between two copies
       s.w.param('running', 'api', 'koott-production-api:7');
       s.w.images.set(`koott-b:${LAST}`, 'sha256:last'); s.w.images.set(`koott-b:${COMMIT}`, 'sha256:before');
       records.forEach((r, i) => s.w.files.set(`${s.w.n.records}/releases/r${i}.json`, JSON.stringify({ id: `r${i}`, ...r })));
@@ -193,7 +195,7 @@ describe('the database production is copied into', () => {
       expect([code, lines, started(s.w)]).toEqual([1, [expect.stringMatching(why)], []]);
     });
   });
-  it.each(['bootstrap', 'rebuild', 'upgrade', 'migrate'])('%s: nothing is started while the copy runs', async (what) => {
+  it.each(['bootstrap', 'rebuild', 'upgrade', 'migrate', 'make-next'])('%s: nothing is started while the copy runs', async (what) => {
     const s = setUp('production'); only(s);
     expect(await s.once(what, '--allow-production')).toBe(1);
     expect([s.w.lines, started(s.w)]).toEqual([[expect.stringMatching(/says that the database copy runs/)], []]);
@@ -248,6 +250,14 @@ describe('the database production is copied into', () => {
     expect(await left('bootstrap-fresh', 0, ['ADMIN_DATABASE_URL'], true)).toMatch(/^DELETE NOW[^\n]*bootstrap\/ADMIN_DATABASE_URL\. Then have Secrets Manager change the admin's password at once\.$/);
     expect(await left('bootstrap-fresh', 1, ['ADMIN_DATABASE_URL'], true)).toMatch(/^Still stored [^\n]*ADMIN_DATABASE_URL\. It is needed until bootstrap-fresh has ended with 0\.$/);
     expect(await left('migrate-fresh', 0, ['ADMIN_DATABASE_URL'], true)).toMatch(/^DELETE NOW[^\n]*$/);
+  });
+  it('make-next takes no name of a database, and its admin\'s address goes when it has ended well', async () => {
+    const s = setUp('production');
+    for (const word of ['koott', '--database=koott', '--only']) expect(await s.once('make-next', word, '--allow-production')).toBe(1);
+    expect(await s.once('make-next')).toBe(1);
+    expect(s.w.calls).toEqual([]);
+    expect(await left('make-next', 1, ['ADMIN_DATABASE_URL'], true)).toMatch(/^Still stored [^\n]*until make-next has ended with 0\.$/);
+    expect(await left('make-next', 0, ['ADMIN_DATABASE_URL'], true)).toMatch(/^DELETE NOW[^\n]*change the admin's password at once\.$/);
   });
   it.each(['back-rights', 'back-rights-away'])('%s says when the admin\'s address may go, before a release and after one', async (what) => {
     const one = ['ADMIN_DATABASE_URL'];

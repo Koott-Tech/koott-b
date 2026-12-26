@@ -59,6 +59,7 @@ const RUNS = {
   'scripts/repair-bookings.js': [[[YES], REST], [['--apply', YES], REST]],
   'scripts/database-copy/back.js': [[['status', YES], OLD_DB]],
   'scripts/database-copy/backRights.js': [[[YES], DB, ADMIN]],
+  'scripts/database-copy/nextDatabase.js': [[[YES], DB, ADMIN]],
   'scripts/database-copy/senderLogin.js': [[[YES], OLD_DB]],
   'scripts/database-copy/sender.js': [[[YES], new RegExp(`^(${DB}|${OLD_DB})$`)]],
   'scripts/switch/doors.js': [[['status', YES], DB], [['bookings', 'shut', YES], DB]],

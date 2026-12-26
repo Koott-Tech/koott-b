@@ -42,6 +42,7 @@ const COMMANDS = {
   'scripts/database-copy/back.js': 'the return feed from the new database to the old one: mark and start on switch night, status every day after it, end on a return (2.3)',
   'scripts/database-copy/backRights.js': 'before the return feed, once, by the server\'s admin: its login (2.3)',
   'scripts/database-copy/senderLogin.js': 'before `back.js start`, once, by whoever runs back.js: the sender\'s own login on the old side; `back.js end` takes it away (2.3)',
+  'scripts/database-copy/nextDatabase.js': 'after a return, by the server\'s admin: the database of another try, koott_next (2.3)',
   'scripts/database-copy/sender.js': 'from `back.js start` on, for as long as Koott can go back: the task that carries the return feed (2.3)',
   'scripts/switch/doors.js': 'switch night and a return: may koott-b take changes, may the jobs run, and is anything still under way (2.3)',
   'scripts/switch/old-side.js': 'switch night and a return: is the old database closed for writing, and the lines a person pastes to close it and to open it again (2.3)',

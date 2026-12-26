@@ -212,7 +212,7 @@ At the switch the new site may only write when nothing is missing. `open` change
 - **The old side still takes writes:** a booking there would be lost. It names what is still open, and it tried: as each role of the old system's API a write that names no row. Close it: answer 22; these commands never do that themselves. If a login is named, that login has its own exception or a right of its own. A session that wrote before and is not done ends by itself, mostly within a minute; then run the command again. Our own two are never named: `koott_copy`, which may only read there, and `koott_back`, with which a return feed writes.
 - **The return feed is marked and does not run:** what the site takes would not reach the old side. `node scripts/database-copy/back.js start`, then `node scripts/database-copy/back.js status` until it says ARRIVED. Answer 21.
 - **It opens and says NO WAY BACK:** nobody marked a point for the return feed. The site works, but going back then means that staff enter what it took by hand. If a way back is wanted, run `node scripts/database-copy/copy.js close` at once and call the builder.
-- **A way back ended here, so that system may lead now:** `back.js end` ran here after the opening, and the old system takes writes. Two systems would then take bookings. If the old system leads, this database is not opened any more: answer 18. If Koott had only given the way back up, close the old side (answer 22); then `open` works.
+- **A way back ended here, so that system may lead now:** `back.js end` ran here after the opening, and the old system takes writes. Two systems would then take bookings. If the old system leads, this database is not opened any more: answer 18, "Another try". If Koott had only given the way back up, close the old side (answer 22); then `open` works.
 - **Rows changed after the copy was stopped:** the old side took a booking or a payment after `stop`, and it is not here. Close the old side first. Then `node scripts/database-copy/copy.js resume`, wait until status says HEALTHY, `stop`, `compare`, `open`.
 - **The old side keeps no list any more, and the two sides are not equal:** the copy was removed too early. `node scripts/database-copy/copy.js compare` names the rows. Call the builder.
 
@@ -273,7 +273,7 @@ Only when Koott decides that the old system leads again. With the return feed (a
 
 1. `node scripts/database-copy/back.js end --leave`, then `node scripts/database-copy/back.js put-back`. The old side is right now. The rules stay as they are.
 2. `node scripts/database-copy/copy.js remove --leave=all`. The first copy does not go on.
-3. Let the old system write again (answer 22). Another try begins with a freshly made database, set as `DATABASE_URL`, and `node scripts/database-copy/copy.js start`.
+3. Let the old system write again (answer 22). Another try begins with a freshly made database, `koott_next`: "Another try" below.
 
 **After `open`:**
 
@@ -285,7 +285,11 @@ Only when Koott decides that the old system leads again. With the return feed (a
 6. Only when undo stopped: `node scripts/database-copy/back.js put-back`. It takes back on the old side what the load wrote and nobody changed since, and names the rest (exit code 1).
 7. Let the old system write again: answer 22. First staff shut out the therapists that `held` named as switched off here: answer 21.
 
-**The new database is then kept as it is:** it holds what the site took. `start`, `resume` and `again` refuse there from now on, also with `--old-system-leads-again`. For another try, make a fresh database, set it as `DATABASE_URL`, and begin with `node scripts/database-copy/copy.js start`.
+**The new database is then kept as it is:** it holds what the site took. `start`, `resume` and `again` refuse there from now on, also with `--old-system-leads-again`. For another try a fresh database is made beside it.
+
+**Another try.** Before it `node scripts/database-copy/back.js end` and `node scripts/database-copy/copy.js remove` have ended with 0 on the earlier database: once another one is in use, no command reaches the earlier one any more, and what is left of its copy fills the old side's disk. Then, on AWS, the user makes the database `koott_next` with one command, `node deploy/release/once.js make-next`, stores its name in the two addresses, and `node scripts/database-copy/copy.js start` begins as the first time. Every step in its order: `infra/README.md`, "Another try after a return". The earlier database is only read and stays: plans and coupons of the first try are there alone, and are entered again by hand where they are wanted. **There is one such try.** After a second return the command refuses, and a third needs the builder. On a Mac: `scripts/database-copy/nextDatabase.js`.
+
+If `start` says that the database API reads another database: `rest/PGRST_DB_URI` still names the earlier one, or the database API was not started again since. The same place says what to do.
 
 **When no return feed was ever marked** (`open` said NO WAY BACK):
 

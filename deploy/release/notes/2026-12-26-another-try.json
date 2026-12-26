@@ -1,0 +1,10 @@
+{
+  "story": "Another try after a return to the old system: the database koott_next (2.3)",
+  "why": "After a return the database koott is kept as it is and never filled again, and the commands that make a database refused after a first release. once.js make-next now makes koott_next beside it. copy.js start also asks the database API which database it reads, and refuses when that is another one.",
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "before": [],
+  "after": [
+    "Nothing to run with this release. Only after a return, when Koott wants to try again, by the user: infra/README.md, Another try after a return."
+  ]
+}

@@ -26,6 +26,7 @@ const migrate = require('../migrate');
 const times = require('../production-upgrade/times');
 const structureCheck = require('../production-upgrade/check');
 const rules = require('../production-upgrade/rules');
+const { serviceAddresses } = require('../../config/env');
 
 /** Runs one of the other scripts; its own words only when it does not pass. */
 async function must(run, what, out) {
@@ -35,6 +36,24 @@ async function must(run, what, out) {
     lines.slice(-12).forEach((line) => out(`  ${line}`));
     throw new Say(`${what}. Nothing was started.`);
   }
+}
+
+/**
+ * The site reaches its database through PostgREST, which has an address of its own (rest/PGRST_DB_URI). After another
+ * database was stored (nextDatabase.js) both must name the same one, or the site would open on the earlier one. The
+ * moment a migration was applied tells two databases apart. Not asked where no address of the database API is given.
+ */
+async function sameForTheSite(fresh, env) {
+  const { own, url, key } = serviceAddresses(env).database;
+  if (!own) return;
+  let row;
+  try {
+    const res = await fetch(`${url}/schema_migrations?select=file_name,applied_at&order=applied_at.desc&limit=1`, { headers: { apikey: key, authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(10000) });
+    [row] = res.ok ? await res.json() : [];
+  } catch { /* said below */ }
+  if (!row) throw new Say('the database API (PostgREST) did not say which database it reads. It has to run and to have the service key');
+  const { rowCount } = await fresh.query('select 1 from public.schema_migrations where file_name = $1 and applied_at = $2::timestamptz', [row.file_name, row.applied_at]);
+  if (!rowCount) throw new Say('the database API (PostgREST) reads another database than DATABASE_URL names, so the site would open on that one. Store the same database\'s name in rest/PGRST_DB_URI, start the database API again, then this command. infra/README.md, "Another try after a return"');
 }
 
 async function newSideReady({ fresh, env, argv, out }) {
@@ -52,6 +71,7 @@ async function newSideReady({ fresh, env, argv, out }) {
   const { rows: [may] } = await fresh.query("select pg_has_role(current_user, 'pg_create_subscription', 'usage') as yes, has_database_privilege(current_database(), 'create') as here");
   if (!may.yes || !may.here) throw new Say('this login may not make a subscription. The new server\'s admin runs once: node scripts/database-copy/rights.js');
   await appliedTo(fresh); // refused now, not on the day the copy stops
+  await sameForTheSite(fresh, env);
 }
 
 async function oldSideReady({ old, env, argv, out }) {
@@ -418,4 +438,4 @@ async function again(ctx) {
   return start(ctx);
 }
 
-module.exports = { start, stop, resume, passFeed, remove, again, sendRows };
+module.exports = { start, stop, resume, passFeed, remove, again, sendRows, sameForTheSite, newSideReady };
