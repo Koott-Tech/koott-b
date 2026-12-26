@@ -30,13 +30,17 @@ const LIMIT_MS = 10;
 
 const fill = (unit, length) => unit.repeat(Math.ceil(length / unit.length)).slice(0, length);
 
-/** The best of up to five runs: a slow pattern is slow every time, a busy machine is not. */
+/**
+ * The best of up to five runs, in processor time of this thread. A pattern or a loop is nothing but such
+ * time, so none of it is missed; what other programs take from the machine meanwhile does not count.
+ */
 function bestMs(run) {
   let best = Infinity;
   for (let i = 0; i < 5 && (i < 2 || best >= LIMIT_MS); i += 1) {
-    const start = performance.now();
+    const start = process.threadCpuUsage();
     run();
-    best = Math.min(best, performance.now() - start);
+    const { user, system } = process.threadCpuUsage(start);
+    best = Math.min(best, (user + system) / 1000);
   }
   return best;
 }
@@ -64,6 +68,7 @@ const PATTERNS = {
   [String.raw`[@%\s]|\d(?:-?\d){9}|eyJ`]: (n) => fill('1-1-1-1-1-1-1-1-1-a', n),
   [String.raw`([?&](?:search|query|q|name|term)=)[^&#]*`]: (n) => fill('?q', n),
   [String.raw`^(?:first|last|full|display|client|user|patient|psychologist|therapist|employee|staff|customer|reviewer|author|lead|person|file|original)_?name$|^(?:search|query|q|term)$`]: (n) => fill('original_', n),
+  [String.raw`\s`]: (n) => fill('!', n), // given one character at a time
   [String.raw`%[sdifjoOc]`]: (n) => fill('%', n),
   [IP]: (n) => fill('1', n),
 };

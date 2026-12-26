@@ -44,6 +44,7 @@ const SHORT_TEXT = 200; // characters of a text that counts as a short fact
 const MAX_SHARES = 8; // long values that share what is left at one time
 const SEAM = 64; // characters of a long part of a message read next to the parts beside it
 const LEFT_OUT = '\u0001'; // stands between them (joinsSecret)
+const BLANK = /\s/; // given one character: the signs that trim() takes off
 const PLACEHOLDER = /%[sdifjoOc]/; // of util.format
 
 // Words that make a key sensitive wherever they appear in it (otp_code, clientPhone,
@@ -202,9 +203,15 @@ function errorToObject(err) {
 
 /**
  * What one whole value may still use of LIMITS.totalText and LIMITS.totalItems. `over` says
- * that something was left out for it. `fair` shares it out (copyShared below).
+ * that something was left out for it. `fair` shares it out (copyShared below). `names` keeps the
+ * names of the fields already read: with 20,000 of them, reading them twice is most of the work.
  */
-const newBudget = ({ text = LIMITS.totalText, items = LIMITS.totalItems, fair = false } = {}) => ({ text, items, fair, over: false });
+const newBudget = ({ text = LIMITS.totalText, items = LIMITS.totalItems, fair = false, names = new Map() } = {}) => ({ text, items, fair, names, over: false });
+
+function namesOf(value, { names }) {
+  if (!names.has(value)) names.set(value, Object.keys(value));
+  return names.get(value);
+}
 
 /** How much of `s` may be checked; takes that off the budget. */
 function takeText(s, budget) {
@@ -246,7 +253,7 @@ function fieldSetter(out) {
 function copyWithin(value, budget, each) {
   if (budget.fair) return copyShared(value, budget, each);
   const isList = Array.isArray(value);
-  const keys = isList ? null : Object.keys(value);
+  const keys = isList ? null : namesOf(value, budget);
   const size = isList ? value.length : keys.length;
   const out = isList ? [] : {};
   const set = isList ? null : fieldSetter(out);
@@ -270,7 +277,7 @@ function copyWithin(value, budget, each) {
  */
 function copyShared(value, budget, each) {
   const isList = Array.isArray(value);
-  const keys = isList ? null : Object.keys(value);
+  const keys = isList ? null : namesOf(value, budget);
   const size = isList ? value.length : keys.length;
   const looked = Math.min(size, budget.items);
   const copies = new Array(looked); // by place; a place that got no room stays a gap
@@ -337,7 +344,7 @@ function redactWithin(value, budget, parentKey, depth = 0, seen = new WeakSet())
 function redactValue(value, parentKey) {
   const budget = newBudget();
   const out = redactWithin(value, budget, parentKey);
-  return budget.over ? redactWithin(value, newBudget(LESS_ROOM), parentKey) : out;
+  return budget.over ? redactWithin(value, newBudget({ ...LESS_ROOM, names: budget.names }), parentKey) : out;
 }
 
 /**
@@ -364,7 +371,7 @@ function endsOf(s) {
   if (s.length <= 2 * SEAM) return s;
   const bare = s.trim();
   const ends = bare.length <= 2 * SEAM ? bare : bare.slice(0, SEAM) + LEFT_OUT + bare.slice(-SEAM);
-  return `${s.trimStart() === s ? '' : ' '}${ends}${s.trimEnd() === s ? '' : ' '}`;
+  return `${BLANK.test(s[0]) ? ' ' : ''}${ends}${BLANK.test(s[s.length - 1]) ? ' ' : ''}`;
 }
 
 const isOneWord = (s) => s.length > SEAM && [...s].every((c) => WORD_CHAR.test(c));
