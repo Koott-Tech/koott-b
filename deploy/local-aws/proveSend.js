@@ -340,6 +340,10 @@ const PARTS = {
       await main.query("select pg_terminate_backend(pid) from pg_stat_activity where datname = 'old' and pid <> pg_backend_pid()");
       await until('a second old database', async () => { await main.query('create database old2 template old owner postgres_like'); return true; }, 20000);
       await x.connect();
+      // Here Postgres's own copy writes into the first one, and the sender into the second. A login with rights in two
+      // databases is refused (senderLogin.js), and the template has given the second one its rights already.
+      const first = await w.open(w.superuser.old);
+      await first.query('begin read write; drop owned by koott_sender; commit');
       await x.top.query('create publication proof_all for all tables');
       await x.top.query("select pg_create_logical_replication_slot('proof_all', 'pgoutput')");
       const env2 = { ...env, ...Object.fromEntries(['OLD_DATABASE_URL', 'SENDER_LOGIN_URL'].map((k) => [k, env[k].replace(/\/old$/, '/old2')])) };
