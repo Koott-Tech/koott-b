@@ -4,7 +4,14 @@
  * before `back.js mark`; safe to run again, also with another password.
  *
  *   ADMIN_DATABASE_URL='postgresql://<admin>:<password>@<host>:5432/koott?…' BACK_LOGIN_URL=… \
- *   node scripts/database-copy/backRights.js [--away] [--allow-production]
+ *   node scripts/database-copy/backRights.js [--database=koott] [--away] [--allow-production]
+ *
+ * At Amazon, where the database lets in nobody from outside and only one role may read both addresses:
+ *   node deploy/release/once.js back-rights       --target <env> --commit <commit> [--allow-production]
+ *   node deploy/release/once.js back-rights-away  the same words, after `back.js end`
+ *
+ * The address names the new database, not `postgres`. With --database that name takes the place of the one in the
+ * address, so the address stored for bootstrap-database.js does here too.
  *
  * koott_back may sign in and stream changes, and has no right on any table. Still, whoever may stream can
  * read every change of the whole server, so keep its password like the admin's. On this Mac the old server signs in
@@ -22,15 +29,18 @@ const { BACK, q, literal, problems, login, safeError } = require('./sides');
 async function run({ argv, env, out, Client = PgClient }) {
   const allowProduction = argv.includes('--allow-production');
   const away = argv.includes('--away');
-  const wrong = argv.find((a) => !['--allow-production', '--away'].includes(a));
+  const NAMED = /^--database=([a-z_][a-z0-9_]{0,62})$/;
+  const wrong = argv.find((a) => !['--allow-production', '--away'].includes(a) && !NAMED.test(a));
   if (wrong) { out(`unknown argument ${wrong}`); return 2; }
-  const connectionString = env.ADMIN_DATABASE_URL;
+  let connectionString = env.ADMIN_DATABASE_URL;
   if (!connectionString) { out('Refusing: ADMIN_DATABASE_URL is not set'); return 2; }
   const refused = [
     ...refusals({ connectionString, allowProduction, source: { ...env, DATABASE_URL: connectionString } }).map((r) => r.replace(/DATABASE_URL/g, 'ADMIN_DATABASE_URL')),
     ...(away ? [] : problems({ env, allowProduction, needs: ['BACK_LOGIN_URL'] })),
   ];
   if (refused.length) { refused.forEach((r) => out(`Refusing: ${r}`)); return 2; }
+  const named = argv.map((a) => NAMED.exec(a)?.[1]).find(Boolean);
+  if (named) connectionString = Object.assign(new URL(connectionString), { pathname: `/${named}` }).toString(); // read above, so it is an address
   out(`New side: ${describeTarget(connectionString)}`);
   const client = new Client({ connectionString, application_name: 'koott-back-rights', connectionTimeoutMillis: 10000 });
   client.on('error', () => {});
@@ -39,7 +49,13 @@ async function run({ argv, env, out, Client = PgClient }) {
     const { rows: [is] } = await client.query("select current_database() as db, exists (select 1 from pg_roles where rolname = $1) as there, exists (select 1 from pg_replication_slots where slot_name = $1) as slot, exists (select 1 from pg_roles where rolname = 'rds_replication') as rds", [BACK]);
     if (away) {
       if (is.slot) { out('The return feed still has its slot. First: node scripts/database-copy/back.js end. Nothing was changed.'); return 1; }
-      if (is.there) { await client.query(`revoke all on database ${q(is.db)} from ${BACK}`); await client.query(`drop role ${BACK}`); }
+      if (is.there) {
+        // Both or neither: the drop fails when the login holds something elsewhere.
+        await client.query('begin');
+        await client.query(`revoke all on database ${q(is.db)} from ${BACK}`);
+        await client.query(`drop role ${BACK}`);
+        await client.query('commit');
+      }
       out(is.there ? `The login ${BACK} is gone.` : `There was no login ${BACK}. Nothing was changed.`);
       return 0;
     }

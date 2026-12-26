@@ -49,7 +49,8 @@ function rights(s, names) {
   }
 
   // What a person starts from a Mac. The secrets of making the database, and of filling the beta, are for this one alone.
-  const once = ['api', 'bootstrap', ...(e === 'staging' ? ['fill'] : [])].map(settings);
+  // Of `task` one address by its name: the admin makes the login of the way back with it (backRights.js).
+  const once = [...['api', 'bootstrap', ...(e === 'staging' ? ['fill'] : [])].map(settings), one('task', 'BACK_LOGIN_URL')];
   out['services/OnceStart'] = [
     allow('ssm:GetParameters', once), allow('kms:Decrypt', KEY, { StringLike: { 'kms:EncryptionContext:PARAMETER_ARN': once } }),
     allow(['logs:CreateLogStream', 'logs:PutLogEvents'], '<services/TaskLog>'), allow('ecr:GetAuthorizationToken', '*'),

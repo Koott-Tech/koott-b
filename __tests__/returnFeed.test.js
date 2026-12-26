@@ -188,6 +188,21 @@ describe('where it may run', () => {
     expect(asked.includes('grant rds_replication to koott_back')).toBe(given);
     expect(asked.join()).not.toContain('made-up-made-up-1');
   });
+  it('its login goes whole or stays whole: a drop that fails takes no right away', async () => {
+    const asked = [];
+    const Client = class { on() {} async connect() {} async end() {} async query(sql) { asked.push(sql); if (/^drop/.test(sql)) throw Object.assign(new Error('it holds something elsewhere'), { code: '2BP01' }); return { rows: [{ db: 'koott', there: true, slot: false, rds: true }] }; } };
+    expect(await backRights.run({ argv: ['--away'], env: { ...HERE, ADMIN_DATABASE_URL: HERE.DATABASE_URL }, out: () => {}, Client })).toBe(1);
+    expect(asked.slice(1)).toEqual(['begin', expect.stringMatching(/^revoke/), 'drop role koott_back']);
+  });
+  it.each([[[]], [['--away']]])('its login is made in the database that --database names, and nowhere else: %j', async (more) => {
+    let went;
+    const Client = class { constructor(c) { went = c.connectionString; } on() {} async connect() {} async end() {} async query() { return { rows: [{ db: 'koott', there: true, slot: false, rds: true }] }; } };
+    const admin = HERE.DATABASE_URL.replace(/\/[^/?]*(\?|$)/, '/postgres$1');
+    const go = (...argv) => backRights.run({ argv: [...argv, ...more], env: { ...HERE, ADMIN_DATABASE_URL: admin }, out: () => {}, Client });
+    expect([await go('--database=koott'), new URL(went).pathname]).toEqual([0, '/koott']);
+    expect([await go(), new URL(went).pathname]).toEqual([0, '/postgres']);
+    expect(await go('--database=a/b')).toBe(2);
+  });
 });
 
 describe('the opening', () => {

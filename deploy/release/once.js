@@ -26,11 +26,16 @@
  *   copy <command>    one command of scripts/database-copy/copy.js, as its own top says:
  *                     copy status, copy start, copy compare, copy repair <table> <id> … Not those of switch night
  *
+ *   back-rights       the login koott_back, by which the way back is read (scripts/database-copy/backRights.js), by the
+ *                     server's admin. Days before switch night: its address task/BACK_LOGIN_URL and the admin's are stored
+ *                     first, and the admin's goes when it has ended with 0. Again the same way after a new password
+ *   back-rights-away  takes that login away, after `back.js end`. The admin's address is stored once more for it
+ *
  *   emails            sends one of each kind of email, with made-up people, to the mailbox koott-b sends from, and says how
  *                     many went (scripts/make-emails.js). Not on the beta, which sends no email. It gets the settings of
  *                     email and no other, so no database. Before the first release and after one
  *
- * After a release only bootstrap-fresh, migrate-fresh and emails start, with --commit the one whose changes went into koott last.
+ * After a release only bootstrap-fresh, migrate-fresh, back-rights, back-rights-away and emails start, with --commit the one whose changes went into koott last.
  *
  * All but images run inside the network, as one-off tasks: the database has no other way in. Each gets a
  * task definition in a family of its own. In the family of a release's one-off tasks the newest version
@@ -40,8 +45,9 @@
  * image when no plan of ours made it.
  *
  * Where the secrets stand, under /koott/<environment>/: `bootstrap` is read by the role OnceStart alone, and is
- * empty but for the hour in which the database is made. `api` is koott-b's own. `task` holds the logins of the copy and
- * of koott_fresh: only what starts one-off tasks reads it, the API and the jobs never.
+ * empty but for the hour in which the database is made, and the minutes of a later command of the admin's. `api` is koott-b's own. `task` holds the logins of the copy and
+ * of koott_fresh: only what starts one-off tasks reads it, the API and the jobs never. Of `task` OnceStart reads
+ * BACK_LOGIN_URL and nothing else, because backRights.js needs it beside the admin's address.
  *
  * Exit code: the one of the task; 1 also when nothing was started. Stopped here with Ctrl-C, the task goes
  * on: the next call says so. A release waits for it.
@@ -66,7 +72,7 @@ const MAIL = ['EMAIL_USER', 'EMAIL_PASSWORD', 'EMAIL_FROM', 'EMAIL_FROM_NAME', '
  * `places`: whose settings it gets, all of them, or with `names` those of these names that are stored. `needs`: without these it is not started. `only`: in place of both,
  * the few secrets it gets, by the name it reads and where that stands. `settings`: plain words, never a secret.
  * `starts`: 'task' when AWS starts it with the role of every other one-off task, which reads `api` and `task`;
- * else OnceStart, which reads `api` and `bootstrap`. `plain`: of `needs`, what is no secret. `afterRelease`: also then. `beforeCopy`: never once the copy runs. `size`: in Fargate's units.
+ * else OnceStart, which reads `api`, `bootstrap` and task/BACK_LOGIN_URL. `plain`: of `needs`, what is no secret. `afterRelease`: also then. `beforeCopy`: never once the copy runs. `size`: in Fargate's units.
  */
 const WORK = {
   bootstrap: { image: 'first', command: ['node', 'scripts/bootstrap-database.js'], places: ['bootstrap'], needs: ['ADMIN_DATABASE_URL', 'DB_OWNER_PASSWORD', 'DB_AUTHENTICATOR_PASSWORD'], beforeCopy: true, limit: 10 * MINUTE },
@@ -76,6 +82,9 @@ const WORK = {
   rebuild: { image: 'first', command: ['node', 'scripts/production-upgrade/rebuild.js'], only: DATABASE, beforeCopy: true, limit: 10 * MINUTE },
   upgrade: { image: 'first', command: ['node', 'scripts/production-upgrade/upgrade.js'], only: DATABASE, beforeCopy: true, limit: 10 * MINUTE },
   rights: { image: 'first', command: ['node', 'scripts/database-copy/rights.js', '--database=koott'], only: ADMIN, limit: 10 * MINUTE },
+  // For the way back, so long after the first release. The address stored for the admin names `postgres`: they say which database.
+  'back-rights': { image: 'first', command: ['node', 'scripts/database-copy/backRights.js', '--database=koott'], only: { ...ADMIN, BACK_LOGIN_URL: 'task/BACK_LOGIN_URL' }, afterRelease: true, limit: 10 * MINUTE },
+  'back-rights-away': { image: 'first', command: ['node', 'scripts/database-copy/backRights.js', '--database=koott', '--away'], only: ADMIN, afterRelease: true, limit: 10 * MINUTE },
   // Production's rows are copied in, so there the files never run on an empty database: nothing could undo that.
   migrate: { image: 'first', command: ['node', 'scripts/migrate.js'], inProduction: ['--after-upgrade'], places: ['api'], needs: ['DATABASE_URL'], beforeCopy: true, limit: 30 * MINUTE },
   'migrate-fresh': { image: 'first', command: ['node', 'scripts/migrate.js', '--only', FRESH], only: { DATABASE_URL: 'task/FRESH_DATABASE_URL' }, starts: 'task', afterRelease: true, limit: 30 * MINUTE },
@@ -85,8 +94,10 @@ const WORK = {
 };
 /** Of copy.js. Not open, razorpay-holds and the way back: they belong to a night long after the first release. */
 const OF_COPY = ['status', 'start', 'compare', 'repair', 'stop', 'resume', 'skip', 'take-out', 'add-column', 'fill-in', 'close', 'again', 'remove'];
-/** Until the last of these has ended well, the admin's address may still be needed. `emails` can come at any time between them. */
-const WITH_ADMIN = ['bootstrap', 'bootstrap-fresh', 'rebuild', 'upgrade', 'emails', 'rights'];
+/** Before a release: until the last of these has ended well, the admin's address may still be needed. `emails` and the login of the way back can come at any time between them. */
+const WITH_ADMIN = ['bootstrap', 'bootstrap-fresh', 'rebuild', 'upgrade', 'emails', 'back-rights', 'back-rights-away', 'rights'];
+/** After a release each of these is alone in needing it: stored for that one command, and gone after it. */
+const ADMIN_ONCE_MORE = ['bootstrap-fresh', 'back-rights', 'back-rights-away'];
 const tookChanges = (r) => (r.steps || []).some((s) => s.step === 'The database changes' && s.seconds !== undefined) || Boolean(r.warnings?.length);
 const KEPT = ['taskRoleArn', 'networkMode', 'requiresCompatibilities', 'runtimePlatform', 'cpu', 'memory'];
 
@@ -223,14 +234,14 @@ async function start({ what, work = WORK[what], target, commit, call, say, sleep
   async function sayWhatIsLeft() {
     const place = storedAt(target, 'bootstrap', '');
     let left;
-    try { left = (await stored('bootstrap')).map(nameOf).sort(); } catch (err) { say(`NOT KNOWN whether something is still stored under ${place} (${err.message}). Look there: after rights it has to be empty.`); return; }
+    try { left = (await stored('bootstrap')).map(nameOf).sort(); } catch (err) { say(`NOT KNOWN whether something is still stored under ${place} (${err.message}). Look there: after ${released ? what : 'rights'} it has to be empty.`); return; }
     // After a release rights has long ended: then the address is there for this one command.
-    const lastWithAdmin = released ? 'bootstrap-fresh' : 'rights';
-    const mayWait = released ? [lastWithAdmin] : WITH_ADMIN;
+    const lastWithAdmin = released ? what : 'rights';
+    const mayWait = released ? ADMIN_ONCE_MORE : WITH_ADMIN;
     const later = ended !== 0 && what === 'bootstrap' ? left : mayWait.includes(what) && !(what === lastWithAdmin && ended === 0) ? left.filter((name) => name === 'ADMIN_DATABASE_URL') : [];
     const over = left.filter((name) => !later.includes(name));
     if (later.length) say(`Still stored under ${place}: ${later.join(', ')}. ${ended !== 0 && (released || what === 'bootstrap') ? `It is needed until ${what} has ended with 0.` : 'It is needed until rights has ended with 0; where no copy is wanted, as on the beta, not any more. Then delete it, and have Secrets Manager change the admin\'s password at once.'}`);
-    if (over.length) say(`DELETE NOW, nothing needs it any more: ${over.map((name) => place + name).join(', ')}.${over.includes('ADMIN_DATABASE_URL') ? ' Then have Secrets Manager change the admin\'s password at once.' : ''}`);
+    if (over.length) say(`DELETE NOW, nothing needs it any more: ${over.map((name) => place + name).join(', ')}.${over.includes('ADMIN_DATABASE_URL') ? ` Then have Secrets Manager change the admin's password at once.${what === 'back-rights' ? ' back-rights-away needs it once more, with the new password, after back.js end.' : ''}` : ''}`);
   }
 
   let ended = null;

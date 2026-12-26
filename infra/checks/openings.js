@@ -37,6 +37,7 @@ const add = (t, stack, id, Type, Properties) => { t[Object.keys(t).find((k) => n
 const OTHER = 'arn:aws:iam::other:root';
 const scheduled = (t) => of(t, 'AWS::IAM::Role').find((r) => words(r.Properties.AssumeRolePolicyDocument).includes('scheduler')).Properties;
 const dropAlarm = (t, name) => { const s = stackOf(t, 'AWS::CloudWatch::Alarm'); for (const [id, r] of Object.entries(s.Resources)) if (words(r.Properties.AlarmName || '').includes(name)) delete s.Resources[id]; };
+const onceStart = (t) => stackOf(t, 'AWS::ECS::Service').Resources.OnceStart.Properties;
 const startRole = (t, app) => { const s = stackOf(t, 'AWS::ECS::Service'); return s.Resources[part(t, 'AWS::ECS::TaskDefinition', app).Properties.ExecutionRoleArn['Fn::GetAtt'][0]].Properties; };
 /** Another value of a plain setting. */
 const plain = (t, app, name, value) => { container(t, app).Environment.find((x) => x.Name === name).Value = value; };
@@ -286,6 +287,12 @@ module.exports = [
   // What only a one-off task needs, such as the login of the old database
   ...['api', 'jobs', 'site'].map((app) => [`${app} starts with the settings of the one-off tasks`, 'roles', /Start not on its list: ssm:GetParameters on .*\/task\/\*/, (t, s) => give(startRole(t, app), 'ssm:GetParameters', `arn:aws:ssm:ap-south-1:x:parameter/koott/${s.environment}/task/*`)]),
   ['the one-off task cannot read its own settings', 'roles', /TaskStart on its list and missing: ssm:GetParameters on .*\/task\/\*/, (t) => { const r = startRole(t, 'task'); r.Policies = JSON.parse(words(r.Policies).replaceAll('/task/*', '/other/*')); }],
+  // The way back's login is made with the admin's address and its own (deploy/release/once.js, back-rights)
+  ['what a person starts once reads all settings of the one-off tasks', 'roles', /OnceStart not on its list: ssm:GetParameters on .*\/task\/\*/, (t, s) => give(onceStart(t), 'ssm:GetParameters', `arn:aws:ssm:ap-south-1:x:parameter/koott/${s.environment}/task/*`)],
+  ...['OLD_DATABASE_URL', 'SENDER_LOGIN_URL'].map((name) => [`what a person starts once reads ${name}`, 'roles', new RegExp(`OnceStart not on its list: ssm:GetParameters on .*/task/${name}`), (t, s) => give(onceStart(t), 'ssm:GetParameters', `arn:aws:ssm:ap-south-1:x:parameter/koott/${s.environment}/task/${name}`)]),
+  ['what a person starts once cannot read the login of the way back', 'roles', /OnceStart on its list and missing: ssm:GetParameters on .*\/task\/BACK_LOGIN_URL/, (t) => { const r = onceStart(t); r.Policies = JSON.parse(words(r.Policies).replaceAll('/task/BACK_LOGIN_URL', '/other/BACK_LOGIN_URL')); }],
+  ['the key opens every setting of the one-off tasks for what a person starts once', 'roles', /OnceStart not on its list: kms:Decrypt/, (t) => { const r = onceStart(t); for (const x of r.Policies.flatMap((p) => p.PolicyDocument.Statement)) if (x.Action === 'kms:Decrypt') x.Condition = JSON.parse(words(x.Condition).replaceAll('/task/BACK_LOGIN_URL', '/task/*')); }],
+  ['the one-off task starts with the admin\'s address', 'roles', /TaskStart not on its list: ssm:GetParameters on .*\/bootstrap\/ADMIN_DATABASE_URL/, (t, s) => give(startRole(t, 'task'), 'ssm:GetParameters', `arn:aws:ssm:ap-south-1:x:parameter/koott/${s.environment}/bootstrap/ADMIN_DATABASE_URL`)],
   ['the part before the approval cannot look at the settings of the one-off tasks', 'roles', /Prepare on its list and missing: ssm:GetParametersByPath on .*\/task\/\*/, (t) => { const r = github(t, 'prepare'); r.Policies = JSON.parse(words(r.Policies).replaceAll('/task/*', '/other/*')); }],
   ['a release cannot open the settings of the one-off tasks', 'roles', /Release on its list and missing: kms:Decrypt/, (t) => { for (const s of github(t, 'release').Policies.flatMap((p) => p.PolicyDocument.Statement)) if (s.Action === 'kms:Decrypt') s.Condition.StringLike['kms:EncryptionContext:PARAMETER_ARN'].pop(); }],
 

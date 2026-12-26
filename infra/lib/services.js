@@ -106,9 +106,12 @@ function roles(stack, app, { s, names, data }, log) {
  * migration and, on the beta, the fill (deploy/release/once.js). Their secrets stand in places of their
  * own, which no app and no release can read. Those of `bootstrap` are there for one hour in all. What needs a
  * login under `task` (the copy, and the check beside it) starts with TaskStart, which reads that place already.
+ * One of them by its own name: backRights.js makes the login of the way back as the admin, so it needs that address
+ * beside the admin's, and no other start may read both. Never `task` as a whole: the old database's owner stands there.
  */
 function onceRole(stack, { s, names, data }, log) {
   const settings = ['api', 'bootstrap', ...(s.environment === 'staging' ? ['fill'] : [])].map((place) => data.secretsOf(stack, place));
+  settings.push(arn(stack, 'ssm', `parameter/koott/${s.environment}/task/BACK_LOGIN_URL`));
   return new CfnRole(stack, 'OnceStart', {
     description: `ECS starts with it what a person starts once in ${s.environment}: image, settings, log`,
     assumeRolePolicyDocument: forService('ecs-tasks.amazonaws.com'),
