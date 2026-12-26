@@ -279,28 +279,21 @@ const register = async (req, res) => {
       const meetKoottEmail = 'meet.koott@gmail.com';
       const adminRecipients = [adminEmail, meetKoottEmail].filter(Boolean).join(', ');
       if (adminRecipients) {
-        try {
-          const emailService = require('../utils/emailService');
-          // Use created client/psychologist record for name so admin email always has the correct client name
-          const firstName = (role === 'client' ? client?.first_name : profileData?.first_name) || req.body.first_name || '';
-          const lastName = (role === 'client' ? client?.last_name : profileData?.last_name) || req.body.last_name || '';
-          await emailService.sendNewUserRegistrationNotification({
-            to: adminRecipients,
-            email: user.email,
-            role: user.role,
-            firstName: firstName.trim(),
-            lastName: lastName.trim(),
-            phone: profileData.phone_number || profileData.phone || req.body.phone_number || req.body.phone,
-            childName: profileData.child_name || req.body.child_name,
-            childAge: profileData.child_age ?? req.body.child_age,
-            userId: user.id,
-            clientId: role === 'client' ? (user.client_id || client?.id) : null,
-            createdAt: user.created_at || profileData.created_at
-          });
-          console.log('📧 New user registration email sent to admin');
-        } catch (emailErr) {
-          console.error('Error sending new user registration email:', emailErr);
-        }
+        // Not waited for: a slow mail server must not keep a new client waiting. 'Pending' stands in a record for "not told".
+        const told = (v) => (v && v !== 'Pending' ? v : '');
+        require('../utils/emailService').sendNewUserRegistrationNotification({
+          to: adminRecipients,
+          email: user.email,
+          role: user.role,
+          firstName: told(profileData.first_name).trim(),
+          lastName: told(profileData.last_name).trim(),
+          phone: profileData.phone_number || profileData.phone || req.body.phone_number || req.body.phone,
+          childName: told(profileData.child_name),
+          childAge: req.body.child_age,
+          userId: user.id,
+          clientId: role === 'client' ? user.client_id : null,
+          createdAt: user.created_at || profileData.created_at
+        }).catch((err) => console.error('Error sending new user registration email:', err?.code || err?.message));
       }
     }
 
