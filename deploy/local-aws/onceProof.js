@@ -17,6 +17,7 @@
  * koott_fresh goes along, so the check and the start of the copy still pass. Then a broken koott_fresh in every state
  * the row of the opening can have, without and with a person's word, and every fault koott_fresh can have. Last a
  * koott_fresh that is gone: made again after a release, before and after the opening, with koott as it was.
+ * In each of these states also `release-task.js opened`: only before the first opening may a release pass without therapists.
  * And one of each email, to a made-up mail server on this Mac (support/mailStandin.cjs), which counts what comes for whom.
  * Not shown by it: that AWS takes any of this, and what a real RDS lets its admin give.
  */
@@ -271,6 +272,9 @@ async function prove(s, clients, folder, env) {
   await (await open('koott_fresh')).query(`drop table public.made_up_by_once_proof; delete from public.schema_migrations where file_name = '${LATER}'`);
   await task('one release, both databases', ['scripts/migrate.js'], 0, /First koott_fresh[^]*applied 9999_made_up[^]*Now the database itself[^]*applied 9999_made_up/);
   await task('every difference is answered', ['scripts/production-upgrade/check.js'], 0, /All \d+ differences are answered; 5 rule\(s\) off\.$/);
+  /** What a release goes by when no therapist and no post is there yet (scripts/release-task.js). It takes no flag. */
+  const opened = async (what, line) => { const r = await release.task({ id: 'sha256:first' }, ['node', 'scripts/release-task.js', 'opened']); everything.push(r.out); check(r.code === (/^NOT/.test(line) ? 1 : 0) && r.out.split('\n').at(-1).startsWith(line), `was the site opened? ${what}: ${line}`, `exit ${r.code}\n     ${r.out}`); };
+  await opened('before the copy', 'NEVER OPENED.');
   await task('begins', ['scripts/database-copy/copy.js', 'start'], 0, /The copy has started: 37 tables/);
   let last;
   for (let i = 0; i < 30; i += 1) { last = await release.task({ id: 'sha256:first' }, ['node', 'scripts/database-copy/copy.js', 'status', '--allow-production']); if (last.code !== 3) break; await new Promise((done) => { setTimeout(done, 1000); }); }
@@ -302,18 +306,20 @@ async function prove(s, clients, folder, env) {
       // For longer than the 5 seconds of the question. Held on, it would hold up the migrations themselves too, as a lock on any table does.
       () => locks.query('begin; lock table public.old_system_handover in access exclusive mode; select pg_sleep(12); commit'), /could not be read \(canceling statement due to statement timeout\)/],
     ['the row may not be read (42501)', () => own.query('revoke select on public.old_system_handover from koott_owner'), false, undefined, /could not be read \(permission denied/],
-    ['the row is deleted by a return', async () => { await own.query('grant select on public.old_system_handover to koott_owner'); await forgetOpening(asOwner); }, false],
+    ['the row is deleted by a return', async () => { await own.query('grant select on public.old_system_handover to koott_owner'); return copy('resume', '--old-system-leads-again', '--yes'); }, false],
     ['the copy is removed', () => copy('remove', '--leave=all'), false],
     ['no table', () => own.query('alter table public.old_system_handover rename to old_system_handover_away'), false],
     ['never a copy, and no row', () => own.query('alter table public.old_system_handover_away rename to old_system_handover'), false],
   ];
-  for (const [what, make, opened, lock, why] of states) {
+  const SAYS = { 'the first copy runs': 'NEVER OPENED.', 'the copy is only stopped': 'NEVER OPENED.', 'the row may not be read (42501)': 'NOT KNOWN', 'no table': 'NOT KNOWN' };
+  for (const [what, make, wasOpened, lock, why] of states) {
     const made = await make();
     check(!made || made.code === undefined || made.code === 0, `made: ${what}`, made?.out);
+    if (!lock) await opened(what, SAYS[what] || 'OPENED.');
     for (const words of [[], ['--fresh-may-wait']]) {
       const held = lock?.();
       if (held) await new Promise((done) => { setTimeout(done, 500); });
-      await beside(what, words, opened || words.length > 0, why);
+      await beside(what, words, wasOpened || words.length > 0, why);
       await held;
     }
   }

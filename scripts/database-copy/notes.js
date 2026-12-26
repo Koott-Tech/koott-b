@@ -14,6 +14,8 @@
  *
  *                                     `returned`: back.js end took a marked feed away here after the site was opened. It stays for
  *                                     good: copy.js start, resume and again refuse from then on
+ *                                     `was_opened`: the site was opened here and Koott went back without a marked
+ *                                     feed (start.js, oldLeads). It stays for good too: scripts/release-task.js, opened
  *                                     `back_sent`: since when the return feed's own sender may have written on the
  *                                     old side: copy.js resume then looks for that (start.js, passFeed)
  *   production_upgrade.back_refused   and back_kept: the return feed's (backSides.js); back_sender: its sender's

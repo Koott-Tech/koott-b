@@ -37,6 +37,7 @@ changes itself.
 - A new API or jobs process starts only when nothing of the old one is left.
 - When something fails, the old three are put back, within 5 minutes. A database change is never taken back.
 - As long as `task/FRESH_DATABASE_URL` is stored, the database changes go into `koott_fresh` too. Until the site was opened on the new system it comes first, and a fault there stops the release. After that, or with `--fresh-may-wait <role>` (in the workflow `fresh_may_wait`), it comes last, and a fault is only said: in the run, at its end and in the record (`warnings`). What to do then: `infra/README.md`, "When `koott_fresh` is broken".
+- The home page has to list a therapist and the sitemap a post. Only in production, and only until the site was opened to clients for the first time, both may be missing: the first release comes before the database copy, and posts come on switch night. The API must then answer 200 with an empty list, and the home page, the sitemap and the blog page must answer 200. The run, its end and the record say so (`warnings`). The database itself says that it was never opened (`scripts/release-task.js opened`); what is not known counts as opened, and so does a site that any earlier release found opened (`wasOpened` in its record). On switch night, before the opening, `node scripts/release-task.js shown` makes the strict check: 0 both are there, 1 something is missing, 2 it could not look.
 - Where a note says that going back is not safe, that holds from the moment the new API has started: API
   and jobs stay stopped, and the last lines say who decides. A release after such a stop keeps to it: when it
   fails too, bookings stay paused.
@@ -194,6 +195,7 @@ must be able to do. `scripts/release-task.js` is the part that runs inside the n
 ```
 node --experimental-vm-modules node_modules/jest/bin/jest.js --runTestsByPath __tests__/releaseSteps.test.js __tests__/releasePlan.test.js __tests__/releaseAws.test.js __tests__/releaseWorkflow.test.js
 node deploy/local-aws/releaseProof.js good|bad|back|killed
+node deploy/local-aws/firstReleaseProof.js
 ```
 
-The second needs Docker and a checkout of koott-f (`KOOTT_F`), and uses koott-b's committed files.
+The third is the first release in production, on an empty database, and needs Docker. The second needs Docker and a checkout of koott-f (`KOOTT_F`), and uses koott-b's committed files.

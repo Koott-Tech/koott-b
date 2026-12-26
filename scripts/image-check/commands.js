@@ -15,7 +15,7 @@ const COMMANDS = {
   'scripts/healthcheck.js': 'always: the health of the API and the worker',
   'scripts/bootstrap-database.js': 'a new database server, once',
   'scripts/migrate.js': 'every release, before the new koott-b',
-  'scripts/release-task.js': 'every release: has the database API loaded the change, and the site\'s pages again (9.2)',
+  'scripts/release-task.js': 'every release: has the database API loaded the change, and the site\'s pages again; on switch night before the opening, `shown`: does the site show therapists and posts (9.2)',
   'scripts/list-missing-prices.js': 'before opening: what is on sale without a price',
   'scripts/list-couple-rates.js': 'before the switch on production: therapists whose couple follow-up rate is another one, for finance (5.8)',
   'scripts/list-wrong-plans.js': 'before the switch on production, and when staff ask: plans at ₹0, a couple\'s typed as one person\'s, a single session at another price than the therapist\'s (5.8)',

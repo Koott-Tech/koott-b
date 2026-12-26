@@ -263,6 +263,7 @@ async function stop({ old, fresh, out }) {
 async function oldLeads({ fresh, out }) {
   const was = await opening(fresh);
   if (!was) return;
+  await note(fresh, 'was_opened', { moment: was.moment }); // stays: a release asks whether the site was ever opened
   await forgetOpening(fresh);
   out(`The old system leads again. Forgotten: the site was opened on ${was.moment} (India), and ${was.held === null ? 'what Razorpay held then was not written down' : `Razorpay held ${was.held} rupees then (${was.by})`}.`);
 }

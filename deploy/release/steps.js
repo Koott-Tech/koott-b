@@ -26,6 +26,8 @@
 const crypto = require('crypto');
 const { Lost, mask } = require('./record');
 const { FRESH_SAYS } = require('../../scripts/migrate');
+const { OPENED_SAYS } = require('../../scripts/release-task');
+const { LISTS, HOME, SITEMAP, BLOG, slugsIn, saysNone, pageLists } = require('../../utils/siteLists');
 
 const SECOND = 1000;
 const LIMITS = {
@@ -44,15 +46,10 @@ const FINISHED = ['good', 'not changed', 'went back', 'waiting for a decision', 
 const sleepFor = (ms) => new Promise((r) => { setTimeout(r, ms); });
 const imageOf = (images, app) => (app === 'site' ? images.site : images.api);
 
-/** The addresses of therapists or posts in koott-b's answer, whatever it is wrapped in. */
-function slugsIn(text, key) {
-  let body;
-  try { body = JSON.parse(text); } catch (_) { return []; }
-  for (const box of [body?.data, body?.message, body]) if (Array.isArray(box?.[key])) return box[key].map((x) => x.slug).filter(Boolean);
-  return [];
-}
-
-const says = (out, what) => String(out).split('\n').some((line) => line.trim() === FRESH_SAYS[what]);
+const saysLine = (out, words) => String(out).split('\n').some((line) => line.trim() === words);
+const says = (out, what) => saysLine(out, FRESH_SAYS[what]);
+/** scripts/release-task.js, openedSays: false only when it said "never". Anything else counts as opened. */
+const openedIn = (out) => !saysLine(out, OPENED_SAYS.never);
 
 /** For everybody who reads the run and its record. It names the command, and no address. */
 const freshBehind = ({ environment, commit, where }) => `KOOTT_FRESH IS BEHIND. koott has every database change and the release went on, but koott_fresh (the parameter task/FRESH_DATABASE_URL) did not get them all, and until it has, the database copy cannot be started. This brings it up: node deploy/release/once.js migrate-fresh --target ${environment} --commit ${commit}${environment === 'production' ? ' --allow-production' : ''}.${where ? ` Why: ${where}` : ''}`;
@@ -66,6 +63,9 @@ function failedChange({ out, why, where }) {
   const file = /^FAILED ([\w.-]+)\.sql:/m.exec(out)?.[1];
   return `${file ? `${file} failed` : why || 'none was begun, or it is not known which one failed'}.${where ? ` The full text is in ${where}` : ''}`;
 }
+
+/** An empty list went through, on a site nobody was let in to yet. */
+const noneYet = ({ one }) => `NO ${one.toUpperCase()} IS ON THE SITE. The API answers, and its list is empty. That passes only because this site was never opened to clients. Before it is opened, this has to end with 0: node scripts/release-task.js shown`;
 
 function createSteps({ target, records, turn, say, now = Date.now, sleep = sleepFor }) {
   const limits = { ...LIMITS, ...target.limits };
@@ -150,19 +150,42 @@ function createSteps({ target, records, turn, say, now = Date.now, sleep = sleep
     if (loaded.code !== 0) throw new Error(loaded.why || loaded.out.trim().split('\n').at(-1));
   }
 
+  /**
+   * Before the first opening the database can be empty: the first release in production comes before the copy, and
+   * posts come on the night of the switch. Only there, only when the database says so itself, and when no release
+   * ever found the site opened: after a return another database may be used, which knows nothing of that.
+   */
+  let opened; // a release is told by its `refresh`; going back does not do that, and asks
+  async function neverOpened(r) {
+    if (target.environment !== 'production') return false;
+    if (opened === undefined) opened = openedIn((await change(() => target.task(r.images.api, ['node', 'scripts/release-task.js', 'opened'], { ms: 2 * 60 * SECOND, from: r.madeFrom?.task }))).out);
+    return !opened && !(await records.history()).some((x) => x.id !== r.id && x.wasOpened);
+  }
+
+  async function listed(r, list, page, others = []) {
+    const answer = await target.ask('api', list.api);
+    if (saysNone(answer, list.key) && await neverOpened(r)) {
+      for (const p of [page, ...others]) await until(async () => (await target.ask('site', p.path)).status === 200, limits.pages, `${p.name} did not answer`);
+      r.warnings = [...new Set([...(r.warnings || []), noneYet(list)])];
+      await save(r);
+      say(noneYet(list));
+      return;
+    }
+    const slugs = slugsIn(answer.text, list.key);
+    await until(async () => pageLists(await target.ask('site', page.path), slugs, list.link), limits.pages, `${page.name} lists no ${list.one}`);
+  }
+
   /** The home page lists therapists, the posts are listed, and no log keeps Google's one-time code. */
   async function pages(r) {
     if (r.kind === 'release') {
       const told = await change(() => target.task(r.images.api, ['node', 'scripts/release-task.js', 'refresh'], { ms: 60 * SECOND, from: r.madeFrom?.task }));
       if (told.code !== 0) throw new Error(told.why || told.out.trim().split('\n').at(-1));
+      opened = openedIn(told.out);
+      if (saysLine(told.out, OPENED_SAYS.opened)) r.wasOpened = true; // for later releases: neverOpened()
     }
-    const lists = async (path, slugs, base) => { const { status, text } = await target.ask('site', path); return status === 200 && slugs.some((s) => text.includes(`${base}${encodeURIComponent(s)}`)); };
-    const therapists = slugsIn((await target.ask('api', '/api/public/psychologists')).text, 'psychologists');
-    await until(() => lists('/', therapists, '/service-page/'), limits.pages, 'the home page lists no therapist');
+    await listed(r, LISTS.therapists, HOME);
     // A site that search engines may not list has an empty sitemap, on purpose.
-    const [where, what] = target.indexed ? ['/sitemap.xml', 'the sitemap'] : ['/blog', 'the blog page'];
-    const posts = slugsIn((await target.ask('api', '/api/blogs?limit=50')).text, 'blogs');
-    await until(() => lists(where, posts, '/post/'), limits.pages, `${what} lists no post`);
+    await listed(r, LISTS.posts, ...(target.indexed ? [SITEMAP, [BLOG]] : [BLOG]));
 
     const code = `made-up-${crypto.randomBytes(8).toString('hex')}`;
     await target.ask('site', `/auth/callback?code=${code}`);

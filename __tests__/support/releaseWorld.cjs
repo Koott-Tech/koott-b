@@ -3,6 +3,7 @@
  * to stop, a clock that jumps, and a log of every call. `world.broken` collects each moment at which
  * two of one kind were there, or the API and the jobs of two versions. `world.killAt = n` ends the releasing program at its nth call, before or
  * after the call had its effect; world.revive() is the next program on the same place.
+ * `world.answers[<path>]` is the API's answer to that question, and `world.opened` what the new database says of the opening.
  */
 const { records } = require('../../deploy/release/record');
 
@@ -15,7 +16,7 @@ const LATER = { api: image('api-later', C), site: image('site-later', C) };
 const SETTINGS = { NODE_ENV: 'test', SUPABASE_URL: 'http://127.0.0.1:1', SUPABASE_ANON_KEY: 'x', SUPABASE_SERVICE_ROLE_KEY: 'x', JWT_SECRET: 'x', FRONTEND_URL: 'http://localhost:3000', ALLOWED_ORIGINS: 'http://localhost:3000' };
 
 function createWorld({ behave = {}, first = false, stopMs = 4000 } = {}) {
-  const w = { time: Date.parse('2026-12-24T12:00:00Z'), log: [], broken: [], calls: 0, dead: false, killAt: null, killAfter: false, procs: [], files: new Map(), behave, database: 'ok', stopMs, stored: Object.keys(SETTINGS).map((name) => ({ app: 'koott-b', name, version: '1' })) };
+  const w = { time: Date.parse('2026-12-24T12:00:00Z'), log: [], broken: [], calls: 0, dead: false, killAt: null, killAfter: false, procs: [], files: new Map(), behave, database: 'ok', answers: {}, opened: '', stopMs, stored: Object.keys(SETTINGS).map((name) => ({ app: 'koott-b', name, version: '1' })) };
   const commits = Object.fromEntries([OLD, NEW, LATER].flatMap((p) => Object.values(p)).map((i) => [i.id, i]));
   const present = (app) => w.procs.filter((p) => p.app === app && !(p.stopAt !== null && w.time >= p.stopAt + w.stopMs));
   const does = (p) => w.behave[p.id] || {};
@@ -61,14 +62,18 @@ function createWorld({ behave = {}, first = false, stopMs = 4000 } = {}) {
       if (!w.serving(app).length) return { status: 0, text: '' };
       const p = present(app).find(serves);
       if (path === '/health') return { status: 200, text: JSON.stringify({ commit: (does(p).says || commits[p.id].commit).slice(0, 7) }) };
+      if (app === 'api' && w.answers[path]) return w.answers[path];
       if (path === '/api/public/psychologists') return { status: 200, text: JSON.stringify({ data: { psychologists: [{ slug: 'asha' }] } }) };
       if (path.startsWith('/api/blogs')) return { status: 200, text: JSON.stringify({ data: { blogs: [{ slug: 'sleep' }] } }) };
+      if (does(p).fails?.includes(path)) return { status: 500, text: '' };
       return { status: 200, text: does(p).empty ? 'nothing' : '<a href="/service-page/asha"> /post/sleep' };
     }),
     task: effect((i, args) => `task ${args.slice(1).join(' ')}`, async (i, args) => {
       if (args[1] === 'scripts/migrate.js' && w.says) return { where: 'CloudWatch, the log of x', ...w.says(args) };
       if (args[1] === 'scripts/migrate.js') return w.database === 'fails' ? { code: 1, out: '0099_x failed' } : { code: 0, out: 'done' };
       if (args.includes('knows')) return w.database === 'not loaded' ? { code: 1, out: 'The database API does not know x' } : { code: 0, out: 'ok' };
+      if (args.includes('refresh')) return { code: 0, out: `The site draws its pages again.\n${w.opened}` };
+      if (args.includes('opened')) return { code: 0, out: w.opened };
       return { code: 0, out: 'ok' };
     }),
     logs: effect(null, async () => ''),

@@ -1,0 +1,10 @@
+{
+  "story": "The first release in production comes before the database copy (9.2, 2.1)",
+  "why": "Until the site was opened to clients for the first time, a release passes without therapists and posts and says so. On switch night a strict look takes its place.",
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "before": [],
+  "after": [
+    "Does the end of the release say NO THERAPIST or NO POST IS ON THE SITE: therapists come with the database copy, posts with the content load on switch night. Before the opening `node scripts/release-task.js shown` has to end with 0."
+  ]
+}

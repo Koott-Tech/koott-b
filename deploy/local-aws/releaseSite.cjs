@@ -24,6 +24,8 @@ http.createServer(async (req, res) => {
     return res.writeHead(ok ? 200 : 401).end('{}');
   }
   if (path === '/blog') return res.end(blog);
+  // As koott-f's, while search engines may not list the site.
+  if (path === '/sitemap.xml') return res.end('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"></urlset>');
   return res.end(home);
 }).listen(3000, '0.0.0.0');
 for (const s of ['SIGTERM', 'SIGINT']) process.on(s, () => process.exit(0));

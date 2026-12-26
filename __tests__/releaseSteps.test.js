@@ -6,6 +6,7 @@
 const { run, back, finish, ending } = require('../deploy/release/release');
 const { openTarget, lookOnly, METHODS } = require('../deploy/release/targets');
 const { FRESH_SAYS } = require('../scripts/migrate');
+const { OPENED_SAYS } = require('../scripts/release-task');
 const { createWorld, OLD, NEW, LATER } = require('./support/releaseWorld.cjs');
 
 const UNSAFE = { safe: false, why: 'It could refund twice.', decides: 'the founder' };
@@ -400,5 +401,78 @@ describe('koott_fresh and the page of a release', () => {
     const r = await finish(w.ctx(), { approvedBy: 'Maya' });
     expect(w.log.filter((l) => l.includes('migrate.js'))).toEqual(Array(2).fill('task scripts/migrate.js --fresh-may-wait'));
     expect([r.state, r.warnings, record(r).warnings]).toEqual(['good', undefined, undefined]);
+  });
+});
+
+describe('no therapist and no post yet: the releases in production before the opening', () => {
+  const THERAPISTS = '/api/public/psychologists'; const POSTS = '/api/blogs?limit=50';
+  const none = (key) => ({ status: 200, text: JSON.stringify({ data: { [key]: [] } }) });
+  /** An empty database in production, as the first release finds it. */
+  const empty = ({ opened = OPENED_SAYS.never, environment = 'production', ...options } = {}) => {
+    world({ first: true, ...options });
+    // The settings are looked at as on a Mac: here only the steps matter, and they begin with the first line of the log.
+    Object.defineProperty(w.target, 'environment', { get: () => (w.log.length ? environment : 'local') });
+    Object.assign(w, { opened, answers: { [THERAPISTS]: none('psychologists'), [POSTS]: none('blogs') } });
+    return w.plan();
+  };
+  const warned = [expect.stringMatching(/^NO THERAPIST IS ON THE SITE\. .*never opened.*release-task\.js shown$/), expect.stringMatching(/^NO POST IS ON THE SITE\. /)];
+  const failed = (r, why) => { expect([r.state, ending(r).code]).toEqual(['nothing runs', 3]); expect(r.reason).toMatch(why); expect(r.warnings).toBeUndefined(); };
+
+  it('empty and never opened: it is good, and says so in the run, at its end and in the record', async () => {
+    const plan = empty();
+    const r = await run(w.ctx(), plan, 'Maya');
+    expect(r.state).toBe('good');
+    expect(runs()).toEqual(PAIR(NEW));
+    expect(JSON.parse(w.files.get(`releases/${r.id}`)).warnings).toEqual(warned);
+    expect(w.lines.filter((l) => l.startsWith('NO '))).toEqual(warned);
+    expect(ending(r)).toEqual({ code: 0, lines: [expect.stringMatching(/^Good\./), ...warned] });
+  });
+  it('after the copy only the posts are missing: only they are passed over', async () => {
+    const plan = empty();
+    delete w.answers[THERAPISTS];
+    expect(await run(w.ctx(), plan, 'Maya')).toMatchObject({ state: 'good', warnings: [warned[1]] });
+  });
+  it.each([
+    ['the site was opened', { opened: OPENED_SAYS.opened }],
+    ['nobody knows whether it was opened', { opened: OPENED_SAYS.unknown }],
+    ['the task says nothing of it, as an older image', { opened: '' }],
+    ['a line only holds those words', { opened: `NOTICE: ${OPENED_SAYS.never}` }],
+    ['staging', { environment: 'staging' }],
+    ['a Mac', { environment: 'local' }],
+  ])('as strict as ever: %s', async (_, how) => { const plan = empty(how); failed(await run(w.ctx(), plan, 'Maya'), /^the home page lists no therapist within/); });
+  it.each([
+    ['the API answers an error', { status: 500, text: '{"success":false}' }],
+    ['an error with an empty list', { ...none('psychologists'), status: 503 }],
+    ['the API does not answer', { status: 0, text: '' }],
+    ['no JSON', { status: 200, text: '<html>' }],
+    ['another answer', { status: 200, text: '{"data":{}}' }],
+    ['a therapist without an address', { status: 200, text: '{"data":{"psychologists":[{"slug":null}]}}' }],
+    ['a therapist whom the page does not show', { status: 200, text: '{"data":{"psychologists":[{"slug":"ravi"}]}}' }],
+  ])('a list that is not simply empty fails on the first release too: %s', async (_, answer) => {
+    const plan = empty();
+    w.answers[THERAPISTS] = answer;
+    failed(await run(w.ctx(), plan, 'Maya'), /^the home page lists no therapist within/);
+  });
+  it.each([['/', /^the home page did not answer/], ['/sitemap.xml', /^the sitemap did not answer/], ['/blog', /^the blog page did not answer/]])('the new site still has to answer %s', async (path, why) => {
+    const plan = empty({ behave: { 'sha256:site-new': { fails: [path] } } });
+    const r = await run(w.ctx(), plan, 'Maya');
+    expect([r.state, r.reason]).toEqual(['nothing runs', expect.stringMatching(why)]);
+  });
+  it('an earlier release found the site opened: a database that says never is another one, after a return or by mistake', async () => {
+    const plan = empty({ first: false, opened: OPENED_SAYS.opened });
+    w.answers = {};
+    const before = await run(w.ctx(), plan, 'Maya');
+    expect(before).toMatchObject({ state: 'good', wasOpened: true });
+    Object.assign(w, { opened: OPENED_SAYS.never, answers: { [THERAPISTS]: none('psychologists') }, time: w.time + 60000 });
+    w.log.length = 0;
+    const r = await run(w.ctx(), w.plan({ turn: 1, commits: { api: LATER.api.commit, site: LATER.site.commit }, images: LATER, previous: { release: before.id, images: NEW } }), 'Maya');
+    expect([r.state, r.reason]).toEqual(['went back', expect.stringMatching(/lists no therapist/)]);
+  });
+  it.each([[OPENED_SAYS.never, 'good'], [OPENED_SAYS.opened, 'went back']])('going back by choice asks for itself: %s', async (opened, state) => {
+    empty({ first: false, opened });
+    const good = (id, images) => w.files.set(`releases/${id}`, JSON.stringify({ id, kind: 'release', state: 'good', images, runningNow: images, back: { safe: true }, steps: [] }));
+    good('20261201-000000-later', LATER); good('20261202-000000-old', OLD);
+    const r = await back(w.ctx(), { approvedBy: 'Maya' });
+    expect([r.state, w.log.filter((l) => l.endsWith('opened')).length]).toEqual([state, 1]);
   });
 });
