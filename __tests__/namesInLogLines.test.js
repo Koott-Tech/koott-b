@@ -19,17 +19,6 @@ const fake = require('./support/fakeSupabase.cjs');
 const ROOT = path.join(__dirname, '..');
 const FOLDERS = ['controllers', 'services', 'utils', 'routes', 'jobs', 'middleware', 'config'];
 const FILES = ['server.js', 'worker.js'];
-/** Not read yet, and why. Take an entry away once its lines are clean. */
-const TO_DO = {
-  // Being changed in other work at the same time (story 5.9): read them once that is in.
-  'utils/calendarEntry.js': 'other work',
-  'services/sessionWork.js': 'other work',
-  'services/sessionMoveWork.js': 'other work',
-  'controllers/razorpayWebhookController.js': 'other work',
-  'controllers/financeController.js': 'other work',
-  'jobs/runner.js': 'other work',
-  'worker.js': 'other work',
-};
 
 const filesIn = (dir) => fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true })
   .flatMap((e) => (e.isDirectory() ? filesIn(`${dir}/${e.name}`) : /\.c?js$/.test(e.name) ? [`${dir}/${e.name}`] : []));
@@ -90,9 +79,7 @@ function linesWithPeople(src) {
 }
 
 it('no log line prints a name, an email address, a phone number, a title or a whole record', () => {
-  const all = [...FOLDERS.flatMap(filesIn), ...FILES];
-  expect(Object.keys(TO_DO).filter((f) => !all.includes(f))).toEqual([]);
-  const files = all.filter((f) => !(f in TO_DO));
+  const files = [...FOLDERS.flatMap(filesIn), ...FILES];
   expect(files.length).toBeGreaterThan(250);
   expect(files.flatMap((f) => linesWithPeople(fs.readFileSync(path.join(ROOT, f), 'utf8')).map((line) => `${f}:${line}`))).toEqual([]);
 });
