@@ -110,7 +110,7 @@ describe('HR enters a price: it waits for Admin, on every way a price is written
   test('a new therapist whose price could not be kept: staff are told, and there is no price', async () => {
     fake.failNext('rpc:suggest_prices', 'rpc', { code: '57014', message: 'made up' });
     const r = await send('hr', 'post', '/psychologists', { first_name: 'New', email: 'n@e2e.test', price: 1500 });
-    expect([r.status, r.body.message, fake.rows('psychologists').at(-1).individual_session_price ?? null]).toEqual([201, 'The therapist was added, but the price was not kept as a suggestion. Please enter it again.', null]);
+    expect([r.status, r.body.message, fake.rows('psychologists').at(-1).individual_session_price ?? null]).toEqual([201, 'The therapist was added, but the price and plans were not kept as a suggestion. Please enter them again.', null]);
   });
 });
 

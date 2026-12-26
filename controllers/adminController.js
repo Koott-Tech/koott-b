@@ -2001,7 +2001,24 @@ const getPsychologistBookingDetails = async (req, res) => {
   }
 };
 
+/**
+ * Each package's validity (story 3.14, requirement 2; A3): a whole number of days from 1 to 730, or empty →
+ * null; anything else is refused before anything is saved. → { validity }: a Map without the packages that
+ * were sent without the key, or { error }.
+ */
+function readValidity(packages) {
+  const validity = new Map();
+  for (const pkg of Array.isArray(packages) ? packages : []) {
+    if (!pkg || typeof pkg !== 'object' || !Object.prototype.hasOwnProperty.call(pkg, 'validity_days')) continue;
+    const checked = parseValidityDays(pkg.validity_days);
+    if (checked.error) return { error: checked.error };
+    validity.set(pkg, checked.value);
+  }
+  return { validity };
+}
+
 const createPsychologist = async (req, res) => {
+  let added = false;
   try {
     // The body holds the initial password, email, phone and names: never logged (SB-14).
     console.log('=== createPsychologist function called ===');
@@ -2053,31 +2070,31 @@ const createPsychologist = async (req, res) => {
     const therapistPlans = require('../utils/therapistPlans');
     const ownPrice = therapistPlans.priceInput(price);
     if (ownPrice.refused) return fail(res, 400, ownPrice.refused.message, ownPrice.refused.code);
-    const planTypes = [];
-    const planPrices = [];
-    for (const pkg of Array.isArray(packages) ? packages : []) {
-      const { type, refused } = therapistPlans.newPlanType(pkg || {}, Number(pkg?.session_count), pkg?.package_type || `package_${pkg?.session_count}`);
-      const read = therapistPlans.priceInput(pkg?.price);
-      if (refused || read.refused) return fail(res, 400, (refused || read.refused).message, (refused || read.refused).code);
-      planTypes.push(type);
-      planPrices.push(read.value);
+    // The plans, read as updatePsychologist reads a new one, before the login is made. `session_count` is the older
+    // name of `sessions`, and a plan without a name gets one, as before.
+    const sentPlans = (Array.isArray(packages) ? packages : []).filter((pkg) => pkg && typeof pkg === 'object').map(({ id: _id, ...pkg }) => {
+      const sessions = pkg.sessions ?? pkg.session_count;
+      return { ...pkg, sessions, name: pkg.name || (Number(sessions) > 0 ? `Package of ${sessions} Sessions` : undefined) };
+    });
+    const { validity, error: wrongValidity } = readValidity(sentPlans);
+    if (wrongValidity) return fail(res, 400, wrongValidity, { code: 'INVALID_THERAPIST_FIELD', field: 'validity_days' });
+    const newPlans = [];
+    const notKept = [];
+    for (const pkg of sentPlans) {
+      const { plans, notSaved, refused } = therapistPlans.readPlans([pkg], [], validity);
+      if (refused) return fail(res, 400, refused.message, refused.code);
+      notKept.push(...notSaved);
+      for (const plan of plans) newPlans.push({ ...plan, ...(/^psychiatry_/.test(pkg.package_type) && { package_type: pkg.package_type }), description: pkg.description || `${plan.session_count} therapy sessions${pkg.discount_percentage > 0 ? ` with ${pkg.discount_percentage}% discount` : ''}` });
     }
     // From HR a price is a suggestion (story 5.3): the therapist is added without it, and a plan with a price
     // not at all, so nobody can book at a price that Admin has not approved.
     const suggests = !isAdmin(req.user);
     const toSuggest = [];
-    const notKept = [];
     if (suggests) {
       const refused = priceSuggestions.refusedAtOnce(req.body);
       if (refused) return fail(res, refused.status, refused.message, refused.code);
       if (ownPrice.value > 0) toSuggest.push(priceSuggestions.therapistItem(ownPrice.value));
-      (Array.isArray(packages) ? packages : []).forEach((pkg, i) => {
-        if (!(planPrices[i] > 0)) return;
-        const count = Number(pkg.session_count);
-        const name = String(pkg.name || `Package of ${pkg.session_count} Sessions`);
-        if (Number.isInteger(count) && count > 0) toSuggest.push(priceSuggestions.newPlanItem({ name, package_type: planTypes[i], session_count: count, price: planPrices[i] }));
-        else notKept.push(`Not saved: “${name}”. A new plan needs a name, a price and a number of sessions.`);
-      });
+      toSuggest.push(...newPlans.map((plan) => priceSuggestions.newPlanItem(plan)));
       const missing = toSuggest.length ? await priceSuggestions.notReady() : null;
       if (missing) return fail(res, missing.status, missing.message, missing.code);
     }
@@ -2105,6 +2122,7 @@ const createPsychologist = async (req, res) => {
     // NOTE: only insert columns that actually exist on the psychologists table.
     // Optional fields (college/faq/personality/display_order/psychiatrist pricing/etc.) are
     // not columns on this table and are intentionally omitted.
+    // The six of the form's profile page (0031) are, and are saved when they are filled in.
     const psychInsert = {
       email,
       password_hash: hashedPassword,
@@ -2122,6 +2140,9 @@ const createPsychologist = async (req, res) => {
     // child_specialist_pricing exists on the table — include it only when provided.
     if (child_specialist_pricing != null) {
       psychInsert.child_specialist_pricing = child_specialist_pricing;
+    }
+    for (const key of ['registration_number', 'intro_video_url', 'intro_video_thumb', 'approaches', 'profile_videos', 'profile_media']) {
+      if (typeof req.body[key] === 'string' && req.body[key].trim()) psychInsert[key] = req.body[key].trim();
     }
     // The same as their plan for a single session, below: a later change of the one then finds the other.
     if (individualSessionPrice > 0) psychInsert.individual_session_price = individualSessionPrice;
@@ -2166,54 +2187,27 @@ const createPsychologist = async (req, res) => {
 
       if (deleteError) {
         console.error('❌ Error rolling back psychologist creation:', deleteError);
-      } else {
-        console.log('✅ Rolled back psychologist creation due to package creation failure');
+        return res.status(500).json(errorResponse('The therapist was added, but their plan for a single session was not, so nobody can book them. Please tell the technical team.'));
       }
+      console.log('✅ Rolled back psychologist creation due to package creation failure');
 
       return res.status(500).json(
         errorResponse('Failed to create individual session package')
       );
     }
     console.log('✅ Individual session package created');
+    added = true;
 
-    // Create dynamic packages for the psychologist based on admin selection
-    const plansNow = (Array.isArray(packages) ? packages : []).map((pkg, i) => ({ pkg, i })).filter(({ i }) => !suggests || !(planPrices[i] > 0));
-    if (plansNow.length > 0) {
-      try {
-        console.log('📦 Creating custom packages:', plansNow.length);
-        
-        // NOTE: packages table has no discount_percentage column — do not insert it.
-        const packageData = plansNow.map(({ pkg, i }) => ({
-          psychologist_id: psychologist.id,
-          package_type: planTypes[i],
-          name: pkg.name || `Package of ${pkg.session_count} Sessions`,
-          description: pkg.description || `${pkg.session_count} therapy sessions${pkg.discount_percentage > 0 ? ` with ${pkg.discount_percentage}% discount` : ''}`,
-          session_count: pkg.session_count,
-          price: planPrices[i],
-        }));
-
-        const { error: packagesError } = await supabaseAdmin
-          .from('packages')
-          .insert(packageData);
-
-        if (packagesError) {
-          console.error('Custom packages creation error:', packagesError);
-          // Continue without packages if it fails
-        } else {
-          console.log('✅ Custom packages created successfully');
-          console.log('   - Packages created:', packageData.length);
-          packageData.forEach(pkg => {
-            console.log(`     • ${pkg.name}: ${pkg.session_count} sessions, $${pkg.price}`);
-          });
-        }
-      } catch (packagesError) {
-        console.error('Exception while creating custom packages:', packagesError);
-        // Continue without packages if it fails
-      }
-    } else {
-      console.log('📦 No packages specified - psychologist will have no packages initially');
+    // The plans that were sent: one by one, so that one that cannot be saved stops no other. It is named to staff.
+    // NOTE: packages table has no discount_percentage column — do not insert it.
+    for (const plan of suggests ? [] : newPlans) {
+      const { error } = await supabaseAdmin.from('packages').insert([{ psychologist_id: psychologist.id, ...plan }]);
+      if (!error) continue;
+      console.error('❌ [ADMIN] A new therapist’s plan was not saved:', error.code || 'no answer');
+      notKept.push(therapistPlans.savedNothing(error.code) ? `Not saved: “${plan.name}”. Please add this plan again.` : `It is not certain that “${plan.name}” was saved. Please check the therapist’s plans.`);
     }
 
+    const NO_USUAL_HOURS = 'The usual working hours could not be saved. Please enter the therapist’s working hours.';
     // Set default availability (10 AM to 12 PM and 2 PM to 5 PM for 3 weeks)
     // This will only add dates that don't already exist
     try {
@@ -2223,16 +2217,18 @@ const createPsychologist = async (req, res) => {
         console.log(`✅ Default availability set for psychologist ${psychologist.id}: ${defaultAvailResult.message}`);
       } else {
         console.warn(`⚠️ Failed to set default availability: ${defaultAvailResult.message}`);
+        notKept.push(NO_USUAL_HOURS);
       }
     } catch (defaultAvailError) {
       console.error('Error setting default availability:', defaultAvailError);
-      // Continue even if default availability fails
+      notKept.push(NO_USUAL_HOURS); // the therapist stays
     }
 
     // Handle custom availability if provided (allows doctors to remove/block slots).
     // Each item is one weekday's working hours ({ day, slots }); they replace the default
     // hours on every matching date inside the default 3-week window set up just above.
     if (availability && availability.length > 0) {
+      const NO_HOURS = 'The working hours that you entered could not be saved. Please enter them again.';
       try {
         const availabilityRecords = [];
         availability.forEach(item => {
@@ -2254,7 +2250,8 @@ const createPsychologist = async (req, res) => {
           if (!Array.isArray(item?.slots) || item.slots.length === 0) return;
           const dates = getAvailabilityDatesForDay(item.day, DEFAULT_AVAILABILITY_DAYS);
           if (dates.length === 0) {
-            console.warn(`⚠️ Custom availability: unrecognised day "${item.day}" — skipped`);
+            console.warn('⚠️ Custom availability: unrecognised day — skipped');
+            notKept.push(`Not saved: the working hours for “${String(item.day ?? '').slice(0, 40)}”. This is not a day of the week.`);
           }
           dates.forEach(dateString => {
             availabilityRecords.push({
@@ -2267,11 +2264,12 @@ const createPsychologist = async (req, res) => {
 
         if (availabilityRecords.length > 0) {
           // One upsert for every date (story 13.4c, CH-18; was a select and a write per date).
-          await require('../utils/availabilityRows').saveAvailabilityRows(availabilityRecords);
+          const { failed, of } = await require('../utils/availabilityRows').saveAvailabilityRows(availabilityRecords);
+          if (failed) notKept.push(failed < of ? 'Some of the working hours that you entered could not be saved. Please check them.' : NO_HOURS);
         }
       } catch (availabilityError) {
         console.error('Exception while creating custom availability:', availabilityError);
-        // Continue without custom availability if it fails
+        notKept.push(NO_HOURS); // the therapist stays
       }
     }
 
@@ -2280,7 +2278,11 @@ const createPsychologist = async (req, res) => {
     let suggested = [];
     if (toSuggest.length) {
       const kept = await priceSuggestions.suggest(psychologist.id, req.user, toSuggest);
-      said = kept.refused ? 'The therapist was added, but the price was not kept as a suggestion. Please enter it again.' : priceSuggestions.sentence(kept) || said;
+      if (kept.refused) {
+        said = kept.refused.maybe
+          ? 'The therapist was added, but it is not certain that the price and plans were kept as a suggestion. Please enter them again.'
+          : 'The therapist was added, but the price and plans were not kept as a suggestion. Please enter them again.';
+      } else said = priceSuggestions.sentence(kept) || said;
       suggested = kept.suggestions || [];
     }
     if (notKept.length) said = [/[.!?]$/.test(said) ? said : `${said}.`, ...notKept].join(' ');
@@ -2310,7 +2312,7 @@ const createPsychologist = async (req, res) => {
     if (answeredBusy(error, res)) return undefined;
     console.error('Create psychologist error:', error);
     res.status(500).json(
-      errorResponse('Internal server error while creating psychologist')
+      errorResponse(added ? 'The therapist was added, but not everything after that was saved. Please open the therapist and check the prices, the plans and the working hours. The therapist chooses a password with “Forgot password”.' : 'Internal server error while creating psychologist')
     );
   }
 };
@@ -2408,18 +2410,9 @@ const updatePsychologist = async (req, res) => {
       else psychologistUpdateData[field] = checked.value;
     }
 
-    // Each package's validity (story 3.14, requirement 2; A3): a whole number of days from 1 to
-    // 730, or empty → null; anything else answers 400 before anything is saved. A package sent
-    // without the key keeps its stored validity.
-    const packageValidity = new Map();
-    if (Array.isArray(packages)) {
-      for (const pkg of packages) {
-        if (!pkg || typeof pkg !== 'object' || !Object.prototype.hasOwnProperty.call(pkg, 'validity_days')) continue;
-        const checked = parseValidityDays(pkg.validity_days);
-        if (checked.error) return fail(res, 400, checked.error, { code: 'INVALID_THERAPIST_FIELD', field: 'validity_days' });
-        packageValidity.set(pkg, checked.value);
-      }
-    }
+    // A package sent without its validity keeps the stored one.
+    const { validity: packageValidity, error: wrongValidity } = readValidity(packages);
+    if (wrongValidity) return fail(res, 400, wrongValidity, { code: 'INVALID_THERAPIST_FIELD', field: 'validity_days' });
 
     // The plans as they were sent, checked before anything is saved (utils/therapistPlans.js).
     let plansSent = null;

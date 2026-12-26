@@ -4,6 +4,7 @@
  *
  * WHAT MUST COME OUT was written down before the first run:
  *   a therapist added without a price, then ₹1,800, then a couple's plan   individual 1800, couple 2600
+ *   a therapist added with plans, one of which the database cannot store     the others are saved, that one is named
  *   one session paid at ₹1,500, one ordered at ₹1,500 and paid after the price is ₹1,800
  *                                                                          both stay ₹1,500; the next costs ₹1,800
  *   six people give one therapist six prices at once, twelve times         the plan has the therapist's price, always
@@ -90,6 +91,11 @@ exports.cases = (c) => {
       const r = await put(other, { packages: [{ id, name: 'x', sessions: 1, price: 10 }] });
       return `${back}; ${typed}; ${type}; ${left}; ${r.status} ${codeOf(r)} ${(await of(id)).price}`;
     }],
+    ['a new therapist with plans, one of them impossible', '201; 3 sessions package_3 3 4200 90, Single Session individual 1 1500 null; Not saved: “Too big”. Please add this plan again.', async () => {
+      const r = await http(staff, 'POST', '/admin/psychologists', { first_name: 'New', last_name: 'Sample', email: `p${Date.now()}@example.test`, phone: '+12025550100', price: 1500, packages: [{ name: 'Too big', sessions: 99999999999, price: 2000 }, { name: '3 sessions', sessions: 3, price: 4200, validity_days: 90 }] });
+      const rows = await q('select name, package_type, session_count, price::float as price, validity_days from packages where psychologist_id = $1 order by name', [r.body.data.psychologist.id]);
+      return `${r.status}; ${rows.map((p) => Object.values(p).map(String).join(' ')).join(', ')}; ${r.body.message.replace('Psychologist created successfully. ', '')}`;
+    }],
     ['added at the old price beside a new price', 'Added 1500, Single Session 1800; Saved. The plan for a single session now costs ₹1,800 too.', async () => {
       const t = await therapist();
       good(await put(t, { packages: [{ name: 'Single Session', package_type: 'individual', sessions: 1, price: 1500 }] }), 'the plan');
@@ -123,12 +129,13 @@ exports.cases = (c) => {
       const t = await therapist();
       // A commit waits here for a second server that does not exist: it is written, and nobody has been told.
       superuser("alter system set synchronous_standby_names = 'nobody'; select pg_reload_conf();");
+      // Only the save is cut, known by its lock on the therapist: koott-b commits other things at any moment.
       let cut = 0; let answer;
       try {
         const asked = put(t, { price: 1800, first_name: 'Changed' });
         for (let i = 0; i < 100 && !cut; i += 1) {
           await new Promise((r) => { setTimeout(r, 50); });
-          cut = Number(superuser("select count(pg_terminate_backend(pid)) from pg_stat_activity where usename = 'authenticator' and wait_event = 'SyncRep'"));
+          cut = Number(superuser("select count(pg_terminate_backend(pid)) from pg_stat_activity a where usename = 'authenticator' and wait_event = 'SyncRep' and exists (select 1 from pg_locks l where l.pid = a.pid and l.relation = 'public.psychologists'::regclass and l.mode = 'RowExclusiveLock')"));
         }
         answer = await asked;
       } finally { superuser('alter system reset synchronous_standby_names; select pg_reload_conf();'); }

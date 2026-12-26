@@ -8,11 +8,12 @@
  * time_slots and updated_at (nothing else changes, as the update did), a missing one is
  * inserted. A date listed twice keeps the later slots, as the second update did. If the one
  * upsert fails, the rows are saved one by one as before, so one bad row does not stop the
- * rest. Errors are not thrown (the callers never checked them).
+ * rest. Errors are not thrown: the answer is { failed, of }, how many days were not saved and of how many.
  */
 const { supabaseAdmin } = require('../config/supabase');
 
 async function saveOneByOne(rows, stamp) {
+  const failed = new Set();
   for (const record of rows) {
     const { data: existing } = await supabaseAdmin
       .from('availability')
@@ -20,16 +21,19 @@ async function saveOneByOne(rows, stamp) {
       .eq('psychologist_id', record.psychologist_id)
       .eq('date', record.date)
       .single();
-    if (existing) {
-      await supabaseAdmin.from('availability').update({ time_slots: record.time_slots, updated_at: stamp }).eq('id', existing.id);
-    } else {
-      await supabaseAdmin.from('availability').insert(record);
-    }
+    const { error } = existing
+      ? await supabaseAdmin.from('availability').update({ time_slots: record.time_slots, updated_at: stamp }).eq('id', existing.id)
+      : await supabaseAdmin.from('availability').insert(record);
+    if (error) {
+      console.error('❌ Working hours of a day not saved:', error.code || 'no answer');
+      failed.add(record.date);
+    } else failed.delete(record.date);
   }
+  return failed.size;
 }
 
 async function saveAvailabilityRows(records) {
-  if (!records || !records.length) return;
+  if (!records || !records.length) return { failed: 0, of: 0 };
   const stamp = new Date().toISOString();
   const latest = new Map();
   records.forEach((r) => latest.set(`${r.psychologist_id}|${r.date}`, r));
@@ -40,7 +44,7 @@ async function saveAvailabilityRows(records) {
     updated_at: stamp,
   }));
   const { error } = await supabaseAdmin.from('availability').upsert(rows, { onConflict: 'psychologist_id,date' });
-  if (error) await saveOneByOne(records, stamp);
+  return { failed: error ? await saveOneByOne(records, stamp) : 0, of: rows.length };
 }
 
 module.exports = { saveAvailabilityRows };

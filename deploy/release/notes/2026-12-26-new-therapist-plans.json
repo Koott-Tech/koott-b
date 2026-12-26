@@ -1,0 +1,11 @@
+{
+  "story": "A new therapist's plans and working hours are saved, or named (5.3)",
+  "why": "POST /api/admin/psychologists read a plan's number of sessions as session_count only, while the form that changes a therapist sends sessions; it dropped the validity, and when a plan or the working hours could not be saved it only wrote that to the log and answered that all went well. Now both forms read plans the same way, before the login is made, so a plan that is wrong refuses the whole. What cannot be saved after that is named in the answer, and the therapist stays added. From HR the plans are suggestions with their validity. session_count still works. The six fields of the form's profile page (registration number, videos, approaches and media) are saved too; until now only a later change saved them.",
+  "migrations": [],
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "wayBack": "Nothing in the database changes. The older version drops the validity again and does not say what it could not save.",
+  "after": [
+    "As Admin, add a test therapist with a plan of 3 sessions and a validity of 90 days: the plan is there with both. Then delete that therapist."
+  ]
+}
