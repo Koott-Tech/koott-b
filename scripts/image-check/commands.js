@@ -91,7 +91,7 @@ const LEFT_OUT = {
   ],
   'one-time corrections of the old database, done': [
     'scripts/backfill-package-commissions.js', 'scripts/backfill-package-groups.js', 'scripts/backfill-session-commissions-from-july.js', 'scripts/check-package-types.js',
-    'scripts/clearAnalyticsData.js', 'scripts/fix-multi-session-package-types.js', 'scripts/seed-doctor-rates-thresiamma-akash.js',
+    'scripts/clearAnalyticsData.js', 'scripts/fix-multi-session-package-types.js',
   ],
   'folders of a Supabase project': ['scripts/storage-private-buckets.js', 'scripts/storage-voice-bucket.js'],
   'reads the old site, or puts its files into the store, from a Mac': [
