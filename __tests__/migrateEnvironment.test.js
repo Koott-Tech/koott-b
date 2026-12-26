@@ -44,6 +44,7 @@ async function refused(connectionString, source, flags, expected) {
 async function allowed(connectionString, source, flags = []) {
   for (const mode of MODES) {
     const fake = createFakeDb();
+    fake.db.upgraded = true; // in production an empty database needs that (migrateReplaced.test.js)
     // eslint-disable-next-line no-await-in-loop
     const { code, text } = await go(connectionString, source, [...mode, ...flags], fake.Client);
     expect([mode, code, /Refusing/.test(text), fake.db.connections]).toEqual([mode, 0, false, 1]);

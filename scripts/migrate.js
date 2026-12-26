@@ -18,15 +18,21 @@
  *                                               (scripts/production-upgrade). On an empty one the files alone
  *                                               would make another structure, and rebuild.js then refuses it
  *   --only <database>                           only on the database of this name
+ *   --fresh-may-wait                            koott_fresh may stay behind (below)
  *   --allow-production                          needed to touch production: KOOTT_ENV=production,
  *                                               or a production Supabase project
  *                                               (config/env.js productionSupabaseRefs()); the
  *                                               user's own act (AD-22)
  *
- * With FRESH_DATABASE_URL set, a run without --only brings that database up first: koott_fresh, which holds no
- * row and which scripts/production-upgrade/check.js measures against. A release's one-off task has that address
- * for as long as it is stored (infra/README.md), so no release can leave koott_fresh behind, which would stop the
- * start of the database copy. First, and not after: what fails there fails before DATABASE_URL is touched.
+ * With FRESH_DATABASE_URL set, a run without --only brings that database along: koott_fresh, which holds no row
+ * and which scripts/production-upgrade/check.js measures against. A release's one-off task has that address for
+ * as long as it is stored (infra/README.md), so no release can leave koott_fresh behind unseen.
+ *   - Until the site was opened on the new system: koott_fresh first. What fails there ends the run with exit
+ *     code 1 before DATABASE_URL is touched, because the database copy could not start without it.
+ *   - After that (a row in public.old_system_handover), or with --fresh-may-wait: DATABASE_URL first, then
+ *     koott_fresh with FRESH_MS at most. What fails there is said in one fixed line, and the exit code stays 0.
+ *   - No row, no such table, or not readable: not opened. Only --fresh-may-wait, a person's word, changes that.
+ * In production an empty database that scripts/production-upgrade did not make is refused, but for koott_fresh.
  *
  * Rules:
  *   - Each file runs in its own transaction with its ledger row: it is recorded only when it
@@ -94,6 +100,16 @@ const FILE_PATTERN = /^\d{4}_[a-z0-9]+(?:_[a-z0-9]+)*\.sql$/;
 const RUNNER_LOCK = [0x6b6d6967, 1];
 /** How long to wait for another runner, and for a table other work holds (Postgres 55P03). */
 const LIMITS = Object.freeze({ lockMs: 5 * 60 * 1000, lockPollMs: 1000, tableMs: 3000, tries: 5, pauseMs: 4000 });
+/** The database that holds the migrations alone. No other is ever taken for it. */
+const FRESH = 'koott_fresh';
+/** How long koott_fresh may take after the opening, and both together: less than a release waits (deploy/release/steps.js). */
+const FRESH_MS = 2 * 60 * 1000;
+const ALL_MS = 17 * 60 * 1000;
+/** Whole lines, always the same, by which a release knows how koott_fresh fared: it repeats nothing else of a log. */
+const FRESH_SAYS = Object.freeze({
+  stopped: 'KOOTT_FRESH STOPPED THIS RUN. The database itself was not touched.',
+  behind: 'KOOTT_FRESH IS BEHIND. The database itself has every migration.',
+});
 const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 /**
@@ -215,6 +231,7 @@ function parseArgs(argv) {
     if (a === '--status') args.mode = 'status';
     else if (a === '--allow-production') args.allowProduction = true;
     else if (a === '--after-upgrade') args.afterUpgrade = true;
+    else if (a === '--fresh-may-wait') args.freshMayWait = true;
     else if (a === '--only') {
       args.only = argv[i + 1] || '';
       i += 1;
@@ -237,6 +254,7 @@ const USAGE = [
   '  --baseline <file>  record every file up to <file> as applied without running it (empty ledger only)',
   '  --after-upgrade    only on a database that scripts/production-upgrade made ready',
   '  --only <database>  only on the database of this name',
+  '  --fresh-may-wait   koott_fresh (FRESH_DATABASE_URL) may stay behind',
   '  --allow-production needed for production (KOOTT_ENV=production, or a production Supabase project)',
 ].join('\n');
 
@@ -625,7 +643,10 @@ async function run({
       return 1;
     }
     if (args.mode === 'status') return await cmdStatus(client, files, out);
-    if (args.afterUpgrade && !(await startedAsProduction(client))) {
+    // The files alone make another structure than production's, and nothing could undo that (once.js, rebuild).
+    const empty = async () => !(await ledgerRows(client)).length && (await otherTableCount(client)) === 0;
+    const must = args.afterUpgrade || (args.mode === 'apply' && args.only !== FRESH && env.koottEnv(source) === 'production' && await empty());
+    if (must && !(await startedAsProduction(client))) {
       out("Refusing: this database is not production's structure, upgraded. First: scripts/production-upgrade/rebuild.js, then upgrade.js. Nothing was changed.");
       return 1;
     }
@@ -641,29 +662,78 @@ async function run({
   }
 }
 
-/** The database that holds the migrations alone. No other is ever taken for it. */
-const FRESH = 'koott_fresh';
+/**
+ * Whether the site was opened on the new system: 'opened' when public.old_system_handover (0081) holds its
+ * row, which copy.js open writes and a return to the old system deletes; else why that is not known.
+ */
+async function openedOn({ connectionString, Client = require('pg').Client }) {
+  const client = new Client({ connectionString, application_name: 'koott-migrate', connectionTimeoutMillis: 10000, statement_timeout: 5000, query_timeout: 8000 });
+  client.on('error', () => {});
+  try {
+    await client.connect();
+    const { rows: [table] } = await client.query("select to_regclass('public.old_system_handover') is not null as there");
+    if (!table.there) return 'there is no table public.old_system_handover';
+    const { rows } = await client.query('select 1 from public.old_system_handover limit 1');
+    return rows.length ? 'opened' : 'public.old_system_handover holds no row';
+  } catch (err) {
+    return `public.old_system_handover could not be read (${err.message})`;
+  } finally { await client.end().catch(() => {}); }
+}
 
-/** What the command does: koott_fresh first, when its address is there, and then the database itself. */
+/** Within `ms`, whatever it waits for: a lock, a slow file, a server that does not answer. → the exit code, 1 when time ran out. */
+async function inTime(options, ms) {
+  const Client = options.Client || require('pg').Client;
+  let over = false; let client; let timer;
+  class Limited extends Client { constructor(o) { super({ ...o, connectionTimeoutMillis: ms, statement_timeout: ms }); client = this; } }
+  const out = (line) => { if (!over) options.out(line); };
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      out(`${FRESH} was not done within ${Math.round(ms / 1000)} s and is left as it is.`);
+      over = true;
+      client?.connection?.stream?.destroy(); // the server takes back what was not committed
+      resolve(1);
+    }, ms);
+  });
+  try { return await Promise.race([run({ ...options, Client: Limited, out }), late]); } finally { clearTimeout(timer); }
+}
+
+/** What the command does: koott_fresh with it, when its address is there. In which order: the top of this file. */
 async function runWithFresh(options) {
-  const { argv = process.argv.slice(2), source = process.env, out = (line) => console.log(line) } = options;
+  const { argv = process.argv.slice(2), source = process.env, out = (line) => console.log(line), connectionString, productionRefs = [], freshMs = FRESH_MS, now = Date.now } = options;
   const args = parseArgs(argv);
-  const fresh = String(source.FRESH_DATABASE_URL || '').trim();
-  if (fresh && args.mode === 'apply' && !args.only && !args.problems.length) {
-    out(`First ${FRESH}, which the check before the database copy measures against:`);
-    const code = await run({ ...options, argv: ['--only', FRESH, ...(args.allowProduction ? ['--allow-production'] : [])], connectionString: fresh });
-    if (code !== 0) {
-      out(`Stopped: ${FRESH} did not get every migration, and the database itself was not touched. The address meant above is FRESH_DATABASE_URL. Without ${FRESH} the copy cannot start. Is the copy gone for good, that address is deleted where it is stored (infra/README.md).`);
-      return code;
+  const address = String(source.FRESH_DATABASE_URL || '').trim();
+  if (!address || args.mode !== 'apply' || args.only || args.problems.length) return run(options);
+  // What may not be touched is not asked either: run() says why.
+  if (!connectionString || refusals({ connectionString, productionRefs, allowProduction: args.allowProduction, source }).length) return run(options);
+  const began = now();
+  const fresh = { ...options, out, argv: ['--only', FRESH, ...(args.allowProduction ? ['--allow-production'] : [])], connectionString: address };
+
+  const state = await openedOn(options);
+  if (state !== 'opened' && !args.freshMayWait) {
+    out(`First ${FRESH}, which the check before the database copy measures against (not opened: ${state}):`);
+    if (await run(fresh) !== 0) {
+      out(`${FRESH} did not get every migration. The address meant above is FRESH_DATABASE_URL. infra/README.md, "When koott_fresh is broken".`);
+      out(FRESH_SAYS.stopped);
+      return 1;
     }
     out('Now the database itself:');
+    return run(options);
   }
-  return run(options);
+
+  out(`The database itself first, and ${FRESH} may stay behind: ${state === 'opened' ? 'the site was opened on the new system' : `a person said so (${state})`}.`);
+  const code = await run(options);
+  if (code !== 0) return code;
+  out(`Now ${FRESH}:`);
+  const ms = Math.min(freshMs, ALL_MS - (now() - began));
+  const behind = ms <= 0 || await inTime(fresh, ms).catch((err) => { out(`Failed: ${err.message}`); return 1; }) !== 0;
+  if (behind) out(FRESH_SAYS.behind);
+  return 0;
 }
 
 module.exports = {
   run,
   runWithFresh,
+  FRESH_SAYS,
   readMigrations,
   splitStatements,
   describeTarget,

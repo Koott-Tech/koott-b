@@ -66,6 +66,7 @@ function createWorld({ behave = {}, first = false, stopMs = 4000 } = {}) {
       return { status: 200, text: does(p).empty ? 'nothing' : '<a href="/service-page/asha"> /post/sleep' };
     }),
     task: effect((i, args) => `task ${args.slice(1).join(' ')}`, async (i, args) => {
+      if (args[1] === 'scripts/migrate.js' && w.says) return { where: 'CloudWatch, the log of x', ...w.says(args) };
       if (args[1] === 'scripts/migrate.js') return w.database === 'fails' ? { code: 1, out: '0099_x failed' } : { code: 0, out: 'done' };
       if (args.includes('knows')) return w.database === 'not loaded' ? { code: 1, out: 'The database API does not know x' } : { code: 0, out: 'ok' };
       return { code: 0, out: 'ok' };

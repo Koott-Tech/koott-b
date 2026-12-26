@@ -76,7 +76,7 @@ describe('what everybody can read of a run', () => {
   });
   it('who decided is chosen from the roles, not typed', () => {
     const { inputs } = flow.on.workflow_dispatch;
-    for (const k of ['decided_by', 'not_on_staging']) {
+    for (const k of ['decided_by', 'not_on_staging', 'fresh_may_wait']) {
       expect(inputs[k]).toMatchObject({ type: 'choice', options: [names.nobody, ...names.roles] });
       expect(inputs[k].description).toMatch(/everybody can read this run/);
     }
@@ -100,7 +100,7 @@ const said = ${JSON.stringify(answers)}[a[1]] || { code: 0, out: 'said ' + a[1] 
 console.log(said.out); process.exitCode = said.code;`, { mode: 0o755 });
     fs.writeFileSync(path.join(bin, 'base64'), `#!${process.execPath}
 let t = ''; process.stdin.on('data', (c) => { t += c; }).on('end', () => process.stdout.write(process.argv[2] === '-d' ? Buffer.from(t, 'base64') : Buffer.from(t).toString('base64')));`, { mode: 0o755 });
-    const base = { ENVIRONMENT: 'staging', WHAT: 'release', API: '', SITE: '', NOT_ON_STAGING: '', TO: '', DECIDED_BY: '', PATH: `${bin}:/usr/bin:/bin`, RUNNER_TEMP: dir, GITHUB_STEP_SUMMARY: path.join(dir, 'summary'), GITHUB_OUTPUT: path.join(dir, 'output') };
+    const base = { ENVIRONMENT: 'staging', WHAT: 'release', API: '', SITE: '', NOT_ON_STAGING: '', FRESH_MAY_WAIT: '', TO: '', DECIDED_BY: '', PATH: `${bin}:/usr/bin:/bin`, RUNNER_TEMP: dir, GITHUB_STEP_SUMMARY: path.join(dir, 'summary'), GITHUB_OUTPUT: path.join(dir, 'output') };
     const r = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step(job, name).run], { cwd: dir, env: { ...base, ...env }, encoding: 'utf8' });
     const read = (f) => { try { return fs.readFileSync(path.join(dir, f), 'utf8'); } catch (_) { return ''; } };
     return { code: r.status, said: r.stdout + r.stderr, calls: read('calls').split('\n').filter(Boolean).map((l) => JSON.parse(l)), summary: read('summary'), output: read('output') };
@@ -117,10 +117,10 @@ let t = ''; process.stdin.on('data', (c) => { t += c; }).on('end', () => process
   });
 
   it('plans, builds and hands the plan on; nobody is named as approving', () => {
-    const r = shell('prepare', 'Plan', { API: 'abc1234', SITE: 'def5678' });
+    const r = shell('prepare', 'Plan', { API: 'abc1234', SITE: 'def5678', FRESH_MAY_WAIT: 'founder' });
     expect(r.code).toBe(0);
     expect(r.calls.map((c) => c[1])).toEqual(['plan', 'build']);
-    expect(r.calls[0]).toEqual(expect.arrayContaining(['--api=abc1234', '--site=def5678', '--target=staging', '--site-repo=../koott-f']));
+    expect(r.calls[0]).toEqual(expect.arrayContaining(['--api=abc1234', '--site=def5678', '--fresh-may-wait=founder', '--target=staging', '--site-repo=../koott-f']));
     expect(JSON.stringify(r.calls)).not.toContain('approved');
     expect([r.summary, r.output]).toEqual(['THE PAGE', `plan=${Buffer.from('{"a":"plan"}').toString('base64')}\n`]);
   });
@@ -136,7 +136,7 @@ let t = ''; process.stdin.on('data', (c) => { t += c; }).on('end', () => process
       const { calls } = shell(job, name, { WHAT, API: typed, SITE: typed, NOT_ON_STAGING: typed, TO: typed, DECIDED_BY: typed, PLAN: typed, APPROVER: 'asha' });
       // Whole, behind its own name: it cannot become another word of the command.
       const words = calls.flat();
-      expect(words.filter((x) => x.includes('approved-by=me')).every((x) => /^--(api|site|not-on-staging|to|decided-by)=\$\(touch hacked\); `touch hacked` --approved-by=me "x$/.test(x))).toBe(true);
+      expect(words.filter((x) => x.includes('approved-by=me')).every((x) => /^--(api|site|not-on-staging|fresh-may-wait|to|decided-by)=\$\(touch hacked\); `touch hacked` --approved-by=me "x$/.test(x))).toBe(true);
       if (WHAT === 'back') expect(words).toContain(`--to=${typed}`);
     }
     expect(fs.existsSync(path.join(dir, 'hacked'))).toBe(false);

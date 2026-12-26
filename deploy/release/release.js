@@ -3,7 +3,7 @@
  * One release of koott-b and koott-f together (story 9.2; README.md says it at length).
  *
  *   node deploy/release/release.js plan   --target local|staging|production --api <commit> --site <commit>
- *                                         [--not-on-staging <role>]
+ *                                         [--not-on-staging <role>] [--fresh-may-wait <role>]
  *   node deploy/release/release.js build  --target … --plan <file>
  *   node deploy/release/release.js run    --target … --plan <file> --approved-by <name>
  *   node deploy/release/release.js back   --target … [--to <release>] --approved-by <name> [--decided-by <role>]
@@ -12,6 +12,9 @@
  *   --api-repo, --site-repo   the two checkouts, with their history (this folder; ../koott-f)
  *   --out <folder>            where plan writes plan.json and page.md (deploy/release/.out)
  *   --stack <file>            local only: the containers to release into (targets/local.js)
+ *
+ * --fresh-may-wait: a koott_fresh that cannot be brought up does not stop this release. Without it, it does as
+ * long as the database does not say that the site was opened on the new system (scripts/migrate.js).
  *
  * <role> is one of names.js, never a person: on GitHub everybody can read the run.
  *
@@ -156,7 +159,7 @@ const waitingOf = (git, commit, applied) => git.files(commit, MIGRATIONS).filter
 
 // ── plan ─────────────────────────────────────────────────────────────────────────
 /** Steps 1 and 2. Reads everything, changes nothing, and names all that is missing at once. */
-async function plan({ target, records, apiRepo, siteRepo, api, site, notOnStaging }) {
+async function plan({ target, records, apiRepo, siteRepo, api, site, notOnStaging, freshMayWait }) {
   await nobodyElse(records);
   const missing = await target.ready();
   if (missing.length) return { problems: missing }; // nothing more can be asked
@@ -187,6 +190,8 @@ async function plan({ target, records, apiRepo, siteRepo, api, site, notOnStagin
     if (passed) said.staging = 'both passed together on staging';
     else if (notOnStaging) said.staging = `NOT tried on staging. Decided by: the ${notOnStaging}`;
   }
+
+  if (freshMayWait) said.freshMayWait = `koott_fresh may stay behind in this release: when it cannot be brought up, the release goes on and says so. Decided by: the ${freshMayWait}`;
 
   // The database changes. Without a koott-b that ran here before, nothing can be asked inside the network.
   let applied = null;
@@ -296,7 +301,7 @@ function page(p) {
     `| koott-b (API and jobs) | ${was('api')} | ${p.commits.api.slice(0, 7)} | ${plain(p.subjects.api)} |`,
     `| koott-f (site) | ${was('site')} | ${p.commits.site.slice(0, 7)} | ${plain(p.subjects.site)} |`,
     ...list('Before you approve', [...new Set([
-      ...p.notes.flatMap((n) => n.before || []), ...p.notices,
+      ...p.notes.flatMap((n) => n.before || []), ...p.notices, ...(p.said.freshMayWait ? [`${p.said.freshMayWait}.`] : []),
       ...(p.stopOldFirst ? ['No refunds by hand from the approval until the release has ended.'] : []),
     ])]),
     ...list('What happens after your approval', [
@@ -441,8 +446,12 @@ async function finish(ctx, { approvedBy, undo }) {
   return toItsEnd(createSteps({ target, records, turn, say, now, sleep }).run(r, { undo: undo && `undone by ${approvedBy}` }));
 }
 
-/** The last lines, and the exit code. */
+/** The last lines, and the exit code. What went on in spite of a fault stands under them. */
 function ending(r) {
+  const { code, lines } = endOf(r);
+  return { code, lines: [...lines, ...(r?.warnings || [])] };
+}
+function endOf(r) {
   if (!r) return { code: 0, lines: [] };
   const pause = r.pauseSeconds === undefined ? '' : ` Bookings were paused for ${r.pauseSeconds} s.`;
   switch (r.state) {
@@ -470,7 +479,7 @@ async function main(argv, { say = (line) => console.log(mask(line)), open = open
   let target;
   try {
     const { values: v, positionals: [what, ...more] } = parseArgs({ args: argv, allowPositionals: true, options: {
-      target: text, api: text, site: text, plan: text, to: text, out: text, stack: text, 'approved-by': text, 'decided-by': text, 'not-on-staging': text, 'api-repo': text, 'site-repo': text, undo: { type: 'boolean' },
+      target: text, api: text, site: text, plan: text, to: text, out: text, stack: text, 'approved-by': text, 'decided-by': text, 'not-on-staging': text, 'fresh-may-wait': text, 'api-repo': text, 'site-repo': text, undo: { type: 'boolean' },
     } });
     if (!['plan', 'build', 'run', 'back', 'finish'].includes(what) || more.length) throw new Refused('Say what to do: plan, build, run, back or finish.');
     const approvedBy = (v['approved-by'] || '').trim();
@@ -482,14 +491,14 @@ async function main(argv, { say = (line) => console.log(mask(line)), open = open
       if (!names.roles.includes(given)) throw new Refused(`--${field} is a role, not a name or a reason, because everybody can read the run: ${names.roles.join(', ')}.`);
       return given;
     };
-    const [decidedBy, notOnStaging] = [role('decided-by'), role('not-on-staging')];
+    const [decidedBy, notOnStaging, freshMayWait] = [role('decided-by'), role('not-on-staging'), role('fresh-may-wait')];
     const apiRepo = path.resolve(v['api-repo'] || ROOT);
     const siteRepo = path.resolve(v['site-repo'] || path.join(ROOT, '../koott-f'));
     target = open(v.target, { approvedBy: ['run', 'back', 'finish'].includes(what) ? approvedBy : '', stack: v.stack, apiRepo, siteRepo });
     const ctx = { target, records: openRecords(target.store, { now }), say, now, sleep, apiRepo, siteRepo };
 
     if (what === 'plan') {
-      const p = await plan({ ...ctx, api: v.api, site: v.site, notOnStaging });
+      const p = await plan({ ...ctx, api: v.api, site: v.site, notOnStaging, freshMayWait });
       const out = path.resolve(v.out || path.join(__dirname, '.out'));
       fs.mkdirSync(out, { recursive: true });
       const written = mask(page(p));

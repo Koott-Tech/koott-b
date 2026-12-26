@@ -18,7 +18,7 @@ node deploy/release/release.js run    --target staging --plan deploy/release/.ou
 | `back` | The only way to an older commit: `plan` refuses one that does not hold what runs. Runs an earlier good pair (`--to`, else the one before). Without `--approved-by` it only says what it would do |
 | `finish` | Ends a release whose program died (one that had ended already is only closed). It goes on, or with `--undo` puts the old pair back. Without `--approved-by` it only says what it would do |
 
-`--decided-by` and `--not-on-staging` take a role from `names.js` (founder, tech lead, …), never a name:
+`--decided-by`, `--not-on-staging` and `--fresh-may-wait` take a role from `names.js` (founder, tech lead, …), never a name:
 the runs and records are public while the repository is. For the same reason a failed database change is
 only named. Its text can hold rows of the database, and is in CloudWatch, or on a Mac in a file beside the records.
 
@@ -36,7 +36,7 @@ changes itself.
 
 - A new API or jobs process starts only when nothing of the old one is left.
 - When something fails, the old three are put back, within 5 minutes. A database change is never taken back.
-- As long as `task/FRESH_DATABASE_URL` is stored, the database changes go into `koott_fresh` first (`infra/README.md`, "The database production is copied into").
+- As long as `task/FRESH_DATABASE_URL` is stored, the database changes go into `koott_fresh` too. Until the site was opened on the new system it comes first, and a fault there stops the release. After that, or with `--fresh-may-wait <role>` (in the workflow `fresh_may_wait`), it comes last, and a fault is only said: in the run, at its end and in the record (`warnings`). What to do then: `infra/README.md`, "When `koott_fresh` is broken".
 - Where a note says that going back is not safe, that holds from the moment the new API has started: API
   and jobs stay stopped, and the last lines say who decides. A release after such a stop keeps to it: when it
   fails too, bookings stay paused.

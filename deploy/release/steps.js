@@ -25,10 +25,11 @@
  */
 const crypto = require('crypto');
 const { Lost, mask } = require('./record');
+const { FRESH_SAYS } = require('../../scripts/migrate');
 
 const SECOND = 1000;
 const LIMITS = {
-  database: 15 * 60 * SECOND,
+  database: 19 * 60 * SECOND, // more than scripts/migrate.js gives itself for koott_fresh too (ALL_MS)
   stop: 45 * SECOND, // it gets 30 to finish what it had begun
   healthy: 90 * SECOND,
   backHealthy: 60 * SECOND, // going back has 5 minutes for all of it: stop 45, API 60, site 45 + 60, jobs 60
@@ -51,11 +52,17 @@ function slugsIn(text, key) {
   return [];
 }
 
+const says = (out, what) => String(out).split('\n').some((line) => line.trim() === FRESH_SAYS[what]);
+
+/** For everybody who reads the run and its record. It names the command, and no address. */
+const freshBehind = ({ environment, commit, where }) => `KOOTT_FRESH IS BEHIND. koott has every database change and the release went on, but koott_fresh (the parameter task/FRESH_DATABASE_URL) did not get them all, and until it has, the database copy cannot be started. This brings it up: node deploy/release/once.js migrate-fresh --target ${environment} --commit ${commit}${environment === 'production' ? ' --allow-production' : ''}.${where ? ` Why: ${where}` : ''}`;
+
 /**
  * Which database change failed, and where its text is. Never the text itself: the run is public, and
  * Postgres and our own checks name rows in it: an employee number, an address, a name.
  */
 function failedChange({ out, why, where }) {
+  if (says(out, 'stopped')) return `koott_fresh did not get them, and koott was not touched. The address of koott_fresh is the parameter task/FRESH_DATABASE_URL. What to do: infra/README.md, "When koott_fresh is broken".${where ? ` The full text is in ${where}` : ''}`;
   const file = /^FAILED ([\w.-]+)\.sql:/m.exec(out)?.[1];
   return `${file ? `${file} failed` : why || 'none was begun, or it is not known which one failed'}.${where ? ` The full text is in ${where}` : ''}`;
 }
@@ -130,8 +137,14 @@ function createSteps({ target, records, turn, say, now = Date.now, sleep = sleep
   }
 
   async function database(r) {
-    const done = await change(() => target.task(r.images.api, ['node', 'scripts/migrate.js', ...(target.environment === 'production' ? ['--allow-production'] : [])], { ms: limits.database, from: r.madeFrom?.task }));
+    const done = await change(() => target.task(r.images.api, ['node', 'scripts/migrate.js', ...(r.said?.freshMayWait ? ['--fresh-may-wait'] : []), ...(target.environment === 'production' ? ['--allow-production'] : [])], { ms: limits.database, from: r.madeFrom?.task }));
     if (done.code !== 0) throw new Error(`the database changes did not go in: ${failedChange(done)}`);
+    delete r.warnings; // of an earlier try, when this is `finish`
+    if (says(done.out, 'behind')) {
+      r.warnings = [freshBehind({ environment: target.environment, commit: r.images.api.commit, where: done.where })];
+      await save(r);
+      r.warnings.forEach((l) => say(l));
+    }
     if (!r.ask) return;
     const loaded = await change(() => target.task(r.images.api, ['node', 'scripts/release-task.js', 'knows', r.ask], { ms: 2 * 60 * SECOND, from: r.madeFrom?.task }));
     if (loaded.code !== 0) throw new Error(loaded.why || loaded.out.trim().split('\n').at(-1));

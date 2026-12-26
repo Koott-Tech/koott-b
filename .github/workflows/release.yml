@@ -29,6 +29,10 @@ on:
         description: 'release to production of a pair that never passed on staging: which role decided. A role, because everybody can read this run'
         type: choice
         options: [nobody, founder, tech lead, operations lead, finance lead]
+      fresh_may_wait:
+        description: 'release: goes on also when koott_fresh cannot be brought up (infra/README.md): which role decided. A role, because everybody can read this run'
+        type: choice
+        options: [nobody, founder, tech lead, operations lead, finance lead]
       to:
         description: 'back: which release (empty: the one before)'
         type: string
@@ -54,6 +58,7 @@ env:
   API: ${{ inputs.api }}
   SITE: ${{ inputs.site }}
   NOT_ON_STAGING: ${{ inputs.not_on_staging }}
+  FRESH_MAY_WAIT: ${{ inputs.fresh_may_wait }}
   TO: ${{ inputs.to }}
   DECIDED_BY: ${{ inputs.decided_by }}
 
@@ -153,7 +158,7 @@ jobs:
           out="$RUNNER_TEMP/release"
           case "$WHAT" in
             release)
-              release plan "--api=$API" "--site=$SITE" "--not-on-staging=$NOT_ON_STAGING" "--out=$out" || { cat "$out/page.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null; exit 1; }
+              release plan "--api=$API" "--site=$SITE" "--not-on-staging=$NOT_ON_STAGING" "--fresh-may-wait=$FRESH_MAY_WAIT" "--out=$out" || { cat "$out/page.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null; exit 1; }
               release build "--plan=$out/plan.json"
               cat "$out/page.md" >> "$GITHUB_STEP_SUMMARY"
               echo "plan=$(base64 -w0 < "$out/plan.json")" >> "$GITHUB_OUTPUT"

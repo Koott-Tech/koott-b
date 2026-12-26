@@ -188,6 +188,13 @@ describe('the plan', () => {
     expect(await about()).toBe(0);
   });
 
+  it('that koott_fresh may stay behind stands on the page with the role that decided it, and else nowhere', async () => {
+    const s = setUp();
+    expect([(await s.ask()).said.freshMayWait, page(await s.ask())]).toEqual([undefined, expect.not.stringContaining('koott_fresh')]);
+    const p = await s.ask({ freshMayWait: 'founder' });
+    expect([p.problems, page(p)]).toEqual([[], expect.stringMatching(/## Before you approve\n[^#]*- koott_fresh may stay behind in this release: [^\n]*Decided by: the founder\.\n/)]);
+  });
+
   it('an image that is stored already counts only when a plan or a release of ours made it', async () => {
     const s = setUp();
     s.api.commit({ 'README.md': 'x' });
@@ -269,7 +276,7 @@ describe('the command', () => {
     expect(await call('plan', '--made-up')).toBe(1);
     expect(say[0]).not.toMatch(/\n\s+at /);
   });
-  it.each(['decided-by', 'not-on-staging'])('--%s takes a role and never a name; the workflow\'s "nobody" counts as empty', async (field) => {
+  it.each(['decided-by', 'not-on-staging', 'fresh-may-wait'])('--%s takes a role and never a name; the workflow\'s "nobody" counts as empty', async (field) => {
     expect(await call('back', '--target', 'local', `--${field}`, 'Asha')).toBe(1);
     expect(say.join()).toMatch(/is a role, not a name or a reason, because everybody can read the run: founder, tech lead/);
     for (const ok of ['founder', 'nobody', '']) { await call('back', '--target', 'local', `--${field}`, ok); expect(say.join()).not.toMatch(/is a role/); }

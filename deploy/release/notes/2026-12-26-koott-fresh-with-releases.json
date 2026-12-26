@@ -1,0 +1,10 @@
+{
+  "story": "The database production is copied into is prepared with once.js, and releases keep koott_fresh up (2.4, 2.1, 9.2)",
+  "why": "The copy can start only while koott_fresh has every database change. Each release brings it along, or says that it is behind and which command helps.",
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "before": [],
+  "after": [
+    "Does the end of the release say KOOTT_FRESH IS BEHIND: the user runs the command it names (infra/README.md, When koott_fresh is broken)."
+  ]
+}

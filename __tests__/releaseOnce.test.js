@@ -90,6 +90,14 @@ it.each([
   expect(started(s.w)).toEqual([]);
 });
 
+it.each([['bootstrap', 'bootstrap/ADMIN_DATABASE_URL'], ['bootstrap', 'bootstrap/DB_OWNER_PASSWORD'], ['bootstrap', 'bootstrap/DB_AUTHENTICATOR_PASSWORD'], ['migrate', 'api/DATABASE_URL'], ['fill', 'api/DATABASE_URL'], ['fill', 'fill/DEMO_USERS_PASSWORD'], ['fill', 'api/LISTING_WEBHOOK_SECRET']])('%s: %s stored as plain text starts nothing', async (what, at) => {
+  const { w, once } = setUp();
+  w.param(...at.split('/'), 'made-up-value', 'String');
+  expect(await once(what)).toBe(1);
+  expect([w.lines, started(w)]).toEqual([[expect.stringMatching(new RegExp(`${at} is stored as plain text`))], []]);
+  expect(w.lines.join()).not.toContain('made-up-value');
+});
+
 it('production: never filled, and made and migrated only with the word of the user', async () => {
   const { w, once, definition } = setUp('production');
   for (const argv of [['fill', '--allow-production'], ['fill'], ...NEW.map(([what]) => what.split(' ')), ['bootstrap'], ['migrate']]) expect(await once(...argv)).toBe(1);
@@ -143,11 +151,37 @@ describe('the database production is copied into', () => {
     expect(c.environment.map((e) => `${e.name}=${e.value}`)).toEqual(['KOOTT_ENV=production', 'TRUST_PROXY_HOPS=2', ...(what === 'bootstrap-fresh' ? ['DB_NAME=koott_fresh'] : [])]);
     expect(JSON.stringify([d, s.w.lines])).not.toContain('made-up-value');
   });
-  it.each(NEW)('%s: nothing is started after a release', async (what) => {
+  it.each(NEW.filter(([what]) => what !== 'migrate-fresh'))('%s: nothing is started after a release', async (what) => {
     const s = setUp('production');
     only(s); s.w.param('running', 'api', 'koott-production-api:7');
     expect(await s.once(...what.split(' '), '--allow-production')).toBe(1);
     expect(started(s.w)).toEqual([]);
+  });
+  describe('migrate-fresh after a release', () => {
+    const LAST = 'd'.repeat(40);
+    const after = (records, commit = LAST) => {
+      const s = setUp('production');
+      s.w.param('running', 'api', 'koott-production-api:7');
+      s.w.images.set(`koott-b:${LAST}`, 'sha256:last'); s.w.images.set(`koott-b:${COMMIT}`, 'sha256:before');
+      records.forEach((r, i) => s.w.files.set(`${s.w.n.records}/releases/r${i}.json`, JSON.stringify({ id: `r${i}`, ...r })));
+      const lines = [];
+      return run({ argv: ['migrate-fresh', '--target', 'production', '--commit', commit, '--allow-production'], call: s.w.callAs('a-person'), say: (l) => lines.push(l), sleep: s.w.sleep, now: () => s.w.time }).then((code) => ({ code, lines, s }));
+    };
+    const good = (commit, id, more = {}) => ({ kind: 'release', state: 'good', images: { api: { ref: `koott-b:${commit}`, id, commit } }, steps: [{ step: 'The database changes', seconds: 3 }], ...more });
+    it.each([['good', {}], ['that went back, because the changes stay', { state: 'went back' }], ['that stopped after a warning', { state: 'went back', steps: [{ step: 'The database changes' }], warnings: ['x'] }]])('runs with the image of the last release %s', async (_, more) => {
+      const { code, s } = await after([good(COMMIT, 'sha256:before'), good(LAST, 'sha256:last', more), { kind: 'back', state: 'good', images: { api: { commit: COMMIT } }, steps: [] }]);
+      expect(code).toBe(0);
+      const [c] = s.definition().containerDefinitions;
+      expect([c.image.split('@')[1], c.command, c.secrets]).toEqual(['sha256:last', ['node', 'scripts/migrate.js', '--only', 'koott_fresh', '--allow-production'], [{ name: 'DATABASE_URL', valueFrom: '/koott/production/task/FRESH_DATABASE_URL' }]]);
+    });
+    it.each([
+      ['another commit', [good(COMMIT, 'sha256:before'), good(LAST, 'sha256:last')], COMMIT, new RegExp(`the release r1\\. Say --commit ${LAST}`)],
+      ['no record', [], LAST, /No release here has a record/],
+      ['another image of that name', [good(LAST, 'sha256:other')], LAST, /not the one that was released/],
+    ])('and with no other: %s', async (_, records, commit, why) => {
+      const { code, lines, s } = await after(records, commit);
+      expect([code, lines, started(s.w)]).toEqual([1, [expect.stringMatching(why)], []]);
+    });
   });
   it.each(['bootstrap', 'bootstrap-fresh', 'rebuild', 'upgrade', 'migrate'])('%s: nothing is started while the copy runs', async (what) => {
     const s = setUp('production'); only(s);

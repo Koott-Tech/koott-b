@@ -5,6 +5,7 @@
  */
 const { run, back, finish, ending } = require('../deploy/release/release');
 const { openTarget, lookOnly, METHODS } = require('../deploy/release/targets');
+const { FRESH_SAYS } = require('../scripts/migrate');
 const { createWorld, OLD, NEW, LATER } = require('./support/releaseWorld.cjs');
 
 const UNSAFE = { safe: false, why: 'It could refund twice.', decides: 'the founder' };
@@ -354,5 +355,50 @@ describe('a target', () => {
     world();
     expect(() => openTarget(undefined)).toThrow(/Say which environment/);
     expect(() => openTarget('demo')).toThrow(/Say which environment/);
+  });
+});
+
+describe('koott_fresh and the page of a release', () => {
+  const secret = 'postgresql://koott_owner:made-up-word@10.0.3.4:5432/koott_fresh';
+  const command = `node deploy/release/once.js migrate-fresh --target local --commit ${NEW.api.commit}`;
+  const record = (r) => JSON.parse(w.files.get(`releases/${r.id}`));
+  it.each([[false], [true]])('behind: the release is good, and says so in the run, at its end and in the record (pause: %s)', async (pause) => {
+    world();
+    w.says = () => ({ code: 0, out: `applied 0099_x.sql\nFAILED 0099_x.sql: ${secret}\n${FRESH_SAYS.behind}` });
+    const r = await run(w.ctx(), w.plan({ pause }), 'Maya');
+    expect(r.state).toBe('good');
+    expect(runs()).toEqual(PAIR(NEW));
+    const loud = [expect.stringContaining(command)];
+    expect([w.lines.filter((l) => l.startsWith('KOOTT_FRESH IS BEHIND')), record(r).warnings]).toEqual([loud, loud]);
+    expect(ending(r)).toEqual({ code: 0, lines: [expect.stringMatching(/^Good\./), ...loud] });
+    expect(JSON.stringify([w.lines, record(r)])).not.toMatch(/made-up-word|10\.0\.3|koott_owner/);
+  });
+  it('stopped: the release fails with a fixed sentence that names koott_fresh and its parameter', async () => {
+    world();
+    w.says = () => ({ code: 1, out: `FAILED 0099_x.sql: ${secret}\n${FRESH_SAYS.stopped}` });
+    const r = await run(w.ctx(), w.plan(), 'Maya');
+    expect([r.state, r.reason]).toEqual(['not changed', expect.stringMatching(/koott_fresh did not get them, and koott was not touched\. .*task\/FRESH_DATABASE_URL.*CloudWatch/)]);
+    expect(r.reason).not.toMatch(/0099|made-up-word|none was begun/);
+    expect(runs()).toEqual(PAIR(OLD));
+  });
+  it('a line that only holds those words is not that line', async () => {
+    world();
+    w.says = () => ({ code: 0, out: `NOTICE: ${FRESH_SAYS.behind}` });
+    expect((await run(w.ctx(), w.plan(), 'Maya')).warnings).toBeUndefined();
+  });
+  it('the word of a person reaches migrate.js, also when `finish` does it, and an earlier warning goes when all is well', async () => {
+    const said = { freshMayWait: 'x. Decided by: the founder' };
+    world();
+    let out = FRESH_SAYS.behind;
+    w.says = () => ({ code: 0, out });
+    w.killAt = null;
+    const at = w.target.task; let dead = false;
+    w.target.task = async (...a) => { const got = await at(...a); if (!dead && a[1].includes('knows')) { dead = true; w.dead = true; throw new Error('killed'); } return got; };
+    await expect(run(w.ctx(), w.plan({ said }), 'Maya')).rejects.toThrow();
+    w.revive();
+    out = 'Nothing to apply';
+    const r = await finish(w.ctx(), { approvedBy: 'Maya' });
+    expect(w.log.filter((l) => l.includes('migrate.js'))).toEqual(Array(2).fill('task scripts/migrate.js --fresh-may-wait'));
+    expect([r.state, r.warnings, record(r).warnings]).toEqual(['good', undefined, undefined]);
   });
 });

@@ -11,8 +11,9 @@
  * A task gets what its definition says and nothing else: the plain words, and the secrets it names, read from where
  * they stand, and only when the role that starts it may read that place (infra/lib/services.js). The environment is
  * called production all the way, so every command needs --allow-production here as there.
- * At the end a release with a made-up new migration, by the release's own target (targets/aws.js) and its own words:
- * koott_fresh goes along, so the check and the start of the copy still pass.
+ * At the end releases with a made-up new migration, by the release's own target (targets/aws.js) and its own words:
+ * koott_fresh goes along, so the check and the start of the copy still pass. Then a broken koott_fresh in every state
+ * the row of the opening can have, without and with a person's word, and every fault koott_fresh can have.
  * Not shown by it: that AWS takes any of this, and what a real RDS lets its admin give.
  */
 const fs = require('fs');
@@ -25,6 +26,8 @@ const { ownRun, onFreePorts } = require('./ownRun');
 const { productionRows, insertRows, id } = require('./productionRows');
 const { createAws } = require('../../__tests__/support/awsWorld.cjs');
 const { run: once } = require('../release/once');
+const { runWithFresh, FRESH_SAYS } = require('../../scripts/migrate');
+const { noteOpening, forgetOpening } = require('../../scripts/database-copy/notes');
 const { scramVerifier } = require('../../scripts/bootstrap-database');
 const rebuild = require('../../scripts/production-upgrade/rebuild');
 const { copiedTables } = require('../../scripts/production-upgrade/check');
@@ -197,7 +200,7 @@ async function prove(s, clients, folder) {
   check(await tables('other') === 0, 'and it is still empty');
 
   w.param('running', 'api', 'koott-production-api:7');
-  for (const words of [['bootstrap'], ['bootstrap-fresh'], ['rebuild'], ['upgrade'], ['rights'], ['migrate'], ['migrate-fresh'], ['check'], ['copy', 'start'], ['copy', 'status']]) await is('refused after a release', words, 1, /There was a release already/, 0);
+  for (const words of [['bootstrap'], ['bootstrap-fresh'], ['rebuild'], ['upgrade'], ['rights'], ['migrate'], ['check'], ['copy', 'start'], ['copy', 'status']]) await is('refused after a release', words, 1, /There was a release already/, 0);
 
   // ── Releases between the preparation and the night ───────────────────────────────────────
   secret('api/DATABASE_URL', url('koott_owner', s.DB_OWNER_PASSWORD, 'koott'));
@@ -209,7 +212,7 @@ async function prove(s, clients, folder) {
     everything.push(r.out);
     check(r.code === wanted && pattern.test(r.out), `a release's task, ${words.join(' ')}: ${what}, exit code ${wanted}`, `exit ${r.code} ${r.why || ''}\n     ${r.out}`);
   };
-  const has = async () => { const found = []; for (const name of ['koott', 'koott_fresh']) found.push((await (await open(name)).query('select count(*)::int as n from public.schema_migrations where file_name = $1', [LATER])).rows[0].n); return found.join(); };
+  const has = async () => { const found = []; for (const name of ['koott', 'koott_fresh']) { const c = await open(name); found.push((await c.query('select count(*)::int as n from public.schema_migrations where file_name = $1', [LATER])).rows[0].n); await c.end(); clients.pop(); } return found.join(); };
   // Empty again, as after the preparation: the copy begins with no row on the new side.
   await (await open('koott')).query(`set session_replication_role = replica; truncate ${copiedTables().map((t) => `public."${t}"`).join(', ')} cascade`);
   drop('task/FRESH_DATABASE_URL');
@@ -228,7 +231,92 @@ async function prove(s, clients, folder) {
   for (let i = 0; i < 30; i += 1) { last = await release.task({ id: 'sha256:first' }, ['node', 'scripts/database-copy/copy.js', 'status', '--allow-production']); if (last.code !== 3) break; await new Promise((done) => { setTimeout(done, 1000); }); }
   check(last.code === 0 && /HEALTHY/.test(last.out), "a release's task, copy.js status: HEALTHY, exit code 0", last.out);
   await task('both sides are the same', ['scripts/database-copy/copy.js', 'compare'], 0, /match: \d+ rows/);
-  await task('is taken away', ['scripts/database-copy/copy.js', 'remove', '--leave=all'], 0, /Removed, and looked at again/);
+
+  // ── A koott_fresh that cannot be brought up, by what the row of the opening says ───────────
+  const own = await open('koott'); const locks = await open('koott'); const second = await open('koott_fresh');
+  const asOwner = await open('koott', 'koott_owner', s.DB_OWNER_PASSWORD);
+  const copy = (...words) => release.task({ id: 'sha256:first' }, ['node', 'scripts/database-copy/copy.js', ...words, '--allow-production']);
+  const without = async () => { for (const c of [own, second]) await c.query(`drop table if exists public.made_up_by_once_proof; delete from public.schema_migrations where file_name = '${LATER}'`); };
+  const right = url('koott_owner', s.DB_OWNER_PASSWORD, 'koott_fresh'); const gone = right.replace(`:${port}/`, ':1/');
+  /** One release beside a koott_fresh that is not reachable: does it stop, with koott as it was, or go on and say so? */
+  const beside = async (what, words, goesOn, why = /./) => {
+    await without();
+    const r = await release.task({ id: 'sha256:first' }, ['node', 'scripts/migrate.js', ...words, '--allow-production'], { ms: 60000 });
+    everything.push(r.out);
+    const is = [r.code, r.out.split('\n').at(-1), await has()];
+    check(why.test(r.out) && JSON.stringify(is) === JSON.stringify(goesOn ? [0, FRESH_SAYS.behind, '1,0'] : [1, FRESH_SAYS.stopped, '0,0']), `koott_fresh away, ${what}${words.length ? ', with the word' : ''}: ${goesOn ? 'koott is migrated, exit code 0, said' : 'stopped, koott untouched'}`, `${JSON.stringify(is)}\n     ${r.out}`);
+  };
+  secret('task/FRESH_DATABASE_URL', gone);
+  const states = [
+    ['the first copy runs', async () => {}, false],
+    ['the copy is only stopped', () => copy('stop'), false],
+    // copy.js open asks for the whole switch (proveCopy.js shows it). What it writes and a return deletes, by its own functions:
+    ['opened', () => noteOpening(asOwner), true],
+    ['closed again', () => copy('close'), true],
+    ['the row is locked away (timeout)', async () => {}, false,
+      // For longer than the 5 seconds of the question. Held on, it would hold up the migrations themselves too, as a lock on any table does.
+      () => locks.query('begin; lock table public.old_system_handover in access exclusive mode; select pg_sleep(12); commit'), /could not be read \(canceling statement due to statement timeout\)/],
+    ['the row may not be read (42501)', () => own.query('revoke select on public.old_system_handover from koott_owner'), false, undefined, /could not be read \(permission denied/],
+    ['the row is deleted by a return', async () => { await own.query('grant select on public.old_system_handover to koott_owner'); await forgetOpening(asOwner); }, false],
+    ['the copy is removed', () => copy('remove', '--leave=all'), false],
+    ['no table', () => own.query('alter table public.old_system_handover rename to old_system_handover_away'), false],
+    ['never a copy, and no row', () => own.query('alter table public.old_system_handover_away rename to old_system_handover'), false],
+  ];
+  for (const [what, make, opened, lock, why] of states) {
+    const made = await make();
+    check(!made || made.code === undefined || made.code === 0, `made: ${what}`, made?.out);
+    for (const words of [[], ['--fresh-may-wait']]) {
+      const held = lock?.();
+      if (held) await new Promise((done) => { setTimeout(done, 500); });
+      await beside(what, words, opened || words.length > 0, why);
+      await held;
+    }
+  }
+
+  // ── After the opening, every fault of koott_fresh ──────────────────────────────────────────
+  await noteOpening(asOwner);
+  await beside('opened', [], true);
+  secret('task/FRESH_DATABASE_URL', url('koott_owner', s.DB_OWNER_PASSWORD, 'other'));
+  await beside('opened, and its address names another database', [], true);
+  secret('task/FRESH_DATABASE_URL', right);
+  /** In this process, with a shorter time than the two minutes. */
+  const inside = async (what, pattern, { freshMs = 3000, dir = path.join(code, 'supabase/migrations'), after = '1,0' } = {}) => {
+    const lines = []; const began = Date.now();
+    const exit = await runWithFresh({ argv: ['--allow-production'], connectionString: url('koott_owner', s.DB_OWNER_PASSWORD, 'koott'), source: { KOOTT_ENV: 'production', FRESH_DATABASE_URL: right }, dir, freshMs, out: (l) => lines.push(l) });
+    const took = Date.now() - began; everything.push(...lines);
+    check(exit === 0 && lines.at(-1) === FRESH_SAYS.behind && pattern.test(lines.join('\n')) && took < 15000 && await has() === after, `opened, ${what}: koott is migrated, exit code 0, said, in time`, `${exit}, ${took} ms, ${await has()}\n     ${lines.join('\n     ')}`);
+  };
+  const files = path.join(folder, 'migrations');
+  fs.cpSync(path.join(ROOT, 'supabase/migrations'), files, { recursive: true });
+  fs.writeFileSync(path.join(files, LATER), LATER_SQL);
+  await without();
+  await second.query('select pg_advisory_lock($1::int, $2::int)', [0x6b6d6967, 1]);
+  await inside('koott_fresh is locked by another run', /not done within 3 s/, { dir: files });
+  await second.query('select pg_advisory_unlock($1::int, $2::int)', [0x6b6d6967, 1]);
+  await without();
+  await second.query('create table public.made_up_by_once_proof (id int)');
+  await inside('a file fails in koott_fresh', /FAILED 9999_made_up_by_once_proof\.sql: .*already exists/, { dir: files });
+  await without();
+  await own.query('create table public.made_up_by_once_proof (id int)');
+  await task('opened, and a file fails in koott itself: the release stops, and koott_fresh was not begun', ['scripts/migrate.js'], 1, /^FAILED 9999_made_up_by_once_proof\.sql(?![^]*(Now koott_fresh|KOOTT_FRESH))/m);
+  await without();
+  // Slow only there: in koott it is done at once.
+  fs.writeFileSync(path.join(files, LATER), `do $$ begin if current_database() = 'koott_fresh' then perform pg_sleep(60); end if; end $$;\n${LATER_SQL}`);
+  await inside('a file is slow in koott_fresh', /not done within 3 s|statement timeout/, { dir: files });
+  await second.query("select pg_terminate_backend(pid) from pg_stat_activity where datname = 'koott_fresh' and application_name = 'koott-migrate'");
+  await without();
+  await root.query("select pg_terminate_backend(pid) from pg_stat_activity where datname = 'koott_fresh'");
+  await root.query('alter database koott_fresh rename to koott_fresh_away');
+  await task('koott_fresh is gone', ['scripts/migrate.js'], 0, /database "koott_fresh" does not exist[^]*KOOTT_FRESH IS BEHIND/);
+  await root.query('alter database koott_fresh_away rename to koott_fresh');
+  check(await has() === '1,0', 'koott has it and koott_fresh has not', await has());
+
+  // ── The command that the warning names ───────────────────────────────────────────────────────
+  await is('refused, no release has a record', ['migrate-fresh'], 1, /No release here has a record/, 0);
+  w.images.set(`koott-b:${COMMIT}`, 'sha256:first');
+  w.files.set(`${w.n.records}/releases/r1.json`, JSON.stringify({ id: 'r1', kind: 'release', state: 'good', images: { api: { ref: `koott-b:${COMMIT}`, id: 'sha256:first', commit: COMMIT } }, steps: [{ step: 'The database changes', seconds: 1 }] }));
+  await is('brings koott_fresh up after a release', ['migrate-fresh'], 0, /applied 9999_made_up/);
+  check(await has() === '1,1', 'both have it again', await has());
 
   const all = everything.join('\n');
   check(!passwords.some((p) => all.includes(p)) && !/postgresql:\/\//.test(all), 'no password and no address was printed');

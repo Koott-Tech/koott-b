@@ -18,7 +18,9 @@
  *   rights            what the copy needs, by the server's admin (scripts/database-copy/rights.js). Nothing after it
  *                     needs the admin: the last line says what is still stored of the admin's and has to be deleted
  *   migrate           in production only on that structure: before rebuild and upgrade it refuses
- *   migrate-fresh     the same files alone, in koott_fresh. Later releases do it by themselves (scripts/migrate.js)
+ *   migrate-fresh     the same files alone, in koott_fresh. Later releases do it by themselves (scripts/migrate.js),
+ *                     or say that koott_fresh is behind. Then this command alone also runs after a release, with
+ *                     --commit the one whose changes went into koott last
  *   check             is every difference answered (scripts/production-upgrade/check.js), with koott_fresh beside it
  *   copy <command>    one command of scripts/database-copy/copy.js, as its own top says:
  *                     copy status, copy start, copy compare, copy repair <table> <id> … Not those of switch night
@@ -54,7 +56,7 @@ const ADMIN = { ADMIN_DATABASE_URL: 'bootstrap/ADMIN_DATABASE_URL' };
  * `places`: whose settings it gets, all of them. `needs`: without these it is not started. `only`: in place of both,
  * the few secrets it gets, by the name it reads and where that stands. `settings`: plain words, never a secret.
  * `starts`: 'task' when AWS starts it with the role of every other one-off task, which reads `api` and `task`;
- * else OnceStart, which reads `api` and `bootstrap`. `beforeCopy`: never once the copy runs. `size`: in Fargate's units.
+ * else OnceStart, which reads `api` and `bootstrap`. `plain`: of `needs`, what is no secret. `afterRelease`: also then. `beforeCopy`: never once the copy runs. `size`: in Fargate's units.
  */
 const WORK = {
   bootstrap: { image: 'first', command: ['node', 'scripts/bootstrap-database.js'], places: ['bootstrap'], needs: ['ADMIN_DATABASE_URL', 'DB_OWNER_PASSWORD', 'DB_AUTHENTICATOR_PASSWORD'], beforeCopy: true, limit: 10 * MINUTE },
@@ -65,14 +67,15 @@ const WORK = {
   rights: { image: 'first', command: ['node', 'scripts/database-copy/rights.js', '--database=koott'], only: ADMIN, limit: 10 * MINUTE },
   // Production's rows are copied in, so there the files never run on an empty database: nothing could undo that.
   migrate: { image: 'first', command: ['node', 'scripts/migrate.js'], inProduction: ['--after-upgrade'], places: ['api'], needs: ['DATABASE_URL'], beforeCopy: true, limit: 30 * MINUTE },
-  'migrate-fresh': { image: 'first', command: ['node', 'scripts/migrate.js', '--only', FRESH], only: { DATABASE_URL: 'task/FRESH_DATABASE_URL' }, starts: 'task', limit: 30 * MINUTE },
+  'migrate-fresh': { image: 'first', command: ['node', 'scripts/migrate.js', '--only', FRESH], only: { DATABASE_URL: 'task/FRESH_DATABASE_URL' }, starts: 'task', afterRelease: true, limit: 30 * MINUTE },
   check: { image: 'first', command: ['node', 'scripts/production-upgrade/check.js'], only: { ...DATABASE, FRESH_DATABASE_URL: 'task/FRESH_DATABASE_URL' }, starts: 'task', limit: 10 * MINUTE },
-  fill: { image: 'fill', command: ['node', 'scripts/beta/fill.js'], places: ['api', 'fill'], needs: ['DATABASE_URL', 'DEMO_USERS_PASSWORD', 'LISTING_WEBHOOK_URL', 'LISTING_WEBHOOK_SECRET'], limit: 60 * MINUTE, size: { cpu: '512', memory: '1024' } },
+  fill: { image: 'fill', command: ['node', 'scripts/beta/fill.js'], places: ['api', 'fill'], needs: ['DATABASE_URL', 'DEMO_USERS_PASSWORD', 'LISTING_WEBHOOK_URL', 'LISTING_WEBHOOK_SECRET'], plain: ['LISTING_WEBHOOK_URL'], limit: 60 * MINUTE, size: { cpu: '512', memory: '1024' } },
 };
 /** Of copy.js. Not open, razorpay-holds and the way back: they belong to a night long after the first release. */
 const OF_COPY = ['status', 'start', 'compare', 'repair', 'stop', 'resume', 'skip', 'take-out', 'add-column', 'fill-in', 'close', 'again', 'remove'];
 /** Until this one has ended well, the admin's address may still be needed. */
 const WITH_ADMIN = ['bootstrap', 'bootstrap-fresh', 'rebuild', 'upgrade', 'rights'];
+const tookChanges = (r) => (r.steps || []).some((s) => s.step === 'The database changes' && s.seconds !== undefined) || Boolean(r.warnings?.length);
 const KEPT = ['taskRoleArn', 'networkMode', 'requiresCompatibilities', 'runtimePlatform', 'cpu', 'memory'];
 
 class Refused extends Error {}
@@ -153,7 +156,8 @@ async function start({ what, work = WORK[what], target, commit, call, say, sleep
     if (tasks.some((t) => t.group !== n.copyLook && t.lastStatus !== 'STOPPED')) refuse(`A task of ${family} still runs. Its log is in CloudWatch, /koott/${target}/task.`);
   }
   // After a first release the versions belong together, and only a release changes the database.
-  if (what !== 'fill' && value(await stored(n.running), 'api') !== 'none') refuse('There was a release already. From then on a release migrates, and the database is there.');
+  const released = value(await stored(n.running), 'api') !== 'none';
+  if (what !== 'fill' && released && !work.afterRelease) refuse('There was a release already. From then on a release migrates, and the database is there.');
   const copyIsOn = value(release, 'database-copy') === 'on';
   const said = storedAt(target, 'release', 'database-copy');
   if (work.beforeCopy && copyIsOn) refuse(`${said} says that the database copy runs. ${what} is for the time before it.`);
@@ -164,18 +168,27 @@ async function start({ what, work = WORK[what], target, commit, call, say, sleep
   }
 
   const secrets = new Map();
-  for (const place of work.places || []) for (const p of await stored(place)) secrets.set(nameOf(p), p.Name);
+  const sealed = (p) => (p.Type === 'SecureString' ? p : refuse(`${p.Name} is stored as plain text. Make a new password, and store it as SecureString.`));
+  for (const place of work.places || []) {
+    for (const p of await stored(place)) {
+      if ((work.needs || []).includes(nameOf(p)) && !work.plain?.includes(nameOf(p))) sealed(p);
+      secrets.set(nameOf(p), p.Name);
+    }
+  }
   for (const [name, at] of Object.entries(work.only || {})) {
     const [place, key] = at.split('/');
     const p = (await stored(place)).find((x) => nameOf(x) === key) || refuse(`${storedAt(target, place, key)} is not stored. When, and by whom: infra/README.md, step 7.`);
-    if (p.Type !== 'SecureString') refuse(`${p.Name} is stored as plain text. Make a new password, and store it as SecureString.`);
-    secrets.set(name, p.Name);
+    secrets.set(name, sealed(p).Name);
   }
   const gone = (work.needs || []).filter((name) => !secrets.has(name));
   if (gone.length) refuse(`Not stored under ${work.places.map((p) => storedAt(target, p, '')).join(' or ')}: ${gone.join(', ')}. scripts/beta/settings.js makes them.`);
 
-  const ref = `${n.images.api}:${work.image}-${commit}`;
-  const digest = await aws.imageIdOf(call, ref) || refuse(`The image ${ref} is not stored. First: once.js images.`);
+  // After a release: the files that went into koott last, by the records, also when that release went back since.
+  const last = released && work.afterRelease ? (await records(aws.bucketStore(call, n.records)).history()).find(tookChanges) || refuse('No release here has a record that its database changes went in, so nobody can say which files koott has.') : null;
+  if (last && last.images.api.commit !== commit) refuse(`koott has the changes of the release ${last.id}. Say --commit ${last.images.api.commit}.`);
+  const ref = last ? last.images.api.ref : `${n.images.api}:${work.image}-${commit}`;
+  const digest = await aws.imageIdOf(call, ref) || refuse(`The image ${ref} is not stored.${last ? '' : ' First: once.js images.'}`);
+  if (last && digest !== last.images.api.id) refuse(`The image ${ref} is not the one that was released.`);
   const { repositories } = await call('ecr', 'describe-repositories', { repositoryNames: [n.images.api] });
 
   // The set-up's own definition of a one-off task, with another image, role and list of secrets.

@@ -109,7 +109,7 @@ Always `diff` first, one stack at a time, never `--all`. The **first** deploy of
 
 ## The database production is copied into
 
-In production it takes the place of step 7. The database begins as production's own structure, empty, and the order cannot be turned round. All of it before the first release: afterwards `once.js` refuses, because a release changes the database from then on. Nothing of the set-up is deployed for it but `DatabaseReady` at the end, and it costs nothing more.
+In production it takes the place of step 7. The database begins as production's own structure, empty, and the order cannot be turned round. All of it before the first release: afterwards `once.js` refuses all but `migrate-fresh`, because a release changes the database from then on. Nothing of the set-up is deployed for it but `DatabaseReady` at the end, and it costs nothing more.
 
 **What is stored, by whom, and when it goes.** The user stores it in the console, Parameter Store, as SecureString with the key `alias/koott-production`, and deletes it there. Nothing of it is ever typed into a command or a task.
 
@@ -130,13 +130,32 @@ Each command with `--target production --commit <commit> --allow-production`, by
 6. `once.js migrate`: every migration.
 7. `once.js migrate-fresh`: the same files alone, in `koott_fresh`.
 8. `once.js check`: is every difference from production answered.
-9. Deploy services again with `DatabaseReady=yes`.
+9. Look in Parameter Store that nothing stands under `/koott/production/bootstrap/`. It has to be empty before the first release. A release cannot look there: its role may not even list those names, on purpose. The last lines of `once.js` name what is left.
+10. Deploy services again with `DatabaseReady=yes`.
 
-`once.js` starts nothing when a release was there, when `release/database-copy` is `on` (but for `rights`, the check, `koott_fresh`'s files and the copy itself), when another one-off task or a release is at work, or when a login is stored as plain text. The commands look at the database themselves: `rebuild` refuses one that has a table, `upgrade` one that holds a row or has another structure, both one that says it is another environment's (`utils/databaseMark.js`), and `migrate` in production one that `upgrade` did not make ready.
+A first release that comes before `rebuild` and `upgrade` stops at its database changes: in production `migrate.js` refuses an empty `koott` that `upgrade` did not make ready.
+
+`once.js` starts nothing when a release was there (but `migrate-fresh`), when `release/database-copy` is `on` (but for `rights`, the check, `koott_fresh`'s files and the copy itself), when another one-off task or a release is at work, or when a login is stored as plain text. The commands look at the database themselves: `rebuild` refuses one that has a table, `upgrade` one that holds a row or has another structure, both one that says it is another environment's (`utils/databaseMark.js`), and `migrate` in production one that `upgrade` did not make ready.
 
 **The copy** (`scripts/database-copy/copy.js`) begins after the first release, as the setting `databaseCopy` below says, and then runs as the release's own one-off task. If it has to begin earlier, or be tried: store `OLD_DATABASE_URL`, `COPY_LOGIN_URL` and `FRESH_DATABASE_URL` under `task/`, switch `databaseCopyWayOut` on, set `release/database-copy` to `on`, and then `once.js copy start`, `copy status`, `copy compare`, `copy repair <table> <id>`; `copy stop` and `copy remove` take it back. These tasks start with the role of every other one-off task, which reads that place already; no role was given more for it.
 
-**Releases between the preparation and the night** bring `koott_fresh` along by themselves: with `task/FRESH_DATABASE_URL` stored, the release's own step "The database changes" (`scripts/migrate.js`) applies every new file there first and then in `koott`. So `check.js` and `copy.js start` find both alike, and nobody has to remember anything. When `koott_fresh` cannot be brought up, the release stops there and `koott` was not touched. After a release `once.js` starts nothing any more; `check.js` and `copy.js` then run as the release's own one-off task, `koott-production-task`.
+**Releases between the preparation and the night** bring `koott_fresh` along by themselves: with `task/FRESH_DATABASE_URL` stored, the release's own step "The database changes" (`scripts/migrate.js`) applies every new file there first and then in `koott`. So `check.js` and `copy.js start` find both alike, and nobody has to remember anything. When `koott_fresh` cannot be brought up, see below. After a release `once.js` starts nothing any more but `migrate-fresh`; `check.js` and `copy.js` then run as the release's own one-off task, `koott-production-task`.
+
+**When `koott_fresh` is broken** (gone, not reachable, locked, or a file fails there), what a release does depends on one row in `koott`, `public.old_system_handover`, which `copy.js open` writes and a return to the old system deletes:
+
+| The row | The release |
+|---|---|
+| is not there, or the table is not there or cannot be read: the site was not opened here | takes `koott_fresh` first and stops at its fault, before `koott` is changed |
+| the same, and a person chose a role at `fresh_may_wait` when starting the release | takes `koott` first, goes on, and says loudly that `koott_fresh` is behind |
+| is there: the site was opened | the same, without anybody choosing. `koott_fresh` gets 2 minutes at most |
+
+What the user does:
+
+1. Reads why in CloudWatch, `/koott/production/task`; the page of the release names the task. A wrong address: store `task/FRESH_DATABASE_URL` again (SecureString). Another program at work in `koott_fresh`: wait for it.
+2. Before the opening, with the fault gone: a new release. It brings `koott_fresh` along.
+3. After a release that went on without it: the command that its page and its record name, `once.js migrate-fresh` with the commit of that release. It ends with exit code 0.
+4. Does the release have to go out before that is done: start it with a role at `fresh_may_wait`. This is also the way when the site is live without `copy.js open`, or on a restored backup: both have no row. Until `koott_fresh` is brought up, `copy.js start` refuses.
+5. Is the database `koott_fresh` itself gone or beyond repair: it holds no row, so nothing is lost. While the copy is still to begin, it has to be made again by the server's admin (`scripts/bootstrap-database.js` with `DB_NAME=koott_fresh`), and after a release no command here starts that: ask whoever keeps the set-up. When the copy is gone for good: delete the parameter, as the next paragraph says.
 
 **`task/FRESH_DATABASE_URL` stays until the copy has been removed for good**: `copy.js remove` has ended with 0 after the switch, and nobody can want `copy.js start` or `copy.js again` any more, so not before the way back to the old system is closed. Then the user deletes it in the console, with `OLD_DATABASE_URL` and `COPY_LOGIN_URL`. Deleted too early, releases leave `koott_fresh` behind and `copy.js start` refuses; stored again, the next release brings it up. The database `koott_fresh` itself may stay, it is empty. Whoever drops it deletes the address first, or the next release stops.
 
