@@ -4,7 +4,8 @@
  * messages are made once, wherever the program is killed (parallel AWS story 7.3, criteria 1, 2, 5, 8):
  *
  *   node deploy/local-aws/sessionWorkPaths.js [path|...]    all, or the paths named: about three minutes each
- *   CODE=<folder> node ... time                             only how long the answers take, of the koott-b there
+ *   CODE=<folder> node ... "time[|path|...]"                  only how long the answers take, of the koott-b there.
+ *                                                           `site`: a booking on the site as it mostly goes
  *
  * koott-b's own controllers run in programs of their own, on a real Postgres. Every row begins with
  * POST /api/payment/create-order's own function. The program is killed before and after each request to
@@ -216,7 +217,9 @@ async function prove(db, only) {
   // ── How long the answer takes, with everything outside slow (criterion 8) ─────────────────────
   if (only.includes('time')) {
     const out = {};
-    for (const [name, way] of Object.entries(PATHS)) {
+    const named = only.filter((n) => n !== 'time');
+    const site = { ...PATHS.browser, act: (p, c) => p.do('browser', browserCall(c)) };
+    for (const [name, way] of Object.entries({ site, ...PATHS }).filter(([n]) => !named.length || named.includes(n))) {
       const all = [];
       outside.slowMs = 0;
       const some = [];
