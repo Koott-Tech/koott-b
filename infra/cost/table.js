@@ -45,7 +45,7 @@ function lines(s) {
     ...(s.floodLimit ? [['Flood limit in front of the site and the API', 2 * price('wafEach') + price('wafMillion'), true]] : []),
   ];
 }
-/** The way back needs the larger disk (settings/index.js), and a disk never shrinks again. */
+/** The way back needs the larger disk (settings/index.js), which production has from the start: a disk never shrinks again. */
 const WAY_BACK = { returnFeed: true, databaseGb: 80, databaseUpToGb: 120, stoppedCopyGb: 50 };
 const total = (rows) => rows.reduce((sum, [, d]) => sum + d, 0);
 
@@ -58,7 +58,7 @@ function choices(s) {
     ['A NAT gateway instead of public addresses', more({ wayOut: 'NAT gateway' }), `One layer of protection more: the servers have no public address at all. Plus $${price('natGb')} for each GB. The public addresses fall away`],
     ['A flood limit in front of the site and the API', more({ floodLimit: 1000 }), `Stops one visitor who asks for thousands of pages. Plus $${price('wafMillion')} for each million requests; one million is counted`],
     ['The look at the database copy, the comparison each night and their alarms, while the copy runs', more({ databaseCopy: true, filesInBoth: true }), 'Somebody is told when the copy falls behind, when the two databases are not the same or were not compared, when the old database holds too much for it, and when files wait for repair'],
-    [`The way back open: its sender and alarms, and ${WAY_BACK.databaseGb} GB for the database`, more(WAY_BACK), `The old system stays ready to take over again. $${((WAY_BACK.databaseGb - s.databaseGb) * price('databaseGb')).toFixed(2)} of it is the disk, which stays that large also afterwards`],
+    ['The way back open: its sender and alarms', more(WAY_BACK), `The old system stays ready to take over again. The disk of ${WAY_BACK.databaseGb} GB that it needs is there from the start, and in the sum above`],
     ['The way out for the database copy', 0, 'Free (an outgoing gateway for IPv6). Only what the database sends is paid, a few cents'],
   ];
 }

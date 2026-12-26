@@ -6,6 +6,6 @@
   "before": [],
   "after": [
     "Nothing to run with this release. Days before switch night, by the user: once.js back-rights, which makes the login of the way back (deploy the stack services first: its start may then read BACK_LOGIN_URL), and a release after it. On switch night, before back.js start: once senderLogin.js, which makes the sender's own login on the old side (its address as SecureString in task/SENDER_LOGIN_URL, stored before that release); then the sender, by the setting returnFeed and the value SenderImage (this image), deploy the stacks services and watch. Nobody starts a sender by hand. infra/README.md, returnFeed; scripts/database-copy/ANSWERS.md, 21.",
-    "Three days or more before switch night, by the user: production's database gets its larger disk and the 50 GB for a way back that stands still (infra/README.md, stoppedCopyGb), deploy the stack data. From just before back.js start to back.js end the setting returnFeed is on: the sender (stack services) and three alarms (stack watch), way-back-silent, way-back-stands and database-storage."
+    "Production's database has its disk of 80 GB and the 50 GB for a way back that stands still from the first deploy of the stack data (infra/README.md, stoppedCopyGb). From just before back.js start to back.js end the setting returnFeed is on: the sender (stack services) and three alarms (stack watch), way-back-silent, way-back-stands and database-storage."
   ]
 }

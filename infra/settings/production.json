@@ -40,9 +40,9 @@
     "memory": 512
   },
   "database": "t4g.small",
-  "databaseGb": 20,
-  "databaseUpToGb": 100,
-  "stoppedCopyGb": 5,
+  "databaseGb": 80,
+  "databaseUpToGb": 120,
+  "stoppedCopyGb": 50,
   "standby": false,
   "backupDays": 14,
   "versionDays": 30,

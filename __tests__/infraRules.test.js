@@ -54,7 +54,7 @@ describe('the settings files', () => {
     ['an address of the site without one of the API', (v) => { v.apiNames = ['api.koott.in']; }, /one address for each/],
     ['a copy that may fill the whole storage', (v) => { Object.assign(v, WAY_BACK, { databaseGb: 64 }); }, 'stoppedCopyGb must leave 15 GB of databaseGb free: a stopped copy would fill the whole storage'],
     ['a way back that is lost after less than two days', (v) => { Object.assign(v, WAY_BACK, { stoppedCopyGb: 39 }); }, /^returnFeed needs stoppedCopyGb of 40 or more/],
-    ['a way back on the disk that production begins with', (v) => { v.returnFeed = true; }, /^returnFeed needs stoppedCopyGb of 40 or more/],
+    ['a way back on the disk that staging has', (v) => { const { databaseGb, databaseUpToGb, stoppedCopyGb } = values('staging'); Object.assign(v, { returnFeed: true, databaseGb, databaseUpToGb, stoppedCopyGb }); }, /^returnFeed needs stoppedCopyGb of 40 or more/],
     ['a way back whose limit the disk cannot hold', (v) => { Object.assign(v, WAY_BACK, { databaseGb: 20 }); }, /^stoppedCopyGb must leave 15 GB of databaseGb free/],
     ['production behind the beta\'s password', (v) => { v.sitePassword = true; }, /sitePassword must be false/],
     ['production that may sleep', (v) => { v.canSleep = true; }, /canSleep must be false/],
@@ -63,6 +63,10 @@ describe('the settings files', () => {
     const v = structuredClone(values('production'));
     change(v);
     expect(check('production', v)).toEqual(expect.arrayContaining([typeof why === 'string' ? why : expect.stringMatching(why)]));
+  });
+  it('production has the disk of the way back from its first deploy', () => {
+    const { databaseGb, databaseUpToGb, stoppedCopyGb } = WAY_BACK;
+    expect(settingsOf('production')).toMatchObject({ databaseGb, databaseUpToGb, stoppedCopyGb });
   });
   it('production keeps what more than two days without the way back\'s sender write', () => {
     const s = { ...settingsOf('production'), ...WAY_BACK };
@@ -146,9 +150,9 @@ describe('the cost table', () => {
     expect(total(lines({ ...production, database: 't4g.medium' })) - total(lines(production))).toBeCloseTo(730 * 0.042, 2);
     expect(choices(production)[0][1]).toBeCloseTo(730 * 0.042 + production.databaseGb * 0.131, 2);
   });
-  it('the way back is one line of production\'s sum: its sender, two alarms, one figure and the larger disk', () => {
+  it('the way back is one line of production\'s sum: its sender, two alarms, and one figure; the disk is there already', () => {
     const more = total(lines({ ...production, ...WAY_BACK })) - total(lines(production));
-    expect(more).toBeCloseTo(730 * (0.25 * 0.02383 + 0.5 * 0.00261 + 0.005) + 60 * 0.131 + 2 * 0.1 + 0.3, 1);
+    expect(more).toBeCloseTo(730 * (0.25 * 0.02383 + 0.5 * 0.00261 + 0.005) + 2 * 0.1 + 0.3, 1);
     expect(table()).toContain(`**$${(total(lines(settingsOf('staging'))) + total(lines(production)) + more).toFixed(0)}** a month`);
   });
   it('an unknown server has no price, and that stops it', () => expect(() => lines({ ...production, database: 't4g.large' })).toThrow('There is no price for t4g.large'));
