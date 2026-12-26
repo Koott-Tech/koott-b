@@ -212,6 +212,7 @@ At the switch the new site may only write when nothing is missing. `open` change
 - **The old side still takes writes:** a booking there would be lost. Close it as the switch plan says; these commands never do that themselves. If a login is named, that login has its own exception. Our own two are never named: `koott_copy`, which may only read there, and `koott_back`, with which a return feed writes.
 - **The return feed is marked and does not run:** what the site takes would not reach the old side. `node scripts/database-copy/back.js start`, then `node scripts/database-copy/back.js status` until it says ARRIVED. Answer 21.
 - **It opens and says NO WAY BACK:** nobody marked a point for the return feed. The site works, but going back then means that staff enter what it took by hand. If a way back is wanted, run `node scripts/database-copy/copy.js close` at once and call the builder.
+- **A way back ended here, so that system may lead now:** `back.js end` ran here after the opening, and the old system takes writes. Two systems would then take bookings. If the old system leads, this database is not opened any more: answer 18. If Koott had only given the way back up, close the old side as the switch plan says; then `open` works.
 - **Rows changed after the copy was stopped:** the old side took a booking or a payment after `stop`, and it is not here. Close the old side first. Then `node scripts/database-copy/copy.js resume`, wait until status says HEALTHY, `stop`, `compare`, `open`.
 - **The old side keeps no list any more, and the two sides are not equal:** the copy was removed too early. `node scripts/database-copy/copy.js compare` names the rows. Call the builder.
 
@@ -231,6 +232,7 @@ What `remove` takes away on the old side is the only list of them. It names each
 
 - **Before `open`:** `node scripts/database-copy/copy.js resume`, wait until status says HEALTHY, then `node scripts/database-copy/copy.js stop` and `node scripts/database-copy/copy.js remove`.
 - **After `open`:** the old system took something after the switch, such as a payment that was reported late. The copy cannot bring it any more. Look each row up in the old system and enter it in the new one. A row can also be named because it was changed on both sides since; then the new side is right.
+- **The site was not opened yet, and a return feed is marked:** going back is short only as long as the first copy can go on. To go back, answer 18. If the copy shall go all the same, `remove` prints the command with its word, `--end-short-way-back`; the new side is then loaded anew at another try. After `back.js end` or `back.js end --leave` it does not ask.
 - When each is dealt with, or when they may be lost (a trial that is thrown away): `node scripts/database-copy/copy.js remove --leave=<the number it said>`. If more have come since, it refuses again.
 - If it says that what never arrived is **not known**, the list is gone. Only when the new side is not in use, or `compare` says `match`: `node scripts/database-copy/copy.js remove --leave=all`. After `open` that command says GIVEN UP and names the rows once more when it can. They can be bookings and payments that nobody has entered: keep that list.
 
@@ -278,10 +280,10 @@ Only when Koott decides that the old system leads again. With the return feed (a
 1. `node scripts/database-copy/copy.js close`. The site cannot write from here on.
 2. `node scripts/wix-backup/new-load.js undo`, while the feed still runs, so that the old system gets its own texts back. It puts back nothing when staff changed one of the loaded rows since, and names it: then step 5 does that.
 3. `node scripts/database-copy/back.js status` until it says ARRIVED, then `node scripts/database-copy/back.js held`. Keep its list: staff deal with those by hand.
-4. `node scripts/database-copy/back.js end`. It looks at every row once more and refuses while one is missing.
+4. `node scripts/database-copy/back.js end`. It looks at every row once more and refuses while one is missing. If it was cut off, run it again.
 5. `node scripts/database-copy/copy.js remove`, before the old system takes its first booking. Otherwise the old database keeps every change for a copy that never comes, and its disk fills up.
 6. Only when undo stopped: `node scripts/database-copy/back.js put-back`. It takes back on the old side what the load wrote and nobody changed since, and names the rest (exit code 1).
-7. Let the old system write again.
+7. Let the old system write again. First staff shut out the therapists that `held` named as switched off here: answer 21.
 
 **The new database is then kept as it is:** it holds what the site took. `start`, `resume` and `again` refuse there from now on, also with `--old-system-leads-again`. For another try, make a fresh database, set it as `DATABASE_URL`, and begin with `node scripts/database-copy/copy.js start`.
 
@@ -292,7 +294,7 @@ Only when Koott decides that the old system leads again. With the return feed (a
 3. The same command with `--yes`. It prints the moment of `open` and the amount Razorpay held, and forgets both. The site's own rows still stand on the new side: `compare` names them. Once they are in the old system, take each away with `node scripts/database-copy/copy.js take-out`, which keeps it aside.
 4. Let the old system write again. If the copy was removed already, `node scripts/database-copy/copy.js again --old-system-leads-again` does the same as step 2, and with `--yes` it empties the copied tables.
 
-**When status said LOST or GONE after the opening:** `close`, then `node scripts/database-copy/back.js end --leave`, which names the rows the old side does not have. Staff enter them in the old system. Go on with step 5 of the list for after `open`.
+**When status said LOST or GONE after the opening:** `close`, then `node scripts/database-copy/back.js end --leave`, which compares every row and names each one the old side does not have or has otherwise. Keep that list: afterwards no command knows it. Staff enter them in the old system. Go on with step 5 of the list for after `open`.
 
 If the schema `production_upgrade`, or `taken_out` in it, was dropped already, call the builder.
 
@@ -331,12 +333,17 @@ What `node scripts/database-copy/back.js status` says, with exit code 0 only for
 
 **What the old side never gets**, and `held` lists by table and id:
 
-- **Passwords.** A password set on the new site does not open the old one: the earlier one does, or none. Those people use "forgot password" after a way back. A new account has none there.
+- **Passwords.** A password set on the new site does not open the old one: the earlier one does, or none. After a way back a client uses "forgot password"; that is for clients only, so a therapist or a member of staff gets a new one from an admin there. A new account has none there.
+- **Therapists who are switched off here** (offboarded). The old system has no such mark, so a password that opened it still does, and its site goes on offering them. **The first thing once the old system takes writes again:** staff open each one named there, on the old admin page "Wix therapists" with "Edit Profile". They put an address of Koott's own in the email field, so that nobody signs in with the therapist's, and under "Reset Password" a new password that nobody is given. They also see to it that no free time is left. Do not delete the therapist: that takes the packages away too.
+- **Clients who want no reminders** by WhatsApp or email. The old system reminds everybody: tell them, or call before a session.
 - **Accounts with a role the old system does not know** (operations, hr, marketing, staff). While the feed is there, an account the old system knows cannot be given such a role: koott-b answers that the role is kept for now.
-- **Tables and columns the old system does not have.**
+- **Tables and columns the old system does not have**, with the number of rows, such as `payments.discount_amount`: the old side has the amount that was paid, and not why it is lower. Values that were worked out from the old row at first stand in one line of their own.
+- **A payment whose Razorpay number has no place there**, because staff had written something else in `provider_payment_id`. Write the number down: a refund needs it.
 
 **Good to know**
 
+- `node scripts/production-upgrade/check.js` runs **before** `back.js mark`. While the feed exists it names the feed's own triggers and rules, about 79 problems, and none of them is a fault. After `back.js end` it passes again.
+- `mark` comes before the content load and refuses after it. Then: `node scripts/wix-backup/new-load.js undo`, `node scripts/database-copy/copy.js compare`, `node scripts/database-copy/back.js mark`, and the load again.
 - A payment's Razorpay number stands on the old side in `provider_payment_id`, where staff read it to refund at Razorpay. The old program never sends a refund itself.
 - **Psychiatrists' prices typed on the new site** go back as packages: 15 minutes, 30 minutes, and bundles of 15 minutes. After a return the old site offers clients the new bundles **and the packages that were switched off**, because its booking page does not look at that switch. Nobody has to switch anything on for clients. Staff look at each psychiatrist's packages there and take out what should not be sold, but never one a client still has sessions of. When staff book a package by hand there, a switched-off one is not found by its kind. The two prices kept with the therapist have no place on the old side: `held` names those columns.
 - Times come back as `10:30:00`, also where the old side had `10:30`. The old system's check before a client books looks for `10:30:00`, so that is right. Only its warning of a double manual booking looks for `10:30` and misses such a session: look at the calendar before entering one by hand.

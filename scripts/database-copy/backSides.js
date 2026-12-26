@@ -11,13 +11,12 @@
  *   refusedRows, noteRefused, forgetRefused    the rows of a change that was passed over (back.js skip)
  *   notSame, held       what differs and should not; and what the old side will not get, with the reason
  */
-const { TABLES, PRODUCTION_TABLES, Say, q, keyColumn } = require('./sides');
+const { TABLES, NOT_COPIED, Say, q, keyColumn } = require('./sides');
 const { typesOf, scan } = require('./look');
 const { oursOf } = require('./compare');
 const { inOne } = require('./writes');
-const { NEW_COLUMNS } = require('../production-upgrade/newColumns');
 const { readStructure } = require('../production-upgrade/structure');
-const { SENT, NOT_SENT, KEPT, KNOWN, GUARD, UNGUARD, between, goes } = require('./backRules');
+const { SENT, NOT_SENT, KEPT, KNOWN, GUARD, UNGUARD, BY_ID, namedAs, between, goes } = require('./backRules');
 
 /** Map: id → fingerprint of the row in these columns; what counts as the same value is look.js's. */
 const fingerprints = async (client, table, columns, { ids = null } = {}) => scan(client, table, [...columns].sort(), { types: await typesOf(client, table), ids });
@@ -194,7 +193,9 @@ async function notSame({ old, fresh, tables = TABLES, ids = null }) {
 
 /**
  * What the old side does not have and will not get:
- *   { users: [{ id, role }], refused: [{ table, id, reason }], passwords: [{ table, id, how }], tables: [{ table, rows }], columns: [{ column, rows }] }
+ *   { users: [{ id, role }], refused: [{ table, id, reason }], passwords: [{ table, id, how }], rows: [{ column, id, why }],
+ *     tables: [{ table, rows, own }], columns: [{ column, rows }], filled: [{ column, rows }] }
+ * The columns come from the database itself, so that one nobody has thought of is counted too.
  */
 async function held({ old, fresh }) {
   const passwords = [];
@@ -203,21 +204,30 @@ async function held({ old, fresh }) {
     const any = new Set((await old.query(`select ${q(keyColumn(table))}::text as id from public.${q(table)} where ${columns.map((c) => `${q(c)} is not null`).join(' or ')}`)).rows.map((r) => r.id));
     for (const [id, f] of here) if (there.has(id) && there.get(id) !== f) passwords.push({ table, id, how: any.has(id) ? 'the earlier one still opens the old system' : 'none there' });
   }
-  const { rows: names } = await fresh.query("select c.relname::text as t from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind = 'r' and c.relname <> all($1) and c.relname <> 'schema_migrations' order by 1", [PRODUCTION_TABLES]);
-  const tables = [];
-  for (const { t } of names) {
-    const { rows: [{ n }] } = await fresh.query(`select count(*)::int as n from public.${q(t)}`);
-    if (n) tables.push({ table: t, rows: n });
+  const { rows: all } = await fresh.query(`select c.relname::text as t, a.attname::text as c, pg_get_expr(d.adbin, d.adrelid) as value
+    from pg_class c join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped left join pg_attrdef d on d.adrelid = c.oid and d.adnum = a.attnum
+    where c.relnamespace = 'public'::regnamespace and c.relkind = 'r' and c.relname <> 'schema_migrations' order by 1, a.attnum`);
+  const [rows, tables, columns, filled] = [[], [], [], []];
+  for (const t of new Set(all.map((x) => x.t))) {
+    if (!TABLES.includes(t)) {
+      const { rows: [{ n }] } = await fresh.query(`select count(*)::int as n from public.${q(t)}`);
+      if (n) tables.push({ table: t, rows: n, own: NOT_COPIED[t] || null });
+      continue;
+    }
+    const count = [];
+    for (const { c, value } of all.filter((x) => x.t === t)) {
+      const how = namedAs(t, c);
+      if (['sent', 'password'].includes(how)) continue;
+      const name = `${t}.${c}`;
+      if (how !== 'by id') { count.push({ name, to: how === 'filled' ? filled : columns, when: `${q(c)} is not null${how === 'not the default' && value ? ` and ${q(c)} is distinct from (${value})` : ''}` }); continue; }
+      const found = await fresh.query(`select ${q(keyColumn(t))}::text as id from public.${q(t)} where ${BY_ID[name].when} order by 1`);
+      rows.push(...found.rows.map((r) => ({ column: name, id: r.id, why: BY_ID[name].why })));
+    }
+    if (!count.length) continue;
+    const { rows: [r] } = await fresh.query(`select ${count.map((x, i) => `(count(*) filter (where ${x.when}))::int as c${i}`).join(', ')} from public.${q(t)}`);
+    count.forEach((x, i) => { if (r[`c${i}`]) x.to.push({ column: x.name, rows: r[`c${i}`] }); });
   }
-  // Only columns that are empty in every copied row: a value in one is the new system's own.
-  const own = {};
-  for (const [name, { answer }] of Object.entries(NEW_COLUMNS)) if (answer === 'empty') { const [t, c] = name.split('.'); (own[t] ||= []).push(c); }
-  const columns = [];
-  for (const [t, list] of Object.entries(own).sort()) {
-    const { rows: [r] } = await fresh.query(`select ${list.map((c, i) => `count(${q(c)})::int as c${i}`).join(', ')} from public.${q(t)}`);
-    list.forEach((c, i) => { if (r[`c${i}`]) columns.push({ column: `${t}.${c}`, rows: r[`c${i}`] }); });
-  }
-  return { users: await heldUsers(fresh), refused: await refusedRows(fresh), passwords, tables, columns };
+  return { users: await heldUsers(fresh), refused: await refusedRows(fresh), passwords, rows, tables, columns, filled };
 }
 
 module.exports = { problemsBetween, guard, unguard, keep, sinceKept, hasKept, dropKept, putBack, putBackLoad, refusedRows, noteRefused, forgetRefused, bring, heldUsers, notSame, held };

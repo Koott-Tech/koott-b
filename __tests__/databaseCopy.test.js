@@ -472,6 +472,21 @@ describe('later changes', () => {
     expect(newColumnProblems(names.filter((n) => n !== 'users.name'), defaults).join()).toMatch(/answers for users\.name/);
   });
 
+  it('every column of both structures reaches the old side by the return feed, or back.js held names it', () => {
+    const { namedAs, BY_ID } = require('../scripts/database-copy/backRules');
+    const theirs = Object.entries(PRODUCTION_COLUMNS).flatMap(([t, columns]) => columns.map((c) => `${t}.${c}`));
+    const nobody = (list) => list.filter((n) => namedAs(...n.split('.')) === null);
+    expect(nobody([...theirs, ...names])).toEqual([]);
+    expect(nobody([...names, 'clients.nickname'])).toEqual(['clients.nickname']);
+    // Only what production has is sent, and only what it lacks is named as ours.
+    expect(theirs.filter((n) => !['sent', 'password', 'table'].includes(namedAs(...n.split('.'))))).toEqual([]);
+    expect(names.filter((n) => ['sent', 'password', 'table'].includes(namedAs(...n.split('.'))))).toEqual([]);
+    expect(Object.keys(BY_ID).filter((n) => !names.includes(n))).toEqual([]);
+    // What the old system goes on doing although Koott stopped it here is named row by row.
+    expect(['psychologists.is_active', 'clients.reminder_whatsapp', 'clients.reminder_email'].map((n) => namedAs(...n.split('.')))).toEqual(['by id', 'by id', 'by id']);
+    expect(namedAs('payments', 'discount_amount')).toBe('not the default');
+  });
+
   it('fill-in fills exactly the columns that say so', () => {
     // These come from the saved live pages or from 0054's statement, not from one of the steps.
     const elsewhere = ['qualifications', 'slug', 'seo_title', 'seo_description', 'shown_on_site'].map((c) => `psychologists.${c}`);

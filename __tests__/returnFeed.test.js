@@ -256,6 +256,78 @@ it('before the opening the first copy does not go on over the content load, and 
   await expect(resume({ fresh: fresh(['event_pages'], true) })).rejects.toThrow('it went on');
 });
 
+describe('what refuses, and what is said, around a way back', () => {
+  const HERE = { KOOTT_ENV: 'local', OLD_DATABASE_URL: 'postgresql://a:made-up@127.0.0.1:5501/old', DATABASE_URL: 'postgresql://a:made-up@localhost:5502/koott', BACK_LOGIN_URL: 'postgresql://koott_back:made-up-made-up-1@localhost:5502/koott' };
+  const { gate } = require('../scripts/database-copy/writes');
+  const { remove } = require('../scripts/database-copy/start');
+  /** One database for both sides. is: { notes, opened, loaded, slot, closed, shut }; `did` gets what it was told to change. */
+  const answer = ({ notes = [], opened = false, loaded = [], closed = true, shut = true, slot = null, only = {} }, did) => async (sql) => {
+    const text = sql.text || sql;
+    const rows = (list) => ({ rows: list, rowCount: list.length });
+    if (/^\s*(insert|update|delete|create|drop|alter|do)\b/i.test(text)) { did.push(text.replace(/\s+/g, ' ')); return rows([]); }
+    if (/from production_upgrade\.copy_notes/.test(text)) return rows(notes.map((what) => ({ what, at: new Date(0), moment: 'x', details: {} })));
+    if (/to_regclass\('public\.old_system_handover'\)/.test(text)) return rows([{ yes: opened }]);
+    if (/from public\.old_system_handover/.test(text)) return rows(opened ? [{ moment: 'x' }] : []);
+    if (/to_regclass\('content_load/.test(text)) return rows([{ there: loaded.length > 0 }]);
+    if (/from content_load\.kept/.test(text)) return rows(loaded.map((t) => ({ t })));
+    if (/to_regclass\(\$1\)/.test(text)) return rows([{ yes: true }]);
+    if (/pg_trigger t join pg_class/.test(text)) return rows(TABLES.map((t) => ({ t, on: closed })));
+    if (/as inserted/.test(text)) return rows([{ slot, publication: 0, keep: '-1', inserted: '0/1', written: '0/1' }]);
+    if (/default_transaction_read_only/.test(text) && /as closed|closed/.test(text)) return rows([{ closed: shut, still: [] }]);
+    if (/pg_current_wal_lsn\(\)::text as now/.test(text)) return rows([{ now: '0/1' }]);
+    const at = /from (?:only )?public\."?([a-z_]+)"?/.exec(text)?.[1];
+    return rows(only[at] || []);
+  };
+  const ran = async (argv, is) => {
+    const [lines, did] = [[], []];
+    const Client = class { on() {} async connect() {} async end() {} constructor() { this.query = answer(is, did); } };
+    return { code: await back.run({ argv, env: HERE, out: (l) => lines.push(l), Client, waitMs: 0 }), text: lines.join('\n'), did };
+  };
+
+  it('mark refuses while the content load stands here, and changes nothing', async () => {
+    const r = await ran(['mark'], { notes: ['stopped', 'compared'], loaded: ['event_pages'] });
+    expect([r.code, r.did]).toEqual([1, []]);
+    expect(r.text).toMatch(/content load already stands in event_pages here.*new-load\.js undo/);
+    expect((await ran(['mark'], { notes: [], loaded: [] })).text).not.toMatch(/content load/);
+  });
+
+  it('only the end of a feed that was marked keeps this database for good', async () => {
+    const kept = (r) => r.did.some((t) => /^insert into production_upgrade\.copy_notes/.test(t));
+    const none = await ran(['end'], { opened: true });
+    expect([none.code, kept(none), /kept as it is/.test(none.text)]).toEqual([0, false, false]);
+    const real = await ran(['end', '--leave'], { opened: true, notes: ['back_marked', 'back_started'] });
+    expect([real.code, kept(real), /kept as it is/.test(real.text)]).toEqual([0, true, true]);
+    expect(kept(await ran(['end', '--leave'], { notes: ['back_marked'] }))).toBe(false);
+  });
+
+  it('end --leave compares every row also when the slot is lost', async () => {
+    expect((await ran(['end', '--leave'], { opened: true, notes: ['back_marked', 'back_started'], slot: { wal_status: 'lost' } })).text).toMatch(/Both sides are the same in everything the feed sends/);
+  });
+  it('a cut end is run again plainly: with the tables closed, every row tells', async () => {
+    expect((await ran(['end'], { opened: true, notes: ['back_marked', 'back_started'] })).code).toBe(0);
+    const open2 = await ran(['end'], { opened: true, closed: false, notes: ['back_marked', 'back_started'] });
+    expect([open2.code, open2.did]).toEqual([1, []]);
+    expect(open2.text).toMatch(/still take writes/);
+  });
+
+  it('after a way back the site opens again only while the old system is closed', async () => {
+    const did = [];
+    const side = (is) => ({ query: answer(is, did) });
+    const is = { opened: true, notes: ['returned'] };
+    expect((await gate(side(is))).on.length).toBe(TABLES.length);
+    await expect(open({ old: side({ shut: false }), fresh: side(is), feedMs: 0 })).rejects.toThrow(/A way back ended here, so that system may lead now/);
+    // With the old side closed, or gone for good, that is no reason any more.
+    for (const old of [side({ shut: true }), null]) await expect(open({ old, fresh: side(is), feedMs: 0 })).rejects.not.toThrow(/may lead now/);
+    await expect(open({ old: side({ shut: false }), fresh: side({ opened: true }), feedMs: 0 })).rejects.not.toThrow(/may lead now/);
+  });
+
+  it('remove asks for a word while the way back is short, and only then', async () => {
+    const asked = (is, argv = []) => remove({ old: { query: answer({}, []) }, fresh: { query: answer(is, []) }, argv, out: () => {} }).then(() => '', (e) => e.message);
+    expect(await asked({ notes: ['back_marked'] }, ['--leave=all'])).toMatch(/Nothing was removed.*copy\.js remove --leave=all --end-short-way-back/);
+    for (const [is, argv] of [[{ notes: ['back_marked'] }, ['--end-short-way-back']], [{ notes: [] }, ['--leave=all']], [{ notes: ['back_marked'], opened: true }, []]]) expect(await asked(is, argv)).not.toMatch(/--end-short-way-back/);
+  });
+});
+
 describe('a change of the new side, read from its slot', () => {
   const n = (size, value) => { const b = Buffer.alloc(size); if (size === 8) b.writeBigUInt64BE(BigInt(value)); else b.writeUIntBE(value, 0, size); return b; };
   const text = (s) => Buffer.from(`${s}\0`);

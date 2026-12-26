@@ -12,7 +12,7 @@
  *   production_upgrade.skipped_rows   the rows of a transaction that was passed over, and when each
  *                                     was repaired
  *
- *                                     `returned`: back.js end ran here after the site was opened. It stays for
+ *                                     `returned`: back.js end took a marked feed away here after the site was opened. It stays for
  *                                     good: copy.js start, resume and again refuse from then on
  *   production_upgrade.back_refused   and back_kept: the return feed's (backSides.js)
  *
@@ -68,4 +68,10 @@ async function keptAside(fresh) {
   return `PERSONAL DATA: the table production_upgrade.taken_out is still there, with ${n} whole row(s) of clients and others that were taken out of the new side. After the switch, once staff have looked at its rows and before the first client is deleted on the new system, somebody must drop it by hand: drop table if exists production_upgrade.taken_out;`;
 }
 
-module.exports = { keptAside, opening, noteOpening, forgetOpening, noteHeld, noted, note, forget, beginning, clock, skipped, unrepaired };
+/** The tables among these where what the content load wrote still stands (new-load.js; its undo empties the list). */
+async function loaded(fresh, tables) {
+  if (!(await fresh.query("select to_regclass('content_load.kept') is not null as there")).rows[0].there) return [];
+  return (await fresh.query('select distinct table_name as t from content_load.kept where table_name = any($1) order by 1', [tables])).rows.map((r) => r.t);
+}
+
+module.exports = { keptAside, loaded, opening, noteOpening, forgetOpening, noteHeld, noted, note, forget, beginning, clock, skipped, unrepaired };

@@ -41,7 +41,8 @@
  *   again        empties the copied tables of the new side and copies everything again
  *   remove       takes everything of the copy away, on both sides, and checks it
  *                (--old-side-only when the new database is gone). Refused while changes wait that
- *                never reached the new side, unless --leave=<how many>, or --leave=all, gives them up
+ *                never reached the new side, unless --leave=<how many>, or --leave=all, gives them up. When
+ *                back.js mark ran and the site is not open yet, it also asks for --end-short-way-back
  *   open         lets others write in the copied tables of the new side: at the switch, when the copy
  *                is stopped, everything is loaded and repaired, `compare` said match since, and the
  *                five rules are on (scripts/production-upgrade/rules.js --on). It names what is
@@ -81,7 +82,7 @@ const COMMANDS = {
   again: { after: 'back', needs: [...BOTH, 'COPY_LOGIN_URL'], flags: /^--(yes|old-system-leads-again)$/, run: (c) => require('./start').again(c) },
   stop: { needs: BOTH, run: (c) => require('./start').stop(c) },
   resume: { after: 'back', needs: BOTH, flags: /^--(yes|old-system-leads-again)$/, run: (c) => require('./start').resume(c) },
-  remove: { needs: BOTH, flags: /^--(old-side-only|leave=(\d+|all))$/, run: (c) => require('./start').remove(c) },
+  remove: { needs: BOTH, flags: /^--(old-side-only|end-short-way-back|leave=(\d+|all))$/, run: (c) => require('./start').remove(c) },
   skip: { after: 'never', needs: BOTH, flags: /^--(yes|by)=\S+$/, run: (c) => require('./repair').skip(c) },
   repair: { after: 'never', needs: BOTH, flags: /^--(yes|by=\S+)$/, words: 2, run: (c) => require('./repair').repair(c) },
   'take-out': { after: 'never', needs: BOTH, flags: /^--(yes|by=\S+)$/, words: 2, run: (c) => require('./repair').takeOut(c) },

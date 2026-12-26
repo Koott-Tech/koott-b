@@ -222,7 +222,13 @@ async function prove() {
     };
     const twoTables = async (c) => (await c.query("select (select md5(string_agg(to_jsonb(e)::text, '' order by id)) from public.event_pages e) as e, (select md5(string_agg(to_jsonb(p)::text, '' order by id)) from public.psychologists p) as p")).rows[0];
     const [oldBefore, freshBefore] = [await twoTables(old), await twoTables(fresh)];
+    await load();
+    await refused('mark is refused while the content load stands on the new side', ['mark'], /content load already stands in event_pages and psychologists here/);
+    check(!(await undoLoad()).problems.length && same(await twoTables(fresh), freshBefore), 'and its undo clears the way');
+    await mustForward('compare');
     show('mark:', (await must('mark')).text);
+    const short = await forward('remove', '--leave=all');
+    check(short.code === 1 && /remove --leave=all --end-short-way-back/.test(short.text) && (await things(old)).slots.length === 1, 'copy.js remove asks for a word while the first copy is the short way back', short.text);
     check((await must('mark')).text.includes('Marked already'), 'mark again changes nothing');
     await load();
     await refused('start is refused until the old side\'s admin allows a subscription', ['start'], /grant pg_create_subscription/);
@@ -271,7 +277,14 @@ async function prove() {
     check(gone.code === 1 && /^LOST/m.test(gone.text), 'a feed whose changes are gone says LOST', gone.text);
     await refused('start is then refused: the old side would miss something', ['start'], /no longer has the changes since the mark/);
     await refused('mark does not paper over it', ['mark'], /The old side would miss some/);
-    await must('end', '--leave');
+    await loop('Lost');
+    await refused('nor does end, which names the row the old side misses', ['end'], new RegExp(`would leave 1 row.*clients ${idOf('clients', 12)}`));
+    const given = await must('end', '--leave');
+    check(given.text.includes(`clients, differs: ${idOf('clients', 12)}`), 'end --leave names every row the old side misses, also when the slot is lost', given.text);
+    await mustForward('resume');
+    await healthy();
+    await mustForward('repair', 'clients', idOf('clients', 12)); // as the old side has it, with its moment of change
+    await mustForward('stop');
 
     // ── The switch ────────────────────────────────────────────────────────────────────────────
     await mustForward('compare');
@@ -394,6 +407,20 @@ async function prove() {
     const prices = (await must('held')).text;
     check(['15', '30'].every((m) => new RegExp(`ONLY HERE {2}psychologists\\.psychiatrist_${m}min_price: in \\d+ row`).test(prices)), 'held names the two price columns the old side does not have', prices);
 
+    // What only the new side knows and the old system would do otherwise.
+    const [off, quiet_, cheaper] = [idOf('psychologists', 5), idOf('clients', 5), idOf('payments', 5)];
+    await fresh.query('update public.psychologists set is_active = false where id = $1', [off]);
+    await fresh.query('update public.clients set reminder_whatsapp = false, reminder_email = false where id = $1', [quiet_]);
+    await fresh.query('update public.payments set discount_amount = 200 where id = $1', [cheaper]);
+    const only = (await must('held')).text;
+    check(new RegExp(`LOOK AT {4}psychologists ${off}: this therapist is switched off here.*psychologists\\.is_active`).test(only), 'held names a therapist who is switched off here', only);
+    check(['whatsapp', 'email'].every((c) => new RegExp(`LOOK AT {4}clients ${quiet_}: .*reminder_${c}`).test(only)) && /ONLY HERE {2}payments\.discount_amount: in 1 row/.test(only), 'and who wants no reminders, and that there are discounts', only);
+    check(new RegExp(`LOOK AT {4}payments ${idOf('payments', 700013)}: the Razorpay number is not in`).test(only) && !only.includes(`payments ${idOf('payments', 700012)}`), 'and the one payment whose Razorpay number the old side lacks', only);
+    const { namedAs } = require('../../scripts/database-copy/backRules');
+    const columns = await q("select c.relname::text as t, a.attname::text as c from pg_class c join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped where c.relnamespace = 'public'::regnamespace and c.relkind = 'r'");
+    const unsaid = columns.filter((x) => !namedAs(x.t, x.c));
+    check(columns.length > 500 && !unsaid.length, `each of the ${columns.length} columns of the new database is sent, or has a way in which held names it`, unsaid);
+
     // Passwords.
     for (const [t, id] of [['users', knownUser], ['psychologists', knownTherapist]]) {
       const { rows: [r] } = await fresh.query('select public.close_known_password($1, $2, $3, $4, now()) as closed', [t, id, weak, closedHash()]);
@@ -478,6 +505,7 @@ async function prove() {
     const heldNow = await must('held');
     show('held:', heldNow.text);
     check(heldNow.text.includes(`users ${ops}`) && heldNow.text.includes(`users ${marketing}`) && heldNow.text.includes(`PASSWORD   users ${knownUser}`) && /the earlier one still opens the old system/.test(heldNow.text), 'held names the accounts and passwords the old side does not have', heldNow.text);
+    check(heldNow.text.includes(`LOOK AT    clients ${idOf('clients', 5)}`) && !heldNow.text.includes(`LOOK AT    clients ${client}`), 'who was deleted here is not named among those who want no reminders', heldNow.text);
     koott.end();
     // Staff changed a therapist the load had written in, and one the load had not.
     await fresh.query("update public.psychologists set description = 'Staff text', updated_at = now() where id = $1", [idOf('psychologists', 2)]);
@@ -523,6 +551,8 @@ async function prove() {
     check(!(await oq("select 1 from public.event_pages where slug = 'loaded-page'")).length && !(await oq("select 1 from public.event_pages where title = 'Loaded title'")).length, 'the load\'s page is gone there, and its title too');
     await oldWrites(true);
     await more(old, 'users', 900002, 900002);
+    const twice = await forward('open');
+    check(twice.code === 1 && /A way back ended here, so that system may lead now/.test(twice.text), 'and copy.js open is refused there while the old system takes writes', twice.text);
     check(same(await whole(), keptWhole) && (await forward('again', '--old-system-leads-again', '--yes')).code === 1, 'the old system writes again, and the new database stays as it is, also without the first copy');
 
     // ── What was printed and logged ───────────────────────────────────────────────────────────

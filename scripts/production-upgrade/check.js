@@ -21,6 +21,8 @@
  * column's own sort order, whether a link was checked against the rows already there, and names of
  * rules and indexes (facts.js).
  *
+ * Not while the return feed exists (scripts/database-copy/back.js mark to end): its own triggers would be named.
+ *
  * It reads structures only, never a row. Exit code: 0 all answered and true, 1 something is not.
  *
  * What fails, whatever answers.js says:

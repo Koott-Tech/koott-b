@@ -18,6 +18,8 @@
  *                       the same type on both sides; a date is a date on both
  *   GUARD, UNGUARD      what the new database itself does while the feed exists: it refuses what the old
  *                       side could not follow, and writes a Razorpay number where the old side looks for it
+ *   namedAs()           how `held` names a column that is not sent. null is a fault: returnFeed.test.js asks it
+ *                       for every column of both structures
  *   meant()             which differences are no fault
  *   and always          one transaction of the new side is one of the old, in the same order; links
  *                       and triggers of the old side are not set off; every row the feed writes there
@@ -29,6 +31,7 @@
 const { TABLES, PRODUCTION_COLUMNS, Say, q, literal, keyColumn } = require('./sides');
 const { TIME_COLUMNS } = require('../production-upgrade/times');
 const { factsOf, NONE } = require('../production-upgrade/facts');
+const { NEW_COLUMNS } = require('../production-upgrade/newColumns');
 
 /** The roles production's users_role_check allows. between() compares them with the rule itself. */
 const ROLES = Object.freeze(['superadmin', 'admin', 'finance', 'psychologist', 'client', 'event_organizer']);
@@ -44,6 +47,31 @@ const IDENTITY_INDEX = 'koott_back_identity';
 const ROLE_REFUSED = 'KB023';
 /** The tables the content load writes and the old side has (new-load.js, SHARED). */
 const KEPT = Object.freeze(['event_pages', 'psychologists']);
+
+/**
+ * Columns only the new side has, where a value means that the old system does something Koott stopped here, or
+ * lacks something staff need: these rows are named one by one. `when` is SQL, asked on the new side.
+ */
+const BY_ID = Object.freeze({
+  'psychologists.is_active': { when: 'is_active is false', why: 'this therapist is switched off here, and the old system has no such mark: a password that opens it still does. ANSWERS.md, 21' },
+  'clients.reminder_whatsapp': { when: 'reminder_whatsapp is false and erased_at is null', why: 'wants no reminders by WhatsApp. The old system reminds everybody' },
+  'clients.reminder_email': { when: 'reminder_email is false and erased_at is null', why: 'wants no reminders by email. The old system reminds everybody' },
+  'payments.razorpay_payment_id': { when: 'razorpay_payment_id is not null and provider_payment_id is distinct from razorpay_payment_id', why: 'the Razorpay number is not in provider_payment_id, because something else stands there. A refund needs it' },
+});
+/**
+ * How a column of the new side is answered for: 'sent'; 'password' (held names each row that differs); 'table' (the
+ * old system has none, or keeps its own: held counts its rows); and for one only the new side has: 'by id' (BY_ID),
+ * 'filled' (worked out from the old row at first), 'any value' or 'not the default' (held counts such rows).
+ * null: nobody has said, so check.js fails, and held counts its values.
+ */
+function namedAs(table, column) {
+  if (!TABLES.includes(table)) return 'table';
+  if (SENT[table].includes(column)) return 'sent';
+  if ((NOT_SENT[table] || []).includes(column)) return 'password';
+  const name = `${table}.${column}`;
+  if (Object.hasOwn(BY_ID, name)) return 'by id';
+  return { empty: 'any value', 'default fits': 'not the default', filled: 'filled' }[Object.hasOwn(NEW_COLUMNS, name) && NEW_COLUMNS[name].answer] || null;
+}
 
 /** Why the old side does not get this row at all, or null. */
 function heldBack(table, row) {
@@ -179,4 +207,4 @@ function meant({ found, users }) {
   return found.only || columns.length ? { ...found, columns } : null;
 }
 
-module.exports = { ROLES, KNOWN, SENT, NOT_SENT, SENT_ROWS, IDENTITY, ROLE_REFUSED, KEPT, GUARD, UNGUARD, heldBack, asOld, razorpayNumber, goes, between, meant };
+module.exports = { ROLES, KNOWN, SENT, NOT_SENT, SENT_ROWS, IDENTITY, ROLE_REFUSED, KEPT, GUARD, UNGUARD, BY_ID, namedAs, heldBack, asOld, razorpayNumber, goes, between, meant };

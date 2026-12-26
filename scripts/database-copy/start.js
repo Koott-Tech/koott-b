@@ -17,7 +17,7 @@ const { NAME, BACK, TABLES, PRODUCTION_COLUMNS, Say, q, literal, pause, login, c
 const { appliedTo } = require('./stuck');
 const { readOld, readNew } = require('./state');
 const { close, gate, inOne } = require('./writes');
-const { noted, note, forget, opening, forgetOpening, keptAside } = require('./notes');
+const { noted, note, forget, opening, forgetOpening, keptAside, loaded } = require('./notes');
 const { notArrived, listed } = require('./waiting');
 const { isUpgraded } = require('../production-upgrade/command');
 const { scramVerifier } = require('../bootstrap-database');
@@ -249,9 +249,8 @@ async function oldLeads({ fresh, out }) {
 /** Before the opening: what the content load wrote in the old side's own tables would be overwritten in part by the copy. */
 async function noLoad(fresh) {
   if (await opening(fresh)) return;
-  const { rows: [{ there }] } = await fresh.query("select to_regclass('content_load.kept') is not null as there");
-  const { rows } = there ? await fresh.query('select distinct table_name as t from content_load.kept where table_name = any($1) order by 1', [TABLES]) : { rows: [] };
-  if (rows.length) throw new Say(`the content load still stands in ${rows.map((r) => r.t).join(' and ')} here, so the copy does not go on. Nothing was changed. First: node scripts/wix-backup/new-load.js undo. If that stops: this database is not used any more, copy.js remove --leave=all, and another try begins with a freshly made one. ANSWERS.md, 18`);
+  const stands = await loaded(fresh, TABLES);
+  if (stands.length) throw new Say(`the content load still stands in ${stands.join(' and ')} here, so the copy does not go on. Nothing was changed. First: node scripts/wix-backup/new-load.js undo. If that stops: this database is not used any more, copy.js remove --leave=all, and another try begins with a freshly made one. ANSWERS.md, 18`);
 }
 
 async function resume({ old, fresh, out }) {
@@ -333,11 +332,18 @@ async function nothingLost({ old, fresh, argv, out }, there) {
   }
 }
 
+/** The word for remove while going back is still short. */
+const END = '--end-short-way-back';
+
 /** `fresh` may be null, with --old-side-only: when the new database is gone for good. */
 async function remove(ctx) {
-  const { old, fresh, out } = ctx;
+  const { old, fresh, argv, out } = ctx;
   await old.query('set default_transaction_read_only = off'); // of this session: the old side may be closed by now
   const there = fresh ? await readNew(fresh) : null;
+  // Until the opening the way back is short: the first copy goes on. Without it everything is loaded again.
+  if (fresh && !argv.includes(END) && (await noted(fresh)).back_marked && !(await opening(fresh))) {
+    throw new Say(`the site was not opened yet, and a return feed is marked. Going back is short now only because this copy can go on (copy.js resume). Without it the new side has to be loaded anew. Nothing was removed. To go back: ANSWERS.md, 18. Only if the copy shall go all the same: copy.js remove ${[...argv.filter((a) => a.startsWith('--leave=')), END].join(' ')}`);
+  }
   await nothingLost(ctx, there);
   if (fresh) await dropSubscription(fresh);
   await dropSlots(old, there?.oid);

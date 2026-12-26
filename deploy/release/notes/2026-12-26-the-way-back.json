@@ -1,6 +1,6 @@
 {
   "story": "The way back: what the new database takes also reaches the old one (2.3, part B)",
-  "why": "After the switch Koott can go back without losing a booking. The scripts work for databases on a Mac only; the hosted sender follows in 10.1 with the same rules. In this image only three things change: copy.js open refuses while a marked return feed does not run, and says NO WAY BACK when none was marked; copy.js start and resume leave out what a return feed brought, so nothing goes round; and an account the old system knows keeps a role it knows while a feed is there.",
+  "why": "After the switch Koott can go back without losing a booking. The scripts work for databases on a Mac only; the hosted sender follows in 10.1 with the same rules. In this image only four things change: copy.js open refuses while a marked return feed does not run, and after a way back while the old system takes writes, and says NO WAY BACK when none was marked; copy.js start and resume leave out what a return feed brought, so nothing goes round; copy.js remove asks for a word before the opening while a feed is marked; and an account the old system knows keeps a role it knows while a feed is there.",
   "swap": "may run side by side",
   "backIsSafe": true,
   "before": [],

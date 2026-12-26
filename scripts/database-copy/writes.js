@@ -135,6 +135,11 @@ async function open({ old, fresh, feedMs }) {
     // nor the old side says anything about these rows any more. They go back to it as they are.
     const before = await opening(fresh);
     let missing = before ? await rulesOff(fresh) : await notReady(fresh);
+    // After a way back the old system may lead, and then two systems would take bookings.
+    if (before && old && (await noted(fresh)).returned) {
+      const writes = await require('./waiting').takesWrites(old);
+      if (writes) missing.push(`${writes}. A way back ended here, so that system may lead now, and what it took since is not here. ANSWERS.md, 18`);
+    }
     if (!before && !missing.length && old) missing = await cameSince({ old, fresh });
     // No booking before the way back carries it. Later the feed may stand still for a while: its slot keeps all.
     const back = await wayBack(fresh, before ? 0 : feedMs);
