@@ -12,7 +12,7 @@ exports.make = () => {
   const of = (n) => { if (!got.has(n)) got.set(n, { events: [], mails: [], whatsapps: [] }); return got.get(n); };
   const numberIn = (text) => Number(/Meera(\d+)x/.exec(text)?.[1] || 0);
   const calendars = new Map(); // `account|id` -> event
-  const outside = { slowMs: 0, onGot: null, refuse: null, made: 0, orders: new Map(), payments: new Map(), asked: [], razorpaySilent: false }; // onGot(kind, number, how many of that kind) => true: no answer
+  const outside = { slowMs: 0, onGot: null, refuse: null, made: 0, orders: new Map(), payments: new Map(), asked: [], razorpaySilent: false, razorpayMs: 0 }; // onGot(kind, number, how many of that kind) => true: no answer
   async function took(kind, n) {
     const list = of(n)[kind];
     if (outside.onGot?.(kind, n, list.length)) return true;
@@ -37,6 +37,7 @@ exports.make = () => {
       outside.asked.push(what);
       if (what === 'made') outside.orders.set(b.id, b);
       if (what !== 'made' && outside.razorpaySilent) return; // the connection stays open
+      if (what !== 'made') await sleep(outside.razorpayMs);
       if (what === 'all') { say(200, { items: [...outside.payments.values()].filter((p) => p.created_at >= b.from && p.created_at <= b.to).slice(b.skip, b.skip + b.count) }); return; }
       if (what === 'refund') { say(200, { id: `rfnd_${b.id.slice(4)}`, amount: b.amount, status: 'processed' }); return; }
       const found = what === 'made' ? b : what === 'payment' ? outside.payments.get(b.id) || null : outside.orders.get(b.id);

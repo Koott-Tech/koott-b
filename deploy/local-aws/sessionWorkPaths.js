@@ -6,6 +6,11 @@
  *   node deploy/local-aws/sessionWorkPaths.js [path|...]    all, or the paths named: about three minutes each
  *   CODE=<folder> node ... "time[|path|...]"                  only how long the answers take, of the koott-b there.
  *                                                           `site`: a booking on the site as it mostly goes
+ *   BEFORE=<folder> RAZORPAY=<ms>|never node ... "time|path"  the same of two koott-b's, in turn on one database:
+ *                                                           red when the middle answer is over 50 ms later than
+ *                                                           that folder's (criterion 8). RAZORPAY: how long it
+ *                                                           takes to say what was paid; 0 when not given.
+ *                                                           Also `held`, `poll`, `assessment`, `plan`: see TIMED
  *
  * koott-b's own controllers run in programs of their own, on a real Postgres. Every row begins with
  * POST /api/payment/create-order's own function. The program is killed before and after each request to
@@ -55,6 +60,8 @@ if (process.argv[2] === 'koott-b') {
     browser: at('controllers/paymentController').handlePaymentSuccess,
     next: at('controllers/clientController').bookRemainingSession,
     move: at('controllers/clientController').rescheduleSession,
+    poll: at('controllers/paymentStatusController').getBookingStatusByOrderId,
+    reserve: at('controllers/assessmentBookingController').reserveAssessmentSlot,
     staffNext: at('controllers/adminController').bookPackageNextSession,
     staffMove: at('controllers/adminController').updateSession,
   };
@@ -100,8 +107,8 @@ async function until(fn, what, seconds = 60) {
 const running = new Set();
 const logs = [];
 let settings;
-async function koott() {
-  const child = fork(__filename, ['koott-b'], { cwd: CODE, silent: true, execArgv: ['-r', path.join(__dirname, '../../__tests__/support/noDotenv.cjs')], env: settings });
+async function koott(code = CODE) {
+  const child = fork(__filename, ['koott-b'], { cwd: code, silent: true, execArgv: ['-r', path.join(__dirname, '../../__tests__/support/noDotenv.cjs')], env: { ...settings, CODE: code } });
   running.add(child);
   let said = '';
   [child.stdout, child.stderr].forEach((s) => s.on('data', (d) => { said = (said + d).slice(-4000); logs.push(String(d)); if (logs.length > 400) logs.shift(); }));
@@ -135,7 +142,7 @@ async function prove(db, only) {
   const good = (r, what) => { if (!r || r.threw || r.ended || r.status >= 300 || r.body?.success === false || r.success === false) throw new Error(`${what}: ${JSON.stringify(r).slice(0, 500)}`); return r; };
 
   /** Somebody with a therapist of their own (every other one has Google), and an order of the site. */
-  async function order(p, { pack = false } = {}) {
+  async function order(p, { pack = false, kind = null } = {}) {
     last += 1;
     const n = last;
     const google = n % 2 ? { access_token: 'own-google', refresh_token: 'r', expiry_date: Date.now() + 864e5 } : null;
@@ -148,14 +155,22 @@ async function prove(db, only) {
     const user = await add('users', { email: `client${n}@example.test`, role: 'client' });
     const client = await add('clients', { user_id: user.id, first_name: `Meera${n}x`, last_name: 'Test', phone_number: `+9190001${String(n).padStart(5, '0')}` });
     const packageId = pack ? (await add('packages', { psychologist_id: t.id, name: 'Three', package_type: 'package_3', session_count: 3, price: 3900 })).id : 'individual';
-    const amount = pack ? 3900 : 1500;
+    const amount = { plan: 5200, assessment: 5000 }[kind] || (pack ? 3900 : 1500);
     const c = { n, therapist: t.id, client: client.id, package: packageId, user: { id: user.id, role: 'client', client_id: client.id, email: user.email } };
+    let more = {};
+    if (kind === 'plan') more = { planSlug: (await add('plans', { slug: `four-${n}`, name: 'Four sessions', kind: 'package', price: amount, session_count: 4, validity_days: 60, status: 'on_sale', therapist_types: ['counselling'] })).slug };
+    if (kind === 'assessment') {
+      const { id } = await add('assessments', { slug: `test-${n}`, status: 'published', hero_title: 'An assessment', assessment_price: amount });
+      const place = good(await p.do('reserve', { user: c.user, body: { assessment_id: id, psychologist_id: t.id, scheduled_date: DAY, scheduled_time: '11:00:00' } }), 'reserve-slot');
+      more = { packageId: null, sessionType: 'Assessment Session', assessmentType: 'assessment', assessmentSessionId: place.body.data.assessmentSessionId };
+    }
     const made = good(await p.do('order', { user: c.user, body: {
       psychologistId: t.id, scheduledDate: DAY, scheduledTime: '11:00:00', clientName: client.first_name, clientEmail: user.email, clientPhone: client.phone_number, clientTimeZone: 'Asia/Kolkata',
-      packageId, sessionType: pack ? 'Package Session' : 'Individual Session', amount,
+      packageId, sessionType: pack ? 'Package Session' : 'Individual Session', amount, ...more,
     } }), 'create-order');
     c.order = made.body.data.orderId;
     c.paid = { id: `pay_${crypto.randomBytes(7).toString('hex')}`, order_id: c.order, amount: amount * 100, currency: 'INR', status: 'captured', method: 'upi', fee: 3540, created_at: Math.floor(Date.now() / 1000) };
+    outside.payments.set(c.paid.id, c.paid);
     return c;
   }
   const browserCall = (c) => ({ body: { razorpay_order_id: c.order, razorpay_payment_id: c.paid.id, razorpay_signature: crypto.createHmac('sha256', SECRET).update(`${c.order}|${c.paid.id}`).digest('hex') } });
@@ -219,22 +234,51 @@ async function prove(db, only) {
 
   // ── How long the answer takes, with everything outside slow (criterion 8) ─────────────────────
   if (only.includes('time')) {
-    const out = {};
+    const { BEFORE, RAZORPAY = '0' } = process.env;
+    if (RAZORPAY !== 'never' && !(Number(RAZORPAY) >= 0)) throw new Error('RAZORPAY: a number of milliseconds, or never');
+    const browser = (p, c) => p.do('browser', browserCall(c));
+    const bought = (kind) => ({ begin: (p) => order(p, { kind }), act: browser });
+    const TIMED = {
+      site: { begin: (p) => order(p), act: browser },
+      ...PATHS,
+      held: { begin: (p) => order(p), act: PATHS.notice.act }, // Razorpay's notice, with a held time
+      poll: { // the page after paying asks how it stands, and neither the browser's call nor the notice arrived
+        // Not with RAZORPAY=never: only the real library gives this question up, after 30 seconds
+        begin: async (p) => { const c = await order(p); await q("update payments set created_at = created_at - interval '1 minute' where razorpay_order_id = $1", [c.order]); return c; },
+        act: (p, c) => p.do('poll', { params: { orderId: c.order } }),
+      },
+      // Its answer has always waited for Google and the emails: only Razorpay is slow here, else that hides all
+      assessment: { ...bought('assessment'), slowMs: 0 },
+      plan: bought('plan'),
+    };
     const named = only.filter((n) => n !== 'time');
-    const site = { ...PATHS.browser, act: (p, c) => p.do('browser', browserCall(c)) };
-    for (const [name, way] of Object.entries({ site, ...PATHS }).filter(([n]) => !named.length || named.includes(n))) {
-      const all = [];
-      outside.slowMs = 0;
+    for (const [name, way] of Object.entries(TIMED).filter(([n]) => !named.length || named.includes(n))) {
+      Object.assign(outside, { slowMs: 0, razorpayMs: 0, razorpaySilent: false });
+      const sides = { ...(BEFORE && { before: path.resolve(BEFORE) }), after: CODE };
       const some = [];
-      for (let i = 0; i < 50; i += 1) some.push(await way.begin(a));
-      outside.slowMs = 3000;
-      for (const c of some) { const r = good(await way.act(a, c), name); all.push(r.ms); }
-      all.sort((x, y) => x - y);
-      out[name] = { half: all[25], most: all[47] };
-      // The queue of this program is not waited for: a new one takes the next path
-      a.kill(); Object.assign(a, await koott());
+      // Made ready by the koott-b of this folder, whichever is measured
+      const ready = await koott(path.join(__dirname, '..', '..'));
+      for (let i = 0; i < 50 * Object.keys(sides).length; i += 1) some.push(await way.begin(ready));
+      ready.kill();
+      Object.assign(outside, { slowMs: way.slowMs ?? 3000, razorpayMs: Number(RAZORPAY) || 0, razorpaySilent: RAZORPAY === 'never' });
+      const programs = {};
+      for (const [side, code] of Object.entries(sides)) programs[side] = await koott(code);
+      const took = Object.fromEntries(Object.keys(sides).map((side) => [side, []]));
+      const orders = some.map((c) => c.order);
+      while (some.length) {
+        for (const side of Object.keys(sides)) {
+          const r = good(await way.act(programs[side], some.shift()), `${name} ${side}`);
+          took[side].push(r.ms);
+        }
+      }
+      // Each was really booked: the page's question (`poll`) is answered with what was read before
+      await until(async () => (await q("select 1 from payments where razorpay_order_id = any($1) and status = 'success'", [orders])).length === orders.length, `${name}: every order booked`, 10);
+      // The queues of these programs are not waited for: new ones take the next path
+      Object.values(programs).forEach((p) => p.kill());
+      const out = Object.fromEntries(Object.entries(took).map(([side, all]) => { all.sort((x, y) => x - y); return [side, { half: all[25], most: all[47] }]; }));
+      console.log(`times ${JSON.stringify({ path: name, razorpay: RAZORPAY, ...out, load: Number(require('os').loadavg()[0].toFixed(1)) })}`);
+      if (BEFORE) check(out.after.half - out.before.half <= 50, `${name}, Razorpay ${RAZORPAY}: the middle answer is at most 50 ms later than before`, out);
     }
-    console.log(`times ${JSON.stringify(out)}`);
     return;
   }
 
