@@ -167,4 +167,4 @@ async function supabaseStructure(connectionString, open) {
   await c.query('commit');
 }
 
-module.exports = { start, remove, until, sleep, LABEL, REST };
+module.exports = { start, remove, until, sleep, LABEL, IMAGE, SUPABASE, REST };

@@ -79,6 +79,7 @@ const LEFT_OUT = {
     'scripts/check-migrations.js', 'scripts/check-production-commits.js', 'scripts/check-staff-list-gone.js', 'scripts/check-staff-list-saved.js',
     'scripts/env-example.js', 'scripts/test-as-github.js', 'scripts/image-check/', 'scripts/staff-list/', 'scripts/beta/settings.js', 'scripts/beta/mark.js',
   ],
+  'asks a hosted test database one question, from a Mac, before the switch (2.3, 10.1)': ['scripts/database-copy/tryRights.js'],
   'proofs with containers and made-up rows': ['scripts/finance-check/'],
   'the return feed in the form for databases on this Mac only; the hosted sender (10.1) moves them into the image (2.3)': [
     ...['back.js', 'backFeed.js', 'backRights.js', 'backRules.js', 'backSides.js', 'backSlot.js', 'backWay.js'].map((f) => `scripts/database-copy/${f}`),
