@@ -153,6 +153,7 @@ it('list asks AWS nothing, and without names in the set-up it stops', async () =
   expect([r.code, a.calls]).toEqual([0, []]);
   expect(r.text).toMatch(/\/koott\/staging\/front\/SITE_PASSWORD +made, secret/);
   expect(r.text).toContain('NEXT_PUBLIC_DEMO_MEDIA=false');
+  expect(r.text).toMatch(/NEXT_PUBLIC_ENABLE_DEV_PAGES=google-sign-in$/m); // 'true' would open every test page
   expect(await a.go(['write'], { infra: { ...infra, siteNames: [] } })).toEqual({ code: 1, text: expect.stringMatching(/does not name the site/) });
   expect(a.puts()).toEqual([]);
 });

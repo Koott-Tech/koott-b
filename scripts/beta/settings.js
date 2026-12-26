@@ -71,6 +71,7 @@ function addressesOf(infra) {
 const forGitHub = (a) => ({
   NEXT_PUBLIC_API_URL: `${a.api}/api`, NEXT_PUBLIC_SITE_URL: a.site, NEXT_PUBLIC_APP_URL: a.site,
   NEXT_PUBLIC_ALLOW_INDEXING: 'false', NEXT_PUBLIC_GOOGLE_SIGN_IN: 'direct', NEXT_PUBLIC_ERROR_TRACKING: 'on',
+  NEXT_PUBLIC_ENABLE_DEV_PAGES: 'google-sign-in', // opens the test page of Google sign-in and no other; koott-f refuses any value for production
   // Its default puts made-up stories and videos on real therapists' pages.
   NEXT_PUBLIC_DEMO_MEDIA: 'false', NEXT_PUBLIC_FREE_ASSESSMENT_PSYCHOLOGIST_EMAIL: 'assessment@koott.invalid',
 });
