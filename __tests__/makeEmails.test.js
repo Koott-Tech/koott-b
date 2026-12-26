@@ -81,7 +81,7 @@ describe('the command', () => {
 
   /** Runs node with a login for the stand-in; nothing else of this process's settings goes along. */
   const node = (args, env = {}) => new Promise((resolve) => {
-    const child = spawn(process.execPath, args, {
+    const child = spawn(process.execPath, ['-r', path.join(__dirname, 'support', 'noDotenv.cjs'), ...args], { // the developer's .env counts for nothing here
       cwd: ROOT,
       env: {
         PATH: process.env.PATH, KOOTT_ENV: 'local', EMAIL_USER: 'mailer@koott.test', EMAIL_PASSWORD: 'test-only', SMTP_HOST: '127.0.0.1', SMTP_PORT: String(server.port),
