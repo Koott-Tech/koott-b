@@ -6,10 +6,11 @@
  *   psychiatry_30             one 30-min consultation   = psychiatrist_30min_price
  *   psychiatry_15_package_N   N × 15-min consultations  (priced by admin)
  *
- * Saving writes the two price columns, upserts those rows by package_type and
+ * Admin's save writes the two price columns, upserts those rows by package_type and
  * switches the psychiatrist's other packages (old therapy individual / couple /
  * package_N rows, dropped bundles) to is_active = false. Nothing is deleted:
- * clients who already bought a package keep it.
+ * clients who already bought a package keep it. What HR or Operations enter is a suggestion that Admin
+ * approves (utils/priceSuggestions.js); the approval writes the same rows, in the database (0096).
  */
 
 const { supabaseAdmin } = require('../config/supabase');
@@ -84,15 +85,60 @@ function normalizePricing(input = {}) {
   return { value: { price15, price30, bundles } };
 }
 
-async function savePsychiatryPricing(psychologistId, input) {
-  const { value, error: invalid } = normalizePricing(input);
-  if (invalid) return { success: false, status: 400, message: invalid };
-
-  const psych = await loadPsychiatrist(psychologistId);
+const whyNot = (psych) => {
   if (!psych) return { success: false, status: 404, message: 'Psychologist not found' };
   if (!isPsychiatristDesignation(psych.designation)) {
     return { success: false, status: 400, message: 'Psychiatry pricing is only for doctors with a Psychiatrist designation' };
   }
+  return null;
+};
+
+/** The plans that these prices make: one row of `packages` for each. */
+const psychiatryRows = (value) => [
+  {
+    package_type: 'psychiatry_15', session_count: 1, price: value.price15,
+    name: '15-min consultation', description: 'One 15-minute psychiatry consultation',
+  },
+  {
+    package_type: 'psychiatry_30', session_count: 1, price: value.price30,
+    name: '30-min consultation', description: 'One 30-minute psychiatry consultation',
+  },
+  ...value.bundles.map((b) => ({
+    package_type: `psychiatry_15_package_${b.sessions}`, session_count: b.sessions, price: b.price,
+    name: `${b.sessions} × 15-min consultations`, description: `${b.sessions} psychiatry consultations of 15 minutes`,
+  })),
+];
+
+/**
+ * The same from HR or Operations: kept as a suggestion until Admin approves it (story 5.3), after the same
+ * checks. `user`: who suggests.
+ */
+async function suggestPsychiatryPricing(psychologistId, input, user) {
+  const suggestions = require('./priceSuggestions');
+  const sent = (Array.isArray(input?.bundles) ? input.bundles : []).filter(Boolean);
+  const tooLarge = suggestions.tooLarge({ prices: [input?.price15, input?.price30, ...sent.map((b) => b.price)], sessions: [] }); // sessions: 2 to 30, below
+  if (tooLarge) return { success: false, ...tooLarge };
+  const { value, error: invalid } = normalizePricing(input);
+  if (invalid) return { success: false, status: 400, message: invalid };
+  const refused = whyNot(await loadPsychiatrist(psychologistId));
+  if (refused) return refused;
+  const pricing = await getPsychiatryPricing(psychologistId); // the ones that count: they stay
+  const kept = await suggestions.suggest(psychologistId, user, [suggestions.psychiatryItem(value, psychiatryRows(value))]);
+  if (kept.refused) return { success: false, ...kept.refused };
+  return {
+    success: true,
+    message: suggestions.sentence(kept) || 'These prices count already. Nothing was changed.',
+    pricing,
+    ...(kept.suggestions.length && { price_suggestions: kept.suggestions }),
+  };
+}
+
+async function savePsychiatryPricing(psychologistId, input) {
+  const { value, error: invalid } = normalizePricing(input);
+  if (invalid) return { success: false, status: 400, message: invalid };
+
+  const refused = whyNot(await loadPsychiatrist(psychologistId));
+  if (refused) return refused;
 
   const stamp = new Date().toISOString();
   const { error: priceErr } = await supabaseAdmin
@@ -101,20 +147,7 @@ async function savePsychiatryPricing(psychologistId, input) {
     .eq('id', psychologistId);
   if (priceErr) throw priceErr;
 
-  const desired = [
-    {
-      package_type: 'psychiatry_15', session_count: 1, price: value.price15,
-      name: '15-min consultation', description: 'One 15-minute psychiatry consultation',
-    },
-    {
-      package_type: 'psychiatry_30', session_count: 1, price: value.price30,
-      name: '30-min consultation', description: 'One 30-minute psychiatry consultation',
-    },
-    ...value.bundles.map((b) => ({
-      package_type: `psychiatry_15_package_${b.sessions}`, session_count: b.sessions, price: b.price,
-      name: `${b.sessions} × 15-min consultations`, description: `${b.sessions} psychiatry consultations of 15 minutes`,
-    })),
-  ];
+  const desired = psychiatryRows(value);
 
   const { data: rows, error: rowsErr } = await supabaseAdmin
     .from('packages')
@@ -158,4 +191,4 @@ async function savePsychiatryPricing(psychologistId, input) {
   };
 }
 
-module.exports = { getPsychiatryPricing, savePsychiatryPricing, normalizePricing, isPsychiatryType, isPsychiatristDesignation };
+module.exports = { getPsychiatryPricing, savePsychiatryPricing, suggestPsychiatryPricing, normalizePricing, isPsychiatryType, isPsychiatristDesignation };

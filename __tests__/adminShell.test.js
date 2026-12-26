@@ -15,7 +15,7 @@ const chain = (table) => {
     return { data: null, error: null, count: null, ...(out || {}) };
   };
   const q = {};
-  ['select', 'eq', 'neq', 'is', 'in', 'not', 'or', 'ilike', 'gte', 'lte', 'lt', 'order', 'limit', 'upsert'].forEach((m) => {
+  ['select', 'eq', 'neq', 'is', 'in', 'not', 'or', 'ilike', 'gte', 'lte', 'lt', 'order', 'limit', 'range', 'upsert'].forEach((m) => {
     q[m] = (...args) => { rec.calls.push([m, ...args]); return q; };
   });
   q.then = (resolve, reject) => Promise.resolve(answer()).then(resolve, reject);

@@ -15,6 +15,7 @@
 const { supabaseAdmin } = require('../config/supabase');
 const { personOf } = require('../utils/staffRoles');
 const { teamIdsOf, isMissingTable } = require('../utils/people');
+const { fetchAll, fetchAllByIds } = require('../utils/fetchAll');
 const { getClientDisplayName, getPsychologistDisplayName } = require('../utils/sessionTitleFormatter');
 
 const ok = (res, data) => res.status(200).json({ success: true, data });
@@ -25,7 +26,7 @@ const { fail } = require('../utils/envelope');
 
 const IST_OFFSET_MS = 330 * 60 * 1000;
 const DAY_MS = 24 * 3600 * 1000;
-/** The inbox shows the last 30 days, newest first, at most 50 items. */
+/** The inbox shows the last 30 days, newest first, at most 50 items; and beside them every open price, however old. */
 const INBOX_DAYS = 30;
 const INBOX_MAX = 50;
 /** A session needs marking 2 h after it started (as services/autoTasksService.js). */
@@ -109,7 +110,7 @@ const sourceLabel = (s) => String(s || 'manual').replace(/_/g, ' ');
  */
 async function inboxItems(userId, { detail = true, now = Date.now() } = {}) {
   const since = new Date(now - INBOX_DAYS * DAY_MS).toISOString();
-  const [safety, refunds, reschedules, leads] = await Promise.all([
+  const [safety, refunds, reschedules, leads, prices] = await Promise.all([
     supabaseAdmin.from('safety_alerts')
       .select(detail ? 'id, client_ref, status, created_at' : 'id, created_at')
       .in('status', SAFETY_OPEN).gte('created_at', since)
@@ -125,9 +126,14 @@ async function inboxItems(userId, { detail = true, now = Date.now() } = {}) {
       .select(detail ? 'id, name, source, source_detail, created_at' : 'id, created_at')
       .eq('stage', 'new').gte('created_at', since)
       .order('created_at', { ascending: false }).limit(INBOX_MAX),
+    // HR's, until Admin decides (story 5.3): nothing else reminds Admin of one, so neither age nor number hides it.
+    fetchAll(() => supabaseAdmin.from('price_suggestions')
+      .select(detail ? 'id, psychologist_id, suggested_at' : 'id, suggested_at')
+      .eq('status', 'open').order('id')).then((data) => ({ data }), (error) => ({ error })),
   ]);
   // A source that fails (or a table not created yet) leaves the others standing.
   const rows = (r, what) => {
+    if (r.error && what === 'price suggestions' && isMissingTable(r.error)) return []; // before 0096
     if (r.error) { console.warn(`[adminShell] inbox: ${what} unavailable:`, r.error.code || r.error.message); return []; }
     return r.data || [];
   };
@@ -140,6 +146,12 @@ async function inboxItems(userId, { detail = true, now = Date.now() } = {}) {
       const { data } = await supabaseAdmin.from('sessions').select('id, scheduled_date, scheduled_time').in('id', ids);
       sessionsById = Object.fromEntries((data || []).map((s) => [s.id, s]));
     }
+  }
+  const priceRows = rows(prices, 'price suggestions');
+  let therapistsById = {};
+  if (detail && priceRows.length) {
+    const data = await fetchAllByIds([...new Set(priceRows.map((p) => p.psychologist_id))], (part) => supabaseAdmin.from('psychologists').select('id, first_name, last_name').in('id', part).order('id')).catch(() => []);
+    therapistsById = Object.fromEntries(data.map((t) => [t.id, `${t.first_name || ''} ${t.last_name || ''}`.trim()]));
   }
 
   const items = [
@@ -175,20 +187,29 @@ async function inboxItems(userId, { detail = true, now = Date.now() } = {}) {
       }),
     })),
   ];
-  items.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
-  return items.slice(0, INBOX_MAX);
+  const openPrices = priceRows.map((p) => ({
+    key: `price:${p.id}`, type: 'price', createdAt: p.suggested_at, href: '/admin/price-suggestions',
+    ...(detail && {
+      title: `Price to approve${therapistsById[p.psychologist_id] ? ` · ${therapistsById[p.psychologist_id]}` : ''}`,
+      subtitle: 'Suggested by staff. Clients pay the old price until you approve it.',
+    }),
+  }));
+  const newestFirst = (a, b) => String(b.createdAt).localeCompare(String(a.createdAt));
+  return [...items.sort(newestFirst).slice(0, INBOX_MAX), ...openPrices].sort(newestFirst);
 }
 
 /** The keys out of `keys` this person has already seen. Before migration 0038: none. */
 async function seenKeys(userId, keys) {
   if (!keys.length) return new Set();
-  const { data, error } = await supabaseAdmin.from('admin_inbox_seen').select('item_key')
-    .eq('user_id', userId).in('item_key', keys);
-  if (error) {
+  let data;
+  try {
+    data = await fetchAllByIds(keys, (part) => supabaseAdmin.from('admin_inbox_seen').select('item_key')
+      .eq('user_id', userId).in('item_key', part).order('item_key'), { key: 'item_key' });
+  } catch (error) {
     if (!isMissingTable(error)) console.warn('[adminShell] inbox read state unavailable:', error.code || error.message);
     return new Set();
   }
-  return new Set((data || []).map((r) => r.item_key));
+  return new Set(data.map((r) => r.item_key));
 }
 
 async function unreadCount(userId, now) {
@@ -237,7 +258,7 @@ async function getInbox(req, res) {
   }
 }
 
-const KEY_RE = /^(safety|refund|reschedule|lead):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const KEY_RE = /^(safety|refund|reschedule|lead|price):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_KEYS = 200;
 
 /** POST /admin/inbox/seen  { keys: [...] } or { all: true } */

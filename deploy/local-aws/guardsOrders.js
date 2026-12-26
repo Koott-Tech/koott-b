@@ -315,6 +315,7 @@ exports.cases = (c) => {
     'orders: one assessment, two times, both paid or only one': table([undefined, 0, 1].flatMap((only) => ways(() => ({ name: `paid ${only ?? 'both'}`, kinds: [[twoTimes, '11:00:00'], [twoTimes, '14:00:00']], only, ...(only !== undefined && { want: (p) => p.map((x, n) => (n === only ? BOOKED(x) : NOT_PAID())) }) })))),
     'orders: another client asks for the assessment’s time while it is paid': table(ways(() => ({ name: 'asked', kinds: [[ASSESSMENT, '11:00:00']], act: { before: async (w) => { const r = await http(w.other.user, 'POST', '/clients/assessments/reserve-slot', { assessment_id: w.assessment.assessment, psychologist_id: w.t, scheduled_date: DAY, scheduled_time: '11:00:00' }); const s = await http(w.other.user, 'POST', '/payment/create-order', { ...bodyFor(w, { amount: 1500 }), clientName: 'M', clientEmail: w.other.email }); if (r.status < 300 || s.status < 300) throw new Error(`let through ${r.status} ${s.status}`); } } }))),
     ...require('./guardsPlans').cases({ q, therapist, person, staff, DAY, start, http, good, place, pay, browser, notice, ofType, databaseUrl: c.databaseUrl, superuser: c.superuser }),
+    ...require('./guardsSuggest').cases({ q, holder, insert, uuid, therapist, person, staff, DAY, start, http, good, place, pay, browser, sleep, databaseUrl: c.databaseUrl, superuser: c.superuser }),
     ...require('./guardsPrice').cases({ q, holder, count, insert, pack, therapist, person, staff, razorpay, DAY, start, http, good, place, pay, browser, nextBy, byHand, sign, uuid }),
   };
 

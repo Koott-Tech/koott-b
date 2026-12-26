@@ -9,6 +9,8 @@
  *     are told. Nothing is changed while the therapist's price stays the same: a plan of ₹0 is then only named.
  *   · The price and all plans of one save are written together, or none of them (0094, save_therapist_plans).
  *
+ * What somebody other than Admin enters is a suggestion first (utils/priceSuggestions.js, story 5.3).
+ *
  * Only `packages` and the therapist's own price are written. What a client bought or booked has its own amount.
  */
 const { supabaseAdmin } = require('../config/supabase');
@@ -126,4 +128,4 @@ function savedMessage(price, plans) {
   return said.join(' ');
 }
 
-module.exports = { newPlanType, priceInput, readPlans, savePlans, savedMessage, forCouple };
+module.exports = { newPlanType, priceInput, readPlans, savePlans, savedMessage, savedNothing, forCouple };

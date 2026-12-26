@@ -1,7 +1,7 @@
 /**
  * A therapist's plans when staff save the therapist (story 5.8), through the real server.js: a couple's plan
  * is never made one person's or the other way round, and the plan for a single session follows the therapist's
- * price. What it must not touch is compared whole. On real Postgres, two at once: deploy/local-aws/guardsPlans.js.
+ * price. By Admin, whose change counts at once; HR's is a suggestion first (priceSuggestions.test.js). What it must not touch is compared whole. On real Postgres, two at once: deploy/local-aws/guardsPlans.js.
  */
 jest.mock('dotenv', () => ({ config: () => ({ parsed: {} }) }));
 jest.mock('../config/supabase', () => require('./support/fakeSupabase.cjs').mockModule());
@@ -21,13 +21,13 @@ beforeAll(async () => { ['log', 'warn', 'error'].forEach((l) => jest.spyOn(conso
 afterAll(async () => { await close(srv); jest.restoreAllMocks(); });
 
 const id = (n) => `0e2f0000-0000-4000-8000-${String(n).padStart(12, '0')}`;
-const [HR, T, OTHER, CLIENT] = [id(1), id(2), id(3), id(4)];
+const [ADMIN, T, OTHER, CLIENT] = [id(1), id(2), id(3), id(4)];
 const [SINGLE, COUPLE, COUPLE3, PACK3, THEIRS, OFF] = [10, 11, 12, 13, 14, 15].map(id);
 const plan = (pid, package_type, session_count, price, more = {}) => ({ id: pid, psychologist_id: T, name: 'Single Session', package_type, session_count, price, is_active: true, ...more });
 const TOUCH_NOT = ['sessions', 'payments', 'client_packages', 'commission_history'];
 function seed({ price = 1500, single = 1500, plans = [] } = {}) {
   fake.reset({
-    users: [{ id: HR, email: 'hr@e2e.test', role: 'hr', is_active: true, name: 'Test HR', password_hash: 'x' }],
+    users: [{ id: ADMIN, email: 'admin@e2e.test', role: 'admin', is_active: true, name: 'Test Admin', password_hash: 'x' }],
     psychologists: [{ id: T, first_name: 'Tara', last_name: 'T', email: 't@e2e.test', is_active: true, individual_session_price: price }, { id: OTHER, first_name: 'Uma', last_name: 'U', email: 'u@e2e.test', is_active: true, individual_session_price: 1500 }],
     packages: [plan(SINGLE, 'individual', 1, single), plan(COUPLE, 'couple', 1, 2500, { name: 'Couple Session' }), plan(COUPLE3, 'couple_package_3', 3, 6900, { name: 'Couple 3' }), plan(PACK3, 'package_3', 3, 4200, { name: '3 sessions' }),
       plan(THEIRS, 'individual', 1, 1500, { psychologist_id: OTHER }), plan(OFF, 'individual', 1, 1500, { is_active: false, name: 'An old one' }), ...plans],
@@ -39,7 +39,7 @@ function seed({ price = 1500, single = 1500, plans = [] } = {}) {
 }
 let ip = 0;
 const send = (method, url, body) => request(srv)[method](url).send(body).set('Origin', 'http://localhost:3000').set('X-Forwarded-For', `203.0.114.${(ip += 1) % 250}`)
-  .set('Authorization', `Bearer ${jwt.sign({ userId: HR, role: 'hr', iat_ms: Date.now(), jti: `p-${ip}` }, process.env.JWT_SECRET, { algorithm: 'HS256', expiresIn: '1h' })}`);
+  .set('Authorization', `Bearer ${jwt.sign({ userId: ADMIN, role: 'admin', iat_ms: Date.now(), jti: `p-${ip}` }, process.env.JWT_SECRET, { algorithm: 'HS256', expiresIn: '1h' })}`);
 const put = (body) => send('put', `/api/admin/psychologists/${T}`, body);
 const of = (pid) => fake.rows('packages').find((p) => p.id === pid);
 const priceOf = () => fake.rows('psychologists').find((p) => p.id === T).individual_session_price;

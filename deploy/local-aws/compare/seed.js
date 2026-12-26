@@ -115,6 +115,7 @@ function value(table, c, i, colIndex) {
     case 'sessions.scheduled_date': return day(i);
     case 'sessions.scheduled_time': return `${p2(9 + (i % 9))}:${i % 2 ? '30' : '00'}:00`;
     case 'psychologists.is_active': return i % 5 !== 4;
+    case 'price_suggestions.decided_at': return value(table, col(table, 'status'), i, 0) === 'open' ? null : stamp(i, colIndex); // a CHECK
     default:
   }
   if (allowed[key]) return !REQ(c) && i % 7 === 6 ? null : allowed[key][i % allowed[key].length];

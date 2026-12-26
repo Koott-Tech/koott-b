@@ -11039,6 +11039,170 @@
    "triggers": null,
    "rls": true
   },
+  "price_suggestions": {
+   "kind": "r",
+   "columns": [
+    {
+     "name": "id",
+     "type": "uuid",
+     "notNull": true,
+     "default": "gen_random_uuid()",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "psychologist_id",
+     "type": "uuid",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "kind",
+     "type": "text",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "subject",
+     "type": "text",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "package_id",
+     "type": "uuid",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "plan",
+     "type": "jsonb",
+     "notNull": true,
+     "default": "'{}'::jsonb",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "old_value",
+     "type": "jsonb",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "new_value",
+     "type": "jsonb",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "status",
+     "type": "text",
+     "notNull": true,
+     "default": "'open'::text",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "suggested_by",
+     "type": "uuid",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "suggested_at",
+     "type": "timestamp with time zone",
+     "notNull": true,
+     "default": "now()",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "decided_by",
+     "type": "uuid",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "decided_at",
+     "type": "timestamp with time zone",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "replaces",
+     "type": "uuid",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    }
+   ],
+   "constraints": [
+    {
+     "name": "price_suggestions_check",
+     "type": "c",
+     "def": "CHECK (((status = 'open'::text) = (decided_at IS NULL)))"
+    },
+    {
+     "name": "price_suggestions_kind_check",
+     "type": "c",
+     "def": "CHECK ((kind = ANY (ARRAY['therapist_price'::text, 'plan_price'::text, 'new_plan'::text, 'delete_plan'::text, 'psychiatry_prices'::text])))"
+    },
+    {
+     "name": "price_suggestions_pkey",
+     "type": "p",
+     "def": "PRIMARY KEY (id)"
+    },
+    {
+     "name": "price_suggestions_psychologist_id_fkey",
+     "type": "f",
+     "def": "FOREIGN KEY (psychologist_id) REFERENCES psychologists(id) ON DELETE CASCADE"
+    },
+    {
+     "name": "price_suggestions_status_check",
+     "type": "c",
+     "def": "CHECK ((status = ANY (ARRAY['open'::text, 'approved'::text, 'refused'::text, 'replaced'::text])))"
+    }
+   ],
+   "unique": [
+    "CREATE UNIQUE INDEX price_suggestions_open_idx ON public.price_suggestions USING btree (psychologist_id, subject) WHERE (status = 'open'::text)",
+    "CREATE UNIQUE INDEX price_suggestions_pkey ON public.price_suggestions USING btree (id)"
+   ],
+   "triggers": null,
+   "rls": true
+  },
   "psychologist_date_blocks": {
    "kind": "r",
    "columns": [
@@ -16881,6 +17045,17 @@
    "volatile": "v"
   },
   {
+   "name": "decide_price_suggestion",
+   "args": "p_id uuid, p_approve boolean, p_by uuid, p_switches_off uuid[] DEFAULT NULL::uuid[]",
+   "returns": "jsonb",
+   "definer": false,
+   "config": [
+    "search_path=public",
+    "lock_timeout=5s"
+   ],
+   "volatile": "v"
+  },
+  {
    "name": "email_holder",
    "args": "p_email text, p_but uuid[] DEFAULT '{}'::uuid[], p_same_therapist boolean DEFAULT true",
    "returns": "text",
@@ -17269,6 +17444,46 @@
    "volatile": "i"
   },
   {
+   "name": "plans_it_switches_off",
+   "args": "p_therapist uuid, p_kind text, p_plan jsonb",
+   "returns": "jsonb",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "s"
+  },
+  {
+   "name": "plans_that_follow",
+   "args": "p_therapist uuid, p_to numeric",
+   "returns": "jsonb",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "s"
+  },
+  {
+   "name": "price_now",
+   "args": "p_therapist uuid, p_kind text, p_package uuid, p_plan jsonb",
+   "returns": "jsonb",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "s"
+  },
+  {
+   "name": "price_suggestions_now",
+   "args": "p_ids uuid[]",
+   "returns": "jsonb",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "s"
+  },
+  {
    "name": "purchase_refunded",
    "args": "p_group uuid",
    "returns": "boolean",
@@ -17472,6 +17687,17 @@
    "definer": false,
    "config": [
     "search_path=public"
+   ],
+   "volatile": "v"
+  },
+  {
+   "name": "suggest_prices",
+   "args": "p_therapist uuid, p_by uuid, p_items jsonb, p_plans jsonb",
+   "returns": "jsonb",
+   "definer": false,
+   "config": [
+    "search_path=public",
+    "lock_timeout=5s"
    ],
    "volatile": "v"
   },

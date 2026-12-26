@@ -47,6 +47,8 @@ const UNIQUE = {
   whatsapp_messages: ['event'], // 0073_whatsapp_messages.sql (story 7.1)
 };
 
+const sorted = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : Array.isArray(v) ? v.map(sorted) : v);
+const sameJson = (a, b) => JSON.stringify(sorted(a)) === JSON.stringify(sorted(b)); // as jsonb compares
 const clone = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
 const table = (name) => (tables[name] = tables[name] || []);
 
@@ -335,6 +337,89 @@ const RPC = {
     }
     return { saved: true, plans: single().map((p) => ({ id: p.id, name: p.name, price: p.price, ...(p.currency && { currency: p.currency }), changed: moved.includes(p.id), chosen: chosen.includes(p.id) })) };
   },
+  // 0096_price_suggestions.sql; the functions themselves are tried on Postgres: deploy/local-aws/guardsSuggest.js
+  price_now: (t, kind, packageId, plan) => {
+    const num = (v) => (Number(v) > 0 ? Number(v) : null);
+    const mine = table('packages').filter((p) => p.psychologist_id === t.id);
+    if (kind === 'therapist_price') return { price: num(t.individual_session_price) };
+    if (kind === 'new_plan') return { same: mine.filter((p) => p.package_type === plan.package_type && String(p.name).toLowerCase() === plan.name.toLowerCase() && p.is_active !== false).map((p) => Number(p.price)) };
+    if (kind !== 'psychiatry_prices') { const p = mine.find((x) => x.id === packageId); return p ? { price: num(p.price), sessions: p.session_count || 1, active: p.is_active !== false } : null; }
+    const live = mine.filter((p) => p.is_active !== false);
+    const own = (type) => num(live.find((p) => p.package_type === type)?.price);
+    return {
+      price15: own('psychiatry_15') ?? num(t.psychiatrist_15min_price), price30: own('psychiatry_30') ?? num(t.psychiatrist_30min_price),
+      bundles: live.filter((p) => /^psychiatry_15_package_\d+$/.test(p.package_type)).map((p) => ({ sessions: p.session_count, price: Number(p.price) })).sort((x, y) => x.sessions - y.sessions),
+      configured: live.some((p) => /^psychiatry_(15|30)/.test(p.package_type)), psychiatrist: /psychiatr/i.test(t.designation || ''),
+    };
+  },
+  plans_it_switches_off: (t, kind, plan) => (kind !== 'psychiatry_prices' ? [] : table('packages')
+    .filter((p) => p.psychologist_id === t.id && p.is_active !== false && !plan.rows.some((r) => r.package_type === p.package_type))
+    .map((p) => ({ id: p.id, name: p.name || 'a plan without a name', sessions: p.session_count || 1, price: Number(p.price) || null }))),
+  plans_that_follow: (t, to) => (!(to > 0) || Number(t.individual_session_price || 0) === to ? [] : table('packages')
+    .filter((p) => p.psychologist_id === t.id && p.package_type === 'individual' && p.is_active !== false && (p.session_count || 1) === 1 && Number(p.price) !== to
+      && (!(p.price > 0) || Number(p.price) === Number(t.individual_session_price)) && !/couple|cpl/i.test(p.name || '') && (p.currency || 'INR').toUpperCase() === 'INR')
+    .map((p) => ({ id: p.id, name: p.name || 'a plan without a name', old: Number(p.price) || null, new: to }))),
+  suggest_prices: ({ p_therapist, p_by, p_items, p_plans }) => {
+    const t = table('psychologists').find((x) => x.id === p_therapist);
+    if (!t) return { saved: false, reason: 'therapist_gone' };
+    const now = (i) => RPC.price_now(t, i.kind, i.package_id, i.plan);
+    if (p_items.some((i) => !now(i))) return { saved: false, reason: 'plan_gone' };
+    if (p_plans?.length) { const saved = RPC.save_therapist_plans({ p_therapist, p_price: null, p_plans, p_delete: null }); if (!saved.saved) return saved; }
+    const ids = [];
+    for (const i of p_items) {
+      const was = now(i);
+      const { active: _a, psychiatrist: _p, ...price } = was;
+      if (sameJson(price, i.new_value) && !RPC.plans_it_switches_off(t, i.kind, i.plan).length) continue;
+      const open = table('price_suggestions').find((s) => s.psychologist_id === p_therapist && s.subject === i.subject && s.status === 'open');
+      if (open && open.kind === i.kind && [[open.new_value, i.new_value], [open.old_value, was], [open.plan, i.plan]].every(([a, b]) => sameJson(a, b))) { ids.push(open.id); continue; }
+      if (open) Object.assign(open, { status: 'replaced', decided_at: new Date().toISOString() });
+      const row = { id: crypto.randomUUID(), psychologist_id: p_therapist, ...clone(i), old_value: was, status: 'open', suggested_by: p_by, suggested_at: new Date().toISOString(), decided_by: null, decided_at: null, replaces: open?.id || null };
+      table('price_suggestions').push(row);
+      ids.push(row.id);
+    }
+    return { saved: true, ids };
+  },
+  decide_price_suggestion: ({ p_id, p_approve, p_by, p_switches_off }) => {
+    const s = table('price_suggestions').find((x) => x.id === p_id);
+    if (!s) return { done: false, reason: 'gone' };
+    if (s.status !== 'open') return { done: false, reason: 'decided' };
+    const at = new Date().toISOString();
+    const decided = (status, one = s) => Object.assign(one, { status, decided_by: p_by, decided_at: at });
+    if (!p_approve) { decided('refused'); return { done: true, plans: [], switched_off: 0 }; }
+    const t = table('psychologists').find((x) => x.id === s.psychologist_id);
+    const was = RPC.price_now(t, s.kind, s.package_id, s.plan);
+    if (!was) return { done: false, reason: 'plan_gone' };
+    if (!sameJson(was, s.old_value)) return { done: false, reason: 'price_changed' };
+    const off = RPC.plans_it_switches_off(t, s.kind, s.plan).map((p) => p.id);
+    if (!sameJson([...off].sort(), [...new Set(p_switches_off || [])].sort())) return { done: false, reason: 'plans_changed' };
+    const save = (more) => RPC.save_therapist_plans({ p_therapist: t.id, p_price: null, p_plans: null, p_delete: null, ...more });
+    const v = s.new_value;
+    let done = { saved: true, plans: [] };
+    if (s.kind === 'therapist_price') {
+      const standing = table('price_suggestions').filter((o) => o !== s && o.psychologist_id === t.id && o.status === 'open' && sameJson(RPC.price_now(t, o.kind, o.package_id, o.plan), o.old_value));
+      done = save({ p_price: { from: t.individual_session_price ?? null, to: v.price } });
+      const moved = (done.plans || []).filter((p) => p.changed).map((p) => p.id);
+      const cameTo = (o) => { const { active: _, ...plan } = RPC.price_now(t, o.kind, o.package_id, o.plan); return sameJson(plan, o.new_value); };
+      table('price_suggestions').filter((o) => o.status === 'open' && o.kind === 'plan_price' && moved.includes(o.package_id) && cameTo(o)).forEach((o) => decided('approved', o));
+      if (moved.length) standing.filter((o) => o.status === 'open' && (moved.includes(o.package_id) || o.kind === 'new_plan')).forEach((o) => { o.old_value = RPC.price_now(t, o.kind, o.package_id, o.plan); });
+    }
+    if (s.kind === 'plan_price') done = save({ p_plans: [{ id: s.package_id, session_count: v.sessions, ...(v.price && { price: v.price }), ...(s.plan.package_type && { package_type: s.plan.package_type }) }] });
+    if (s.kind === 'new_plan') done = save({ p_plans: [{ ...s.plan, price: v.price, session_count: v.sessions }] });
+    if (s.kind === 'delete_plan') done = save({ p_delete: [s.package_id] });
+    if (s.kind === 'psychiatry_prices') {
+      Object.assign(t, { psychiatrist_15min_price: v.price15, psychiatrist_30min_price: v.price30 });
+      const mine = () => table('packages').filter((p) => p.psychologist_id === t.id);
+      s.plan.rows.forEach((r) => { const p = mine().find((x) => x.package_type === r.package_type); if (p) Object.assign(p, r, { is_active: true }); else table('packages').push({ id: crypto.randomUUID(), psychologist_id: t.id, ...r, is_active: true }); });
+      mine().filter((p) => off.includes(p.id)).forEach((p) => { p.is_active = false; });
+    }
+    if (!done.saved) return { done: false, reason: done.reason };
+    decided('approved');
+    return { done: true, plans: done.plans, switched_off: off.length };
+  },
+  price_suggestions_now: ({ p_ids }) => table('price_suggestions').filter((s) => p_ids.includes(s.id) && s.status === 'open').map((s) => {
+    const t = table('psychologists').find((x) => x.id === s.psychologist_id);
+    return { id: s.id, outdated: !sameJson(RPC.price_now(t, s.kind, s.package_id, s.plan), s.old_value), switches_off: RPC.plans_it_switches_off(t, s.kind, s.plan), also_changes: s.kind === 'therapist_price' ? RPC.plans_that_follow(t, s.new_value.price) : [] };
+  }),
   // 0082_rates_and_missing_columns.sql
   save_therapist_rates: (a) => {
     const mine = table('doctor_commissions').filter((r) => r.psychologist_id === a.p_therapist);

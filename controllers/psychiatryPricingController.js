@@ -5,8 +5,10 @@
  *   PUT /api/admin/psychologists/:psychologistId/psychiatry-pricing  { price15, price30, bundles: [{ sessions, price }] }
  */
 
-const { getPsychiatryPricing, savePsychiatryPricing } = require('../utils/psychiatryPackages');
+const { getPsychiatryPricing, savePsychiatryPricing, suggestPsychiatryPricing } = require('../utils/psychiatryPackages');
 const { successResponse, errorResponse } = require('../utils/helpers');
+const { fail } = require('../utils/envelope');
+const { isAdmin } = require('../utils/staffRoles');
 
 const getPricing = async (req, res) => {
   try {
@@ -21,7 +23,10 @@ const getPricing = async (req, res) => {
 
 const updatePricing = async (req, res) => {
   try {
-    const result = await savePsychiatryPricing(req.params.psychologistId, req.body || {});
+    const result = isAdmin(req.user)
+      ? await savePsychiatryPricing(req.params.psychologistId, req.body || {})
+      : await suggestPsychiatryPricing(req.params.psychologistId, req.body || {}, req.user); // Admin approves it (story 5.3)
+    if (!result.success && result.code) return fail(res, result.status, result.message, result.code);
     if (!result.success) return res.status(result.status || 400).json(errorResponse(result.message));
     return res.json(successResponse(result, result.message));
   } catch (error) {

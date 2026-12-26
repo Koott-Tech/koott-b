@@ -85,6 +85,8 @@ const ADMIN_ROUTE_RULES = [
   { area: 'Therapists', methods: ['PUT'], path: /^\/psychologists\/[^/]+$/, roles: ['hr'] },
   { area: 'Therapist availability', path: /^\/psychologists\/[^/]+\/(working-hours|date-blocks|recurring-blocks|psychiatry-pricing|therapist-group)(\/|$)/, roles: ['hr', 'operations'] },
   { area: 'Therapist groups', path: /^\/therapist-groups(\/|$)/, roles: ['hr'] },
+  // Prices they suggested, and what Admin decided (story 5.3). Deciding is Admin's (routes/admin.js).
+  { area: 'Price suggestions', methods: ['GET'], path: /^\/price-suggestions$/, roles: ['hr', 'operations'] },
   { area: 'Tags', path: /^\/tags$/, roles: ['hr'] },
   { area: 'Therapist availability', methods: ['POST'], path: /^\/availability\/update-all$/, roles: ['hr'] },
 ];

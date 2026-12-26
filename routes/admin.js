@@ -366,6 +366,12 @@ const psychiatryPricingController = require('../controllers/psychiatryPricingCon
 router.get('/psychologists/:psychologistId/psychiatry-pricing', psychiatryPricingController.getPricing);
 router.put('/psychologists/:psychologistId/psychiatry-pricing', psychiatryPricingController.updatePricing);
 
+// HR suggests a price, Admin approves it (story 5.3): utils/priceSuggestions.js
+const priceSuggestions = require('../controllers/priceSuggestionsController');
+router.get('/price-suggestions', priceSuggestions.list);
+router.post('/price-suggestions/:id/approve', requireAdmin, priceSuggestions.approve);
+router.post('/price-suggestions/:id/refuse', requireAdmin, priceSuggestions.refuse);
+
 // Therapist groups (A, B, C …) — internal, for admin / finance reporting only
 const therapistGroupsController = require('../controllers/therapistGroupsController');
 router.get('/therapist-groups', therapistGroupsController.list);

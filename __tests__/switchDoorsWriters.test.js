@@ -31,6 +31,7 @@ const NOT_COPIED = {
   'routes/blogs.js /slug/:slug': ['controllers/blogController.js update blogs'],
   'routes/assessments.js /admin': ['controllers/assessmentsController.js insert assessments'],
   'routes/people.js /': ['controllers/peopleController.js delete team_members'],
+  'routes/admin.js /price-suggestions': ['utils/priceSuggestions.js rpc price_suggestions_now'], // only reads: declared stable in 0096, so Postgres refuses a write in it
   'routes/marketing.js /saved': ['controllers/marketingController.js delete marketing_saved_reports'], // its DELETE
 };
 /** These only read: mkt_event_counts, mkt_sales, mkt_bookings and the like (0040). */
@@ -62,6 +63,7 @@ it('what is named is still there, asks the door, and is not a copied table', () 
     expect([at, found.get(at)]).toEqual([at, expect.arrayContaining([w])]);
     expect(TABLES).not.toContain(w.split(' ').at(-1));
   }));
+  expect(read('supabase/migrations/0096_price_suggestions.sql')).toMatch(/function public\.price_suggestions_now\([^)]*\) returns jsonb\nlanguage sql stable\n/);
   expect(TABLES).not.toContain('google_oauth_tokens');
   const functions = [...read('controllers/marketingController.js').matchAll(/rpc(?:All)?\('(\w+)'/g)].map((m) => m[1]);
   expect(functions.length).toBeGreaterThan(3);

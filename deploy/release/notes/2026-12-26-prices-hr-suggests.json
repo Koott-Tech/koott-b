@@ -1,0 +1,17 @@
+{
+  "story": "HR suggests a price, Admin approves it (5.3)",
+  "why": "HR could change what clients pay by itself. Now a price that anybody other than Admin or the superadmin enters is kept as a suggestion in price_suggestions (0096): a therapist's price, a plan that is changed, new or deleted, a plan's number of sessions, and psychiatry prices, which Operations could save too. Clients see and pay the old price until Admin approves. The approval and the prices are written in one step by the database, through save_therapist_plans (0094), and refused when the price has changed since the suggestion. Psychiatry prices switch off the plans that are not among them, as Admin's own save does: the suggestion names these plans, and the approval is refused when they are not the ones Admin saw. A therapist's new price moves the plan for a single session too: the suggestion says so beforehand, and a suggestion that is open for that plan stands on its new price from then on. Admin's bell keeps every open price, however old. Names, photo and a plan's validity are saved at once as before, and so is every change by Admin. A therapist that HR adds has no price until the approval, so nobody can book them. What clients bought or booked, and orders already made, keep their amounts. The bell leads to /admin/price-suggestions, a page of koott-f. Without 0096 koott-b refuses every price that HR enters, saves nothing of that form, and its log names the migration.",
+  "migrations": [
+    "0096_price_suggestions"
+  ],
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "wayBack": "The older version works with this database and never reads price_suggestions. But HR's prices count at once again, and suggestions that are open then wait unseen.",
+  "site": {
+    "needs": "108bdd89",
+    "order": "together"
+  },
+  "after": [
+    "As HR, change the price of a test therapist: the answer says that Admin has to approve it, and the public page shows the old price. As Admin, refuse it."
+  ]
+}

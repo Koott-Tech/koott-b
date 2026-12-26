@@ -442,10 +442,13 @@ async function prove() {
     await fresh.query('update public.psychologists set is_active = false where id = $1', [off]);
     await fresh.query('update public.clients set reminder_whatsapp = false, reminder_email = false where id = $1', [quiet_]);
     await fresh.query('update public.payments set discount_amount = 200 where id = $1', [cheaper]);
+    // A price that HR suggested (0096): waits in the new system, and nothing of it goes to the old one.
+    await fresh.query("select public.suggest_prices($1, $2, $3, '[]')", [off, knownUser, JSON.stringify([{ kind: 'therapist_price', subject: 'therapist', plan: {}, new_value: { price: 4321 } }])]);
     const only = (await must('held')).text;
     check(new RegExp(`LOOK AT {4}psychologists ${off}: this therapist is switched off here.*psychologists\\.is_active`).test(only), 'held names a therapist who is switched off here', only);
     check(['whatsapp', 'email'].every((c) => new RegExp(`LOOK AT {4}clients ${quiet_}: .*reminder_${c}`).test(only)) && /ONLY HERE {2}payments\.discount_amount: in 1 row/.test(only), 'and who wants no reminders, and that there are discounts', only);
     check(new RegExp(`LOOK AT {4}payments ${idOf('payments', 700013)}: the Razorpay number is not in`).test(only) && !only.includes(`payments ${idOf('payments', 700012)}`), 'and the one payment whose Razorpay number the old side lacks', only);
+    check(/ONLY HERE {2}price_suggestions: 1 row/.test(only), 'and that one price waits for Admin', only);
     const { namedAs } = require('../../scripts/database-copy/backRules');
     const columns = await q("select c.relname::text as t, a.attname::text as c from pg_class c join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped where c.relnamespace = 'public'::regnamespace and c.relkind = 'r'");
     const unsaid = columns.filter((x) => !namedAs(x.t, x.c));

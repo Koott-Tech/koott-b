@@ -166,7 +166,8 @@ const escapeLike = (str) => {
 const staffBookings = require('../services/staffBookings');
 const { readEmergencyContact, emergencyContactFor, withoutEmergencyContact } = require('../utils/emergencyContact');
 const { startsInPast, quiet: quietPast } = require('../utils/pastStart');
-const { UUID_RE } = require('../utils/staffRoles');
+const { UUID_RE, isAdmin } = require('../utils/staffRoles');
+const priceSuggestions = require('../utils/priceSuggestions');
 /** The columns of a session that starts in the past: nobody is reminded of it. */
 const pastFields = (row) => (startsInPast(row) ? { reminder_sent: true, notified_at: new Date().toISOString() } : {});
 
@@ -2061,6 +2062,25 @@ const createPsychologist = async (req, res) => {
       planTypes.push(type);
       planPrices.push(read.value);
     }
+    // From HR a price is a suggestion (story 5.3): the therapist is added without it, and a plan with a price
+    // not at all, so nobody can book at a price that Admin has not approved.
+    const suggests = !isAdmin(req.user);
+    const toSuggest = [];
+    const notKept = [];
+    if (suggests) {
+      const refused = priceSuggestions.refusedAtOnce(req.body);
+      if (refused) return fail(res, refused.status, refused.message, refused.code);
+      if (ownPrice.value > 0) toSuggest.push(priceSuggestions.therapistItem(ownPrice.value));
+      (Array.isArray(packages) ? packages : []).forEach((pkg, i) => {
+        if (!(planPrices[i] > 0)) return;
+        const count = Number(pkg.session_count);
+        const name = String(pkg.name || `Package of ${pkg.session_count} Sessions`);
+        if (Number.isInteger(count) && count > 0) toSuggest.push(priceSuggestions.newPlanItem({ name, package_type: planTypes[i], session_count: count, price: planPrices[i] }));
+        else notKept.push(`Not saved: “${name}”. A new plan needs a name, a price and a number of sessions.`);
+      });
+      const missing = toSuggest.length ? await priceSuggestions.notReady() : null;
+      if (missing) return fail(res, missing.status, missing.message, missing.code);
+    }
     // A random one-time password per new therapist, shown once to whoever created the
     // login (it used to be one fixed password, written in this file, for every therapist).
     // They change it with "Forgot password".
@@ -2074,7 +2094,7 @@ const createPsychologist = async (req, res) => {
     // Price is OPTIONAL when creating a doctor — only name, email and phone are required.
     // If omitted it is 0 (unset) and the admin can set the real price later via edit. 0 (not null)
     // avoids any NOT NULL constraint on psychologists.individual_session_price / packages.price.
-    const individualSessionPrice = ownPrice.value ?? 0;
+    const individualSessionPrice = suggests ? 0 : ownPrice.value ?? 0;
 
     const specialistCategoryValue =
       specialist_category === 'child_specialist' || specialist_category === 'better_parent'
@@ -2157,12 +2177,13 @@ const createPsychologist = async (req, res) => {
     console.log('✅ Individual session package created');
 
     // Create dynamic packages for the psychologist based on admin selection
-    if (packages && Array.isArray(packages) && packages.length > 0) {
+    const plansNow = (Array.isArray(packages) ? packages : []).map((pkg, i) => ({ pkg, i })).filter(({ i }) => !suggests || !(planPrices[i] > 0));
+    if (plansNow.length > 0) {
       try {
-        console.log('📦 Creating custom packages:', packages.length);
+        console.log('📦 Creating custom packages:', plansNow.length);
         
         // NOTE: packages table has no discount_percentage column — do not insert it.
-        const packageData = packages.map((pkg, i) => ({
+        const packageData = plansNow.map(({ pkg, i }) => ({
           psychologist_id: psychologist.id,
           package_type: planTypes[i],
           name: pkg.name || `Package of ${pkg.session_count} Sessions`,
@@ -2254,8 +2275,19 @@ const createPsychologist = async (req, res) => {
       }
     }
 
+    // Last, so that a failure here leaves a whole therapist, only without a price.
+    let said = 'Psychologist created successfully';
+    let suggested = [];
+    if (toSuggest.length) {
+      const kept = await priceSuggestions.suggest(psychologist.id, req.user, toSuggest);
+      said = kept.refused ? 'The therapist was added, but the price was not kept as a suggestion. Please enter it again.' : priceSuggestions.sentence(kept) || said;
+      suggested = kept.suggestions || [];
+    }
+    if (notKept.length) said = [/[.!?]$/.test(said) ? said : `${said}.`, ...notKept].join(' ');
+
     res.status(201).json(
       successResponse({
+        ...(suggested.length && { price_suggestions: suggested }),
         tempPassword: password,
         psychologist: {
           id: psychologist.id,
@@ -2271,7 +2303,7 @@ const createPsychologist = async (req, res) => {
           description: psychologist.description,
           experience_years: psychologist.experience_years
         }
-      }, 'Psychologist created successfully')
+      }, said)
     );
 
   } catch (error) {
@@ -2316,6 +2348,10 @@ const updatePsychologist = async (req, res) => {
 
     const newPrice = sentPrice === undefined ? null : therapistPlans.priceInput(sentPrice, psychologist.individual_session_price);
     if (newPrice?.refused) return fail(res, 400, newPrice.refused.message, newPrice.refused.code);
+    // Whoever is not Admin suggests a price, and Admin approves it (story 5.3, utils/priceSuggestions.js).
+    const suggests = !isAdmin(req.user);
+    const no = suggests ? priceSuggestions.refusedAtOnce(updateData, psychologist) : null;
+    if (no) return fail(res, no.status, no.message, no.code);
 
     // Remove fields that are not in the psychologists table
     // Capture password separately so we can update the linked user record
@@ -2327,6 +2363,9 @@ const updatePsychologist = async (req, res) => {
     // Never through this form: the stored passwords, and what ties the row to another login. With
     // them an admin could take over a superadmin's sign-in (story 5.10).
     ['id', 'password_hash', 'private_note_password_hash', 'user_id', 'google_id'].forEach((key) => { delete psychologistUpdateData[key]; });
+
+    // Sent back unchanged (checked above). Not written: Admin can have changed them just now.
+    if (suggests) priceSuggestions.COLUMNS.forEach((key) => { delete psychologistUpdateData[key]; });
 
     const newPassword = typeof password === 'string' && password.trim() ? password : null;
     const newEmail = typeof psychologistUpdateData.email === 'string' && psychologistUpdateData.email.trim().toLowerCase() !== String(psychologist.email || '').trim().toLowerCase()
@@ -2385,17 +2424,19 @@ const updatePsychologist = async (req, res) => {
     // The plans as they were sent, checked before anything is saved (utils/therapistPlans.js).
     let plansSent = null;
     let plansToDelete = [];
+    let stored = [];
     if (Array.isArray(packages)) {
-      const { data: stored, error } = await supabaseAdmin.from('packages').select('id, package_type, name, price, session_count').eq('psychologist_id', psychologistId);
+      const { data, error } = await supabaseAdmin.from('packages').select('id, package_type, name, price, session_count, is_active').eq('psychologist_id', psychologistId);
       if (error) {
         console.error('❌ [ADMIN] Error reading packages:', error.code || error.message);
         return fail(res, 500, 'The plans could not be read, so nothing was saved. Please try again.', 'PLANS_NOT_READ');
       }
-      plansSent = therapistPlans.readPlans(packages, stored || [], packageValidity);
+      stored = data || [];
+      plansSent = therapistPlans.readPlans(packages, stored, packageValidity);
       if (plansSent.refused) return fail(res, plansSent.refused.status || 400, plansSent.refused.message, plansSent.refused.code);
       if (deletePackages) {
         const kept = new Set(plansSent.plans.map((p) => p.id));
-        plansToDelete = (stored || []).map((p) => p.id).filter((planId) => !kept.has(planId));
+        plansToDelete = stored.map((p) => p.id).filter((planId) => !kept.has(planId));
       }
     }
 
@@ -2435,7 +2476,17 @@ const updatePsychologist = async (req, res) => {
 
     // The price and the plans first, together or not at all: until here nothing was saved.
     let plansSaved = null;
-    if (newPrice || plansSent?.plans.length || plansToDelete.length) {
+    let suggested = null;
+    if (suggests) {
+      const { items, plans } = priceSuggestions.split({ psychologist, newPrice, plansSent, stored, remove: plansToDelete });
+      const kept = items.length ? await priceSuggestions.suggest(psychologistId, req.user, items, plans) : null;
+      const now = !items.length && plans.length ? await therapistPlans.savePlans(psychologistId, { plans }) : null;
+      const refused = kept?.refused || now?.refused;
+      if (refused?.maybe) wrote();
+      if (refused) return fail(res, refused.status, refused.message, refused.code);
+      if (kept?.suggestions.length || kept?.unread) suggested = kept;
+      if (suggested || plans.length) wrote([suggested && 'the suggested price', plans.length && 'the plans'].filter(Boolean).join(' and '));
+    } else if (newPrice || plansSent?.plans.length || plansToDelete.length) {
       const from = psychologist.individual_session_price ?? null;
       plansSaved = await therapistPlans.savePlans(psychologistId, { price: newPrice && { from, to: newPrice.value }, plans: plansSent?.plans, remove: plansToDelete });
       if (plansSaved.refused?.maybe) wrote();
@@ -2603,9 +2654,12 @@ const updatePsychologist = async (req, res) => {
     }
 
     console.log('✅ [ADMIN] Psychologist updated successfully');
-    const saved = newPrice ? therapistPlans.savedMessage(newPrice.value, plansSaved.plans) : 'Psychologist updated successfully';
+    let saved = 'Psychologist updated successfully';
+    if (suggested) saved = priceSuggestions.sentence(suggested);
+    else if (newPrice && plansSaved) saved = therapistPlans.savedMessage(newPrice.value, plansSaved.plans);
     const said = plansSent?.notSaved.length ? [sentence(saved), ...plansSent.notSaved].join(' ') : saved;
-    return res.json(successResponse(newPrice ? { ...updatedPsychologist, single_session_plans: plansSaved.plans } : updatedPsychologist, said));
+    const more = { ...(newPrice && plansSaved && { single_session_plans: plansSaved.plans }), ...(suggested?.suggestions.length && { price_suggestions: suggested.suggestions }) };
+    return res.json(successResponse({ ...updatedPsychologist, ...more }, said));
 
   } catch (error) {
     if (answeredBusy(error, res)) return undefined;
