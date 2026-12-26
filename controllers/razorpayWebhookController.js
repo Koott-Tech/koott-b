@@ -384,7 +384,7 @@ const processPaymentCaptured = async (payload, eventId, skipSignatureCheck = fal
   }
   const work = async () => {
     const result = await processPaymentCapturedUnlocked(payload, eventId, skipSignatureCheck);
-    if (!result.success || !row) return result;
+    if (!result.success || result.closed || !row) return result; // closed: nothing is booked, Finance has it
     try {
       await tellIfOdd(row, payload.payment.entity);
       return result;

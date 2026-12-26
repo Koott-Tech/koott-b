@@ -1751,7 +1751,7 @@ const handlePaymentSuccess = async (req, res) => {
     // notice or a job books it; else the order is closed as any other that nobody paid.
     const notPaid = () => {
       console.error('❌ Razorpay says a payment with a right signature failed:', razorpay_payment_id);
-      return fail(res, 402, 'Razorpay has not confirmed this payment, so nothing is booked yet. If money left your account, we complete your booking or send it back. Please look at your bookings in a few minutes before you pay again.', 'NOT_PAID');
+      return fail(res, 402, 'Razorpay has not confirmed this payment, so nothing is booked or added yet. If money left your bank account, the payment is either completed or sent back to you. Please look at your Koott account again before you pay a second time.', 'NOT_PAID');
     };
 
     // A plan payment (story 8.2, requirement 5): granted through the same path as the webhook

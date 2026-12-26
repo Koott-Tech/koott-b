@@ -4,7 +4,8 @@
  *
  * The line is written before the request goes out, and its `event` is unique: of two that come with
  * the same event, one gets the line and sends. A later one may send only when the line says the
- * message certainly did not go (refused, off).
+ * message certainly did not go (refused, off). What staff send again (`again`) never goes twice under one
+ * event: after a refusal the next question names a new one.
  *
  *   sending    the request is going out. Still so after a stop: the job below makes it not_known
  *   accepted   the sender took it. Not the same as delivered
@@ -101,7 +102,7 @@ async function claim(message, sender, asker = crypto.randomUUID()) {
       .select('id, state, tries, message_id, asker').eq('event', event).maybeSingle();
     if (readError) throw readError;
     if (found?.state === 'sending' && found.asker === asker) return { id: found.id, tries: found.tries };
-    if (!found || !MAY_GO.includes(found.state)) return { line: found || { state: 'sending' } };
+    if (!found || message.again || !MAY_GO.includes(found.state)) return { line: found || { state: 'sending' } };
     const tries = found.tries + 1;
     const { data: taken, error: takeError } = await supabaseAdmin.from(TABLE)
       .update({ sender, state: 'sending', reason: null, tries, last_try_at: now(), finished_at: null, asker })
@@ -132,12 +133,34 @@ const finish = (id, state, { tries, reason = null, messageId = null } = {}) => c
   state, reason, message_id: messageId, finished_at: now(), ...(tries === undefined ? {} : { tries }),
 });
 
-async function note(id, text) {
-  const { data, error: readError } = await supabaseAdmin.from('sessions').select('whatsapp_error').eq('id', id).maybeSingle();
-  if (readError) throw readError;
-  if (!data || String(data.whatsapp_error || '').includes(text)) return;
-  const { error } = await supabaseAdmin.from('sessions')
-    .update({ whatsapp_error: [data.whatsapp_error, text].filter(Boolean).join('; ').slice(0, 500) }).eq('id', id);
+/**
+ * Changes sessions.whatsapp_error from what it holds now: written only while it still holds what was read,
+ * else read again. The client's and the therapist's messages end at the same moment, and neither may write
+ * over the note of the other.
+ */
+async function changeNote(id, change) {
+  for (let i = 0; i < 5; i += 1) {
+    const { data, error: readError } = await supabaseAdmin.from('sessions').select('whatsapp_error').eq('id', id).maybeSingle();
+    if (readError) throw readError;
+    if (!data) return;
+    const old = data.whatsapp_error ?? null;
+    const text = change(old || '') || null;
+    if (text === old) return;
+    const write = supabaseAdmin.from('sessions').update({ whatsapp_error: text }).eq('id', id);
+    const { data: done, error } = await (old === null ? write.is('whatsapp_error', null) : write.eq('whatsapp_error', old)).select('id');
+    if (error) throw error;
+    if (done?.length) return;
+  }
+  throw new Error('The note on the session changed each time it was read');
+}
+
+const note = (id, text) => changeNote(id, (old) => (old.includes(text) ? old : [old, text].filter(Boolean).join('; ').slice(0, 500)));
+
+/** Staff sent this person's message again: what was noted about it is over, and the client was told. */
+async function noteSent(id, to) {
+  await changeNote(id, (old) => old.split('; ').filter((x) => x && !x.startsWith(`${to}: `)).join('; '));
+  if (to !== 'client') return;
+  const { error } = await supabaseAdmin.from('sessions').update({ whatsapp_sent_at: now() }).eq('id', id).is('whatsapp_sent_at', null);
   if (error) throw error;
 }
 
@@ -202,4 +225,4 @@ async function tidyRecord() {
   return untold ? { success: false, reason: `staff could not be told of ${untold} WhatsApp messages`, notKnown } : { success: true, notKnown };
 }
 
-module.exports = { startOf, claim, nextTry, finish, tellStaff, tidyRecord, forStaff, NOT_KNOWN, NOT_RECORDED };
+module.exports = { MAY_GO, noteSent, startOf, claim, nextTry, finish, tellStaff, tidyRecord, forStaff, NOT_KNOWN, NOT_RECORDED };

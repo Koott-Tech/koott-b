@@ -207,6 +207,13 @@ describe('what was not paid as ordered, when Razorpay’s notice is not the firs
     expect(state()[3]).toEqual([`refund-odd:${fake.rows('payments')[0].id}`]);
     expect(fake.rows('tasks')[0]).toMatchObject({ title: 'Booked, but paid with another amount: 1500 USD', details: expect.stringContaining('It is booked') });
   });
+  it.each([['another currency', { currency: 'USD' }], ['as ordered', {}]])('the client was deleted, %s, two notices: one task, and it does not say "booked"', async (_what, more) => {
+    await make('session');
+    fake.table('clients')[0].erased_at = '2026-12-20T00:00:00Z';
+    for (let i = 0; i < 3; i += 1) await notice(entity(1, more));
+    expect([booked(), state()[3]]).toEqual([[0, 0, 0], [taskKey()]]);
+    expect(fake.rows('tasks')[0].details).not.toMatch(/It is booked/);
+  });
   it('that task stays when the client’s account goes: 0080 keeps its key', async () => {
     const sql = require('fs').readFileSync(require('path').join(__dirname, '../supabase/migrations/0080_delete_client.sql'), 'utf8');
     const kept = new RegExp(/!~ '(\^\(paid-nothing[^']*)'/.exec(sql)[1]);
@@ -218,7 +225,7 @@ describe('what was not paid as ordered, when Razorpay’s notice is not the firs
     if (kind === 'plan') Object.assign(fake.table('payments')[0].razorpay_params.notes, { planSessions: '3', planValidityDays: '45', planTherapistTypes: 'counselling_psychologist' });
     mockRzp.payments.fetch.mockResolvedValue(entity(1, { status: 'failed' }));
     const res = await browser();
-    expect([res.status, res.body.code, res.body.message]).toEqual([402, 'NOT_PAID', expect.stringContaining('nothing is booked yet')]);
+    expect([res.status, res.body.code, res.body.message]).toEqual([402, 'NOT_PAID', expect.stringContaining('nothing is booked or added yet')]);
     expect([booked(), state()[0], state()[3], fake.rows('slot_locks')[0].status]).toEqual([[0, 0, 0], 'pending', [], 'SLOT_HELD']);
     mockRzp.payments.fetch.mockResolvedValue(entity(1));
     expect((await notice(entity(1))).status).toBe(200);

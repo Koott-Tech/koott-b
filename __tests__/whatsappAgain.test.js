@@ -14,6 +14,11 @@
 jest.mock('../config/supabase', () => require('./support/fakeSupabase.cjs').mockModule());
 const mockAudit = jest.fn(async () => {});
 jest.mock('../utils/auditLogger', () => ({ logAction: jest.fn(async () => {}), logRequest: (...a) => mockAudit(...a) }));
+let mockGate = null; // holds every call after it read the session
+jest.mock('../services/staffBookingWork', () => {
+  const real = jest.requireActual('../services/staffBookingWork');
+  return { ...real, readSessions: async (...a) => { const out = await real.readSessions(...a); if (mockGate) await mockGate(); return out; } };
+});
 jest.mock('razorpay', () => jest.fn(() => ({})));
 const request = require('supertest');
 const journey = require('./support/journeyApp.cjs');
@@ -157,12 +162,74 @@ it('no clear answer: said so, and the same yes sends nothing more', async () => 
   expect(mockAudit.mock.calls.map((c) => c[4].result)).toEqual(['not known']);
 });
 
-it('refused: not sent, and the same yes may be tried again', async () => {
+it('refused: not sent; the same yes gets the question again, and the new yes sends', async () => {
   wire.answer = () => ({ status: 401, body: '{}' });
   expect(said(await yes('client', 'none'))).toEqual([502, 'NOT_SENT']);
   wire.answer = () => ({ status: 200, body: '{"result":true,"id":"m-1"}' });
-  expect((await yes('client', 'none')).status).toBe(200);
+  wire.requests.length = 0;
+  const old = await yes('client', 'none');
+  expect([said(old), wire.requests.length]).toEqual([[409, 'ASK_FIRST'], 0]);
+  expect((await yes('client', old.body.seen)).status).toBe(200);
   expect(mockAudit.mock.calls.map((c) => c[4].result)).toEqual(['not sent', 'sent']);
+});
+
+it('after a refusal the first yes comes again beside another person’s yes to the new question: one message', async () => {
+  const old = await question();
+  wire.answer = () => ({ status: 401, body: '{}' });
+  await yes('client', old);
+  const seen = await question();
+  wire.requests.length = 0;
+  wire.answer = () => new Promise((r) => { setTimeout(() => r({ status: 200, body: '{"result":true,"id":"m-1"}' }), 100); });
+  let n = 0;
+  let open;
+  const both = new Promise((r) => { open = r; });
+  mockGate = () => { n += 1; if (n === 2) open(); return both; };
+  const r = await Promise.all([yes('client', old), yes('client', seen, { who: ADMIN, role: 'admin' })]).finally(() => { mockGate = null; });
+  expect([wire.requests.length, r.map((x) => x.status), r[0].body.code]).toEqual([1, [409, 200], expect.stringMatching(/ASK_FIRST|STILL_GOING/)]);
+});
+
+it('the database itself refuses a second message for one yes, also after a refusal', async () => {
+  const { claim, finish } = require('../utils/whatsapp/record');
+  const message = { type: 'BOOKING_CONFIRMATION', subject: `session:${S}`, recipient: 'client', again: 'none' };
+  await finish((await claim(message, 'interakt')).id, 'refused');
+  expect(await claim(message, 'interakt')).toEqual({ line: expect.objectContaining({ state: 'refused' }) });
+});
+
+it('client and therapist sent together: no settled note comes back, and the client’s mark stays', async () => {
+  let n = 0;
+  let open;
+  const both = new Promise((r) => { open = r; });
+  wire.answer = () => { n += 1; if (n === 2) open(); return both.then(() => ({ status: 200, body: '{"result":true,"id":"m-1"}' })); };
+  await Promise.all([yes('client', 'none'), yes('therapist', 'none')]);
+  expect([wire.requests.length, session().whatsapp_error, session().whatsapp_sent_at]).toEqual([2, null, expect.any(String)]);
+});
+
+it('a note written while the other one’s message was on its way stays', async () => {
+  fake.table('sessions')[0].whatsapp_error = null;
+  let let1;
+  let first = true;
+  wire.answer = () => { if (!first) return 'drop'; first = false; return new Promise((r) => { let1 = () => r({ status: 200, body: '{"result":true,"id":"m-1"}' }); }); };
+  const a = yes('client', 'none').then((r) => r);
+  while (!let1) await new Promise((r) => { setTimeout(r, 5); });
+  expect(said(await yes('therapist', 'none'))).toEqual([502, 'NOT_KNOWN']);
+  let1();
+  expect((await a).status).toBe(200);
+  expect(session().whatsapp_error).toBe('therapist: not known, it may have arrived');
+});
+
+it('the note changes between reading and writing: read again, nothing lost', async () => {
+  const { noteSent } = require('../utils/whatsapp/record');
+  const { supabaseAdmin } = require('../config/supabase');
+  const real = supabaseAdmin.from.bind(supabaseAdmin);
+  let once = true;
+  jest.spyOn(supabaseAdmin, 'from').mockImplementation((name) => {
+    const q = real(name);
+    const update = q.update.bind(q);
+    q.update = (row) => { if (once && name === 'sessions') { once = false; fake.table('sessions')[0].whatsapp_error += '; therapist: not known, it may have arrived'; } return update(row); };
+    return q;
+  });
+  await noteSent(S, 'client');
+  expect([once, session().whatsapp_error]).toEqual([false, 'therapist: not sent (x); therapist: not known, it may have arrived']);
 });
 
 it('Operations and admins may; HR, therapists, clients and strangers may not', async () => {
