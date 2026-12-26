@@ -7,10 +7,15 @@
  *   CODE=<folder> node ... "time[|path|...]"                  only how long the answers take, of the koott-b there.
  *                                                           `site`: a booking on the site as it mostly goes
  *   BEFORE=<folder> RAZORPAY=<ms>|never node ... "time|path"  the same of two koott-b's, in turn on one database:
- *                                                           red when the middle answer is over 50 ms later than
- *                                                           that folder's (criterion 8). RAZORPAY: how long it
- *                                                           takes to say what was paid; 0 when not given.
+ *                                                           red by the rule below. RAZORPAY: how long it takes
+ *                                                           to say what was paid; 0 when not given.
  *                                                           Also `held`, `poll`, `assessment`, `plan`: see TIMED
+ *
+ * THE RULE for the time to answer (criterion 8; the exception was decided on 26 December 2026): the
+ * middle answer is at most 50 ms later than before the story. Where the browser confirms a payment
+ * (`site`, `browser`, `assessment`, `plan`) koott-b asks Razorpay what was paid before it books, and the
+ * time Razorpay needs for that one answer comes on top, 3,000 ms at most. On every other path it is
+ * 50 ms, whatever Razorpay does.
  *
  * koott-b's own controllers run in programs of their own, on a real Postgres. Every row begins with
  * POST /api/payment/create-order's own function. The program is killed before and after each request to
@@ -253,6 +258,8 @@ async function prove(db, only) {
       plan: bought('plan'),
     };
     const named = only.filter((n) => n !== 'time');
+    const razorpayNeeds = RAZORPAY === 'never' ? 3000 : Math.min(Number(RAZORPAY), 3000);
+    const mayBeLater = (name) => 50 + (['site', 'browser', 'assessment', 'plan'].includes(name) ? razorpayNeeds : 0);
     for (const [name, way] of Object.entries(TIMED).filter(([n]) => !named.length || named.includes(n))) {
       Object.assign(outside, { slowMs: 0, razorpayMs: 0, razorpaySilent: false });
       const silent = name === 'poll' && RAZORPAY === 'never';
@@ -281,7 +288,7 @@ async function prove(db, only) {
       const out = Object.fromEntries(Object.entries(took).map(([side, all]) => { all.sort((x, y) => x - y); return [side, { half: all[25], most: all[47] }]; }));
       console.log(`times ${JSON.stringify({ path: name, razorpay: RAZORPAY, ...out, load: Number(require('os').loadavg()[0].toFixed(1)) })}`);
       if (silent) check(took.after[took.after.length - 1] <= 3500, `${name}, Razorpay silent: each answer within 3.5 seconds`, out);
-      else if (BEFORE) check(out.after.half - out.before.half <= 50, `${name}, Razorpay ${RAZORPAY}: the middle answer is at most 50 ms later than before`, out);
+      else if (BEFORE) check(out.after.half - out.before.half <= mayBeLater(name), `${name}, Razorpay ${RAZORPAY}: the middle answer is at most ${mayBeLater(name)} ms later than before (${out.after.half - out.before.half})`, out);
     }
     return;
   }
