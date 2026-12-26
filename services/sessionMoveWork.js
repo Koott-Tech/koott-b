@@ -15,7 +15,8 @@
  * While no new link can be made the session keeps its old one, and after the wait the messages go with
  * that. From then on it stays the session's link (step entry: 'kept', noted before the first message), or
  * client and therapist could sit in two rooms: no new entry is made, and the old one goes along to the new
- * time. When that cannot be done, Operations gets one task.
+ * time. When that cannot be done, Operations gets one task. The same when Google finds the entry the session
+ * already had (moved away by staff and back by the client).
  */
 const logger = require('../utils/logger');
 const { supabaseAdmin } = require('../config/supabase');
@@ -120,7 +121,9 @@ async function makeEntry(hold, sessionId, holdMail) {
     if (made.eventId) await meetLinkService.deleteCalendarEvent(made.eventId, auth);
     throw new Error('The session was changed while its Meet link was made');
   }
-  await hold.note('entry', 'made');
+  // Its id follows from the time, so Google may have given the entry the session already had: staff moved it
+  // away, and the client moved it back. That one still stands at the other time and has to go along
+  await hold.note('entry', details.entries.includes(made.eventId) ? 'kept' : 'made');
 }
 
 /** Has a move that came after these brought the session to where it is now, and is its work still to do? */

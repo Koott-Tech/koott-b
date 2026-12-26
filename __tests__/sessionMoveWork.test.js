@@ -55,6 +55,7 @@ beforeEach(() => {
   mockReminder.mockClear();
   require('../services/receiptService').generateAndStoreReceipt.mockClear();
   mockGoogle.make = jest.fn(async (data) => ({ success: true, meetLink: NEW_LINK, eventId: data.eventId }));
+  mockGoogle.move = jest.fn(async () => ({ success: true }));
   ['log', 'warn', 'error'].forEach((m) => jest.spyOn(console, m).mockImplementation(() => {}));
   const real = global.setTimeout;
   jest.spyOn(global, 'setTimeout').mockImplementation((fn, ms, ...a) => real(fn, ms > 100 ? 0 : ms, ...a));
@@ -177,7 +178,7 @@ describe('a client\'s move', () => {
       mockGoogle.move = jest.fn(async (which, to, _auth, { only }) => {
         if (which !== entry.id) return { success: false, notFound: true };
         if (!only(entry)) return { success: false, stays: true };
-        Object.assign(entry, { start: { dateTime: `${to.startDate}T${to.startTime}:00+05:30` }, end: { dateTime: `${to.startDate}T${to.endTime}:00+05:30` } });
+        Object.assign(entry, { start: { dateTime: `${to.startDate}T${to.startTime}:00+05:30` }, end: { dateTime: `${to.startDate}T${to.endTime.slice(0, 5)}:00+05:30` } });
         return { success: true };
       });
     };
@@ -308,6 +309,82 @@ describe('a client\'s move', () => {
       expect(fake.rows('tasks')).toMatchObject([{ title: 'Please move the calendar entry of a session by hand' }]);
       expect(fake.rows('tasks')[0].details).not.toMatch(/Meera|Anil|https/);
       expect([sent.length, lines()[0].ended]).toEqual([2, 'done']);
+    });
+  });
+
+  /**
+   * Staff take the entry along when they move a session, so it keeps the id made from its first time. The
+   * client's move back to exactly that time finds it. Written down before the first run: the one entry ends at
+   * the session's time with the session's link, nothing is made or removed, and each person hears once.
+   */
+  describe('moved away by staff, and exactly back by the client', () => {
+    let entry;
+    const at = (time) => `${journey.istDate(5)}T${time}:00+05:30`;
+    beforeEach(() => {
+      const own = eventIdOf(session()); // of 16:00
+      entry = {
+        id: own, status: 'confirmed', organizer: { self: true }, summary: 'Koott - Meera Test with Anil Test',
+        description: 'Online therapy session between Meera Test and Anil Test.\nClient phone: +919000000001', start: { dateTime: at('18:00') }, end: { dateTime: at('18:50') },
+      };
+      Object.assign(fake.table('sessions')[0], { google_calendar_event_id: own, scheduled_time: '18:00:00' }); // as staff leave it
+      // Google has the id, so the entry that is there is given back (insertEvent)
+      mockGoogle.make = jest.fn(async (data) => ({ success: true, meetLink: data.eventId === entry.id ? OLD_LINK : NEW_LINK, eventId: data.eventId }));
+      mockGoogle.move = jest.fn(async (which, to, _auth, { only }) => {
+        if (which !== entry.id) return { success: false, notFound: true };
+        if (!only(entry)) return { success: false, stays: true };
+        Object.assign(entry, { start: { dateTime: `${to.startDate}T${to.startTime}:00+05:30` }, end: { dateTime: `${to.startDate}T${to.endTime.slice(0, 5)}:00+05:30` } });
+        return { success: true };
+      });
+    });
+    const told = () => [sent.length, mockInterakt.got.length, fake.rows('notifications').length, lines()[0].ended];
+    const ownEntry = () => {
+      expect(session()).toMatchObject({ google_meet_link: OLD_LINK, google_calendar_event_id: entry.id });
+      expect(mockDrop.ids.map(([e]) => e)).not.toContain(entry.id);
+      expect(sent.map(([, link]) => link)).toEqual(['old link', 'old link']);
+    };
+
+    it('its entry goes along to the hour the session has', async () => {
+      const { row, work } = await move(5, '16:00:00');
+      startWork(row, work);
+      await quiet();
+      await sweep();
+      ownEntry();
+      expect([entry.start.dateTime, entry.end.dateTime]).toEqual([at('16:00'), at('16:50')]);
+      expect([told(), fake.rows('tasks')]).toEqual([[2, 2, 1, 'done'], []]);
+    });
+
+    it.each([
+      ['before the link is saved', () => fake.failNext('sessions', 'update', { code: '57P01', message: 'away' })],
+      ['before the entry is moved', () => { mockGoogle.move.mockImplementationOnce(async () => ({ success: false, error: 'no answer' })); }],
+    ])('stopped %s: the next run does the rest', async (_when, stops) => {
+      await move(5, '16:00:00');
+      stops();
+      await sweep();
+      expect([entry.start.dateTime, lines()[0].ended]).toEqual([at('18:00'), null]);
+      await sweep();
+      await sweep();
+      ownEntry();
+      expect([entry.start.dateTime, told(), fake.rows('tasks')]).toEqual([at('16:00'), [2, 2, 1, 'done'], []]);
+    });
+
+    it('the therapist changed the entry: it stays as it is, and Operations gets one task', async () => {
+      entry.summary = 'Mine';
+      await move(5, '16:00:00');
+      await sweep();
+      await sweep();
+      ownEntry();
+      expect([entry.start.dateTime, told()]).toEqual([at('18:00'), [2, 2, 1, 'done']]);
+      expect(fake.rows('tasks')).toMatchObject([{ title: 'Please move the calendar entry of a session by hand' }]);
+    });
+
+    it('away and back by the client alone: a new entry, as before, and none is moved', async () => {
+      Object.assign(fake.table('sessions')[0], { google_calendar_event_id: 'of-the-other-time' });
+      entry.id = 'gone';
+      await move(5, '16:00:00');
+      await sweep();
+      expect(session()).toMatchObject({ google_meet_link: NEW_LINK, google_calendar_event_id: eventIdOf(session()) });
+      expect([mockGoogle.move.mock.calls.length, told(), fake.rows('tasks')]).toEqual([0, [2, 2, 1, 'done'], []]);
+      expect(mockDrop.ids.map(([e]) => e)).toContain('of-the-other-time');
     });
   });
 

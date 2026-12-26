@@ -27,6 +27,8 @@
  *   all of the above comes. One more run makes and sends nothing.
  *   refused   a client moves while Google refuses, and when it answers after all only with an error: people
  *             hear with the link they have, and later its entry goes along; no second link, no other message.
+ *   back      staff move a session away, the client moves it exactly back: the one entry it has stands at
+ *             the session's hour again, with the link it had; client and therapist hear once.
  *   others    moved away and back by staff: one entry, the one the session has. A deleted client: its
  *             work goes, its old entries are the job client-erasure's, nothing is sent. Rows from before
  *             the upgrade: nothing.
@@ -60,6 +62,7 @@ if (process.argv[2] === 'koott-b') {
     stop: (more) => { const { seen } = stop; Object.assign(stop, { at: 0, seen: 0 }, more); return { seen }; },
     noAnswer: (on) => { noAnswer = on; },
     notice: (entity) => real({ payment: { entity } }, 'proof', true),
+    tidy: () => at('utils/whatsapp/record').tidyRecord(),
     sweep: () => at('services/sessionCreationService').sweepUnfinishedBookings({ leaveMs: 0, againMs: 200 }),
   };
   const handle = (name, req) => new Promise((resolve, reject) => {
@@ -348,6 +351,70 @@ async function prove(db, only) {
     const left = there(c);
     is([heard(), await openWork(c), now.google_meet_link === link, now.google_calendar_event_id === key.split('|')[1], left.length, left[0]?.[1] === old, left[0]?.[1].start.dateTime.slice(0, 16)],
       [[2, 2], 0, true, true, 1, true, `${DAY2}T15:00`], '  it works again: the same link, its entry at the new time, no second entry or message');
+  }
+
+  // ── Moved away by staff, and exactly back by the client ───────────────────────────────────────
+  if (!only.length || only.includes('back') || only.includes('move')) {
+    const away = async () => {
+      const c = await booked(a);
+      good(await a.do('staffMove', { user: staff, params: { sessionId: c.first.id }, body: { scheduled_date: DAY, scheduled_time: '13:00:00' } }), 'staff move it');
+      await until(() => there(c)[0]?.[1].start.dateTime.includes('T13:00') && of(c.n).whatsapps.length === c.base.whatsapps + 2, 'what follows the staff’s move');
+      c.base = { ...c.base, mails: of(c.n).mails.length, whatsapps: of(c.n).whatsapps.length };
+      return c;
+    };
+    const go = (p, c) => p.do('move', { user: c.user, params: { sessionId: c.first.id }, body: { new_date: DAY, new_time: '11:00:00', psychologist_id: c.therapist } });
+    const ends = async (c) => {
+      const [now] = await q('select * from sessions where id = $1', [c.first.id]);
+      return [String(now.scheduled_time).slice(0, 5), there(c).map(([k, e]) => [k.split('|')[1] === now.google_calendar_event_id, e.hangoutLink === c.first.google_meet_link, now.google_meet_link === c.first.google_meet_link, e.start.dateTime.slice(0, 16)]),
+        of(c.n).mails.length - c.base.mails, of(c.n).whatsapps.length - c.base.whatsapps, await openWork(c)];
+    };
+    const right = ['11:00', [[true, true, true, `${DAY}T11:00`]], 2, 2, 0];
+    const plain = await away();
+    await a.do('stop', { from: 'rpc/claim_' });
+    good(await go(a, plain), 'back');
+    await until(async () => !(await openWork(plain)), 'the work of the move back');
+    const steps = (await a.do('stop', { from: 'nowhere' })).seen;
+    is(await ends(plain), right, `staff move a session away and the client exactly back: its one entry stands at 11:00 again, with its link (${steps} requests)`);
+    const cases = [];
+    for (let at = 1; at <= steps; at += 1) cases.push(at);
+    const wrong = [];
+    const killed = [];
+    const lane = async () => {
+      for (let at = cases.shift(); at; at = cases.shift()) {
+        const c = await away();
+        const p = await koott();
+        await p.do('stop', { from: 'rpc/claim_', at, when: 'after' });
+        go(p, c);
+        await Promise.race([p.ended, until(async () => (await ends(c)).join() === right.join(), `an end of ${at}`)]);
+        p.kill();
+        killed.push([at, c]);
+      }
+    };
+    await Promise.all([lane(), lane(), lane()]);
+    await later();
+    await Promise.all([a.do('sweep'), b.do('sweep')]);
+    // Killed after a message was written down as going out: nobody can know whether it left, so koott-b does
+    // not send it a second time by itself, and staff hear of it (an email: a task; WhatsApp: a note on the
+    // session, which the day's check mails to them). So one may be missing, only when it is noted so.
+    await q("update whatsapp_messages set last_try_at = now() - interval '6 minutes' where state = 'sending'");
+    good(await a.do('tidy'), 'the job whatsapp-record');
+    const table = {};
+    for (const [at, c] of killed) {
+      const got = await ends(c);
+      const steps1 = (await q("select steps from session_work where session_id = $1 and kind = 'moved'", [c.first.id]))[0].steps;
+      const cut = (kind) => Object.entries(steps1).filter(([k, v]) => k.startsWith(kind) && v === 'may have arrived').map(([k]) => k.slice(kind.length));
+      const [emails, whatsapps] = [cut('email:'), cut('whatsapp:')];
+      const twice = [of(c.n).mails.slice(c.base.mails), of(c.n).whatsapps.slice(c.base.whatsapps)].some((l) => new Set(l).size !== l.length);
+      const [{ whatsapp_error: note }] = await q('select whatsapp_error from sessions where id = $1', [c.first.id]);
+      const [{ n: tasks }] = await q('select count(*)::int as n from tasks where auto_key like $1', [`%_email_not_known:${c.first.id}%`]);
+      const noted = whatsapps.every((who) => String(note).includes(`${who}: not known`)) && tasks === emails.length;
+      const fine = (sent, missing) => sent <= 2 && sent >= 2 - missing.length;
+      if (JSON.stringify([got[0], got[1], got[4]]) !== JSON.stringify([right[0], right[1], 0]) || twice || !noted || !fine(got[2], emails) || !fine(got[3], whatsapps)) wrong.push([at, got, steps1, note, tasks]);
+      const kind = `${got[2]} emails${emails.length ? ` (${emails.length} not known)` : ''}, ${got[3]} WhatsApp${whatsapps.length ? ` (${whatsapps.length} not known)` : ''}`;
+      table[kind] = (table[kind] || 0) + 1;
+    }
+    is(wrong, [], `  and the same, nobody told twice, and staff know of each message that may be missing, with the program killed after each of the ${killed.length} requests`);
+    Object.entries(table).forEach(([kind, times]) => console.log(`       ${String(times).padStart(3)} × ${kind}`));
   }
 
   if (only.length && !only.includes('others')) return;
