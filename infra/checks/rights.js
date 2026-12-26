@@ -5,7 +5,7 @@
  *
  * <stack/Part> stands for the address of that part, <account> for our own account.
  */
-const { NEVER, NO_REPORTS, REPORTS, TASKS, mayOf } = require('../lib/parts');
+const { NEVER, NO_REPORTS, REPORTS, mayOf, tasksOf } = require('../lib/parts');
 const { branch } = require('../../deploy/release/names');
 
 const cap = (w) => w[0].toUpperCase() + w.slice(1);
@@ -29,12 +29,14 @@ function rights(s, names) {
   const family = (app) => arn('ecs', `task-definition/${names.prefix}-${app}:*`);
   const out = {};
 
-  for (const app of Object.keys(TASKS)) {
-    const reads = ({ site: ['site'], rest: ['rest'], task: ['api', 'task'] }[app] || ['api']).map(settings); // /task/: for one-off tasks alone
+  const one = (place, name) => arn('ssm', `parameter/koott/${e}/${place}/${name}`);
+  for (const app of Object.keys(tasksOf(s))) {
+    const reads = app === 'sender' ? [one('api', 'DATABASE_URL'), one('task', 'OLD_DATABASE_URL'), one('task', 'BACK_LOGIN_URL')]
+      : ({ site: ['site'], rest: ['rest'], task: ['api', 'task'] }[app] || ['api']).map(settings); // /task/: for one-off tasks alone
     // AWS starts the container with this one: its settings, its log, its image.
     out[`services/${cap(app)}Start`] = [
       allow('ssm:GetParameters', reads), allow('kms:Decrypt', KEY, { StringLike: { 'kms:EncryptionContext:PARAMETER_ARN': reads } }),
-      allow(['logs:CreateLogStream', 'logs:PutLogEvents'], `<services/${cap(app)}Log>`),
+      allow(['logs:CreateLogStream', 'logs:PutLogEvents'], `<services/${app === 'sender' ? 'Task' : cap(app)}Log>`),
       ...(app === 'rest' ? [] : [allow('ecr:GetAuthorizationToken', '*'), allow(['ecr:BatchCheckLayerAvailability', 'ecr:BatchGetImage', 'ecr:GetDownloadUrlForLayer'], store(app))]),
     ];
     // Our own code has this one.
@@ -79,6 +81,7 @@ function rights(s, names) {
     allow('ssm:PutParameter', ['api', 'jobs', 'site'].map((app) => arn('ssm', `parameter/koott/${e}/running/${app}`))),
     allow('ecs:UpdateService', ['api', 'jobs', 'site'].map(service), inCluster), allow('ecs:RegisterTaskDefinition', families.map(family)),
     allow('ecs:RunTask', family('task'), inCluster), allow('ecs:StopTask', arn('ecs', `task/${names.cluster}/*`), inCluster),
+    deny('ecs:StopTask', '*', equals({ 'aws:ResourceTag/koott:part': 'sender' })),
     deny(['ecs:RunTask', 'ecs:UpdateService'], '*', { Bool: { 'ecs:enable-execute-command': 'true' } }),
     allow('iam:PassRole', theirRoles, TO_A_TASK), allow('logs:FilterLogEvents', families.map((app) => `<services/${cap(app)}Log>`)),
     allow('s3:PutObject', `${RECORDS}/*`, OURS), allow('cloudwatch:PutMetricData', '*', figures),
@@ -121,7 +124,7 @@ function lets(s, names) {
     'front/PublicMediaPolicy': [{ Effect: 'Allow', Action: 's3:GetObject', Resource: `${PUBLIC}/*`, Principal: { Service: 'cloudfront.amazonaws.com' }, Condition: equals({ 'AWS:SourceArn': 'arn:<partition>:cloudfront::<account>:distribution/<front/MediaFront>' }) }],
     'watch/WhoMayTell': [{ Effect: 'Allow', Sid: 'TheAlarms', Action: 'sns:Publish', Resource: '<watch/Alarms>', Principal: { Service: 'cloudwatch.amazonaws.com' }, Condition: equals(ourAccount) }],
     'front-log/MayWrite': [{ Effect: 'Allow', Action: ['logs:CreateLogStream', 'logs:PutLogEvents'], Resource: '<front-log/Log>', Principal: { Service: 'delivery.logs.amazonaws.com' }, Condition: { ...equals(ourAccount), ArnLike: { 'aws:SourceArn': 'arn:<partition>:logs:us-east-1:<account>:*' } } }],
-    ...Object.fromEntries(Object.keys(TASKS).flatMap((app) => [['Start'], ['Role', equals(ourAccount)]].map(([kind, only]) => [`services/${cap(app)}${kind}`, role({ Service: 'ecs-tasks.amazonaws.com' }, 'sts:AssumeRole', only)]))),
+    ...Object.fromEntries(Object.keys(tasksOf(s)).flatMap((app) => [['Start'], ['Role', equals(ourAccount)]].map(([kind, only]) => [`services/${cap(app)}${kind}`, role({ Service: 'ecs-tasks.amazonaws.com' }, 'sts:AssumeRole', only)]))),
     'services/OnceStart': role({ Service: 'ecs-tasks.amazonaws.com' }, 'sts:AssumeRole'),
     'access/Prepare': github(`${e}-prepare`), 'access/Release': github(e),
     ...(s.databaseCopy && { 'watch/CopyLookRole': role({ Service: 'scheduler.amazonaws.com' }, 'sts:AssumeRole', equals({ ...ourAccount, 'aws:SourceArn': arn('scheduler', `schedule-group/${names.copyLook}`) })) }),

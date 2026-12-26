@@ -164,7 +164,22 @@ check over the whole folder and refuses a database change that no note names.
 | `settings` | Settings that must be there first; `site:NAME` for the site's |
 | `before`, `after` | What a person does before the approval and after the release |
 | `oldWorks` | Why the running version survives a database change that removes, renames or narrows something |
+| `wayBack` | Asked for only while `database-copy` is `on`: whether it writes a value the old system does not know, and what that system then does. See "While the way back runs" |
 | `pause` | `true`: it does not survive it, so the old API stops before the database changes |
+
+## While the way back runs
+
+From `back.js mark` to `back.js end` every change of the new database also goes to the old one (`scripts/database-copy`, story 2.3). `/koott/<env>/release/database-copy` stays `on` until `back.js end`; with `off` none of this is asked. The sender runs beside every release: a release does not wait for it, stop it, start one or change its image (`infra/README.md`, `returnFeed`).
+
+| A release must not | Refused by |
+|---|---|
+| take away, rename or retype a table or column that the old side has, let such a column be empty, or take away one of the old side's rules or unique indexes | the plan: `refusedByTheWayBack` in `notes.js`, whatever `answers.js` says. `back.js mark` and `start` compare the two real databases once more (`between` in `backRules.js`) |
+| add or change a column of a copied table that nobody has answered for | the plan: `unansweredForTheCopy` in `notes.js` |
+| give an old account a role that the old side does not know | the new database itself (`GUARD` in `backRules.js`, error KB023). A new account with such a role stays on the new side; `back.js held` names it |
+| empty a copied table in one go | the new database itself (`GUARD`) |
+| write a new word into a column the old side reads by its words, such as `sessions.status`, `payments.status` or `session_type` | nobody can: the old database takes any word there, and has no list. So the plan refuses a note without `wayBack`, and whoever approves reads the answer |
+
+`npm run check:migrations` looks at numbers and row security only, and `release.yml` at nothing of this. Not seen by the plan: SQL that a migration puts together while it runs (`execute format(…)`). After a release that changes the database, run `back.js status`.
 
 ## Files
 

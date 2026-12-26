@@ -1,5 +1,5 @@
 /** Holds the finished templates against lists.js, expected.js and rights.js (story 9.1). ../checks/rules.js calls it. */
-const { COPY, TASKS } = require('../lib/parts');
+const { COPY, tasksOf } = require('../lib/parts');
 const expected = require('./expected');
 const { HOLDS, LISTENS, ONLY_WITH, WAYS } = require('./lists');
 const { lets, rights } = require('./rights');
@@ -23,7 +23,7 @@ function insideThem({ world, templates, settings, wrong }) {
   for (const [stack, t] of Object.entries(templates)) {
     const part = world.partOf(stack);
     Object.keys(t).filter((k) => !expected.TEMPLATE.includes(k)).forEach((k) => wrong('kinds', stack, `${k} has no place in a template`));
-    differ('kinds', stack, t.Conditions || {}, expected.CONDITIONS[part] || {}, 'the condition ');
+    differ('kinds', stack, t.Conditions || {}, expected.CONDITIONS(settings)[part] || {}, 'the condition ');
     if (Object.keys(t.Rules || {}).some((k) => k !== 'CheckBootstrapVersion')) wrong('kinds', stack, 'has a rule that is not CDK\'s own');
     for (const [id, p] of Object.entries(t.Parameters || {})) {
       const { Type, AllowedPattern, Default, Description, ...more } = p; // eslint-disable-line no-unused-vars
@@ -145,7 +145,7 @@ function onlyThese({ world, templates, settings, names, wrong }) {
   for (const r of of('AWS::ElasticLoadBalancingV2::TargetGroup')) if (!Object.keys(listens).some((app) => r.id === `${cap(app)}Targets`)) wrong('balancer', r, 'leads to something else than the site and the API');
   for (const r of of('AWS::ECS::Service')) {
     const behind = list(r.props.LoadBalancers).map((b) => target(b.TargetGroupArn, r)?.id);
-    const app = Object.keys(TASKS).find((x) => r.id === `${cap(x)}Service`);
+    const app = Object.keys(tasksOf(settings)).find((x) => r.id === `${cap(x)}Service`);
     if (same(behind) !== same(listens[app] ? [`${cap(app)}Targets`] : [])) wrong('balancer', r, `stands behind ${behind.join(', ') || 'none'}: only the site and the API may, each behind its own door`);
   }
 

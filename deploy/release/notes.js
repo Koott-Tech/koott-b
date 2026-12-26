@@ -13,6 +13,9 @@
  *   oldWorks         why the version now running goes on working, when a migration drops, renames or
  *                    retypes something; without it, pause: true stops the old version before the
  *                    database is changed
+ *   wayBack          asked while the database copy runs in either direction: does this write a value the old
+ *                    system does not know (a new status, a new kind), and what does it do with that? No rule
+ *                    of a database would refuse one: the old side takes any word in such a column
  *
  * A note whose swap is "stop old first" also forbids any later way of releasing without a pause.
  */
@@ -37,14 +40,48 @@ function wrongWith(note) {
     need(note.site?.needs === null ? isText(note.site.needsWhy) : /^[0-9a-f]{7,40}$/.test(note.site?.needs || ''), 'site.needs must be a commit, or null with needsWhy');
   }
   need(note.oldWorks === undefined || isText(note.oldWorks), 'oldWorks must say why');
+  need(note.wayBack === undefined || isText(note.wayBack), 'wayBack must say what the old system does with what this writes');
   need(note.pause === undefined || note.pause === true, 'pause is true or left out');
-  const unknown = Object.keys(note).filter((k) => !['story', 'why', 'migrations', 'swap', 'backIsSafe', 'backWhy', 'decides', 'site', 'settings', 'before', 'after', 'oldWorks', 'pause'].includes(k));
+  const unknown = Object.keys(note).filter((k) => !['story', 'why', 'migrations', 'swap', 'backIsSafe', 'backWhy', 'decides', 'site', 'settings', 'before', 'after', 'oldWorks', 'pause', 'wayBack'].includes(k));
   need(!unknown.length, `not a field of a note: ${unknown.join(', ')}`);
   return out;
 }
 
-/** SQL without its comments. The way back is often written in one. */
-const bare = (sql) => sql.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/--.*$/gm, ' ');
+const QUOTED = /(?<![\w$])e'(?:\\[\s\S]|''|[^'\\])*'|'(?:''|[^'])*'|"(?:""|[^"])*"|(?<![\w$])\$([a-z_]\w*)?\$[\s\S]*?\$\1\$/iy;
+/**
+ * SQL without its comments (the way back is often written in one) and with its quoted texts empty: a `;` or `--` in one
+ * would hide what stands behind it. A quoted name stays, without its marks. What stands between $$ runs too, and so may
+ * a text that begins with alter or drop (execute '…'): each follows at the end, as a statement of its own.
+ */
+function bare(sql) {
+  let out = '';
+  const more = [];
+  for (let i = 0; i < sql.length;) {
+    const two = sql.slice(i, i + 2);
+    QUOTED.lastIndex = i;
+    const quoted = QUOTED.exec(sql)?.[0];
+    if (two === '--') { const end = sql.indexOf('\n', i); i = end < 0 ? sql.length : end; } else if (two === '/*') {
+      let depth = 0; // Postgres lets one comment stand in another
+      do {
+        const mark = sql.slice(i, i + 2);
+        const step = { '/*': 1, '*/': -1 }[mark] || 0;
+        depth += step;
+        i += step ? 2 : 1;
+      } while (depth && i < sql.length);
+      out += ' ';
+    } else if (quoted) {
+      i += quoted.length;
+      const inside = quoted.replace(/^(\$\w*\$|e?['"])/i, '').replace(/(\$\w*\$|['"])$/, '');
+      if (quoted[0] === '"') out += /^\w+$/.test(inside) ? inside : '_';
+      else {
+        out += "''";
+        if (quoted[0] === '$') more.push(bare(inside));
+        else if (/^\s*(alter|drop)\b/i.test(inside)) more.push(bare(inside.replaceAll("''", "'")));
+      }
+    } else { out += sql[i]; i += 1; }
+  }
+  return [out, ...more].join(' ; ');
+}
 
 /** What in a migration can break the version that is still running. */
 const RISKY = [
@@ -88,6 +125,35 @@ function unansweredForTheCopy(files, { copied, answers }) {
 }
 
 /**
+ * What the return feed (scripts/database-copy/backRules.js) could not carry any more: a table, a column or a rule that
+ * the old side has and the new one would lose. No answer elsewhere allows it: between() asks for the same when the feed
+ * begins, and a release comes later. Its own names only, so what only the new side has may still change. What an SQL
+ * text puts together while it runs is not seen here.
+ *   old    { table: [columns] } of the old side; `rules`: the names of its rules and unique indexes
+ */
+function refusedByTheWayBack(files, { old, rules }) {
+  const has = (table, column) => Object.hasOwn(old, table) && (!column || old[table].includes(column));
+  return files.flatMap(({ name, sql }) => {
+    const text = bare(sql).toLowerCase();
+    const out = [];
+    const no = (what) => out.push(`${name} ${what}`);
+    for (const [, tables] of text.matchAll(/\bdrop\s+table\s+(?:if\s+exists\s+)?([^;]*)/g)) tables.split(',').map((t) => t.trim().split(/\s/)[0].replace(/^public\./, '')).filter((t) => has(t)).forEach((t) => no(`takes the table ${t} away`));
+    for (const [, dropped] of text.matchAll(/\bdrop\s+index\s+(?:concurrently\s+)?(?:if\s+exists\s+)?([^;]*)/g)) dropped.split(',').map((i) => i.trim().split(/\s/)[0].replace(/^public\./, '')).filter((i) => rules.includes(i)).forEach((i) => no(`takes the rule ${i} away`));
+    for (const [, table, rest] of text.matchAll(/\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?(?:public\.)?(\w+)([^;]*)/g)) {
+      if (!has(table)) continue;
+      if (/\brename\s+to\b/.test(rest)) no(`gives the table ${table} another name`);
+      if (/^\s*set\s+schema\b/.test(rest)) no(`moves the table ${table} to another schema`);
+      if (/\breplica\s+identity\b/.test(rest)) no(`changes by what the feed finds a row of ${table}`);
+      for (const [, c] of rest.matchAll(/\brename\s+(?:column\s+)?(?!to\b|constraint\b|column\b)(\w+)\s+to\b/g)) if (has(table, c)) no(`gives ${table}.${c} another name`);
+      for (const [, c] of rest.matchAll(/\bdrop\s+(?:column\s+)?(?:if\s+exists\s+)?(?!constraint\b|column\b|if\b)(\w+)/g)) if (has(table, c)) no(`takes ${table}.${c} away`);
+      for (const [, c, how] of rest.matchAll(/\balter\s+(?:column\s+)?(?!column\b)(\w+)\s+((?:set\s+data\s+)?type|drop\s+not\s+null)\b/g)) if (has(table, c)) no(how.startsWith('drop') ? `lets ${table}.${c} be empty` : `changes the type of ${table}.${c}`);
+      for (const [, c] of rest.matchAll(/\bdrop\s+constraint\s+(?:if\s+exists\s+)?(\w+)/g)) if (rules.includes(c)) no(`takes the rule ${c} of ${table} away`);
+    }
+    return [...new Set(out)];
+  });
+}
+
+/**
  * What the notes of one release mean together: { problems, order, pause, back, stopOldFirst }.
  *   notes     [{ file, note }] in force for this release
  *   named     the migrations that any note in the commit names
@@ -121,4 +187,4 @@ function together(notes, { waiting = [], named = new Set() } = {}) {
 const NOT_RUNNING = [/^__tests__\//, /^deploy\//, /^\.github\//, /^infra\//, /^scripts\/image-check\//, /\.md$/, /^nodemon\.json$/, /^\.gitignore$/];
 const runs = (file) => !NOT_RUNNING.some((re) => re.test(file));
 
-module.exports = { FOLDER, SWAPS, ORDERS, wrongWith, risksOf, newThing, unansweredForTheCopy, together, runs };
+module.exports = { FOLDER, SWAPS, ORDERS, wrongWith, risksOf, newThing, unansweredForTheCopy, refusedByTheWayBack, together, runs };

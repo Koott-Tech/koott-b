@@ -57,10 +57,24 @@ const TASKS = {
   rest: { service: true, most: 1, stop: 30, health: ['CMD', '/bin/postgrest', '--ready'] },
   task: { service: false, stop: 30 },
 };
+/**
+ * The sender of the way back (story 2.3), only while `returnFeed` is on. A service and not a task that a person
+ * starts: AWS then starts it again by itself after a crash or when a host goes, and takes the old one away first. No
+ * release knows it, and it runs the image that a person gave (`SenderImage`), until a person gives another.
+ * It ends within 20 seconds. `size`: fixed, so that no setting makes it smaller.
+ */
+const SENDER = {
+  service: true, most: 1, stop: 30, size: { cpu: 256, memory: 512 },
+  command: (environment) => ['node', 'scripts/database-copy/sender.js', ...(environment === 'production' ? ['--allow-production'] : [])],
+  /** Its secrets, and the place each stands in. No more: it needs nothing else of the API or of a one-off task. */
+  secrets: { DATABASE_URL: 'api', OLD_DATABASE_URL: 'task', BACK_LOGIN_URL: 'task' },
+};
+/** What runs with these settings. */
+const tasksOf = (settings) => ({ ...TASKS, ...(settings.returnFeed && { sender: { ...SENDER, command: SENDER.command(settings.environment) } }) });
 
 /** What a task's own role may do on AWS. Not listed: nothing. Reading its settings is ECS's work, not the task's. */
 const FILES = { objects: ['s3:GetObject', 's3:PutObject', 's3:DeleteObject'], bucket: ['s3:ListBucket'] };
-const MAY = { api: { files: FILES, whatsapp: true }, jobs: { files: FILES, whatsapp: true }, site: {}, rest: {}, task: {} };
+const MAY = { api: { files: FILES, whatsapp: true }, jobs: { files: FILES, whatsapp: true }, site: {}, rest: {}, task: {}, sender: {} };
 /** The copy of the files reads and writes both buckets, and never deletes (3.2). The load of the old content looks whether a picture is there (8.3). */
 const mayOf = (app, settings) => (app === 'task' && settings.fileCopy ? { files: { objects: ['s3:GetObject', 's3:PutObject'], bucket: ['s3:ListBucket'] } } : MAY[app]);
 /** Never in the reports of the file copy, whatever their other rights say. */
@@ -125,6 +139,7 @@ const GIVEN = {
   AccountDollars: ['^[0-9]+$', 'What the whole AWS account may cost a month before the warnings come'],
   WhatsAppNumber: ['^(none|[0-9a-zA-Z]{8,64})$', "AWS's id of the number that sends WhatsApp messages, without phone-number-id- in front. none: nobody may send", 'none'],
   DatabaseReady: ['^(yes|no)$', 'yes once the new database has its logins (scripts/bootstrap-database.js). Before that the database API cannot start, and the set-up would wait for it in vain', 'no'],
+  SenderImage: ['^(none|sha256:[0-9a-f]{64})$', 'The fingerprint of the koott-b image that the sender of the way back runs; only with returnFeed. No release changes it. none: no sender runs', 'none'],
   SitePasswordHash: ['^(none|[0-9a-f]{64})$', 'The fingerprint of the shared password in front of the site (deploy/release/site-password.js); only with sitePassword. none: nobody gets in', 'none'],
   FrontLimit: ['^arn:aws:wafv2:us-east-1:.*$', 'The flood limit, an output of the stack limit; only with floodLimit'],
   SiteFrontId: ['^[A-Z0-9]+$', "The id of the site's CloudFront, an output of the stack front"],
@@ -163,4 +178,4 @@ const NEVER = [
   'ecr:Delete*', 'ecr:BatchDeleteImage', 'ecr:PutImageTagMutability', 'ecr:SetRepositoryPolicy', 'logs:Delete*', 'ssm:Delete*',
 ];
 
-module.exports = { namesOf, PORTS, DOORS, REPORTS, ACCEPTED_PAPER, NO_REPORTS, TASKS, MAY, mayOf, COPY, WATCH, watchOf, BUDGET, TOLD, ERRORS, KEPT, GIVEN, SITE_SECRETS, REST, NEVER, NEVER_LIMITED };
+module.exports = { namesOf, PORTS, DOORS, REPORTS, ACCEPTED_PAPER, NO_REPORTS, TASKS, SENDER, tasksOf, MAY, mayOf, COPY, WATCH, watchOf, BUDGET, TOLD, ERRORS, KEPT, GIVEN, SITE_SECRETS, REST, NEVER, NEVER_LIMITED };

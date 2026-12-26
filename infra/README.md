@@ -32,7 +32,7 @@ Only the program `cdk` itself looks for a sign-in. The check takes that away fro
 | `koott-<env>-budget` | the budget of this environment. Free, and before the first part that costs money |
 | `koott-<env>-network` | the network and who may speak to whom |
 | `koott-<env>-data` | the database, the files, the key of the secrets. Stays when the stack goes |
-| `koott-<env>-services` | the site, the API, the jobs, PostgREST, the one-off task, the load balancer |
+| `koott-<env>-services` | the site, the API, the jobs, PostgREST, the one-off task, the load balancer; with `returnFeed` also the sender of the way back |
 | `koott-<env>-limit` | the flood limit, in us-east-1; only with `floodLimit` |
 | `koott-<env>-front` | CloudFront |
 | `koott-<env>-front-log` | its log, in us-east-1: AWS takes it nowhere else |
@@ -52,6 +52,7 @@ Never written into this folder: the repository is public. Given as `--parameters
 | `CloudFrontList` | network | the id of Amazon's list `com.amazonaws.global.cloudfront.origin-facing` in Mumbai: console, VPC, Managed prefix lists |
 | `WhatsAppNumber` | services | AWS's id of the sending number, without `phone-number-id-`. Left out: nobody may send |
 | `DatabaseReady` | services | `yes` once the new database has its logins (step 7). Left out: `no`, and the database API stays off |
+| `SenderImage` | services | the fingerprint of the koott-b image that the sender of the way back runs, `sha256:…`; only with `returnFeed`, how to get it stands there. Left out: `none`, and no sender runs |
 | `BalancerCertificate` | services | certificate in Mumbai for the addresses of the site and the API; only with `namesOn` |
 | `FrontCertificate` | front | certificate in us-east-1 for all addresses, also the ones that lead on; only with `namesOn` |
 | `SitePasswordHash` | front | the fingerprint of the beta's shared password, only with `sitePassword`; how to get it stands there. Left out: `none`, and nobody gets in |
@@ -177,12 +178,16 @@ What the user does:
   - in production: a step of the user's. Nobody else switches it on there.
   - a release after each deploy that changes the one-off task. Such a deploy makes a new version of the task without a released image, and every look fails until the next release. For the same reason a release names the version of the set-up on its page, and refuses when it changed after that.
   - in production the command carries `--allow-production`, which koott-b otherwise leaves to the user alone. `status` changes nothing.
-- **`returnFeed`**, from `back.js start` to `back.js end` (story 2.3). The check refuses it with a disk or a limit that is too small for two days. What to do when one of its alarms rings: `scripts/database-copy/ANSWERS.md`, 21. They do not hang on one figure:
-  - `way-back-silent`: for 15 minutes the sender did not write `{"event":"way-back.alive"}` into the log of the one-off task. It writes it once a minute, only when it got on or has nothing to do; so one that runs and cannot send rings too, and so does `back.js stop`. Switch `returnFeed` on after `back.js start`, or it rings until then.
+- **`returnFeed`**, from just before `back.js start` to `back.js end` (story 2.3): the sender of the way back (below) and its alarms. The check refuses it with a disk or a limit that is too small for two days. What to do when one of its alarms rings: `scripts/database-copy/ANSWERS.md`, 21. They do not hang on one figure:
+  - `way-back-silent`: for 15 minutes the sender did not write `{"event":"way-back.alive"}` into the log of the one-off task. It writes it once a minute, only when it got on or has nothing to do; so one that runs and cannot send rings too, and so does `back.js stop`. Between the deploy and `back.js start` it rings too, after 15 minutes.
   - `way-back-stands`: the database keeps half of `stoppedCopyGb` for the old side. **To see first, on staging:** whether Amazon's figure `OldestReplicationSlotLag` also counts a place that nobody reads.
   - `database-storage`: there always, below 3 GB; with `returnFeed` below 15 GB. The full limit leaves more than that free, so then something else fills the disk.
+  - **The sender is a service of its own**, `koott-<env>-sender`: ¼ processor, 0.5 GB, the doors of a one-off task (out, and to the database; nobody comes in), no right on AWS, and only its three addresses. A service and not a task that a person starts, because AWS then starts it again by itself, after a crash and when a host goes. Never two: the old one stops first (0 and 100 percent, no zone rebalancing). Should AWS lose sight of a host and start a second one all the same, the database lets only one send, and the other ends.
+  - **Switching on:** (1) `/koott/<env>/task/OLD_DATABASE_URL` and `BACK_LOGIN_URL` and `api/DATABASE_URL` are stored; without one of them it does not start, and the deploy stops after three tries. (2) `returnFeed` true. (3) Deploy services with `--parameters koott-<env>-services:SenderImage=sha256:…`: the image digest that ECS shows for the running task of `koott-<env>-api`. The release that runs must be one that has `scripts/database-copy/sender.js`. (4) Deploy watch, then access if it was never deployed since. The sender now says "No feed is set up yet" and waits. (5) `back.js start`.
+  - **Which version it runs:** the image named there, through every release and every way back of a release, until a person deploys services with another `SenderImage`. Nothing throws an image away: the stores have no clean-up, and a release may delete none. The sender reads its addresses when it starts; after a change of one, ECS, `koott-<env>-sender`, Update, "Force new deployment".
+  - **Switching off:** after `back.js end`, `returnFeed` false, deploy watch, then services. That takes the sender away.
 - **`stoppedCopyGb`, `databaseGb`, `databaseUpToGb`**: a database on Amazon writes about 18 GB a day for a copy that stands still, also when nobody uses it (a file of 64 MB every 5 minutes). Two days need 36 GB; 50 leave room for Koott's own changes. When the limit is full, the way back is lost and the live database goes on.
-  - **Production begins with 5, 20 and 100. Three days or more before the switch, by the user:** set `stoppedCopyGb` 50, `databaseGb` 80, `databaseUpToGb` 120 in `settings/production.json`, and deploy data. If the disk has grown above 80 by itself, write its size of today, never less. Then wait until RDS shows the database as Available, no longer Storage-optimization, with 80 GB. Only after that `back.js start` and `returnFeed`.
+  - **Production begins with 5, 20 and 100. Three days or more before the switch, by the user:** set `stoppedCopyGb` 50, `databaseGb` 80, `databaseUpToGb` 120 in `settings/production.json`, and deploy data. If the disk has grown above 80 by itself, write its size of today, never less. Then wait until RDS shows the database as Available, no longer Storage-optimization, with 80 GB. Only after that `returnFeed` and `back.js start`.
   - Nothing stops for it: Amazon says of a larger disk "Downtime doesn't occur during this change", and that the database may be slower meanwhile ([Settings for DB instances](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ModifyInstance.Settings.html), read on 26 December 2026). While it optimises, the disk is never slower than the lower of the old and the new size; below 400 GB both have the same speed, 3,000 operations and 125 MB a second ([storage](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Storage.html), the same day).
   - Until the optimising is over Amazon refuses every other change of the disk, also its own growing, and it allows four in 24 hours. It names no time for the optimising; so days before, and not on the night.
   - A disk never shrinks again. Changing the limit needs no restart. Staging keeps 5 GB, which is 6 hours: for a trial of the way back there, set all three as above first.
@@ -242,7 +247,7 @@ While `namesOn` is off, these are the outputs `ApiAddress` and `SiteAddress` of 
 ## Alarms that count lines of koott-b
 
 - `copy-behind` counts the lines `{"event":"copy.behind","seconds":<number>}` that `copy.js status` writes last, into the log of the one-off task. There is no line when it is not known, so the alarm waits for three looks without one. Only with `databaseCopy`.
-- `way-back-silent` counts `{"event":"way-back.alive"}` in the log of the one-off task, where the sender of the way back runs. Only with `returnFeed`.
+- `way-back-silent` counts `{"event":"way-back.alive"}` in the log of the one-off task, where the sender of the way back writes too. Only with `returnFeed`.
 - `files-to-repair` counts `{"event":"files.waiting","count":<number>}` in the log of the jobs, also when the number is 0. Only with `filesInBoth`.
 
 If koott-b does not write such a line yet when the setting goes on, the alarm rings: silence counts as a problem.
@@ -280,4 +285,5 @@ Only a real account shows these. Each has to be tried on staging first.
 - That a large upload that waits 60 seconds gets through, and that koott-b sees the visitor's real address behind two proxies.
 - That GitHub's sign-in is refused for another branch, a pull request and another workflow.
 - That the API, the jobs and the site get no report of the file copy, and that a person with the policy gets them.
+- That the sender's task carries the label `koott:part` = `sender` (`propagateTags`), and that AWS then refuses a release to stop it.
 - That each alarm rings, and that an AWS event without a receiver is counted (`release-went-back`).

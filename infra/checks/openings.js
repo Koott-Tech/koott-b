@@ -154,6 +154,25 @@ module.exports = [
   ['the database API runs twice', 'one of each', /one is wanted/, (t) => { service(t, 'rest').DesiredCount = 2; }],
   ['the API stands behind another group too', 'doors', /own group only/, (t) => { service(t, 'api').NetworkConfiguration.AwsvpcConfiguration.SecurityGroups.push('sg-x'); }],
 
+  // The sender of the way back
+  ...[
+    ['two senders during a change', 'one of each', /0 and 100/, (t) => { service(t, 'sender').DeploymentConfiguration.MaximumPercent = 200; }],
+    ['two senders when AWS balances the zones', 'one of each', /zone rebalancing/, (t) => { delete service(t, 'sender').AvailabilityZoneRebalancing; }],
+    ['two senders are wanted', 'one of each', /one sender is wanted/, (t) => { service(t, 'sender').DesiredCount = 2; }],
+    ['nobody runs the sender', 'one of each', /sender has no service/, (t) => { const s = stackOf(t, 'AWS::ECS::Service'); for (const [id, r] of Object.entries(s.Resources)) if (r.Type === 'AWS::ECS::Service' && tag(r) === 'sender') delete s.Resources[id]; }],
+    ['the sender runs what the last release brought', 'one of each', /no release changes/, (t) => { service(t, 'sender').TaskDefinition = { Ref: 'ApiRunning' }; }],
+    ['the sender runs an image nobody named', 'tasks', /Image is not the expected/, (t) => { container(t, 'sender').Image = 'koott-b:newest'; }],
+    ['the sender stands in the group of the API', 'doors', /own group only/, (t) => { service(t, 'sender').NetworkConfiguration.AwsvpcConfiguration.SecurityGroups = service(t, 'api').NetworkConfiguration.AwsvpcConfiguration.SecurityGroups; }],
+    ['the sender writes where no alarm reads', 'tasks', /LogConfiguration is not the expected/, (t) => { container(t, 'sender').LogConfiguration.Options['awslogs-group'] = '/koott/other'; }],
+    ['the sender starts without the old database\'s address', 'tasks', /three addresses/, (t) => { const c = container(t, 'sender'); c.Secrets = c.Secrets.filter((x) => x.Name !== 'OLD_DATABASE_URL'); }],
+    ['the sender starts with every secret of the API', 'roles', /SenderStart.*not on its list: ssm:GetParameters/, (t) => give(startRole(t, 'sender'), 'ssm:GetParameters', 'arn:aws:ssm:x:parameter/koott/x/api/*')],
+    ['the sender may read the files', 'roles', /SenderRole.*not on its list: s3:GetObject/, (t) => give(taskRole(t, 'sender'), 's3:GetObject', 'arn:aws:s3:::x/*')],
+    ['the sender can write into its own container', 'tasks', /ReadonlyRootFilesystem is not the expected/, (t) => { container(t, 'sender').ReadonlyRootFilesystem = false; }],
+    ['a release may start a sender', 'roles', /Release.*not on its list: ecs:RunTask/, (t) => give(github(t, 'release'), 'ecs:RunTask', 'arn:aws:ecs:x:task-definition/sender:*')],
+  ].map((o) => [...o, (s) => s.returnFeed]),
+  ['a release may stop the sender', 'roles', /missing: never ecs:StopTask/, (t) => { for (const p of github(t, 'release').Policies) p.PolicyDocument.Statement = p.PolicyDocument.Statement.filter((s) => !(s.Effect === 'Deny' && words(s).includes('ecs:StopTask'))); }],
+  ['a sender runs without a way back', 'one of each', /not a known part/, (t) => { const s = stackOf(t, 'AWS::ECS::Service'); s.Resources.Left = structuredClone(part(t, 'AWS::ECS::Service', 'api')); s.Resources.Left.Properties.Tags = [{ Key: 'koott:part', Value: 'sender' }]; }, (s) => !s.returnFeed],
+
   // Tasks
   ['the API gets 512 MB', 'tasks', /1024 MB/, (t) => { part(t, 'AWS::ECS::TaskDefinition', 'api').Properties.Memory = '512'; }],
   ['a stop signal can be lost', 'tasks', /stop signal/, (t) => { container(t, 'jobs').LinuxParameters.InitProcessEnabled = false; }],

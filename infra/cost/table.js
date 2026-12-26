@@ -9,7 +9,7 @@
  * says so. An hour counts 730 times a month, as in Amazon's own calculator.
  */
 const { settingsOf } = require('../settings');
-const { COPY, TASKS, watchOf } = require('../lib/parts');
+const { COPY, SENDER, TASKS, watchOf } = require('../lib/parts');
 const { prices, rupees, read, region } = require('./prices.json');
 
 const HOURS = 730;
@@ -41,7 +41,7 @@ function lines(s) {
     [`Files, app images and logs (${use.filesGb}, ${use.imagesGb} and ${use.logsGb} GB)`, use.filesGb * price('filesGb') + use.imagesGb * price('imagesGb') + use.logsGb * price('logsGb'), true],
     ['Alarms, the key of the secrets, the database\'s password, names inside the network', alarmsOf(s) * price('alarm') + figuresOf(s) * price('metric') + price('key') + price('secret') + price('zone')],
     ...(s.databaseCopy ? [[`The look at the database copy, every ${COPY.minutes} minutes for a minute, and the comparison each night`, looksCost(s), true]] : []),
-    ...(s.returnFeed ? [[`The sender of the way back: ${s.task.cpu / 1024} processor, ${s.task.memory / 1024} GB, and its public address`, taskCost(s.task) + HOURS * price('address')]] : []),
+    ...(s.returnFeed ? [[`The sender of the way back: ${SENDER.size.cpu / 1024} processor, ${SENDER.size.memory / 1024} GB, and its public address`, taskCost(SENDER.size) + HOURS * price('address')]] : []),
     ...(s.floodLimit ? [['Flood limit in front of the site and the API', 2 * price('wafEach') + price('wafMillion'), true]] : []),
   ];
 }

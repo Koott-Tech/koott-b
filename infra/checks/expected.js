@@ -21,20 +21,22 @@ const WAITS = (s) => ({
   ...(s.wayOut === 'public address' && { 'network/Tasks1Out': ['InternetAttached'], 'network/Tasks2Out': ['InternetAttached'] }), 'network/Exit1Out': ['InternetAttached'], 'network/ExitAddress': ['InternetAttached'],
   'network/Data1Six': ['Six'], 'network/Data2Six': ['Six'], 'services/SiteService': ['SiteDoor'], 'services/ApiService': ['ApiDoor'],
 });
-const CONDITIONS = {
+const CONDITIONS = (s) => ({
   services: {
     DatabaseIsReady: { 'Fn::Equals': [{ Ref: 'DatabaseReady' }, 'yes'] }, SiteNotReleasedYet: { 'Fn::Equals': [{ Ref: 'SiteRunning' }, 'none'] },
     ApiNotReleasedYet: { 'Fn::Equals': [{ Ref: 'ApiRunning' }, 'none'] }, JobsNotReleasedYet: { 'Fn::Equals': [{ Ref: 'JobsRunning' }, 'none'] },
+    ...(s.returnFeed && { SenderImageIsGiven: { 'Fn::Not': [{ 'Fn::Equals': [{ Ref: 'SenderImage' }, 'none'] }] } }),
   },
-};
+});
 
-/** What a stack asks for: [type, form, the value when nobody gives one]. Only three of a person's have such a value. */
+/** What a stack asks for: [type, form, the value when nobody gives one]. Only four of a person's have such a value. */
 const stored = 'AWS::SSM::Parameter::Value<String>';
 const PARAMETERS = (s) => ({
   CloudFrontList: ['String', '^pl-[0-9a-f]+$'], RepositoryId: ['String', '^[0-9]+$'], AlarmEmail: ['String', '^[^@ ]+@[^@ ]+$'], SecondAlarmEmail: ['String', '^[^@ ]+@[^@ ]+$'], BudgetDollars: ['String', '^[0-9]+$'], AccountDollars: ['String', '^[0-9]+$'],
   FrontCertificate: ['String', '^arn:aws:acm:us-east-1:.*$'], BalancerCertificate: ['String', '^arn:aws:acm:ap-south-1:.*$'], FrontLimit: ['String', '^arn:aws:wafv2:us-east-1:.*$'],
   SiteFrontId: ['String', '^[A-Z0-9]+$'], ApiFrontId: ['String', '^[A-Z0-9]+$'],
   WhatsAppNumber: ['String', '^(none|[0-9a-zA-Z]{8,64})$', 'none'], DatabaseReady: ['String', '^(yes|no)$', 'no'], SitePasswordHash: ['String', '^(none|[0-9a-f]{64})$', 'none'],
+  ...(s.returnFeed && { SenderImage: ['String', '^(none|sha256:[0-9a-f]{64})$', 'none'] }),
   SiteRunning: [stored, undefined, `/koott/${e(s)}/running/site`], ApiRunning: [stored, undefined, `/koott/${e(s)}/running/api`], JobsRunning: [stored, undefined, `/koott/${e(s)}/running/jobs`],
   BootstrapVersion: [stored, undefined, '/cdk-bootstrap/hnb659fds/version'], // CDK's own
 });
@@ -51,7 +53,7 @@ const OUTPUTS = (s) => ({
 
 /** The labels of a part: the environment always, whose part it is, and a name for the console. The rules believe koott:part, so it must be the right one. */
 function tags(s, stack, id, type) {
-  const part = /^(Site|Api|Jobs|Rest|Task|Database)(Group|Definition|Service)$/.exec(id)?.[1].toLowerCase()
+  const part = /^(Site|Api|Jobs|Rest|Task|Sender|Database)(Group|Definition|Service)$/.exec(id)?.[1].toLowerCase()
     || (/^Balancer(Site|Api)(Encrypted)?Group$/.test(id) ? 'balancer' : /^(Site|Api|Media|Lead)Front$/.exec(id)?.[1].toLowerCase()) || (type === 'AWS::CloudWatch::Alarm' ? 'alarm' : '');
   const [, kind, n] = /^(Tasks|Inside|Data|Exit)([12])(Subnet|Routes)$/.exec(id) || [];
   const name = id === 'Vpc' ? prefix(s) : kind ? `${prefix(s)}-${kind.toLowerCase()}-${n}` : type === 'AWS::EC2::SecurityGroup' ? `${prefix(s)}-${id.replace(/Group$/, '').toLowerCase()}` : '';
@@ -81,6 +83,10 @@ function containers(s) {
       ['PGRST_DB_POOL_MAX_LIFETIME', '600'], ['PGRST_DB_POOL_MAX_IDLETIME', '30'], ['PGRST_DB_PREPARED_STATEMENTS', 'false'], ['PGRST_ADMIN_SERVER_HOST', 'localhost'], ['PGRST_ADMIN_SERVER_PORT', '3001'],
     ], 30, { ...looks('/bin/postgrest', '--ready'), ...listens(3000) }),
     task: container('task', 'Task', store('koott-b'), koottB, 30),
+    // Its image is the one a person gave, and it writes where the alarm way-back-silent reads.
+    ...(s.returnFeed && { sender: container('sender', 'Task', '<account>.dkr.ecr.ap-south-1.<suffix>/koott-b{"Fn::If":["SenderImageIsGiven","@<given SenderImage>",":not-released-yet"]}', [['KOOTT_ENV', e(s)]], 30, {
+      Command: ['node', 'scripts/database-copy/sender.js', ...(e(s) === 'production' ? ['--allow-production'] : [])],
+    }) }),
   };
 }
 

@@ -9,7 +9,7 @@
  * out counts as wrong wherever AWS's own default is the open one.
  */
 const { readAll } = require('./read');
-const { BUDGET, TOLD, DOORS, ERRORS, KEPT, NEVER_LIMITED, TASKS, watchOf } = require('../lib/parts');
+const { BUDGET, TOLD, DOORS, ERRORS, KEPT, NEVER_LIMITED, tasksOf, watchOf } = require('../lib/parts');
 const { DATABASE, SECRET } = require('./lists');
 const { KEEP_GB } = require('../settings');
 const { onlyThese } = require('./onlyThese');
@@ -175,7 +175,8 @@ function look(templates, settings, names) {
   // ── What runs ────────────────────────────────────────────────────────────────
   const services = new Map(of('AWS::ECS::Service').map((s) => [tagged(s), s]));
   if (services.size !== of('AWS::ECS::Service').length) wrong('one of each', 'the services', 'one of them is there twice');
-  for (const [app, t] of Object.entries(TASKS)) {
+  const known = tasksOf(settings);
+  for (const [app, t] of Object.entries(known)) {
     const s = services.get(app);
     if (!t.service) { must('one of each', s, !s, 'is a one-off task and must not run all the time'); continue; }
     if (!s) { wrong('one of each', app, 'has no service'); continue; }
@@ -189,27 +190,32 @@ function look(templates, settings, names) {
     r(d.DeploymentCircuitBreaker?.Rollback === (app === 'rest'), app === 'rest' ? 'must go back by itself' : 'must not go back alone: the release takes all three back together');
     const count = p.DesiredCount;
     // Before the new database has its logins the database API cannot start; then a person says so (README.md).
-    const ok = app === 'rest' ? text(count) === '{"Fn::If":["DatabaseIsReady",1,0]}' : text(count || '').includes('AWS::NoValue') && list(count?.['Fn::If'])[1] === 0;
+    if (app === 'sender') {
+      r(text(count) === '{"Fn::If":["SenderImageIsGiven",1,0]}', 'one sender is wanted, as soon as a person has said which image, and never two');
+      // Its own version, not the one a release wrote down: a release must not change what sends.
+      r(target(p.TaskDefinition, s)?.id === 'SenderDefinition', 'must run its own version, which no release changes');
+    }
+    const ok = app === 'sender' || (app === 'rest' ? text(count) === '{"Fn::If":["DatabaseIsReady",1,0]}' : text(count || '').includes('AWS::NoValue') && list(count?.['Fn::If'])[1] === 0);
     r(ok, app === 'rest' ? 'one is wanted, as soon as the database is ready' : 'must leave the number as the release set it, and be 0 before the first release');
-    if (app !== 'rest') r(text(p.TaskDefinition).includes('Fn::If'), 'must keep the version that the last release set');
+    if (!['rest', 'sender'].includes(app)) r(text(p.TaskDefinition).includes('Fn::If'), 'must keep the version that the last release set');
     r(!p.EnableExecuteCommand, 'lets a person into the running container');
     const net = p.NetworkConfiguration?.AwsvpcConfiguration || {};
     must('doors', s, net.AssignPublicIp === (settings.wayOut === 'public address' ? 'ENABLED' : 'DISABLED'), 'its way out is not the one of the settings');
     const own = list(net.SecurityGroups).map((g) => tagged(target(g, s)));
-    must('doors', s, own.length === 1 && own[0] === app, 'must stand behind its own group only');
+    must('doors', s, own.length === 1 && own[0] === (app === 'sender' ? 'task' : app), 'must stand behind its own group only');
   }
-  [...services.keys()].filter((k) => !TASKS[k]).forEach((k) => wrong('one of each', services.get(k), 'is not a known part'));
+  [...services.keys()].filter((k) => !known[k]).forEach((k) => wrong('one of each', services.get(k), 'is not a known part'));
 
   const store = `/koott/${settings.environment}/`;
   const settingsApp = { site: 'site', api: 'api', jobs: 'api', task: 'api', rest: 'rest' };
   const definitions = new Map(of('AWS::ECS::TaskDefinition').map((x) => [tagged(x), x]));
-  if (definitions.size !== of('AWS::ECS::TaskDefinition').length || [...definitions.keys()].some((k) => !TASKS[k])) wrong('tasks', 'the definitions', 'one of them is there twice, or is not a known part');
-  for (const app of Object.keys(TASKS)) {
+  if (definitions.size !== of('AWS::ECS::TaskDefinition').length || [...definitions.keys()].some((k) => !known[k])) wrong('tasks', 'the definitions', 'one of them is there twice, or is not a known part');
+  for (const app of Object.keys(known)) {
     const t = definitions.get(app);
     if (!t) { wrong('tasks', app, 'has no task definition'); continue; }
     const p = t.props;
     const w = (ok, why) => must('tasks', t, ok, why);
-    const want = settings[app];
+    const want = app === 'sender' ? { cpu: 256, memory: 512 } : settings[app];
     w(Number(p.Cpu) === want.cpu && Number(p.Memory) === want.memory, `must be ${want.cpu} and ${want.memory} MB`);
     w(p.RuntimePlatform?.CpuArchitecture === 'ARM64', 'must run on ARM, as the images are built');
     w(list(p.ContainerDefinitions).length === 1, 'must be one container');
@@ -217,14 +223,15 @@ function look(templates, settings, names) {
     w(c.Name === (names.containers[app] || app), 'its container has another name than the release uses');
     w(c.LinuxParameters?.InitProcessEnabled === true, 'must have a first process that passes a stop signal on');
     w(!c.Privileged && !(c.User && /^(0|root)(:|$)/.test(c.User)), 'must not run as root');
-    w(!TASKS[app].health || text(c.HealthCheck?.Command) === text(TASKS[app].health), 'its health check is not the one of the image');
-    w(!TASKS[app].stop || c.StopTimeout === TASKS[app].stop, `must get ${TASKS[app].stop} s to finish`);
+    w(!known[app].health || text(c.HealthCheck?.Command) === text(known[app].health), 'its health check is not the one of the image');
+    w(!known[app].stop || c.StopTimeout === known[app].stop, `must get ${known[app].stop} s to finish`);
     const group = targets(c.LogConfiguration, t).find((x) => x.type === 'AWS::Logs::LogGroup');
     w(group && group.props.RetentionInDays === settings.logDays, `its log must be kept ${settings.logDays} days`);
     for (const x of list(c.Secrets)) {
       w(SECRET[app].includes(x.Name), `${x.Name} is not a secret of ${app}`);
-      w(say(x.ValueFrom, t) === `arn:<partition>:ssm:ap-south-1:<account>:parameter${store}${settingsApp[app]}/${x.Name}`, `${x.Name} is read from another app or environment`);
+      w(say(x.ValueFrom, t) === `arn:<partition>:ssm:ap-south-1:<account>:parameter${store}${app === 'sender' ? (x.Name === 'DATABASE_URL' ? 'api' : 'task') : settingsApp[app]}/${x.Name}`, `${x.Name} is read from another app or environment`);
     }
+    if (app === 'sender') w(list(c.Secrets).map((x) => x.Name).sort().join() === SECRET.sender.join(), 'must have its three addresses, or it does not start');
     // Room for resized pictures, gone with the container. Nothing that is kept, and nothing of another part.
     w(text(p.Volumes) === (app === 'site' ? '[{"Name":"pictures"}]' : undefined), 'has a folder that is not on the list');
     const own = `${app[0].toUpperCase()}${app.slice(1)}`;

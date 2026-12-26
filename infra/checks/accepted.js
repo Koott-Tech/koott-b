@@ -11,7 +11,7 @@ const arn = (service, resource) => `arn:<AWS::Partition>:${service}:ap-south-1:<
 const on = (resource) => `AwsSolutions-IAM5[Resource::${resource}]`;
 const FRONTS = ['front/SiteFront', 'front/ApiFront', 'front/MediaFront'];
 const LEADS = [...FRONTS, 'front/LeadFront'];
-const TASKS = ['Site', 'Api', 'Jobs', 'Rest', 'Task'];
+const TASKS = ['Site', 'Api', 'Jobs', 'Rest', 'Task', 'Sender'];
 /** A bucket, by the name under which the stack data hands it to the others. */
 const bucket = (exported, path) => on(`koott-<e>-data:ExportsOutputFnGetAtt${exported}/${path}`);
 const PRIVATE = 'PrivateFilesArn33484D15';

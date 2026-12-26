@@ -96,6 +96,8 @@ module.exports = function access(stack, { s, names, services, data }) {
     allow('ecs:RegisterTaskDefinition', families.map(familyOf)),
     allow('ecs:RunTask', familyOf('task'), inCluster),
     allow('ecs:StopTask', arn(stack, 'ecs', `task/${names.cluster}/*`), inCluster),
+    // The number of a task does not say whose it is, its label does. The way back goes on through every release.
+    deny('ecs:StopTask', '*', { StringEquals: { 'aws:ResourceTag/koott:part': 'sender' } }),
     deny(['ecs:RunTask', 'ecs:UpdateService'], '*', { Bool: { 'ecs:enable-execute-command': 'true' } }), // nobody steps into a container
     // The tasks' own roles, and only for a task. Not PostgREST's: a release never touches it.
     allow('iam:PassRole', tasksRoles, toATask),

@@ -137,9 +137,57 @@ describe('the plan', () => {
     s.api.commit({ [SQL('0002_more')]: 'alter table public.sessions add column brand_new int;', [NOTE('second')]: { ...GOOD, migrations: ['0002_more'] } });
     expect((await s.ask()).problems).toEqual([]);
     s.w.target.copyRuns = async () => true;
+    s.api.commit({ [NOTE('second')]: { ...GOOD, migrations: ['0002_more'], wayBack: 'It writes no new word.' } });
     expect((await s.ask()).problems).toEqual([expect.stringMatching(/copy is running, and 0002_more changes sessions.brand_new/)]);
     // A column koott-b's newColumns.js has an answer for is none of its problems.
     expect(notes.unansweredForTheCopy([{ name: 'x', sql: 'alter table public.clients add column time_zone text;' }], { copied: ['clients'], answers: [{ differences: Object.keys(NEW_COLUMNS) }] })).toEqual([]);
+  });
+
+  it('while the copy runs in either direction, a note must say what the old system does with what the change writes', async () => {
+    const s = setUp();
+    s.api.commit({ 'server.js': '2', [NOTE('second')]: GOOD });
+    expect((await s.ask()).problems).toEqual([]);
+    s.w.target.copyRuns = async () => true;
+    expect((await s.ask()).problems).toEqual([expect.stringMatching(/the note second\.json does not say whether .* old system does not know \(wayBack\)/)]);
+    s.api.commit({ [NOTE('second')]: { ...GOOD, wayBack: ' ' } });
+    expect((await s.ask()).problems.join()).toMatch(/wayBack must say/);
+    s.api.commit({ [NOTE('second')]: { ...GOOD, wayBack: 'It writes no new word.' } });
+    expect((await s.ask()).problems).toEqual([]);
+  });
+
+  it('while the copy runs, nothing the old side has is taken away, renamed or widened, whatever the lists answer', async () => {
+    const s = setUp();
+    const note = { ...GOOD, migrations: ['0002_more'], oldWorks: 'Nobody reads it.', wayBack: 'It writes no new word.' };
+    const said = async (sql) => { s.api.commit({ [SQL('0002_more')]: sql, [NOTE('second')]: note }); return (await s.ask()).problems.filter((p) => p.includes('which the old side has')).join(); };
+    const bad = [
+      ['alter table payments alter column amount type numeric(10,2);', /changes the type of payments\.amount/],
+      ['ALTER TABLE "public"."payments" ALTER "amount" SET DATA TYPE int;', /changes the type of payments\.amount/],
+      ['alter table public.clients add column if not exists x int, drop column sex;', /takes clients\.sex away/],
+      ['alter table clients rename sex to gender_old;', /gives clients\.sex another name/],
+      ['alter table only sessions rename to sittings;', /gives the table sessions another name/],
+      ['alter table sessions alter column client_id drop not null;', /lets sessions\.client_id be empty/],
+      ['alter table users drop constraint if exists users_role_check;', /takes the rule users_role_check of users away/],
+      ['drop index if exists public.idx_sessions_wix_booking_id_unique;', /takes the rule idx_sessions_wix_booking_id_unique away/],
+      ['drop table if exists a, public.payouts cascade;', /takes the table payouts away/],
+      ["alter table sessions add column x text default 'a;b', drop column status;", /takes sessions\.status away/],
+      ["alter table sessions add column x text default 'a--b', drop column status;", /takes sessions\.status away/],
+      ["alter table sessions add column x text default 'it''s; so', drop column status;", /takes sessions\.status away/],
+      ["alter table sessions add column x text default E'it\\'s; so', drop column status;", /takes sessions\.status away/],
+      ['alter table sessions add column "a;--b" text, drop column "status";', /takes sessions\.status away/],
+      ['alter table sessions add column x text default $t$a;b$t$, drop column status;', /takes sessions\.status away/],
+      ['alter table sessions /* one /* in */ another; */ drop column status;', /takes sessions\.status away/],
+      ['do $$ begin alter table sessions drop column status; end $$;', /takes sessions\.status away/],
+      ["do $x$ begin execute 'alter table sessions drop column status'; end $x$;", /takes sessions\.status away/],
+      ['alter table public.sessions set schema old;', /moves the table sessions to another schema/],
+      ['alter table users replica identity full;', /finds a row of users/],
+    ];
+    expect(await said(bad[0][0])).toBe(''); // no copy, no refusal
+    s.w.target.copyRuns = async () => true;
+    for (const [sql, why] of bad) expect(await said(sql)).toMatch(why);
+    for (const sql of [
+      '-- alter table payments drop column amount;\nselect 1;', '/* /* */ alter table payments drop column amount; */ select 1;', "comment on table sessions is 'never: alter table sessions drop column status';", 'alter table email_send_log drop column x;', 'alter table sessions drop constraint sessions_booked_by_check;',
+      'alter table sessions alter column status set default \'booked\';', 'alter table sessions alter column status set not null;', 'drop index idx_only_for_speed;', 'alter table clients drop column brand_new;',
+    ]) expect([sql, await said(sql)]).toEqual([sql, '']);
   });
 
   it('production takes the image that staging made, but only one of a release that ended good there', async () => {

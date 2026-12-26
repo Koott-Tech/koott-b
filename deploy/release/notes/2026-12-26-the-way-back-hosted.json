@@ -5,7 +5,7 @@
   "backIsSafe": true,
   "before": [],
   "after": [
-    "Nothing to run with this release. On switch night, before back.js start: one task with this image and the command node scripts/database-copy/sender.js --allow-production, never two, and once before that backRights.js by the server's admin. scripts/database-copy/ANSWERS.md, 21.",
-    "Three days or more before switch night, by the user: production's database gets its larger disk and the 50 GB for a way back that stands still (infra/README.md, stoppedCopyGb), deploy the stack data. From back.js start to back.js end the setting returnFeed is on (stack watch): three alarms, way-back-silent, way-back-stands and database-storage."
+    "Nothing to run with this release. On switch night, before back.js start: once backRights.js by the server's admin; then the sender, by the setting returnFeed and the value SenderImage (this image), deploy the stacks services and watch. Nobody starts a sender by hand. infra/README.md, returnFeed; scripts/database-copy/ANSWERS.md, 21.",
+    "Three days or more before switch night, by the user: production's database gets its larger disk and the 50 GB for a way back that stands still (infra/README.md, stoppedCopyGb), deploy the stack data. From just before back.js start to back.js end the setting returnFeed is on: the sender (stack services) and three alarms (stack watch), way-back-silent, way-back-stands and database-storage."
   ]
 }

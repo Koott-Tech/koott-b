@@ -53,7 +53,7 @@ const SETTINGS = {
   fileCopy: [yesNo, 'The one-off task may read and write the files (never delete): for scripts/file-copy in the weeks of the move, and for the load of the old site\'s content, which looks whether each picture is there'],
   filesInBoth: [yesNo, 'On while koott-b runs with STORAGE_MODE=both: the alarm for files that wait for repair. Not the same weeks as fileCopy, so its own switch'],
   databaseCopy: [yesNo, 'On while the database copy runs (2.1): it is looked at every 5 minutes, with two alarms'],
-  returnFeed: [yesNo, 'On from back.js start to back.js end (2.3): the alarm when the way back to the old system stands still'],
+  returnFeed: [yesNo, 'On from just before back.js start to back.js end (2.3): the sender of the way back to the old system, one and never two, and the alarms when it stands still'],
   floodLimit: [(v) => (v === 0 || (Number.isInteger(v) && v >= 100) ? null : 'must be 0 (off), or 100 and more'), 'Requests one address may make in five minutes in front of the site and the API. Costs money each month'],
   canSleep: [yesNo, 'May be switched off when nobody uses it. Never production'],
   sitePassword: [yesNo, 'One shared password in front of the site (lib/password.js). The API and the media stay open. Never production'],

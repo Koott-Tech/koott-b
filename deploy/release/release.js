@@ -235,12 +235,22 @@ async function plan({ target, records, apiRepo, siteRepo, api, site, notOnStagin
     }
   }
   if (target.overlaps && meaning.stopOldFirst) problems.push('This release must stop the old version first, and this way of releasing lets old and new run together.');
-  if (waiting.length && await target.copyRuns()) {
+  const copyRuns = await target.copyRuns();
+  // Not at the first release: all that it brings was there when the copy began.
+  if (copyRuns && previous) inForce.filter((n) => !n.note.wayBack).forEach((n) => problems.push(`The database copy is running, and the note ${n.file} does not say whether this writes a value that the old system does not know (wayBack). The old database would take it, and nobody would notice before the way back.`));
+  if (waiting.length && copyRuns) {
     const { GROUPS } = require('../../scripts/production-upgrade/answers');
     const { NEW_COLUMNS } = require('../../scripts/production-upgrade/newColumns');
     const { copiedTables } = require('../../scripts/production-upgrade/check');
     notesOf.unansweredForTheCopy(waiting, { copied: copiedTables(), answers: [...GROUPS, { differences: Object.keys(NEW_COLUMNS) }] })
       .forEach((what) => problems.push(`The database copy is running, and ${what}. Neither scripts/production-upgrade/answers.js nor newColumns.js has an answer for that, so it could stop the copy or the way back.`));
+    const { loadProduction, readColumn } = require('../../scripts/production-upgrade/structure');
+    const production = loadProduction();
+    const copied = copiedTables(production);
+    notesOf.refusedByTheWayBack(waiting, {
+      old: Object.fromEntries(production.tables.filter((t) => copied.includes(t.name)).map((t) => [t.name, t.columns.map((c) => readColumn(c).name)])),
+      rules: [...production.constraints.map((c) => c.split(' ')[1]), ...production.indexes.map((i) => /^CREATE UNIQUE INDEX (\S+)/.exec(i)?.[1]).filter(Boolean)],
+    }).forEach((what) => problems.push(`The database copy is running, and ${what}, which the old side has. The way back could then not bring every row. It waits until back.js end.`));
   }
 
   const running = { api: previous && await target.runningSettings('api'), site: previous && await target.runningSettings('site') };

@@ -4,6 +4,8 @@
  * The site, the API and the jobs belong to the release (9.2): which version runs and whether one runs is
  * read from what the last release wrote down, so a change of the set-up never starts another one. A new
  * image, or a new setting of a container, arrives with the next release.
+ *
+ * Not so the sender of the way back (parts.js, SENDER): a person says which image it runs, and no release touches it.
  */
 const { Aws, CfnCondition, CfnOutput, CfnParameter, Fn } = require('aws-cdk-lib');
 const ecs = require('aws-cdk-lib/aws-ecs');
@@ -12,7 +14,7 @@ const { CfnRole } = require('aws-cdk-lib/aws-iam');
 const { CfnLogGroup } = require('aws-cdk-lib/aws-logs');
 const { CfnPrivateDnsNamespace, CfnService: CfnName } = require('aws-cdk-lib/aws-servicediscovery');
 const { CfnParameter: CfnStored } = require('aws-cdk-lib/aws-ssm');
-const { NO_REPORTS, PORTS, REPORTS, REST, SITE_SECRETS, TASKS, mayOf } = require('./parts');
+const { NO_REPORTS, PORTS, REPORTS, REST, SITE_SECRETS, mayOf, tasksOf } = require('./parts');
 const { OURS, allow, arn, deny, doc, forService, forUs, given, join, part } = require('./base');
 const { SETTINGS } = require('../../config/env');
 
@@ -54,7 +56,8 @@ function balancer(stack, { s, names, network }) {
 }
 
 /** The names of the secrets without which the app does not go out. The release adds every stored setting. */
-function secretsOf(app, environment) {
+function secretsOf(app, environment, own) {
+  if (own) return Object.keys(own);
   if (app === 'site') return SITE_SECRETS;
   if (app === 'rest') return REST.secrets;
   return SETTINGS.filter((x) => x.secret && x.needed.includes(environment)).map((x) => x.name);
@@ -64,7 +67,10 @@ function secretsOf(app, environment) {
 function roles(stack, app, { s, names, data }, log) {
   // What only a one-off task needs, such as the login of the old database, has a place of its own: the API
   // and the jobs, which answer the internet or run for days, never get it.
-  const settings = [readsFrom[app] || 'api', ...(app === 'task' ? ['task'] : [])].map((place) => data.secretsOf(stack, place));
+  // The sender gets its own secrets one by one, and no place as a whole.
+  const { secrets } = tasksOf(s)[app];
+  const settings = secrets ? Object.entries(secrets).map(([name, place]) => arn(stack, 'ssm', `parameter/koott/${s.environment}/${place}/${name}`))
+    : [readsFrom[app] || 'api', ...(app === 'task' ? ['task'] : [])].map((place) => data.secretsOf(stack, place));
   const images = arn(stack, 'ecr', `repository/${app === 'site' ? names.images.site : names.images.api}`);
   const start = new CfnRole(stack, `${cap(app)}Start`, {
     description: `ECS starts ${app} of ${s.environment} with it: image, settings, log`,
@@ -116,22 +122,30 @@ function onceRole(stack, { s, names, data }, log) {
   });
 }
 
-function definition(stack, app, x) {
+/** Whether a person has said which image the sender runs. Before that none is started. */
+const senderGiven = (stack) => stack.node.tryFindChild('SenderImageIsGiven') || new CfnCondition(stack, 'SenderImageIsGiven', { expression: Fn.conditionNot(Fn.conditionEquals(given(stack, 'SenderImage'), 'none')) });
+
+/** `shared`: a log that is there already. The sender writes into the one-off tasks' log, where its alarm reads. */
+function definition(stack, app, x, shared) {
   const { s, names } = x;
-  const t = TASKS[app];
+  const t = tasksOf(s)[app];
   const family = names.services[app] || (app === 'task' ? names.task : `${names.prefix}-${app}`);
-  const log = new CfnLogGroup(stack, `${cap(app)}Log`, { logGroupName: `/koott/${s.environment}/${app}`, retentionInDays: s.logDays });
+  const log = shared || new CfnLogGroup(stack, `${cap(app)}Log`, { logGroupName: `/koott/${s.environment}/${app}`, retentionInDays: s.logDays });
   const { start, role } = roles(stack, app, x, log);
   const environment = {
     // What the set-up itself knows. Everything else is stored in Parameter Store, and a stored one wins.
     site: { API_INTERNAL_URL: `http://api.${names.inside}:${PORTS.api}/api` },
     rest: REST.settings,
+    sender: { KOOTT_ENV: s.environment },
   }[app] || { KOOTT_ENV: s.environment, TRUST_PROXY_HOPS: '2' };
   // No release yet: this name stands in the store for no image, and nothing is started from it.
-  const image = app === 'rest' ? REST.image : join(Aws.ACCOUNT_ID, '.dkr.ecr.', s.region, '.', Aws.URL_SUFFIX, `/${app === 'site' ? names.images.site : names.images.api}:not-released-yet`);
+  const store = join(Aws.ACCOUNT_ID, '.dkr.ecr.', s.region, '.', Aws.URL_SUFFIX, `/${app === 'site' ? names.images.site : names.images.api}`);
+  const image = app === 'rest' ? REST.image
+    : app === 'sender' ? join(store, Fn.conditionIf(senderGiven(stack).logicalId, join('@', given(stack, 'SenderImage')), ':not-released-yet').toString())
+      : join(store, ':not-released-yet');
   const writes = app === 'site'; // resized pictures; losing them only means resizing again
   const made = new ecs.CfnTaskDefinition(stack, `${cap(app)}Definition`, {
-    family, requiresCompatibilities: ['FARGATE'], networkMode: 'awsvpc', cpu: String(s[app].cpu), memory: String(s[app].memory),
+    family, requiresCompatibilities: ['FARGATE'], networkMode: 'awsvpc', cpu: String((t.size || s[app]).cpu), memory: String((t.size || s[app]).memory),
     runtimePlatform: { cpuArchitecture: 'ARM64', operatingSystemFamily: 'LINUX' },
     executionRoleArn: start.attrArn, taskRoleArn: role.attrArn, tags: part(app),
     ...(writes && { volumes: [{ name: 'pictures' }] }),
@@ -144,7 +158,7 @@ function definition(stack, app, x) {
       linuxParameters: { initProcessEnabled: true }, stopTimeout: t.stop,
       ...(t.health && { healthCheck: { command: t.health, interval: 10, timeout: 5, retries: 3, startPeriod: 60 } }),
       environment: Object.entries(environment).map(([name, value]) => ({ name, value })),
-      secrets: secretsOf(app, s.environment).map((name) => ({ name, valueFrom: arn(stack, 'ssm', `parameter/koott/${s.environment}/${readsFrom[app] || 'api'}/${name}`) })),
+      secrets: secretsOf(app, s.environment, t.secrets).map((name) => ({ name, valueFrom: arn(stack, 'ssm', `parameter/koott/${s.environment}/${t.secrets?.[name] || readsFrom[app] || 'api'}/${name}`) })),
       logConfiguration: { logDriver: 'awslogs', options: { 'awslogs-group': log.ref, 'awslogs-region': s.region, 'awslogs-stream-prefix': app } },
     }],
   });
@@ -156,15 +170,17 @@ module.exports = function services(stack, x) {
   const front = balancer(stack, x);
   const cluster = new ecs.CfnCluster(stack, 'Cluster', { clusterName: names.cluster, clusterSettings: [{ name: 'containerInsights', value: 'disabled' }] });
   const inside = new CfnPrivateDnsNamespace(stack, 'InsideNames', { name: names.inside, vpc: network.vpc, description: `Names inside the network of ${s.environment}` });
-  const apps = Object.fromEntries(Object.keys(TASKS).map((app) => [app, definition(stack, app, x)]));
+  const apps = {};
+  for (const app of Object.keys(tasksOf(s))) apps[app] = definition(stack, app, x, app === 'sender' && apps.task.log);
 
   const once = onceRole(stack, x, apps.task.log);
 
   const ready = new CfnCondition(stack, 'DatabaseIsReady', { expression: Fn.conditionEquals(given(stack, 'DatabaseReady'), 'yes') });
-  for (const [app, t] of Object.entries(TASKS).filter(([, one]) => one.service)) {
+  for (const [app, t] of Object.entries(tasksOf(s)).filter(([, one]) => one.service)) {
     let version = apps[app].made.ref;
     let count = Fn.conditionIf(ready.logicalId, 1, 0);
-    if (app !== 'rest') {
+    if (app === 'sender') count = Fn.conditionIf(senderGiven(stack).logicalId, 1, 0);
+    else if (app !== 'rest') {
       // A person stores `none` there once (README.md); each release writes its own version over it.
       const running = new CfnParameter(stack, `${cap(app)}Running`, { type: 'AWS::SSM::Parameter::Value<String>', default: `/koott/${s.environment}/${names.running}/${app}`, description: `Where the last release wrote down its version of ${app}. Not to be changed` });
       const first = new CfnCondition(stack, `${cap(app)}NotReleasedYet`, { expression: Fn.conditionEquals(running.valueAsString, 'none') });
@@ -186,7 +202,8 @@ module.exports = function services(stack, x) {
         // Only the database API goes back by itself. The release takes the other three back together (9.2).
         deploymentCircuitBreaker: { enable: true, rollback: app === 'rest', resetOnHealthyTask: true, thresholdConfiguration: { type: 'COUNT', value: 3 } },
       },
-      networkConfiguration: { awsvpcConfiguration: { subnets: network.tasks, securityGroups: [network.groups[app]], assignPublicIp: publicAddress(s) } },
+      // The sender has the doors of a one-off task: out, and to the database. Nobody comes in to either.
+      networkConfiguration: { awsvpcConfiguration: { subnets: network.tasks, securityGroups: [network.groups[app === 'sender' ? 'task' : app]], assignPublicIp: publicAddress(s) } },
       ...(door && { loadBalancers: [{ containerName: names.containers[app], containerPort: PORTS[app], targetGroupArn: door.group.ref }], healthCheckGracePeriodSeconds: 90 }),
       ...(named && { serviceRegistries: [{ registryArn: named.attrArn }] }),
     });

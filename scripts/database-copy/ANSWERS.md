@@ -334,12 +334,12 @@ What `node scripts/database-copy/back.js status` says, with exit code 0 only for
 
 **When the sender stands still** (hosted databases only). The new database keeps every change meanwhile, but only up to a limit, and `status` says for how many hours that still is. In production the limit is 50 GB: more than two days, because Amazon's database writes about 18 GB a day even when nobody uses it. An email comes after 15 minutes without a sign that the sender gets on (`way-back-silent`), also after `back.js stop`, and another when half of the limit is full (`way-back-stands`), after about a day and a half; then there is still about as long. **When it is full, the way back is lost for good.** The new site goes on without any trouble: its database never fills up from this.
 
-1. `node scripts/database-copy/back.js status`. **NO SENDER RUNS** says when it was last heard of and its last words. Start its task again. It may be started at any time: it asks the old side what became of its last transaction, so nothing is missing and nothing comes twice.
+1. `node scripts/database-copy/back.js status`. **NO SENDER RUNS** says when it was last heard of and its last words. On AWS the service `koott-<env>-sender` starts it again by itself, after a while when it often ended. If none comes: ECS, that service, "Events" says why; put it right, then Update, "Force new deployment". It may be started at any time: it asks the old side what became of its last transaction, so nothing is missing and nothing comes twice.
 2. **"The sender runs, and tries again every few seconds"**, with a reason: put the reason right (the old database is off, takes no writes, or refuses the login). Nothing else is needed. When a line only hangs, the reason stands there after one to two minutes; until then status says BEHIND.
 3. **"Nobody can say whether the old side has the transaction"**, or **"The old database is not the one the feed was started with, or it was restored since":** the sender has stopped on purpose and stops again each time it is started. Do not delete anything. Call the builder.
-4. **"Another sender reads the feed":** two were started. The second one ended by itself; there is nothing to do. When both have ended, start one.
+4. **"Another sender reads the feed":** two were started. The second one ended by itself; there is nothing to do. On AWS that happens only when somebody started one by hand beside the service: never do that.
 
-The sender's own log has a line at least every 5 minutes, also when there is nothing to send. No line for 10 minutes: it does not run, or it hangs. Stop its task (that takes at most 20 seconds) and start it again.
+The sender's own log has a line at least every 5 minutes, also when there is nothing to send. No line for 10 minutes: it does not run, or it hangs. Stop its task (that takes at most 20 seconds); the service starts the next one. To keep it from sending: `back.js stop`, not by stopping the task.
 
 Never start the sender from a Mac against the hosted databases while its task runs.
 

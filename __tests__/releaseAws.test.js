@@ -517,6 +517,53 @@ it('a record names no account, image store or private address', () => {
   expect(JSON.stringify(masked({ a: `${ACCOUNT}.dkr.ecr.ap-south-1.amazonaws.com/koott-b@sha256:x`, b: [`arn:aws:iam::${ACCOUNT}:role/x`, 'x.abc.ap-south-1.rds.amazonaws.com', '10.0.3.4'] }))).not.toMatch(/\d{12}|amazonaws|10\.0/);
 });
 
+describe('the sender of the way back (infra, returnFeed) runs beside every release', () => {
+  // Its family and its service as the set-up makes them (infra/lib/services.js): no release has either in its list.
+  const beside = (w) => {
+    const name = `${w.n.cluster}-sender`;
+    const own = w.define(name, 'sender', 'koott-b@sha256:sender-own');
+    w.services[name] = { serviceName: name, status: 'ACTIVE', desiredCount: 1, taskDefinition: own, availabilityZoneRebalancing: 'DISABLED', deploymentConfiguration: {} };
+    w.begin(name, own, { from: w.time - 3600000 });
+    return { name, own, all: () => w.tasks.filter((t) => t.service === name || t.taskDefinitionArn.includes('-sender:')) };
+  };
+  const untouched = (w, { name, own, all }) => {
+    expect(all().map((t) => [t.stopAt, t.taskDefinitionArn])).toEqual([[null, own]]); // the same one, never stopped, and no second
+    expect(w.services[name]).toMatchObject({ desiredCount: 1, taskDefinition: own });
+    expect([...w.definitions.values()].filter((d) => d.family === name).map((d) => [d.revision, d.containerDefinitions[0].image])).toEqual([[1, 'koott-b@sha256:sender-own']]);
+    expect(w.log.join()).not.toContain('sender');
+  };
+
+  it('a good release neither waits for it nor stops it, starts no second one, and leaves its image', async () => {
+    const seconds = async (put) => {
+      const { w, ctx, planned } = setUp();
+      const sender = put && beside(w);
+      const [p, from] = [await planned(), w.time];
+      expect((await run(ctx('asha'), p, 'asha')).state).toBe('good');
+      if (put) untouched(w, sender);
+      fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir);
+      return Math.round((w.time - from) / 1000);
+    };
+    expect(await seconds(true)).toBe(await seconds(false));
+  });
+
+  it('a release that goes back does not touch it either', async () => {
+    const { w, ctx, planned } = setUp({ behave: { 'sha256:site-new': { unhealthy: true } } });
+    const sender = beside(w);
+    expect((await run(ctx('asha'), await planned(), 'asha')).state).not.toBe('good');
+    untouched(w, sender);
+  });
+
+  it('the set-up gives it a name that no release knows', () => {
+    const { namesOf, tasksOf } = require('../infra/lib/parts');
+    for (const environment of ['staging', 'production']) {
+      const n = namesOf(environment);
+      expect(Object.keys(tasksOf({ environment, returnFeed: true }))).toContain('sender');
+      expect(JSON.stringify(require('../deploy/release/names').aws(environment))).not.toContain('sender');
+      expect([n.task, n.once, ...Object.values(n.services)]).not.toContain(`${n.prefix}-sender`);
+    }
+  });
+});
+
 it('a one-off task of a release waits for one that a person started (once.js)', async () => {
   const { w, ctx, images } = setUp();
   const theirs = w.begin(null, w.define(w.n.once, 'task', 'x@y'), { oneOff: { code: 0, out: '' }, stopAt: w.time + 30000 });

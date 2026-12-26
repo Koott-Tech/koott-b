@@ -6,7 +6,7 @@ const { WAY_BACK } = require('../infra/cost/table');
 const { ENVIRONMENTS, check, settingsOf } = require('../infra/settings');
 const { look } = require('../infra/checks/rules');
 const { namesOnlyTouch, whileChanging } = require('../infra/checks/changing');
-const { DOORS, namesOf } = require('../infra/lib/parts');
+const { DOORS, NEVER, namesOf } = require('../infra/lib/parts');
 const release = require('../deploy/release/names');
 const { world } = require('./support/infraWorld.cjs');
 const openings = require('../infra/checks/openings');
@@ -90,6 +90,21 @@ describe('the settings files', () => {
     } finally { fs.rmSync(folder, { recursive: true }); }
     expect(() => settingsOf('demo')).toThrow(/no settings for "demo"/);
   });
+});
+
+describe('the sender of the way back', () => {
+  const base = settingsOf('production');
+  const parts = (s) => Object.values(world(s)).flatMap((t) => Object.keys(t.Resources)).filter((id) => /^Sender/.test(id)).sort();
+  it('is there only while returnFeed is on, with no log and no door of its own', () => {
+    expect(parts(base)).toEqual([]);
+    expect(parts({ ...base, ...WAY_BACK })).toEqual(['SenderDefinition', 'SenderRole', 'SenderService', 'SenderStart']);
+  });
+});
+it('nothing in the set-up or in a release takes an image out of its store, so the sender\'s stays', () => {
+  const folders = ['infra/lib', 'deploy/release', 'deploy/release/targets', 'scripts', '.github/workflows'].map((f) => path.join(__dirname, '..', f));
+  const text = folders.flatMap((f) => fs.readdirSync(f, { withFileTypes: true }).filter((x) => x.isFile() && /\.(js|yml)$/.test(x.name)).map((x) => fs.readFileSync(path.join(f, x.name), 'utf8'))).join('\n');
+  expect(text.replaceAll("'ecr:BatchDeleteImage'", '')).not.toMatch(/lifecyclePolicy|batch-?delete-?image|delete-repository/i);
+  expect(NEVER).toEqual(expect.arrayContaining(['ecr:Delete*', 'ecr:BatchDeleteImage']));
 });
 
 it('uses the names that a release uses', () => expect(namesOf('staging')).toMatchObject(release.aws('staging')));

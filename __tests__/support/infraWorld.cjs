@@ -6,7 +6,7 @@
  * Rights, containers and fronts stand here as the lists have them (<data/SecretsKey> for the address of that
  * part): whether the real templates come out as those lists say is what infra's own check finds.
  */
-const { BUDGET, COPY, DOORS, NEVER_LIMITED, TASKS, namesOf, watchOf } = require('../../infra/lib/parts');
+const { BUDGET, COPY, DOORS, NEVER_LIMITED, namesOf, tasksOf, watchOf } = require('../../infra/lib/parts');
 const expected = require('../../infra/checks/expected');
 const { DATABASE, LISTENS } = require('../../infra/checks/lists');
 const { lets, rights } = require('../../infra/checks/rights');
@@ -94,21 +94,22 @@ function world(settings) {
   }
   const secret = (app) => { const Name = { site: 'SITE_CALL_SECRET', rest: 'PGRST_JWT_SECRET', api: 'JWT_SECRET' }[app]; return { Name, ValueFrom: join('arn:', ref('AWS::Partition'), ':ssm:ap-south-1:', ref('AWS::AccountId'), `:parameter/koott/${e}/${app}/${Name}`) }; };
   const containers = expected.containers(settings);
-  for (const [app, t] of Object.entries(TASKS)) {
+  for (const [app, t] of Object.entries(tasksOf(settings))) {
     const [settingsApp, Id] = [{ site: 'site', rest: 'rest' }[app] || 'api', cap(app)];
-    add(V, `${Id}Log`, 'AWS::Logs::LogGroup', { RetentionInDays: settings.logDays });
+    const isSender = app === 'sender';
+    if (!isSender) add(V, `${Id}Log`, 'AWS::Logs::LogGroup', { RetentionInDays: settings.logDays });
     for (const kind of ['Start', 'Role']) add(V, `${Id}${kind}`, 'AWS::IAM::Role', { AssumeRolePolicyDocument: doc(...letIn[`services/${Id}${kind}`]), Policies: own(`services/${Id}${kind}`) });
     add(V, `${Id}Definition`, 'AWS::ECS::TaskDefinition', {
-      Family: `${names.prefix}-${app}`, NetworkMode: 'awsvpc', Cpu: String(settings[app].cpu), Memory: String(settings[app].memory), RuntimePlatform: { CpuArchitecture: 'ARM64' }, Tags: tag(app), ...(app === 'site' && { Volumes: [{ Name: 'pictures' }] }), ExecutionRoleArn: arn(`${Id}Start`), TaskRoleArn: arn(`${Id}Role`),
-      ContainerDefinitions: [{ ...real(containers[app], V), Secrets: [secret(settingsApp)] }],
+      Family: `${names.prefix}-${app}`, NetworkMode: 'awsvpc', Cpu: String(isSender ? 256 : settings[app].cpu), Memory: String(isSender ? 512 : settings[app].memory), RuntimePlatform: { CpuArchitecture: 'ARM64' }, Tags: tag(app), ...(app === 'site' && { Volumes: [{ Name: 'pictures' }] }), ExecutionRoleArn: arn(`${Id}Start`), TaskRoleArn: arn(`${Id}Role`),
+      ContainerDefinitions: [{ ...real(containers[app], V), Secrets: isSender ? [['task', 'BACK_LOGIN_URL'], ['api', 'DATABASE_URL'], ['task', 'OLD_DATABASE_URL']].map(([place, Name]) => ({ Name, ValueFrom: join('arn:', ref('AWS::Partition'), ':ssm:ap-south-1:', ref('AWS::AccountId'), `:parameter/koott/${e}/${place}/${Name}`) })) : [secret(settingsApp)] }],
     });
     if (!t.service) continue;
     const first = (before, after) => ({ 'Fn::If': ['NotReleasedYet', before, after] });
     add(V, `${Id}Service`, 'AWS::ECS::Service', {
       Tags: tag(app), AvailabilityZoneRebalancing: 'DISABLED',
-      DesiredCount: app === 'rest' ? { 'Fn::If': ['DatabaseIsReady', 1, 0] } : first(0, ref('AWS::NoValue')), TaskDefinition: app === 'rest' ? ref('RestDefinition') : first(ref(`${Id}Definition`), ref(`${Id}Running`)),
+      DesiredCount: isSender ? { 'Fn::If': ['SenderImageIsGiven', 1, 0] } : app === 'rest' ? { 'Fn::If': ['DatabaseIsReady', 1, 0] } : first(0, ref('AWS::NoValue')), TaskDefinition: isSender || app === 'rest' ? ref(`${Id}Definition`) : first(ref(`${Id}Definition`), ref(`${Id}Running`)),
       DeploymentConfiguration: { MinimumHealthyPercent: 0, MaximumPercent: 100, DeploymentCircuitBreaker: { Enable: true, Rollback: app === 'rest' } },
-      NetworkConfiguration: { AwsvpcConfiguration: { AssignPublicIp: settings.wayOut === 'public address' ? 'ENABLED' : 'DISABLED', SecurityGroups: [group(app)], Subnets: subnets('Tasks') } },
+      NetworkConfiguration: { AwsvpcConfiguration: { AssignPublicIp: settings.wayOut === 'public address' ? 'ENABLED' : 'DISABLED', SecurityGroups: [group(isSender ? 'task' : app)], Subnets: subnets('Tasks') } },
       ...(['site', 'api'].includes(app) && { LoadBalancers: [{ TargetGroupArn: ref(`${Id}Targets`) }] }),
     }, ['site', 'api'].includes(app) && { DependsOn: [`${Id}Door`] });
   }
@@ -176,7 +177,7 @@ function world(settings) {
       if (labels.length > 1 || r.Properties.Tags) r.Properties.Tags = labels.map(([Key, Value]) => ({ Key, Value }));
     }
     const Outputs = { ...out, ...Object.fromEntries(Object.entries(tells[k] || {}).map(([id, Value]) => [id, { Value }])) };
-    return [k === 'account' ? 'koott-account' : `${names.prefix}-${k}`, { Parameters: parameters, Conditions: expected.CONDITIONS[k] || {}, Resources, Outputs }];
+    return [k === 'account' ? 'koott-account' : `${names.prefix}-${k}`, { Parameters: parameters, Conditions: expected.CONDITIONS(settings)[k] || {}, Resources, Outputs }];
   })));
   return templates;
 }
