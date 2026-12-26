@@ -4,7 +4,8 @@
  *   tellNotKnown   koott-b was stopped while a booking email was going out: whether it arrived is not
  *                  known, so it is never sent again by itself
  *                  `moved`: the same for the email about a new time
- *   tellWhatsappNotKnown   the same for a WhatsApp message: one task for the booking, and one for each new time,
+ *   tellWhatsappNotKnown   the same for a WhatsApp message: one task for the booking, and one for each change of
+ *                  its time, also back to an earlier one (`turn`: the session's version before the change),
  *                  whether it was for one or both people
  *   tellWhatsappNotSent    one certainly did not go, and nothing sends it later: one task in the same way
  *   tellNotDone    the session has begun, and somebody was not told of it, or it has no Meet link. Due at
@@ -46,9 +47,9 @@ const ABOUT = {
   BOOKING_CONFIRMATION: ['booking', 'the booking'], SESSION_NOTIFICATION: ['booking', 'the booking'], RESCHEDULED: ['new-time', 'the new time'],
   SESSION_REMINDER: ['reminder', 'the reminder'], SESSION_FOLLOW_UP: ['follow-up', 'the completed session'],
 };
-const aboutOf = ({ type, startsAt }) => {
+const aboutOf = ({ type, startsAt, turn }) => {
   const [kind, words] = ABOUT[type] || ['other', 'the session'];
-  return { key: `${kind}:${startsAt || '-'}`, words: `${words}${startsAt ? ` (${startsAt.replace('T', ' ')} IST)` : ''}` };
+  return { key: `${kind}:${startsAt || '-'}${turn ? `:${turn}` : ''}`, words: `${words}${startsAt ? ` (${startsAt.replace('T', ' ')} IST)` : ''}` };
 };
 
 const tellWhatsappNotKnown = (sessionId, who, about) => task({

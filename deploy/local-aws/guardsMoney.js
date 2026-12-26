@@ -44,6 +44,13 @@ exports.cases = (c) => {
     return { t, id, rzp: pay[1].id };
   };
 
+  /** The booking's own work marks the session a moment after it was paid. An edit in that moment is refused
+   *  as "changed by someone else" and saves nothing (0063), which is not what the case below asks. */
+  const still = async (id) => {
+    const stamp = async () => (await q('select updated_at::text as at from sessions where id = $1', [id]))[0].at;
+    for (let i = 0, was = null, same = 0; i < 100 && same < 5; i += 1) { const at = await stamp(); same = at === was ? same + 1 : 0; was = at; await sleep(200); }
+  };
+
   return {
     // ── 1, 2: a refund without a clear answer ────────────────────────────────────────────────
     'a lost answer: not sent again, not by hand, not refused; the job finds it, and the others stay within ₹3,900': once(async () => {
@@ -223,6 +230,7 @@ exports.cases = (c) => {
       for (const how of ['edit', 'transfer']) {
         const { id, rzp } = await single();
         const to = await therapist();
+        await still(id);
         let client;
         razorpay.meet = async () => { if (!client) client = await two.run(...cancel(ravi, id)); return { success: true, meetLink: 'https://meet.example.test/new', eventId: 'evt_new' }; };
         const r = await p.run(...(how === 'edit' ? edit(id, { psychologist_id: to, scheduled_date: DAY, scheduled_time: '14:00:00' }) : ['transfer', { user: staff, params: { sessionId: id }, body: { new_psychologist_id: to, new_date: DAY, new_time: '14:00:00' } }]));
@@ -440,7 +448,7 @@ exports.cases = (c) => {
 
   async function assessment(t, time = '11:00:00') {
     const id = uuid();
-    await insert('assessments', { id, slug: `a-${id.slice(0, 8)}`, status: 'published', hero_title: 'A' });
+    await insert('assessments', { id, slug: `a-${id.slice(0, 8)}`, status: 'published', hero_title: 'A', assessment_price: 5000 });
     return ['assess', { user: meera.user, body: { assessment_id: id, psychologist_id: t, scheduled_date: DAY, scheduled_time: time } }];
   }
 };

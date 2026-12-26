@@ -154,7 +154,9 @@ async function tellStaff(message, what = NOT_KNOWN, waits = TELL_AGAIN_MS) {
   const { subject, recipient, retried } = message;
   const [table, id] = String(subject || '').split(':');
   if (table !== 'session') return true;
-  const about = { type: message.type || message.message_type, startsAt: message.starts_at };
+  // Which change: from the message, or for the job from the name of its event (eventOf)
+  const turn = message.from || /\/from\/([^/]+)\//.exec(message.event || '')?.[1];
+  const about = { type: message.type || message.message_type, startsAt: message.starts_at, turn };
   try {
     await note(id, `${recipient}: ${what}`);
     if (what === NOT_KNOWN) await require('../../services/bookingEmailTask').tellWhatsappNotKnown(id, recipient, about);
@@ -176,7 +178,7 @@ const forStaff = (error) => [NOT_KNOWN, NOT_RECORDED].some((what) => String(erro
  */
 async function tidyRecord() {
   const stoppedBefore = new Date(Date.now() - STOPPED_AFTER_MS).toISOString();
-  const left = await fetchAll(() => supabaseAdmin.from(TABLE).select('id, subject, recipient, message_type, starts_at')
+  const left = await fetchAll(() => supabaseAdmin.from(TABLE).select('id, event, subject, recipient, message_type, starts_at')
     .eq('state', 'sending').lt('last_try_at', stoppedBefore).order('id'));
   // Staff first: a line that is marked is never looked at again. One they could not be told of waits for the next run
   const ids = [];

@@ -174,7 +174,7 @@ exports.cases = (c) => {
       await q('drop trigger proof_fail on refund_requests'); await q('drop function proof_fail()');
       await look('its insert failed in the job', failed);
       // (Every write one by one: guardsStops.js.)
-      const N = Math.max(ROUNDS, 24);
+      const N = 24; // each round runs the jobs three times over every row that the cases before left
       for (let i = 0; i < N; i += 1) {
         const x = await make();
         const p = await program(); p.removeAllListeners('exit'); p.on('error', () => {});

@@ -564,6 +564,18 @@ describe('the job', () => {
     expect(fake.rows('tasks').map((t) => t.auto_key)).toEqual(['booking:2027-01-12T16:00', 'new-time:2027-01-13T10:00', 'new-time:2027-01-14T10:00'].map((k) => `whatsapp_not_known:501:${k}`));
     expect(fake.rows('tasks')[1].details).toContain('about the new time (2027-01-13 10:00 IST) to the client');
   });
+  test('moved to 15:00, to 16:00 and back to 15:00: a task for each change, also when the message was cut off', async () => {
+    const [V1, V2, V3] = ['01', '02', '03'].map((d) => `2027-01-${d}T10:00:00.000001+00:00`);
+    const told = (starts_at, from, recipient = 'client') => tellStaff({ subject: 'session:501', recipient, type: 'RESCHEDULED', starts_at, from, change: true });
+    await told('2027-01-12T15:00', V1);
+    await told('2027-01-12T15:00', V1, 'therapist');
+    fake.table('tasks')[0].status = 'done';
+    await told('2027-01-12T16:00', V2);
+    fake.table('whatsapp_messages').push({ id: 'stopped', event: `session:501/RESCHEDULED/client/from/${V3}/2027-01-12T15:00/t1`, message_type: 'RESCHEDULED', starts_at: '2027-01-12T15:00', subject: 'session:501', recipient: 'client', state: 'sending', created_at: ago(1000), last_try_at: ago(6 * 60000) });
+    await tidyRecord();
+    await told('2027-01-12T15:00', V3, 'therapist');
+    expect(fake.rows('tasks').map((t) => t.auto_key)).toEqual([`15:00:${V1}`, `16:00:${V2}`, `15:00:${V3}`].map((k) => `whatsapp_not_known:501:new-time:2027-01-12T${k}`));
+  });
   test('Operations get one task for a booking, whichever of its two messages may be missing', async () => {
     for (const recipient of ['client', 'therapist', 'client']) await tellStaff({ subject: 'session:501', recipient, type: recipient === 'client' ? 'BOOKING_CONFIRMATION' : 'SESSION_NOTIFICATION', starts_at: '2027-01-12T16:00' });
     expect(fake.rows('tasks')).toMatchObject([{

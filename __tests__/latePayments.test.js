@@ -155,7 +155,8 @@ describe('nobody told koott-b', () => {
 });
 
 describe('what was not paid as ordered, when Razorpay’s notice is not the first', () => {
-  const browser = () => request(app).post('/api/payment/success').send({ razorpay_order_id: ORDER, razorpay_payment_id: PAY, razorpay_signature: journey.checkoutSignature(ORDER, PAY) });
+  let asked = 0; // each from an address of its own: the site's limit counts them
+  const browser = () => request(app).post('/api/payment/success').set('X-Forwarded-For', `10.5.0.${asked += 1}`).send({ razorpay_order_id: ORDER, razorpay_payment_id: PAY, razorpay_signature: journey.checkoutSignature(ORDER, PAY) });
   const ODD = [['another currency', { currency: 'USD' }], ['another amount', { amount: 100000 }], ['a part sent back', { amount_refunded: 75000 }], ['all of it sent back', { amount_refunded: 150000, status: 'refunded' }]];
   const TEST = '0e2e0000-0000-4000-8000-000000000151';
   const KINDS = {
@@ -187,11 +188,11 @@ describe('what was not paid as ordered, when Razorpay’s notice is not the firs
     expect((await browser()).status).toBe(500);
     expect([booked()[0], state()[3]]).toEqual([0, [taskKey()]]);
   });
-  it.each(['session', 'assessment'])('booking-recovery, %s: money went back since it was paid', async (kind) => {
+  it.each([['session', { amount_refunded: 75000 }], ['assessment', { amount_refunded: 75000 }], ['session', { status: 'failed' }]])('booking-recovery, %s: money went back since it was paid, or the payment failed', async (kind, more) => {
     await make(kind);
     Object.assign(fake.table('payments')[0], { status: 'success', razorpay_payment_id: PAY });
     Object.assign(fake.table('slot_locks')[0], { status: 'PAYMENT_SUCCESS', updated_at: new Date(Date.now() - 10 * MINUTE).toISOString() });
-    mockRzp.payments.fetch.mockResolvedValue(entity(9, { amount_refunded: 75000 }));
+    mockRzp.payments.fetch.mockResolvedValue(entity(9, more));
     for (let i = 0; i < 2; i += 1) await require('../jobs/recoveryJob').runRecoveryJob();
     expect([booked(), state()[3]]).toEqual([[0, 0, 0], [taskKey()]]);
   });
@@ -203,8 +204,31 @@ describe('what was not paid as ordered, when Razorpay’s notice is not the firs
     fake.failNext('tasks', 'upsert', { message: 'away' });
     expect((await notice(entity(1, { currency: 'USD' }))).status).toBe(500); // Razorpay tells it again
     for (let i = 0; i < 2; i += 1) expect((await notice(entity(1, { currency: 'USD' }))).status).toBe(200);
-    expect(state()[3]).toEqual([`paid-odd:${fake.rows('payments')[0].id}`]);
+    expect(state()[3]).toEqual([`refund-odd:${fake.rows('payments')[0].id}`]);
     expect(fake.rows('tasks')[0]).toMatchObject({ title: 'Booked, but paid with another amount: 1500 USD', details: expect.stringContaining('It is booked') });
+  });
+  it('that task stays when the client’s account goes: 0080 keeps its key', async () => {
+    const sql = require('fs').readFileSync(require('path').join(__dirname, '../supabase/migrations/0080_delete_client.sql'), 'utf8');
+    const kept = new RegExp(/!~ '(\^\(paid-nothing[^']*)'/.exec(sql)[1]);
+    await require('../utils/paidForStaff').tellIfOdd({ id: 'p', amount: 1, razorpay_order_id: ORDER }, entity(1));
+    expect(fake.rows('tasks').map((t) => kept.test(t.auto_key))).toEqual([true]);
+  });
+  it.each(['session', 'assessment', 'plan'])('Razorpay says the payment failed, %s: not booked, nothing changes, no task; paid after all, the notice books it', async (kind) => {
+    await make(kind);
+    if (kind === 'plan') Object.assign(fake.table('payments')[0].razorpay_params.notes, { planSessions: '3', planValidityDays: '45', planTherapistTypes: 'counselling_psychologist' });
+    mockRzp.payments.fetch.mockResolvedValue(entity(1, { status: 'failed' }));
+    const res = await browser();
+    expect([res.status, res.body.code, res.body.message]).toEqual([402, 'NOT_PAID', expect.stringContaining('nothing is booked yet')]);
+    expect([booked(), state()[0], state()[3], fake.rows('slot_locks')[0].status]).toEqual([[0, 0, 0], 'pending', [], 'SLOT_HELD']);
+    mockRzp.payments.fetch.mockResolvedValue(entity(1));
+    expect((await notice(entity(1))).status).toBe(200);
+    expect(booked().some((n) => n > 0)).toBe(true);
+  });
+  it('authorized, not captured yet: booked, as before', async () => {
+    await make('session');
+    mockRzp.payments.fetch.mockResolvedValue(entity(1, { status: 'authorized' }));
+    expect((await browser()).status).toBe(200);
+    expect(booked()[0]).toBe(1);
   });
   it('Razorpay is slow: not waited for longer than 3 seconds', async () => {
     await make('session');

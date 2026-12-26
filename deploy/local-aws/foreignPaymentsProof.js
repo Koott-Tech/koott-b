@@ -67,8 +67,8 @@ const running = new Set();
 const logs = [];
 let settings;
 
-async function koott() {
-  const child = fork(__filename, ['koott-b'], { cwd: CODE, silent: true, execArgv: ['-r', path.join(__dirname, '../../__tests__/support/noDotenv.cjs')], env: settings });
+async function koott(more = {}) {
+  const child = fork(__filename, ['koott-b'], { cwd: CODE, silent: true, execArgv: ['-r', path.join(__dirname, '../../__tests__/support/noDotenv.cjs')], env: { ...settings, ...more } });
   running.add(child);
   child.on('exit', () => running.delete(child));
   [child.stdout, child.stderr].forEach((s) => s.on('data', (d) => logs.push(String(d))));
@@ -102,20 +102,20 @@ async function prove(db) {
     return p;
   };
   /** An order the site makes, and its payment. */
-  async function ours() {
+  async function ours({ by = a, plan = null } = {}) {
     last += 1;
     const t = await add('psychologists', { first_name: 'Anil', last_name: 'Test', email: `anil${last}@example.test`, phone: `+9190000${String(last).padStart(5, '0')}`, individual_session_price: 1500, is_active: true, shown_on_site: true, slug: `anil-${last}`, designation: 'Counselling Psychologist', google_calendar_credentials: null });
     await add('users', { email: t.email, role: 'psychologist' });
     await add('availability', { psychologist_id: t.id, date: DAY, time_slots: JSON.stringify(['10:00 AM', '11:00 AM', '12:00 PM']) });
     const user = await add('users', { email: `client${last}@example.test`, role: 'client' });
     const client = await add('clients', { user_id: user.id, first_name: `Meera${last}x`, last_name: 'Test', phone_number: `+9190001${String(last).padStart(5, '0')}` });
-    const made = await a('order', { user: { id: user.id, role: 'client', client_id: client.id, email: user.email }, body: {
+    const made = await by('order', { user: { id: user.id, role: 'client', client_id: client.id, email: user.email }, body: {
       psychologistId: t.id, scheduledDate: DAY, scheduledTime: '11:00:00', clientName: client.first_name, clientEmail: user.email, clientPhone: client.phone_number, clientTimeZone: 'Asia/Kolkata',
-      packageId: 'individual', sessionType: 'Individual Session', amount: 1500,
+      packageId: 'individual', sessionType: 'Individual Session', amount: 1500, ...(plan && { planSlug: plan.slug, amount: plan.price }),
     } });
     if (made.status !== 200) throw new Error(`create-order: ${JSON.stringify(made)}`);
     const order = made.body.data.orderId;
-    return { n: last, therapist: t.id, client: client.id, order, pay: paid(order, 1500) };
+    return { n: last, therapist: t.id, client: client.id, order, pay: paid(order, made.body.data.amountInPaise / 100) };
   }
   const send = (p, event, payload) => {
     const rawBody = JSON.stringify({ entity: 'event', event, payload });
@@ -221,6 +221,34 @@ async function prove(db) {
       is([await sessions(c), r, first.some((x) => x.body?.data?.sessionId)], [0, { status: 'success', tasks: 1, back: 0 }, false], `the browser ${together ? 'and the notice at once' : 'first'}, paid ${what}: one task for Finance, nothing booked or sent back`);
     }
   }
+  const slug = `four-${id('p').slice(-6)}`;
+  await add('plans', { slug, name: 'Four sessions', kind: 'package', price: 5200, session_count: 4, validity_days: 60, status: 'on_sale', therapist_types: ['counselling'] });
+  const gst = await koott({ GST_MODE: 'added' });
+  const KINDS = [['a plan', () => ours({ plan: { slug, price: 5200 } }), a, 5200], ['GST added', () => ours({ by: gst }), gst, 1770], ['a payment that names no client', async () => { const c = await ours(); await q('update payments set client_id = null where razorpay_order_id = $1', [c.order]); return c; }, a, 1500]];
+  for (const [what, make, by, whole] of KINDS) {
+    for (const [how, more] of [['in dollars', () => ({ currency: 'USD' })], ['with another amount', () => ({ amount: 100000 })], ['partly sent back', () => ({ amount_refunded: 50000 })]]) {
+      const c = await make();
+      Object.assign(c.pay, more());
+      await Promise.all([browser(by, c), captured(b, c.pay)]);
+      await captured(b, c.pay);
+      const [r] = await q("select p.amount::int as amount, p.status, (select count(*)::int from tasks t where t.auto_key = 'paid-nothing:' || p.id) as tasks, (select count(*)::int from client_packages k where k.payment_id = p.id) as plans from payments p where razorpay_order_id = $1", [c.order]);
+      is([await sessions(c), r], [0, { amount: whole, status: 'success', tasks: 1, plans: 0 }], `${what}, paid ${how}: one task for Finance, nothing booked or granted`);
+    }
+    const c = await make();
+    if (what === 'a payment that names no client') continue;
+    const [r] = [await browser(by, c), await captured(b, c.pay)];
+    const [{ n }] = await q('select count(*)::int as n from client_packages where client_id = $1', [c.client]);
+    if (what !== 'a plan') await finish([c]);
+    is([r.status, await sessions(c), n], [200, what === 'a plan' ? 0 : 1, what === 'a plan' ? 1 : 0], `${what}, paid as ordered: ${what === 'a plan' ? 'granted' : 'booked'} once`);
+  }
+  const unpaid = await ours();
+  unpaid.pay.status = 'failed';
+  const no = await browser(a, unpaid);
+  const before2 = await sessions(unpaid);
+  unpaid.pay.status = 'captured';
+  await captured(b, unpaid.pay);
+  await finish([unpaid]);
+  is([no.status, no.body.code, before2, await sessions(unpaid)], [402, 'NOT_PAID', 0, 1], 'Razorpay calls it failed: not booked; paid after all, the notice books it');
   const unasked = await ours();
   outside.razorpaySilent = true;
   const alone = await browser(a, unasked);

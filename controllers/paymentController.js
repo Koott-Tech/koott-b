@@ -16,7 +16,7 @@ const { escapeHtml } = require('../utils/escapeHtml');
 const userInteractionLogger = require('../utils/userInteractionLogger');
 const { generateAndStoreReceipt } = require('../services/receiptService');
 const { processPaymentCaptured, takenSlotRequest, settleAssessment, announceAssessment } = require('./razorpayWebhookController');
-const { isAssessmentPayment, notAsOrdered, paidAtOf } = require('../utils/paidForStaff');
+const { isAssessmentPayment, neverPaid, notAsOrdered, paidAtOf } = require('../utils/paidForStaff');
 const { recordBookingAttribution } = require('../analytics/analytics.service');
 const couponService = require('../services/couponService');
 const { isValidZone, saveClientTimeZone } = require('../utils/clientTimeZone');
@@ -1747,13 +1747,21 @@ const handlePaymentSuccess = async (req, res) => {
     // Razorpay's own payment, for the same question as at Razorpay's notice (notAsOrdered): another
     // currency or amount, or money that went back already, is for staff (story 7.3).
     const askRazorpay = () => require('../utils/razorpayRecovery').asRazorpayHasIt(razorpay_payment_id, paymentRecord);
+    // Failed at Razorpay: nothing is booked and nothing changes here. Should it be paid after all, the
+    // notice or a job books it; else the order is closed as any other that nobody paid.
+    const notPaid = () => {
+      console.error('❌ Razorpay says a payment with a right signature failed:', razorpay_payment_id);
+      return fail(res, 402, 'Razorpay has not confirmed this payment, so nothing is booked yet. If money left your account, we complete your booking or send it back. Please look at your bookings in a few minutes before you pay again.', 'NOT_PAID');
+    };
 
     // A plan payment (story 8.2, requirement 5): granted through the same path as the webhook
     // (processPaymentCaptured → planPurchaseService.grantPlanPurchase), once however often either
     // fires; a replay answers the same purchase. No session is made.
     if (paymentRecord.plan_id) {
+      const planEntity = await askRazorpay();
+      if (neverPaid(planEntity)) return notPaid();
       const planResult = await processPaymentCaptured({
-        payment: { entity: await askRazorpay() }
+        payment: { entity: planEntity }
       }, `handlePaymentSuccess_${razorpay_payment_id}`, true);
       if (!planResult.success || !planResult.planPurchase) {
         console.error('❌ Plan payment could not be granted yet:', planResult.message);
@@ -1855,6 +1863,7 @@ const handlePaymentSuccess = async (req, res) => {
     console.log('   Scheduled Time:', actualScheduledTime);
 
     const entity = await askRazorpay();
+    if (neverPaid(entity)) return notPaid();
     const forStaff = () => res.status(500).json({
       success: false,
       message: 'Failed to create session after payment. Our team has been notified and will resolve this shortly.'

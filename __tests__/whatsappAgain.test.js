@@ -4,8 +4,10 @@
  *
  * Written down before the first run:
  *   without `sure`            the question, and nothing goes out
- *   one press, however often  one message, one line in the audit log
- *   another press             one more
+ *   one yes, however often    one message, one line in the audit log
+ *   asked again, another yes  one more
+ *   two people at once        one message: both saw the same last one
+ *   a message since the question    the question again, and nothing goes out
  *   on its way, at work, cancelled, begun, no number     nothing goes out
  *   others than Operations and admins                    refused
  */
@@ -25,14 +27,15 @@ const { findHalfDone } = require('../services/halfDoneBookings');
 const { IDS } = journey;
 const app = journey.buildApp({ '/api/admin': require('../routes/admin') });
 const id = (n) => `0e2e0000-0000-4000-8000-0000000075${String(n).padStart(2, '0')}`;
-const [S, ADMIN, HR, P1, P2] = [1, 2, 3, 4, 5].map(id);
+const [S, ADMIN, HR] = [1, 2, 3].map(id);
 let wire;
 let asked = 0;
 const press = (body, { role = 'operations', who = IDS.ops, session = S } = {}) => {
   asked += 1;
   return request(app).post(`/api/admin/sessions/${session}/whatsapp-again`).set('Authorization', `Bearer ${journey.tokenFor(who, role)}`).set('X-Forwarded-For', `10.4.0.${asked}`).send(body);
 };
-const yes = (to = 'client', by = P1) => press({ to, press: by, sure: true });
+const question = async (to = 'client') => (await press({ to })).body.seen;
+const yes = async (to = 'client', seen = null, who = {}) => press({ to, sure: true, seen: seen || await question(to) }, who);
 const said = (r) => [r.status, r.body.code];
 const bodies = () => wire.requests.map((r) => r.slice(r.indexOf('\r\n\r\n') + 4));
 const session = () => fake.rows('sessions')[0];
@@ -62,29 +65,53 @@ it.each([
 ])('without a yes nothing goes out, and the answer is the question (%s)', async (state, words) => {
   if (state) line({ state });
   for (const sure of [undefined, false, 'yes']) {
-    const r = await press({ to: 'client', press: P1, sure });
-    expect(said(r)).toEqual([409, 'ASK_FIRST']);
+    const r = await press({ to: 'client', sure });
+    expect([...said(r), r.body.seen]).toEqual([409, 'ASK_FIRST', state ? `${id(50)}.${state}` : 'none']);
     expect(r.body.message).toBe(`${words} If you send it again, the client may get it twice. Please ask them first if you can. Send it again?`);
   }
   expect([wire.requests.length, mockAudit.mock.calls.length]).toEqual([0, 0]);
 });
 
-it('one press is one message, however often it comes; another press is one more', async () => {
+it('one yes is one message, however often it comes; asked again, another yes is one more', async () => {
   line({ state: 'not_known' });
-  const first = await yes();
+  const seen = await question();
+  const first = await yes('client', seen);
   expect([first.status, first.body]).toEqual([200, expect.objectContaining({ success: true, message: 'WhatsApp took the message.', data: { to: 'client', result: 'sent', repeated: false } })]);
-  for (const p of [P1, P1.toUpperCase()]) expect((await yes('client', p)).body.data.repeated).toBe(true);
+  for (let i = 0; i < 2; i += 1) expect((await yes('client', seen)).body.data.repeated).toBe(true);
   expect(wire.requests).toHaveLength(1);
-  expect(mockAudit.mock.calls.map((c) => c.slice(1))).toEqual([['WHATSAPP_SENT_AGAIN', 'session', S, { to: 'client', press: P1, result: 'sent' }]]);
+  expect(mockAudit.mock.calls.map((c) => c.slice(1))).toEqual([['WHATSAPP_SENT_AGAIN', 'session', S, { to: 'client', seen, result: 'sent' }]]);
   expect(session()).toMatchObject({ whatsapp_error: 'therapist: not sent (x)', whatsapp_sent_at: expect.any(String) });
-  await yes('client', P2);
-  await yes('therapist', P2);
+  await yes();
+  await yes('therapist');
   expect([wire.requests.length, session().whatsapp_error]).toEqual([3, null]);
+});
+
+it('two people were asked at the same moment, and both say yes: one message', async () => {
+  line({ state: 'not_known' });
+  wire.answer = () => new Promise((r) => { setTimeout(() => r({ status: 200, body: '{"result":true,"id":"m-1"}' }), 200); });
+  const [mine, theirs] = [await question(), await question()];
+  const both = await Promise.all([yes('client', mine), yes('client', theirs, { who: ADMIN, role: 'admin' })]);
+  expect(wire.requests).toHaveLength(1);
+  expect(both.map((r) => r.body.code || r.status).sort()).toEqual([200, 'STILL_GOING']);
+  expect((await yes('client', theirs)).body.data.repeated).toBe(true);
+});
+
+it.each([
+  ['another message went', () => line({ id: id(51), created_at: new Date().toISOString() })],
+  ['the last one was taken after all', () => { fake.table('whatsapp_messages')[0].state = 'accepted'; }],
+])('since the question %s: the question again, and nothing goes out', async (_what, change) => {
+  line({ state: 'refused' });
+  const seen = await question();
+  change();
+  const r = await yes('client', seen);
+  expect(said(r)).toEqual([409, 'ASK_FIRST']);
+  expect([r.body.seen === seen, wire.requests.length]).toEqual([false, 0]);
+  expect((await yes('client', r.body.seen)).status).toBe(200);
 });
 
 it('a double click: one message', async () => {
   wire.answer = () => new Promise((r) => { setTimeout(() => r({ status: 200, body: '{"result":true,"id":"m-1"}' }), 300); });
-  const all = await Promise.all([1, 2, 3, 4].map(() => yes()));
+  const all = await Promise.all([1, 2, 3, 4].map(() => yes('client', 'none')));
   expect(wire.requests).toHaveLength(1);
   expect(all.map((r) => r.body.code || r.status).sort()).toEqual([200, 'STILL_GOING', 'STILL_GOING', 'STILL_GOING']);
   expect(mockAudit).toHaveBeenCalledTimes(1);
@@ -93,10 +120,10 @@ it('a double click: one message', async () => {
 it('it says the new time when the last message was about a move', async () => {
   await yes();
   line({ event: 'moved', message_type: 'RESCHEDULED', state: 'not_known', created_at: new Date(Date.now() + 1000).toISOString() });
-  await yes('client', P2);
+  await yes();
   const [booking, moved] = bodies().map((b) => JSON.parse(b).template.name);
   expect(moved).not.toBe(booking);
-  expect(fake.rows('whatsapp_messages').at(-1)).toMatchObject({ message_type: 'RESCHEDULED', event: `session:${S}/again/client/${P2}`, state: 'accepted' });
+  expect(fake.rows('whatsapp_messages').at(-1)).toMatchObject({ message_type: 'RESCHEDULED', event: `session:${S}/again/client/${id(50)}.not_known`, state: 'accepted' });
 });
 
 it.each([
@@ -110,34 +137,36 @@ it.each([
   ['the database is away', () => fake.failNext('whatsapp_messages', 'select', { message: 'away' }), 500, 'INTERNAL_ERROR'],
 ])('%s: nothing goes out', async (_what, change, status, code) => {
   change();
-  expect(said(await yes())).toEqual([status, code]);
+  expect(said(await yes('client', 'none'))).toEqual([status, code]);
   expect(wire.requests).toHaveLength(0);
 });
 
-it('who gets it, or the press, is not said: 400', async () => {
-  for (const body of [{ to: 'staff', press: P1, sure: true }, { to: 'client', sure: true }, { to: 'client', press: 'x', sure: true }]) expect((await press(body)).status).toBe(400);
+it('who gets it is not one of the two names, or the yes answers no question: 400', async () => {
+  const seen = await question();
+  for (const to of ['staff', ['client'], ['therapist'], 'constructor', '__proto__', { client: 1 }, null]) expect((await press({ to, sure: true, seen })).status).toBe(400);
+  for (const bad of [undefined, 'x', ['none'], `${id(50)}.a/b`]) expect((await press({ to: 'client', sure: true, seen: bad })).status).toBe(400);
   expect(wire.requests).toHaveLength(0);
 });
 
-it('no clear answer: said so, and the same press sends nothing more', async () => {
+it('no clear answer: said so, and the same yes sends nothing more', async () => {
   wire.answer = () => 'drop';
-  expect(said(await yes())).toEqual([502, 'NOT_KNOWN']);
+  expect(said(await yes('client', 'none'))).toEqual([502, 'NOT_KNOWN']);
   wire.answer = () => ({ status: 200, body: '{"result":true,"id":"m-1"}' });
-  expect(said(await yes())).toEqual([502, 'NOT_KNOWN']);
+  expect(said(await yes('client', 'none'))).toEqual([502, 'NOT_KNOWN']);
   expect(wire.requests).toHaveLength(1);
   expect(mockAudit.mock.calls.map((c) => c[4].result)).toEqual(['not known']);
 });
 
-it('refused: not sent, and the same press may be tried again', async () => {
+it('refused: not sent, and the same yes may be tried again', async () => {
   wire.answer = () => ({ status: 401, body: '{}' });
-  expect(said(await yes())).toEqual([502, 'NOT_SENT']);
+  expect(said(await yes('client', 'none'))).toEqual([502, 'NOT_SENT']);
   wire.answer = () => ({ status: 200, body: '{"result":true,"id":"m-1"}' });
-  expect((await yes()).status).toBe(200);
+  expect((await yes('client', 'none')).status).toBe(200);
   expect(mockAudit.mock.calls.map((c) => c[4].result)).toEqual(['not sent', 'sent']);
 });
 
 it('Operations and admins may; HR, therapists, clients and strangers may not', async () => {
-  const body = { to: 'client', press: P1 };
+  const body = { to: 'client', seen: 'none' };
   expect((await press(body, { who: ADMIN, role: 'admin' })).body.code).toBe('ASK_FIRST');
   for (const who of [{ who: HR, role: 'hr' }, { who: IDS.therapist, role: 'psychologist' }, { who: IDS.user, role: 'client' }]) expect((await press({ ...body, sure: true }, who)).status).toBe(403);
   expect((await request(app).post(`/api/admin/sessions/${S}/whatsapp-again`).send({ ...body, sure: true })).status).toBe(401);

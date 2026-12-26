@@ -1,6 +1,6 @@
 {
   "story": "Staff send a WhatsApp message once more (7.3)",
-  "why": "A WhatsApp message that may have arrived is never sent again by koott-b itself, and staff had no way to do it here. Now POST /api/admin/sessions/:id/whatsapp-again does it for Operations and admins: it asks first, sends one message for each press and writes a line in the audit log. A stop between marking a message and telling Operations no longer loses the task, and a message that did not go because its record was away is a task at once.",
+  "why": "A WhatsApp message that may have arrived is never sent again by koott-b itself, and staff had no way to do it here. Now POST /api/admin/sessions/:id/whatsapp-again does it for Operations and admins: it asks first, sends one message for each question that is answered with yes, also when two people say it at once, and writes a line in the audit log. A stop between marking a message and telling Operations no longer loses the task, and a message that did not go because its record was away is a task at once.",
   "migrations": [],
   "swap": "may run side by side",
   "backIsSafe": true,

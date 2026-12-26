@@ -31,7 +31,7 @@ async function run(c) {
   const next = (group, time) => ['bookNext', { user: ravi.user, body: { package_id: group, scheduled_date: DAY, scheduled_time: time } }];
   const assessment = async (t, who, time) => {
     const id = uuid();
-    await insert('assessments', { id, slug: `a-${id.slice(0, 8)}`, status: 'published', hero_title: 'A' });
+    await insert('assessments', { id, slug: `a-${id.slice(0, 8)}`, status: 'published', hero_title: 'A', assessment_price: 5000 });
     return ['assess', { user: who.user, body: { assessment_id: id, psychologist_id: t, scheduled_date: DAY, scheduled_time: time } }];
   };
   const statusOf = async (id) => (await q('select status from sessions where id = $1', [id]))[0].status;
