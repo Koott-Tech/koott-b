@@ -91,13 +91,7 @@ async function stopWorker({ tasks, runner, lock = null, graceMs = SHUTDOWN_GRACE
 
 /** `node worker.js`: schedule every job and keep running until SIGTERM / SIGINT. */
 function startWorker({ jobs = JOBS, cron = require('node-cron'), lock = defaultLock(), runner = createRunner({ lock }), log = logger, onSignal = process.on.bind(process), health = null, exit = null } = {}) {
-  const tasks = scheduleJobs({ jobs, runner, cron });
-  log.info({ event: 'worker.start', jobs: jobs.map((j) => j.name), timezone: TIMEZONE }, `Worker started: ${jobs.length} jobs scheduled in ${TIMEZONE}`);
-
-  if (health) health(tasks);
-  // A run missed while no worker was up (jobs/registry.js, atStart). run() never throws.
-  jobs.filter((j) => j.atStart).forEach((j) => { runner.run(j); });
-
+  const tasks = [];
   let stopping = null;
   const shutdown = (signal) => {
     if (stopping) return stopping;
@@ -108,8 +102,17 @@ function startWorker({ jobs = JOBS, cron = require('node-cron'), lock = defaultL
     stopping = stopWorker({ tasks, runner, lock, log }).then(() => leave(0));
     return stopping;
   };
+  // Before anything can run and before the line that says so: without them a signal kills the process at
+  // once. Node hands a signal over only after this function has returned, so shutdown() finds every task.
   onSignal('SIGTERM', () => shutdown('SIGTERM'));
   onSignal('SIGINT', () => shutdown('SIGINT'));
+
+  tasks.push(...scheduleJobs({ jobs, runner, cron }));
+  log.info({ event: 'worker.start', jobs: jobs.map((j) => j.name), timezone: TIMEZONE }, `Worker started: ${jobs.length} jobs scheduled in ${TIMEZONE}`);
+
+  if (health) health(tasks);
+  // A run missed while no worker was up (jobs/registry.js, atStart). run() never throws.
+  jobs.filter((j) => j.atStart).forEach((j) => { runner.run(j); });
   return { tasks, runner, shutdown };
 }
 

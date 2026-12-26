@@ -114,6 +114,37 @@ describe('scheduling', () => {
 });
 
 describe('SIGTERM', () => {
+  // The gap was real: a stop between the line "Worker started" and the registration killed the process (GitHub, 26 December).
+  it('is taken before anything can run and before the line that says the worker started', () => {
+    const order = [];
+    const runner = { run: (j) => { order.push(`run ${j.name}`); return Promise.resolve(); }, idle: async () => ({ done: true, running: [] }) };
+    worker.startWorker({
+      jobs: [{ name: 'missed', schedule: '* * * * *', atStart: true }], lock: null, runner, exit: jest.fn(),
+      cron: { createTask: () => ({ start() { order.push('schedule'); }, stop() {} }) },
+      log: { ...silent, info: ({ event }) => order.push(event) }, health: () => order.push('health'), onSignal: (sig) => order.push(sig),
+    });
+    expect(order).toEqual(['SIGTERM', 'SIGINT', 'schedule', 'worker.start', 'health', 'run missed']);
+  });
+
+  it('right after the start it stops every schedule, waits for the job that runs at the start, and gives the lock back', async () => {
+    const handlers = {};
+    const order = [];
+    let finish;
+    const lock = { end: async () => { order.push('lock'); } };
+    const runner = createRunner({ log: silent });
+    worker.startWorker({
+      jobs: ['a', 'b'].map((name, i) => ({ name, schedule: '* * * * *', atStart: i === 0, handler: () => new Promise((r) => { finish = r; }), lockKey: [1, i], live: false, switch: null })),
+      cron: { createTask: (e, f, { name }) => ({ start() {}, stop() { order.push(`stop ${name}`); } }) },
+      lock, runner, log: silent, onSignal: (sig, fn) => { handlers[sig] = fn; }, exit: (code) => order.push(`exit ${code}`),
+    });
+    const stopping = handlers.SIGTERM();
+    while (!finish) await new Promise((r) => { setImmediate(r); });
+    expect(order).toEqual(['stop a', 'stop b']);
+    finish();
+    await stopping;
+    expect(order).toEqual(['stop a', 'stop b', 'lock', 'exit 0']);
+  });
+
   it('waits up to 25 seconds', () => {
     expect(worker.SHUTDOWN_GRACE_MS).toBe(25000);
   });
