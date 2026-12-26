@@ -46,7 +46,16 @@ function child() {
   let events = 0;
   const ANSWERS = {
     generateSessionMeetLink: () => { events += 1; return { success: true, meetLink: `https://meet.google.com/p${process.pid}-${events}`, eventId: `evt_${process.pid}_${events}`, eventLink: 'https://calendar.example.invalid/e' }; },
-    sendSessionConfirmation: () => ({ clientEmailSent: true, psychologistEmailSent: true }),
+    // Answers as utils/emailService.js does: which copy went. Without that the booking's work sends again.
+    sendSessionConfirmation: async ({ sendOnly = ['client', 'therapist', 'staff'], begin, ended }) => {
+      const copies = {};
+      for (const who of sendOnly) {
+        if (begin && !(await begin(who))) continue;
+        copies[who] = 'sent';
+        if (ended) await ended(who, 'sent');
+      }
+      return { success: true, copies, clientEmailSent: true, psychologistEmailSent: true };
+    },
     sendCustomEmail: () => ({ accepted: ['x'], rejected: [] }),
   };
   const caught = (who) => new Proxy({}, {
