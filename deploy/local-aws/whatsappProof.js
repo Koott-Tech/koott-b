@@ -212,7 +212,7 @@ async function prove(s, db) {
   is([await count(), dropped.unknown, (await line(lost))[0].state, await note(lost)], [[1, 0], true, 'not_known', 'client: not known, it may have arrived'], 'the answer is lost: one message, not known, noted');
   for (const again of ['press-1', 'press-1', 'press-2']) await Promise.all([a, b].map((p) => p.do('sendBookingConfirmation', PHONE, details(lost, {}, { again }))));
   is((await count()).reduce((n, x) => n + x), 2, '  staff send it again on purpose, the first press four times and the second twice by two processes: one more for each press');
-  is((await db.query("select auto_key from tasks where auto_key like 'whatsapp_not_known:%' order by 1")).rows.map((t) => t.auto_key), [stopped, lost].map((id) => `whatsapp_not_known:${id}`).sort(), '  and Operations have one task for each of the two sessions');
+  is((await db.query("select auto_key from tasks where auto_key like 'whatsapp_not_known:%' order by 1")).rows.map((t) => t.auto_key), [stopped, lost].map((id) => `whatsapp_not_known:${id}:booking:2027-01-12T16:00`).sort(), '  and Operations have one task for each of the two sessions');
 
   await a.do('sendBookingConfirmation', PHONE, details(moved));
   for (const date of ['2027-01-13', '2027-01-14', '2027-01-13']) {

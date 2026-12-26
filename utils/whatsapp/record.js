@@ -145,21 +145,24 @@ async function note(id, text) {
  * Notes on the session that a message's fate is not known, or that it did not go because the record
  * was away: where a failed WhatsApp message is noted too (sessions.whatsapp_error), and the nightly
  * check tells staff of both. That check comes once, at midnight, so a message that may be missing is
- * also a task for Operations, one per session (story 7.3). The booking's own mark that the messages were sent stays as it is.
+ * also a task for Operations, one for the booking and one for each new time (story 7.3). The booking's own
+ * mark that the messages were sent stays as it is.
  * While the database is away it goes on trying, without holding up the caller. Answers whether staff know:
  * a line that says `sending` until they do is told by the job below, should this program stop.
  */
-async function tellStaff({ subject, recipient, retried }, what = NOT_KNOWN, waits = TELL_AGAIN_MS) {
+async function tellStaff(message, what = NOT_KNOWN, waits = TELL_AGAIN_MS) {
+  const { subject, recipient, retried } = message;
   const [table, id] = String(subject || '').split(':');
   if (table !== 'session') return true;
+  const about = { type: message.type || message.message_type, startsAt: message.starts_at };
   try {
     await note(id, `${recipient}: ${what}`);
-    if (what === NOT_KNOWN) await require('../../services/bookingEmailTask').tellWhatsappNotKnown(id, recipient);
-    else if (!retried) await require('../../services/bookingEmailTask').tellWhatsappNotSent(id, recipient);
+    if (what === NOT_KNOWN) await require('../../services/bookingEmailTask').tellWhatsappNotKnown(id, recipient, about);
+    else if (!retried) await require('../../services/bookingEmailTask').tellWhatsappNotSent(id, recipient, about);
     return true;
   } catch (error) {
     logger[waits.length ? 'warn' : 'error']({ event: 'whatsapp.note-failed', session: id, code: error?.code }, 'WhatsApp result not noted on the session, or no task made of it');
-    if (waits.length) setTimeout(() => tellStaff({ subject, recipient, retried }, what, waits.slice(1)), waits[0]).unref();
+    if (waits.length) setTimeout(() => tellStaff(message, what, waits.slice(1)), waits[0]).unref();
     return false;
   }
 }
@@ -173,7 +176,7 @@ const forStaff = (error) => [NOT_KNOWN, NOT_RECORDED].some((what) => String(erro
  */
 async function tidyRecord() {
   const stoppedBefore = new Date(Date.now() - STOPPED_AFTER_MS).toISOString();
-  const left = await fetchAll(() => supabaseAdmin.from(TABLE).select('id, subject, recipient')
+  const left = await fetchAll(() => supabaseAdmin.from(TABLE).select('id, subject, recipient, message_type, starts_at')
     .eq('state', 'sending').lt('last_try_at', stoppedBefore).order('id'));
   // Staff first: a line that is marked is never looked at again. One they could not be told of waits for the next run
   const ids = [];

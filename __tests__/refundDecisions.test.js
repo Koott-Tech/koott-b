@@ -291,10 +291,10 @@ describe('a payment whose time was taken (j2)', () => {
     expect((await notice('payment.captured', captured)).statusCode).toBe(200);
     expect([bookedForIt(), mockRzp.payments.refund.mock.calls.length, tasksOf().length]).toEqual(mine ? [1, 0, 0] : [0, 1, 0]);
   });
-  it('Razorpay is not asked when nothing was booked in between', async () => {
+  it('Razorpay is asked once for the payment, and not again when nothing was booked in between', async () => {
     paidWhile({ created_at: ago(48) });
     await payPage();
-    expect([bookedForIt(), mockRzp.payments.fetch.mock.calls.length]).toEqual([1, 0]);
+    expect([bookedForIt(), mockRzp.payments.fetch.mock.calls.length]).toEqual([1, 1]);
   });
 
   describe('an assessment, with the hold that its order makes', () => {

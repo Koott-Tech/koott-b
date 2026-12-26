@@ -132,7 +132,7 @@ describe('what an answer means', () => {
     expect(wire.requests).toHaveLength(1);
     expect(lines()).toMatchObject([{ state: 'not_known', reason, tries: 1 }]);
     expect(fake.rows('sessions')[0].whatsapp_error).toBe('client: not known, it may have arrived');
-    expect(fake.rows('tasks').map((t) => t.auto_key)).toEqual(['whatsapp_not_known:501']);
+    expect(fake.rows('tasks').map((t) => t.auto_key)).toEqual([expect.stringMatching(/^whatsapp_not_known:501:booking:/)]);
   });
 
   test('a login code, a safety alert and an urgent task are tried once', async () => {

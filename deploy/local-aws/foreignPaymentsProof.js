@@ -16,6 +16,8 @@
  *   nobody tells of it, closed as failed or not          two jobs and a notice at once: one session, told once;
  *                                                        a foreign one in the same list: nothing
  *   another amount than ordered, told twice at once      200, one task for Finance, nothing booked or sent back
+ *   the browser and the notice at once, paid in   one task for Finance, nothing booked or sent back. Razorpay
+ *   dollars or partly sent back                  silent: the browser's payment is booked within 6 seconds
  *   before the opening, tables closed by the copy        nothing in the copy's tables. What else
  *                                                        happens is printed: why the webhook is made at the opening
  *   ours, its row not copied yet                         200, kept; booked once when the row is there
@@ -33,7 +35,7 @@ const SECRET = 'proof-only';
 if (process.argv[2] === 'koott-b') {
   require('./sessionWorkOutside.cjs');
   const at = (m) => require(path.join(CODE, m));
-  const handlers = { order: at('controllers/paymentController').createPaymentOrder, notice: at('controllers/razorpayWebhookController').handleRazorpayWebhook };
+  const handlers = { order: at('controllers/paymentController').createPaymentOrder, notice: at('controllers/razorpayWebhookController').handleRazorpayWebhook, browser: at('controllers/paymentController').handlePaymentSuccess };
   const calls = { look: () => at('services/unknownPayments').lookAgain(), late: () => at('services/latePayments').askForPayments(Date.now(), { withoutRow: true }), sweep: () => at('services/sessionCreationService').sweepUnfinishedBookings({ leaveMs: 0, againMs: 200 }) };
   const handle = (fn, req) => new Promise((resolve, reject) => {
     const begun = Date.now();
@@ -206,6 +208,26 @@ async function prove(db) {
   const said = [...await Promise.all([captured(a, less), captured(b, less)]), await captured(a, less)];
   const [{ status: is2, id: rowId }] = await q('select id, status from payments where razorpay_order_id = $1', [odd.order]);
   is([said.map((r) => r.status), await sessions(odd), is2, (await q('select 1 from tasks where auto_key = $1', [`paid-nothing:${rowId}`])).length, (await q('select 1 from refund_requests where payment_id = $1', [rowId])).length], [[200, 200, 200], 0, 'success', 1, 0], 'another amount than ordered, told three times: 200, one task for Finance, nothing booked or sent back');
+
+  // ── The browser comes first, and what was paid is not as ordered ─────────────────────────────
+  const browser = (p, c) => p('browser', { body: { razorpay_order_id: c.order, razorpay_payment_id: c.pay.id, razorpay_signature: crypto.createHmac('sha256', SECRET).update(`${c.order}|${c.pay.id}`).digest('hex') } });
+  for (const [what, more] of [['in dollars', { currency: 'USD' }], ['partly sent back', { amount_refunded: 50000 }]]) {
+    for (const together of [false, true]) {
+      const c = await ours();
+      Object.assign(c.pay, more);
+      const first = await Promise.all([browser(a, c), ...(together ? [captured(b, c.pay)] : [])]);
+      await captured(b, c.pay);
+      const [r] = await q("select p.status, (select count(*)::int from tasks t where t.auto_key = 'paid-nothing:' || p.id) as tasks, (select count(*)::int from refund_requests f where f.payment_id = p.id) as back from payments p where razorpay_order_id = $1", [c.order]);
+      is([await sessions(c), r, first.some((x) => x.body?.data?.sessionId)], [0, { status: 'success', tasks: 1, back: 0 }, false], `the browser ${together ? 'and the notice at once' : 'first'}, paid ${what}: one task for Finance, nothing booked or sent back`);
+    }
+  }
+  const unasked = await ours();
+  outside.razorpaySilent = true;
+  const alone = await browser(a, unasked);
+  outside.razorpaySilent = false;
+  await captured(b, unasked.pay);
+  await finish([unasked]);
+  is([alone.status, alone.ms < 6000, await sessions(unasked), told(unasked)], [200, true, 1, [3, 2]], `Razorpay is silent while the browser waits: booked and told once (${alone.ms} ms)`);
 
   // The site's own work of the orders above is done: nothing else writes from here on
   await sleep(1500);

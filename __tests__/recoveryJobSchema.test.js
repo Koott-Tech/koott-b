@@ -6,7 +6,7 @@
  * not warn again in that process. With the columns, it repairs the same bookings as before.
  */
 jest.mock('../config/supabase', () => require('./support/fakeSupabase.cjs').mockModule());
-jest.mock('../services/sessionCreationService', () => ({ createSessionFromSlotLock: jest.fn() }));
+jest.mock('../services/sessionCreationService', () => ({ createSessionFromSlotLock: jest.fn(), sessionOfPayment: async () => null }));
 const mockLate = jest.fn();
 jest.mock('../services/latePayments', () => ({ askForPayments: (...a) => mockLate(...a) })); // asks Razorpay: latePayments.test.js
 jest.mock('../utils/userInteractionLogger', () => ({ logInteraction: jest.fn(async () => {}) }));
@@ -55,7 +55,7 @@ describe('with the columns: the same repairs as before', () => {
     ],
     payments: [
       { id: 'pay-1', razorpay_order_id: 'order_has_session', status: 'success', session_id: 's-1' },
-      { id: 'pay-2', razorpay_order_id: 'order_no_session', status: 'success', session_id: null },
+      { id: 'pay-2', razorpay_order_id: 'order_no_session', status: 'success', session_id: null, amount: 1500 },
     ],
     sessions: [{ id: 's-1' }],
   });

@@ -17,7 +17,7 @@
 const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 const { getSlotLockByOrderId, updateSlotLockStatus } = require('../services/slotLockService');
-const { createSessionFromSlotLock } = require('../services/sessionCreationService');
+const { createSessionFromSlotLock, sessionOfPayment } = require('../services/sessionCreationService');
 const userInteractionLogger = require('../utils/userInteractionLogger');
 const logger = require('../utils/logger');
 
@@ -192,15 +192,26 @@ const recoverHeldBookings = async () => {
         }
 
         // An assessment is booked in its own table (settleAssessment), never as a session.
-        const { isAssessmentPayment } = require('../utils/paidForStaff');
+        const { isAssessmentPayment, notAsOrdered } = require('../utils/paidForStaff');
+        const { settleAssessment, takenSlotRequest } = require('../controllers/razorpayWebhookController');
+        const entity = await require('../utils/razorpayRecovery').asRazorpayHasIt(paymentRecord.razorpay_payment_id, paymentRecord);
         if (isAssessmentPayment(paymentRecord)) {
-          const settled = await require('../controllers/razorpayWebhookController').settleAssessment({
-            paymentRecord, paymentId: paymentRecord.razorpay_payment_id, slotLock,
+          const settled = await settleAssessment({
+            paymentRecord, paymentId: paymentRecord.razorpay_payment_id, slotLock, entity,
           });
           if (settled.success) processed++;
           results.push({ slotLockId: slotLock.id, orderId: slotLock.order_id, status: settled.success ? 'assessment_booked' : 'assessment_not_booked' });
           if (settled.first) require('../controllers/razorpayWebhookController').announceAssessment(settled.session.id);
           continue;
+        }
+
+        // Asked again before it is booked: money may have gone back since it was paid (story 7.3).
+        if (!(await sessionOfPayment(paymentRecord.id)) && !(await takenSlotRequest(paymentRecord.id))) {
+          const odd = await notAsOrdered(paymentRecord, paymentRecord.razorpay_payment_id, entity);
+          if (odd) {
+            results.push({ slotLockId: slotLock.id, orderId: slotLock.order_id, status: 'left_to_staff' });
+            continue;
+          }
         }
 
         // Attempt to create session

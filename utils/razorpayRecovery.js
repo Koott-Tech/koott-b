@@ -7,6 +7,10 @@
  *
  *   orderPaymentState(orderId) -> { state: 'captured' | 'authorized' | 'unpaid', payment? }
  *                                 throws when Razorpay cannot be asked (then do nothing)
+ *   asRazorpayHasIt(id, payment) -> Razorpay's own payment, for the callers that know only its number (the
+ *                                 browser, the jobs): its real amount, currency and what was sent back
+ *                                 (story 7.3). No answer in 3 seconds: as it was ordered, since the
+ *                                 client has paid and Razorpay's signature or notice said so before
  *   recoverIfPaid(orderId)     -> { state, result? } and, when captured, creates the
  *                                 booking through the same path as the webhook
  */
@@ -25,6 +29,17 @@ async function orderPaymentState(orderId) {
   return { state: 'unpaid' };
 }
 
+async function asRazorpayHasIt(id, payment) {
+  const ordered = { id, order_id: payment.razorpay_order_id, amount: Math.round(Number(payment.amount) * 100), currency: 'INR', status: 'captured' };
+  try {
+    const { inTime } = require('../services/unknownPayments');
+    const real = await inTime(getRazorpayInstance().payments.fetch(id), 3000);
+    if (real?.id === id) return { ...real, order_id: ordered.order_id };
+  } catch { /* below */ }
+  console.warn('⚠️ Razorpay could not be asked for a payment, taken as ordered:', id);
+  return ordered;
+}
+
 async function recoverIfPaid(orderId) {
   const found = await orderPaymentState(orderId);
   if (found.state !== 'captured') return found;
@@ -39,4 +54,4 @@ async function recoverIfPaid(orderId) {
   return { state: 'captured', result };
 }
 
-module.exports = { orderPaymentState, recoverIfPaid };
+module.exports = { asRazorpayHasIt, orderPaymentState, recoverIfPaid };

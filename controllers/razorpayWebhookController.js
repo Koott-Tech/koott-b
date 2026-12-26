@@ -20,7 +20,7 @@ const { getRazorpayConfig, verifyWebhookSignature } = require('../config/razorpa
 const { getSlotLockByOrderId, updateSlotLockStatus } = require('../services/slotLockService');
 const { classifyFailedAttempt } = require('../utils/paymentAttempts');
 const { createSessionFromSlotLock, insertSessionRow, sessionOfPayment, recordPurchase, purchasedPackage, typeOfPaidSession, startWork } = require('../services/sessionCreationService');
-const { notAsOrdered, unpaidSessionOf, paidAtOf, reasonNotToBook, financeHasIt, FINANCE_DECIDES, forSession, leaveToStaff, isAssessmentPayment } = require('../utils/paidForStaff');
+const { tellIfOdd, notAsOrdered, unpaidSessionOf, paidAtOf, reasonNotToBook, financeHasIt, FINANCE_DECIDES, forSession, leaveToStaff, isAssessmentPayment } = require('../utils/paidForStaff');
 const { getMeetEventDurationMinutes } = require('../utils/sessionMeetDuration');
 const { readPaymentWith0049 } = require('../utils/paidSessionFields');
 const userInteractionLogger = require('../utils/userInteractionLogger');
@@ -309,10 +309,10 @@ const takenSlotRequest = async (paymentRowId) => {
  * What a payment for an assessment leads to, whoever tells koott-b of it: the browser, Razorpay's
  * notice or a job (story 5.8). Its reserved time is booked once. When it was paid for online already
  * (two tabs), this payment goes back like any second payment; when it is not there any more, or was
- * settled in another way, Finance gets one task.
+ * settled in another way, Finance gets one task. `entity`: Razorpay's own payment (asRazorpayHasIt).
  * @returns the same answers as processPaymentCaptured; booked: `session`, and `first` when this call booked it
  */
-const settleAssessment = async ({ paymentRecord, paymentId, slotLock, paidAt = null }) => {
+const settleAssessment = async ({ paymentRecord, paymentId, slotLock, entity, paidAt = paidAtOf(paymentRecord, entity) }) => {
   const notes = paymentRecord.razorpay_params?.notes || {};
   const amountInr = Number(paymentRecord.amount);
   const sendBack = (clashes) => refundTakenSlot({
@@ -322,6 +322,11 @@ const settleAssessment = async ({ paymentRecord, paymentId, slotLock, paidAt = n
   if (paymentRecord.status === 'refunded' || await takenSlotRequest(paymentRecord.id)) return sendBack([]);
   const toStaff = (details) => leaveToStaff({ payment: paymentRecord, razorpayPaymentId: paymentId, amountInr, details, paidAt });
   if (await financeHasIt(paymentRecord)) return toStaff(FINANCE_DECIDES);
+  // Booked with it already: what went back since then changes nothing here
+  const { data: own, error: ownError } = await supabaseAdmin.from('assessment_sessions').select('id').eq('payment_id', paymentRecord.id).limit(1);
+  if (ownError) throw ownError;
+  const odd = notAsOrdered(paymentRecord, paymentId, own.length ? { amount: entity.amount } : entity, paidAt);
+  if (odd) return await odd;
   const held = Boolean(slotLock) && ['SLOT_HELD', 'PAYMENT_PENDING', 'PAYMENT_SUCCESS'].includes(slotLock.status) && new Date(slotLock.slot_expires_at) > new Date();
   const out = await require('../services/assessmentSessionService').bookPaidAssessment({ payment: paymentRecord, razorpayPaymentId: paymentId, held });
   if (out.paidAlready) return sendBack([{ source: 'assessment', id: out.paidAlready.id }]);
@@ -366,18 +371,31 @@ const finishTakenSlot = async (request) => {
 const processPaymentCaptured = async (payload, eventId, skipSignatureCheck = false) => {
   const orderId = payload?.payment?.entity?.order_id;
   let psychologistId = null;
+  let row = null;
   if (orderId) {
     const { data, error } = await supabaseAdmin
-      .from('payments').select('psychologist_id').eq('razorpay_order_id', orderId).maybeSingle();
+      .from('payments').select('id, amount, razorpay_order_id, psychologist_id').eq('razorpay_order_id', orderId).maybeSingle();
     if (error) { // not the same as no therapist: it would run beside another booking of theirs
       console.error('❌ The payment of an order could not be read:', error.code || error.message);
       return { success: false, message: 'Internal server error', error: error.message };
     }
+    row = data;
     psychologistId = data?.psychologist_id || null;
   }
-  if (!psychologistId) return processPaymentCapturedUnlocked(payload, eventId, skipSignatureCheck);
+  const work = async () => {
+    const result = await processPaymentCapturedUnlocked(payload, eventId, skipSignatureCheck);
+    if (!result.success || !row) return result;
+    try {
+      await tellIfOdd(row, payload.payment.entity);
+      return result;
+    } catch (e) {
+      console.error('❌ A booked payment with another amount: Finance could not be told:', e.message);
+      return { success: false, message: 'Internal server error', error: e.message }; // told again, it is found booked
+    }
+  };
+  if (!psychologistId) return work();
   const { withTherapistLock } = require('../utils/therapistLock');
-  return withTherapistLock(psychologistId, () => processPaymentCapturedUnlocked(payload, eventId, skipSignatureCheck));
+  return withTherapistLock(psychologistId, work);
 };
 
 const processPaymentCapturedUnlocked = async (payload, eventId, skipSignatureCheck = false) => {
@@ -537,9 +555,7 @@ const processPaymentCapturedUnlocked = async (payload, eventId, skipSignatureChe
 
     // An assessment has a booking of its own (assessment_sessions), never a session, with or without a hold.
     if (isAssessmentPayment(paymentRecord)) {
-      const odd = notAsOrdered(paymentRecord, paymentId, paymentRecord.status === 'success' ? { amount } : payment, paidAt);
-      if (odd) return await odd;
-      const { session, first, ...settled } = await settleAssessment({ paymentRecord, paymentId, slotLock: slotLockResult.data, paidAt });
+      const { session, first, ...settled } = await settleAssessment({ paymentRecord, paymentId, slotLock: slotLockResult.data, entity: payment, paidAt });
       if (first) announceAssessment(session.id); // not awaited: Razorpay is waiting
       if (settled.success) await recordRazorpayFee(paymentRecord.id, payment);
       return settled;

@@ -8,7 +8,7 @@
   "backIsSafe": true,
   "after": [
     "While a koott-b of the version before still runs beside 0088, a payment for a taken time that it handles gets both emails twice: it does not write down that it sent them, and refund-check sends them again. The money goes back once. End the old version soon after the swap.",
-    "A WhatsApp message that may be missing is now a task for Operations at once, one per session, and no longer only a line in the midnight check.",
+    "A WhatsApp message that may be missing is now a task for Operations at once, one for the booking and one for each new time, and no longer only a line in the midnight check.",
     "select status, taken_email_staff, taken_email_client from refund_requests where slot_taken order by created_at desc limit 20: no line older than 40 minutes with 'to send' or 'sending'.",
     "Requests from before the migration stay empty there: nobody is written to about them."
   ]

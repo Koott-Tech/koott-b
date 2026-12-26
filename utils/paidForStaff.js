@@ -23,6 +23,9 @@
  *   notAsOrdered(payment, razorpayPaymentId, entity, paidAt)   paid with another amount or currency than was
  *                                   ordered, or partly sent back already: left to staff (story 7.3). Asking
  *                                   again changes nothing, so Razorpay is answered 200. null: as ordered
+ *   tellIfOdd(payment, entity)      it is booked, and Razorpay's own payment has another amount or currency: one
+ *                                   task for Finance. Only when Razorpay could not be asked before
+ *                                   the booking. Throws when the task could not be written
  *   alreadyBack(razorpayPaymentId)  what went back in Razorpay's own dashboard, for the task
  *   leaveToStaff({ payment, ... })  the task, then the payment, then the hold. Throws when the task
  *                                   could not be written, so that the next run does it again.
@@ -144,13 +147,27 @@ function notAsOrdered(payment, razorpayPaymentId, entity, paidAt) {
   if (foreign || Number(entity?.amount) !== Math.round(Number(payment.amount) * 100)) {
     details = `The order was for ${inr(payment.amount)}, but ${foreign || inr(paid)} was paid, so nothing was booked. Please find out why, then book what the client paid for or send the money back.`;
   } else if (Number(entity.amount_refunded) > 0) {
-    details = 'A part of it was sent back in Razorpay before koott-b had booked it, so nothing was booked. Please find out why, then book what the client still pays for or send back the rest.';
+    details = Number(entity.amount_refunded) >= Number(entity.amount)
+      ? 'It was sent back in Razorpay before koott-b had booked it, so nothing was booked. Please ask the client whether they still want a time.'
+      : 'A part of it was sent back in Razorpay before koott-b had booked it, so nothing was booked. Please find out why, then book what the client still pays for or send back the rest.';
   }
   if (!details) return null;
   console.error('❌ Payment not as ordered:', { payment: payment.id, expected: Math.round(payment.amount * 100), received: entity?.amount, currency: entity?.currency, back: entity?.amount_refunded });
   return leaveToStaff({ payment, razorpayPaymentId, amountInr: paid, amountText: foreign, details, paidAt });
 }
 
+async function tellIfOdd(payment, entity) {
+  const foreign = Boolean(entity?.currency) && entity.currency !== 'INR';
+  if (!foreign && Number(entity?.amount) === Math.round(Number(payment.amount) * 100)) return;
+  const paid = foreign ? `${Number(entity.amount) / 100} ${entity.currency}` : inr(Number(entity.amount) / 100);
+  const written = await require('./razorpayRefunds').financeTask({
+    title: `Booked, but paid with another amount: ${paid}`,
+    details: `Razorpay payment ${entity.id} (order ${payment.razorpay_order_id}). The order was for ${inr(payment.amount)}, but ${paid} was paid. It is booked: Razorpay could not be asked before. Please find out why, then ask the client for the rest or send back what is too much.`,
+    auto_key: `paid-odd:${payment.id}`,
+  });
+  if (!written) throw new Error('The task for Finance could not be written');
+}
+
 module.exports = {
-  notAsOrdered, isAssessmentPayment, taskKey, unpaidSessionOf, withoutOnlinePayment, bookedSince, paidAtOf, reasonNotToBook, financeHasIt, FINANCE_DECIDES, hasPassed, forSession, alreadyBack, leaveToStaff,
+  tellIfOdd, notAsOrdered, isAssessmentPayment, taskKey, unpaidSessionOf, withoutOnlinePayment, bookedSince, paidAtOf, reasonNotToBook, financeHasIt, FINANCE_DECIDES, hasPassed, forSession, alreadyBack, leaveToStaff,
 };

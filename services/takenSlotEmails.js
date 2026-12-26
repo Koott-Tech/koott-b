@@ -13,7 +13,9 @@
  * sends the refund every 3 minutes and the email then says what became of it.
  *
  * The address and the name are the client's own (their record), never those in the order's notes: a client
- * who signed in while booking has a made-up address there. Without a real one, Operations get one task.
+ * who signed in while booking has a made-up address there, and any other is typed text that nobody checked: with
+ * a slip in it a stranger would read who has booked at Koott. Without a real one, Operations get one task. Only
+ * the name is taken from the order when the record has none.
  */
 const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
@@ -36,7 +38,8 @@ async function clientOf(clientId) {
   if (!clientId) return {};
   const c = must(await supabaseAdmin.from('clients').select('first_name, last_name, email, user:users(email)').eq('id', clientId).maybeSingle());
   const user = Array.isArray(c?.user) ? c.user[0] : c?.user;
-  return { name: `${c?.first_name || ''} ${c?.last_name || ''}`.trim(), email: [user?.email, c?.email].find(isReal)?.trim() || null };
+  // `Pending` stands where a client registered without a name
+  return { name: [c?.first_name, c?.last_name].filter((x) => x && x !== 'Pending').join(' ').trim(), email: [user?.email, c?.email].find(isReal)?.trim() || null };
 }
 
 /** One task for Operations. Throws when it was not written, so that it is tried again. */
@@ -99,6 +102,7 @@ async function tellTakenSlot(requestId, { clashes = [], refundError = null, unma
   const whenIst = `${slot.scheduled_date} ${String(slot.scheduled_time || '').slice(0, 5)} IST`;
   const amountInr = Number(r.amount_paid) || 0;
   const client = await clientOf(r.client_id);
+  client.name = client.name || (notes.clientName !== 'Pending' && notes.clientName) || '';
   const said = {
     refunded, unknown, refundId: refunded ? r.razorpay_refund_id : null, refundError: refundError || r.failure_reason, amountInr, whenIst, clashes,
     notes: { clientName: client.name, clientEmail: client.email }, slotLock: { psychologist_id: r.psychologist_id }, orderId: payment?.razorpay_order_id, paymentId: r.razorpay_payment_id,
@@ -114,7 +118,7 @@ async function tellTakenSlot(requestId, { clashes = [], refundError = null, unma
   await each(() => once(r, 'taken_email_client', 'Paid after the slot was taken, to the client', {
     to: client.email,
     nobody: () => task(`taken-no-address:${r.id}`, 'Please contact a client: the paid time was taken',
-      `Client ${r.client_id || '-'} paid for ${whenIst} (payment ${r.payment_id}, Razorpay ${r.razorpay_payment_id}) after somebody else had booked that time, so nothing was booked. ${refunded ? 'The money was sent back.' : 'The money goes back; the refund request says how far that is.'} koott-b has no email address of the client that works, so they were not told. Please contact them and offer another time.`, r),
+      `Client ${r.client_id || '-'} paid for ${whenIst} (payment ${r.payment_id}, Razorpay ${r.razorpay_payment_id}) after somebody else had booked that time, so nothing was booked. ${refunded ? 'The money was sent back.' : 'The money goes back; the refund request says how far that is.'} koott-b has no email address of the client that works, so they were not told.${isReal(notes.clientEmail) ? ' The order in Razorpay holds an address that was typed in and never checked: please ask the client before you use it.' : ''} Please contact them and offer another time.`, r),
     ...takenSlotClientMail(said),
   }, unmarked));
   if (failed.length) throw failed[0];

@@ -407,7 +407,7 @@ async function prove(db, only) {
       const twice = [of(c.n).mails.slice(c.base.mails), of(c.n).whatsapps.slice(c.base.whatsapps)].some((l) => new Set(l).size !== l.length);
       const [{ whatsapp_error: note }] = await q('select whatsapp_error from sessions where id = $1', [c.first.id]);
       const [{ n: tasks }] = await q('select count(*)::int as n from tasks where auto_key like $1', [`%_email_not_known:${c.first.id}%`]);
-      const [{ n: waTasks }] = await q('select count(*)::int as n from tasks where auto_key = $1', [`whatsapp_not_known:${c.first.id}`]);
+      const [{ n: waTasks }] = await q('select count(*)::int as n from tasks where auto_key like $1', [`whatsapp_not_known:${c.first.id}:new-time:%`]);
       const noted = whatsapps.every((who) => String(note).includes(`${who}: not known`)) && tasks === emails.length && waTasks === (whatsapps.length ? 1 : 0);
       const fine = (sent, missing) => sent <= 2 && sent >= 2 - missing.length;
       if (JSON.stringify([got[0], got[1], got[4]]) !== JSON.stringify([right[0], right[1], 0]) || twice || !noted || !fine(got[2], emails) || !fine(got[3], whatsapps)) wrong.push([at, got, steps1, note, tasks, waTasks]);

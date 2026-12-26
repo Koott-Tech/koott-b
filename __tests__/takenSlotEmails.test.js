@@ -5,7 +5,8 @@
  * Written down before the first run:
  *   refunded              one email to staff, one to the client's own address, however often it is told
  *   refund refused        the same, and one task "Refund by hand" with the payment and the amount
- *   no real address       nothing to it; one task to contact the client, with the two ids
+ *   no name in the record  the one from the order
+ *   no real address       nothing to it, nor to one that is only in the order; one task to contact the client, with the two ids
  *   stopped               before an email: the job sends it. While it was out: not again, one task
  *   Razorpay away         nobody is told until the refund went, or for half an hour
  *   from before 0088      the job sends nothing
@@ -120,6 +121,25 @@ it.each([['none', null], ['a made-up one', 'x1@people.koott.invalid'], ['a place
   await job();
   expect([to(), marks(), tasks()]).toEqual([['staff@e2e.test'], ['sent', 'no address'], ['taken-no-address:R']]);
   expect(fake.rows('tasks')[0].details).toMatch(new RegExp(`${IDS.client}.*${fake.rows('payments')[0].id}`));
+});
+
+it('a client registered without a name: the name from the order, never `Pending`', async () => {
+  Object.assign(fake.table('clients').find((c) => c.id === IDS.client), { first_name: 'Pending', last_name: '' });
+  await taken();
+  await notice();
+  expect(mockSend.mock.calls[1][0]).toMatchObject({ to: 'own@e2e.test', html: expect.stringContaining('Notes Name') });
+  expect(JSON.stringify(mockSend.mock.calls)).not.toMatch(/Hi Pending|Client: Pending/);
+});
+
+it('a real address that stands only in the order was typed in and never checked: not used, the task says where it is', async () => {
+  Object.assign(fake.table('users').find((u) => u.id === IDS.user), { email: null });
+  Object.assign(fake.table('clients').find((c) => c.id === IDS.client), { email: null });
+  await taken();
+  fake.table('payments')[0].razorpay_params.notes.clientEmail = 'typed@e2e.test';
+  await notice();
+  expect([to(), tasks()]).toEqual([['staff@e2e.test'], ['taken-no-address:R']]);
+  expect(fake.rows('tasks')[0].details).toContain('never checked: please ask the client before you use it');
+  expect(fake.rows('tasks')[0].details).not.toContain('typed@e2e.test');
 });
 
 describe('stopped', () => {

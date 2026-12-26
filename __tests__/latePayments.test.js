@@ -6,6 +6,8 @@
  * Written down before the first run:
  *   closed as failed, then paid, nobody tells   booked once; its time taken: sent back once
  *   another amount than ordered                 nothing booked, one task for Finance, 200, however often told
+ *   the browser first, or a job                 the same question before anything is booked; without an answer of
+ *                                               Razorpay it is booked, and its notice tells Finance once
  *   not finished for 2 hours                    one task, and no job touches it again
  *   the database gives no answer                nothing changes, 500, and the next time it works
  *   Razorpay gives no answer                    the job fails, nothing changes
@@ -149,6 +151,73 @@ describe('nobody told koott-b', () => {
     paid = [entity(10, { id: 'pay_OLD', order_id: 'order_OLD' })];
     for (let i = 0; i < 2; i += 1) await askForPayments(Date.now(), { withoutRow: true });
     expect([mockRzp.orders.fetch.mock.calls.length, fake.rows('unknown_payments').length]).toEqual([2, 1]);
+  });
+});
+
+describe('what was not paid as ordered, when Razorpay’s notice is not the first', () => {
+  const browser = () => request(app).post('/api/payment/success').send({ razorpay_order_id: ORDER, razorpay_payment_id: PAY, razorpay_signature: journey.checkoutSignature(ORDER, PAY) });
+  const ODD = [['another currency', { currency: 'USD' }], ['another amount', { amount: 100000 }], ['a part sent back', { amount_refunded: 75000 }], ['all of it sent back', { amount_refunded: 150000, status: 'refunded' }]];
+  const TEST = '0e2e0000-0000-4000-8000-000000000151';
+  const KINDS = {
+    session: () => {}, 'session without a hold': () => fake.table('slot_locks').splice(0), plan: () => { fake.table('payments')[0].plan_id = IDS.client; },
+    assessment: () => {
+      Object.assign(fake.table('payments')[0].razorpay_params.notes, { assessmentType: 'assessment', assessmentSessionId: TEST });
+      fake.table('assessment_sessions').push({ id: TEST, client_id: IDS.client, psychologist_id: IDS.therapist, status: 'reserved', payment_id: null, scheduled_date: journey.istDate(5), scheduled_time: '10:00:00' });
+    },
+  };
+  const booked = () => [fake.rows('sessions').length, fake.rows('client_packages').length, fake.rows('assessment_sessions').filter((a) => a.status !== 'reserved').length];
+  const make = async (kind) => {
+    ['payments', 'slot_locks', 'tasks', 'assessment_sessions', 'sessions'].forEach((t) => fake.table(t).splice(0));
+    await order();
+    KINDS[kind]();
+  };
+
+  it.each(Object.keys(KINDS).flatMap((k) => ODD.map(([what, more]) => [k, what, more])))('the browser, %s, %s: nothing booked, one task, and the notice changes nothing', async (kind, _w, more) => {
+    await make(kind);
+    mockRzp.payments.fetch.mockResolvedValue(entity(1, more));
+    expect((await browser()).status).toBe(500);
+    await browser();
+    await notice(entity(1, more));
+    expect([booked(), state()[0], state()[3], mockRzp.payments.refund.mock.calls.length]).toEqual([[0, 0, 0], 'success', [taskKey()], 0]);
+  });
+  it('koott-b’s own path fails first: the browser’s second way asks as well', async () => {
+    await make('session');
+    mockRzp.payments.fetch.mockResolvedValue(entity(1, { currency: 'USD' }));
+    fake.failNext('sessions', 'select', { code: '57P01', message: 'away' });
+    expect((await browser()).status).toBe(500);
+    expect([booked()[0], state()[3]]).toEqual([0, [taskKey()]]);
+  });
+  it.each(['session', 'assessment'])('booking-recovery, %s: money went back since it was paid', async (kind) => {
+    await make(kind);
+    Object.assign(fake.table('payments')[0], { status: 'success', razorpay_payment_id: PAY });
+    Object.assign(fake.table('slot_locks')[0], { status: 'PAYMENT_SUCCESS', updated_at: new Date(Date.now() - 10 * MINUTE).toISOString() });
+    mockRzp.payments.fetch.mockResolvedValue(entity(9, { amount_refunded: 75000 }));
+    for (let i = 0; i < 2; i += 1) await require('../jobs/recoveryJob').runRecoveryJob();
+    expect([booked(), state()[3]]).toEqual([[0, 0, 0], [taskKey()]]);
+  });
+  it.each(['session', 'assessment'])('Razorpay cannot be asked, %s: the client has the booking; its notice tells Finance once of another currency', async (kind) => {
+    await make(kind);
+    mockRzp.payments.fetch.mockRejectedValue(new Error('no answer'));
+    expect((await browser()).status).toBe(200);
+    expect([booked()[kind === 'session' ? 0 : 2] > 0, state()[3]]).toEqual([true, []]);
+    fake.failNext('tasks', 'upsert', { message: 'away' });
+    expect((await notice(entity(1, { currency: 'USD' }))).status).toBe(500); // Razorpay tells it again
+    for (let i = 0; i < 2; i += 1) expect((await notice(entity(1, { currency: 'USD' }))).status).toBe(200);
+    expect(state()[3]).toEqual([`paid-odd:${fake.rows('payments')[0].id}`]);
+    expect(fake.rows('tasks')[0]).toMatchObject({ title: 'Booked, but paid with another amount: 1500 USD', details: expect.stringContaining('It is booked') });
+  });
+  it('Razorpay is slow: not waited for longer than 3 seconds', async () => {
+    await make('session');
+    mockRzp.payments.fetch.mockReturnValue(new Promise(() => {}));
+    const begun = Date.now();
+    expect((await browser()).status).toBe(200);
+    expect(Date.now() - begun).toBeLessThan(4500);
+  });
+  it('as ordered: booked, with Razorpay’s fee at once', async () => {
+    await make('session');
+    mockRzp.payments.fetch.mockResolvedValue(entity(1));
+    expect((await browser()).status).toBe(200);
+    expect([booked()[0], state()[3], fake.rows('payments')[0].gateway_fee]).toEqual([1, [], 35.4]);
   });
 });
 

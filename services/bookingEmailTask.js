@@ -4,8 +4,9 @@
  *   tellNotKnown   koott-b was stopped while a booking email was going out: whether it arrived is not
  *                  known, so it is never sent again by itself
  *                  `moved`: the same for the email about a new time
- *   tellWhatsappNotKnown   the same for a WhatsApp message, one task per session whatever the message
- *   tellWhatsappNotSent    one certainly did not go, and nothing sends it later: also one per session
+ *   tellWhatsappNotKnown   the same for a WhatsApp message: one task for the booking, and one for each new time,
+ *                  whether it was for one or both people
+ *   tellWhatsappNotSent    one certainly did not go, and nothing sends it later: one task in the same way
  *   tellNotDone    the session has begun, and somebody was not told of it, or it has no Meet link. Due at
  *                  once and by email, as other urgent tasks
  *   tellEntryStays people were told a new time with the link they had, and its calendar entry could not
@@ -40,23 +41,33 @@ const tellNotKnown = (sessionId, copies, { moved = false, turn = '' } = {}) => t
   key: `${moved ? 'reschedule' : 'booking'}_email_not_known:${sessionId}:${turn ? `${turn}:` : ''}${copies.join('+')}`,
 });
 
-const tellWhatsappNotKnown = (sessionId, who) => task({
+/** Client and therapist hear of a booking by two types of message: one task. */
+const ABOUT = {
+  BOOKING_CONFIRMATION: ['booking', 'the booking'], SESSION_NOTIFICATION: ['booking', 'the booking'], RESCHEDULED: ['new-time', 'the new time'],
+  SESSION_REMINDER: ['reminder', 'the reminder'], SESSION_FOLLOW_UP: ['follow-up', 'the completed session'],
+};
+const aboutOf = ({ type, startsAt }) => {
+  const [kind, words] = ABOUT[type] || ['other', 'the session'];
+  return { key: `${kind}:${startsAt || '-'}`, words: `${words}${startsAt ? ` (${startsAt.replace('T', ' ')} IST)` : ''}` };
+};
+
+const tellWhatsappNotKnown = (sessionId, who, about) => task({
   title: 'Please check: did this WhatsApp message arrive?',
   details: [
-    `koott-b does not know whether a WhatsApp message of session ${sessionId} to ${NAMES[who] || who} arrived: it stopped while sending, or got no clear answer.`,
+    `koott-b does not know whether the WhatsApp message of session ${sessionId} about ${aboutOf(about).words} to ${NAMES[who] || who} arrived: it stopped while sending, or got no clear answer.`,
     'It may have arrived. koott-b does not send it again by itself. Please ask, or look in Interakt, before you send it.',
-    'This is the only task about WhatsApp messages of this session. If more of them are not known, the note on the session names them.',
+    'If the same message to the other person is not known either, no second task is made: the note on the session names them.',
   ],
-  key: `whatsapp_not_known:${sessionId}`,
+  key: `whatsapp_not_known:${sessionId}:${aboutOf(about).key}`,
 });
 
-const tellWhatsappNotSent = (sessionId, who) => task({
+const tellWhatsappNotSent = (sessionId, who, about) => task({
   title: 'Please check: a WhatsApp message was not sent',
   details: [
-    `koott-b could not send a WhatsApp message of session ${sessionId} to ${NAMES[who] || who}: the database was away. It did not go out, and koott-b does not send it later by itself.`,
-    'Please tell them by hand. This is the only task about WhatsApp messages of this session that were not sent.',
+    `koott-b could not send the WhatsApp message of session ${sessionId} about ${aboutOf(about).words} to ${NAMES[who] || who}: the database was away. It did not go out, and koott-b does not send it later by itself.`,
+    'Please tell them by hand. If the same message to the other person was not sent either, no second task is made: the note on the session names them.',
   ],
-  key: `whatsapp_not_sent:${sessionId}`,
+  key: `whatsapp_not_sent:${sessionId}:${aboutOf(about).key}`,
 });
 
 const tellNotDone = (sessionId, missing, { moved = false } = {}) => {

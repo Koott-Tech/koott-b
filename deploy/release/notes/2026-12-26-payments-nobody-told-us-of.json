@@ -4,6 +4,7 @@
   "swap": "may run side by side",
   "backIsSafe": true,
   "after": [
+    "The browser's way, the job booking-recovery and an assessment now ask Razorpay for the payment before they book, as the notice brings it: another currency or amount, or money sent back already, is one task for Finance and no booking. The browser waits at most 3 seconds for it. Without an answer the client who paid is booked, and Razorpay's notice makes a task 'Booked, but paid with another amount' if the amount or currency is another.",
     "The first run after the release also looks at the payments of the day before. A paid order that is still open is booked, sent back or given to Finance then, and the client is told as after any booking.",
     "In the log, the line razorpay.late names each payment found this way. When there are many, Razorpay's notices do not arrive: look at the webhook in Razorpay's dashboard."
   ]

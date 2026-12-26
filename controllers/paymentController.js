@@ -16,7 +16,7 @@ const { escapeHtml } = require('../utils/escapeHtml');
 const userInteractionLogger = require('../utils/userInteractionLogger');
 const { generateAndStoreReceipt } = require('../services/receiptService');
 const { processPaymentCaptured, takenSlotRequest, settleAssessment, announceAssessment } = require('./razorpayWebhookController');
-const { isAssessmentPayment } = require('../utils/paidForStaff');
+const { isAssessmentPayment, notAsOrdered, paidAtOf } = require('../utils/paidForStaff');
 const { recordBookingAttribution } = require('../analytics/analytics.service');
 const couponService = require('../services/couponService');
 const { isValidZone, saveClientTimeZone } = require('../utils/clientTimeZone');
@@ -1744,12 +1744,16 @@ const handlePaymentSuccess = async (req, res) => {
 
     console.log('✅ Payment signature verified successfully');
 
+    // Razorpay's own payment, for the same question as at Razorpay's notice (notAsOrdered): another
+    // currency or amount, or money that went back already, is for staff (story 7.3).
+    const askRazorpay = () => require('../utils/razorpayRecovery').asRazorpayHasIt(razorpay_payment_id, paymentRecord);
+
     // A plan payment (story 8.2, requirement 5): granted through the same path as the webhook
     // (processPaymentCaptured → planPurchaseService.grantPlanPurchase), once however often either
     // fires; a replay answers the same purchase. No session is made.
     if (paymentRecord.plan_id) {
       const planResult = await processPaymentCaptured({
-        payment: { entity: { id: razorpay_payment_id, order_id: razorpay_order_id, amount: Math.round(Number(paymentRecord.amount) * 100), currency: 'INR', status: 'captured' } }
+        payment: { entity: await askRazorpay() }
       }, `handlePaymentSuccess_${razorpay_payment_id}`, true);
       if (!planResult.success || !planResult.planPurchase) {
         console.error('❌ Plan payment could not be granted yet:', planResult.message);
@@ -1850,22 +1854,17 @@ const handlePaymentSuccess = async (req, res) => {
     console.log('   Scheduled Date:', actualScheduledDate);
     console.log('   Scheduled Time:', actualScheduledTime);
 
+    const entity = await askRazorpay();
+    const forStaff = () => res.status(500).json({
+      success: false,
+      message: 'Failed to create session after payment. Our team has been notified and will resolve this shortly.'
+    });
+
     // Same path as Razorpay payment.captured webhook: create session from slot lock (or legacy notes).
     // Critical when webhooks never reach this server (local dev, misconfigured webhook URL) or are delayed.
     if (!isAssessment) {
       try {
-        const amountPaise = Math.round(Number(paymentRecord.amount) * 100);
-        const capturePayload = {
-          payment: {
-            entity: {
-              id: razorpay_payment_id,
-              order_id: razorpay_order_id,
-              amount: amountPaise,
-              currency: 'INR',
-              status: 'captured'
-            }
-          }
-        };
+        const capturePayload = { payment: { entity } };
         const captureResult = await processPaymentCaptured(
           capturePayload,
           `handlePaymentSuccess_${razorpay_payment_id}`,
@@ -1896,12 +1895,7 @@ const handlePaymentSuccess = async (req, res) => {
           });
         }
         // Only staff can tell what this payment was for (utils/paidForStaff.js): they have a task.
-        if (captureResult.error === 'LEFT_TO_STAFF') {
-          return res.status(500).json({
-            success: false,
-            message: 'Failed to create session after payment. Our team has been notified and will resolve this shortly.'
-          });
-        }
+        if (captureResult.error === 'LEFT_TO_STAFF') return forStaff();
         if (!captureResult.success) {
           console.warn(
             '⚠️ processPaymentCaptured did not complete; continuing with legacy session insert:',
@@ -1921,7 +1915,7 @@ const handlePaymentSuccess = async (req, res) => {
     // An assessment: the same step as for Razorpay's notice and the jobs (settleAssessment)
     if (isAssessment) {
       const { data: slotLock } = await require('../services/slotLockService').getSlotLockByOrderId(razorpay_order_id);
-      const result = await settleAssessment({ paymentRecord, paymentId: razorpay_payment_id, slotLock });
+      const result = await settleAssessment({ paymentRecord, paymentId: razorpay_payment_id, slotLock, entity });
       if (result.error === 'SLOT_ALREADY_BOOKED') {
         return res.status(409).json({ success: false, code: 'SLOT_ALREADY_BOOKED', refunded: Boolean(result.refunded), message: result.message });
       }
@@ -1938,6 +1932,9 @@ const handlePaymentSuccess = async (req, res) => {
         data: { assessmentSessionId: result.session.id, session: session || result.session }
       });
     }
+
+    // The path above ended without an answer. Before a session is written here: the same question.
+    if (await notAsOrdered(paymentRecord, razorpay_payment_id, entity, paidAtOf(paymentRecord, entity))) return forStaff();
 
     // Regular therapy session booking (existing code)
     // Get client and psychologist details for session creation

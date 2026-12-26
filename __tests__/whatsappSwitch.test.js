@@ -550,14 +550,25 @@ describe('the job', () => {
   test('one that did not go as its record was away: one task, and none where the caller tries again by itself', async () => {
     await tellStaff({ subject: 'session:501', recipient: 'client', retried: true }, NOT_RECORDED);
     expect(fake.rows('tasks')).toEqual([]);
-    for (const recipient of ['client', 'therapist']) await tellStaff({ subject: 'session:501', recipient }, NOT_RECORDED);
-    expect(fake.rows('tasks')).toMatchObject([{ auto_key: 'whatsapp_not_sent:501', title: 'Please check: a WhatsApp message was not sent' }]);
+    for (const recipient of ['client', 'therapist']) await tellStaff({ subject: 'session:501', recipient, type: 'RESCHEDULED', starts_at: '2027-01-12T16:00' }, NOT_RECORDED);
+    expect(fake.rows('tasks')).toMatchObject([{ auto_key: 'whatsapp_not_sent:501:new-time:2027-01-12T16:00', title: 'Please check: a WhatsApp message was not sent' }]);
   });
-  test('Operations get one task for a session, however many messages of it may be missing', async () => {
-    for (const recipient of ['client', 'therapist', 'client']) await tellStaff({ subject: 'session:501', recipient });
+  test('a lost message about a new time is a new task, also when the one before is closed', async () => {
+    const told = (type, starts_at, recipient = 'client') => tellStaff({ subject: 'session:501', recipient, type, starts_at });
+    await told('BOOKING_CONFIRMATION', '2027-01-12T16:00');
+    fake.table('tasks')[0].status = 'done';
+    await told('RESCHEDULED', '2027-01-13T10:00');
+    fake.table('whatsapp_messages').push({ id: 'stopped', event: 'e', message_type: 'RESCHEDULED', starts_at: '2027-01-14T10:00', subject: 'session:501', recipient: 'client', state: 'sending', created_at: ago(1000), last_try_at: ago(6 * 60000) });
+    await tidyRecord();
+    await told('RESCHEDULED', '2027-01-14T10:00', 'therapist');
+    expect(fake.rows('tasks').map((t) => t.auto_key)).toEqual(['booking:2027-01-12T16:00', 'new-time:2027-01-13T10:00', 'new-time:2027-01-14T10:00'].map((k) => `whatsapp_not_known:501:${k}`));
+    expect(fake.rows('tasks')[1].details).toContain('about the new time (2027-01-13 10:00 IST) to the client');
+  });
+  test('Operations get one task for a booking, whichever of its two messages may be missing', async () => {
+    for (const recipient of ['client', 'therapist', 'client']) await tellStaff({ subject: 'session:501', recipient, type: recipient === 'client' ? 'BOOKING_CONFIRMATION' : 'SESSION_NOTIFICATION', starts_at: '2027-01-12T16:00' });
     expect(fake.rows('tasks')).toMatchObject([{
-      auto_key: 'whatsapp_not_known:501', assignee_id: '0e2e0000-0000-4000-8000-000000000131', title: 'Please check: did this WhatsApp message arrive?',
-      details: expect.stringMatching(/session 501 to the client arrived[^]*does not send it again by itself/),
+      auto_key: 'whatsapp_not_known:501:booking:2027-01-12T16:00', assignee_id: '0e2e0000-0000-4000-8000-000000000131', title: 'Please check: did this WhatsApp message arrive?',
+      details: expect.stringMatching(/session 501 about the booking \(2027-01-12 16:00 IST\) to the client arrived[^]*does not send it again by itself/),
     }]);
   });
   test('a task that could not be written is tried again', async () => {

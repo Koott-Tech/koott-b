@@ -130,10 +130,10 @@ async function grantPlanPurchase({ paymentRecord, payment }) {
   const paymentId = payment?.id;
   const paidForStaff = require('../utils/paidForStaff');
   if (paymentRecord.status === 'refunded') return { success: false, message: 'Payment was refunded' };
-  const odd = paidForStaff.notAsOrdered(paymentRecord, paymentId, paymentRecord.status === 'success' ? { amount: payment?.amount } : payment, paidForStaff.paidAtOf(paymentRecord, payment));
+  let cp = await grantFor(paymentRecord.id);
+  const odd = paidForStaff.notAsOrdered(paymentRecord, paymentId, cp ? { amount: payment?.amount } : payment, paidForStaff.paidAtOf(paymentRecord, payment));
   if (odd) return odd;
 
-  let cp = await grantFor(paymentRecord.id);
   let alreadyProcessed = Boolean(cp);
   const paidAt = cp?.purchased_at
     ? new Date(cp.purchased_at).toISOString()
