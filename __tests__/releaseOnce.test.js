@@ -12,7 +12,8 @@ const images = require('../deploy/release/targets/images');
 const { createAws } = require('./support/awsWorld.cjs');
 
 const COMMIT = 'c'.repeat(40);
-const SECRETS = { bootstrap: ['ADMIN_DATABASE_URL', 'DB_OWNER_PASSWORD', 'DB_AUTHENTICATOR_PASSWORD'], api: ['DATABASE_URL', 'JWT_SECRET', 'LISTING_WEBHOOK_SECRET'], fill: ['DEMO_USERS_PASSWORD'] };
+const SECRETS = { bootstrap: ['ADMIN_DATABASE_URL', 'DB_OWNER_PASSWORD', 'DB_AUTHENTICATOR_PASSWORD'], api: ['DATABASE_URL', 'JWT_SECRET', 'LISTING_WEBHOOK_SECRET'], fill: ['DEMO_USERS_PASSWORD'], task: ['FRESH_DATABASE_URL', 'OLD_DATABASE_URL', 'COPY_LOGIN_URL'] };
+const { IN_IMAGE } = require('../scripts/image-check/commands');
 
 function setUp(target = 'staging') {
   const w = createAws(target);
@@ -49,6 +50,7 @@ it.each([
   expect([c.secrets.map((s) => s.name).sort(), c.environment.map((e) => e.name).sort()]).toEqual([secrets, environment]);
   expect(w.taskNetwork).toEqual({ subnets: ['subnet-1a'], securityGroups: ['sg-2b'], assignPublicIp: 'ENABLED' });
   expect(w.lines).toEqual(expect.arrayContaining(['  line one', '  line two', `${what} ended with exit code 0.`]));
+  expect(IN_IMAGE.concat('scripts/beta/fill.js')).toContain(command[1]);
   expect(w.log.at(-1)).toBe('definition gone koott-staging-once:1');
   expect(JSON.stringify([d, w.lines])).not.toContain('made-up-value');
   expect(JSON.stringify(w.lines)).not.toMatch(/\d{12}/); // no account number on the screen
@@ -67,7 +69,7 @@ it('the exit code of the task is the one of the command, and the fill\'s 2 is ex
   expect(await once('bootstrap')).toBe(1);
   w.oneOff = () => ({ code: 2, out: 'Filled.' });
   expect(await once('fill')).toBe(2);
-  expect(w.lines.at(-1)).toContain('expected before the first release');
+  expect(w.lines.join('\n')).toContain('expected before the first release');
 });
 
 it.each([
@@ -90,10 +92,10 @@ it.each([
 
 it('production: never filled, and made and migrated only with the word of the user', async () => {
   const { w, once, definition } = setUp('production');
-  for (const argv of [['fill', '--allow-production'], ['fill'], ['bootstrap'], ['migrate']]) expect(await once(...argv)).toBe(1);
+  for (const argv of [['fill', '--allow-production'], ['fill'], ...NEW.map(([what]) => what.split(' ')), ['bootstrap'], ['migrate']]) expect(await once(...argv)).toBe(1);
   expect(w.calls).toEqual([]);
   expect(await once('migrate', '--allow-production')).toBe(0);
-  expect(definition().containerDefinitions[0].command).toEqual(['node', 'scripts/migrate.js', '--allow-production']);
+  expect(definition().containerDefinitions[0].command).toEqual(['node', 'scripts/migrate.js', '--after-upgrade', '--allow-production']);
 });
 
 it.each([[['dance']], [['migrate', '--commit']], [['migrate', '--force']], [[]]])('an unknown word starts nothing: %j', async (argv) => {
@@ -106,8 +108,102 @@ it('a task that takes too long is left running, and said so', async () => {
   const { w, once } = setUp();
   w.oneOff = () => ({ never: true, code: 0, out: '' });
   expect(await once('bootstrap')).toBe(1);
-  expect(w.lines.at(-1)).toContain('NOT stopped');
+  expect(w.lines.join('\n')).toContain('NOT stopped');
   expect(w.calls).not.toContain('ecs stop-task');
+});
+
+/** Every command for the database production is copied into: what runs, with which secrets from where, started by which role. */
+const [ADMIN, OWN, SECOND] = [['ADMIN_DATABASE_URL', 'bootstrap/ADMIN_DATABASE_URL'], ['DATABASE_URL', 'api/DATABASE_URL'], ['FRESH_DATABASE_URL', 'task/FRESH_DATABASE_URL']];
+const [OLD, LOGIN] = [['OLD_DATABASE_URL', 'task/OLD_DATABASE_URL'], ['COPY_LOGIN_URL', 'task/COPY_LOGIN_URL']];
+const NEW = [
+  ['bootstrap-fresh', ['scripts/bootstrap-database.js'], [ADMIN], 'once'],
+  ['rebuild', ['scripts/production-upgrade/rebuild.js'], [OWN], 'once'],
+  ['upgrade', ['scripts/production-upgrade/upgrade.js'], [OWN], 'once'],
+  ['rights', ['scripts/database-copy/rights.js', '--database=koott'], [ADMIN], 'once'],
+  ['migrate-fresh', ['scripts/migrate.js', '--only', 'koott_fresh'], [['DATABASE_URL', 'task/FRESH_DATABASE_URL']], 'x'],
+  ['check', ['scripts/production-upgrade/check.js'], [OWN, SECOND], 'x'],
+  ['copy status', ['scripts/database-copy/copy.js', 'status'], [OLD, OWN], 'x'],
+  ['copy start', ['scripts/database-copy/copy.js', 'start'], [OLD, OWN, LOGIN, SECOND], 'x'],
+  ['copy compare sessions', ['scripts/database-copy/copy.js', 'compare', 'sessions'], [OLD, OWN], 'x'],
+  ['copy repair sessions * --yes --by=AB', ['scripts/database-copy/copy.js', 'repair', 'sessions', '*', '--yes', '--by=AB'], [OLD, OWN], 'x'],
+];
+describe('the database production is copied into', () => {
+  const only = (s) => s.w.param('release', 'database-copy', 'on');
+  it.each(NEW)('%s: its command, only its own secrets, and the role that may read them', async (what, command, secrets, role) => {
+    const s = setUp('production');
+    if (what === 'copy start') only(s);
+    expect(await s.once(...what.split(' '), '--allow-production')).toBe(0);
+    const d = s.definition(); const [c] = d.containerDefinitions;
+    expect(c.command).toEqual(['node', ...command, '--allow-production']);
+    expect(IN_IMAGE).toContain(command[0]);
+    expect(c.secrets.map((x) => [x.name, x.valueFrom]).sort()).toEqual(secrets.map(([name, at]) => [name, `/koott/production/${at}`]).sort());
+    expect(d.executionRoleArn).toMatch(new RegExp(`role/${role}$`));
+    // OnceStart reads api and bootstrap, TaskStart api and task (infra/lib/services.js): nothing else would start.
+    c.secrets.forEach((x) => expect(role === 'once' ? ['api', 'bootstrap'] : ['api', 'task']).toContain(x.valueFrom.split('/')[3]));
+    expect(c.environment.map((e) => `${e.name}=${e.value}`)).toEqual(['KOOTT_ENV=production', 'TRUST_PROXY_HOPS=2', ...(what === 'bootstrap-fresh' ? ['DB_NAME=koott_fresh'] : [])]);
+    expect(JSON.stringify([d, s.w.lines])).not.toContain('made-up-value');
+  });
+  it.each(NEW)('%s: nothing is started after a release', async (what) => {
+    const s = setUp('production');
+    only(s); s.w.param('running', 'api', 'koott-production-api:7');
+    expect(await s.once(...what.split(' '), '--allow-production')).toBe(1);
+    expect(started(s.w)).toEqual([]);
+  });
+  it.each(['bootstrap', 'bootstrap-fresh', 'rebuild', 'upgrade', 'migrate'])('%s: nothing is started while the copy runs', async (what) => {
+    const s = setUp('production'); only(s);
+    expect(await s.once(what, '--allow-production')).toBe(1);
+    expect([s.w.lines, started(s.w)]).toEqual([[expect.stringMatching(/says that the database copy runs/)], []]);
+  });
+  it.each(['start', 'again'])('copy %s waits until a release would know of the copy', async (what) => {
+    const s = setUp('production');
+    expect(await s.once('copy', what, '--allow-production')).toBe(1);
+    expect([s.w.lines, started(s.w)]).toEqual([[expect.stringMatching(/is not "on"/)], []]);
+  });
+  it('a login stored as plain text, or not at all, starts nothing', async () => {
+    const s = setUp('production');
+    s.w.param('bootstrap', 'ADMIN_DATABASE_URL', 'made-up-value', 'String');
+    expect(await s.once('rights', '--allow-production')).toBe(1);
+    s.w.params.delete('/koott/production/bootstrap/ADMIN_DATABASE_URL');
+    expect(await s.once('rights', '--allow-production')).toBe(1);
+    expect(s.w.lines).toEqual([expect.stringMatching(/stored as plain text/), expect.stringMatching(/is not stored\. When, and by whom/)]);
+    expect(started(s.w)).toEqual([]);
+  });
+
+  it.each([
+    ['', /After copy say one of/], ['open', /After copy say one of/], ['razorpay-holds 1', /After copy say one of/], ['status x', /takes no name/], ['status --yes', /does not take/],
+    ['start --old-system-leads-again', /does not take/], ['repair a b c', /takes 2 name/], ['repair postgresql://u:made-up-word@h/x 1', /does not take/],
+  ])('copy %s: refused before AWS is asked, and nothing of it repeated', async (words, why) => {
+    const s = setUp('production'); only(s);
+    expect(await s.once('copy', ...words.split(' ').filter(Boolean), '--allow-production')).toBe(1);
+    expect([s.w.lines, s.w.calls]).toEqual([[expect.stringMatching(why)], []]);
+    expect(s.w.lines.join()).not.toContain('made-up-word');
+  });
+
+  const left = async (what, code, stored = SECRETS.bootstrap) => {
+    const s = setUp('production');
+    s.w.oneOff = () => ({ code, out: 'x' });
+    SECRETS.bootstrap.filter((n) => !stored.includes(n)).forEach((n) => s.w.params.delete(`/koott/production/bootstrap/${n}`));
+    await s.once(what, '--allow-production');
+    const at = s.w.lines.findIndex((l) => l.startsWith(`${what} ended`));
+    return s.w.lines.slice(at + 1).join('\n');
+  };
+  it('at the end it says what of the admin\'s is still stored, and what has to go now', async () => {
+    expect(await left('bootstrap', 1)).toMatch(/^Still stored .*ADMIN_DATABASE_URL, DB_AUTHENTICATOR_PASSWORD, DB_OWNER_PASSWORD\. .*until bootstrap has ended with 0\.$/);
+    expect(await left('bootstrap', 0)).toMatch(/^Still stored .*: ADMIN_DATABASE_URL\. .*until rights has ended with 0.*\nDELETE NOW.*DB_AUTHENTICATOR_PASSWORD, .*DB_OWNER_PASSWORD\.$/);
+    expect(await left('upgrade', 0, ['ADMIN_DATABASE_URL'])).toMatch(/^Still stored [^\n]*$/);
+    expect(await left('rights', 1, ['ADMIN_DATABASE_URL'])).toMatch(/^Still stored [^\n]*$/);
+    for (const what of ['rights', 'migrate', 'check']) expect(await left(what, 0, ['ADMIN_DATABASE_URL'])).toMatch(/^DELETE NOW.*bootstrap\/ADMIN_DATABASE_URL\. Then have Secrets Manager change the admin's password at once\.$/);
+    expect(await left('migrate', 0, [])).toBe('');
+  });
+  it('and says so when it cannot be looked at', async () => {
+    const s = setUp('production');
+    s.w.oneOff = () => { s.w.lost = true; return { code: 0, out: 'x' }; };
+    const call = s.w.callAs('a-person');
+    const lines = [];
+    const code = await run({ argv: ['rights', '--target', 'production', '--commit', COMMIT, '--allow-production'], sleep: s.w.sleep, now: () => s.w.time, say: (l) => lines.push(l),
+      call: async (service, op, input) => { if (s.w.lost && service === 'ssm') throw new Error('refused (ExpiredToken)'); return call(service, op, input); } });
+    expect([code, lines.at(-1)]).toEqual([0, expect.stringMatching(/^NOT KNOWN whether .*ExpiredToken/)]);
+  });
 });
 
 describe('the two images', () => {

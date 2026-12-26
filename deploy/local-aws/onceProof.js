@@ -1,0 +1,206 @@
+#!/usr/bin/env node
+/**
+ * Proves deploy/release/once.js for the database production is copied into (stories 2.4, 2.1 and 10.2): the same
+ * commands in the order of infra/README.md, against the made-up AWS of __tests__/support/awsWorld.cjs, whose one-off
+ * tasks really run here, on a Postgres of this proof's own.
+ *
+ *   node deploy/local-aws/onceProof.js                  each task as a process of this Mac; about 2 minutes
+ *   ONCE_IMAGE=<image of koott-b> node …/onceProof.js   each in a container of that image, as ECS starts it: read-only disk,
+ *                                                       user 1000, 512 MB. The image has to be here already
+ *
+ * A task gets what its definition says and nothing else: the plain words, and the secrets it names, read from where
+ * they stand, and only when the role that starts it may read that place (infra/lib/services.js). The environment is
+ * called production all the way, so every command needs --allow-production here as there.
+ * Not shown by it: that AWS takes any of this, and what a real RDS lets its admin give.
+ */
+const path = require('path');
+const { spawnSync } = require('child_process');
+const { Client } = require('pg');
+const stack = require('./stack');
+const { ownRun, onFreePorts } = require('./ownRun');
+const { productionRows, insertRows, id } = require('./productionRows');
+const { createAws } = require('../../__tests__/support/awsWorld.cjs');
+const { run: once } = require('../release/once');
+const { scramVerifier } = require('../../scripts/bootstrap-database');
+const rebuild = require('../../scripts/production-upgrade/rebuild');
+const { loadProduction } = require('../../scripts/production-upgrade/structure');
+
+const run = ownRun('koott-once-proof', { plain: [55740, 55741] });
+const ROOT = path.join(__dirname, '..', '..');
+const IMAGE = process.env.ONCE_IMAGE;
+const COMMIT = 'c'.repeat(40);
+/** As infra/lib/services.js gives them. */
+const MAY_READ = { 'role/once': ['api', 'bootstrap'], 'role/x': ['api', 'task'] };
+
+let failed = 0; let passed = 0;
+function check(ok, what, detail = '') {
+  if (ok) passed += 1; else failed += 1;
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${ok ? '' : `\n     ${detail}`}`);
+}
+
+async function prove(s, clients) {
+  const port = run.plain.dbPort;
+  const url = (user, password, name) => `postgresql://${user}:${password}@127.0.0.1:${port}/${name}`;
+  const open = async (name, user = 'postgres', password = s.DB_SUPERUSER_PASSWORD) => { const c = new Client({ connectionString: url(user, password, name) }); c.on('error', () => {}); await c.connect(); clients.push(c); return c; };
+  const root = await open('postgres');
+  // As the RDS master user is expected to hold them, and may give them on.
+  await root.query('grant pg_create_subscription to koott_admin with admin option');
+  // The old side: production's structure with made-up rows, and a login as Supabase's `postgres`.
+  await root.query(`create role postgres_like login createrole createdb replication bypassrls password '${scramVerifier(s.PGRST_JWT_SECRET)}'`);
+  await root.query("create database old owner postgres_like template template0 encoding 'UTF8' locale_provider icu icu_locale 'en-US'");
+  const old = await open('old');
+  await old.query('create schema extensions authorization postgres_like');
+  const said = [];
+  if (await rebuild.run({ argv: [], env: { KOOTT_ENV: 'local', DATABASE_URL: url('postgres_like', s.PGRST_JWT_SECRET, 'old') }, out: (l) => said.push(l) })) throw new Error(said.join('\n'));
+  await insertRows(old, productionRows(loadProduction()));
+
+  // ── The made-up AWS ──────────────────────────────────────────────────────────────────────
+  const w = createAws('production');
+  w.outputs = [{ OutputKey: 'OnceRole', OutputValue: 'arn:aws:iam::x:role/once' }];
+  w.scheduler = () => {};
+  const never = () => { throw new Error('a service was looked after'); };
+  w.define(w.n.task, 'task', 'x@sha256:none', { environment: [{ name: 'KOOTT_ENV', value: 'production' }, { name: 'TRUST_PROXY_HOPS', value: '2' }] });
+  w.images.set(`koott-b:first-${COMMIT}`, 'sha256:first');
+  ['api', 'jobs', 'site'].forEach((app) => w.param('running', app, 'none'));
+  const secret = (key, value) => w.param(...key.split('/'), value, 'SecureString');
+  const drop = (...keys) => keys.forEach((k) => w.params.delete(`/koott/production/${k}`));
+  const passwords = [s.DB_ADMIN_PASSWORD, s.DB_OWNER_PASSWORD, s.DB_AUTHENTICATOR_PASSWORD, s.PGRST_JWT_SECRET, s.DB_SUPERUSER_PASSWORD];
+  secret('api/DATABASE_URL', url('koott_owner', s.DB_OWNER_PASSWORD, 'koott'));
+  secret('api/JWT_SECRET', 'made-up-value-jwt');
+  secret('bootstrap/ADMIN_DATABASE_URL', url('koott_admin', s.DB_ADMIN_PASSWORD, 'postgres'));
+  secret('bootstrap/DB_OWNER_PASSWORD', s.DB_OWNER_PASSWORD);
+  secret('bootstrap/DB_AUTHENTICATOR_PASSWORD', s.DB_AUTHENTICATOR_PASSWORD);
+
+  let started = 0;
+  w.oneOff = (command) => {
+    started += 1;
+    const d = [...w.definitions.values()].filter((x) => x.family === w.n.once).at(-1);
+    const [c] = d.containerDefinitions;
+    const env = Object.fromEntries(c.environment.map((e) => [e.name, e.value]));
+    const role = d.executionRoleArn.slice(d.executionRoleArn.lastIndexOf(':') + 1);
+    for (const { name, valueFrom } of c.secrets) {
+      if (!MAY_READ[role].includes(valueFrom.split('/')[3])) return { code: null, out: `AccessDenied: ${role} may not read ${valueFrom}` };
+      env[name] = w.params.get(valueFrom).at(-1).Value;
+    }
+    const spoken = JSON.stringify(d);
+    if (passwords.some((p) => spoken.includes(p))) return { code: null, out: 'A PASSWORD STANDS IN THE TASK DEFINITION' };
+    const options = { encoding: 'utf8', timeout: 5 * 60000, killSignal: 'SIGKILL', maxBuffer: 1 << 26 };
+    if (!IMAGE) {
+      const [, ...args] = command;
+      const r = spawnSync(process.execPath, ['--require', path.join(ROOT, '__tests__/support/noDotenv.cjs'), ...args], { ...options, cwd: ROOT, env: { PATH: process.env.PATH, NODE_ENV: 'production', ...env } });
+      return { code: r.status, out: `${r.stdout}${r.stderr}`.trim() };
+    }
+    // Inside, the database is its neighbour. COPY_LOGIN_URL is read by the database's own server, not here.
+    for (const [k, v] of Object.entries(env)) if (k !== 'COPY_LOGIN_URL') env[k] = v.replace(`@127.0.0.1:${port}/`, '@db:5432/');
+    const r = spawnSync('docker', ['run', '--rm', '--pull', 'never', '--init', '--name', `${run.name}-task`, '--network', `${run.name}_default`, '--read-only', '--user', '1000:1000', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--memory', '512m',
+      ...Object.keys(env).flatMap((k) => ['-e', k]), IMAGE, ...command], { ...options, env: { PATH: process.env.PATH, HOME: process.env.HOME, ...env } });
+    return { code: r.status, out: `${r.stdout}${r.stderr}`.trim() };
+  };
+  const everything = [];
+  /** One command as the user types it: { code, text, ran }. */
+  const go = async (...words) => {
+    const lines = []; const before = started;
+    const code = await once({ argv: [...words, '--target', 'production', '--commit', COMMIT, '--allow-production'], call: w.callAs('a-person'), say: (l) => lines.push(l), sleep: w.sleep, now: () => w.time, build: { buildApi: never } });
+    everything.push(...lines);
+    return { code, text: lines.join('\n'), ran: started - before };
+  };
+  const is = async (what, words, code, pattern, ran = 1) => { const r = await go(...words); check(r.code === code && r.ran === ran && pattern.test(r.text), `once.js ${words.join(' ')}: ${what}, exit code ${code}`, `exit ${r.code}, ${r.ran} task(s)\n     ${r.text}`); return r; };
+  const tables = async (name) => { const c = await open(name); return Number((await c.query("select count(*) as n from information_schema.tables where table_schema = 'public'")).rows[0].n); };
+
+  // ── In the order of infra/README.md, with each step out of order first ───────────────────
+  await is('the logins and the database', ['bootstrap'], 0, /database koott now says that it is production[^]*Still stored under \/koott\/production\/bootstrap\/: ADMIN_DATABASE_URL\.[^]*DELETE NOW[^\n]*DB_AUTHENTICATOR_PASSWORD, \/koott\/production\/bootstrap\/DB_OWNER_PASSWORD\.$/);
+  drop('bootstrap/DB_OWNER_PASSWORD', 'bootstrap/DB_AUTHENTICATOR_PASSWORD');
+  await is('a second one, without the two passwords', ['bootstrap-fresh'], 0, /made database koott_fresh/);
+  await is('refused on the empty database', ['migrate'], 1, /not production's structure, upgraded/);
+  await is('refused before rebuild', ['upgrade'], 1, /not production's structure \(/);
+  await is('refused before upgrade', ['rights'], 1, /no schema production_upgrade[^]*Still stored/);
+  check(await tables('koott') === 0, 'after the four that came too early the database is still empty');
+  await is('the structure', ['rebuild'], 0, /Rebuilt 41 tables, empty/);
+  await is('a second time refused', ['rebuild'], 1, /already has 41 table/);
+  await is('still refused between the two', ['migrate'], 1, /not production's structure, upgraded/);
+  await is('made ready', ['upgrade'], 0, /Upgraded production's empty structure/);
+  await is('a second time changes nothing', ['upgrade'], 0, /Already upgraded\. Nothing was changed/);
+  await is('refused when the admin itself may not ask how far a copy has come', ['rights'], 1, /may not call pg_replication_origin_progress[^]*Still stored/);
+  // Whether Amazon's master user may is not known (infra/README.md). Here the server's superuser lets it, in this database.
+  await (await open('koott')).query('grant execute on function pg_replication_origin_progress(text, boolean) to koott_admin');
+  await is('the two rights, with the address stored for bootstrap', ['rights'], 0, /koott_owner may now make the subscription[^]*DELETE NOW[^\n]*ADMIN_DATABASE_URL\. Then have Secrets Manager/);
+  drop('bootstrap/ADMIN_DATABASE_URL');
+  await is('refused once the admin\'s address is gone', ['rights'], 1, /bootstrap\/ADMIN_DATABASE_URL is not stored\. .*Nothing was started/, 0);
+  const migrated = await is('every migration', ['migrate'], 0, /Applied \d+ migration\(s\)/);
+  check(!/DELETE NOW|Still stored/.test(migrated.text), 'with nothing left under bootstrap the last lines say nothing of it', migrated.text);
+  await is('refused without the second address', ['check'], 1, /task\/FRESH_DATABASE_URL is not stored/, 0);
+  secret('task/FRESH_DATABASE_URL', url('koott_owner', s.DB_OWNER_PASSWORD, 'koott'));
+  await is('refused when its address names the other database', ['migrate-fresh'], 1, /does not name the database koott_fresh/);
+  secret('task/FRESH_DATABASE_URL', url('koott_owner', s.DB_OWNER_PASSWORD, 'koott_fresh'));
+  await is('the migrations alone', ['migrate-fresh'], 0, /Applied \d+ migration\(s\)/);
+  const checked = await is('every difference is answered', ['check'], 0, /All \d+ differences are answered; 5 rule\(s\) off\./);
+  check(!/NOT CHECKED/.test(checked.text), 'the check had the second database beside it', checked.text);
+
+  // ── The copy ─────────────────────────────────────────────────────────────────────────────
+  secret('task/OLD_DATABASE_URL', url('postgres_like', s.PGRST_JWT_SECRET, 'old'));
+  // By its name in the network: from 127.0.0.1 this server asks for no password, and Postgres wants a subscription to use one.
+  secret('task/COPY_LOGIN_URL', `postgresql://koott_copy:${s.DB_AUTHENTICATOR_PASSWORD}@db:5432/old`);
+  await is('nothing there', ['copy', 'status'], 0, /NO COPY/);
+  await is('refused while a release would not know of it', ['copy', 'start'], 1, /database-copy is not "on"/, 0);
+  w.param('release', 'database-copy', 'on');
+  await is('begins', ['copy', 'start'], 0, /The copy has started: 37 tables/);
+  let r;
+  for (let i = 0; i < 30; i += 1) { r = await go('copy', 'status'); if (r.code !== 3) break; await new Promise((done) => { setTimeout(done, 1000); }); }
+  check(r.code === 0 && /HEALTHY[^]*copy\.behind/.test(r.text), 'once.js copy status: HEALTHY, exit code 0', r.text);
+  await is('both sides are the same', ['copy', 'compare'], 0, /EQUAL: \d+ rows in 37 table/);
+  const fresh = await open('koott');
+  const lost = id('sessions', 3);
+  await fresh.query('begin');
+  await fresh.query('set local session_replication_role = replica');
+  await fresh.query('delete from public.sessions where id = $1', [lost]);
+  await fresh.query('commit');
+  await is('a lost row is named', ['copy', 'compare', 'sessions'], 1, new RegExp(`missing on the new side: ${lost}`));
+  await is('and brought back', ['copy', 'repair', 'sessions', lost], 0, /./);
+  await is('and all is the same again', ['copy', 'compare'], 0, /EQUAL/);
+
+  // ── With production's rows in it nothing may make it again ───────────────────────────────
+  for (const what of ['bootstrap', 'rebuild', 'upgrade', 'migrate']) await is('refused while the copy runs', [what], 1, /says that the database copy runs/, 0);
+  const rows = async () => Number((await fresh.query('select (select count(*) from public.sessions) + (select count(*) from public.clients) as n')).rows[0].n);
+  const before = await rows();
+  w.param('release', 'database-copy', 'off');
+  await is('refused by the database itself, whatever the word says', ['rebuild'], 1, /already has \d+ table/);
+  await is('changes nothing', ['upgrade'], 0, /Already upgraded/);
+  check(before > 0 && await rows() === before, `the ${before} copied rows looked at are still there`);
+  await is('is taken away', ['copy', 'remove', '--leave=all'], 0, /Removed, and looked at again/);
+
+  await root.query("create database other owner koott_owner template template0 encoding 'UTF8' locale_provider icu icu_locale 'en-US'");
+  secret('api/DATABASE_URL', url('koott_owner', s.DB_OWNER_PASSWORD, 'other'));
+  await is('refused: nobody says what this database is', ['rebuild'], 1, /does not say that it is production/);
+  await root.query("comment on database other is 'koott environment: staging'");
+  await is('refused: it says that it is staging', ['rebuild'], 1, /says that it is staging, and KOOTT_ENV is production/);
+  check(await tables('other') === 0, 'and it is still empty');
+
+  w.param('running', 'api', 'koott-production-api:7');
+  for (const words of [['bootstrap'], ['bootstrap-fresh'], ['rebuild'], ['upgrade'], ['rights'], ['migrate'], ['migrate-fresh'], ['check'], ['copy', 'start'], ['copy', 'status']]) await is('refused after a release', words, 1, /There was a release already/, 0);
+  const all = everything.join('\n');
+  check(!passwords.some((p) => all.includes(p)) && !/postgresql:\/\//.test(all), 'no password and no address was printed');
+}
+
+async function main() {
+  const began = Date.now();
+  const clients = [];
+  const remove = () => stack.remove(run.plain, { stdio: 'ignore' });
+  try {
+    const [s, env] = onFreePorts(run.plain, ['dbPort'], () => {
+      const made = stack.newSettings(run.plain);
+      const its = { PATH: process.env.PATH, HOME: process.env.HOME, ...Object.fromEntries(Object.entries(made).map(([k, v]) => [k, String(v)])) };
+      stack.compose(run.plain, ['up', '-d', '--wait', 'db'], { env: its, stdio: 'ignore' });
+      return [made, its];
+    }, remove);
+    stack.compose(run.plain, ['exec', '-T', 'db', 'psql', '-q', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-d', 'postgres'], { env, input: stack.adminSql(s.DB_ADMIN_PASSWORD), stdio: ['pipe', 'ignore', 'inherit'] });
+    await prove(s, clients);
+  } catch (err) {
+    check(false, `stopped: ${err.stack}`);
+  } finally {
+    await Promise.all(clients.map((c) => c.end().catch(() => {})));
+  }
+  console.log(`${failed ? `${failed} FAILED, ` : 'All passed: '}${passed} checks in ${Math.round((Date.now() - began) / 1000)} s, ${IMAGE ? 'each task in a container of the image' : 'each task as a process of this Mac'}`);
+  process.exit(failed ? 1 : 0);
+}
+
+main();

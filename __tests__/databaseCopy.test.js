@@ -214,6 +214,13 @@ describe('where the copy stands, without a log', () => {
     await expect(standsAt({ old, fresh: { query: async () => { throw Object.assign(new Error('x'), { code }); } } })).rejects.toThrow(/rights\.js/);
   });
 
+  it('the admin\'s command takes the address of the server, and the database from --database', async () => {
+    const seen = [];
+    const go = (...argv) => rights.run({ argv, env: { KOOTT_ENV: 'local', ADMIN_DATABASE_URL: 'postgresql://a:p%40w@127.0.0.1:5/postgres?sslmode=disable' }, out: () => {}, Client: class { constructor({ connectionString }) { seen.push(connectionString); } on() {} async connect() { throw new Error('x'); } async end() {} } });
+    expect([await go(), await go('--database=koott'), await go('--database=a/b')]).toEqual([1, 1, 2]);
+    expect(seen).toEqual(['postgresql://a:p%40w@127.0.0.1:5/postgres?sslmode=disable', 'postgresql://a:p%40w@127.0.0.1:5/koott?sslmode=disable']);
+  });
+
   it('the admin\'s command refuses a wrong address or a strange word before it connects, and gives nothing wide', async () => {
     const lines = [];
     const refused = (argv, more) => rights.run({ argv, env: { KOOTT_ENV: 'local', ...more }, out: (l) => lines.push(l), Client: class { constructor() { throw new Error('connected'); } } });

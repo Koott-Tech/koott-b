@@ -8,6 +8,8 @@
  */
 const path = require('path');
 const { describeTarget, refusals } = require('../migrate');
+const { koottEnv } = require('../../config/env');
+const { throughPg } = require('../../utils/databaseMark');
 
 /** What shows that a database started as production's structure (upgrade.sql makes it). */
 const MARKER = 'production_upgrade.state';
@@ -37,6 +39,18 @@ async function runCommand({ argv, flags = [], env, Client = require('pg').Client
   }
 }
 
+/**
+ * Before rebuild and upgrade: why this is not the database KOOTT_ENV means, or null. The database says itself
+ * what it was made as (utils/databaseMark.js); on a server it must say so, because bootstrap-database.js wrote it.
+ */
+async function anotherDatabase(client, env) {
+  const named = koottEnv(env);
+  const is = await throughPg(client).mark();
+  if (is === named || (!named && is !== 'production')) return null;
+  if (is) return `this database says that it is ${is}, and KOOTT_ENV is ${named || 'not set'}`;
+  return ['staging', 'production'].includes(named) ? `this database does not say that it is ${named}, so scripts/bootstrap-database.js did not make it` : null;
+}
+
 /** All of work or none of it: one transaction, which waits at most 5 seconds for a table. */
 async function whole(client, work) {
   await client.query('begin');
@@ -59,4 +73,4 @@ function start(run) {
   run({ argv: process.argv.slice(2), env: process.env, out: (line) => console.log(line) }).then((code) => process.exit(code));
 }
 
-module.exports = { runCommand, whole, start, isUpgraded, MARKER };
+module.exports = { runCommand, anotherDatabase, whole, start, isUpgraded, MARKER };

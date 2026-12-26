@@ -15,11 +15,11 @@
  * policies. It then reads the database back and keeps it only when it is the same, apart from
  * SUPABASE_ONLY (structure.js). A default production did not show is taken as none, and named.
  *
- * It refuses a database that has any table, and one that sorts differently from production: the
+ * It refuses a database that has any table, one that says it is another than KOOTT_ENV, and one that sorts differently from production: the
  * sort order is set when a database is made and cannot be changed (DB_ICU_LOCALE in
  * scripts/bootstrap-database.js).
  */
-const { runCommand, whole, start } = require('./command');
+const { runCommand, anotherDatabase, whole, start } = require('./command');
 const { loadProduction, readStructure, readColumn, unlike, withAssumedDefaults, SUPABASE_ONLY } = require('./structure');
 
 const q = (name) => `"${name.replace(/"/g, '""')}"`;
@@ -57,6 +57,8 @@ async function run(options) {
   const { out } = options;
   const { production, assumed } = withAssumedDefaults(options.production || loadProduction());
   return runCommand({ ...options, name: 'rebuild' }, (client) => whole(client, async () => {
+    const other = await anotherDatabase(client, options.env);
+    if (other) { out(`Refusing: ${other}. Nothing was changed.`); return 1; }
     const before = await readStructure(client);
     if (before.tables.length) {
       out(`Refusing: this database already has ${before.tables.length} table(s), such as ${before.tables[0].name}. Nothing was changed.`);

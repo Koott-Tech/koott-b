@@ -14,6 +14,10 @@
  *   node scripts/migrate.js --baseline <file>   record every file up to and including <file> as
  *                                               applied, without running any; only on an empty
  *                                               ledger (a database that already has them)
+ *   --after-upgrade                             only on a database that started as production's structure
+ *                                               (scripts/production-upgrade). On an empty one the files alone
+ *                                               would make another structure, and rebuild.js then refuses it
+ *   --only <database>                           only on the database of this name
  *   --allow-production                          needed to touch production: KOOTT_ENV=production,
  *                                               or a production Supabase project
  *                                               (config/env.js productionSupabaseRefs()); the
@@ -205,7 +209,12 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a === '--status') args.mode = 'status';
     else if (a === '--allow-production') args.allowProduction = true;
-    else if (a === '--baseline') {
+    else if (a === '--after-upgrade') args.afterUpgrade = true;
+    else if (a === '--only') {
+      args.only = argv[i + 1] || '';
+      i += 1;
+      if (!args.only) args.problems.push('--only needs the name of a database');
+    } else if (a === '--baseline') {
       args.mode = 'baseline';
       args.baseline = argv[i + 1] || null;
       i += 1;
@@ -221,6 +230,8 @@ const USAGE = [
   '  (no flag)          apply every migration not yet in public.schema_migrations',
   '  --status           list applied and pending files; exit 1 on a changed applied file',
   '  --baseline <file>  record every file up to <file> as applied without running it (empty ledger only)',
+  '  --after-upgrade    only on a database that scripts/production-upgrade made ready',
+  '  --only <database>  only on the database of this name',
   '  --allow-production needed for production (KOOTT_ENV=production, or a production Supabase project)',
 ].join('\n');
 
@@ -583,6 +594,11 @@ async function run({
     return 1;
   }
 
+  if (args.only && !describeTarget(connectionString).endsWith(`/${args.only}`)) {
+    out(`Refusing: DATABASE_URL does not name the database ${args.only}.`);
+    return 1;
+  }
+
   const files = readMigrations(dir);
   const client = new Client({ connectionString, application_name: 'koott-migrate' });
   try {
@@ -604,6 +620,10 @@ async function run({
       return 1;
     }
     if (args.mode === 'status') return await cmdStatus(client, files, out);
+    if (args.afterUpgrade && !(await startedAsProduction(client))) {
+      out("Refusing: this database is not production's structure, upgraded. First: scripts/production-upgrade/rebuild.js, then upgrade.js. Nothing was changed.");
+      return 1;
+    }
     if (!(await ledgerState(client)).whole) await inTransaction(client, () => client.query(LEDGER_SQL), 'the ledger, public.schema_migrations', how);
     if (args.mode === 'baseline') return await cmdBaseline(client, files, args.baseline, how);
     return await cmdApply(client, files, replaced, how);

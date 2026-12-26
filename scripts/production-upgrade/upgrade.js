@@ -7,7 +7,7 @@
  *
  * It runs upgrade.sql, all of it or nothing, and only on a database that is exactly production's
  * structure (production.json) and holds no row; otherwise it says what differs or which tables
- * have rows, and changes nothing. A second run says that it was done and changes nothing.
+ * have rows, and changes nothing. The same when the database says it is another than KOOTT_ENV. A second run says that it was done and changes nothing.
  *
  * It leaves one mark, the table production_upgrade.state with the names of production's tables, outside the public schema so the API
  * never offers it. scripts/migrate.js starts on a database with tables only when the mark is
@@ -15,7 +15,7 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { runCommand, whole, start, isUpgraded, MARKER } = require('./command');
+const { runCommand, anotherDatabase, whole, start, isUpgraded, MARKER } = require('./command');
 const { loadProduction, readStructure, unlike, withAssumedDefaults } = require('./structure');
 
 const UPGRADE_FILE = path.join(__dirname, 'upgrade.sql');
@@ -37,6 +37,8 @@ async function run(options) {
   const { production } = withAssumedDefaults(options.production || loadProduction());
   const sql = options.sql || fs.readFileSync(UPGRADE_FILE, 'utf8');
   return runCommand({ ...options, name: 'upgrade' }, (client) => whole(client, async () => {
+    const other = await anotherDatabase(client, options.env);
+    if (other) { out(`Refusing: ${other}. Nothing was changed.`); return 1; }
     if (await isUpgraded(client)) {
       out('Already upgraded. Nothing was changed.');
       return 0;

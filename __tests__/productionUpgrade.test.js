@@ -121,6 +121,23 @@ describe('the command says what it did not look at', () => {
   });
 });
 
+describe('rebuild and upgrade look what the database says it is', () => {
+  const go = async (command, said, KOOTT_ENV) => {
+    const sent = []; const lines = [];
+    const Client = class { async connect() {} async end() {} on() {} async query(sql) { sent.push(sql); if (/shobj_description/.test(sql)) return { rows: [{ said: said && `koott environment: ${said}` }] }; if (/begin|set |set_config|advisory|rollback|commit/.test(sql)) return { rows: [] }; throw new Error('went on'); } };
+    const code = await require(`../scripts/production-upgrade/${command}`).run({ argv: ['--allow-production'], env: { KOOTT_ENV, NODE_ENV: 'development', DATABASE_URL: 'postgresql://u:p@127.0.0.1:1/x' }, Client, out: (l) => lines.push(l) });
+    return `${code} ${lines.at(-1)} ${sent.some((s) => /create |alter |drop /.test(s))}`;
+  };
+  describe.each(['rebuild', 'upgrade'])('%s', (command) => {
+    it.each([['staging', 'production', /^1 Refusing: this database says that it is staging, and KOOTT_ENV is production/], ['production', 'local', /^1 Refusing: this database says that it is production, and KOOTT_ENV is local/],
+      ['production', undefined, /^1 Refusing: .*KOOTT_ENV is not set/], [null, 'production', /^1 Refusing: this database does not say that it is production/], [null, 'staging', /^1 Refusing: /]])('%s, asked as %s: refused', async (said, named, why) => {
+      expect(await go(command, said, named)).toMatch(why);
+      expect(await go(command, said, named)).toMatch(/false$/);
+    });
+    it.each([['production', 'production'], ['local', 'local'], [null, 'local'], [null, undefined]])('%s, asked as %s: goes on', async (said, named) => { expect(await go(command, said, named)).toMatch(/^1 Failed: went on/); });
+  });
+});
+
 describe('the times production keeps as text', () => {
   const { WHOLE_TIME, TIME_COLUMNS } = require('../scripts/production-upgrade/times');
   it('all six columns are looked at, and only a whole time of the day passes', () => {

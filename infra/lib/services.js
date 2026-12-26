@@ -98,7 +98,8 @@ function roles(stack, app, { s, names, data }, log) {
 /**
  * AWS starts with it what a person starts from a Mac before the first release: making the database, the first
  * migration and, on the beta, the fill (deploy/release/once.js). Their secrets stand in places of their
- * own, which no app and no release can read. Those of `bootstrap` are there for one hour in all.
+ * own, which no app and no release can read. Those of `bootstrap` are there for one hour in all. What needs a
+ * login under `task` (the copy, and the check beside it) starts with TaskStart, which reads that place already.
  */
 function onceRole(stack, { s, names, data }, log) {
   const settings = ['api', 'bootstrap', ...(s.environment === 'staging' ? ['fill'] : [])].map((place) => data.secretsOf(stack, place));

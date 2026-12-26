@@ -85,10 +85,10 @@ Always `diff` first, one stack at a time, never `--all`. The **first** deploy of
    - A password inside an address is percent-encoded (`encodeURIComponent`). On its own, as in `DB_OWNER_PASSWORD`, it is not.
    - With `sitePassword`: give front its fingerprint now ("Settings that need more than a deploy").
 6. Put the first images into koott-b's store: `node deploy/release/once.js images --target <env> --commit <commit>`. They are named `first-<commit>` and, on the beta, `fill-<commit>`. Never the plain commit: its release would refuse an image that no plan made.
-7. Make the new database. `deploy/release/once.js` runs each part as a one-off task inside the network, because the database has no other way in. Its role `OnceStart` alone may read `/koott/<env>/bootstrap/` and, on the beta, `/koott/<env>/fill/`; no app and no release may. **Never give a password as an override of the container's settings, and never write it into a task definition**: both stay readable in AWS for whoever may look at tasks. The database has to be awake.
+7. Make the new database. `deploy/release/once.js` runs each part as a one-off task inside the network, because the database has no other way in. **These are the beta's steps; production has its own order, "The database production is copied into" below.** Its role `OnceStart` alone may read `/koott/<env>/bootstrap/` and, on the beta, `/koott/<env>/fill/`; no app and no release may. **Never give a password as an override of the container's settings, and never write it into a task definition**: both stay readable in AWS for whoever may look at tasks. The database has to be awake.
    1. Store three SecureStrings with the key `alias/koott-<env>` under `/koott/<env>/bootstrap/`: `ADMIN_DATABASE_URL` (the admin's password is made by AWS and kept in Secrets Manager), `DB_OWNER_PASSWORD` and `DB_AUTHENTICATOR_PASSWORD`. On the beta `scripts/beta/settings.js bootstrap` does it.
-   2. `once.js bootstrap --target <env> --commit <commit>`. In production only the user runs it, with `--allow-production`.
-   3. Delete the three parameters, and have Secrets Manager change the admin's password at once.
+   2. `once.js bootstrap --target <env> --commit <commit>`.
+   3. Delete the three parameters (the last lines of `once.js` name what is still there), and have Secrets Manager change the admin's password at once.
    4. Deploy services again with `DatabaseReady=yes`. The database API starts.
    5. `once.js migrate`, with the same words. Later each release migrates, and this one refuses.
    6. The beta only: upload the files from the Mac, `node scripts/wix-backup/import-files.js upload --target staging`, then `once.js fill`. It ends with 2 before the first release: the database is filled, and there was no site to tell.
@@ -107,16 +107,48 @@ Always `diff` first, one stack at a time, never `--all`. The **first** deploy of
 11. Last: the variable `RELEASES_SET_UP` with the value `staging`, later `staging production`. Before it, the release does nothing. A release is started on the branch `hari-dev`; from another one AWS refuses it.
 12. The web addresses: `namesOn`, below. The DNS lines come last, once the pages answer on CloudFront's own addresses.
 
+## The database production is copied into
+
+In production it takes the place of step 7. The database begins as production's own structure, empty, and the order cannot be turned round. All of it before the first release: afterwards `once.js` refuses, because a release changes the database from then on. Nothing of the set-up is deployed for it but `DatabaseReady` at the end, and it costs nothing more.
+
+**What is stored, by whom, and when it goes.** The user stores it in the console, Parameter Store, as SecureString with the key `alias/koott-production`, and deletes it there. Nothing of it is ever typed into a command or a task.
+
+| Parameter under `/koott/production/` | Stored | Read by | Deleted |
+|---|---|---|---|
+| `bootstrap/DB_OWNER_PASSWORD`, `bootstrap/DB_AUTHENTICATOR_PASSWORD` | just before `bootstrap` | `OnceStart` alone | as soon as `bootstrap` has ended with 0 |
+| `bootstrap/ADMIN_DATABASE_URL`: the admin's login, which AWS keeps in Secrets Manager, at `…:5432/postgres?` and the end that "The certificate of the database" gives | just before `bootstrap` | `OnceStart` alone | as soon as `rights` has ended with 0. **At once afterwards** Secrets Manager changes the admin's password |
+| `api/DATABASE_URL`: the login `koott_owner`, database `koott` | step 5 | whatever runs koott-b | stays |
+| `task/FRESH_DATABASE_URL`: the same as `api/DATABASE_URL`, but for the database's name, `koott_fresh` | before `migrate-fresh` | what starts one-off tasks (`TaskStart`), and a release | when the copy is no longer needed: `copy.js start` asks for it too |
+
+Each command with `--target production --commit <commit> --allow-production`, by the user, one after the other, and the next one only when this one ended with exit code 0:
+
+1. `once.js bootstrap`: the logins and the empty database `koott`. Then delete the two passwords.
+2. `once.js bootstrap-fresh`: a second one, `koott_fresh`, only to measure against. It never holds a row, and stays.
+3. `once.js rebuild`: production's structure, empty.
+4. `once.js upgrade`: what the migrations need changed in it.
+5. `once.js rights`: two rights for the copy. The last command that needs the admin. `rebuild` and `upgrade` work with the login `koott_owner`. Then delete `ADMIN_DATABASE_URL` and have the password changed.
+6. `once.js migrate`: every migration.
+7. `once.js migrate-fresh`: the same files alone, in `koott_fresh`.
+8. `once.js check`: is every difference from production answered.
+9. Deploy services again with `DatabaseReady=yes`.
+
+`once.js` starts nothing when a release was there, when `release/database-copy` is `on` (but for `rights`, the check, `koott_fresh`'s files and the copy itself), when another one-off task or a release is at work, or when a login is stored as plain text. The commands look at the database themselves: `rebuild` refuses one that has a table, `upgrade` one that holds a row or has another structure, both one that says it is another environment's (`utils/databaseMark.js`), and `migrate` in production one that `upgrade` did not make ready.
+
+**The copy** (`scripts/database-copy/copy.js`) begins after the first release, as the setting `databaseCopy` below says, and then runs as the release's own one-off task. If it has to begin earlier, or be tried: store `OLD_DATABASE_URL`, `COPY_LOGIN_URL` and `FRESH_DATABASE_URL` under `task/`, switch `databaseCopyWayOut` on, set `release/database-copy` to `on`, and then `once.js copy start`, `copy status`, `copy compare`, `copy repair <table> <id>`; `copy stop` and `copy remove` take it back. These tasks start with the role of every other one-off task, which reads that place already; no role was given more for it.
+
+If a release with new migrations comes before the copy begins, `koott_fresh` lacks them, and `copy.js start` says so and starts nothing. `once.js` does not run any more then.
+
 ## Settings that need more than a deploy
 
 - **`namesOn`**: needs both certificates. Making the database, `migrate` and filling it work with it off. Switch it on after that and before anybody signs in: change `settings/<env>.json`, then deploy network, services (`BalancerCertificate`) and front (`FrontCertificate`), in this order. That touches CloudFront's doors to the load balancer, its two listeners and the CloudFronts, and the check fails when it would touch anything else. For some minutes nothing answers. Do it before real clients are there. The doors of both positions have groups of their own, because Amazon's list of CloudFront fits into a group only once; so it works in both directions without asking AWS for more.
 - **`databaseCopyWayOut`**: AWS gives a running database its IPv6 address, and refuses it for a new one. So deploy with it off, and switch it on when the database is there. The database may stop for a short time.
 - **`databaseCopy`**, while the copy of story 2.1 runs: every 5 minutes AWS starts `copy.js status` as a one-off task, always with the image that was released last, and at 03:30 in India `copy.js compare`. Three alarms: `copy-behind` (5 minutes behind, or three looks said nothing, also because they did not start), `copy-act-now` (exit code 4: the old database holds too much for the copy) and `copy-compare` (for 26 hours no comparison ended with exit code 0: it found a difference, could not compare, or did not run). `copy-compare` rings from the day it is switched on until the first good night. Switch the setting on once `copy.js status` says HEALTHY, and after a first release: while the copy still catches up it writes no line, and the silence would ring. Off before `copy.js open`. It needs:
   - `OLD_DATABASE_URL` stored under `/koott/<env>/task/`: the address of Supabase's **session pooler**, port 5432 (not 6543). It answers over IPv4, and the tasks have no IPv6. Only the one-off task reads that place, never the API, the jobs or the site.
+  - `FRESH_DATABASE_URL` in the same place, for `copy.js start`: "The database production is copied into".
   - `COPY_LOGIN_URL` in the same place: Supabase's **direct** address. The new database itself uses it, for its subscription. That address has only IPv6, so it needs `databaseCopyWayOut`.
   - **to try first, on staging**: whether an RDS server gets out over IPv6 for a subscription at all. If not, Supabase's paid IPv4 add-on is the way, and buying it is the user's decision.
   - a released koott-b that writes the line `copy.behind` (since `fdce7f1`). An older one leaves the alarm `copy-behind` ringing all the time.
-  - two rights that the server's admin gives once, before `copy.js start`: `node scripts/database-copy/rights.js`, in the way of step 7 for `bootstrap-database.js`, because it needs the admin's password too. With them `copy.js` says without the database's log where the copy stopped and why. **To try first, on staging:** whether Amazon's master user may give them.
+  - two rights that the server's admin gives once, before `copy.js start`: `once.js rights`, before the first release, while the admin's address is stored ("The database production is copied into"). With them `copy.js` says without the database's log where the copy stopped and why. **To try first, on staging:** whether Amazon's master user may give them.
   - in production: a step of the user's. Nobody else switches it on there.
   - a release after each deploy that changes the one-off task. Such a deploy makes a new version of the task without a released image, and every look fails until the next release. For the same reason a release names the version of the set-up on its page, and refuses when it changed after that.
   - in production the command carries `--allow-production`, which koott-b otherwise leaves to the user alone. `status` changes nothing.

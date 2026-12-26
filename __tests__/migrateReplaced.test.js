@@ -149,3 +149,20 @@ describe('the real list', () => {
     expect(LEDGER_SQL).toMatch(/alter table public\.schema_migrations add column if not exists replaced_by text;/);
   });
 });
+
+describe('where the files alone would make the wrong database', () => {
+  const upgraded = (yes) => { const fake = createFakeDb(); fake.db.upgraded = yes; return fake; };
+  it('--after-upgrade: nothing runs, and no ledger is made, before scripts/production-upgrade', async () => {
+    const fake = upgraded(false);
+    const { code, text } = await go(fake, tempMigrations({ '0001_a.sql': 'select 1;' }), ['--after-upgrade'], []);
+    expect([code, ran(fake)]).toEqual([1, []]);
+    expect(text).toMatch(/not production's structure, upgraded\. First: scripts\/production-upgrade\/rebuild\.js/);
+    expect((await go(upgraded(true), tempMigrations({ '0001_a.sql': 'select 1;' }), ['--after-upgrade'], [])).code).toBe(0);
+  });
+  it('--only: another database is refused before it connects', async () => {
+    const never = { Client: class { constructor() { throw new Error('connected'); } } };
+    expect(await go(never, tempMigrations({}), ['--only', 'koott_fresh'])).toMatchObject({ code: 1, text: expect.stringMatching(/does not name the database koott_fresh/) });
+    expect((await go(never, tempMigrations({}), ['--only'])).code).toBe(1);
+    expect((await go(upgraded(false), tempMigrations({ '0001_a.sql': 'select 1;' }), ['--only', 'x'], [])).code).toBe(0);
+  });
+});

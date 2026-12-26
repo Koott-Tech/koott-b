@@ -4,9 +4,10 @@
  * server's admin, after scripts/production-upgrade/upgrade.js and before `copy.js start`; safe to run again.
  *
  *   ADMIN_DATABASE_URL='postgresql://<admin>:<password>@<host>:5432/koott?sslmode=verify-full&sslrootcert=<file>' \
- *   node scripts/database-copy/rights.js [--allow-production]
+ *   node scripts/database-copy/rights.js [--database=koott] [--allow-production]
  *
- * The address names the database the copy goes into, not `postgres`.
+ * The address names the database the copy goes into, not `postgres`. With --database that name takes the place of
+ * the one in the address, so the address stored for bootstrap-database.js does for both (deploy/release/once.js).
  *
  *   pg_create_subscription                  to make the subscription
  *   production_upgrade.copy_applied_to()    to ask how far the copy has come (stuck.js). Postgres lets
@@ -34,12 +35,15 @@ const GIVE = [
 ];
 
 async function run({ argv, env, out, Client = PgClient }) {
-  const wrong = argv.find((a) => a !== '--allow-production');
+  const NAMED = /^--database=([a-z_][a-z0-9_]{0,62})$/;
+  const wrong = argv.find((a) => a !== '--allow-production' && !NAMED.test(a));
   if (wrong) { out(`unknown argument ${wrong}`); return 2; }
-  const connectionString = env.ADMIN_DATABASE_URL;
+  let connectionString = env.ADMIN_DATABASE_URL;
   if (!connectionString) { out('Refusing: ADMIN_DATABASE_URL is not set'); return 2; }
   const refused = refusals({ connectionString, allowProduction: argv.includes('--allow-production'), source: { ...env, DATABASE_URL: connectionString } });
   if (refused.length) { refused.forEach((r) => out(`Refusing: ${r.replace(/DATABASE_URL/g, 'ADMIN_DATABASE_URL')}`)); return 2; }
+  const named = argv.map((a) => NAMED.exec(a)?.[1]).find(Boolean);
+  if (named) connectionString = Object.assign(new URL(connectionString), { pathname: `/${named}` }).toString(); // read above, so it is an address
   out(`New side: ${describeTarget(connectionString)}`);
   const client = new Client({ connectionString, application_name: 'koott-database-copy-rights', connectionTimeoutMillis: 10000 });
   client.on('error', () => {});

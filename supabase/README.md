@@ -40,7 +40,8 @@ result matches Supabase. koott-b reaches that PostgREST through `DATABASE_API_UR
 answers.
 
 **The database production is copied into** starts as production's own structure (story 2.4). On an
-empty database made by `scripts/bootstrap-database.js`, in this order:
+empty database made by `scripts/bootstrap-database.js`, in this order. On AWS `deploy/release/once.js`
+starts them, from a Mac (infra/README.md, "The database production is copied into"):
 
 | Command | What it does |
 |---|---|
