@@ -36,7 +36,7 @@ const PORTS = { old: 55510, fresh: 55511, rest: 55512, oldRest: 55513 };
 const { id } = seed;
 const [ASHA, BINA] = seed.THERAPISTS;
 const NOW = '2026-12-20T12:00:00+05:30';
-const MONTHS = { August: ['2026-08-01', '2026-08-31'], September: ['2026-09-01', '2026-09-30'], October: ['2026-10-01', '2026-10-31'], November: ['2026-11-01', '2026-11-30'] };
+const MONTHS = { July: ['2026-07-01', '2026-07-31'], August: ['2026-08-01', '2026-08-31'], September: ['2026-09-01', '2026-09-30'], October: ['2026-10-01', '2026-10-31'], November: ['2026-11-01', '2026-11-30'] };
 let failed = 0;
 let passed = 0;
 function check(ok, what, detail) {
@@ -64,6 +64,8 @@ function rows() {
   add('cancelled', '2026-10-07', { status: 'cancelled', price: 700 });
   add('later month', '2026-10-28', { scheduled_date: '2026-11-04', completion_date: '2026-11-04' }, {});
   add('no price', '2026-10-12', { price: null }, {});
+  // July: all of the price stored for Koott. The live site's payouts read the row, its totals do not.
+  add('all for Koott', '2026-07-13', { price: 500 }, { commission_amount: 500 });
   const refund = (key, amount) => ({ id: id(`payment ${key}`), session_id: id(`session ${key}`), client_id: id('client month 1'), amount, status: 'refunded', provider: 'razorpay', provider_payment_id: `pay_${key.replace(/ /g, '')}`, created_at: '2026-10-05T09:00:00+05:30', completed_at: '2026-10-05T09:00:00+05:30' });
   db.payments = [refund('refunded', 1000), refund('given back with a row', 1500)];
   db.payouts = [{ id: id('payout'), psychologist_id: ASHA.id, payout_date: '2026-10-31', total_commission: 4000, tds_amount: 600, tds_percentage: 10, net_payout: 5400, status: 'completed', created_at: '2026-10-31T10:00:00+05:30' }];
@@ -155,6 +157,8 @@ async function main() {
     await go(['start']);
     await pairs.until('the copy', async () => (await copy(['status'])).code === 0, 120000, 1000);
     await go(['fill-in']);
+    // As `copy.js open` leaves it: a row from before that moment is the old system's.
+    await fresh.query("insert into public.old_system_handover (opened_at) values ('2026-12-01T00:00:00+05:30')");
 
     // The old side gets an API as Supabase's, for the live code.
     const [word, secret] = [crypto.randomBytes(18).toString('hex'), crypto.randomBytes(24).toString('hex')];
@@ -193,6 +197,10 @@ async function main() {
     Object.entries(august).forEach(([place, f]) => console.log(`       ${place}: ${Array.isArray(f) ? f : Object.entries(f).map(([k, v]) => `${k} ${v}`).join('; ')}`));
     const wrong = Object.entries(AUGUST).flatMap(([place, f]) => Object.entries(f).filter(([k, v]) => ours[`August ${place}`]?.[k] !== v).map(([k, v]) => `${place} ${k}: ${ours[`August ${place}`]?.[k]}, by hand ${v}`));
     check(!wrong.length, 'August, the four kinds that differ on purpose: koott-b gives what is worked out by hand', wrong);
+    const shares = (f) => [f?.total_company_commission, f?.total_doctor_wallet];
+    const july = [ours['July dashboard'], ours['July pending Asha'], live['July pending Asha']].map(shares);
+    const earned = [ours['July earnings Asha']?.total_commission_to_company, ours['July earnings Asha']?.total_to_doctor_wallet, ours['July profile Asha']?.company_earnings, ours['July profile Asha']?.doctor_earnings];
+    check(july.every((f) => f[0] === 500 && f[1] === 0) && JSON.stringify(earned) === '[500,0,500,0]', 'July, all of the price stored for Koott: on every page as it is stored, as on the live site\'s payout list', [july, earned, ours['July pending Asha'], live['July pending Asha']]);
     const [paid] = here.answers.payout.body.data ? [here.answers.payout.body.data.payout || here.answers.payout.body.data] : [];
     check(Number(paid?.net_payout) === 5400 && Number(paid?.tds_amount) === 600, 'a past payout reads as it was paid', here.answers.payout);
     const list = (name) => {

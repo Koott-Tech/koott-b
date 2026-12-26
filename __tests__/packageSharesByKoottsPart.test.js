@@ -110,9 +110,9 @@ describe('a session given back', () => {
 describe('rows that are there', () => {
   // What the older code wrote: with Koott's part 900 it gave 1,200, and 1,100 of the 3,300 to Koott each time.
   const OLD = [row(1, { session_amount: 2300, commission_amount: 1100 }), row(2, { session_amount: 1100, commission_amount: 1100 })];
-  test('unpaid ones that the system wrote by Koott\'s part follow the division', async () => {
+  test('unpaid ones that say what the therapist gets count as they are stored', async () => {
     load(three(), [koott({ package_3: 900 })], { rows: OLD });
-    expect(Object.values(await lines())).toEqual([1, 2, 3].map(() => [1500, 1200, 300]));
+    expect(Object.values(await lines()).map((l) => l[1])).toEqual([1200, 0, 1200]);
   });
   test('as completion wrote them, with the whole price on the first', async () => {
     load(three(), [koott({ package_3: 900 })], { rows: [row(1, { session_amount: 4500, commission_amount: 3300 }), row(2, { session_amount: 0, commission_amount: -1200 })] });
@@ -242,9 +242,9 @@ describe('nobody knows what was paid for the package', () => {
       expect([db.rows('payouts'), settled()]).toEqual([[], []]);
     }
   });
-  test('rows that the system wrote for them say nothing: they wait too', async () => {
+  test('a row of ₹0 says nothing, so it waits too; one with an amount counts as it is stored', async () => {
     load(three({ 1: { price: 0 } }), [koott({ package_3: 900 })], { rows: [row(1, { session_amount: 0 }), row(2, { session_amount: 1100, commission_amount: 1100 })] });
-    expect(await reasons()).toEqual([WAITS, WAITS, WAITS]);
+    expect(await reasons()).toEqual([WAITS, SURE, WAITS]);
   });
   test('one that was free does not wait: its payment says ₹0', async () => {
     load(three({ all: { price: 0, payment_id: id('payment s'), package_group_id: null } }), [koott({ package_3: 900 })], { payments: [{ id: id('payment s'), status: 'success', amount: 0 }] });

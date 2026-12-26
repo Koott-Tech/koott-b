@@ -114,29 +114,16 @@ with plan as (
 ), worth as (
   select l.package_group_id, coalesce(nullif(sum(case when l.live <> 0 then l.live else l.back end), 0), max(b.paise), 0) as paise
   from place l left join bought b on b.purchase_id = l.package_group_id group by 1
-), member as (
-  -- The sessions of a package. nth: the place of one that was not given back. gave: what a settled one gave its
-  -- therapist, or one whose amount was typed, in paise. Given back, only one that was paid counts.
-  select s.id, s.package_group_id, s.is_live, case when s.is_live then row_number() over (partition by s.package_group_id, s.is_live order by coalesce(s.package_session_number, 0), s.id) - 1 end as nth,
-    case when l.is_paid or (s.is_live and (l.by_hand or s.therapist_commission > 0)) then
-      case when l.says then greatest(0, round((coalesce(l.amount, s.price) - case when s.is_package or l.is_paid or l.by_hand then l.koott else greatest(0, l.koott) end) * 100))
-           when s.therapist_commission > 0 then round(s.therapist_commission) * 100 end end as gave,
-    -- Settled without an amount: an even part of its own price, less Koott's part (below).
-    case when (l.is_paid or (s.is_live and l.by_hand)) and not l.says and not coalesce(s.therapist_commission > 0, false) then s.price end as own_price
-  from (select t.*, t.status not in ('cancelled', 'canceled', 'refunded', 'deleted') as is_live from session t) s
-  left join lateral (select x.*, not (x.amount is null and s.is_package and s.price > 0) and (x.is_paid or x.by_hand or not (x.amount is null and x.koott = 0 and s.price <= 0)) as says
-    from (select h.is_paid, h.notes like '%MANUAL_COMMISSION_EDIT%' as by_hand, h.koott,
-        case when h.session_amount = 0 and not h.is_paid and h.notes not like '%MANUAL_COMMISSION_EDIT%' then null else h.session_amount end as amount
-      from ledger h where h.session_id = s.id and (h.is_theirs or h.is_paid)) x) l on true
-  where s.package_group_id is not null
 ), couple_rate as (
   -- When Finance turned the couple's rate for sessions booked on the site on or off (utils/coupleRate.js).
   select (c ->> 'at')::timestamptz as at, (c ->> 'on')::boolean as is_on
   from jsonb_array_elements(case when to_regclass('public.app_settings') is not null then
     (xpath('//v/text()', query_to_xml('select value -> ''changes'' as v from public.app_settings where key = ''couple_rate''', false, false, '')))[1]::text::jsonb end) c
 ), due as (
-  -- Each session twice: by today's sheet, and by the one of the moment its commission row was written.
-  select v.by_today, h.row_made, s.id, s.package_group_id, s.scheduled_date, s.price, s.is_package, s.therapist_commission, coalesce(s.created_at < (select at from opening), false) as is_old, h.session_id is null as no_row, coalesce(h.koott, 0) as koott_stored,
+  -- Each session by today's sheet, and by every one that was there when its commission row was written. Also those that
+  -- are not due (is_due) but have a row in a package: the others of it share what they leave.
+  select v.by_today, h.row_made, s.id, s.psychologist_id as owner, s.package_group_id, s.scheduled_date, s.price, s.is_package, s.therapist_commission,
+    s.psychologist_id is not null and s.status in ('completed', 'no_show', 'noshow') and s.kind <> 'free_assessment' as is_due, coalesce(s.created_at < (select at from opening), false) as is_old, h.session_id is null as no_row, coalesce(h.koott, 0) as koott_stored,
     coalesce(h.notes, '') like '%MANUAL_COMMISSION_EDIT%' as by_hand, d.*,
     case when h.session_amount = 0 and h.notes not like '%MANUAL_COMMISSION_EDIT%' then null else h.session_amount end as amount,
     (s.kind ~ 'couple|cpl' or s.wix_couple or (s.is_package and w.purchase is not null)
@@ -156,9 +143,9 @@ with plan as (
   left join wix_purchase w on w.purchase = s.purchase
   cross join (values (true), (false)) v(by_today)
   left join lateral (select * from sheets x where x.psychologist_id = s.psychologist_id
-      and case when v.by_today then x.nth = 1 else x.sheet_made is null or x.sheet_made <= h.row_made end
-    order by x.sheet_made desc nulls last limit 1) d on true
-  where h.is_paid is not true and s.psychologist_id is not null and s.status in ('completed', 'no_show', 'noshow') and s.kind <> 'free_assessment'
+      and case when v.by_today then x.nth = 1 else x.sheet_made is null or x.sheet_made <= h.row_made end) d on true
+  where h.is_paid is not true and ((s.package_group_id is not null and h.session_id is not null)
+    or (s.psychologist_id is not null and s.status in ('completed', 'no_show', 'noshow') and s.kind <> 'free_assessment'))
 ), totals as (
   select due.*, couple_followup is not null as pays_followup,
     coalesce(couple_followup,
@@ -169,8 +156,49 @@ with plan as (
     coalesce((koott ->> 'individual')::numeric, koott_individual) as koott_single
   from due cross join lateral (select 'package_' || n as plain, case when is_couple then 'couple_' else '' end || 'package_' || n as own) names
   cross join lateral (select case when not is_first and not is_old and not is_package and (therapist ->> 'couple_followup')::numeric >= 0 then (therapist ->> 'couple_followup')::numeric end as couple_followup) f
+), priced as (
+  select totals.*, single, set_total, split,
+    -- Neither the therapist's rate nor Koott's part is entered for what this session needs.
+    case
+      when psychologist_id is null then is_package or price > 0
+      when is_package and n > 1 and followup_total > 0 and first_total > 0 and split >= 0 then false
+      when is_package then not coalesce(set_total > 0, false) and not (is_couple and coalesce(per_couple > 0, false)) and koott_total is null
+      when is_couple and (per_couple > 0 or pays_followup) then false
+      else price > 0 and not coalesce(single > 0, false) and koott_single is null
+    end as no_rate,
+    psychologist_id is not null and is_package and not coalesce(n > 1 and followup_total > 0 and first_total > 0 and split >= 0, false)
+      and not coalesce(set_total > 0, false) and not (is_couple and coalesce(per_couple > 0, false)) and koott_total is not null as by_koott,
+    -- One of the two gets everything, or the therapist an even part of the package's price.
+    koott_stored <= coalesce(amount, price) and (gets = 0 or koott_stored = 0 or (is_package and round(gets) = round(price / n))) as gives_all
+  from totals cross join lateral (select
+    case when is_first and is_number_one then first_total - followup_total / n * (n - 1) else followup_total / n end as split,
+    case when is_first then coalesce(first_total, followup_total) else coalesce(followup_total, first_total) end as set_total,
+    case when is_first then coalesce(nullif(first_rate, 0), followup_rate) else coalesce(nullif(followup_rate, 0), first_rate) end as single) x
+  cross join lateral (select greatest(0, round(coalesce(amount, price) - case when coalesce(amount, price) > 0 and not is_package then greatest(0, koott_stored) else koott_stored end, 2)) as gets) y
+), made as (
+  -- Nobody decided this row: koott-b wrote it with everything for one of the two, and certainly nothing was entered then.
+  -- In doubt no: one from the old system, or any sheet of that time with a rate, or one that was changed in place since.
+  select id, bool_and(gives_all and not by_hand and not coalesce(therapist_commission > 0, false) and row_made is not null and not coalesce(row_made < (select at from opening), false)
+    and (sheet_id is null or (sheet_made is not null and no_rate and coalesce(sheet_changed <= row_made, false)))) as is_nobodys
+  from priced where not by_today group by id
+), member as (
+  -- The sessions of a package. nth: the place of one that was not given back. gave: what a settled one gave its
+  -- therapist, or one whose amount was typed or is stored on its row, also 0, in paise. Given back, only one that was paid counts.
+  select s.id, s.package_group_id, s.is_live, case when s.is_live then row_number() over (partition by s.package_group_id, s.is_live order by coalesce(s.package_session_number, 0), s.id) - 1 end as nth,
+    case when l.is_paid or (s.is_live and (l.by_hand or s.therapist_commission > 0 or (l.says and not coalesce(m.is_nobodys, false)))) then
+      case when l.says then greatest(0, round((coalesce(l.amount, s.price) - case when s.is_package or l.is_paid or l.by_hand or coalesce(l.amount, s.price) <= 0 then l.koott else greatest(0, l.koott) end) * 100))
+           when s.therapist_commission > 0 then round(s.therapist_commission) * 100 end end as gave,
+    -- Settled without an amount: an even part of its own price, less Koott's part (below).
+    case when (l.is_paid or (s.is_live and l.by_hand)) and not l.says and not coalesce(s.therapist_commission > 0, false) then s.price end as own_price
+  from (select t.*, t.status not in ('cancelled', 'canceled', 'refunded', 'deleted') as is_live from session t) s
+  left join lateral (select x.*, not (x.amount is null and s.is_package and s.price > 0) and (x.is_paid or x.by_hand or not (x.amount is null and x.koott = 0 and s.price <= 0)) as says
+    from (select h.is_paid, h.notes like '%MANUAL_COMMISSION_EDIT%' as by_hand, h.koott,
+        case when h.session_amount = 0 and not h.is_paid and h.notes not like '%MANUAL_COMMISSION_EDIT%' then null else h.session_amount end as amount
+      from ledger h where h.session_id = s.id and (h.is_theirs or h.is_paid)) x) l on true
+  left join made m on m.id = s.id
+  where s.package_group_id is not null
 ), rated as (
-  select totals.*,
+  select priced.*, coalesce(is_nobodys, false) as is_nobodys,
     case
       when psychologist_id is null then 0
       when is_package and n > 1 and followup_total > 0 and first_total > 0 and split >= 0 then round(split)
@@ -185,66 +213,42 @@ with plan as (
       when single > 0 then single
       else greatest(0, price - coalesce(koott_single, 0))
     end as rate,
-    -- Neither the therapist's rate nor Koott's part is entered for what this session needs.
-    case
-      when psychologist_id is null then is_package or price > 0
-      when is_package and n > 1 and followup_total > 0 and first_total > 0 and split >= 0 then false
-      when is_package then not coalesce(set_total > 0, false) and not (is_couple and coalesce(per_couple > 0, false)) and koott_total is null
-      when is_couple and (per_couple > 0 or pays_followup) then false
-      else price > 0 and not coalesce(single > 0, false) and koott_single is null
-    end as no_rate,
-    is_unknown,
-    psychologist_id is not null and is_package and not coalesce(n > 1 and followup_total > 0 and first_total > 0 and split >= 0, false)
-      and not coalesce(set_total > 0, false) and not (is_couple and coalesce(per_couple > 0, false)) and koott_total is not null as by_koott
-  from totals cross join lateral (select
-    case when is_first and is_number_one then first_total - followup_total / n * (n - 1) else followup_total / n end as split,
-    case when is_first then coalesce(first_total, followup_total) else coalesce(followup_total, first_total) end as set_total,
-    case when is_first then coalesce(nullif(first_rate, 0), followup_rate) else coalesce(nullif(followup_rate, 0), first_rate) end as single) x
+    is_unknown
+  from priced left join made using (id)
   -- The therapists' money of the whole package (pool), and what the others that are done left of it.
   cross join lateral (select w.paise as paid, greatest(0, w.paise - round(coalesce(koott_total, 0) * 100)) as pool,
-      w.paise <= 0 and not exists (select 1 from bought b where b.purchase_id = coalesce(totals.package_group_id, totals.id) and b.paise = 0) as is_unknown
-    from (select coalesce((select x.paise from worth x where x.package_group_id = totals.package_group_id), round(totals.price * 100)) as paise) w) money
-  cross join lateral (select greatest(totals.n, count(m.nth)) as parts, count(m.nth) as booked, coalesce(max(m.nth) filter (where m.id = totals.id), 0) as nth_of_all,
+      w.paise <= 0 and not exists (select 1 from bought b where b.purchase_id = coalesce(priced.package_group_id, priced.id) and b.paise = 0) as is_unknown
+    from (select coalesce((select x.paise from worth x where x.package_group_id = priced.package_group_id), round(priced.price * 100)) as paise) w) money
+  cross join lateral (select greatest(priced.n, count(m.nth)) as parts, count(m.nth) as booked, coalesce(max(m.nth) filter (where m.id = priced.id), 0) as nth_of_all,
       count(*) filter (where m.is_done) as done, greatest(0, pool - coalesce(sum(m.took) filter (where m.is_done), 0)) as rest,
-      count(m.nth) filter (where not m.is_done) as open, count(m.nth) filter (where not m.is_done and m.nth < (select o.nth from member o where o.id = totals.id)) as open_nth
-    from (select x.*, x.id <> totals.id and (x.gave is not null or x.own_price is not null) as is_done,
-        coalesce(x.gave, round(greatest(0, x.own_price - coalesce(koott_total, 0)) / totals.n) * 100) as took
-      from member x where x.package_group_id = totals.package_group_id) m) y
+      count(m.nth) filter (where not m.is_done) as open, count(m.nth) filter (where not m.is_done and m.nth < (select o.nth from member o where o.id = priced.id)) as open_nth
+    from (select x.*, x.id <> priced.id and (x.gave is not null or x.own_price is not null) as is_done,
+        coalesce(x.gave, round(greatest(0, x.own_price - coalesce(koott_total, 0)) / priced.n) * 100) as took
+      from member x where x.package_group_id = priced.package_group_id) m) y
   cross join lateral (select greatest(1, open, parts - done) as open_parts, floor(pool / parts) as even, mod(pool, parts) as spare) z
   -- The own parts of all the open ones together, also of those that are not booked yet.
   cross join lateral (select open_parts * even + greatest(0, least(spare, booked + open_parts - open) - booked)
-      + (select count(*) from member m where m.package_group_id = totals.package_group_id and m.nth < spare and (m.id = totals.id or (m.gave is null and m.own_price is null))) as asked) v
-), judged as (
-  -- The system's own row that gives one of the two everything, written while nothing was entered, decided
-  -- nothing: the session waits, or is paid by the rate that is there by now.
-  select r.*, not r.by_hand and not coalesce(r.therapist_commission > 0, false) as is_open,
-    r.row_made is not null and (t.sheet_id is null or t.no_rate or (t.sheet_id = r.sheet_id and coalesce(r.sheet_changed > r.row_made, false))) as made_without,
-    -- By Koott's part of the package alone it gave the first session the most and the later ones ₹0.
-    r.row_made is not null and t.by_koott and not (t.sheet_id = r.sheet_id and coalesce(r.sheet_changed > r.row_made, false)) as made_by_koott
-  from rated r join rated t on t.id = r.id and not t.by_today
-  where r.by_today
+      + (select count(*) from member m where m.package_group_id = priced.package_group_id and m.nth < spare and (m.id = priced.id or (m.gave is null and m.own_price is null))) as asked) v
+  where by_today and is_due
 ), paid as (
-  select judged.*, is_waiting as waits, says_nothing and therapist_commission > 0 as on_session,
+  select rated.*, is_waiting as waits, says_nothing and therapist_commission > 0 as on_session,
     greatest(case when no_row then 0 else round(coalesce(amount, case when is_package then 0 else price end) - koott_stored, 2) end,
       case when says_nothing and therapist_commission > 0 then round(therapist_commission, 2) end, 0) as amount_stored,
     case
       when is_waiting then null
       -- No row, or it says nothing: the amount on the session counts, else the rate, and for a
       -- single session that was sold below the rate its price.
-      when says_nothing or (is_open and gives_all and made_without) or (is_open and (made_without or made_by_koott) and (by_koott or (made_by_koott and gets = 0))) then
+      when says_nothing or is_nobodys then
         case when therapist_commission > 0 then round(therapist_commission)
              when is_package or (is_couple and per_couple > 0 and price <= 0) then rate
              else least(rate, greatest(0, price)) end
       when coalesce(amount, price) > 0 and not is_package and not by_hand then greatest(0, round(coalesce(amount, price) - greatest(0, koott_stored), 2))
       else greatest(0, round(coalesce(amount, price) - koott_stored, 2))
     end as new_api_pays
-  from judged cross join lateral (select no_row or (amount is null and is_package and price > 0)
-    or (not by_hand and coalesce(amount, 0) <= 0 and koott_stored = 0 and price <= 0) as says_nothing,
-    case when coalesce(amount, price) > 0 and not is_package then greatest(0, koott_stored) else koott_stored end as koott_part) x
-  cross join lateral (select greatest(0, round(coalesce(amount, price) - koott_part, 2)) as gets) y
-  cross join lateral (select gets = 0 or koott_stored = 0 or (is_package and round(gets) = round(price / n)) as gives_all) z
+  from rated cross join lateral (select no_row or (amount is null and is_package and price > 0)
+    or (not by_hand and coalesce(amount, 0) <= 0 and koott_stored = 0 and price <= 0) as says_nothing) x
   -- The other reason: only Koott's part is entered, and nobody knows what was paid for the package.
-  cross join lateral (select is_open and (no_rate or (by_koott and is_unknown)) and (says_nothing or gives_all or (by_koott and (made_without or made_by_koott))) as is_waiting) w
+  cross join lateral (select not by_hand and not coalesce(therapist_commission > 0, false) and (no_rate or (by_koott and is_unknown)) and (says_nothing or is_nobodys) as is_waiting) w
 )
 select scheduled_date as session_date, id as session_id, amount_stored, rate as usual_rate, new_api_pays,
   concat_ws(', ', case when by_hand then 'typed by hand' end, case when on_session then 'amount on the session' end,

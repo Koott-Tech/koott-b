@@ -275,12 +275,30 @@ async function loadSessionMoney(input) {
     const { done, count, at } = openBeside(s, (x) => isSettled(x) && storedAmount(historyOf(x)) !== null);
     return part(Math.max(0, paidOf(s) - done.reduce((sum, x) => sum + paise(storedAmount(historyOf(x))), 0)), count, at);
   };
-  /** What a settled session gave its therapist, or one whose amount was typed, in paise. */
-  const gave = (x) => paise(sessionShare(x, rateOf(x), historyOf(x), { isFirstSession: isFirst(x), fromOldSystem: fromOldSystem(x), ofPurchase: () => ({ amount: 0 }) }).amount);
   /**
-   * What a session leaves the therapist when only Koott's part of the whole package is entered. The therapists' money is
-   * what was paid less that part, and each session's own part of it is an even one. It gets that, unless the settled ones
-   * took so much of the money that the own parts of all the open ones do not fit any more: then these share what is left.
+   * Did koott-b write this row, and was certainly no rate entered then, nor Koott's part? By every sheet that was there
+   * at that moment: an older one can have been saved again after an empty one. In doubt no, and the row counts as it is
+   * stored: one from the old system, or a sheet that was changed in place since.
+   */
+  const writtenWithoutRate = (s, row) => {
+    const at = Date.parse(row?.created_at);
+    const list = sheets[s.psychologist_id] || []; // sheets are never deleted
+    if (!Number.isFinite(at) || isOld(row.created_at, opening?.opened_at) || !list.every((d) => Number.isFinite(Date.parse(d.created_at)))) return false;
+    return list.filter((d) => Date.parse(d.created_at) <= at)
+      .every((d) => Date.parse(d.updated_at) <= at && sessionShare({ ...s, therapist_commission: null }, d, null, hint(s, isFirst(s), null)).waits);
+  };
+  /** What a session gives its therapist by itself: its row or its typed amount (given), or a rate. */
+  const byItself = (s, purchase = null) => {
+    const row = historyOf(s);
+    return sessionShare(s, rateOf(s), row, { ...hint(s, isFirst(s), purchase), writtenWithoutRate: writtenWithoutRate(s, row) });
+  };
+  /**
+   * What a session leaves the therapist when only Koott's part of the whole package is entered. The only place that says
+   * so: Koott's part is for the whole package, and each session bears an even share of it. (Open, asked: review item
+   * w5-5.8-package-with-kootts-part-only.) The therapists' money is what was paid less that part, and each session's own
+   * part of it is an even one. It gets that, unless the others that have their amount already (settled, typed, or stored
+   * on a row nobody paid yet, also ₹0) took so much of the money that the own parts of all the open ones do not fit any
+   * more: then these share what is left. So all of them together never get more than that money, or than what is stored.
    *
    * Koott's column takes the rest (line() below). What the settled rows say was paid can be the whole price, and more than
    * their share of it: then the open ones say ₹0 was paid and Koott's share is below zero, and all of them still add up.
@@ -290,28 +308,18 @@ async function loadSessionMoney(input) {
   const ofPurchase = (s) => (koottsPart) => {
     if (!(paidOf(s) > 0) && !knownFree.has(s.package_group_id || s.id)) return { unknown: true };
     const pool = Math.max(0, paidOf(s) - paise(koottsPart));
-    const { done, open, count, at } = openBeside(s, (x) => isSettled(x) || (live(x) && num(x.therapist_commission) > 0));
+    const { done, open, count, at } = openBeside(s, (x) => isSettled(x) || (live(x) && byItself(x).given));
     const own = (place) => part(pool, partsOf(s), place);
-    const left = Math.max(0, pool - done.reduce((sum, x) => sum + gave(x), 0));
+    const left = Math.max(0, pool - done.reduce((sum, x) => sum + paise(byItself(x).amount), 0));
     let asked = open.reduce((sum, x) => sum + own(placeOf(x)), 0);
     for (let i = open.length; i < count; i += 1) asked += own(inPurchase(s).length + i - open.length); // not booked yet
     const amount = asked <= left ? own(placeOf(s)) : part(left, count, at);
     return { amount: amount / 100, taken: pool > 0 && amount === 0 };
   };
-  const hint = (s, first) => ({ isFirstSession: first, fromOldSystem: fromOldSystem(s), ofPurchase: ofPurchase(s) });
-  /** What was entered when the row was written: no rate, or only Koott's part of the package? By the sheet of that moment; one changed in place since says nothing about it. */
-  const writtenBy = (s, row, asked) => {
-    const at = Date.parse(row?.created_at);
-    if (!Number.isFinite(at)) return {};
-    const [then] = (sheets[s.psychologist_id] || []).filter((d) => !(Date.parse(d.created_at) > at)).sort((a, b) => (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0));
-    if (!then || (then === rateOf(s) && Date.parse(then.updated_at) > at)) return { writtenWithoutRate: true };
-    const { waits: without, noPrice, byKoott } = sessionShare({ ...s, therapist_commission: null }, then, null, asked);
-    return { writtenWithoutRate: without && !noPrice, writtenByKoott: byKoott };
-  };
-  const shareOf = (s) => {
-    const [row, asked] = [historyOf(s), hint(s, isFirst(s))];
-    return sessionShare(s, rateOf(s), row, { ...asked, ...writtenBy(s, row, asked) });
-  };
+  // Where a session is asked for by itself: the others of its purchase ask this of it, so it must not ask them back.
+  const NO_PURCHASE = () => ({ amount: 0 });
+  const hint = (s, first, purchase = ofPurchase(s)) => ({ isFirstSession: first, fromOldSystem: fromOldSystem(s), ofPurchase: purchase || NO_PURCHASE });
+  const shareOf = (s) => byItself(s, ofPurchase(s));
 
   // Without a price nobody knows what was paid: staff can set one to ₹0, and an old session without its purchase has
   // it on another row. Then the payment says it, and only asked for where the price has to be divided. One of ₹0, or one
