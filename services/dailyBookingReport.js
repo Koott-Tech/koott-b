@@ -168,6 +168,20 @@ function toEmail(report) {
   };
 }
 
+const UNCLEAR = 'The mail server gave no clear answer, so the report may have arrived. It is not sent again by itself, so that nobody gets it twice. Please check with its readers.';
+const AGAIN = 'It is sent when the worker starts again today, or with: node worker.js --run daily-booking-report';
+/** What the alert says, by what happened. */
+const ALERTS = {
+  cutOff: (date) => [`The daily booking report for ${date} (IST) was cut off while it was being sent.`, UNCLEAR],
+  refused: (date, refused) => [`The daily booking report for ${date} (IST) was sent, but the mail server refused ${count(refused, 'address', 'addresses')} in DAILY_REPORT_RECIPIENTS.`, 'Please check the setting.'],
+  failed: (date, why, unclear) => [`The daily booking report for ${date} (IST) ${unclear ? 'may not have been sent' : 'was not sent'}.`, `Error: ${why}`, unclear ? UNCLEAR : AGAIN],
+};
+const alertMail = (date, lines) => ({
+  subject: `Koott daily report FAILED — ${date} (IST)`,
+  text: lines.join('\n\n'),
+  html: `<div style="font-family:Arial,sans-serif"><h2>Daily report failed</h2>${lines.map((l) => `<p>${escapeHtml(l)}</p>`).join('')}</div>`,
+});
+
 /** Tells the alert address. A failure here is logged, never thrown: the run has failed already. */
 async function alert(date, lines) {
   const to = env.DAILY_REPORT_ALERT_RECIPIENTS || [];
@@ -178,9 +192,7 @@ async function alert(date, lines) {
   try {
     await require('../utils/emailService').sendCustomEmail({
       to,
-      subject: `Koott daily report FAILED — ${date} (IST)`,
-      text: lines.join('\n\n'),
-      html: `<div style="font-family:Arial,sans-serif"><h2>Daily report failed</h2>${lines.map((l) => `<p>${escapeHtml(l)}</p>`).join('')}</div>`,
+      ...alertMail(date, lines),
       about: { kind: 'Daily booking report alert', id: date },
     });
   } catch (err) {
@@ -217,9 +229,6 @@ async function claim(date, me) {
   return mine ? { mine: true } : { why: 'in-progress' };
 }
 
-const UNCLEAR = 'The mail server gave no clear answer, so the report may have arrived. It is not sent again by itself, so that nobody gets it twice. Please check with its readers.';
-const AGAIN = 'It is sent when the worker starts again today, or with: node worker.js --run daily-booking-report';
-
 async function sendDailyBookingReport({ date = todayIst() } = {}) {
   if (!readers().length) {
     logger.info({ event: 'daily-report.no-recipients', date }, 'Daily booking report not sent: DAILY_REPORT_RECIPIENTS is empty');
@@ -231,7 +240,7 @@ async function sendDailyBookingReport({ date = todayIst() } = {}) {
   try {
     const got = await claim(date, me);
     if (!got.mine) {
-      if (got.tell) await alert(date, [`The daily booking report for ${date} (IST) was cut off while it was being sent.`, UNCLEAR]);
+      if (got.tell) await alert(date, ALERTS.cutOff(date));
       return { success: !got.tell, sent: false, reason: got.why };
     }
     mine = true;
@@ -241,7 +250,7 @@ async function sendDailyBookingReport({ date = todayIst() } = {}) {
     const answer = await require('../utils/emailService').sendCustomEmail({ ...mail, about: { kind: 'Daily booking report', id: date } });
     await change(date, me, { sent_at: new Date().toISOString() });
     const refused = (answer?.rejected || []).length;
-    if (refused) await alert(date, [`The daily booking report for ${date} (IST) was sent, but the mail server refused ${count(refused, 'address', 'addresses')} in DAILY_REPORT_RECIPIENTS.`, 'Please check the setting.']);
+    if (refused) await alert(date, ALERTS.refused(date, refused));
     return { success: true, sent: true, refused };
   } catch (err) {
     const unclear = sending && err?.notSent !== true;
@@ -251,7 +260,7 @@ async function sendDailyBookingReport({ date = todayIst() } = {}) {
       await change(date, me, { failed_at: new Date().toISOString(), ...(unclear ? {} : { sending_at: null }) })
         .catch((e) => logger.error({ event: 'daily-report.not-noted', date, err: e }, 'The failure of the daily booking report could not be noted'));
     }
-    await alert(date, [`The daily booking report for ${date} (IST) ${unclear ? 'may not have been sent' : 'was not sent'}.`, `Error: ${why}`, unclear ? UNCLEAR : AGAIN]);
+    await alert(date, ALERTS.failed(date, why, unclear));
     return { success: false, sent: false, reason: unclear ? 'unclear' : 'not-sent' };
   }
 }
@@ -265,4 +274,4 @@ async function checkDailyBookingReport({ date = todayIst() } = {}) {
   return sendDailyBookingReport({ date });
 }
 
-module.exports = { sendDailyBookingReport, checkDailyBookingReport, gather, toExcel, toEmail, ACTIVE };
+module.exports = { sendDailyBookingReport, checkDailyBookingReport, gather, toExcel, toEmail, alertMail, ALERTS, ACTIVE };

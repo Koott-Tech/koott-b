@@ -152,6 +152,42 @@ const handleRazorpayWebhook = async (req, res) => {
   }
 };
 
+/** What staff and the client read when a payment came after its time was taken (refundTakenSlot). */
+function takenSlotStaffMail({ refunded, unknown, refundId, refundError, notes, amountInr, whenIst, slotLock, orderId, paymentId, clashes }) {
+  const byHand = !refunded && !unknown;
+  return {
+    subject: refunded
+      ? '⚠️ Paid after the slot was taken — refunded automatically'
+      : unknown ? '⚠️ Paid after the slot was taken — waiting for Razorpay, do not refund by hand'
+        : '🚨 Paid after the slot was taken — REFUND FAILED, open Refunds',
+    html: `
+        <h2>${refunded ? 'Refunded automatically' : byHand ? 'Automatic refund failed — press Refund in the Refunds list' : 'Razorpay has not answered yet — please do not refund it in Razorpay'}</h2>
+        <p>The client paid after their 15-minute hold ran out, and the time had been booked meanwhile, so no session was created.</p>
+        ${unknown ? '<p>Koott checks every few minutes whether the refund went through. The Refunds list shows it until then.</p>' : ''}
+        <ul>
+          <li>Client: ${escapeHtml(notes.clientName || '-')} (${escapeHtml(notes.clientEmail || '-')})</li>
+          <li>Therapist id: ${escapeHtml(slotLock.psychologist_id)}</li>
+          <li>Time: ${escapeHtml(whenIst)}</li>
+          <li>Amount: ₹${escapeHtml(amountInr)}</li>
+          <li>Razorpay order: ${escapeHtml(orderId)} · payment: ${escapeHtml(paymentId)}</li>
+          <li>${refundId ? `Refund id: ${escapeHtml(refundId)}` : `Refund: ${escapeHtml(refundError || 'waiting')}`}</li>
+          <li>Clashes with: ${escapeHtml(clashes.map((c) => `${c.source} ${c.id}`).join(', '))}</li>
+        </ul>
+        <p>Please contact the client to offer another time.</p>`,
+  };
+}
+const takenSlotClientMail = ({ refunded, notes, amountInr, whenIst }) => ({
+  subject: 'Your Koott booking could not be completed',
+  html: `
+        <p>Hi ${escapeHtml(notes.clientName || 'there')},</p>
+        <p>Your payment of ₹${escapeHtml(amountInr)} came through after the time you picked (${escapeHtml(whenIst)}) had been booked by someone else, so we could not book it for you.</p>
+        <p>${refunded
+          ? 'We have refunded the full amount. Refunds usually reach your account in 5–7 working days.'
+          : 'We will refund the full amount. Our team has been told and will be in touch.'}</p>
+        <p>Our team will contact you to find another time. You can also book a new time on koott.in.</p>
+        <p>Team Koott</p>`,
+});
+
 /**
  * The client paid, but only after their hold lapsed, and the time (or one overlapping
  * it) was booked by someone else meanwhile. No session is created: the money goes back
@@ -246,43 +282,17 @@ const refundTakenSlot = async ({ paymentRecord, slotLock, paymentId, amount, cla
   const emailService = require('../utils/emailService');
   const alertTo = env.PAYMENT_ALERT_EMAIL || env.COMPANY_ADMIN_EMAIL;
   if (tell && alertTo) {
-    const byHand = !refunded && !unknown;
     emailService.sendEmail({
       about: { kind: 'Paid after the slot was taken, to staff', id: paymentRecord.id },
       to: alertTo,
-      subject: refunded
-        ? '⚠️ Paid after the slot was taken — refunded automatically'
-        : unknown ? '⚠️ Paid after the slot was taken — waiting for Razorpay, do not refund by hand'
-          : '🚨 Paid after the slot was taken — REFUND FAILED, open Refunds',
-      html: `
-        <h2>${refunded ? 'Refunded automatically' : byHand ? 'Automatic refund failed — press Refund in the Refunds list' : 'Razorpay has not answered yet — please do not refund it in Razorpay'}</h2>
-        <p>The client paid after their 15-minute hold ran out, and the time had been booked meanwhile, so no session was created.</p>
-        ${unknown ? '<p>Koott checks every few minutes whether the refund went through. The Refunds list shows it until then.</p>' : ''}
-        <ul>
-          <li>Client: ${escapeHtml(notes.clientName || '-')} (${escapeHtml(notes.clientEmail || '-')})</li>
-          <li>Therapist id: ${escapeHtml(slotLock.psychologist_id)}</li>
-          <li>Time: ${escapeHtml(whenIst)}</li>
-          <li>Amount: ₹${escapeHtml(amountInr)}</li>
-          <li>Razorpay order: ${escapeHtml(orderId)} · payment: ${escapeHtml(paymentId)}</li>
-          <li>${refundId ? `Refund id: ${escapeHtml(refundId)}` : `Refund: ${escapeHtml(refundError || 'waiting')}`}</li>
-          <li>Clashes with: ${escapeHtml(clashes.map((c) => `${c.source} ${c.id}`).join(', '))}</li>
-        </ul>
-        <p>Please contact the client to offer another time.</p>`,
+      ...takenSlotStaffMail({ refunded, unknown, refundId, refundError, notes, amountInr, whenIst, slotLock, orderId, paymentId, clashes }),
     }).catch((e) => console.error('❌ Could not send the refund alert email:', e?.message));
   }
   if (tell && notes.clientEmail) {
     emailService.sendEmail({
       about: { kind: 'Paid after the slot was taken, to the client', id: paymentRecord.id },
       to: notes.clientEmail,
-      subject: 'Your Koott booking could not be completed',
-      html: `
-        <p>Hi ${escapeHtml(notes.clientName || 'there')},</p>
-        <p>Your payment of ₹${escapeHtml(amountInr)} came through after the time you picked (${escapeHtml(whenIst)}) had been booked by someone else, so we could not book it for you.</p>
-        <p>${refunded
-          ? 'We have refunded the full amount. Refunds usually reach your account in 5–7 working days.'
-          : 'We will refund the full amount. Our team has been told and will be in touch.'}</p>
-        <p>Our team will contact you to find another time. You can also book a new time on koott.in.</p>
-        <p>Team Koott</p>`,
+      ...takenSlotClientMail({ refunded, notes, amountInr, whenIst }),
     }).catch((e) => console.error('❌ Could not email the client about the refund:', e?.message));
   }
 
@@ -1087,6 +1097,8 @@ const handleLegacyPayment = async (paymentRecord, paymentId, amount, res) => {
 };
 
 module.exports = {
+  takenSlotStaffMail,
+  takenSlotClientMail,
   handleRazorpayWebhook,
   processPaymentCaptured, // Export for manual triggers
   isSettled,

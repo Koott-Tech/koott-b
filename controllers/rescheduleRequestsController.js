@@ -249,27 +249,8 @@ async function rejectSession(req, res, notification, session, reason) {
       .select('first_name, last_name, child_name, user:users(email)').eq('id', session.client_id).maybeSingle();
     const to = Array.isArray(client?.user) ? client.user[0]?.email : client?.user?.email;
     if (!to) return;
-    const { getClientDisplayName } = require('../utils/sessionTitleFormatter');
-    const { formatTimeForDisplay } = require('../utils/helpers');
-    const day = new Date(`${session.scheduled_date}T00:00:00+05:30`).toLocaleDateString('en-IN', {
-      weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', timeZone: 'Asia/Kolkata',
-    });
-    const html = `
-      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
-        <h2 style="color: #dc2626;">Reschedule Request Declined</h2>
-        <p>Dear ${escapeHtml(getClientDisplayName(client, 'there'))},</p>
-        <p>We are sorry, your reschedule request has been declined.</p>
-        ${reason ? `<p><strong>Reason:</strong> ${escapeHtml(reason)}</p>` : ''}
-        <p><strong>Your session is still scheduled:</strong></p>
-        <ul>
-          <li><strong>Date:</strong> ${escapeHtml(day)}</li>
-          <li><strong>Time:</strong> ${escapeHtml(formatTimeForDisplay(String(session.scheduled_time || '')))} IST</li>
-        </ul>
-        <p>If you would like to talk about it, please contact our operations team via WhatsApp or call.</p>
-        <p>Best regards,<br>Little Care Team</p>
-      </div>`;
     const emailService = require('../utils/emailService');
-    await emailService.sendEmail({ to, subject: 'Reschedule Request Declined', html, about: { kind: 'Reschedule request declined, to the client', id: session.id } });
+    await emailService.sendEmail({ to, ...declinedMail({ client, session, reason }), about: { kind: 'Reschedule request declined, to the client', id: session.id } });
   })().catch((e) => console.warn('[rescheduleRequests] decline email failed:', session.id, e?.message));
 
   console.log('[rescheduleRequests] declined:', notification.id, 'session', session.id);
@@ -377,4 +358,28 @@ async function approveAssessmentRescheduleRequest(req, res) {
   }
 }
 
-module.exports = { handleRescheduleRequest, approveAssessmentRescheduleRequest, parseRequestMessage, parseTime };
+/** What the client reads when a request is declined. */
+function declinedMail({ client, session, reason }) {
+  const { getClientDisplayName } = require('../utils/sessionTitleFormatter');
+  const { formatTimeForDisplay } = require('../utils/helpers');
+  const day = new Date(`${session.scheduled_date}T00:00:00+05:30`).toLocaleDateString('en-IN', {
+    weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', timeZone: 'Asia/Kolkata',
+  });
+  const html = `
+      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+        <h2 style="color: #dc2626;">Reschedule Request Declined</h2>
+        <p>Dear ${escapeHtml(getClientDisplayName(client, 'there'))},</p>
+        <p>We are sorry, your reschedule request has been declined.</p>
+        ${reason ? `<p><strong>Reason:</strong> ${escapeHtml(reason)}</p>` : ''}
+        <p><strong>Your session is still scheduled:</strong></p>
+        <ul>
+          <li><strong>Date:</strong> ${escapeHtml(day)}</li>
+          <li><strong>Time:</strong> ${escapeHtml(formatTimeForDisplay(String(session.scheduled_time || '')))} IST</li>
+        </ul>
+        <p>If you would like to talk about it, please contact our operations team via WhatsApp or call.</p>
+        <p>Best regards,<br>Little Care Team</p>
+      </div>`;
+  return { subject: 'Reschedule Request Declined', html };
+}
+
+module.exports = { handleRescheduleRequest, declinedMail, approveAssessmentRescheduleRequest, parseRequestMessage, parseTime };

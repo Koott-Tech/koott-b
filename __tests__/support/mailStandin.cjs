@@ -3,7 +3,7 @@
  * email, and notes what it was given. Its certificates are made here at run time, by a test authority.
  *
  *   authority()                               { cert, certificate({ name, days, self }) }
- *   mailServer({ tls, encryption, secure, at }) → { port, got, close() }
+ *   mailServer({ tls, encryption, secure, at }) → { port, got, connections(), close() }
  *       encryption  false: it offers none; secure: encrypted from the first byte (port 465)
  *       at          where it goes wrong: { login: '535 no', rcpt: '550 no', beforeData, midData,
  *                   afterData: 'close' | 'silent' | '<answer>' }; may be changed while it runs
@@ -127,11 +127,12 @@ function mailServer({ tls: files = null, encryption = true, secure = false, at =
     say('220 standin');
   };
   const server = secure && encryption ? tls.createServer({ ...files }, (s) => talk(s, true)) : net.createServer((s) => talk(s, false));
-  server.on('connection', (s) => { sockets.add(s); s.on('error', () => {}); s.on('close', () => sockets.delete(s)); });
+  let connections = 0;
+  server.on('connection', (s) => { connections += 1; sockets.add(s); s.on('error', () => {}); s.on('close', () => sockets.delete(s)); });
   server.on('tlsClientError', () => {});
   return new Promise((resolve) => {
     server.listen(0, '127.0.0.1', () => resolve({
-      port: server.address().port, got, at,
+      port: server.address().port, got, at, connections: () => connections,
       close: () => new Promise((r) => { sockets.forEach((s) => s.destroy()); server.close(r); }),
     }));
   });

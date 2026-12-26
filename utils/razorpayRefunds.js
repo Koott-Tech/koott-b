@@ -115,9 +115,8 @@ async function afterSettling(out, amount) {
   if (out.what === 'failed' && r.status === 'failed') await failedRefundTask(r, amount);
   if (!out.first) return;
   if (out.what === 'request' && r.session_id) {
-    const { tellClient, esc } = require('../controllers/refundsController');
-    await tellClient(r.client_id, 'Your Koott refund is on its way',
-      `<p>We have refunded ${inr(r.amount_refunded)} for your cancelled session. It usually reaches your account in 5–7 working days.</p><p>Refund reference: ${esc(r.razorpay_refund_id)}</p>`);
+    const { tellClient, CLIENT_WORDS } = require('../controllers/refundsController');
+    await tellClient(r.client_id, ...CLIENT_WORDS.onItsWay({ amount: r.amount_refunded, reference: r.razorpay_refund_id }));
   }
   if (out.what === 'extra') {
     await financeTask({

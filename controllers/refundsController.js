@@ -62,6 +62,21 @@ const inr = (n) => `₹${Number(n || 0).toLocaleString('en-IN')}`;
 
 const notTold = (why) => ({ told: false, message: `${why} Please tell the client yourself.` });
 
+/** What clients read about a refund or a request: each is [subject, body], for tellClient. */
+const CLIENT_WORDS = {
+  refused: ({ cancelled, session, note }) => ['About your Koott refund',
+    `<p>${cancelled ? 'Your session is cancelled. ' : ''}We are not refunding this ${session ? 'session' : 'payment'}.</p>${note ? `<p>${esc(note)}</p>` : ''}<p>Reply to this email or message us if you have any questions.</p>`],
+  cancelled: ({ note }) => ['Your Koott session is cancelled',
+    `<p>Your session has been cancelled as you asked. As it was within 24 hours of the session, it is not refunded.</p><p>${esc(note)}</p>`],
+  kept: ({ note }) => ['About your cancellation request',
+    `<p>We could not cancel this session, so it stays booked.</p><p>${esc(note)}</p><p>Reply to this email or message us if you have any questions.</p>`],
+  byHand: ({ amount, session }) => ['Your Koott refund',
+    `<p>We have refunded ${inr(amount)}${session ? ' for your cancelled session' : ' of your payment'}.</p><p>Reply to this email or message us if you have any questions.</p>`],
+  onItsWay: ({ amount, reference }) => ['Your Koott refund is on its way',
+    `<p>We have refunded ${inr(amount)} for your cancelled session. It usually reaches your account in 5–7 working days.</p><p>Refund reference: ${esc(reference)}</p>`],
+};
+const clientMail = (firstName, subject, body) => ({ subject, html: `<p>Hi ${esc(firstName || '')},</p>${body}<p>— Team Koott</p>` });
+
 /** An email to the client about their refund / request (never demo addresses). Answers { told, message }, for staff. */
 async function tellClient(clientId, subject, body) {
   try {
@@ -71,7 +86,7 @@ async function tellClient(clientId, subject, body) {
     if (error) throw error;
     const to = c?.email || (Array.isArray(c?.user) ? c.user[0]?.email : c?.user?.email);
     if (!to || /\.invalid$/i.test(to)) return notTold('We have no email address of this client.');
-    const sent = await require('../utils/emailService').sendEmail({ to, subject, html: `<p>Hi ${esc(c?.first_name || '')},</p>${body}<p>— Team Koott</p>`, about: { kind: 'Refund email to the client', id: clientId } });
+    const sent = await require('../utils/emailService').sendEmail({ to, ...clientMail(c?.first_name, subject, body), about: { kind: 'Refund email to the client', id: clientId } });
     return sent?.messageId === 'emails-off' ? notTold('Emails are switched off here.') : { told: true };
   } catch (e) {
     console.warn('refunds: client email not sent:', e.message);
@@ -99,8 +114,7 @@ async function tellRefused(r, note) {
   if (session && !cancelled && !['refund_request', 'no_show', 'noshow', 'on_hold'].includes(session.status)) {
     return notTold('The session is booked again or has taken place, so no email was sent.');
   }
-  return tellClient(r.client_id, 'About your Koott refund',
-    `<p>${cancelled ? 'Your session is cancelled. ' : ''}We are not refunding this ${session ? 'session' : 'payment'}.</p>${note ? `<p>${esc(note)}</p>` : ''}<p>Reply to this email or message us if you have any questions.</p>`);
+  return tellClient(r.client_id, ...CLIENT_WORDS.refused({ cancelled, session, note }));
 }
 
 async function count(req, res) {
@@ -420,8 +434,7 @@ async function cancelOnly(req, res) {
     if (error) return handle(res, error, 'update the request');
     if (!data || !data.length) return fail(res, 409, 'This request was already handled.');
     await failedRefundsDone(r);
-    const client = await tellClient(r.client_id, 'Your Koott session is cancelled',
-      `<p>Your session has been cancelled as you asked. As it was within 24 hours of the session, it is not refunded.</p><p>${esc(note)}</p>`);
+    const client = await tellClient(r.client_id, ...CLIENT_WORDS.cancelled({ note }));
     return ok(res, { request: data[0], client });
   } catch (e) {
     return handle(res, e, 'update the request');
@@ -444,8 +457,7 @@ async function reject(req, res) {
     if (!data || !data.length) return fail(res, 409, 'This request was already handled.');
     await failedRefundsDone(r);
     const client = keep
-      ? await tellClient(r.client_id, 'About your cancellation request',
-        `<p>We could not cancel this session, so it stays booked.</p><p>${esc(note)}</p><p>Reply to this email or message us if you have any questions.</p>`)
+      ? await tellClient(r.client_id, ...CLIENT_WORDS.kept({ note }))
       : await tellRefused(r, req.body?.noteForClient === true ? note : '');
     return ok(res, { request: data[0], client });
   } catch (e) {
@@ -498,8 +510,7 @@ async function manual(req, res) {
         .eq('auto_key', `refund:${r.session_id}`).not('status', 'in', '(done,cancelled)').then(() => {}, () => {});
     }
     // How it was refunded is a note for the team; the client reads the amount.
-    const client = await tellClient(r.client_id, 'Your Koott refund',
-      `<p>We have refunded ${inr(amount)}${r.session_id ? ' for your cancelled session' : ' of your payment'}.</p><p>Reply to this email or message us if you have any questions.</p>`);
+    const client = await tellClient(r.client_id, ...CLIENT_WORDS.byHand({ amount, session: r.session_id }));
     return ok(res, { request: claim.request, client });
   } catch (e) {
     return handle(res, e, 'update the request');
@@ -614,4 +625,4 @@ async function packageSentBack(paid) {
   return true;
 }
 
-module.exports = { count, list, refund, cancelOnly, reject, manual, check, refundWebhook, packageSentBack, executeRefund, tellClient, esc, clientRef };
+module.exports = { count, list, refund, cancelOnly, reject, manual, check, refundWebhook, packageSentBack, executeRefund, tellClient, clientMail, CLIENT_WORDS, clientRef };

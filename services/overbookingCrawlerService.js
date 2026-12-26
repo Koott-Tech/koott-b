@@ -106,6 +106,13 @@ class OverbookingCrawlerService {
     return { pMap, cMap };
   }
 
+  buildEmail(clashes, pMap, cMap, scanned) {
+    return {
+      subject: `🚨 Overbooking Alert: ${clashes.length} double-booked slot(s)`,
+      html: this.buildEmailHtml(clashes, pMap, cMap, scanned),
+    };
+  }
+
   buildEmailHtml(clashes, pMap, cMap, scanned) {
     const fmtPsych = (id) => {
       const p = pMap.get(id);
@@ -174,14 +181,12 @@ class OverbookingCrawlerService {
       }
       console.log(`🚨 [OverbookingCrawler] Found ${clashes.length} overbooked slot(s). Emailing ${ALERT_EMAIL}...`);
       const { pMap, cMap } = await this.hydrate(clashes);
-      const html = this.buildEmailHtml(clashes, pMap, cMap, scanned);
 
       try {
         await emailService.sendCustomEmail({
           to: ALERT_EMAIL,
           about: { kind: 'Overbooking alert to staff' },
-          subject: `🚨 Overbooking Alert: ${clashes.length} double-booked slot(s)`,
-          html,
+          ...this.buildEmail(clashes, pMap, cMap, scanned),
         });
         console.log(`✅ [OverbookingCrawler] Alert email sent to ${ALERT_EMAIL}`);
       } catch (mailErr) {

@@ -1,0 +1,9 @@
+{
+  "story": "Every kind of email can be looked at before the switch (guide, page 1.22)",
+  "why": "scripts/make-emails.js makes each kind of email with made-up people and shows them on one page, with what sends each. It sends nothing. The texts of some emails moved into functions of their own in the same files, so that the page shows what is really sent; no word of them changed.",
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "before": [
+    "Look at every email: node scripts/make-emails.js > emails.html"
+  ]
+}

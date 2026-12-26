@@ -2260,21 +2260,7 @@ const handlePaymentSuccess = async (req, res) => {
         await emailService.sendEmail({
           to: PAYMENT_ALERT_EMAIL,
           about: { kind: 'Booking failed after payment, to staff', id: paymentRecord.id },
-          subject: '🚨 Booking Failed After Payment - Action Required',
-          html: `
-            <h2>Booking Failed After Payment</h2>
-            <p><strong>Error:</strong> Failed to create session after payment</p>
-            <p><strong>Payment Order ID:</strong> ${escapeHtml(razorpay_order_id)}</p>
-            <p><strong>Payment ID:</strong> ${escapeHtml(razorpay_payment_id)}</p>
-            <p><strong>Client ID:</strong> ${escapeHtml(clientId)}</p>
-            <p><strong>Psychologist ID:</strong> ${escapeHtml(actualPsychologistId)}</p>
-            <p><strong>Scheduled Date:</strong> ${escapeHtml(actualScheduledDate)}</p>
-            <p><strong>Scheduled Time:</strong> ${escapeHtml(actualScheduledTime)}</p>
-            <p><strong>Error Details:</strong> ${escapeHtml(JSON.stringify(sessionError, null, 2))}</p>
-            <p><strong>Payment Record:</strong> ${escapeHtml(JSON.stringify(paymentRecord, null, 2))}</p>
-            <p><em>Please investigate and manually create the session if needed.</em></p>
-            <p><em>This error has been logged to Google Drive user interaction logs.</em></p>
-          `
+          ...bookingFailedMail({ razorpay_order_id, razorpay_payment_id, clientId, actualPsychologistId, actualScheduledDate, actualScheduledTime, sessionError, paymentRecord })
         });
         console.log('✅ Error notification email sent to admin');
       } catch (emailErr) {
@@ -2449,19 +2435,7 @@ const handlePaymentSuccess = async (req, res) => {
       await emailService.sendEmail({
         to: PAYMENT_ALERT_EMAIL,
         about: { kind: 'Booking failed after payment, to staff', id: razorpay_order_id },
-        subject: '🚨 Booking Failed After Payment - Action Required',
-        html: `
-          <h2>Booking Failed After Payment</h2>
-          <p><strong>Error:</strong> ${escapeHtml(error.message || 'Unknown error occurred')}</p>
-          <p><strong>Error Name:</strong> ${escapeHtml(error.name || 'N/A')}</p>
-          <p><strong>Payment Order ID:</strong> ${escapeHtml(razorpay_order_id)}</p>
-          <p><strong>Payment ID:</strong> ${escapeHtml(razorpay_payment_id)}</p>
-          <p><strong>Error Stack:</strong></p>
-          <pre>${escapeHtml(error.stack || JSON.stringify(error, null, 2))}</pre>
-          <p><strong>Request Body:</strong></p>
-          <pre>${escapeHtml(JSON.stringify(req.body, null, 2))}</pre>
-          <p><em>Please investigate and manually create the session if needed.</em></p>
-        `
+        ...paymentStoppedMail({ error, razorpay_order_id, razorpay_payment_id, body: req.body })
       });
       console.log('✅ Error notification email sent to admin');
     } catch (emailErr) {
@@ -2600,21 +2574,7 @@ const handlePaymentFailure = async (req, res) => {
         await emailService.sendEmail({
           to: PAYMENT_ALERT_EMAIL,
           about: { kind: 'Payment risk alert to staff', id: razorpay_order_id },
-          subject: '⚠️ Payment Risk Check Failed - Review Required',
-          html: `
-            <h2>Payment Risk Check Failed</h2>
-            <p><strong>Order ID:</strong> ${escapeHtml(razorpay_order_id)}</p>
-            <p><strong>Payment ID:</strong> ${escapeHtml(error?.metadata?.payment_id || 'N/A')}</p>
-            <p><strong>Error Code:</strong> ${escapeHtml(error?.code || 'N/A')}</p>
-            <p><strong>Error Description:</strong> ${escapeHtml(error?.description || 'N/A')}</p>
-            <p><strong>Error Reason:</strong> ${escapeHtml(error?.reason || 'N/A')}</p>
-            <p><strong>Error Step:</strong> ${escapeHtml(error?.step || 'N/A')}</p>
-            <p><strong>Client ID:</strong> ${escapeHtml(paymentRecord.client_id || 'N/A')}</p>
-            <p><strong>Amount:</strong> ₹${escapeHtml(paymentRecord.amount || 'N/A')}</p>
-            <p><em>This payment was declined by Razorpay's risk check system. Please review if this is a legitimate transaction.</em></p>
-            <p><strong>Full Error Details:</strong></p>
-            <pre>${escapeHtml(JSON.stringify(params, null, 2))}</pre>
-          `
+          ...riskCheckMail({ razorpay_order_id, error, paymentRecord, params })
         });
         console.log('✅ Risk check failure notification sent to admin');
       } catch (emailErr) {
@@ -2978,7 +2938,59 @@ const createCashPayment = async (req, res) => {
   }
 };
 
+// The emails to staff about a payment, by themselves: scripts/make-emails.js shows each with made-up values.
+const bookingFailedMail = ({ razorpay_order_id, razorpay_payment_id, clientId, actualPsychologistId, actualScheduledDate, actualScheduledTime, sessionError, paymentRecord }) => ({
+  subject: '🚨 Booking Failed After Payment - Action Required',
+  html: `
+            <h2>Booking Failed After Payment</h2>
+            <p><strong>Error:</strong> Failed to create session after payment</p>
+            <p><strong>Payment Order ID:</strong> ${escapeHtml(razorpay_order_id)}</p>
+            <p><strong>Payment ID:</strong> ${escapeHtml(razorpay_payment_id)}</p>
+            <p><strong>Client ID:</strong> ${escapeHtml(clientId)}</p>
+            <p><strong>Psychologist ID:</strong> ${escapeHtml(actualPsychologistId)}</p>
+            <p><strong>Scheduled Date:</strong> ${escapeHtml(actualScheduledDate)}</p>
+            <p><strong>Scheduled Time:</strong> ${escapeHtml(actualScheduledTime)}</p>
+            <p><strong>Error Details:</strong> ${escapeHtml(JSON.stringify(sessionError, null, 2))}</p>
+            <p><strong>Payment Record:</strong> ${escapeHtml(JSON.stringify(paymentRecord, null, 2))}</p>
+            <p><em>Please investigate and manually create the session if needed.</em></p>
+            <p><em>This error has been logged to Google Drive user interaction logs.</em></p>
+          `,
+});
+const paymentStoppedMail = ({ error, razorpay_order_id, razorpay_payment_id, body }) => ({
+  subject: '🚨 Booking Failed After Payment - Action Required',
+  html: `
+          <h2>Booking Failed After Payment</h2>
+          <p><strong>Error:</strong> ${escapeHtml(error.message || 'Unknown error occurred')}</p>
+          <p><strong>Error Name:</strong> ${escapeHtml(error.name || 'N/A')}</p>
+          <p><strong>Payment Order ID:</strong> ${escapeHtml(razorpay_order_id)}</p>
+          <p><strong>Payment ID:</strong> ${escapeHtml(razorpay_payment_id)}</p>
+          <p><strong>Error Stack:</strong></p>
+          <pre>${escapeHtml(error.stack || JSON.stringify(error, null, 2))}</pre>
+          <p><strong>Request Body:</strong></p>
+          <pre>${escapeHtml(JSON.stringify(body, null, 2))}</pre>
+          <p><em>Please investigate and manually create the session if needed.</em></p>
+        `,
+});
+const riskCheckMail = ({ razorpay_order_id, error, paymentRecord, params }) => ({
+  subject: '⚠️ Payment Risk Check Failed - Review Required',
+  html: `
+            <h2>Payment Risk Check Failed</h2>
+            <p><strong>Order ID:</strong> ${escapeHtml(razorpay_order_id)}</p>
+            <p><strong>Payment ID:</strong> ${escapeHtml(error?.metadata?.payment_id || 'N/A')}</p>
+            <p><strong>Error Code:</strong> ${escapeHtml(error?.code || 'N/A')}</p>
+            <p><strong>Error Description:</strong> ${escapeHtml(error?.description || 'N/A')}</p>
+            <p><strong>Error Reason:</strong> ${escapeHtml(error?.reason || 'N/A')}</p>
+            <p><strong>Error Step:</strong> ${escapeHtml(error?.step || 'N/A')}</p>
+            <p><strong>Client ID:</strong> ${escapeHtml(paymentRecord.client_id || 'N/A')}</p>
+            <p><strong>Amount:</strong> ₹${escapeHtml(paymentRecord.amount || 'N/A')}</p>
+            <p><em>This payment was declined by Razorpay's risk check system. Please review if this is a legitimate transaction.</em></p>
+            <p><strong>Full Error Details:</strong></p>
+            <pre>${escapeHtml(JSON.stringify(params, null, 2))}</pre>
+          `,
+});
+
 module.exports = {
+  bookingFailedMail, paymentStoppedMail, riskCheckMail,
   createPaymentOrder,
   createCashPayment,
   handlePaymentSuccess,

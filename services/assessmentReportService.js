@@ -354,4 +354,4 @@ async function sendDue(recipients) {
   return { success: missed === 0, sent, missed };
 }
 
-module.exports = { saveSubmission, sendWaitingReports, reportSetup, waitAfter, LEASE_MS, BATCH, WITHOUT_WORKSHEETS_FROM };
+module.exports = { compose, COMPOSE, saveSubmission, sendWaitingReports, reportSetup, waitAfter, LEASE_MS, BATCH, WITHOUT_WORKSHEETS_FROM };

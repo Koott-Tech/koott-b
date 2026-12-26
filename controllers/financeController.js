@@ -1178,6 +1178,35 @@ const upsertSalaryEmployee = async (req, res) => {
   }
 };
 
+const receiptMail = ({ receiptLabel, safeReceiptNo, safeRecipientName, message }) => ({
+  subject: `Koott ${receiptLabel} - ${safeReceiptNo}`,
+  text: [
+    `Dear ${safeRecipientName},`,
+    '',
+    `Please find attached your Koott ${receiptLabel.toLowerCase()} (${safeReceiptNo}).`,
+    message ? `\n${message}` : '',
+    '',
+    'Warm regards,',
+    'Team Koott',
+  ].join('\n'),
+  html: `
+        <div style="font-family: Arial, sans-serif; max-width: 620px; margin: 0 auto; color: #1f2937; line-height: 1.6;">
+          <div style="border-bottom: 3px solid #025545; padding: 18px 0;">
+            <h2 style="margin: 0; color: #025545;">Koott ${escapeHtml(receiptLabel)}</h2>
+          </div>
+          <div style="padding: 22px 0;">
+            <p>Dear <strong>${escapeHtml(safeRecipientName)}</strong>,</p>
+            <p>Please find attached your Koott ${escapeHtml(receiptLabel.toLowerCase())}.</p>
+            <p style="background: #f0fdf4; border-left: 4px solid #025545; padding: 12px 14px;">
+              <strong>Receipt No:</strong> ${escapeHtml(safeReceiptNo)}
+            </p>
+            ${message ? `<p>${escapeHtml(message).replace(/\n/g, '<br>')}</p>` : ''}
+            <p>Warm regards,<br><strong>Team Koott</strong></p>
+          </div>
+        </div>
+      `,
+});
+
 const sendReceiptEmail = async (req, res) => {
   try {
     const userRole = req.user.role;
@@ -1222,32 +1251,7 @@ const sendReceiptEmail = async (req, res) => {
     await emailService.sendCustomEmail({
       to: email,
       about: { kind: `${receiptLabel} email`, id: safeReceiptNo },
-      subject: `Koott ${receiptLabel} - ${safeReceiptNo}`,
-      text: [
-        `Dear ${safeRecipientName},`,
-        '',
-        `Please find attached your Koott ${receiptLabel.toLowerCase()} (${safeReceiptNo}).`,
-        message ? `\n${message}` : '',
-        '',
-        'Warm regards,',
-        'Team Koott',
-      ].join('\n'),
-      html: `
-        <div style="font-family: Arial, sans-serif; max-width: 620px; margin: 0 auto; color: #1f2937; line-height: 1.6;">
-          <div style="border-bottom: 3px solid #025545; padding: 18px 0;">
-            <h2 style="margin: 0; color: #025545;">Koott ${escapeHtml(receiptLabel)}</h2>
-          </div>
-          <div style="padding: 22px 0;">
-            <p>Dear <strong>${escapeHtml(safeRecipientName)}</strong>,</p>
-            <p>Please find attached your Koott ${escapeHtml(receiptLabel.toLowerCase())}.</p>
-            <p style="background: #f0fdf4; border-left: 4px solid #025545; padding: 12px 14px;">
-              <strong>Receipt No:</strong> ${escapeHtml(safeReceiptNo)}
-            </p>
-            ${message ? `<p>${escapeHtml(message).replace(/\n/g, '<br>')}</p>` : ''}
-            <p>Warm regards,<br><strong>Team Koott</strong></p>
-          </div>
-        </div>
-      `,
+      ...receiptMail({ receiptLabel, safeReceiptNo, safeRecipientName, message }),
       attachments: [{
         filename: attachmentName,
         content: pdfBuffer,
@@ -3958,6 +3962,7 @@ const getFreeAssessments = async (req, res) => {
 };
 
 module.exports = {
+  receiptMail,
   getDashboard,
   getSessions,
   getDoctorBookings,

@@ -230,11 +230,15 @@ async function emailPeople(people, task, message) {
   const emails = [...(u.data || []), ...(p.data || [])].map((r) => r.email).filter((e) => e && !/\.invalid$/i.test(e));
   await Promise.all(emails.map((to) => emailService.sendEmail({
     to,
-    subject: `Koott task: ${String(task.title).replace(/[\r\n]+/g, ' ').slice(0, 150)}`,
-    html: emailHtml(task, message),
+    ...taskMail(task, message),
     about: { kind: 'Task email', id: task.id },
   }).catch(() => {})));
 }
+
+const taskMail = (task, message) => ({
+  subject: `Koott task: ${String(task.title).replace(/[\r\n]+/g, ' ').slice(0, 150)}`,
+  html: emailHtml(task, message),
+});
 
 /** The task email body. Titles come from staff and from public forms: always escaped. */
 function emailHtml(task, message) {
@@ -725,7 +729,7 @@ module.exports = {
   listTasks, getTask, createTaskHandler, updateTask, claimTask, addComment, assignable, workload,
   reportProblem, listNotifications, markNotificationsRead,
   createTask, notify, notifyMany, TEMPLATES, STATUSES, PRIORITIES, isUuid,
-  _emailHtml: emailHtml, _safeLinkUrl: safeLinkUrl,
+  taskMail, _emailHtml: emailHtml, _safeLinkUrl: safeLinkUrl,
 };
 
 /* ------------------------------------------------------------ attachments */

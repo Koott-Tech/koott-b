@@ -87,6 +87,9 @@ function closedDayMessage({ firstName, kind, firstDay, lastDay = firstDay, sever
   };
 }
 
+/** The message as an email: the text has the link as well. */
+const closedDayMail = (message) => ({ subject: message.title, text: `${message.text}\n\n${message.link}`, html: message.html });
+
 function closedDaysTask({ name, days, sessions }) {
   const about = sessions.length === 1 ? 'A session is' : `${sessions.length} sessions are`;
   const one = days.length === 1 && days[0].first === days[0].last;
@@ -100,4 +103,4 @@ function closedDaysTask({ name, days, sessions }) {
   };
 }
 
-module.exports = { closedDayMessage, closedDaysTask };
+module.exports = { closedDayMessage, closedDayMail, closedDaysTask };

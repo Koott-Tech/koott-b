@@ -177,12 +177,7 @@ async function sendHelp({ table, row }) {
   const { data: mine, error } = await supabaseAdmin.rpc('claim_password_help', { p_table: table, p_id: row.id, p_link: link.hash, p_expires: link.expires });
   if (error) throw error;
   if (!mine) return;
-  await sendLink(row, link.url, 'Please choose a new password - Koott', [
-    'Your Koott password has to be changed before you can sign in with it again. Your account and everything in it are as you left them.',
-    'Choose a new password here:',
-    link.url,
-    `The link works once, for ${LINK_HOURS} hours. After that, use "Forgot password" on the sign-in page.`,
-  ]);
+  await sendLink(row, link.url, 'help');
 }
 
 function newLink(site) {
@@ -194,14 +189,36 @@ function newLink(site) {
   };
 }
 
-async function sendLink(row, url, subject, text) {
+/** What an email with a link for a new password says. 'help': we ask for a new one; 'reset': they did. */
+const LINK_WORDS = {
+  help: (url) => ['Please choose a new password - Koott', [
+    'Your Koott password has to be changed before you can sign in with it again. Your account and everything in it are as you left them.',
+    'Choose a new password here:',
+    url,
+    `The link works once, for ${LINK_HOURS} hours. After that, use "Forgot password" on the sign-in page.`,
+  ]],
+  reset: (url) => ['Reset Your Password - Koott', [
+    'Somebody, hopefully you, asked for a new password for your Koott account. This time you get a link instead of a code.',
+    'Choose a new password here:',
+    url,
+    `The link works once, for ${LINK_HOURS} hours. If you did not ask for it, you can ignore this email: your password stays as it is.`,
+  ]],
+};
+function linkMail(url, why) {
+  const [subject, text] = LINK_WORDS[why](url);
   const lines = ['Hello,', ...text, 'Koott never asks for your password by email or phone. If you need help, please contact us.', 'The Koott Team'];
+  return {
+    subject,
+    text: lines.join('\n\n'),
+    html: lines.map((l) => (l === url ? `<p><a href="${url}">Choose a new password</a></p>` : `<p>${l}</p>`)).join('\n'),
+  };
+}
+
+async function sendLink(row, url, why) {
   try {
     await require('../utils/emailService').sendEmail({
       to: row.email,
-      subject,
-      text: lines.join('\n\n'),
-      html: lines.map((l) => (l === url ? `<p><a href="${url}">Choose a new password</a></p>` : `<p>${l}</p>`)).join('\n'),
+      ...linkMail(url, why),
       about: { kind: 'Link for a new password (nobody can send it again; "Forgot password" makes a new one)', id: row.id },
     });
   } catch (err) {
@@ -222,12 +239,7 @@ async function sendReset({ table, row }, site = null) {
   if (error) throw error;
   if (kind === 'code') await emailCodes.sendOTPEmail(row.email, code, 'password_reset', role);
   if (kind === 'link') {
-    await sendLink(row, link.url, 'Reset Your Password - Koott', [
-      'Somebody, hopefully you, asked for a new password for your Koott account. This time you get a link instead of a code.',
-      'Choose a new password here:',
-      link.url,
-      `The link works once, for ${LINK_HOURS} hours. If you did not ask for it, you can ignore this email: your password stays as it is.`,
-    ]);
+    await sendLink(row, link.url, 'reset');
   }
   if (!kind) logger.info({ event: 'auth.forgot-password.enough' }, 'No further reset email for this account within the hour');
 }
@@ -335,6 +347,8 @@ module.exports = {
   madeByRule,
   setPassword,
   makeLogin,
+  linkMail,
+  LINK_WORDS,
   setEmail,
   beyondReach,
   sendReset,

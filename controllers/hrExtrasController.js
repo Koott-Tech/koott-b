@@ -191,6 +191,17 @@ async function setClinicalLead(req, res) {
   }
 }
 
+function safetyMail({ from, clientRef, summary, alert }) {
+  const site = String(env.FRONTEND_URL || '').replace(/\/$/, '');
+  return {
+    subject: `URGENT safety concern from ${from}`,
+    html: `<p><strong>${escapeHtml(from)}</strong> raised an urgent safety concern${clientRef ? ` about client ${clientRef}` : ''}.</p>
+<p style="white-space:pre-wrap">${escapeHtml(summary)}</p>
+${alert.contact_now ? `<p>Reach them now: <strong>${escapeHtml(alert.contact_now)}</strong></p>` : ''}
+<p><a href="${site}/admin/safety">Open the alert</a> and acknowledge it so they know you have it.</p>`,
+  };
+}
+
 async function raiseAlert(req, res) {
   try {
     const me = personOf(req.user);
@@ -210,17 +221,12 @@ async function raiseAlert(req, res) {
     const demo = /\.invalid$/i.test(req.user.email || '');
     const to = demo ? [] : [lead?.email, lead?.backupEmail, env.PAYMENT_ALERT_EMAIL || env.COMPANY_ADMIN_EMAIL]
       .filter((e) => e && !/\.invalid$/i.test(e));
-    const site = String(env.FRONTEND_URL || '').replace(/\/$/, '');
     if (to.length) {
       const emailService = require('../utils/emailService');
       await Promise.all([...new Set(to)].map((addr) => emailService.sendEmail({
         to: addr,
         about: { kind: 'Safety alert to the clinical lead', id: alert.id },
-        subject: `URGENT safety concern from ${from}`,
-        html: `<p><strong>${escapeHtml(from)}</strong> raised an urgent safety concern${clientRef ? ` about client ${clientRef}` : ''}.</p>
-<p style="white-space:pre-wrap">${escapeHtml(summary)}</p>
-${alert.contact_now ? `<p>Reach them now: <strong>${escapeHtml(alert.contact_now)}</strong></p>` : ''}
-<p><a href="${site}/admin/safety">Open the alert</a> and acknowledge it so they know you have it.</p>`,
+        ...safetyMail({ from, clientRef, summary, alert }),
       }).catch((e) => console.error('safety alert email failed:', e.message))));
     }
     // WhatsApp to the lead too; off until a template is approved (WHATSAPP_SEND_SAFETY_ALERT)
@@ -298,5 +304,5 @@ async function updateAlert(req, res) {
 
 module.exports = {
   listDocuments, uploadDocument, openDocument, updateDocument, deleteDocument,
-  clinicalLead, setClinicalLead, raiseAlert, listAlerts, updateAlert, getSetting,
+  clinicalLead, setClinicalLead, raiseAlert, safetyMail, listAlerts, updateAlert, getSetting,
 };

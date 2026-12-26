@@ -34,6 +34,8 @@
 !scripts/list-couple-rates.js
 !scripts/list-lost-rates.js
 !scripts/healthcheck.js
+!scripts/make-emails.js
+!scripts/emails/catalogue.js
 !scripts/setListingWebhook.js
 !scripts/closeKnownPasswords.js
 !scripts/check-upload-limits.js

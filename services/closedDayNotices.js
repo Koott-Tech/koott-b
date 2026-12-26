@@ -38,7 +38,7 @@ const { teamByName } = require('../utils/people');
 const { isAssessmentAccount } = require('../utils/shownOnSite');
 const { todayIst, addDaysYmd, istParts, istWallTime } = require('../utils/istDate');
 const { bookedAndBlocked, hourOf, isBlocked } = require('../utils/dayHours');
-const { closedDayMessage, closedDaysTask } = require('../utils/closedDayWords');
+const { closedDayMessage, closedDayMail, closedDaysTask } = require('../utils/closedDayWords');
 
 const DAYS = 'calendar_closed_days';
 const NOTICES = 'calendar_closed_notices';
@@ -264,7 +264,7 @@ async function forTherapist(therapist, told, run) {
       if (!(await change(row.id, me, { sending_at: at, failed_at: null }, { unsent: true }))) return;
       try {
         await require('../utils/emailService').sendCustomEmail({
-          to: therapist.email, subject: mail.title, text: `${mail.text}\n\n${mail.link}`, html: mail.html, about: { kind: 'Closed day message', id: row.id },
+          to: therapist.email, ...closedDayMail(mail), about: { kind: 'Closed day message', id: row.id },
         });
       } catch (err) {
         const again = err?.notSent === true;
