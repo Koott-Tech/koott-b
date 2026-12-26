@@ -32,9 +32,9 @@ const type = async (s, amount, wallet) => good(await put(`/api/finance/sessions/
 const tasks = () => fake.rows('tasks').filter((t) => String(t.auto_key).startsWith('no_share:'));
 const task = () => { expect(tasks()).toHaveLength(1); return tasks()[0]; };
 const daily = () => run(FINANCE_TEAM);
-/** A package of 7 of ₹7,000: the size has no rate, single sessions have one. The first two are held. */
+/** A package of 7 of ₹7,000: only Koott's part is entered, so the follow-up without a price gets ₹0. The first two are held. */
 const sevens = async (more = {}) => {
-  await rates({ commission_amounts: { individual: 400 }, doctor_commission_first_session: 600, doctor_commission_followup: 600 });
+  await rates({ commission_amounts: { individual: 400, package: 700 }, doctor_commission_first_session: 600, doctor_commission_followup: 600 });
   const first = await sell('package_7', day(-3), more);
   const second = await next(first, day(-2));
   await held(first, second);
@@ -66,7 +66,7 @@ describe('which sessions', () => {
 
   it('a package with a plan', async () => {
     fake.table('packages').push({ id: id(1), psychologist_id: IDS.therapist, package_type: 'package_3', name: 'Three', session_count: 3, price: 3000, is_active: true });
-    await rates({ commission_amounts: { individual: 400 }, doctor_commission_followup: 600 });
+    await rates({ commission_amounts: { individual: 400, package: 300 }, doctor_commission_followup: 600 });
     const first = await sell('package_3', day(-3), { package_id: id(1), amount: 3000 });
     const second = await next(first, day(-2));
     await held(first, second);
@@ -85,11 +85,12 @@ describe('which sessions', () => {
     expect(task().title).toMatch(/^2 sessions/);
   });
 
-  it('a therapist without any rates: single sessions too', async () => {
+  it('not: neither a rate nor Koott\'s part, that payout waits and is told of elsewhere (payoutsWithoutARate)', async () => {
     const s = await sell('individual', day(-2), { amount: 1000 });
     await held(s);
     await daily();
-    expect(task().title).toBe('1 session held without a share, no rate for a single session');
+    expect(tasks()).toEqual([]);
+    expect(await require('../services/shareMissingTasks').missing({ waiting: true })).toMatchObject([{ id: s, what: 'a single session' }]);
   });
 
   it('a couple session whose completion wrote all of it to Koott: also after the rate was added, until the share is set', async () => {
@@ -118,7 +119,9 @@ describe('which sessions', () => {
 
   it('not: ₹0 that finance typed, also when ₹0 is what the page showed: it is saved, and nothing is due or paid', async () => {
     const [, second] = await sevens();
-    const single = await sell('individual', day(-2), { amount: 1000, psychologist_id: T2, scheduled_time: '15:00' }); // no rates at all
+    const T2_SHEET = { id: id(61), psychologist_id: T2, is_active: true, effective_from: day(-90), commission_amounts: { individual: 1000 } };
+    fake.table('doctor_commissions').push(T2_SHEET);
+    const single = await sell('individual', day(-2), { amount: 1000, psychologist_id: T2, scheduled_time: '15:00' }); // all of it is Koott's part
     await held(single);
     await daily();
     expect(tasks().map((t) => t.status)).toEqual(['todo', 'todo']);
@@ -186,6 +189,7 @@ describe('the task', () => {
     like(31, { scheduled_date: '2026-02-01', scheduled_time: '00:30:00' }); // still 31 January in UTC
     like(32, { scheduled_date: '2026-02-28' });
     like(33, { scheduled_date: '2026-02-28', psychologist_id: T2 });
+    fake.table('doctor_commissions').push({ id: id(62), psychologist_id: T2, is_active: true, effective_from: '2026-01-01', commission_amounts: { package: 700 } });
     expect(await daily()).toBe(3);
     expect(tasks().map((t) => [t.auto_key, parseInt(t.title, 10)]).sort()).toEqual([
       [`no_share:${IDS.therapist}:2026-01`, 1], [`no_share:${IDS.therapist}:2026-02`, 2], [`no_share:${T2}:2026-02`, 1]].sort());

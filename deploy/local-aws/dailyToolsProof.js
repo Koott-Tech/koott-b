@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Proves on a real Postgres what 0071 and services/staffBookings.js promise (story 5.3, criteria 2 to 4
- * and 7 to 12) and what 0079 promises (Book next without a plan) and services/shareMissingTasks.js (sessions without a share), with two programs at the same moment and a program killed at every write:
+ * and 7 to 12) and what 0079 promises (Book next without a plan), services/shareMissingTasks.js (sessions without a share) and services/payoutsWithoutARate.js (payouts that wait for a rate), with two programs at the same moment and a program killed at every write:
  *
  *   node deploy/local-aws/dailyToolsProof.js            plain Postgres, about three minutes
  *   node deploy/local-aws/dailyToolsProof.js supabase   the same on Supabase's image
@@ -89,6 +89,7 @@ function child() {
     gather: async ({ date }) => { const r = await at('services/dailyBookingReport').gather(date); return { body: { today: r.today.groups.flatMap((g) => g.slots.map((s) => s.id)), past: r.past.groups.flatMap((g) => g.slots.map((s) => s.id)) } }; },
     lostWork: async () => ({ body: await at('services/staffBookings').finishLostWork() }),
     shareTasks: async () => ({ body: await at('services/shareMissingTasks').run(await at('utils/people').teamByName('Finance')) }),
+    tellFinance: async () => ({ body: await at('services/payoutsWithoutARate').tellFinance() }),
     repair: async ({ id }) => ({ body: await at('services/sessionMeetRepairService').regenerateSessionMeet(id) }),
   };
   process.on('message', async (m) => {
@@ -326,10 +327,13 @@ async function prove(which, before = null) {
     {
       const tasksOf = async (t) => q("select * from tasks where auto_key like 'no_share:' || $1 || ':%' order by auto_key", [t]);
       const counted = (rows) => rows.reduce((n, r) => n + (r.status === 'todo' ? parseInt(r.title, 10) : 0), 0);
+      // Koott's part is above the price and there is no rate: ₹0, and it does not wait (story 5.8).
+      const allKootts = (t) => insert('doctor_commissions', { psychologist_id: t, commission_amounts: JSON.stringify({ individual: 400, package: 90000 }), effective_from: istDay(-90), created_at: istDay(-90) });
       const bad = [];
       let last;
       for (let i = 0; i < ROUNDS; i += 1) {
         const t = await therapist();
+        await allKootts(t);
         const sold = await one.run(...form('record-only-package', t, uuid()));
         const [a, b] = await both('tasks', ['shareTasks'], ['shareTasks'], i);
         const rows = await tasksOf(t);
@@ -338,7 +342,7 @@ async function prove(which, before = null) {
         if (sold.status !== 200 || [a, b].some((r) => r.status === 0) || events !== rows.length || counted(rows) !== 3 || !ids.every((id) => rows.some((r) => r.details.includes(id)))) bad.push({ sold: sold.body, a, b, rows });
         last = { t, ids };
       }
-      say(!bad.length, `a package of 3 sold and held without a rate, the job twice at the same moment, ${ROUNDS} rounds: its sessions are in one task a month, made once`, bad[0]);
+      say(!bad.length, `a package of 3 sold and held with only Koott's part entered, the job twice at the same moment, ${ROUNDS} rounds: its sessions are in one task a month, made once`, bad[0]);
       const typed = await one.run('commission', { user: finance, method: 'PUT', params: { sessionId: last.ids[0] }, body: { session_amount: 900, commission_amount: 900, doctor_wallet: 0 } });
       await one.run('shareTasks');
       const after = await tasksOf(last.t);
@@ -348,12 +352,56 @@ async function prove(which, before = null) {
       const closed = await tasksOf(last.t);
       say(closed.length > 0 && closed.every((r) => r.status === 'done' && r.completed_at), 'the rate is added: its tasks close by themselves', closed);
       const many = await therapist();
+      await allKootts(many);
       await q(`insert into sessions (client_id, psychologist_id, session_type, session_count, price, status, scheduled_date, scheduled_time)
         select $1, $2, 'package', 3, 0, 'completed', $3::date + (i % 50), make_time((i / 50) % 24, 0, 0) from generate_series(0, 1149) i`, [clientId, many, istDay(-55)]);
       const ran = await two.run('shareTasks');
       const rows = await tasksOf(many);
       say(ran.status !== 0 && counted(rows) === 1150 && rows.every((r) => r.details.length < 10000), '1,150 such sessions: every one is counted', [ran, rows.map((r) => r.title)]);
       await q("delete from sessions where psychologist_id = $1", [many]);
+    }
+
+    // ── payouts that wait for a rate (story 5.8) ──
+    {
+      const team = (await q("select id from teams where name = 'Finance'"))[0].id;
+      const [inTeam, notInTeam] = [uuid(), uuid()];
+      await insert('users', { id: inTeam, email: 'money@example.test', password_hash: 'x', role: 'finance' });
+      await insert('users', { id: notInTeam, email: 'head@example.test', password_hash: 'x', role: 'admin' });
+      await insert('team_members', { team_id: team, person_type: 'user', person_id: inTeam });
+      // The therapists of the parts above have no rates either: Koott's part is entered for them, so that only this part's wait.
+      await q("insert into doctor_commissions (psychologist_id, commission_amounts) select id, '{\"individual\": 0, \"package\": 0}' from psychologists");
+      const rowsOf = async (t) => q("select n.recipient_id, n.dedupe_key, k.title, k.status from tasks k left join task_notifications n on n.task_id = k.id where k.auto_key = 'no_rate:' || $1", [t]);
+      const mails = () => told.filter((x) => x.what === 'email sendEmail').length;
+      const bad = [];
+      let last;
+      for (let i = 0; i < ROUNDS; i += 1) {
+        const t = await therapist();
+        await one.run(...form('record-only-package', t, uuid()));
+        await settled();
+        const start = mails();
+        const [a, b] = await both('tasks', ['tellFinance'], ['tellFinance'], i);
+        await settled();
+        const first = await rowsOf(t);
+        // The next day: as if today's notices were yesterday's. Both again, held at the notices.
+        await q("update task_notifications n set dedupe_key = n.dedupe_key || ':before' from tasks k where k.id = n.task_id and k.auto_key = 'no_rate:' || $1", [t]);
+        await q("update tasks set created_at = created_at - interval '1 day' where auto_key = 'no_rate:' || $1", [t]);
+        const [c, d] = await both('task_notifications', ['tellFinance'], ['tellFinance'], i);
+        await settled();
+        const second = (await rowsOf(t)).filter((r) => !r.dedupe_key.endsWith(':before'));
+        const once = (list) => [inTeam, notInTeam].every((p) => list.filter((r) => r.recipient_id === p).length === 1) && new Set(list.map((r) => r.recipient_id)).size === list.length;
+        const sent = mails() - start;
+        // Two addresses can be written to, twice: today and the next day.
+        if (![a, b, c, d].every((r) => r.body?.success) || !once(first) || !once(second) || sent !== 4 || !/: 3 payouts wait, no rate entered$/.test(first[0]?.title)) bad.push({ a, b, c, d, first, second, sent });
+        last = t;
+        await one.run('tellFinance');
+        await settled();
+        if (mails() - start !== 4) bad.push({ again: mails() - start });
+        if (i < ROUNDS - 1) await q("delete from sessions where psychologist_id = $1", [t]);
+      }
+      say(!bad.length, `payouts that wait for a rate, the job twice at the same moment on the first day and on the next, ${ROUNDS} rounds: one task, each person told once a day`, bad[0]);
+      await insert('doctor_commissions', { psychologist_id: last, commission_amounts: JSON.stringify({ package: 0 }), doctor_commission_packages: JSON.stringify({ package_3_first_session: 1800, package_3_followup: 1800 }) });
+      await Promise.all([one.run('tellFinance'), two.run('tellFinance')]);
+      say((await rowsOf(last)).every((r) => r.status === 'done'), 'the rate is entered: its task closes by itself', await rowsOf(last));
     }
 
     // ── criterion 9: a new client with their record ──

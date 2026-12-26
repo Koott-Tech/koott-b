@@ -20,6 +20,7 @@ const EXPECTED = [
   'whatsapp-record', // story 7.1
   'client-erasure', // story 5.8
   'closed-day-notices', // parallel AWS story 5.12
+  'payouts-without-a-rate', // story 5.8
 ];
 
 describe('the registry', () => {
@@ -62,6 +63,7 @@ describe('the registry', () => {
     const switches = Object.fromEntries(JOBS.filter((j) => j.switch).map((j) => [j.name, j.switch]));
     expect(switches).toEqual({
       'auto-tasks': 'AUTO_TASKS',
+      'payouts-without-a-rate': 'AUTO_TASKS',
       'booking-sweeper': 'BOOKING_SWEEPER',
       'analytics-outbox': 'ANALYTICS_OUTBOX_ENABLED',
       'analytics-purge': 'ANALYTICS_OUTBOX_ENABLED',

@@ -2,9 +2,13 @@
  * Held sessions whose therapist has no share because the rate sheet has no rate for them (story 5.3's
  * follow-up): the payout pages show ₹0 and "not due", so nobody would see that somebody goes unpaid.
  *
- *   missing({ since })   those sessions, by today's rows: [{ id, psychologist_id, month, what }]
- *   missingOf(rows)      the same among these session rows (services/clientErasure.js asks it for one client)
+ *   missing({ since, waiting })   those sessions, by today's rows: [{ id, psychologist_id, month, what }]
+ *   missingOf(rows, { waiting })   the same among these session rows. waiting: also those whose payout waits
+ *                        for a rate (services/clientErasure.js asks it so for one client)
  *   run(finance)         one task for Finance per therapist and month, part of the automatic tasks
+ *
+ * Not here: a session for which neither the therapist's rate nor Koott's part is entered. Its payout waits,
+ * and services/payoutsWithoutARate.js tells Finance and Admin once per therapist.
  *
  * Counted: work the payout pages pay for (completed, and a no-show), that was paid for and not given
  * back. The calculation itself says whether a rate was found (utils/sessionCommission.js). Nothing is
@@ -34,12 +38,12 @@ const whatOf = (s) => {
   return couple ? 'a couple session' : 'a single session';
 };
 
-async function missingOf(rows) {
+async function missingOf(rows, { waiting = false } = {}) {
   const held = rows.filter((s) => s.psychologist_id && s.session_type !== 'free_assessment' && isPayable(s));
   const history = await loadHistory(held);
   const open = held.filter((s) => !isPaidCommission(history.get(s.id)) && !isManualCommission(history.get(s.id)));
   const money = await loadSessionMoney(open);
-  const found = open.filter((s) => money.noRate(s));
+  const found = open.filter((s) => money.noRate(s) && (waiting || !money.waits(s)));
   const { isNoShowFee } = require('../utils/refunds');
   // A follow-up has no price and no payment of its own: those of its package count, also when the
   // session they stand on was cancelled.
@@ -61,12 +65,12 @@ async function missingOf(rows) {
     .map((s) => ({ id: s.id, psychologist_id: s.psychologist_id, month: String(s.scheduled_date).slice(0, 7), what: whatOf(s) }));
 }
 
-async function missing({ since = null } = {}) {
+async function missing({ since = null, waiting = false } = {}) {
   const query = () => {
     const q = supabaseAdmin.from('sessions').select(COLUMNS).in('status', PAYABLE_STATUSES).or(NOT_ASSESSMENT);
     return (since ? q.gte('scheduled_date', since) : q).order('id');
   };
-  return missingOf(await fetchAll(query));
+  return missingOf(await fetchAll(query), { waiting });
 }
 
 /** Once more, as the rows are now: a share can have been typed, or a rate set, while the rest was read. */
@@ -153,4 +157,4 @@ async function run(finance) {
   return made;
 }
 
-module.exports = { run, missing, missingOf };
+module.exports = { run, missing, missingOf, whatOf };

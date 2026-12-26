@@ -20,6 +20,7 @@ jest.mock('../services/sessionCreationService', () => ({ sweepUnfinishedBookings
 jest.mock('../services/staffBookings', () => ({ finishLostWork: jest.fn(async () => 0) }));
 jest.mock('../services/dailyBookingReport', () => ({ sendDailyBookingReport: jest.fn(), checkDailyBookingReport: jest.fn() }));
 jest.mock('../services/closedDayNotices', () => ({ sendClosedDayNotices: jest.fn() }));
+jest.mock('../services/payoutsWithoutARate', () => ({ tellFinance: jest.fn() }));
 jest.mock('../analytics/analyticsWorker', () => ({ processBatch: jest.fn(), purge: jest.fn() }));
 jest.mock('../utils/razorpayRefunds', () => ({ checkOpenRefunds: jest.fn() }));
 jest.mock('../utils/whatsapp/record', () => ({ tidyRecord: jest.fn() }));
@@ -56,6 +57,7 @@ const WIRING = {
   'therapist-sheets': ['../services/therapistSheets', 'writeWaitingSessions'],
   'client-erasure': ['../jobs/clientErasureJob', 'runClientErasure'],
   'closed-day-notices': ['../services/closedDayNotices', 'sendClosedDayNotices'],
+  'payouts-without-a-rate': ['../services/payoutsWithoutARate', 'tellFinance'],
   'whatsapp-record': ['../utils/whatsapp/record', 'tidyRecord'],
 };
 

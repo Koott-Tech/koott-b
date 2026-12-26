@@ -89,6 +89,12 @@ describe('criterion 6: the row', () => {
     expect(row(S.first).sheet_synced_at).toBeTruthy();
   });
 
+  test('no rate is entered, nor Koott\'s part: both amounts stay empty (story 5.8)', async () => {
+    fake.table('doctor_commissions').length = 0;
+    await writeSession(S.first);
+    expect(mockGoogle.rowsOf(sheetOf(ANU), '2027-02')[2].slice(25, 28)).toEqual([1500, '', '']);
+  });
+
   test('private notes are in no cell', async () => {
     await writeSession(S.first);
     expect(JSON.stringify(mockGoogle.rowsOf(sheetOf(ANU), '2027-02'))).not.toMatch(/SECRET/);

@@ -945,12 +945,14 @@ const getAllSessions = async (req, res) => {
         const commRows = await late(commRowsP);
         if (commRows?.length) {
           // Not an unpaid row that is still another therapist's (services/financeMoney.js).
-          const { rowCounts, koottShare } = require('../services/financeMoney');
+          const { rowCounts, koottShare, waitingRows } = require('../services/financeMoney');
+          const counting = new Map(paginatedSessions.flatMap((s) => commRows.filter((r) => s?.id === r.session_id && rowCounts(s, r)).slice(0, 1).map((r) => [s.id, r])));
+          const waiting = await waitingRows(paginatedSessions.filter((s) => counting.has(s?.id)), counting);
           for (const s of paginatedSessions) {
-            const c = s?.id && commRows.find((r) => r.session_id === s.id && rowCounts(s, r));
+            const c = counting.get(s?.id);
             if (c) {
               // What Koott keeps, as in finance's list; null when the row does not say, never 0.
-              const koott = koottShare(c);
+              const koott = waiting.has(s.id) ? null : koottShare(c); // no rate is entered: not known
               s.commission_amount = koott;
               s.company_revenue = koott;
               s.net_company_revenue = koott;

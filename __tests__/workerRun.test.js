@@ -75,7 +75,7 @@ describe('requirement 5: live jobs are off unless switched on', () => {
 
   it.each([
     ['BOOKING_SWEEPER', ['booking-sweeper']],
-    ['AUTO_TASKS', ['auto-tasks']],
+    ['AUTO_TASKS', ['auto-tasks', 'payouts-without-a-rate']],
     ['ANALYTICS_OUTBOX_ENABLED', ['analytics-outbox', 'analytics-purge']],
     ['SHEET_WRITING', ['therapist-sheets']],
   ])('on, with %s=off: its jobs are skipped, the rest run', async (name, jobs) => {

@@ -111,6 +111,10 @@ const JOBS = Object.freeze([
     () => require('../services/autoTasksService').runAutoTasks(),
     { switch: 'AUTO_TASKS', reportAfter: 3, doc: 'Creates the automatic staff tasks (every 15 minutes)' }),
 
+  job('payouts-without-a-rate', '40 9-20 * * *',
+    () => require('../services/payoutsWithoutARate').tellFinance(),
+    { switch: 'AUTO_TASKS', reportAfter: 3, doc: 'Tells Finance and Admin, one task per therapist and at most one message a day, that payouts wait because no rate is entered (hourly, 09:40 to 20:40 IST)' }),
+
   // Not at the minutes of calendar-sync, so that it seldom finds an event half written down.
   job('closed-day-notices', '3-59/5 * * * *',
     () => require('../services/closedDayNotices').sendClosedDayNotices(),

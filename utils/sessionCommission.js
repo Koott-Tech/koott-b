@@ -93,13 +93,19 @@ const totalOf = (dc, keys) => {
  *                                              false → follow-up rate,
  *                                              undefined → legacy fallback
  * @param {boolean}     [opts.fromOldSystem] - booked before this system opened (utils/oldSystem)
- * @returns {{ amount: number, noRate: boolean }}
+ * @param {boolean}     [opts.writtenWithoutRate] - `ch` was written while no rate was entered (financeMoney)
+ * @returns {{ amount: number, noRate: boolean, waits: boolean }}
  *   amount   doctor_wallet in rupees (≥ 0)
  *   noRate   it is ₹0 only because the rate sheet has no rate for this session. False for a rate
  *            that is 0, an amount set by hand, a settled row and a single session without a price
+ *   waits    neither the therapist's rate nor Koott's part is entered for what this session needs: ₹0,
+ *            and its payout waits (story 5.8). Before, the therapist got the whole price. A 0 typed for
+ *            Koott's part is entered. A therapist's rate of 0 alone is not: it never paid ₹0, but the price
  */
 function sessionShare(session, dc, ch, opts) {
-  const share = (amount, noRate = false) => ({ amount, noRate });
+  const share = (amount, noRate = false) => ({ amount, noRate, waits: false });
+  const WAITS = { amount: 0, noRate: true, waits: true };
+  const isDecided = isPaidCommission(ch) || isManualCommission(ch); // never waits
   const s = session || {};
   const totalSessions = Math.max(1, parseInt(s.session_count, 10) || 1);
   const isCouple = isCoupleSession(s);
@@ -125,10 +131,17 @@ function sessionShare(session, dc, ch, opts) {
     const companyAmt = sessionAmt > 0 && !isPackage && !isPaidCommission(ch) && !isManualCommission(ch) ? Math.max(0, recorded) : recorded;
     // To the paisa, as recorded: a rounded figure here differed from what was then paid.
     const amount = Math.max(0, Math.round((sessionAmt - companyAmt) * 100) / 100);
-    if (amount > 0 || isPaidCommission(ch) || isManualCommission(ch)) return share(amount);
+    if (isPaidCommission(ch) || isManualCommission(ch)) return share(amount);
+    const rates = sessionShare({ ...s, therapist_commission: null }, dc, null, opts);
+    // The system's row says what it knew. Written without a rate, it gives one of the two everything (or
+    // the therapist an even part of the package's price): that is nobody's decision. It waits like a
+    // session without a row, and once a rate is there it is paid by it. A share of Koott below zero came
+    // from a rate, so that row stays.
+    const undecided = !(parseFloat(s.therapist_commission) > 0) && (amount === 0 || recorded === 0 || (isPackage && Math.round(amount) === Math.round(price / totalSessions)));
+    if (undecided && (rates.waits || opts?.writtenWithoutRate)) return rates;
+    if (amount > 0) return share(amount);
     // The system wrote all of it to Koott: without a rate that day, also when there is one by now.
-    const byRate = sessionShare({ ...s, therapist_commission: null }, dc, null, opts);
-    return share(amount, byRate.noRate || byRate.amount > 0);
+    return share(amount, rates.noRate || rates.amount > 0);
   }
 
   // ── 2. therapist_commission (manually set by admin) ──────────────────────
@@ -143,7 +156,11 @@ function sessionShare(session, dc, ch, opts) {
   }
 
   // ── 3. doctor_commissions rates ──────────────────────────────────────────
-  if (!dc) return share(0, true);
+  // A single session without a price needs no rate: it pays nothing with one either.
+  if (!dc) return !isDecided && (isPackage || price > 0) ? WAITS : share(0, true);
+  const pkgAmts = (dc.commission_amounts && typeof dc.commission_amounts === 'object') ? dc.commission_amounts : {};
+  /** The first of these amounts that somebody entered: NaN when none is. An emptied box can be stored as ''. */
+  const entered = (...parts) => parts.map(parseFloat).find(Number.isFinite) ?? NaN;
 
   if (isPackage) {
     // Package configs store the doctor's WHOLE-package amount. Split that total
@@ -200,12 +217,10 @@ function sessionShare(session, dc, ch, opts) {
       }
     }
 
-    if ((!totalPackageCommission || totalPackageCommission <= 0) && parseFloat(s.price || 0) > 0) {
-      const pkgAmts = (dc.commission_amounts && typeof dc.commission_amounts === 'object') ? dc.commission_amounts : {};
-      const companyCommission = parseFloat(
-        pkgAmts[packageType] ?? pkgAmts[fallbackPackageType] ?? pkgAmts.package ?? dc.commission_amount_package ?? 0
-      );
-      totalPackageCommission = Math.max(0, parseFloat(s.price) - companyCommission);
+    if (!totalPackageCommission || totalPackageCommission <= 0) {
+      const koottsPart = entered(pkgAmts[packageType], pkgAmts[fallbackPackageType], pkgAmts.package, dc.commission_amount_package);
+      if (Number.isNaN(koottsPart) && !isDecided) return WAITS; // the follow-ups at ₹0 too
+      if (price > 0) totalPackageCommission = Math.max(0, price - (koottsPart || 0));
     }
     const amount = Math.max(0, Math.round(totalPackageCommission / totalSessions));
     return share(amount, !amount && noRate);
@@ -242,9 +257,9 @@ function sessionShare(session, dc, ch, opts) {
   if (indRate > 0) return share(Math.min(indRate, price));
 
   // Fallback: session price − individual company commission
-  const pkgAmts = (dc.commission_amounts && typeof dc.commission_amounts === 'object') ? dc.commission_amounts : {};
-  const companyInd = parseFloat(pkgAmts.individual ?? dc.commission_amount_individual ?? 0);
-  const amount = Math.max(0, price - companyInd);
+  const companyInd = entered(pkgAmts.individual, dc.commission_amount_individual);
+  if (Number.isNaN(companyInd) && !isDecided) return WAITS;
+  const amount = Math.max(0, price - (companyInd || 0));
   const noRate = (dc.doctor_commission_first_session ?? dc.doctor_commission_followup ?? (isCouple ? coupleRateOf(dc) : null)) == null;
   return share(amount, !amount && noRate);
 }

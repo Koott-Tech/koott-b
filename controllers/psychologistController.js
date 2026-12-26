@@ -7,7 +7,7 @@ const { REPORT_SEPARATOR, privateNotesOf, splitSessionNotes, composeSessionNotes
 const notesUnlock = require('../utils/notesUnlock');
 const { todayIst } = require('../utils/istDate');
 const completion = require('../services/sessionCompletion');
-const { loadSessionMoney } = require('../services/financeMoney');
+const { loadSessionMoney, waitFields } = require('../services/financeMoney');
 const { getClientDisplayName } = require('../utils/sessionTitleFormatter');
 const { 
   successResponse, 
@@ -364,7 +364,11 @@ const getSessions = async (req, res) => {
       if (moneyError) console.warn('[psychologist/sessions] commission calc error (non-fatal):', moneyError.message);
       else enrichedRegular.forEach((s, i) => {
         // Settled with the therapist it was with before: it pays this one nothing.
-        s.doctor_wallet = money.countsFor(moneyRows[i], psychologistId) ? money.therapist(moneyRows[i]) : 0;
+        const own = money.countsFor(moneyRows[i], psychologistId);
+        s.doctor_wallet = own ? money.therapist(moneyRows[i]) : 0;
+        // Null while no rate is entered: not known, which is not ₹0 (story 5.8).
+        if (own && money.waits(moneyRows[i])) s.doctor_wallet = null;
+        Object.assign(s, own ? waitFields(money, moneyRows[i]) : { waits_for_rate: false, wait_reason: null });
       });
       // ────────────────────────────────────────────────────────────────────────
 

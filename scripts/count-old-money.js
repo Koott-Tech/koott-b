@@ -19,8 +19,9 @@
  *                      asks the database's API with koott-b's own settings (DATABASE_API_URL and its
  *                      key, else SUPABASE_URL), by the same code as the dashboard. Reading only
  *   without a share    held and paid sessions whose therapist gets ₹0 only because no rate was found, by
- *                      the same code as finance's task about them (services/shareMissingTasks.js). That
- *                      task leaves out sessions from before SHARE_TASKS_SINCE, so these are only here
+ *                      the same code as finance's tasks about them (services/shareMissingTasks.js), those
+ *                      whose payout waits for a rate too (services/payoutsWithoutARate.js). These
+ *                      tasks leave out sessions from before SHARE_TASKS_SINCE, so these are only here
  *
  * Exit code: 0 everything was counted, whatever the numbers; 1 something could not be.
  */
@@ -47,7 +48,7 @@ function ownCode() {
   const { lastDayOfMonthYmd } = require('../utils/istDate');
   return {
     figures: async ({ year, month }) => (await computeDashboard({ from: `${year}-${String(month).padStart(2, '0')}-01`, to: lastDayOfMonthYmd(year, month) })).figures,
-    shares: () => require('../services/shareMissingTasks').missing(),
+    shares: () => require('../services/shareMissingTasks').missing({ waiting: true }),
     sessions: async () => { const { count, error } = await supabaseAdmin.from('sessions').select('id', { count: 'exact', head: true }); if (error) throw error; return count; },
   };
 }

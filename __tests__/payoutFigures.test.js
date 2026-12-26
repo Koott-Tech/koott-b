@@ -2,7 +2,8 @@
  * What a session pays, over every combination of plan, place, group, cancelled, moved, typed, paid and
  * old, with fixed amounts. The first amount is what was paid before there was a setting for the couple's
  * rate. A second one stands only where that is meant to differ: a next session of a package whose number
- * and number of sessions were never written (it paid as a single session, or a whole package's amount).
+ * and number of sessions were never written (it paid as a single session, or a whole package's amount),
+ * and where neither a rate nor Koott's part is entered: null, its payout waits (story 5.8).
  */
 jest.mock('../config/supabase', () => require('./support/pagedDatabase.cjs').mockModule());
 jest.mock('../utils/auditLogger', () => ({ logAction: jest.fn(async () => {}), logRequest: jest.fn(async () => {}) }));
@@ -68,7 +69,7 @@ const FIGURES = {
   'i4 whole': ['950 550 550 550'],
   'i4 one loose': ['950 0 550 550', '950 550 550 550'],
   'i4 no group, counted': ['950 550'],
-  'i4 no group, loose': ['6000 0'],
+  'i4 no group, loose': ['6000 0', 'null null'],
   'i4 first cancelled, next loose': ['0v 0 550', '0v 950 550'],
   'i4 first cancelled, next numbered 1 (what grouping writes)': ['0v 950 550'],
   'i4 middle cancelled, loose': ['950 0v 0', '950 0v 550'],
@@ -77,11 +78,11 @@ const FIGURES = {
   'i4 paid, amount null, priced': ['950 1200'],
   'i4 typed': ['950 811'],
   'i4 system row pending': ['950 0', '950 550'],
-  'i4 old': ['950 0 550'],
+  'i4 old': ['950 0 550', '950 null 550'],
   'i8 whole': ['1000 500 500 500'],
   'i8 one loose': ['1000 0 500 500', '1000 500 500 500'],
   'i8 no group, counted': ['1000 500'],
-  'i8 no group, loose': ['12000 0'],
+  'i8 no group, loose': ['12000 0', 'null null'],
   'i8 first cancelled, next loose': ['0v 0 500', '0v 1000 500'],
   'i8 first cancelled, next numbered 1 (what grouping writes)': ['0v 1000 500'],
   'i8 middle cancelled, loose': ['1000 0v 0', '1000 0v 500'],
@@ -90,7 +91,7 @@ const FIGURES = {
   'i8 paid, amount null, priced': ['1000 1200'],
   'i8 typed': ['1000 811'],
   'i8 system row pending': ['1000 0', '1000 500'],
-  'i8 old': ['1000 0 500'],
+  'i8 old': ['1000 0 500', '1000 null 500'],
   'c4 whole': ['1450 950 950 950'],
   'c4 one loose': ['1450 705 950 950', '1450 950 950 950'],
   'c4 no group, counted': ['1450 950'],
@@ -142,7 +143,7 @@ test.each(cases.filter(([name]) => FIGURES[name]))('%s: as before, or repaired',
 });
 
 test('only a next session without its number differs from before, never a paid one', () => {
-  const differs = Object.keys(FIGURES).filter((name) => FIGURES[name].length > 1 && !name.startsWith('singles'));
+  const differs = Object.keys(FIGURES).filter((name) => FIGURES[name].length > 1 && !name.startsWith('singles') && !FIGURES[name][1].includes('null'));
   expect(differs).toHaveLength(20);
   expect(differs.filter((name) => !WITHOUT_NUMBER.test(name) || /paid/.test(name))).toEqual([]);
 });

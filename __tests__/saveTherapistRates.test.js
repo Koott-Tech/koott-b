@@ -141,7 +141,7 @@ describe('the last field emptied, and what was not sent (5.8)', () => {
       ['the single session only in its column', { commission_amounts: { package: 700 }, commission_amount_individual: 400 }, { package: 700 }, [1100, 1050]],
       ['an empty map', { commission_amounts: {}, commission_amount_individual: 400, commission_amount_package: 700 }, {}, [1100, 1050]],
       ['no map: the columns are shown', { commission_amount_individual: 400, commission_amount_package: 700 }, { individual: 400, package: 700 }, [1100, 1050]],
-      ['no map and an empty column: it is not shown as 0', { commission_amount_package: 700, commission_percentage: 20 }, { package: 700 }, [1500, 1050]],
+      ['no map and an empty column: it is not shown as 0', { commission_amount_package: 700, commission_percentage: 20 }, { package: 700 }, [0, 1050]],
       ['a map that has 0 beside a column', { commission_amounts: { individual: 0, package: 700 }, commission_amount_individual: 400 }, { individual: 0, package: 700 }, [1500, 1050]],
     ])('untouched, it pays the same: %s', async (_n, row, shows, want) => {
       stored(row);
@@ -158,7 +158,7 @@ describe('the last field emptied, and what was not sent (5.8)', () => {
         await saveShown(['individual']);
         expect(active()[0]).toMatchObject({ commission_amounts: { package: 700 }, commission_amount_package: 700 });
         expect(active()[0].commission_amount_individual ?? null).toBeNull();
-        expect(pays()).toEqual([1500, 1050]);
+        expect(pays()).toEqual([0, 1050]); // nothing is entered for a single session: it waits (story 5.8)
       });
     }
   });

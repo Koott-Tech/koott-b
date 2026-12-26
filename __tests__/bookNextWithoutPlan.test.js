@@ -337,6 +337,6 @@ describe('a payment without a type', () => {
     const { computeSessionDoctorWallet } = require('../utils/sessionCommission');
     const rates = { doctor_commission_first_session: 300, doctor_commission_followup: 300 };
     const of = (session_type) => computeSessionDoctorWallet({ session_type, package_id: id(80), session_count: 1, price: 1500 }, rates, null, { isFirstSession: true });
-    expect([of('Individual Session'), of('Package Session')]).toEqual([300, 1500]);
+    expect([of('Individual Session'), of('Package Session')]).toEqual([300, 0]); // a package's rate is not entered: its payout waits
   });
 });

@@ -1,0 +1,11 @@
+{
+  "story": "A payout without a rate waits (5.8)",
+  "why": "When neither the therapist's rate nor Koott's part was entered for what a session needs, the therapist got the whole price and Koott ₹0. Now that payout waits with the reason \"no rate entered\", also for packages and couples, and goes on by itself once a rate is there. Mark as paid leaves it out and still pays the others, and it is in no sum that is due. A typed 0 for Koott's part is entered. Finance and Admin are told in the app and by email, one notice per therapist and at most one a day (job payouts-without-a-rate). Nothing that was paid changes.",
+  "migrations": [],
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "after": [
+    "select title, status from tasks where auto_key like 'no_rate:%': the therapists whose rate is not entered. Enter the rate, or Koott's part, in Therapist Earnings.",
+    "The older koott-b pays such a session at its whole price: do not press Mark as paid while it still runs."
+  ]
+}

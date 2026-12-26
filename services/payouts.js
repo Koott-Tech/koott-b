@@ -10,6 +10,9 @@
  * one of the two. The period goes by the session's date, so a session marked complete late stays
  * in the month it was held.
  *
+ * Waiting: due, but neither the therapist's rate nor Koott's part is entered for it (story 5.8). It is in no
+ * sum and is not paid until one of them is; the job payouts-without-a-rate tells Finance and Admin.
+ *
  * The two tabs and Mark as paid use the same amounts (services/financeMoney.js), so what is paid
  * is what was shown. Marking is one call to a database function (migration 0061) that saves all
  * of it or nothing, and refuses what is already paid.
@@ -21,7 +24,7 @@ const { isUnknownColumn } = require('../utils/optionalColumns');
 const { todayIst } = require('../utils/istDate');
 const { getSessionBookingCreatedAtIso } = require('../utils/sessionBookingCreatedAt');
 const { isPackageSessionLike, isPaidCommission, NOT_ASSESSMENT } = require('../utils/sessionCommission');
-const { PAYABLE_STATUSES, NOT_DUE_STATUSES, isPayable, loadSessionMoney, loadHistory, withPaidSessions, rowsFor, r2 } = require('./financeMoney');
+const { PAYABLE_STATUSES, NOT_DUE_STATUSES, isPayable, loadSessionMoney, loadHistory, withPaidSessions, rowsFor, waitFields, r2 } = require('./financeMoney');
 
 const SESSION_COLUMNS = 'id, psychologist_id, client_id, session_type, package_id, package_session_number, session_count, package_group_id, scheduled_date, original_scheduled_date, completion_date, created_at, updated_at, status, payment_id, price, therapist_commission';
 const THERAPIST_COLUMNS = 'id, first_name, last_name, email, phone, cover_image_url';
@@ -126,11 +129,13 @@ async function listPending({ from, to, psychologistId = null, listOnly = false, 
       company_commission: koott,
       status: s.status,
       payout_status: state,
+      ...waitFields(money, s),
     };
   };
 
   return [...groupByTherapist(open, money.payee)].map(([id, list]) => {
-    const due = list.filter(isPayable);
+    const waiting = list.filter(money.isWaiting);
+    const due = list.filter((s) => isPayable(s) && !money.isWaiting(s));
     const later = list.filter((s) => !isPayable(s));
     const dueShare = sum(due, (s) => money.line(s).therapist);
     const dueKoott = sum(due, (s) => money.line(s).koott);
@@ -144,6 +149,7 @@ async function listPending({ from, to, psychologistId = null, listOnly = false, 
       total_sessions: list.length,
       profile_total_sessions: list.length,
       completed_sessions: due.length, // due: completed, or no-show
+      waiting_sessions: waiting.length,
       upcoming_sessions: later.length,
       cancelled_sessions: null,
       session_counts_by_type: countBy(list, typeOf),
@@ -163,7 +169,7 @@ async function listPending({ from, to, psychologistId = null, listOnly = false, 
       can_mark_paid: state === 'pending',
       total_commission: dueKoott,
       net_payout: dueShare,
-      session_details: details ? [...due.map((s) => detail(s, 'pending')), ...later.map((s) => detail(s, 'not_due'))] : [],
+      session_details: details ? [...due.map((s) => detail(s, 'pending')), ...[...waiting, ...later].map((s) => detail(s, 'not_due'))] : [],
     };
   }).sort(byName);
 }
@@ -201,6 +207,7 @@ async function listSettled({ from, to, psychologistId = null, listOnly = false, 
       psychologist_id: id,
       psychologist: { id: p.id, first_name: p.first_name, last_name: p.last_name, email: p.email },
       total_sessions: list.length,
+      waiting_sessions: list.filter(money.isWaiting).length,
       total_company_commission: sum(list, (s) => money.line(s).koott),
       total_doctor_wallet: sum(list, (s) => money.line(s).therapist),
       session_counts_by_type: countBy(list, typeOf),
@@ -225,6 +232,7 @@ async function listSettled({ from, to, psychologistId = null, listOnly = false, 
           session_amount: amount,
           company_commission: koott,
           doctor_wallet: therapist,
+          ...waitFields(money, s),
         };
       }),
     };
@@ -237,13 +245,15 @@ const REFUSED = {
   paid: { status: 409, code: 'ALREADY_PAID', message: 'These sessions are already marked as paid. Nothing new to pay.' },
   changed: { status: 409, code: 'PAYOUT_CHANGED', message: 'These sessions have changed since they were read. Nothing was marked. Reload and check the amount.' },
   busy: { status: 409, code: 'PAYOUT_BUSY', message: 'Someone else is changing these sessions right now. Nothing was marked. Please try again.' },
+  waits: { status: 409, code: 'NO_RATE_ENTERED', message: "No rate is entered for these sessions, so they wait. Enter the therapist's rate or Koott's part first. Nothing was marked." },
   notReady: { status: 503, code: 'DATABASE_UPDATE_NEEDED', message: 'Mark as paid needs the database update first: run supabase/migrations/0061_settle_therapist_payout.sql.' },
 };
 
 /**
  * Pay a therapist for the given sessions, exactly those or none, or for everything still due in
- * the period.
- * Answers { refused } (see REFUSED) or { payout, sessionCount, therapistTotal }.
+ * the period. One that waits for a rate is never paid: a list with one in it is refused, since the person
+ * saw it at another amount, and of a period the others are paid.
+ * Answers { refused } (see REFUSED) or { payout, sessionCount, therapistTotal, waiting }.
  */
 async function markPaid({ psychologistId, sessionIds = [], from = null, to = null, tdsPercent, note, userId = null }) {
   const ids = [...new Set(sessionIds.map(String))];
@@ -258,10 +268,17 @@ async function markPaid({ psychologistId, sessionIds = [], from = null, to = nul
   if (ids.length && sessions.length !== ids.length) return { refused: REFUSED.changed };
 
   const money = await loadSessionMoney(sessions);
-  const unpaid = sessions.filter((s) => !isPaidCommission(money.history(s)));
-  if (!unpaid.length) return { refused: REFUSED.paid };
+  const open = sessions.filter((s) => !isPaidCommission(money.history(s)));
+  if (!open.length) return { refused: REFUSED.paid };
   // Some of the list were paid in the meantime: the total the person saw is not what is owed now.
-  if (ids.length && unpaid.length !== sessions.length) return { refused: REFUSED.changed };
+  if (ids.length && open.length !== sessions.length) return { refused: REFUSED.changed };
+  const unpaid = open.filter((s) => !money.waits(s));
+  const waiting = open.length - unpaid.length;
+  if (!unpaid.length) return { refused: REFUSED.waits };
+  if (ids.length && waiting) {
+    const some = waiting === 1 ? '1 of these sessions, so it waits' : `${waiting} of these sessions, so they wait`;
+    return { refused: { ...REFUSED.waits, message: `No rate is entered for ${some}. Nothing was marked. Reload to pay the others.` } };
+  }
 
   const { data, error } = await supabaseAdmin.rpc('settle_therapist_payout', {
     p_psychologist_id: psychologistId,
@@ -291,7 +308,7 @@ async function markPaid({ psychologistId, sessionIds = [], from = null, to = nul
     throw error;
   }
   if (!data?.ok) return { refused: { already_paid: REFUSED.paid, nothing_to_pay: REFUSED.none }[data?.reason] || REFUSED.changed };
-  return { payout: data.payout, sessionCount: data.sessions, therapistTotal: Number(data.therapist_total) };
+  return { payout: data.payout, sessionCount: data.sessions, therapistTotal: Number(data.therapist_total), waiting };
 }
 
 module.exports = { listPending, listSettled, markPaid };

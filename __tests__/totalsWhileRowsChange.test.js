@@ -54,7 +54,7 @@ async function steady(name, load, read) {
 }
 
 describe('a therapist nobody touched keeps the right total', () => {
-  const loadSessions = () => db.load({ psychologists: people(), sessions: sessions(), users: [], clients: [], payments: [], commission_history: [], doctor_commissions: [] });
+  const loadSessions = () => db.load({ psychologists: people(), sessions: sessions(), users: [], clients: [], payments: [], commission_history: [], doctor_commissions: Object.values(THERAPIST).map((t, i) => ({ id: uuid(`sheet ${i}`), psychologist_id: t, is_active: true, commission_amounts: { individual: 0, package: 0 } })) });
   const PERIOD = { from: '2026-10-01', to: '2026-11-30' };
 
   test('pending payouts', async () => {

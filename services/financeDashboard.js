@@ -30,7 +30,7 @@ const { paymentsForSessions, sessionFeeShare, FEE_PERCENT, isRazorpayExpense } =
 const { assetAdjustments } = require('../utils/financialStatements');
 const { todayIst, lastDayOfMonthYmd, istMonth, previousIstMonth } = require('../utils/istDate');
 const { isPaidCommission, NOT_ASSESSMENT } = require('../utils/sessionCommission');
-const { loadSessionMoney, loadHistory, rowCounts, koottShare: shareOf, r2, num } = require('./financeMoney');
+const { loadSessionMoney, loadHistory, rowCounts, waitingRows, koottShare: shareOf, r2, num } = require('./financeMoney');
 
 const STATUSES = ['completed', 'booked', 'pending', 'rescheduled', 'reschedule_requested', 'no_show', 'noshow', 'refunded', 'cancelled'];
 /** Counted in "total sessions"; not cancelled, refunded, or a session waiting on a transfer. */
@@ -188,6 +188,8 @@ async function computeDashboard({ from = null, to = null, charts = false, now = 
     fetchAllByIds(recent.map((s) => s.package_id), (ids) => supabaseAdmin.from('packages').select('id, session_count').in('id', ids).order('id')),
   ]);
 
+  const recentWaiting = await waitingRows(recent, recentLedger);
+
   // ── the range's cards ──
   const kept = paidIn.filter(pays);
   const refunds = total(paidIn.filter(isRefund), price);
@@ -222,7 +224,9 @@ async function computeDashboard({ from = null, to = null, charts = false, now = 
   const incomeIn = (a, b) => total(income.filter((i) => (!a || !b) || within(i.date, a, b)), (i) => i.value);
   // A purchase recorded as a fixed asset is not an expense; its depreciation is (as in the P&L).
   const totalExpenses = r2(expensesIn(from, to, expenses.filter((e) => !assets.capitalizedIds.has(e.id))) + assets.depreciation);
-  const netProfit = r2(revenue - refunds + incomeIn(from, to) - therapistShare - totalExpenses);
+  // What waits for a rate is nobody's yet: not Koott's profit either (story 5.8).
+  const notSplit = total(kept, money.undecided);
+  const netProfit = r2(revenue - refunds + incomeIn(from, to) - therapistShare - notSplit - totalExpenses);
 
   const scheduledIn = (s) => !bounded || within(day(s.scheduled_date), from, to);
   const backlogFrom = bounded ? monthsBefore(from, env.FINANCE_PENDING_BACKLOG_MONTHS) : null;
@@ -246,6 +250,8 @@ async function computeDashboard({ from = null, to = null, charts = false, now = 
     total_company_commission: koottShare,
     total_company_commission_completed: total(completed, money.koott),
     total_doctor_wallet: therapistShare,
+    waiting_sessions: roster.filter((s) => money.isWaiting(s) && bookedIn(s)).length,
+    not_split_amount: notSplit,
     refund_total: refunds,
     razorpay_fees: r2(channels.fees),
     razorpay_fees_recorded: expensesIn(from, to, expenses.filter(isRazorpayExpense)),
@@ -322,7 +328,7 @@ async function computeDashboard({ from = null, to = null, charts = false, now = 
       scheduled_time: s.scheduled_time || null,
       amount: s.price,
       // What Koott keeps, as in finance's session list; null when nothing says so, never 0.
-      commission_amount: rowCounts(s, ledger) ? shareOf(ledger) : null,
+      commission_amount: rowCounts(s, ledger) && !recentWaiting.has(s.id) ? shareOf(ledger) : null,
       status: s.status,
       session_type: s.session_type || 'individual',
       package_id: s.package_id || null,
@@ -434,6 +440,8 @@ async function buildDashboard({ dateFrom, dateTo, allTime = false, includeCharts
       total_company_commission_completed: commission,
       total_doctor_wallet: num(stored.total_doctor_wallet),
       refund_total: num(stored.refund_total),
+      waiting_sessions: null, // the stored month does not say
+      not_split_amount: null,
       ...change(live.growthMoM),
     };
   } else {

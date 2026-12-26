@@ -44,7 +44,8 @@ async function nothingDue(clientId) {
   const held = sessions.filter(isPayable);
   if (!held.length) return { ids: [], noRate: 0 };
   const money = await loadSessionMoney(sessions);
-  const open = new Set((await require('./shareMissingTasks').missingOf(held.filter((s) => s.psychologist_id !== noShare))).map((s) => s.id));
+  const open = new Set((await require('./shareMissingTasks').missingOf(held.filter((s) => s.psychologist_id !== noShare), { waiting: true })).map((s) => s.id));
+  held.filter((s) => s.psychologist_id !== noShare && money.isWaiting(s)).forEach((s) => open.add(s.id));
   return { ids: held.filter((s) => !open.has(s.id) && (s.psychologist_id === noShare || !(money.line(s).therapist > 0))).map((s) => s.id), noRate: open.size };
 }
 

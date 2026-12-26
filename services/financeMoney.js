@@ -24,6 +24,11 @@
  *   money.isCouple(s)         it was booked as a couple's: what a list calls it, whatever it pays
  *   money.rateReason(s)       why such a one pays one person's rate, in words for Finance, or null
  *   money.noRate(s)           the therapist's share is ₹0 only because no rate was found for it
+ *   money.waits(s)            no rate is entered for it, nor Koott's part, so what it pays is not known: its
+ *                             payout waits (story 5.8). therapist() and koott() are then ₹0, line() says null
+ *   money.isWaiting(s)        the same for a session that would be due: held, and not paid
+ *   money.undecided(s)        what came in with s and cannot be split yet: price − therapist() − koott().
+ *                             While one session of a package waits, Koott's share of all of it is not known
  *   money.packageType(s)      'package_3', 'couple_package_3' …, or null when not a package
  *
  * Every read is whole or it throws: a missing rate, ledger row or package would otherwise come
@@ -47,8 +52,10 @@ const NOT_DUE_STATUSES = ['booked', 'pending', 'rescheduled', 'reschedule_reques
 const isPayable = (s) => PAYABLE_STATUSES.includes(String(s?.status || '').toLowerCase());
 
 const HISTORY_COLUMNS = 'id, session_id, psychologist_id, payment_id, session_amount, commission_amount, payment_status, notes, created_at';
-const RATE_COLUMNS = 'id, psychologist_id, commission_amounts, commission_amount_individual, commission_amount_package, doctor_commission_first_session, doctor_commission_followup, doctor_commission_individual, doctor_commission_first_session_package, doctor_commission_followup_package, doctor_commission_packages, is_active, effective_from, created_at';
+const RATE_COLUMNS = 'id, psychologist_id, commission_amounts, commission_amount_individual, commission_amount_package, doctor_commission_first_session, doctor_commission_followup, doctor_commission_individual, doctor_commission_first_session_package, doctor_commission_followup_package, doctor_commission_packages, is_active, effective_from, created_at, updated_at';
 const SIBLING_COLUMNS = 'id, client_id, psychologist_id, status, session_type, session_count, package_id, package_group_id, package_session_number, price, therapist_commission';
+/** Why a payout waits, in the words Finance reads. */
+const NO_RATE = 'no rate entered';
 const RATE_REASONS = {
   off: 'Couple, paid at the one-person rate: the couple’s rate was off when this was booked.',
   old: 'Couple, paid at the one-person rate, as in the old system.',
@@ -95,15 +102,18 @@ const newest = (a, b) => String(b.effective_from || '').localeCompare(String(a.e
   || String(b.created_at || '').localeCompare(String(a.created_at || ''))
   || String(a.id).localeCompare(String(b.id));
 
-/** Each therapist's rates: the newest active sheet, else the newest one they had. */
-async function loadRates() {
+/** Every rate sheet by therapist, the one that counts first: the newest active one, else the newest they had. */
+async function loadSheets() {
   const rows = await fetchAll(() => supabaseAdmin.from('doctor_commissions').select(RATE_COLUMNS).order('id'));
   const byTherapist = {};
   for (const row of rows.sort((a, b) => Number(b.is_active !== false) - Number(a.is_active !== false) || newest(a, b))) {
-    if (row.psychologist_id && !byTherapist[row.psychologist_id]) byTherapist[row.psychologist_id] = row;
+    if (row.psychologist_id) (byTherapist[row.psychologist_id] ||= []).push(row);
   }
   return byTherapist;
 }
+const firstOfEach = (sheets) => Object.fromEntries(Object.entries(sheets).map(([id, list]) => [id, list[0]]));
+/** Each therapist's rates: the newest active sheet, else the newest one they had. */
+const loadRates = async () => firstOfEach(await loadSheets());
 
 /** Rows of `table` whose `column` is one of `ids`. */
 async function rowsFor(table, columns, column, ids, narrow = (q) => q) {
@@ -127,13 +137,14 @@ async function loadHistory(sessions, into = new Map()) {
 
 async function loadSessionMoney(input) {
   const sessions = (input || []).filter((s) => s && s.id);
-  const [rates, opening, history, plans, siblingRows] = await Promise.all([
-    loadRates(),
+  const [sheets, opening, history, plans, siblingRows] = await Promise.all([
+    loadSheets(),
     handover(),
     loadHistory(sessions),
     rowsFor('packages', 'id, package_type, session_count', 'id', sessions.map((s) => s.package_id)),
     rowsFor('sessions', SIBLING_COLUMNS, 'package_group_id', sessions.map((s) => s.package_group_id)),
   ]);
+  const rates = firstOfEach(sheets);
   const planById = new Map(plans.map((p) => [p.id, p]));
   const known = new Set(sessions.map((s) => s.id));
   const others = siblingRows.filter((s) => !known.has(s.id));
@@ -221,7 +232,19 @@ async function loadSessionMoney(input) {
     return chosen ? chosen[1] === 'first' : flags.isFirstSession(s);
   };
   const hint = (s, first) => ({ isFirstSession: first, fromOldSystem: fromOldSystem(s) });
-  const shareOf = (s) => sessionShare(s, rateOf(s), historyOf(s), hint(s, isFirst(s)));
+  /** Was the row written while no rate was entered? By the sheet of that moment; one changed in place since says nothing about it. */
+  const writtenWithoutRate = (s, row, asked) => {
+    const at = Date.parse(row?.created_at);
+    if (!Number.isFinite(at)) return false;
+    const [then] = (sheets[s.psychologist_id] || []).filter((d) => !(Date.parse(d.created_at) > at)).sort((a, b) => (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0));
+    return !then || (then === rateOf(s) && Date.parse(then.updated_at) > at) || sessionShare({ ...s, therapist_commission: null }, then, null, asked).waits;
+  };
+  const shareOf = (s) => {
+    const [row, asked] = [historyOf(s), hint(s, isFirst(s))];
+    return sessionShare(s, rateOf(s), row, { ...asked, writtenWithoutRate: writtenWithoutRate(s, row, asked) });
+  };
+  const waits = (s) => live(s) && shareOf(s).waits;
+  const isWaiting = (s) => isPayable(s) && !isPaidCommission(historyOf(s)) && waits(s);
   const therapist = (s) => r2(shareOf(s).amount);
   /** What the rates alone give, for a session whose own amounts were replaced by hand. */
   const byRate = (s) => r2(computeSessionDoctorWallet({ ...s, therapist_commission: null }, rateOf(s), null, hint(s, flags.isFirstSession(s))));
@@ -240,7 +263,8 @@ async function loadSessionMoney(input) {
     return !isPaidCommission(row) && !(num(coupleRateOf(sheet, asked)) > 0) && coupleFollowupOf(sheet, asked) === null ? RATE_REASONS.none : null;
   };
 
-  const koott = (s) => {
+  /** Koott's share where the money came in, with ₹0 for a therapist whose rate is not known. */
+  const left = (s) => {
     const price = num(s.price);
     if (price <= 0) return 0;
     const purchase = s.package_group_id ? purchases.get(s.package_group_id) : null;
@@ -257,6 +281,10 @@ async function loadSessionMoney(input) {
     }
     return r2(price - therapist(s));
   };
+
+  const isUndecided = (s) => waits(s) || Boolean(s.package_group_id && purchases.get(s.package_group_id)?.some(waits));
+  const koott = (s) => (isUndecided(s) ? 0 : left(s));
+  const undecided = (s) => (isUndecided(s) ? left(s) : 0);
 
   const packageType = (s) => {
     if (!isPackageSessionLike(s)) return null;
@@ -294,7 +322,17 @@ async function loadSessionMoney(input) {
     return Math.max(0, Math.round(paise(s.price) / count) - paise(therapist(s)));
   };
 
+  /** The amount of a session that waits: its price, or an even part of its package's. */
+  const amountOf = (s) => {
+    const count = Math.max(1, parseInt(s.session_count, 10) || 1);
+    if (!isPackageSessionLike(s) || count < 2) return r2(s.price);
+    const purchase = (s.package_group_id && purchases.get(s.package_group_id)) || [s];
+    const parts = Math.max(count, purchase.length);
+    return part(purchase.reduce((sum, x) => sum + paise(x.price), 0), parts, Math.max(0, purchase.findIndex((x) => x.id === s.id))) / 100;
+  };
+
   const line = (s) => {
+    if (waits(s)) return { amount: amountOf(s), therapist: null, koott: null };
     const row = historyOf(s);
     const share = therapist(s);
     const stored = storedAmount(row); // ₹0 is an amount, nothing stored is not
@@ -317,9 +355,29 @@ async function loadSessionMoney(input) {
     return { amount: r2(amount), therapist: share, koott: r2(amount - share) };
   };
 
-  return { history: historyOf, ledger, payee, isCouple: (s) => couplesOwn.has(s.id), rateReason, countsFor, isFirst, hint, isClientFirst: (s) => flags.firstSessionIds.has(s.id), isPackageFirst: (s) => isPackageSessionLike(s) && flags.isFirstSession(s), therapist, noRate: (s) => shareOf(s).noRate, koott, line, packageType, rate: rateOf };
+  return { history: historyOf, ledger, payee, isCouple: (s) => couplesOwn.has(s.id), rateReason, countsFor, isFirst, hint, isClientFirst: (s) => flags.firstSessionIds.has(s.id), isPackageFirst: (s) => isPackageSessionLike(s) && flags.isFirstSession(s), therapist, noRate: (s) => shareOf(s).noRate, waits, isWaiting, undecided, koott, line, packageType, rate: rateOf };
+}
+
+/** What a session row says about waiting, the same on every screen. */
+const waitFields = (money, s) => ({ waits_for_rate: money.isWaiting(s), wait_reason: money.waits(s) ? NO_RATE : null });
+
+/**
+ * Of these sessions, the ids of those that wait although the system wrote a ledger row for them: the lists
+ * that read only the ledger would show Koott's share as ₹0. The sessions are read again, whole.
+ */
+async function waitingRows(sessions, history) {
+  const asked = sessions.filter((s) => {
+    const row = history.get(s.id);
+    return row && rowCounts(s, row) && !isPaidCommission(row) && !isManualCommission(row)
+      && (isPackageSessionLike(s) || [0, num(row.session_amount)].includes(koottShare(row)));
+  });
+  if (!asked.length) return new Set();
+  const rows = await rowsFor('sessions', `${SIBLING_COLUMNS}, created_at`, 'id', asked.map((s) => s.id));
+  const money = await loadSessionMoney(rows);
+  return new Set(rows.filter(money.waits).map((s) => s.id));
 }
 
 module.exports = {
+  NO_RATE, waitFields, waitingRows,
   PAYABLE_STATUSES, NOT_DUE_STATUSES, isPayable, loadSessionMoney, loadRates, loadHistory, rowCounts, koottShare, withPaidSessions, rowsFor, r2, num, paise,
 };

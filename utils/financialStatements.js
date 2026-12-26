@@ -137,20 +137,26 @@ async function sessionLedger(fromYmd, toYmd) {
     const d = getSessionBookingCreatedIstDateString(s);
     return s.session_type !== 'free_assessment' && d && d <= toYmd && (!fromYmd || d >= fromYmd);
   });
-  if (!sessions.length) return { revenue: 0, refunds: 0, therapist: 0, count: 0 };
+  if (!sessions.length) return { revenue: 0, refunds: 0, therapist: 0, waiting: { sessions: 0, amount: 0 }, count: 0 };
 
   const pays = (s) => s.status !== 'refunded' && s.status !== 'cancelled'; // else no one is paid for it
   const money = await loadSessionMoney(sessions.filter(pays));
 
   let revenue = 0; let refunds = 0; let therapist = 0;
+  // Nobody entered a rate for these: what is not split yet is set aside as a fee, never counted as profit.
+  const waiting = { sessions: 0, amount: 0 };
   for (const s of sessions) {
     const price = getSessionFinanceRevenueAmount(s);
     const refunded = s.status === 'refunded' || (s.status === 'cancelled' && parseFloat(s.price || 0) > 0);
     revenue += price;
     if (refunded) refunds += price;
-    if (pays(s)) therapist += money.therapist(s);
+    if (pays(s)) {
+      therapist += money.therapist(s) + money.undecided(s);
+      waiting.amount += money.undecided(s);
+      if (money.isWaiting(s)) waiting.sessions += 1;
+    }
   }
-  return { revenue, refunds, therapist, count: sessions.length };
+  return { revenue, refunds, therapist, waiting, count: sessions.length };
 }
 
 /** The headings finance chose per category (pl_group: SQL 0029; none before it). */
@@ -246,6 +252,7 @@ async function profitAndLoss(fromYmd, toYmd, preloaded = {}) {
     },
     expenses: {
       therapist_fees: r2(s.therapist),
+      therapist_fees_waiting: { sessions: s.waiting.sessions, amount: r2(s.waiting.amount) },
       operating: groupList,
       operating_total: r2(ex.total),
       depreciation: r2(depreciation),
@@ -327,6 +334,7 @@ async function balanceSheet(asOf) {
     depositsUpTo(asOf),
   ]);
   const earned = pl.expenses.therapist_fees; // therapist share of everything booked to date
+  const aside = pl.expenses.therapist_fees_waiting.amount;
   const live = assetsRes.assets.filter((a) => a.purchase_date <= asOf && !(a.disposed_date && a.disposed_date <= asOf));
   const byCat = {};
   for (const a of live) {
@@ -357,7 +365,7 @@ async function balanceSheet(asOf) {
   } : null;
   const therapistPayable = r2(earned - pay.paid);
   const currentLiabilities = [
-    { name: 'Payable to therapists', amount: therapistPayable, computed: true, detail: `Earned ${rs(earned)} − paid ${rs(pay.paid)}` },
+    { name: 'Payable to therapists', amount: therapistPayable, computed: true, detail: `Earned ${rs(earned)} − paid ${rs(pay.paid)}${aside ? `. Of it ${rs(aside)} is set aside: no rate is entered, so the therapist's part is not known yet` : ''}` },
     { name: 'TDS payable (deducted from therapists, not yet paid to government)', amount: r2(tdsPayable), computed: true, detail: `Deducted ${rs(tdsDeducted)} − paid to government ${rs(tdsDeducted - tdsPayable)} (Finance → TDS)` },
     ...(m.current_liability || []),
   ];

@@ -21,7 +21,7 @@ const { isUnknownColumn } = require('../utils/optionalColumns');
 const { todayIst, istMonth, lastDayOfMonthYmd, isYmd } = require('../utils/istDate');
 const { early, late } = require('../utils/queryOverlap');
 const {
-  PAYABLE_STATUSES, NOT_DUE_STATUSES, isPayable, loadSessionMoney, loadRates, loadHistory, koottShare, rowCounts, withPaidSessions, rowsFor, r2, num,
+  PAYABLE_STATUSES, NOT_DUE_STATUSES, isPayable, loadSessionMoney, loadRates, loadHistory, koottShare, rowCounts, withPaidSessions, rowsFor, waitFields, waitingRows, r2, num,
 } = require('../services/financeMoney');
 const { buildDashboard } = require('../services/financeDashboard');
 const { listPending, listSettled, markPaid } = require('../services/payouts');
@@ -444,6 +444,7 @@ const getSessions = async (req, res) => {
       markCoupleSessions(supabaseAdmin, shown),
     ]);
 
+    const waiting = await waitingRows(shown, history);
     const payees = byId(await rowsFor('psychologists', 'id, first_name, last_name', 'id', shown.map((s) => history.get(s.id)?.psychologist_id)));
 
     const couplePlans = new Set(plans.filter((p) => saysCouple(p.package_type)).map((p) => p.id));
@@ -452,7 +453,7 @@ const getSessions = async (req, res) => {
       const psychologist = psychologistById.get(session.psychologist_id);
       const client = clientById.get(session.client_id);
       // Null when nothing says what Koott keeps of it, never 0.
-      const koott = koottShare(commission);
+      const koott = waiting.has(session.id) ? null : koottShare(commission);
       return {
         ...session,
         booking_created_at: getSessionBookingCreatedAtIso(session),
@@ -646,7 +647,9 @@ const buildDoctorFinanceProfilePayload = async (psychologistId, { dateFrom, date
         company_amount: line.koott,
         // Paid once settled. Until then a completed session or a no-show is due, one still to be
         // held is not yet due, and a cancelled or refunded one pays nothing.
-        payout_status: isPaidCommission(ch) ? 'paid' : (isPayable(s) ? 'pending' : (NOT_DUE_STATUSES.includes(status) ? 'not_due' : 'void')),
+        // One that waits for a rate is not due until there is one.
+        payout_status: isPaidCommission(ch) ? 'paid' : (isPayable(s) && !money.isWaiting(s) ? 'pending' : (isPayable(s) || NOT_DUE_STATUSES.includes(status) ? 'not_due' : 'void')),
+        ...waitFields(money, s),
         settled: !!ch,
       };
     });
@@ -658,7 +661,7 @@ const buildDoctorFinanceProfilePayload = async (psychologistId, { dateFrom, date
     const completed = rows.filter((r) => String(r.status).toLowerCase() === 'completed');
     const paidRows = rows.filter((r) => r.payout_status === 'paid');
     const pendingRows = rows.filter((r) => r.payout_status === 'pending');
-    const upcoming = rows.filter((r) => r.payout_status === 'not_due');
+    const upcoming = rows.filter((r) => r.payout_status === 'not_due' && !r.waits_for_rate);
 
     return {
       doctor: {
@@ -681,6 +684,8 @@ const buildDoctorFinanceProfilePayload = async (psychologistId, { dateFrom, date
         payout_paid: sum(paidRows, 'doctor_amount'),
         payout_pending: sum(pendingRows, 'doctor_amount'),
         payout_not_due: sum(upcoming, 'doctor_amount'),
+        waiting_sessions: rows.filter((r) => r.waits_for_rate).length,
+        not_split_amount: r2(counted.reduce((t, s) => t + money.undecided(s), 0)),
       },
       sessions: rows,
       filters: { dateFrom: dateFrom || null, dateTo: dateTo || null, dateBasis },
@@ -975,6 +980,7 @@ const getSessionDetails = async (req, res) => {
     else if (parseFloat(session.therapist_commission) > 0) commissionSource = 'session';
     else if (money.rate(session)) commissionSource = 'calculated';
     const payees = new Map((await rowsFor('psychologists', 'id, first_name, last_name', 'id', [commission?.psychologist_id])).map((p) => [p.id, p]));
+    if (money.waits(session)) commissionSource = 'unavailable';
     const known = commissionSource !== 'unavailable';
     const sessionAmount = line.amount;
     const companyCommission = known ? line.koott : null;
@@ -1049,6 +1055,7 @@ const getSessionDetails = async (req, res) => {
           commission_payment_status: commission?.payment_status || null,
           paid_to: paidTo(session, commission, payees),
           source: commissionSource,
+          ...waitFields(money, session),
         }
       }
     }, 'Session details fetched successfully'));
@@ -1469,6 +1476,8 @@ const getRevenue = async (req, res) => {
       total_revenue: totalRevenue,
       net_revenue: totalNetRevenue,
       therapist_share: totalTherapist,
+      waiting_sessions: sessions.filter(money.isWaiting).length,
+      not_split_amount: r2(sessions.reduce((sum, s) => sum + money.undecided(s), 0)),
       total_sessions: sessions?.length || 0,
       monthly_breakdown: sortedMonthlyBreakdown,
       by_doctor: Object.values(revenueByDoctor),
@@ -2209,7 +2218,7 @@ const getCommissions = async (req, res) => {
       const individualSessionPrice = num(psych.individual_session_price ?? individualPriceMap[psych.id]);
       const [FIRST, FOLLOWUP] = ['doctor_commission_first_session', 'doctor_commission_followup'];
       // A typed rate as it is typed, because the form saves it again; for an empty one what a payout
-      // pays. Without a price nothing can be worked out: then the other rate.
+      // pays: ₹0 when nothing is entered, as such a payout waits. Without a price nothing can be worked out: then the other rate.
       const rateShown = (key, other) => {
         if (isSet(sheet[key])) return num(sheet[key]);
         if (!(individualSessionPrice > 0)) return num(sheet[other]);
@@ -2255,7 +2264,7 @@ const getCommissions = async (req, res) => {
 
     let commissions;
     if (listOnly) {
-      const NOT_WORKED_OUT = ['total_sessions', 'total_sessions_finance', 'pending_sessions', 'upcoming_sessions', 'completed_sessions', 'cancelled_sessions', 'total_revenue', 'gross_revenue', 'total_commission_to_company', 'company_earnings', 'total_to_doctor_wallet', 'doctor_earnings', 'pending_payout', 'payout_pending', 'completed_payout', 'payout_paid', 'not_due_payout', 'payout_not_due', 'average_individual_price', 'average_package_price'];
+      const NOT_WORKED_OUT = ['total_sessions', 'total_sessions_finance', 'pending_sessions', 'upcoming_sessions', 'completed_sessions', 'cancelled_sessions', 'total_revenue', 'gross_revenue', 'total_commission_to_company', 'company_earnings', 'total_to_doctor_wallet', 'doctor_earnings', 'pending_payout', 'payout_pending', 'completed_payout', 'payout_paid', 'not_due_payout', 'payout_not_due', 'average_individual_price', 'average_package_price', 'waiting_sessions', 'not_split_amount'];
       commissions = psychologists.map((psych) => ({
         psychologist_id: psych.id,
         is_fast_list: true,
@@ -2317,6 +2326,8 @@ const getCommissions = async (req, res) => {
           payout_paid: paid,
           not_due_payout: notDue,
           payout_not_due: notDue,
+          waiting_sessions: rows.filter(money.isWaiting).length,
+          not_split_amount: total(rows, money.undecided),
           monthly_breakdown: Object.entries(months)
             .sort((a, b) => b[0].localeCompare(a[0]))
             .map(([key, list]) => ({
@@ -2728,7 +2739,7 @@ const markPayoutAsPaid = async (req, res) => {
       to = lastDayOfMonthYmd(Number(year), Number(month));
     }
 
-    const { refused, payout, sessionCount, therapistTotal } = await markPaid({
+    const { refused, payout, sessionCount, therapistTotal, waiting } = await markPaid({
       psychologistId: psychologist_id,
       sessionIds: explicitSessionIds,
       from,
@@ -2761,7 +2772,7 @@ const markPayoutAsPaid = async (req, res) => {
     }).catch(err => console.error('Audit log error:', err));
 
     res.json(
-      successResponse({ ...payout, session_count: sessionCount, total_doctor_wallet: therapistTotal }, 'Payout marked as paid successfully')
+      successResponse({ ...payout, session_count: sessionCount, total_doctor_wallet: therapistTotal, waiting_sessions: waiting }, 'Payout marked as paid successfully')
     );
 
   } catch (error) {
@@ -3308,6 +3319,7 @@ const updateSessionCommission = async (req, res) => {
 
     // First / Follow-up chosen by hand: the therapist's amount is that rate, whatever the UI sent.
     let effectiveCompany = companyCommission;
+    let byRate = false;
     if (sequenceOverride) {
       const first = sequenceOverride === 'first';
       const rate = computeSessionDoctorWallet(
@@ -3318,7 +3330,13 @@ const updateSessionCommission = async (req, res) => {
       );
       // A ₹0 is mostly "no rate", so the amount stays; a couple's follow-up rate typed as 0 is meant.
       const typedZero = !inPackage && isCoupleSession(session) && coupleFollowupOf(money.rate(session) || {}, money.hint(session, first)) === 0;
-      if (rate > 0 || typedZero) effectiveCompany = r2(sessionAmount - rate);
+      byRate = rate > 0 || typedZero;
+      if (byRate) effectiveCompany = r2(sessionAmount - rate);
+    }
+    // Without a rate nothing says what the therapist gets: only amounts that somebody typed decide it.
+    // Koott's ₹0 alone is what an empty box sends, and it would give the therapist the whole price.
+    if (money.waits(session) && !byRate && typedWallet === null && !(companyCommission > 0)) {
+      return fail(res, 409, "No rate is entered for this session, so its payout waits. Enter the rate, or type the therapist's amount. Nothing was saved.", 'NO_RATE_ENTERED');
     }
     const doctorWallet = r2(sessionAmount - effectiveCompany);
     if (typedWallet !== null && typedWallet !== doctorWallet) {

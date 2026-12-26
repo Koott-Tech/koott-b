@@ -75,7 +75,7 @@ function rowOf(session, client, email, payout) {
     session.summary || session.session_summary, parts.message, parts.operations, session.status, istDayOf(session.completion_date),
     price, money(payout),
     // What Koott keeps, as a number: it stays right when somebody edits the payout cell by hand.
-    price === '' ? '' : Math.round((price - Number(payout || 0)) * 100) / 100,
+    price === '' || payout === null ? '' : Math.round((price - Number(payout || 0)) * 100) / 100,
     // A record of what the therapist answered. The payout does not come from it.
     { first: 'First', followup: 'Follow-up' }[session.therapist_session_sequence],
   ].map((v) => v ?? '');
@@ -172,7 +172,8 @@ async function valuesOf(session) {
   const user = client?.user_id ? must(await supabaseAdmin.from('users').select('email').eq('id', client.user_id).maybeSingle()) : null;
   const copy = { ...session };
   const pay = await require('./financeMoney').loadSessionMoney([copy]);
-  return rowOf(session, client, user?.email || client?.email, pay.therapist(copy));
+  // Both cells stay empty while no rate is entered.
+  return rowOf(session, client, user?.email || client?.email, pay.waits(copy) ? null : pay.therapist(copy));
 }
 
 /** One turn's work on one session: null when it changed meanwhile and has to be done again. */
