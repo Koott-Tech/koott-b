@@ -224,6 +224,17 @@ describe('what was not paid as ordered, when Razorpay’s notice is not the firs
     expect((await notice(entity(1))).status).toBe(200);
     expect(booked().some((n) => n > 0)).toBe(true);
   });
+  it('the browser asks again: failed, then captured: one booking, also after a fourth call and the notice', async () => {
+    await make('session');
+    const before = JSON.stringify(fake.rows('payments'));
+    mockRzp.payments.fetch.mockResolvedValue(entity(1, { status: 'failed' }));
+    for (let i = 0; i < 2; i += 1) expect((await browser()).status).toBe(402);
+    expect([booked(), JSON.stringify(fake.rows('payments'))]).toEqual([[0, 0, 0], before]);
+    mockRzp.payments.fetch.mockResolvedValue(entity(1));
+    for (let i = 0; i < 2; i += 1) expect((await browser()).status).toBe(200);
+    expect((await notice(entity(1))).status).toBe(200);
+    expect([booked(), state()[0], state()[3]]).toEqual([[1, 0, 0], 'success', []]);
+  });
   it('authorized, not captured yet: booked, as before', async () => {
     await make('session');
     mockRzp.payments.fetch.mockResolvedValue(entity(1, { status: 'authorized' }));

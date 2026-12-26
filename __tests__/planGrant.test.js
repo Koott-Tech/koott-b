@@ -173,6 +173,27 @@ describe('the browser\'s confirm grants the plan', () => {
     expectOneGrant();
   });
 
+  it('the site asks three times: Razorpay says failed, failed, then captured; granted once, with one bill', async () => {
+    const before = JSON.stringify(fake.rows('payments'));
+    const razorpaySays = (status) => mockRzp.payments.fetch.mockResolvedValueOnce({ ...captured().payload.payment.entity, status });
+    for (let i = 0; i < 2; i += 1) {
+      razorpaySays('failed');
+      const res = await confirm();
+      expect([res.status, res.body.code, res.body.data?.planPurchase]).toEqual([402, 'NOT_PAID', undefined]);
+      expect([fake.rows('client_packages').length, fake.rows('receipts').length, JSON.stringify(fake.rows('payments'))]).toEqual([0, 0, before]);
+    }
+    razorpaySays('captured');
+    const third = await confirm();
+    expect(third.status).toBe(200);
+    const cp = expectOneGrant();
+    razorpaySays('captured');
+    const answers = [third, await confirm()].map((r) => r.body.data.planPurchase.clientPackageId);
+    answers.push((await webhook()).body.planPurchase.clientPackageId);
+    expect(answers).toEqual([cp.id, cp.id, cp.id]);
+    expectOneGrant();
+    expect(fake.rows('receipts')).toHaveLength(1);
+  });
+
   it('a bad signature grants nothing', async () => {
     const res = await request(app).post('/api/payment/success').send({ razorpay_order_id: ORDER, razorpay_payment_id: PAY, razorpay_signature: 'nope' });
     expect(res.status).toBe(400);
