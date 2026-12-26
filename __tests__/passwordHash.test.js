@@ -9,9 +9,14 @@ const stub = () => require('./support/fakeSupabase.cjs').stubModule();
 jest.mock('../utils/emailService', () => stub());
 jest.mock('../utils/securityNotifications', () => stub());
 const mockThreads = [];
+const mockWork = []; // { starts: its password } when a thread gets work, { ends } when it answers
 jest.mock('worker_threads', () => {
   const real = jest.requireActual('worker_threads');
-  return { ...real, Worker: class extends real.Worker { constructor(...a) { super(...a); mockThreads.push(this); } } };
+  return { ...real, Worker: class extends real.Worker {
+    constructor(...a) { super(...a); mockThreads.push(this); this.on('message', () => mockWork.push({ ends: true })); }
+
+    postMessage(task) { mockWork.push({ starts: task.password }); super.postMessage(task); }
+  } };
 });
 
 const fs = require('fs');
@@ -67,15 +72,20 @@ describe('the same answers as the package gives itself', () => {
 
 describe('the line', () => {
   it('two at a time, in order, and no more than thirty waiting', async () => {
-    const done = [];
-    const stored = bcrypt.hashSync('a', 8);
-    const all = Array.from({ length: 40 }, (_, i) => passwords.compare('a', stored).then(() => done.push(i)));
-    const out = await settled(all);
-    expect(out.map((o) => o.error?.code || 'done')).toEqual([...Array(32).fill('done'), ...Array(8).fill('PASSWORDS_BUSY')]);
-    done.forEach((i, at) => expect(Math.abs(i - at)).toBeLessThanOrEqual(2));
+    const texts = Array.from({ length: 40 }, (_, i) => `Made-up-${i}`);
+    const stored = bcrypt.hashSync(texts[7], 8);
+    mockWork.length = 0;
+    const out = await settled(texts.map((t) => passwords.compare(t, stored)));
+    // Each gets its own answer, and the ones over 32 are refused.
+    expect(out.map((o) => o.error?.code ?? o.value)).toEqual(texts.map((_, i) => (i < 32 ? i === 7 : 'PASSWORDS_BUSY')));
+    // What the line promises is the order of the starts. Which of two threads ends first is up to the computer.
+    expect(mockWork.filter((w) => w.starts).map((w) => w.starts)).toEqual(texts.slice(0, 32));
+    let now = 0;
+    expect(Math.max(...mockWork.map((w) => { now += w.starts ? 1 : -1; return now; }))).toBe(2);
+    expect(now).toBe(0);
     expect(passwords.AT_ONCE).toBe(2);
     expect(mockThreads.length).toBe(2);
-    expect(await passwords.compare('a', stored)).toBe(true); // every place was given back
+    expect(await passwords.compare(texts[7], stored)).toBe(true); // every place was given back
   });
 
   it('a thread that ends fails its own work only, and another takes its place', async () => {
