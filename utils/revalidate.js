@@ -19,15 +19,22 @@
  * revalidateAfter(tags) — route middleware: once the answer is sent with a 2xx status,
  *                         calls revalidateTags(tags). Put it before the handler.
  *
+ * Where the call goes, because it carries a secret: with SITE_FRONT (each release gives it) to CloudFront's
+ * own name, under the site's name (utils/siteFront.js). Production without a good one: nothing is sent,
+ * { skipped, reason: NO_FRONT }, because before the web addresses move the site's name leads to the old
+ * site. Anywhere else to FRONTEND_REVALIDATE_URL as it stands. A redirect is never followed.
+ *
  * Logs carry the tags and the HTTP status only: no URL, secret, body or person.
  */
 const env = require('../config/env');
 const logger = require('./logger');
 const { globalCache } = require('./cache');
+const { isFront, callFront } = require('./siteFront');
 
 /** koott-f's lib/api/tags, in its order. A tag koott-f doesn't know refuses the whole call. */
 const TAGS = Object.freeze(['therapists', 'blog', 'events', 'careers', 'plans', 'pages']);
 const TIMEOUT_MS = 5000;
+const NO_FRONT = "not sent, because this program does not know CloudFront's own name of the site (SITE_FRONT)";
 
 async function revalidateTags(tags) {
   const listingCall = tags === undefined;
@@ -46,15 +53,21 @@ async function revalidateTags(tags) {
   const secret = env.FRONTEND_REVALIDATE_SECRET;
   if (!url || !secret) return { skipped: true, reason: 'unset' };
 
+  const front = env.SITE_FRONT; // without it the site's own address: in production that can be somebody else's
+  if (front ? !isFront(front) : !env.surelyNotProduction()) {
+    logger.warn({ event: 'revalidate.no-front', tags: tagList }, 'Revalidate not sent: SITE_FRONT is missing or is not a name of CloudFront');
+    return { skipped: true, reason: NO_FRONT };
+  }
+
   const headers = { 'x-revalidate-secret': secret };
-  const init = { method: 'POST', headers, signal: AbortSignal.timeout(TIMEOUT_MS) };
+  const init = { method: 'POST', headers, redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS) };
   if (!listingCall) {
     headers['content-type'] = 'application/json';
     init.body = JSON.stringify({ tags: tagList });
   }
   try {
-    const res = await fetch(url, init);
-    if (!res.ok) logger.warn({ event: 'revalidate.refused', tags: tagList, status: res.status }, 'koott-f refused the revalidate call');
+    const res = front ? await callFront({ front, address: url, method: 'POST', headers, body: init.body, timeoutMs: TIMEOUT_MS }) : await fetch(url, init);
+    if (res.status < 200 || res.status > 299) logger.warn({ event: 'revalidate.refused', tags: tagList, status: res.status }, 'koott-f refused the revalidate call');
     return { status: res.status };
   } catch (e) {
     const reason = (e && (e.name === 'TimeoutError' || e.name === 'AbortError')) ? 'timeout' : 'unreachable';
@@ -72,4 +85,4 @@ function revalidateAfter(tags) {
   };
 }
 
-module.exports = { revalidateTags, revalidateAfter, TAGS, TIMEOUT_MS };
+module.exports = { revalidateTags, revalidateAfter, TAGS, TIMEOUT_MS, NO_FRONT };

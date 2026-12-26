@@ -8,6 +8,9 @@
  *   1. as on staging the empty database is refused; 2. as in production it passes, and says so; 3. `shown` stays strict,
  *   also with both doors shut; 4. after an opening, and after a return from it, the same database is refused again.
  *
+ * The web addresses have not moved: the site's name leads to a foreign server, which must receive nothing, and the
+ * site is told at a stand-in for CloudFront (firstReleaseFronts.cjs).
+ *
  * The API and the jobs run as local, because production's settings are not on this Mac. The one-off tasks have
  * KOOTT_ENV=production. The watching at the end of a release is made shorter. Not shown: AWS, and the real site.
  */
@@ -26,10 +29,11 @@ const { noteOpening, note, forgetOpening } = require('../../scripts/database-cop
 const ROOT = path.join(__dirname, '..', '..');
 const own = ownRun('koott-first-release', { plain: [55752, 55753], ports: { api: 55754, site: 55755 } });
 const { name, folder, ports } = own;
+const [SITE, FRONT] = ['www.koott.test', 'd0madeup0000.cloudfront.net'];
 const COMMIT = 'c'.repeat(40);
 const images = {};
 own.atEnd(() => {
-  spawnSync('docker', ['rm', '--force', ...['api', 'jobs', 'site', 'task'].map((x) => `${name}-${x}`)], { stdio: 'ignore' });
+  spawnSync('docker', ['rm', '--force', ...['api', 'jobs', 'site', 'task', 'front', 'foreign'].map((x) => `${name}-${x}`)], { stdio: 'ignore' });
   if (images.api) spawnSync('docker', ['image', 'rm', '--force', images.site?.ref, images.api.ref].filter(Boolean), { stdio: 'ignore' });
 });
 let failed = 0; let passed = 0;
@@ -47,7 +51,10 @@ async function main() {
   const began = Date.now();
   build('api', ROOT);
   fs.copyFileSync(path.join(__dirname, 'releaseSite.cjs'), path.join(folder, 'site.cjs'));
-  fs.writeFileSync(path.join(folder, 'Dockerfile'), `FROM ${images.api.ref}\nCOPY site.cjs /app/site.cjs\nCMD ["node", "site.cjs"]\n`);
+  fs.copyFileSync(path.join(__dirname, 'firstReleaseFronts.cjs'), path.join(folder, 'fronts.cjs'));
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-keyout', path.join(folder, 'key.pem'), '-out', path.join(folder, 'cert.pem'), '-subj', `/CN=${SITE}`, '-addext', `subjectAltName=DNS:${SITE}`], { stdio: 'ignore' });
+  fs.chmodSync(path.join(folder, 'key.pem'), 0o644); // made up a moment ago, and read by another user in the container
+  fs.writeFileSync(path.join(folder, 'Dockerfile'), `FROM ${images.api.ref}\nCOPY site.cjs fronts.cjs key.pem cert.pem /app/\nCMD ["node", "site.cjs"]\n`);
   build('site', folder);
 
   own.plain.production = true;
@@ -63,14 +70,20 @@ async function main() {
     FRONTEND_URL: `http://localhost:${ports.site}`, ALLOWED_ORIGINS: `http://localhost:${ports.site}`,
     FRONTEND_REVALIDATE_URL: 'http://site:3000/api/revalidate', FRONTEND_REVALIDATE_SECRET: revalidate,
   };
+  const beside = (which, alias) => execFileSync('docker', ['run', '--detach', '--pull', 'never', '--name', `${name}-${which}`, '--network', `${own.plain.project}_default`, '--network-alias', alias,
+    '-e', `SERVE=${which}`, '-e', `SITE_NAME=${SITE}`, images.site.id, 'node', 'fronts.cjs'], { stdio: 'ignore' });
+  beside('front', FRONT); beside('foreign', SITE);
+  const arrivedAt = (which) => execFileSync('docker', ['logs', `${name}-${which}`], { encoding: 'utf8' }).trim().split('\n').filter((l) => l !== 'listens');
   const targetWith = (file, more) => {
     const at = path.join(folder, file);
-    fs.writeFileSync(at, JSON.stringify({ name, network: `${own.plain.project}_default`, folder: path.join(folder, 'records'), ports,
+    fs.writeFileSync(at, JSON.stringify({ name, network: `${own.plain.project}_default`, folder: path.join(folder, 'records'), ports, volumes: [`${path.join(folder, 'cert.pem')}:/made-up-ca.pem:ro`],
       env: { api: { ...settings, ...more }, jobs: {}, site: { API_INTERNAL_URL: 'http://api:5001/api', REVALIDATE_SECRET: revalidate } } }), { mode: 0o600 });
     return local('local', { stack: at });
   };
   const apps = targetWith('apps.json');
-  const tasks = targetWith('tasks.json', { KOOTT_ENV: 'production' });
+  const outside = { KOOTT_ENV: 'production', FRONTEND_REVALIDATE_URL: `https://${SITE}/api/revalidate`, NODE_EXTRA_CA_CERTS: '/made-up-ca.pem' };
+  const tasks = targetWith('tasks.json', { ...outside, SITE_FRONT: FRONT });
+  const untold = targetWith('untold.json', outside);
   const store = records(fileStore(path.join(folder, 'records')));
   const task = async (...words) => { const r = await tasks.task(images.api, ['node', ...words]); return { code: r.code, out: r.out.trim() }; };
 
@@ -130,6 +143,14 @@ async function main() {
   check(r.code === 0 && /^OPENED\./.test(r.out), 'opened: still said after a return', r);
   const later = await release('production');
   check(later.state === 'went back' && /lists no therapist/.test(later.reason), `the same empty database after an opening and a return: "${later.state}", ${later.reason}`, later);
+
+  const told = arrivedAt('front');
+  check(told.length >= 3 && told.every((l) => l === `POST ${SITE}/api/revalidate with the secret`), `the site was told ${told.length} times at CloudFront's own name, under its own`, told);
+  r = await untold.task(images.api, ['node', 'scripts/release-task.js', 'refresh']);
+  check(r.code === 1 && /^The site was not told .*SITE_FRONT/m.test(r.out), 'without CloudFront\'s name: not sent, 1, and says what to do', r);
+  check(arrivedAt('foreign').length === 0, 'the foreign server under the site\'s name received nothing', arrivedAt('foreign'));
+  await tasks.task(images.api, ['node', '-e', `fetch('https://${SITE}/look')`]);
+  check(arrivedAt('foreign').includes(`GET ${SITE}/look without a secret`), 'it would have said so: a call made on purpose arrives there', arrivedAt('foreign'));
   await client.end();
   console.log(`     ${Math.round((Date.now() - began) / 1000)} s`);
 }

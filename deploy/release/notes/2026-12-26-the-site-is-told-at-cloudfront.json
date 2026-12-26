@@ -1,0 +1,10 @@
+{
+  "story": "The site is told to draw its pages again at CloudFront's own name (9.2)",
+  "why": "Until the web addresses move, the site's name leads to the old site: the call and its secret would go there, and the release would fail. After the move it is the same site as before.",
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "before": [
+    "In production `namesOn` has to be on, and `release/site-front` has to be the output SiteAddress of the stack front (infra/README.md)."
+  ],
+  "after": []
+}

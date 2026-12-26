@@ -68,7 +68,7 @@ module.exports = {
      * Plain values in Parameter Store that only the release reads, under /koott/<environment>/release/:
      *   site-address, api-address   as visitors reach them: https://www.koott.in, https://api.koott.in
      *   site-front, api-front       CloudFront's own names. The release asks there, so that it can be
-     *                               looked at before the web addresses move
+     *                               looked at before the web addresses move. koott-b gets site-front as SITE_FRONT
      *   database-copy               on while the database copy runs in either direction (until back.js end), else off
      *   task-network                <subnet> <group> <public address: ENABLED or DISABLED> of a one-off task.
      *                               The set-up writes it (infra/lib/services.js), nobody types it

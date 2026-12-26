@@ -165,6 +165,7 @@ const SETTINGS = Object.freeze([
   S('Frontend', 'NEXT_PUBLIC_PRODUCTION_URL', 'url', { who: 'fixed in code', needed: [], doc: 'Same as PRODUCTION_URL (older name)' }),
   S('Frontend', 'FRONTEND_REVALIDATE_URL', 'url', { who: 'fixed in code', needed: BOTH, doc: "koott-f revalidate webhook (https://<site>/api/revalidate): called when the therapist listing changes, a page is published or restored, and on blog, careers and event-page writes (utils/revalidate.js). Unset: no call, koott-f's 300 s timer still applies" }),
   S('Frontend', 'FRONTEND_REVALIDATE_SECRET', 'string', { who: 'made by us', needed: BOTH, secret: true, doc: "Secret sent to the revalidate webhook in x-revalidate-secret; same value as koott-f's REVALIDATE_SECRET" }),
+  S('Frontend', 'SITE_FRONT', 'string', { who: 'fixed in code', needed: [], must: { staging: '', production: '' }, doc: "CloudFront's own name of the site. Never stored: each release gives it to what it starts, from its value site-front (deploy/release/targets/aws.js). The revalidate webhook is called there, and in production not without it" }),
   S('Frontend', 'LISTING_WEBHOOK_SECRET', 'string', { who: 'made by us', needed: [], secret: true, doc: 'Secret the database listing trigger (0037) sends to /api/internal' }),
   S('Frontend', 'CONTACT_RELAY_SECRET', 'string', { who: 'made by us', needed: BOTH, least: 32, secret: true, doc: "Secret koott-f's server sends in x-koott-relay with its calls, the same value there, 32 characters or more: the rate limits then count its visitors and not the site as one. Needed in production" }),
   S('Frontend', 'USE_IMAGE_PROXY', 'flag', { who: 'fixed in code', needed: [], default: false, doc: 'on: image URLs are rewritten to the /api/images proxy' }),
@@ -498,6 +499,8 @@ const isSupabase = (raw) => {
 
 /** The environment KOOTT_ENV names, or null when it is unset or not one of the accepted words. */
 const koottEnv = (source = process.env) => read('KOOTT_ENV', source) || null;
+/** Surely not production? False as well when nobody says where this is, or KOOTT_ENV holds another word. */
+const surelyNotProduction = (source = process.env) => (isUnset(source.KOOTT_ENV) ? ['development', 'test'].includes(source.NODE_ENV) : ['local', 'demo', 'staging'].includes(koottEnv(source)));
 
 /** KOOTT_ENV is unset where it is needed: NODE_ENV is set to anything but development or test. */
 function needsKoottEnv(source = process.env) {
@@ -823,6 +826,7 @@ const api = {
   isSupabase,
   postgresProblem,
   koottEnv,
+  surelyNotProduction,
   needsKoottEnv,
   productionSupabaseRefs,
   productionRefIn,

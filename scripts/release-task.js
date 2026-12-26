@@ -90,9 +90,10 @@ async function opened() {
 }
 
 async function refresh() {
-  const { revalidateTags, TAGS } = require('../utils/revalidate');
+  const { revalidateTags, TAGS, NO_FRONT } = require('../utils/revalidate');
   const [r, is] = await Promise.all([revalidateTags([...TAGS]), env.koottEnv() === 'production' ? openedSays() : null]);
   if (r.status === 200) return { ok: true, said: `The site draws its pages again.${is ? `\n${OPENED_SAYS[is]}` : ''}` };
+  if (r.reason === NO_FRONT) return { ok: false, said: `The site was not told to draw its pages again: ${NO_FRONT}. Store the output SiteAddress of the stack front as release/site-front, and release again (infra/README.md).` };
   return { ok: false, said: `The site did not take the call to draw its pages again: ${r.status || r.reason || r.error}.` };
 }
 

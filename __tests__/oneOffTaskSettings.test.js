@@ -33,7 +33,7 @@ const RUNS = {
   'scripts/healthcheck.js': [[['api'], '127.0.0.1']],
   'scripts/bootstrap-database.js': [[[YES], DB, ADMIN]],
   'scripts/migrate.js': [[[YES], DB], [['--status', YES], DB]],
-  'scripts/release-task.js': [[['knows', 'payments.plan_id'], REST], [['refresh'], 'www.site.example']],
+  'scripts/release-task.js': [[['knows', 'payments.plan_id'], REST], [['refresh'], 'd111abcdef8.cloudfront.net', { SITE_FRONT: 'd111abcdef8.cloudfront.net' }], [['refresh'], DB]],
   'scripts/list-missing-prices.js': [[[], REST]],
   'scripts/list-couple-rates.js': [[[YES], DB]],
   'scripts/list-lost-rates.js': [[[YES], DB]],
@@ -156,6 +156,8 @@ describe.each(Object.keys(FILES))('with the old files and sign-in stored %s', (f
     const r = await start(script, words, { ...env, ...more });
     expect(r.text).not.toMatch(/refusing(?!: state-\w+\.json cannot be read in S3| to run: what the database is could not be read)|refused|cannot start|names a production|is not set/i);
     expect(r.asked.length ? r.asked[0] : `nobody: ${r.text}`).toMatch(whom);
+    // The site's public name can be somebody else's until the addresses move.
+    if (script === 'scripts/release-task.js') expect(r.asked.filter((h) => h.includes('www.site.example'))).toEqual([]);
     if (!ASKS_THE_OLD.test(name)) expect(r.asked.filter(isOld)).toEqual([]);
   });
 });

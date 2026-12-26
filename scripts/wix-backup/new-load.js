@@ -390,6 +390,7 @@ function sharedColumns() {
 /** The API and then the site; the other way round the site would read the API's old answers again. → the exit code; never throws, the rows are saved by now. */
 async function tell(client, refresh, out) {
   const { callHook } = require('../../utils/listingChanged');
+  const { NO_FRONT } = require('../../utils/revalidate');
   const notTold = (who, why, first) => {
     out(`NOT FINISHED: ${who} was not told (${why}). What was written stays, but the pages show what was there before.`);
     out(`To do: ${first}, then run this command again with the word tell instead of write or undo.`);
@@ -401,6 +402,7 @@ async function tell(client, refresh, out) {
   if (why) return notTold('the API', why, why === 'status 401' ? 'run scripts/setListingWebhook.js, the secret it saved is not the API\'s' : 'start the API again (if it runs, its address is wrong: scripts/setListingWebhook.js)');
   out('The API forgot the public answers it kept.');
   const told = await Promise.resolve().then(refresh).catch(() => null);
+  if (told?.reason === NO_FRONT) return notTold('the site', NO_FRONT, 'start this as a one-off task with the version that the last release made');
   if (told?.status !== 200) return notTold('the site', told?.status ? `status ${told.status}` : told?.reason || told?.error || 'no answer', 'see that the site runs and that FRONTEND_REVALIDATE_URL and its secret are right');
   out('The site was told to read its pages again.');
   return 0;

@@ -41,6 +41,7 @@ describe('tell: the API forgets first, then the site reads again', () => {
     ['the API does not answer', { api: async () => { throw new Error(`${HOOK.url} ${HOOK.secret}`); } }, ['api'], /the API was not told \(unreachable\).*start the API again/s],
     ['the site refuses', { site: async () => ({ status: 401 }) }, ['api', 'site'], /the site was not told \(status 401\)/],
     ['the site is not set', { site: async () => ({ skipped: true, reason: 'unset' }) }, ['api', 'site'], /the site was not told \(unset\)/],
+    ['nobody knows CloudFront\'s name', { site: async () => ({ skipped: true, reason: require('../utils/revalidate').NO_FRONT }) }, ['api', 'site'], /the site was not told \(not sent, .*SITE_FRONT.*start this as a one-off task with the version that the last release made/s],
     ['telling the site throws', { site: () => { throw new Error(HOOK.secret); } }, ['api', 'site'], /the site was not told \(no answer\)/],
   ])('%s: said, with exit code 2, and nothing given away', async (_, given, order, says) => {
     const done = await go(given);

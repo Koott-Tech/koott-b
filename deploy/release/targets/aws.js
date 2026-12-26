@@ -14,13 +14,13 @@
  */
 const crypto = require('crypto');
 const fs = require('fs');
-const https = require('https');
 const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 const names = require('../names');
 const images = require('./images');
 const { storedAt } = require('../settings');
+const { isFront, callFront } = require('../../../utils/siteFront');
 
 const SECOND = 1000;
 const LABEL = 'koott.release';
@@ -72,16 +72,9 @@ function bucketStore(call, bucket) {
 }
 
 /** Asks CloudFront's own name for a page of another name, as it will be once the address has moved. */
-function askFront({ front, address, where, password, port = 443, ca }) {
-  return new Promise((resolve) => {
-    const nothing = () => resolve({ status: 0, text: '' });
-    const { hostname } = new URL(address);
-    const req = https.request({ host: front, port, servername: hostname, path: where, headers: { host: hostname, ...(password && { authorization: `Basic ${Buffer.from(`release:${password}`).toString('base64')}` }) }, ca, agent: false, signal: AbortSignal.timeout(15 * SECOND) }, (res) => {
-      const parts = [];
-      res.on('data', (c) => parts.push(c)).on('error', nothing).on('end', () => resolve({ status: res.statusCode, text: Buffer.concat(parts).toString('utf8') }));
-    });
-    req.on('error', nothing).end();
-  });
+function askFront({ front, address, where, password, port, ca }) {
+  const headers = password ? { authorization: `Basic ${Buffer.from(`release:${password}`).toString('base64')}` } : {};
+  return callFront({ front, address: `${new URL(address).origin}${where}`, headers, timeoutMs: 15 * SECOND, port, ca }).catch(() => ({ status: 0, text: '' }));
 }
 
 async function imageIdOf(call, ref) {
@@ -215,7 +208,10 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
     const secrets = [...all.values()].map((p) => ({ name: p.name, valueFrom: p.Name }));
     const own = new Set(secrets.map((x) => x.name));
     const mine = containerOf(base, app);
-    const changed = { ...mine, image: `${repositories[0].repositoryUri}@${image.id}`, secrets, environment: (mine.environment || []).filter((e) => !own.has(e.name)), dockerLabels: { ...mine.dockerLabels, [LABEL]: label, [MADE_FROM]: labelOf(base, app, MADE_FROM), [SET_UP]: setUp } };
+    // Where koott-b tells the site to draw its pages again (utils/revalidate.js), also before the web addresses move.
+    const given = app === 'site' ? [] : [{ name: 'SITE_FRONT', value: (await values())['site-front'] }];
+    given.forEach((e) => own.add(e.name));
+    const changed = { ...mine, image: `${repositories[0].repositoryUri}@${image.id}`, secrets, environment: [...(mine.environment || []).filter((e) => !own.has(e.name)), ...given], dockerLabels: { ...mine.dockerLabels, [LABEL]: label, [MADE_FROM]: labelOf(base, app, MADE_FROM), [SET_UP]: setUp } };
     const next = Object.fromEntries(DEFINITION.filter((k) => base[k] !== undefined).map((k) => [k, base[k]]));
     const { taskDefinition } = await call('ecs', 'register-task-definition', { ...next, containerDefinitions: base.containerDefinitions.map((c) => (c === mine ? changed : c)) });
     return taskDefinition.taskDefinitionArn;
@@ -260,6 +256,8 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
       const gone = n.values.filter((k) => !v[k]);
       if (gone.length) return `Not stored: ${gone.map((k) => storedAt(environment, 'release', k)).join(', ')}.`;
       if (!['on', 'off'].includes(v['database-copy'])) return `${storedAt(environment, 'release', 'database-copy')} must be on or off.`;
+      const wrong = ['site-front', 'api-front'].filter((k) => !isFront(v[k]));
+      if (wrong.length) return `${wrong.map((k) => storedAt(environment, 'release', k)).join(' and ')} must be CloudFront's own name, without https://: the outputs SiteAddress and ApiAddress of the stack front.`;
       return taskNetwork(v) ? null : `${storedAt(environment, 'release', 'task-network')} is not what the set-up writes there.`;
     });
     return out;

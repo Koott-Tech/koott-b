@@ -150,6 +150,7 @@ describe('before anybody approved', () => {
     ['a service that lets two run', (w) => { w.services[w.n.services.api].deploymentConfiguration.maximumPercent = 200; }, 'two could run at once'],
     ['a service that goes back alone', (w) => { w.services[w.n.services.site].deploymentConfiguration.deploymentCircuitBreaker.rollback = true; }, 'goes back by itself, alone'],
     ['a network of one-off tasks that nobody could use', (w) => { w.param('release', 'task-network', 'subnet-1a'); }, '/koott/staging/release/task-network'],
+    ['a front that is not CloudFront\'s own name', (w) => { w.param('release', 'site-front', 'www.staging.example'); }, '/koott/staging/release/site-front must be CloudFront\'s own name'],
     ['a value of the release that is not stored', (w) => { w.params.delete('/koott/staging/release/database-copy'); }, '/koott/staging/release/database-copy'],
   ])('stops at step 1: %s', async (_, change, words) => {
     const { w } = setUp();
@@ -216,6 +217,18 @@ describe('an approved release', () => {
     expect(secrets(w.n.task)).toContain('/koott/staging/task/OLD_DATABASE_URL');
     expect(secrets(w.n.services.api).join()).not.toContain('/task/');
     expect(secrets(w.n.services.api).length).toBeGreaterThan(5);
+  });
+
+  it('tells the API, the jobs and the one-off tasks where the site is, once, and not the site', async () => {
+    const { w, ctx, images: i, planned } = setUp();
+    await run(ctx('asha'), await planned(), 'asha');
+    const given = (name) => [...w.definitions.values()].filter((d) => d.family === name).at(-1).containerDefinitions[0].environment.filter((e) => e.name === 'SITE_FRONT');
+    for (const family of [w.n.task, w.n.services.api, w.n.services.jobs]) expect(given(family)).toEqual([{ name: 'SITE_FRONT', value: 'site.cloudfront.net' }]);
+    expect(given(w.n.services.site)).toEqual([]);
+    // Another name later: the new one takes the place of the old one, also in a version made from the one that ran.
+    w.param('release', 'site-front', 'moved.cloudfront.net');
+    await ctx('asha').target.task(i.api, ['node', 'x'], { from: [...w.definitions.keys()].filter((k) => k.includes(`${w.n.task}:`)).at(-1) });
+    expect(given(w.n.task)).toEqual([{ name: 'SITE_FRONT', value: 'moved.cloudfront.net' }]);
   });
 
   it('does not wait for the look at the database copy, and a wait for another task is not its own time', async () => {

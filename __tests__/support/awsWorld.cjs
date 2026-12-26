@@ -144,7 +144,7 @@ function createAws(environment = 'staging', { stopMs = 40000, startMs = 20000, b
     begin(n.services[app], td, { from: w.time - 3600000 });
   }
   w.define(n.task, 'task', 'x@sha256:none');
-  Object.entries({ 'site-address': 'https://staging.example', 'api-address': 'https://api.staging.example', 'site-front': 'site.front.example', 'api-front': 'api.front.example', 'database-copy': 'off', 'task-network': 'subnet-1a sg-2b ENABLED' }).forEach(([k, v]) => w.param('release', k, v));
+  Object.entries({ 'site-address': 'https://staging.example', 'api-address': 'https://api.staging.example', 'site-front': 'site.cloudfront.net', 'api-front': 'api.cloudfront.net', 'database-copy': 'off', 'task-network': 'subnet-1a sg-2b ENABLED' }).forEach(([k, v]) => w.param('release', k, v));
 
   w.front = async ({ front, where }) => {
     const app = front.startsWith('api') ? 'api' : 'site';
