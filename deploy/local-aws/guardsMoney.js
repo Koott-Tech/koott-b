@@ -407,6 +407,8 @@ exports.cases = (c) => {
     // ── The join with story 5.5 ──────────────────────────────────────────────────────────────
     'a change of therapist and Mark as paid': async (i) => {
       const [t, other] = [await therapist(), await therapist()];
+      // Without a rate the payout waits (story 5.8), and nobody would race.
+      for (const psychologist_id of [t, other]) await insert('doctor_commissions', { psychologist_id, doctor_commission_first_session: 900, doctor_commission_followup: 900, effective_from: '2025-01-01', is_active: true });
       const id = await session(t, ravi, '10:00:00', { status: 'completed', price: 1500, scheduled_date: PAST });
       const rs = await both([['select 1 from sessions where id = $1 for update', [id]]],
         i % 4 < 2 ? edit(id, { psychologist_id: other }) : ['transfer', { user: staff, params: { sessionId: id }, body: { new_psychologist_id: other } }],

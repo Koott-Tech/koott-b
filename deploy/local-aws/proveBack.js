@@ -388,7 +388,7 @@ async function prove() {
     await good('a new client', 'adminController', 'createUser', { body: { email: 'new-client@example.invalid', first_name: 'New', last_name: 'Client', phone_number: '+12025550177' } });
     await good('an expense', 'financeController', 'createExpense', { body: { date: '2026-12-26', category: 'Made up', description: 'Made-up desk', amount: 1234.56, payment_method: 'upi' } });
     await good('a salary employee', 'financeController', 'upsertSalaryEmployee', { body: { employeeId: 'E-77', name: 'Asha Varma' } });
-    await more(fresh, 'sessions', 700001, 700003, SMALL, { status: "'booked'", wix_booking_id: 'null', scheduled_date: "date '2026-12-25'", scheduled_time: "time '10:30' + (n % 10) * interval '1 hour'", price: '1499.995', completion_date: 'null', therapist_commission: 'null' });
+    await more(fresh, 'sessions', 700001, 700003, SMALL, { session_type: "'individual'", status: "'booked'", wix_booking_id: 'null', scheduled_date: "date '2026-12-25'", scheduled_time: "time '10:30' + (n % 10) * interval '1 hour'", price: '1499.995', completion_date: 'null', therapist_commission: 'null' });
     await more(fresh, 'payments', 700001, 700003, SMALL, { session_id: "md5('sessions-' || n)::uuid", amount: '1499.995', status: "'success'" });
     const oneAm = Date.parse('2026-12-25T19:30:00Z'); // 1 in the night of the 26th in India, still the 25th by UTC
     const session = idOf('sessions', 700001);
@@ -398,8 +398,17 @@ async function prove() {
     check(done.day === '2026-12-26' && done.status === 'completed', 'a session completed at 1 in the night in India has that day on the old side', done);
     check(done.price === '1499.995' && (await oq('select amount::text as a from public.payments where id = $1', [idOf('payments', 700001)]))[0].a === '1499.995', 'an amount with three decimals arrives as it is, not rounded', done);
     const therapist = (await q('select psychologist_id as p from public.sessions where id = $1', [session]))[0].p;
-    const pay = await koott('financeController', 'markPayoutAsPaid', { body: { psychologist_id: therapist, sessionIds: [session] } });
+    const payout = () => koott('financeController', 'markPayoutAsPaid', { body: { psychologist_id: therapist, sessionIds: [session] } });
+    const waits = await payout();
+    check(waits.status === 409 && waits.body.code === 'NO_RATE_ENTERED', 'a payout waits while no rate is entered', waits);
+    await good('the therapist\'s rate', 'financeController', 'updateCommissionRate', { params: { psychologistId: therapist }, body: { doctor_commission_first_session: 900, doctor_commission_followup: 900, effective_from: '2025-01-01' } });
+    const paidOut = async () => (await oq('select count(*)::int as n from public.payouts where psychologist_id = $1', [therapist]))[0].n;
+    const payoutsBefore = await paidOut();
+    const pay = await payout();
     check(pay.status === 200 || pay.status === 201, 'a payout is marked as paid', pay);
+    await arrived();
+    const payoutsAfter = await paidOut();
+    check(payoutsAfter === payoutsBefore + 1, 'and the old side has that payout', [payoutsBefore, payoutsAfter]);
     const exact = '12345678901234.123456789';
     await fresh.query(`update public.payments set amount = ${exact}, created_at = '2026-12-26 01:02:03.123456+05:30' where id = $1`, [idOf('payments', 700002)]);
     await arrived();
