@@ -13,6 +13,7 @@ const ALLOWED = {
   'utils/mailServer.js const sender = nodemailer.createTransport({': 'the one place that opens a mail connection',
   'scripts/live-therapists/load.js ssl: { rejectUnauthorized: false }, connectionTimeoutMillis: 10000,': DEMO,
   'scripts/wix-backup/load.js ssl: { rejectUnauthorized: false }, connectionTimeoutMillis: 10000,': DEMO,
+  "scripts/copy-trial/address.js const UNCHECKED = 'NODE_TLS_REJECT_UNAUTHORIZED';": 'only its name, to refuse a window in which it is 0',
 };
 const UNCHECKED = [
   /\brejectUnauthorized\b(?!['"]?\s*:\s*true\b)/,

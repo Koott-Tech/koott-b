@@ -89,6 +89,7 @@ const LEFT_OUT = {
     'scripts/env-example.js', 'scripts/test-as-github.js', 'scripts/image-check/', 'scripts/staff-list/', 'scripts/beta/settings.js', 'scripts/beta/mark.js', 'scripts/production/', 'scripts/settings/',
   ],
   'asks a hosted test database one question, from a Mac, before the switch (2.3, 10.1)': ['scripts/database-copy/tryRights.js'],
+  'fills the old side of the copy trial, made up, from a Mac (10.1)': ['address.js', 'look.js', 'old-side.js', 'rows.js'].map((f) => `scripts/copy-trial/${f}`),
   'proofs with containers and made-up rows': ['scripts/finance-check/'],
   'SQL for the database\'s own window, read only': ['scripts/google-accounts-count.sql', 'scripts/known-passwords/'],
   'fills the beta, in an image of its own (FILL_IMAGE)': FILL_IMAGE.filter((f) => f.startsWith('scripts/')),

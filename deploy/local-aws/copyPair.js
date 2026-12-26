@@ -13,6 +13,7 @@
  * As on AWS, the new server's log leaves out DETAIL and CONTEXT, and the commands get no COPY_LOG. Its address
  * is `logSetting`, for the proofs that read it all the same.
  * With oldImage 'supabase' the old side is Supabase's own server, and the login its own `postgres`.
+ * With emptyOld the old side stays as the server made it: no table, no row.
  */
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
@@ -51,7 +52,7 @@ function remove(name) {
   if (networks.length) docker(['network', 'rm', ...networks]);
 }
 
-async function start({ name, ports, size = SMALL, limitMb = 256, oldImage = 'plain', rest = null }) {
+async function start({ name, ports, size = SMALL, limitMb = 256, oldImage = 'plain', rest = null, emptyOld = false }) {
   remove(name); // what a stopped run left
   const secret = () => crypto.randomBytes(18).toString('hex');
   const word = { old: secret(), fresh: secret(), admin: secret(), owner: secret(), rest: secret(), oldOwner: secret(), copy: secret(), jwt: secret() };
@@ -109,8 +110,8 @@ async function start({ name, ports, size = SMALL, limitMb = 256, oldImage = 'pla
   };
   const good = async (what, database) => { const r = await step(what, database); if (r.code) throw new Error(`${what}: ${r.text}`); };
   if (!supabase) { const c = await open(oldSuper.replace(/\/postgres$/, '/old')); await c.query('create schema extensions; grant all on schema extensions to postgres_like'); }
-  if (supabase) await supabaseStructure(env.OLD_DATABASE_URL, open);
-  else await good('rebuild', env.OLD_DATABASE_URL);
+  if (supabase && !emptyOld) await supabaseStructure(env.OLD_DATABASE_URL, open);
+  if (!supabase && !emptyOld) await good('rebuild', env.OLD_DATABASE_URL);
   await good('rebuild', env.DATABASE_URL);
   await good('upgrade', env.DATABASE_URL);
   for (const db of ['koott', 'fresh']) { const lines = []; await must('migrate', await migrate.run({ argv: [], connectionString: owner(db), out: (l) => lines.push(l) }), lines); }
@@ -120,7 +121,7 @@ async function start({ name, ports, size = SMALL, limitMb = 256, oldImage = 'pla
   await fresh.query("alter system set log_error_verbosity = 'terse'"); // not in the start command, which a proof could not change
   await fresh.query('select pg_reload_conf()');
   await fresh.query('grant execute on function pg_catalog.pg_replication_origin_progress(text, boolean) to koott_admin'); // as the RDS master user is expected to hold it
-  const rows = await fill(old, size);
+  const rows = emptyOld ? 0 : await fill(old, size);
   let api = null;
   if (rest) {
     docker(['run', '-d', ...label, '--name', `${name}-rest`, '--network', base, '--memory', '256m', '-p', `127.0.0.1:${rest}:3000`, '-e', 'PGRST_DB_URI', '-e', 'PGRST_JWT_SECRET', '-e', 'PGRST_DB_SCHEMAS=public', '-e', 'PGRST_DB_EXTRA_SEARCH_PATH=public,extensions', '-e', 'PGRST_DB_ANON_ROLE=anon', REST],

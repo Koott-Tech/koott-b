@@ -193,7 +193,7 @@ The database can only be reached from inside. `node deploy/release/task.js <word
 2. Once: `koott_fresh` is there. Store `bootstrap/ADMIN_DATABASE_URL` (the table under "What is stored, by whom, and when it goes"), run `once.js bootstrap-fresh`, delete the address and have the admin's password changed. Then store `task/FRESH_DATABASE_URL` (`api/DATABASE_URL` with the name `koott_fresh`) and run `once.js migrate-fresh`.
 3. Under `/koott/staging/task/`: `OLD_DATABASE_URL` and `COPY_LOGIN_URL` of the trial project. Then a release, because only a release gives these three to the task. After it, with `release/database-copy` off, store `bootstrap/ADMIN_DATABASE_URL` once more with the admin's password of today, run `once.js make-next --target staging --commit <commit>`, delete the address and have the password changed.
 4. `task.js copy start --next --target staging`, then `copy status`, `copy fill-in`, `copy compare`, `copy history`, each with `--next`.
-5. `copy remove --next`. For another round `copy again --next`: it empties `koott_next` and copies everything anew. `copy start --next` refuses a `koott_next` with rows.
+5. `copy remove --next`. For another round `copy again --next`: it empties `koott_next` and copies everything anew. That works until a release brings a new migration, also after `copy remove --next` (below). `copy start --next` refuses a `koott_next` with rows.
 
 While it stands, every copy command without `--next` refuses, and changes nothing. Two things nobody checks, so a person keeps to them:
 

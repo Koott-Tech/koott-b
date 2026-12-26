@@ -63,11 +63,20 @@ const insertSql = (table, columns, from, to) => `insert into public.${table} (${
 /** Parents before children: the old side keeps its links. */
 const ORDER = ['users', 'psychologists', 'clients', 'packages', 'wix_bookings', 'sessions', 'payments', 'commission_history', 'payouts', 'client_packages', 'assessment_submissions', 'availability', 'audit_logs', 'therapist_sheets', 'event_registrations', 'receipts', 'expenses', 'security_logs', 'messages'];
 
+/**
+ * The many rows alone, in the caller's transaction. They need no superuser: every link of production stays on.
+ * `change`: { table: { column: SQL with n } }, for a caller who wants a column otherwise.
+ */
+async function fillMany(client, counts, change = {}) {
+  let n = 0;
+  for (const table of ORDER) n += (await client.query(insertSql(table, { ...rowsOf(counts)[table], ...change[table] }, 1, counts[table]))).rowCount;
+  return n;
+}
+
 /** @param client a superuser's, on production's empty structure. Answers how many rows. */
 async function fill(client, counts = FULL) {
-  let n = 0;
   await client.query('begin');
-  for (const table of ORDER) n += (await client.query(insertSql(table, rowsOf(counts)[table], 1, counts[table]))).rowCount;
+  const n = await fillMany(client, counts);
   await client.query('commit');
   const shapes = productionRows(loadProduction());
   await insertRows(client, shapes);
@@ -78,7 +87,7 @@ async function fill(client, counts = FULL) {
 /** More rows of one table, as the old system adds them: numbers from..to. */
 const more = (client, table, from, to, counts = SMALL, change = {}) => client.query(insertSql(table, { ...rowsOf(counts)[table], ...change }, from, to));
 
-module.exports = { fill, more, idOf, FULL, SMALL };
+module.exports = { fill, fillMany, more, idOf, FULL, SMALL };
 
 if (require.main === module) {
   const { Client } = require('pg');
