@@ -261,17 +261,18 @@ describe('what refuses, and what is said, around a way back', () => {
   const { gate } = require('../scripts/database-copy/writes');
   const { remove } = require('../scripts/database-copy/start');
   /** One database for both sides. is: { notes, opened, loaded, slot, closed, shut }; `did` gets what it was told to change. */
-  const answer = ({ notes = [], opened = false, loaded = [], closed = true, shut = true, slot = null, only = {} }, did) => async (sql) => {
+  const answer = ({ notes = [], opened = false, loaded = [], closed = true, shut = true, slot = null, only = {}, whole = '0:0', was }, did) => async (sql) => {
     const text = sql.text || sql;
     const rows = (list) => ({ rows: list, rowCount: list.length });
     if (/^\s*(insert|update|delete|create|drop|alter|do)\b/i.test(text)) { did.push(text.replace(/\s+/g, ' ')); return rows([]); }
-    if (/from production_upgrade\.copy_notes/.test(text)) return rows(notes.map((what) => ({ what, at: new Date(0), moment: 'x', details: {} })));
+    if (/from production_upgrade\.copy_notes/.test(text)) return rows(notes.map((what) => ({ what, at: new Date(0), moment: 'x', details: what === 'returned' && was ? { old_was: was } : {} })));
     if (/to_regclass\('public\.old_system_handover'\)/.test(text)) return rows([{ yes: opened }]);
     if (/from public\.old_system_handover/.test(text)) return rows(opened ? [{ moment: 'x' }] : []);
     if (/to_regclass\('content_load/.test(text)) return rows([{ there: loaded.length > 0 }]);
     if (/from content_load\.kept/.test(text)) return rows(loaded.map((t) => ({ t })));
     if (/to_regclass\(\$1\)/.test(text)) return rows([{ yes: true }]);
     if (/pg_trigger t join pg_class/.test(text)) return rows(TABLES.map((t) => ({ t, on: closed })));
+    if (/hashtextextended/.test(text)) return rows([{ is: whole }]);
     if (/as inserted/.test(text)) return rows([{ slot, publication: 0, keep: '-1', inserted: '0/1', written: '0/1' }]);
     if (/default_transaction_read_only/.test(text) && /as closed|closed/.test(text)) return rows([{ closed: shut, still: [] }]);
     if (/pg_current_wal_lsn\(\)::text as now/.test(text)) return rows([{ now: '0/1' }]);
@@ -319,6 +320,14 @@ describe('what refuses, and what is said, around a way back', () => {
     // With the old side closed, or gone for good, that is no reason any more.
     for (const old of [side({ shut: true }), null]) await expect(open({ old, fresh: side(is), feedMs: 0 })).rejects.not.toThrow(/may lead now/);
     await expect(open({ old: side({ shut: false }), fresh: side({ opened: true }), feedMs: 0 })).rejects.not.toThrow(/may lead now/);
+  });
+
+  it('and never again when the old system took writes since, also once it is closed', async () => {
+    const side = (is) => ({ query: answer(is, []) });
+    const was = await require('../scripts/database-copy/look').wholeOf(side({ whole: '3:1' }));
+    const opens = (whole) => open({ old: side({ whole }), fresh: side({ opened: true, notes: ['returned'], was }), feedMs: 0 });
+    await expect(opens('4:2')).rejects.toThrow(/the old system took writes since/);
+    await expect(opens('3:1')).rejects.not.toThrow(/took writes since/);
   });
 
   it('remove asks for a word while the way back is short, and only then', async () => {

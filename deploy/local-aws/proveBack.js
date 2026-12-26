@@ -552,7 +552,7 @@ async function prove() {
     await oldWrites(true);
     await more(old, 'users', 900002, 900002);
     const twice = await forward('open');
-    check(twice.code === 1 && /A way back ended here, so that system may lead now/.test(twice.text), 'and copy.js open is refused there while the old system takes writes', twice.text);
+    check(twice.code === 1 && /way back ended here, and the old system took writes since/.test(twice.text), 'and copy.js open is refused there for good once the old system took a write', twice.text);
     check(same(await whole(), keptWhole) && (await forward('again', '--old-system-leads-again', '--yes')).code === 1, 'the old system writes again, and the new database stays as it is, also without the first copy');
 
     // ── What was printed and logged ───────────────────────────────────────────────────────────

@@ -388,6 +388,7 @@ async function seen(old, now) {
 
 async function end(ctx) {
   const { old, fresh, out } = ctx;
+  const leads = old && await takesWrites(old); // before this session may write itself
   if (old) {
     const { rows: [{ now }] } = await old.query('select pg_current_wal_lsn()::text as now');
     await nothingLeft(ctx);
@@ -400,11 +401,13 @@ async function end(ctx) {
   const opened = await notes.opening(fresh);
   // Where no feed was ever marked nothing went back, and that list (ANSWERS.md, 18) still needs copy.js resume.
   const back = opened && (await notes.noted(fresh)).back_marked;
+  // For copy.js open: when the old side is another one later, it took writes since and leads. Open already: it leads now.
+  const then = back && old ? { old_was: leads ? 'open' : await require('./look').wholeOf(old) } : {};
   await inOne(fresh, async () => {
     await sides.unguard(fresh);
     if (opened) await sides.dropKept(fresh);
     await sides.forgetRefused(fresh);
-    if (back) await notes.note(fresh, RETURNED);
+    if (back) await notes.note(fresh, RETURNED, then);
     await notes.forget(fresh, ...NOTES);
   });
   const left = [old && await ctx.way.state(ctx) && ctx.way.called, ...await slots.readNew(fresh).then((s) => [s.slot && 'the slot', s.publication && 'the publication'])].filter(Boolean);

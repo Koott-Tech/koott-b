@@ -23,7 +23,7 @@
  * can be guessed, so none is ever printed or kept.
  */
 const { TIME_COLUMNS } = require('../production-upgrade/times');
-const { Say, q, keyColumn, asText, safeError } = require('./sides');
+const { TABLES, Say, q, keyColumn, asText, safeError } = require('./sides');
 
 const isTime = (t, c) => TIME_COLUMNS.some(([a, b]) => a === t && b === c);
 const isAmount = (type) => /^numeric/.test(type || '');
@@ -102,4 +102,17 @@ function unreadable(err, table, side) {
   return new Say(`${table} could not be read on the ${side} side: ${why(err)}`);
 }
 
-module.exports = { reading, typesOf, valueOf, scan, rowsOf, totals, unreadable, why, isTime, isAmount, AT_ONCE };
+/**
+ * What the old side holds at this moment, as one text: every value of production's columns, passwords too. Kept
+ * when a feed ends after the opening (`returned`): when it is another one later, the old system took writes since.
+ */
+async function wholeOf(old) {
+  const out = [];
+  for (const t of TABLES) {
+    const { rows: [r] } = await old.query(`select count(*)::text || ':' || coalesce(sum(hashtextextended(x::text, 0)), 0)::text as is from only public.${q(t)} x`);
+    out.push(`${t} ${r.is}`);
+  }
+  return require('crypto').createHash('sha256').update(out.join('\n')).digest('hex');
+}
+
+module.exports = { wholeOf, reading, typesOf, valueOf, scan, rowsOf, totals, unreadable, why, isTime, isAmount, AT_ONCE };

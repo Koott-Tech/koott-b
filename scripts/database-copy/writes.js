@@ -136,7 +136,11 @@ async function open({ old, fresh, feedMs }) {
     const before = await opening(fresh);
     let missing = before ? await rulesOff(fresh) : await notReady(fresh);
     // After a way back the old system may lead, and then two systems would take bookings.
-    if (before && old && (await noted(fresh)).returned) {
+    const { returned } = before && old ? await noted(fresh) : {};
+    if (returned?.old_was && returned.old_was !== await require('./look').wholeOf(old)) {
+      throw new Say('a way back ended here, and the old system took writes since. So it leads, what it took is not here, and this database is not opened any more. Nothing was changed. For another try: a freshly made database. ANSWERS.md, 18');
+    }
+    if (returned) {
       const writes = await require('./waiting').takesWrites(old);
       if (writes) missing.push(`${writes}. A way back ended here, so that system may lead now, and what it took since is not here. ANSWERS.md, 18`);
     }
