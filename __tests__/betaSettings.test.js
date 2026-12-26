@@ -98,6 +98,40 @@ it('a second run writes nothing; what is made by chance or typed stays, what fol
   expect(new URL(moved.value('api/DATABASE_URL')).password).toBe(new URL(a.value('api/DATABASE_URL')).password);
 });
 
+it('a second write keeps the name of the database that is stored; koott only when none is', async () => {
+  const a = account();
+  await a.go(['write']);
+  const keys = ['api/DATABASE_URL', 'rest/PGRST_DB_URI'];
+  keys.forEach((k) => { const p = a.store.get(`/koott/staging/${k}`); a.store.set(`/koott/staging/${k}`, { ...p, Value: p.Value.replace('/koott?', '/koott_next?') }); });
+  expect((await a.go(['write'])).text).toMatch(/Nothing to write/);
+  a.store.delete('/koott/staging/api/DATABASE_URL');
+  await a.go(['write']);
+  expect(keys.map((k) => new URL(a.value(k)).pathname)).toEqual(['/koott_next', '/koott_next']);
+});
+
+it.each([
+  ['api/DATABASE_URL', 'postgresql://koott_owner:made/up@db.example.invalid:5432/koott'], ['rest/PGRST_DB_URI', 'postgresql://authenticator@db.example.invalid:5432/koott'],
+])('an address in %s without a password that can be read stops write; nothing is stored', async (key, Value) => {
+  const a = account();
+  await a.go(['write']); const n = a.puts().length;
+  a.store.set(`/koott/staging/${key}`, { Value, Type: 'SecureString' }); a.store.delete('/koott/staging/api/JWT_SECRET');
+  const r = await a.go(['write']);
+  expect(r).toEqual({ code: 1, text: expect.stringContaining(`/koott/staging/${key} is stored, but no password can be read from it`) });
+  expect([a.puts().length, a.value(key), r.text.includes(Value)]).toEqual([n, Value, false]);
+  expect((await a.go(['check'])).text).toContain('PROBLEM api/JWT_SECRET: is missing');
+});
+
+it.each([
+  'An error occurred (ExpiredTokenException) when calling the DescribeStacks operation: made-up', 'An error occurred (UnrecognizedClientException) when calling the PutParameter operation: made-up',
+  "Your session has expired. Please reauthenticate using 'aws login'.", 'Error when retrieving token from sso: Token has expired and refresh failed', 'Unable to locate credentials. made-up',
+  'The SSO session associated with this profile has expired or is otherwise invalid.', 'Error loading SSO Token: made-up',
+])('a sign-in that ran out is said in plain words: %s', async (words) => {
+  const program = path.join(site, 'aws-ended');
+  fs.writeFileSync(program, `#!${process.execPath}\nconsole.error(${JSON.stringify(words)}); process.exit(254);\n`, { mode: 0o755 });
+  const r = await account().go(['write'], { call: cli('ap-south-1', program) });
+  expect(r).toEqual({ code: 1, text: 'Stopped: the sign-in to AWS has run out, or there is none yet. Sign in again and give the same command again; what is stored stays.' });
+});
+
 it('each setting left out is named, and no value with it', async () => {
   const a = account();
   await a.go(['write']);
