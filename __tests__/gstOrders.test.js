@@ -101,14 +101,14 @@ const packageBody = (pkg, price, extra = {}) => orderBody({ packageId: pkg, amou
 const createOrder = (body = orderBody()) => request(app)
   .post('/api/payment/create-order').set('Authorization', `Bearer ${clientToken()}`).send(body);
 
-const sendWebhook = (amount) => {
+const sendWebhook = (amount, event = 'evt_gst_1') => {
   const raw = JSON.stringify({
     entity: 'event',
     event: 'payment.captured',
     payload: { payment: { entity: { id: PAY, order_id: ORDER, amount, currency: 'INR', status: 'captured', method: 'upi' } } },
   });
   return request(app).post('/api/payment/webhook').set('Content-Type', 'application/json')
-    .set('x-razorpay-event-id', 'evt_gst_1').set('x-razorpay-signature', journey.webhookSignature(raw)).send(raw);
+    .set('x-razorpay-event-id', event).set('x-razorpay-signature', journey.webhookSignature(raw)).send(raw);
 };
 const paymentSuccess = () => request(app).post('/api/payment/success')
   .send({ razorpay_order_id: ORDER, razorpay_payment_id: PAY, razorpay_signature: journey.checkoutSignature(ORDER, PAY) });
@@ -316,11 +316,16 @@ describe('requirement 6: GST_MODE=added', () => {
     expect(sessions[0]).toMatchObject({ price: 1500, session_mode: 'video' });
   });
 
-  it('a wrong captured amount (the subtotal without the GST) books nothing', async () => {
+  it('a wrong captured amount (the subtotal without the GST) books nothing: one task for Finance, however often told', async () => {
     await createOrder();
-    const hook = await sendWebhook(150000);
-    expect(hook.status).toBe(500);
-    expect(fake.rows('sessions')).toHaveLength(0);
+    for (const event of ['evt_gst_1', 'evt_gst_2']) { // the second notice with an id of its own, so that it is not passed over as known
+      expect((await sendWebhook(150000, event)).status).toBe(200);
+      expect(fake.rows('sessions')).toHaveLength(0);
+      const tasks = fake.rows('tasks').filter((t) => t.auto_key === `paid-nothing:${fake.rows('payments')[0].id}`);
+      expect(tasks).toHaveLength(1);
+      expect(fake.rows('tasks')).toHaveLength(1);
+      expect(tasks[0].details).toContain('The order was for ₹1,770, but ₹1,500 was paid, so nothing was booked.');
+    }
   });
 });
 
