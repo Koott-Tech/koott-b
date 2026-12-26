@@ -203,5 +203,8 @@ it('the command gets a value by its standard input: it is no argument and in no 
   expect(await call('ssm', 'get-parameters-by-path', { Path: '/x' })).toMatchObject({ read: null, input: { Path: '/x' } });
   const err = await call('ssm', 'put-parameter', { wrong: true, Value: 'made-up-value' }).catch((e) => e);
   expect([err.code, err.message.includes('made-up')]).toEqual(['AccessDenied', false]);
-  await expect(cli('ap-south-1', path.join(site, 'none'))('ssm', 'x')).rejects.toMatchObject({ code: 'NotInstalled' });
+  for (const Value of [undefined, 'made-up-value']) await expect(cli('ap-south-1', path.join(site, 'none'))('ssm', 'x', { Value })).rejects.toMatchObject({ code: 'NotInstalled' });
+  // More than a pipe holds at once, and signs a shell would read.
+  const odd = `$(id) "'\\ \n${'ß'.repeat(100000)}`;
+  expect((await call('ssm', 'put-parameter', { Name: '/$HOME "x"', Value: odd }))).toMatchObject({ read: odd, input: { Name: '/$HOME "x"' } });
 });

@@ -149,11 +149,16 @@ function plan({ infra, outputs = {} }) {
  * The `aws` command. A value to store goes in by its standard input, so it is no argument; the rest is names.
  * Only --value can take it from there: aws reads --cli-input-json more than once, and finds nothing the
  * second time (2.39.6). Its own words are not repeated.
+ * Node's own "pipe" is a socket, and Linux does not open a socket by the name /dev/stdin. So bash puts a
+ * real pipe there and then becomes the command itself: the time limit and the exit code stay the command's.
  */
+const THROUGH_A_PIPE = 'command -v "$0" > /dev/null || exit 127; exec 3<&0; exec "$0" "$@" < <(exec cat <&3) 3<&-';
 function cli(region, program = 'aws') {
   return (service, call, { Value, ...plain } = {}) => new Promise((resolve, reject) => {
     const value = Value === undefined ? [] : ['--value', 'file:///dev/stdin'];
-    const child = spawn(program, [service, call, '--cli-input-json', JSON.stringify(plain), ...value, '--region', region, '--output', 'json', '--no-cli-pager'], { stdio: ['pipe', 'pipe', 'pipe'], timeout: 60000, killSignal: 'SIGKILL', env: { ...process.env, AWS_RETRY_MODE: 'standard', AWS_MAX_ATTEMPTS: '5' } });
+    const args = [service, call, '--cli-input-json', JSON.stringify(plain), ...value, '--region', region, '--output', 'json', '--no-cli-pager'];
+    const [run, given] = value.length ? ['bash', ['-c', THROUGH_A_PIPE, program, ...args]] : [program, args];
+    const child = spawn(run, given, { stdio: ['pipe', 'pipe', 'pipe'], timeout: 60000, killSignal: 'SIGKILL', env: { ...process.env, AWS_RETRY_MODE: 'standard', AWS_MAX_ATTEMPTS: '5' } });
     let said = ''; let wrong = '';
     child.stdout.setEncoding('utf8').on('data', (d) => { said += d; });
     child.stderr.setEncoding('utf8').on('data', (d) => { wrong += d; });
@@ -161,6 +166,7 @@ function cli(region, program = 'aws') {
     const refused = (code) => reject(Object.assign(new Error(`AWS refused ${service} ${call} (${code})`), { code }));
     child.on('error', (err) => refused(err.code === 'ENOENT' ? 'NotInstalled' : 'Failed'));
     child.on('close', (code) => {
+      if (code === 127 && value.length) { refused('NotInstalled'); return; } // bash found no such command
       if (code !== 0) { refused(/\((\w+)\) when calling/.exec(wrong)?.[1] || 'Failed'); return; }
       try { resolve(said.trim() ? JSON.parse(said) : {}); } catch (_) { refused('NoJson'); }
     });
