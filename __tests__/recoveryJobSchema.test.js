@@ -7,6 +7,8 @@
  */
 jest.mock('../config/supabase', () => require('./support/fakeSupabase.cjs').mockModule());
 jest.mock('../services/sessionCreationService', () => ({ createSessionFromSlotLock: jest.fn() }));
+const mockLate = jest.fn();
+jest.mock('../services/latePayments', () => ({ askForPayments: (...a) => mockLate(...a) })); // asks Razorpay: latePayments.test.js
 jest.mock('../utils/userInteractionLogger', () => ({ logInteraction: jest.fn(async () => {}) }));
 
 const fake = require('./support/fakeSupabase.cjs');

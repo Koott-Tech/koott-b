@@ -7,9 +7,9 @@
  *   unpaidSessionOf(payment, ids)   the client has a session at the paid time, and no Razorpay payment
  *                                   paid for it: perhaps this one was meant for it. (With one, the
  *                                   client paid twice, and this payment goes back as before.)
- *   bookedSince(payment, paidAt, razorpayPaymentId)   the client's session with this therapist that was
+ *   bookedSince(payment, paidAt, razorpayPaymentId)   the client's session, with any therapist, that was
  *                                   made after the payment, without a Razorpay payment: staff booked it
- *                                   by hand. Not the next session of a package: its place was paid for
+ *                                   by hand, perhaps with another therapist as the time was taken. Not the next session of a package: its place was paid for
  *                                   before. Without paidAt (the browser and the jobs do not know it) every
  *                                   session since the order is looked at, and Razorpay is asked for the
  *                                   time only when there is one.
@@ -20,6 +20,9 @@
  *   hasPassed(date, time)           that text, or null
  *   financeHasIt(payment)           Finance has the task already
  *   isAssessmentPayment(payment)    it was for an assessment
+ *   notAsOrdered(payment, razorpayPaymentId, entity, paidAt)   paid with another amount or currency than was
+ *                                   ordered, or partly sent back already: left to staff (story 7.3). Asking
+ *                                   again changes nothing, so Razorpay is answered 200. null: as ordered
  *   alreadyBack(razorpayPaymentId)  what went back in Razorpay's own dashboard, for the task
  *   leaveToStaff({ payment, ... })  the task, then the payment, then the hold. Throws when the task
  *                                   could not be written, so that the next run does it again.
@@ -64,9 +67,9 @@ async function askWhenPaid(razorpayPaymentId) {
 
 async function bookedSince(payment, paidAt, razorpayPaymentId) {
   const order = payment.created_at ? new Date(payment.created_at).getTime() : null;
-  if (!payment.client_id || !payment.psychologist_id || !(paidAt || order)) return null;
+  if (!payment.client_id || !(paidAt || order)) return null;
   const made = await read(supabaseAdmin.from('sessions').select(COLUMNS)
-    .eq('client_id', payment.client_id).eq('psychologist_id', payment.psychologist_id).gt('created_at', new Date(paidAt || order).toISOString()));
+    .eq('client_id', payment.client_id).gt('created_at', new Date(paidAt || order).toISOString()));
   const byHand = await withoutOnlinePayment(made.filter((s) => s.payment_id !== payment.id && !(s.package_group_id && !s.payment_id) && !ENDED.includes(s.status)));
   if (!byHand.length || paidAt) return byHand[0] || null;
   const paid = await askWhenPaid(razorpayPaymentId) || order;
@@ -85,7 +88,7 @@ const paidAtOf = (payment, entity) => {
   return paid ? Math.max(paid, payment.created_at ? new Date(payment.created_at).getTime() : 0) : null;
 };
 
-const forSession = (session) => `The client already has a session with this therapist (${when(session)}, session ${session.id}) that no Razorpay payment paid for. If this payment was for it, nothing needs to be sent back. If it was paid in another way, please send this payment back.`;
+const forSession = (session) => `The client already has a session (${when(session)}, session ${session.id}) that no Razorpay payment paid for. If this payment was for it, nothing needs to be sent back. If it was paid in another way, please send this payment back.`;
 
 const financeHasIt = async (payment) => (await read(supabaseAdmin.from('tasks').select('id').eq('auto_key', taskKey(payment.id)).limit(1))).length > 0;
 const FINANCE_DECIDES = 'Finance decides about this payment.';
@@ -115,11 +118,11 @@ async function alreadyBack(razorpayPaymentId) {
   }
 }
 
-async function leaveToStaff({ payment, razorpayPaymentId, amountInr, details, paidAt = null }) {
+async function leaveToStaff({ payment, razorpayPaymentId, amountInr, amountText = null, details, paidAt = null }) {
   const { financeTask } = require('./razorpayRefunds');
   const back = await alreadyBack(razorpayPaymentId);
   const written = await financeTask({
-    title: `Paid online, please check what it was for: ${inr(amountInr)}`,
+    title: `Paid online, please check what it was for: ${amountText || inr(amountInr)}`,
     details: `Razorpay payment ${razorpayPaymentId || '-'} (order ${payment.razorpay_order_id}). ${details} ${back.text}`,
     auto_key: taskKey(payment.id),
   });
@@ -133,6 +136,21 @@ async function leaveToStaff({ payment, razorpayPaymentId, amountInr, details, pa
   return { success: false, error: 'LEFT_TO_STAFF', closed: true, refunded: false, message: 'Left to staff: a task was made for Finance.' };
 }
 
+/** `entity`: Razorpay's payment, or only { amount } where a part sent back later says nothing (it is booked already). */
+function notAsOrdered(payment, razorpayPaymentId, entity, paidAt) {
+  const paid = Number(entity?.amount) / 100;
+  const foreign = entity?.currency && entity.currency !== 'INR' ? `${paid} ${entity.currency}` : null;
+  let details = null;
+  if (foreign || Number(entity?.amount) !== Math.round(Number(payment.amount) * 100)) {
+    details = `The order was for ${inr(payment.amount)}, but ${foreign || inr(paid)} was paid, so nothing was booked. Please find out why, then book what the client paid for or send the money back.`;
+  } else if (Number(entity.amount_refunded) > 0) {
+    details = 'A part of it was sent back in Razorpay before koott-b had booked it, so nothing was booked. Please find out why, then book what the client still pays for or send back the rest.';
+  }
+  if (!details) return null;
+  console.error('❌ Payment not as ordered:', { payment: payment.id, expected: Math.round(payment.amount * 100), received: entity?.amount, currency: entity?.currency, back: entity?.amount_refunded });
+  return leaveToStaff({ payment, razorpayPaymentId, amountInr: paid, amountText: foreign, details, paidAt });
+}
+
 module.exports = {
-  isAssessmentPayment, taskKey, unpaidSessionOf, withoutOnlinePayment, bookedSince, paidAtOf, reasonNotToBook, financeHasIt, FINANCE_DECIDES, hasPassed, forSession, alreadyBack, leaveToStaff,
+  notAsOrdered, isAssessmentPayment, taskKey, unpaidSessionOf, withoutOnlinePayment, bookedSince, paidAtOf, reasonNotToBook, financeHasIt, FINANCE_DECIDES, hasPassed, forSession, alreadyBack, leaveToStaff,
 };

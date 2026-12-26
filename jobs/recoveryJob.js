@@ -8,6 +8,7 @@
  * - Retries session creation idempotently
  * - Then looks for payments that led to nothing at all (./paidWithNothing.js, story 5.8)
  * - And again at payments Razorpay told us of that had no row here (services/unknownPayments.js, story 7.3)
+ * - And asks Razorpay for the payments nobody told us of (services/latePayments.js, story 7.3)
  * - Runs every 5 minutes: `booking-recovery` in jobs/registry.js, in `node worker.js`
  *   (story 13.4b); never at boot
  * - Logs all recovery attempts
@@ -379,6 +380,7 @@ const runRecoveryJob = async () => {
   const then = [
     ['Payments that led to nothing could not be read', () => require('./paidWithNothing').settlePaidWithNothing()],
     ['Payments without a row here could not be read', () => require('../services/unknownPayments').lookAgain()],
+    ['Payments nobody told us of could not be finished', () => require('../services/latePayments').askForPayments()],
   ];
   for (const [text, work] of then) {
     try { await work(); } catch (error) {

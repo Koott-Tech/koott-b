@@ -60,7 +60,7 @@ class Razorpay {
       create: async (o) => { const made = { id: `order_${crypto.randomBytes(7).toString('hex')}`, amount: o.amount, currency: 'INR', status: 'created' }; await ask('made', { ...made, receipt: o.receipt }); return made; },
       fetch: (id) => ask('order', { id }), fetchPayments: (id) => ask('paid', { id }),
     };
-    this.payments = { fetch: (id) => ask('payment', { id }), fetchMultipleRefund: async () => ({ items: [] }), refund: (id, more) => ask('refund', { ...more, id }) };
+    this.payments = { all: (o) => ask('all', o), fetch: (id) => ask('payment', { id }), fetchMultipleRefund: async () => ({ items: [] }), refund: (id, more) => ask('refund', { ...more, id }) };
   }
 }
 const load = Module._load;

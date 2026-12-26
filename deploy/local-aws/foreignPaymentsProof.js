@@ -13,6 +13,9 @@
  *   ours without its row, twice at once                  200; kept once; the row comes: booked and told once
  *   Razorpay does not answer                             200 within 4 seconds, kept; later known as not ours
  *   ours and foreign mixed, each twice                   200 each; one session for each of ours
+ *   nobody tells of it, closed as failed or not          two jobs and a notice at once: one session, told once;
+ *                                                        a foreign one in the same list: nothing
+ *   another amount than ordered, told twice at once      200, one task for Finance, nothing booked or sent back
  *   before the opening, tables closed by the copy        nothing in the copy's tables. What else
  *                                                        happens is printed: why the webhook is made at the opening
  *   ours, its row not copied yet                         200, kept; booked once when the row is there
@@ -31,7 +34,7 @@ if (process.argv[2] === 'koott-b') {
   require('./sessionWorkOutside.cjs');
   const at = (m) => require(path.join(CODE, m));
   const handlers = { order: at('controllers/paymentController').createPaymentOrder, notice: at('controllers/razorpayWebhookController').handleRazorpayWebhook };
-  const calls = { look: () => at('services/unknownPayments').lookAgain(), sweep: () => at('services/sessionCreationService').sweepUnfinishedBookings({ leaveMs: 0, againMs: 200 }) };
+  const calls = { look: () => at('services/unknownPayments').lookAgain(), late: () => at('services/latePayments').askForPayments(Date.now(), { withoutRow: true }), sweep: () => at('services/sessionCreationService').sweepUnfinishedBookings({ leaveMs: 0, againMs: 200 }) };
   const handle = (fn, req) => new Promise((resolve, reject) => {
     const begun = Date.now();
     const res = { statusCode: 200, headersSent: false, locals: {}, status(c) { this.statusCode = c; return this; }, set() { return this; }, setHeader() { return this; }, on() { return this; }, json(body) { resolve({ status: this.statusCode, body, ms: Date.now() - begun }); return this; } };
@@ -180,6 +183,29 @@ async function prove(db) {
   const got = await Promise.all(day);
   await finish(some);
   is([got.filter((r) => r.status !== 200).length, await Promise.all(some.map(sessions)), some.map(told)], [0, some.map(() => 1), some.map(() => [3, 2])], `6 of ours and ${FOREIGN.length} foreign ones, each twice, all at once: one session each, told once (slowest ${Math.max(...got.map((r) => r.ms))} ms)`);
+
+  // ── Nobody tells koott-b, and another amount ─────────────────────────────────────────────────
+  const [waits, shut, odd] = [await ours(), await ours(), await ours()];
+  const TEN_AGO = Math.floor(Date.now() / 1000) - 600;
+  waits.pay.created_at = TEN_AGO;
+  shut.pay.created_at = TEN_AGO;
+  paid('order_wix1', 300, { created_at: TEN_AGO });
+  await q("update payments set status = 'failed', completed_at = now() where razorpay_order_id = $1", [shut.order]); // as slot-lock-cleanup
+  await q("update slot_locks set status = 'EXPIRED' where order_id = $1", [shut.order]);
+  const unknown = async () => (await q('select count(*)::int as n from unknown_payments'))[0].n;
+  const had = await unknown();
+  outside.razorpaySilent = true;
+  const silent = await a('late');
+  outside.razorpaySilent = false;
+  check(/no answer in time/.test(silent.threw || ''), 'Razorpay does not answer the list: the job says so', silent);
+  const runs = await Promise.all([a('late'), b('late'), captured(b, shut.pay)]);
+  await a('late');
+  await finish([waits, shut]);
+  is([runs.filter((r) => r.threw), await Promise.all([waits, shut].map(sessions)), [waits, shut].map(told), await unknown() - had], [[], [1, 1], [[3, 2], [3, 2]], 0], 'nobody told koott-b, one still open and one closed as failed: two jobs and a notice at once, one session each, told once; the foreign one leaves nothing');
+  const less = { ...odd.pay, amount: 100000 };
+  const said = [...await Promise.all([captured(a, less), captured(b, less)]), await captured(a, less)];
+  const [{ status: is2, id: rowId }] = await q('select id, status from payments where razorpay_order_id = $1', [odd.order]);
+  is([said.map((r) => r.status), await sessions(odd), is2, (await q('select 1 from tasks where auto_key = $1', [`paid-nothing:${rowId}`])).length, (await q('select 1 from refund_requests where payment_id = $1', [rowId])).length], [[200, 200, 200], 0, 'success', 1, 0], 'another amount than ordered, told three times: 200, one task for Finance, nothing booked or sent back');
 
   // The site's own work of the orders above is done: nothing else writes from here on
   await sleep(1500);

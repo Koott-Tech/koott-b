@@ -218,6 +218,15 @@ describe('a payment whose time was taken (j2)', () => {
     await leftToStaff();
     expect(fake.rows('sessions')).toHaveLength(1);
   });
+  it.each([['its time was taken', true], ['its time is still free', false]])('staff booked it with another therapist after the payment, %s: neither a second session nor a refund', async (_n, wasTaken) => {
+    own({ psychologist_id: id(154), scheduled_time: '15:00:00', created_at: ago(0) });
+    if (wasTaken) fake.table('sessions').push({ ...fake.rows('sessions')[0], id: id(155), client_id: id(141), psychologist_id: IDS.therapist, scheduled_time: '11:00:00' });
+    fake.table('payments')[0].created_at = ago(1);
+    const before = fake.rows('sessions').length;
+    await leftToStaff();
+    expect([fake.rows('sessions').length, mockRzp.payments.refund.mock.calls.length]).toEqual([before, 0]);
+    expect(tasksOf()[0].details).not.toContain('this therapist');
+  });
   it('a task that cannot be written: 500, the payment is not finished, and Razorpay tells it again', async () => {
     own();
     fake.table('payments')[0].status = 'pending';

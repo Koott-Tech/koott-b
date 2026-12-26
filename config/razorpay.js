@@ -71,6 +71,10 @@ const RAZORPAY_CONFIG = {
   }
 };
 
+// The keys and the webhook secret in use, without the pages a client returns to: the jobs, refunds and
+// questions to Razorpay need no page, and must not fail because no site address is set
+const razorpayKeys = () => (env.RAZORPAY_USE_PRODUCTION ? RAZORPAY_CONFIG.production : RAZORPAY_CONFIG.test);
+
 // Get current environment config. site: the request's address (utils/sites), where its payment
 // returns to; none: the settings below, as with one address
 const getRazorpayConfig = (site = null) => {
@@ -82,7 +86,7 @@ const getRazorpayConfig = (site = null) => {
   const frontendBaseUrl = site || getFrontendUrl();
   
   const config = {
-    ...(isProduction ? RAZORPAY_CONFIG.production : RAZORPAY_CONFIG.test),
+    ...razorpayKeys(),
     successUrl: (!site && env.RAZORPAY_SUCCESS_URL) || `${frontendBaseUrl}/payment/success`,
     failureUrl: (!site && env.RAZORPAY_FAILURE_URL) || `${frontendBaseUrl}/payment/failure`
   };
@@ -105,18 +109,25 @@ const getRazorpayConfig = (site = null) => {
   return config;
 };
 
+/** Razorpay's answer is not waited for longer than this. The browser's order waits as long (createPaymentOrder), some jobs less. */
+const ANSWER_MS = 30 * 1000;
+
 // Initialize Razorpay instance
 const getRazorpayInstance = () => {
-  const config = getRazorpayConfig();
+  const config = razorpayKeys();
   
   if (!config.keyId || !config.keySecret) {
     throw new Error('Razorpay credentials not configured. Please set RAZORPAY_TEST_KEY_ID and RAZORPAY_TEST_KEY_SECRET or RAZORPAY_PROD_KEY_ID and RAZORPAY_PROD_KEY_SECRET');
   }
   
-  return new Razorpay({
+  const razorpay = new Razorpay({
     key_id: config.keyId,
     key_secret: config.keySecret,
   });
+  // The library sets no limit of its own. Cut off, a call fails without a statusCode: no answer, never a no
+  // (utils/razorpayRefunds.js), so a refund or an order is looked up afterwards and not sent again.
+  if (razorpay.api?.rq?.defaults) razorpay.api.rq.defaults.timeout = ANSWER_MS;
+  return razorpay;
 };
 
 // The receipt on an order of koott-b, and of the old system, which makes it in the same way. The one
@@ -173,6 +184,7 @@ const verifyWebhookSignature = (webhookBody, signature, secret) => {
 };
 
 module.exports = {
+  razorpayKeys,
   getRazorpayConfig,
   getRazorpayInstance,
   generateTransactionId,

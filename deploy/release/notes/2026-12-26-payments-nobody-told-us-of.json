@@ -1,0 +1,10 @@
+{
+  "story": "Payments that nobody told koott-b of, and payments with another amount (7.3)",
+  "why": "A client who paid after koott-b had closed the order, and whose browser and Razorpay's notice never arrived, had no session and nobody knew. Now the job booking-recovery reads Razorpay's payments of the last 24 hours every 5 minutes and finishes such an order as a notice would: a session, a plan, a refund or one task for Finance. A payment with another amount than was ordered got 500 for 24 hours and nobody was told; now it gets 200 and Finance has one task. The same for a payment in another currency, one of which a part was sent back in Razorpay's dashboard before it was booked, and one whose client staff booked by hand meanwhile, with whichever therapist. Every call to Razorpay ends after 30 seconds without an answer; it had no limit.",
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "after": [
+    "The first run after the release also looks at the payments of the day before. A paid order that is still open is booked, sent back or given to Finance then, and the client is told as after any booking.",
+    "In the log, the line razorpay.late names each payment found this way. When there are many, Razorpay's notices do not arrive: look at the webhook in Razorpay's dashboard."
+  ]
+}

@@ -54,7 +54,7 @@ async function noticeWithoutRow(event, payload) {
   const line = { notice: event, payment: payment.id || null, order: payment.order_id || null, amount: payment.amount ?? null };
   if (who === 'foreign') {
     logger.info({ event: 'razorpay.not-ours', ...line }, 'A payment that is not of this website');
-    return { success: true, message: 'Not a payment of this website' };
+    return { success: true, foreign: true, message: 'Not a payment of this website' };
   }
   must(await supabaseAdmin.from(TABLE).upsert({
     razorpay_payment_id: payment.id, razorpay_order_id: payment.order_id, amount_paise: payment.amount ?? null,
@@ -120,4 +120,4 @@ async function lookAgain(now = Date.now()) {
   return out;
 }
 
-module.exports = { whose, noticeWithoutRow, lookAgain };
+module.exports = { whose, noticeWithoutRow, lookAgain, inTime };

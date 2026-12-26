@@ -87,7 +87,7 @@ function child() {
     constructor() {
       this.api = { rq: { defaults: { headers: {} } } };
       this.orders = { create: (o) => askParent('order', o), fetchPayments: (id) => askParent('orderPayments', id) };
-      this.payments = { fetch: (id) => askParent('fetch', id), refund: (id, o) => askParent('refund', { id, ...o, key: this.api.rq.defaults.headers['X-Refund-Idempotency'] }), fetchMultipleRefund: (id, o) => askParent('refunds', { id, ...o }) };
+      this.payments = { all: (o) => askParent('allPayments', o), fetch: (id) => askParent('fetch', id), refund: (id, o) => askParent('refund', { id, ...o, key: this.api.rq.defaults.headers['X-Refund-Idempotency'] }), fetchMultipleRefund: (id, o) => askParent('refunds', { id, ...o }) };
       this.refunds = { fetch: (id) => askParent('oneRefund', id) };
     }
   });
@@ -235,6 +235,7 @@ async function prove(which, only) {
       order: (o) => (o.amount < 100 ? { refused: 'Order amount less than minimum amount allowed' } : { id: `order_${crypto.randomBytes(7).toString('hex')}`, amount: o.amount, currency: 'INR', receipt: o.receipt, status: 'created' }),
       fetch: (id) => ({ id, status: 'captured', amount: ledger.get(id)?.amount || 0, created_at: ledger.get(id)?.at, amount_refunded: (ledger.get(id)?.refunds || []).reduce((n, r) => n + r.amount, 0) }),
       orderPayments: () => ({ items: [] }),
+      allPayments: () => ({ items: [] }),
       oneRefund: (id) => [...ledger.values()].flatMap((x) => x.refunds).find((r) => r.id === id) || { refused: 'The id provided does not exist' },
       meet: () => ({ success: false }),
       mail: (m) => { mails.push(m); return {}; },

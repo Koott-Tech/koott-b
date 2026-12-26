@@ -128,17 +128,19 @@ const answer = (cp, alreadyProcessed) => ({
  */
 async function grantPlanPurchase({ paymentRecord, payment }) {
   const paymentId = payment?.id;
+  const paidForStaff = require('../utils/paidForStaff');
   if (paymentRecord.status === 'refunded') return { success: false, message: 'Payment was refunded' };
-  if (Number(payment?.amount) !== Math.round(Number(paymentRecord.amount) * 100)) {
-    console.error('❌ Plan payment amount mismatch:', { expected: Math.round(Number(paymentRecord.amount) * 100), received: payment?.amount });
-    return { success: false, message: 'Payment amount mismatch' };
-  }
+  const odd = paidForStaff.notAsOrdered(paymentRecord, paymentId, paymentRecord.status === 'success' ? { amount: payment?.amount } : payment, paidForStaff.paidAtOf(paymentRecord, payment));
+  if (odd) return odd;
 
   let cp = await grantFor(paymentRecord.id);
   let alreadyProcessed = Boolean(cp);
   const paidAt = cp?.purchased_at
     ? new Date(cp.purchased_at).toISOString()
     : (paymentRecord.completed_at ? new Date(paymentRecord.completed_at).toISOString() : new Date().toISOString());
+
+  // Finance may have sent the money back already
+  if (!cp && await paidForStaff.financeHasIt(paymentRecord)) return { success: false, closed: true, error: 'LEFT_TO_STAFF', message: paidForStaff.FINANCE_DECIDES };
 
   if (!cp) {
     const plan = await findPlan({ id: paymentRecord.plan_id });

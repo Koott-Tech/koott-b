@@ -20,7 +20,7 @@ const { getRazorpayConfig, verifyWebhookSignature } = require('../config/razorpa
 const { getSlotLockByOrderId, updateSlotLockStatus } = require('../services/slotLockService');
 const { classifyFailedAttempt } = require('../utils/paymentAttempts');
 const { createSessionFromSlotLock, insertSessionRow, sessionOfPayment, recordPurchase, purchasedPackage, typeOfPaidSession, startWork } = require('../services/sessionCreationService');
-const { unpaidSessionOf, paidAtOf, reasonNotToBook, financeHasIt, FINANCE_DECIDES, forSession, leaveToStaff, isAssessmentPayment } = require('../utils/paidForStaff');
+const { notAsOrdered, unpaidSessionOf, paidAtOf, reasonNotToBook, financeHasIt, FINANCE_DECIDES, forSession, leaveToStaff, isAssessmentPayment } = require('../utils/paidForStaff');
 const { getMeetEventDurationMinutes } = require('../utils/sessionMeetDuration');
 const { readPaymentWith0049 } = require('../utils/paidSessionFields');
 const userInteractionLogger = require('../utils/userInteractionLogger');
@@ -378,8 +378,12 @@ const processPaymentCaptured = async (payload, eventId, skipSignatureCheck = fal
   const orderId = payload?.payment?.entity?.order_id;
   let psychologistId = null;
   if (orderId) {
-    const { data } = await supabaseAdmin
+    const { data, error } = await supabaseAdmin
       .from('payments').select('psychologist_id').eq('razorpay_order_id', orderId).maybeSingle();
+    if (error) { // not the same as no therapist: it would run beside another booking of theirs
+      console.error('❌ The payment of an order could not be read:', error.code || error.message);
+      return { success: false, message: 'Internal server error', error: error.message };
+    }
     psychologistId = data?.psychologist_id || null;
   }
   if (!psychologistId) return processPaymentCapturedUnlocked(payload, eventId, skipSignatureCheck);
@@ -438,20 +442,22 @@ const processPaymentCapturedUnlocked = async (payload, eventId, skipSignatureChe
     slotLockLookup.catch(() => {}); // awaited below
 
     // CRITICAL FIX: Webhook idempotency - Check if payment already processed by payment_id
-    const { data: existingPaymentByPaymentId } = await supabaseAdmin
+    const { data: existingPaymentByPaymentId, error: byPaymentIdError } = await supabaseAdmin
       .from('payments')
       .select('id, session_id, status')
       .eq('razorpay_payment_id', paymentId)
       .maybeSingle();
+    if (byPaymentIdError) throw byPaymentIdError; // not the same as no row, here and below
 
     if (existingPaymentByPaymentId) {
       // Payment already processed - idempotent webhook
       if (existingPaymentByPaymentId.session_id) {
-        const { data: existingSession } = await supabaseAdmin
+        const { data: existingSession, error: existingError } = await supabaseAdmin
           .from('sessions')
           .select('id')
           .eq('id', existingPaymentByPaymentId.session_id)
           .maybeSingle();
+        if (existingError) throw existingError;
 
         if (existingSession) {
           console.log('✅ Payment already processed (idempotent webhook):', existingSession.id);
@@ -508,11 +514,12 @@ const processPaymentCapturedUnlocked = async (payload, eventId, skipSignatureChe
 
     // Check if session already exists
     if (paymentRecord.session_id) {
-      const { data: existingSession } = await supabaseAdmin
+      const { data: existingSession, error: existingError } = await supabaseAdmin
         .from('sessions')
         .select('id')
         .eq('id', paymentRecord.session_id)
         .maybeSingle();
+      if (existingError) throw existingError;
 
       if (existingSession) {
         console.log('✅ Session already exists:', existingSession.id);
@@ -541,10 +548,8 @@ const processPaymentCapturedUnlocked = async (payload, eventId, skipSignatureChe
 
     // An assessment has a booking of its own (assessment_sessions), never a session, with or without a hold.
     if (isAssessmentPayment(paymentRecord)) {
-      if (amount !== Math.round(paymentRecord.amount * 100)) {
-        console.error('❌ Payment amount mismatch (assessment):', { expected: Math.round(paymentRecord.amount * 100), received: amount });
-        return { success: false, message: 'Payment amount mismatch' };
-      }
+      const odd = notAsOrdered(paymentRecord, paymentId, paymentRecord.status === 'success' ? { amount } : payment, paidAt);
+      if (odd) return await odd;
       const { session, first, ...settled } = await settleAssessment({ paymentRecord, paymentId, slotLock: slotLockResult.data, paidAt });
       if (first) announceAssessment(session.id); // not awaited: Razorpay is waiting
       if (settled.success) await recordRazorpayFee(paymentRecord.id, payment);
@@ -563,7 +568,7 @@ const processPaymentCapturedUnlocked = async (payload, eventId, skipSignatureChe
       
       // LEGACY MODE: Create session directly from payment record
       // This handles payments created before slot locking was implemented
-      const legacy = await handleLegacyPaymentDirect(paymentRecord, paymentId, amount, paidAt);
+      const legacy = await handleLegacyPaymentDirect(paymentRecord, paymentId, amount, paidAt, ownSession ? { amount } : payment);
       if (legacy.success) await recordRazorpayFee(paymentRecord.id, payment);
       return legacy;
     }
@@ -644,22 +649,8 @@ const processPaymentCapturedUnlocked = async (payload, eventId, skipSignatureChe
     // paymentRecord already fetched above
     let paymentUpdate = null;
     if (paymentRecord) {
-      const expectedAmount = Math.round(paymentRecord.amount * 100); // Convert to paise
-      if (amount !== expectedAmount) {
-        console.error('❌ Payment amount mismatch:', {
-          expected: expectedAmount,
-          received: amount
-        });
-        
-        await updateSlotLockStatus(orderId, 'FAILED', {
-          reason: `Amount mismatch: expected ${expectedAmount}, received ${amount}`
-        });
-
-        return {
-          success: false,
-          message: 'Payment amount mismatch'
-        };
-      }
+      const odd = notAsOrdered(paymentRecord, paymentId, ownSession ? { amount } : payment, paidAt);
+      if (odd) return await odd;
 
       // Extract payment method from Razorpay payment entity
       let paymentMethod = null;
@@ -957,22 +948,13 @@ const handlePaymentFailed = async (payload, eventId, res) => {
  * @param {number} amount - Payment amount in paise
  * @returns {Promise<Object>} { success: boolean, sessionId?: string, message: string }
  */
-const handleLegacyPaymentDirect = async (paymentRecord, paymentId, amount, paidAt = null) => {
+const handleLegacyPaymentDirect = async (paymentRecord, paymentId, amount, paidAt = null, entity = { amount }) => {
   try {
     console.log('🔄 Processing legacy payment (no slot lock)');
 
     // Verify payment amount
-    const expectedAmount = Math.round(paymentRecord.amount * 100); // Convert to paise
-    if (amount !== expectedAmount) {
-      console.error('❌ Payment amount mismatch:', {
-        expected: expectedAmount,
-        received: amount
-      });
-      return {
-        success: false,
-        message: 'Payment amount mismatch'
-      };
-    }
+    const odd = notAsOrdered(paymentRecord, paymentId, entity, paidAt);
+    if (odd) return await odd;
 
     // Get booking details from payment notes
     const notes = paymentRecord.razorpay_params?.notes || {};

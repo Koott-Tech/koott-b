@@ -37,6 +37,7 @@ exports.make = () => {
       outside.asked.push(what);
       if (what === 'made') outside.orders.set(b.id, b);
       if (what !== 'made' && outside.razorpaySilent) return; // the connection stays open
+      if (what === 'all') { say(200, { items: [...outside.payments.values()].filter((p) => p.created_at >= b.from && p.created_at <= b.to).slice(b.skip, b.skip + b.count) }); return; }
       if (what === 'refund') { say(200, { id: `rfnd_${b.id.slice(4)}`, amount: b.amount, status: 'processed' }); return; }
       const found = what === 'made' ? b : what === 'payment' ? outside.payments.get(b.id) || null : outside.orders.get(b.id);
       const paid = [...outside.payments.values()].filter((p) => p.order_id === b.id);

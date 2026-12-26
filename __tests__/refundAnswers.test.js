@@ -5,7 +5,7 @@
 jest.mock('../config/supabase', () => require('./support/fakeSupabase.cjs').mockModule());
 const http = require('http');
 const Razorpay = jest.requireActual('razorpay');
-const { sendRefund, isClearNo } = require('../utils/razorpayRefunds');
+const { sendRefund, isClearNo, notReached } = require('../utils/razorpayRefunds');
 
 const asked = [];
 let answer;
@@ -48,6 +48,25 @@ it.each([
   const error = await send().then(() => null, (e) => e);
   expect(error).not.toBeNull();
   expect(isClearNo(error)).toBe(clear);
+});
+
+it('a connection that stays silent: every call of our own instance ends, as no answer', async () => {
+  answer = () => {};
+  let config;
+  const { RAZORPAY_TEST_KEY_ID, RAZORPAY_TEST_KEY_SECRET } = process.env;
+  Object.assign(process.env, { RAZORPAY_TEST_KEY_ID: 'rzp_test_none', RAZORPAY_TEST_KEY_SECRET: 'none' });
+  try { jest.isolateModules(() => { config = require('../config/razorpay'); }); } finally {
+    for (const [k, v] of Object.entries({ RAZORPAY_TEST_KEY_ID, RAZORPAY_TEST_KEY_SECRET })) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  }
+  const rzp = config.getRazorpayInstance();
+  expect(rzp.api.rq.defaults.timeout).toBe(30000);
+  Object.assign(rzp.api.rq.defaults, { baseURL: `http://127.0.0.1:${server.address().port}`, timeout: 100 }); // only shorter
+  for (const call of [() => rzp.payments.fetch('pay_1'), () => rzp.payments.fetchMultipleRefund('pay_1', {}), () => rzp.refunds.fetch('rfnd_1'), () => rzp.orders.fetchPayments('order_1'), () => rzp.orders.create({ amount: 100 }), () => rzp.payments.all({})]) {
+    const error = await call().then(() => null, (e) => e);
+    expect(error).not.toBeNull();
+    expect([isClearNo(error), notReached(error).code]).toEqual([false, 'RAZORPAY_NOT_REACHED']);
+  }
+  expect(asked).toHaveLength(6);
 });
 
 it('no answer in time is not a no', async () => {

@@ -22,6 +22,7 @@
  *   staff booked by hand before the client paid   both                        nothing     none
  *   staff booked by hand after the client paid    only by hand                nothing     one (an
  *                                             assessment: its time too, and no task)
+ *   paid after koott-b closed the order as failed: as without it; its time taken meanwhile: sent back
  *   an assessment deleted by staff, or settled in cash, before the payment    nothing     one
  *
  * With the hold still running and nobody telling koott-b, nothing happens until it has run out.
@@ -39,6 +40,7 @@ exports.cases = (c) => {
   let apis;
   const start = async () => {
     razorpay.refund = real;
+    razorpay.allPayments = ({ from, to, count: size, skip }) => ({ items: [...orders.values()].filter((p) => p.paid && p.at >= from && p.at <= to).map(entity).slice(skip, skip + size) });
     razorpay.orderPayments = (o) => { const p = orders.get(o); return { items: p?.paid ? [entity(p)] : [] }; };
     if (apis) return;
     apis = await Promise.all([ownPorts.api, ownPorts.secondApi].map(async (port) => {
@@ -108,7 +110,15 @@ exports.cases = (c) => {
     w.payments.forEach((p) => { if (p.at) { p.at -= minutes * 60; ledger.get(p.rzp).at = p.at; } });
   };
   let worker;
-  const jobs = async () => { worker ||= await program(); await worker.run('bookingJobs'); };
+  let running = Promise.resolve();
+  const jobs = () => { running = running.catch(() => {}).then(async () => { worker ||= await program(); await worker.run('bookingJobs'); }); return running; };
+  /** The hold runs out, Razorpay knows of no payment, and the jobs close the order. Only then the client pays. */
+  const closedFirst = async (w) => {
+    await later(w, 16);
+    await jobs();
+    const open = await count("payments where client_id = $1 and status <> 'failed'", [w.who.client]);
+    if (open) throw new Error('the order is not closed');
+  };
 
   // ── What can be ordered ── (controllers/paymentController.js, createPaymentOrder)
   const ofType = (type, amount, count_ = 1, sessionType) => ({
@@ -284,6 +294,10 @@ exports.cases = (c) => {
       ...ways(() => ({ name: 'deleted', kinds: [[ASSESSMENT, '11:00:00']], refused: true, want: ONE_TASK_EACH, act: { before: act('delete', (w) => http(staff, 'DELETE', `/admin/assessment-sessions/${w.assessment.id}`, {})) } })),
       ...ways(() => ({ name: 'in cash', kinds: [[ASSESSMENT, '11:00:00']], refused: true, want: ONE_TASK_EACH, act: { before: act('cash', (w) => http(staff, 'POST', '/payment/cash', { ...bodyFor(w, { amount: w.assessment.amount }), clientId: w.who.client, assessmentSessionId: w.assessment.id, assessmentType: 'assessment' })) } })),
     ]),
+    'orders: paid after koott-b had closed the order, each kind: as without it': table(Object.entries(KINDS).flatMap(([name, kind]) => ['the jobs alone', 'the notice alone'].map((told) => (
+      { name: `${name}: ${told}`, told, hold: 'it has run out', refused: true, kinds: [[kind, '11:00:00']], act: { before: closedFirst } })))),
+    'orders: paid after koott-b had closed the order, and the time was taken: sent back once': table(['the jobs alone', 'the notice alone'].map((told) => (
+      { name: told, told, hold: 'it has run out', refused: true, kinds: [[SINGLE, '11:00:00']], want: (p) => p.map(SENT_BACK), act: { before: async (w) => { await closedFirst(w); good(await byHand(w, w.other, '11:00'), 'another client'); } } }))),
     'orders: no payment, or no order': Object.assign(noPayment, { once: true }),
     'orders: a payment that failed first, then paid on the same order': table(['one session', 'a package, its first session', 'an assessment'].flatMap((k) => ways(() => ({ name: k, kinds: [[KINDS[k], '11:00:00']], act: { before: async (w) => { const r = await failed(w.payments[0]); if (r.status >= 300) throw new Error(`failed notice ${r.status}`); } } })))),
     'orders: the therapist is switched off, hidden, or closes the day while the client pays': table([['switched off', (w) => q('update psychologists set is_active = false where id = $1', [w.t])], ['hidden', (w) => q('update psychologists set shown_on_site = false where id = $1', [w.t])], ['day closed', dayClosed]].flatMap(([n, f]) => ways(() => ({ name: n, kinds: [[SINGLE, '11:00:00']], act: { before: f } })))),

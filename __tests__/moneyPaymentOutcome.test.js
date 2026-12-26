@@ -163,15 +163,15 @@ describe('payment failure', () => {
     expect(fake.rows('sessions')).toHaveLength(1);
   });
 
-  it('webhook payment.captured for the wrong amount books nothing and fails the hold (500 → Razorpay retries)', async () => {
+  it('webhook payment.captured for the wrong amount books nothing, fails the hold and leaves it to Finance (200: no repeat helps)', async () => {
     const res = await sendWebhook({
       event: 'payment.captured',
       payload: { payment: { entity: { id: PAY, order_id: ORDER, amount: 100, currency: 'INR', status: 'captured' } } },
     });
-    expect(res.status).toBe(500);
-    expect(res.body.message).toBe('Payment amount mismatch');
+    expect(res.status).toBe(200);
+    expect(fake.rows('tasks')).toMatchObject([{ auto_key: `paid-nothing:${fake.rows('payments')[0].id}` }]);
     expect(fake.rows('sessions')).toHaveLength(0);
     expect(fake.rows('slot_locks')[0].status).toBe('FAILED');
-    expect(fake.rows('payments')[0].status).toBe('pending');
+    expect(fake.rows('payments')[0]).toMatchObject({ status: 'success', session_id: null, razorpay_payment_id: PAY });
   });
 });

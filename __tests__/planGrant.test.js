@@ -150,11 +150,12 @@ describe('the webhook grants the plan', () => {
     expectOneGrant();
   });
 
-  it('a captured amount that is not the order\'s grants nothing (Razorpay retries)', async () => {
+  it('a captured amount that is not the order\'s grants nothing: one task for Finance, 200', async () => {
     const res = await webhook(captured(100));
-    expect(res.status).toBe(500);
+    expect(res.status).toBe(200);
     expect(fake.rows('client_packages')).toHaveLength(0);
-    expect(fake.rows('payments')[0].status).toBe('pending');
+    expect(fake.rows('payments')[0].status).toBe('success');
+    expect(fake.rows('tasks').map((t) => t.auto_key)).toEqual([`paid-nothing:${fake.rows('payments')[0].id}`]);
   });
 });
 
