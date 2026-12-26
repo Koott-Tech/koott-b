@@ -28,7 +28,8 @@ it('no character stays the same from one password to the next, but the dashes: n
 it('its chance comes from node\'s crypto', () => {
   jest.spyOn(Math, 'random').mockImplementation(() => { throw new Error('not for a password'); });
   expect(validatePassword(makePassword()).valid).toBe(true);
-  expect(makePassword.toString()).toContain('pick = crypto.randomInt');
+  // From the file: with --coverage the function's own text is the counted one.
+  expect(sourceOf('utils/makePassword.js')).toContain('function makePassword(pick = crypto.randomInt)');
 });
 
 describe('a poor source of chance', () => {

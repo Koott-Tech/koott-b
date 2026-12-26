@@ -17,6 +17,7 @@ const TEST_ENV = {
   RAZORPAY_TEST_KEY_SECRET: 'journey-test-key-secret',
   RAZORPAY_TEST_WEBHOOK_SECRET: 'journey-test-webhook-secret',
   FRONTEND_URL: 'http://localhost:3000',
+  ALLOWED_ORIGINS: 'http://localhost:3000', // koott-b does not start without it: the Origin check is on, as in production
   REFUND_EMAILS: 'off',
   LIVE_JOBS: 'off',
 };
@@ -42,11 +43,21 @@ function unrefBackgroundTimers() {
   global.setTimeout = (fn, ms, ...a) => { const t = realTimeout(fn, ms, ...a); if (ms >= 1000) t?.unref?.(); return t; };
 }
 
+/**
+ * A signed-in person's request comes from a page of the site, and the browser says so by itself. A test
+ * that gives an Origin or Referer of its own keeps it, and is refused or not by middleware/csrf.js.
+ */
+function fromTheSite(req, _res, next) {
+  if (req.headers.authorization && !req.headers.origin && !req.headers.referer) req.headers.origin = TEST_ENV.FRONTEND_URL;
+  next();
+}
+
 function buildApp(mounts) {
   const express = require('express');
   const app = express();
   app.set('trust proxy', 1); // as server.js: req.ip from X-Forwarded-For (rate limits key on it)
   app.set('query parser', 'extended'); // as server.js (qs, as Express 4 did)
+  app.use(fromTheSite);
   // server.js's own limits and parsers.
   const { requestSizeLimiter, readBody } = require('../../middleware/bodyLimits');
   app.use(requestSizeLimiter, readBody);

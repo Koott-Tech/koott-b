@@ -77,7 +77,7 @@ const IN_IMAGE = [...Object.keys(COMMANDS), ...PARTS, ...Object.keys(MADE).filte
 const LEFT_OUT = {
   'needs the repository, so it runs on a Mac or in CI': [
     'scripts/check-migrations.js', 'scripts/check-production-commits.js', 'scripts/check-staff-list-gone.js', 'scripts/check-staff-list-saved.js',
-    'scripts/env-example.js', 'scripts/image-check/', 'scripts/staff-list/', 'scripts/beta/settings.js', 'scripts/beta/mark.js',
+    'scripts/env-example.js', 'scripts/test-as-github.js', 'scripts/image-check/', 'scripts/staff-list/', 'scripts/beta/settings.js', 'scripts/beta/mark.js',
   ],
   'proofs with containers and made-up rows': ['scripts/finance-check/'],
   'the return feed in the form for databases on this Mac only; the hosted sender (10.1) moves them into the image (2.3)': [
