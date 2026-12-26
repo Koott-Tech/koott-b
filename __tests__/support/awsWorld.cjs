@@ -59,7 +59,7 @@ function createAws(environment = 'staging', { stopMs = 40000, startMs = 20000, b
     }
   });
   const shown = (t) => ({
-    taskArn: t.taskArn, group: t.group || `family:${definitionOf(t.taskDefinitionArn).family}`, taskDefinitionArn: t.taskDefinitionArn, createdAt: iso(t.from), startedAt: iso(t.from + startMs), lastStatus: stateOf(t), desiredStatus: t.stopAt === null ? 'RUNNING' : 'STOPPED',
+    taskArn: t.taskArn, group: t.group || `family:${definitionOf(t.taskDefinitionArn).family}`, taskDefinitionArn: t.taskDefinitionArn, createdAt: iso(t.from), ...(t.oneOff?.neverBegan ? {} : { startedAt: iso(t.from + startMs) }), ...(t.oneOff?.stoppedReason && stateOf(t) === 'STOPPED' ? { stoppedReason: t.oneOff.stoppedReason } : {}), lastStatus: stateOf(t), desiredStatus: t.stopAt === null ? 'RUNNING' : 'STOPPED',
     healthStatus: t.service && w.serving(Object.keys(n.services).find((k) => n.services[k] === t.service)).includes(t) ? 'HEALTHY' : 'UNKNOWN',
     containers: [{ name: definitionOf(t.taskDefinitionArn).containerDefinitions[0].name, ...(t.oneOff && stateOf(t) === 'STOPPED' ? { exitCode: t.oneOff.code } : {}) }],
   });
@@ -80,10 +80,11 @@ function createAws(environment = 'staging', { stopMs = 40000, startMs = 20000, b
     },
     'ecs deregister-task-definition': ({ taskDefinition }) => { w.log.push(`definition gone ${taskDefinition.split('/').at(-1)}`); return {}; },
     'cloudformation describe-stacks': ({ StackName }) => ({ Stacks: [{ StackName, Outputs: w.outputs || [] }] }),
-    'ecs list-tasks': ({ serviceName, family, desiredStatus }) => ({
-      taskArns: w.tasks.filter((t) => (serviceName ? t.service === serviceName : definitionOf(t.taskDefinitionArn).family === family) && (t.stopAt === null || (t.oneOff && w.time < t.stopAt) ? 'RUNNING' : 'STOPPED') === desiredStatus && !(t.hidden && desiredStatus === 'STOPPED')).map((t) => t.taskArn),
+    'ecs list-tasks': ({ serviceName, family, startedBy, desiredStatus }) => ({
+      taskArns: w.tasks.filter((t) => (serviceName ? t.service === serviceName : startedBy ? t.startedBy === startedBy : definitionOf(t.taskDefinitionArn).family === family) && (t.stopAt === null || (t.oneOff && w.time < t.stopAt) ? 'RUNNING' : 'STOPPED') === desiredStatus && !(t.hidden && desiredStatus === 'STOPPED')).map((t) => t.taskArn),
     }),
-    'ecs describe-tasks': ({ tasks }) => ({ tasks: w.tasks.filter((t) => tasks.includes(t.taskArn)).map(shown), failures: tasks.filter((a) => !w.tasks.some((t) => t.taskArn === a)).map((a) => ({ arn: a, reason: 'MISSING' })) }),
+    // By its whole name or, with the cluster given, by its number alone.
+    'ecs describe-tasks': ({ tasks }) => ({ tasks: w.tasks.filter((t) => tasks.some((a) => t.taskArn === a || t.taskArn.endsWith(`/${a}`))).map(shown), failures: tasks.filter((a) => !w.tasks.some((t) => t.taskArn === a || t.taskArn.endsWith(`/${a}`))).map((a) => ({ arn: a, reason: 'MISSING' })) }),
     'ecs update-service': ({ service, taskDefinition, desiredCount }) => {
       const s = w.services[service];
       if (taskDefinition) { s.taskDefinition = taskDefinition; w.toldBefore = w.toldBefore !== false && w.params.get(`/koott/${environment}/running/${service.split('-').at(-1)}`)?.at(-1).Value === taskDefinition; }
@@ -92,13 +93,13 @@ function createAws(environment = 'staging', { stopMs = 40000, startMs = 20000, b
       w.scheduler();
       return { service: s };
     },
-    'ecs run-task': ({ taskDefinition, overrides, networkConfiguration }) => {
+    'ecs run-task': ({ taskDefinition, overrides, networkConfiguration, startedBy }) => {
       if (!networkConfiguration) refuse('InvalidParameterException');
       w.taskNetwork = networkConfiguration.awsvpcConfiguration;
       const args = overrides ? overrides.containerOverrides[0].command : definitionOf(taskDefinition).containerDefinitions[0].command;
       w.log.push(`task ${args.slice(1).join(' ')}`);
-      const oneOff = w.oneOff(args);
-      const t = begin(null, taskDefinition, { oneOff, from: w.time - startMs, stopAt: oneOff.never ? null : w.time + 5000 });
+      const oneOff = w.oneOff(args, definitionOf(taskDefinition));
+      const t = begin(null, taskDefinition, { oneOff, startedBy, from: w.time - startMs, stopAt: oneOff.never ? null : w.time + 5000 });
       return { tasks: [shown(t)], failures: [] };
     },
     'ecs stop-task': ({ task }) => { const t = w.tasks.find((x) => x.taskArn === task); t.stopAt = w.time; w.log.push('task stopped'); return { task: shown(t) }; },

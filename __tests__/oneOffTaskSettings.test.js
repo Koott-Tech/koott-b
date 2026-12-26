@@ -24,6 +24,11 @@ const YES = '--allow-production';
 const { database: DB, api: REST } = NEW;
 const OLD_DB = new URL(OLD.database).hostname;
 const ADMIN = { ADMIN_DATABASE_URL: `postgresql://admin:pw@${DB}:5432/postgres?sslmode=require` };
+/** The beta with a trial project as its old side, and nothing of the live one: the only place where this command runs. */
+const BETA = {
+  ...Object.fromEntries([...Object.values(FILES).flatMap((f) => Object.keys(f)), 'SENDER_LOGIN_URL'].map((name) => [name, undefined])), KOOTT_ENV: 'staging',
+  OLD_DATABASE_URL: OLD.database.replaceAll(REF, 'trialproject'), COPY_LOGIN_URL: OLD.copy.replaceAll(REF, 'trialproject'),
+};
 const PAUSE = ['--from', '2027-01-30T18:00:00Z'];
 /**
  * How the guide and the night start each command: its words, whom it asks first, and what the task has besides.
@@ -55,6 +60,7 @@ const RUNS = {
   'scripts/production-upgrade/times.js': [[['--old-side', YES], OLD_DB]], // without the word: DATABASE_URL, for a rehearsal
   'scripts/wix-backup/new-load.js': [['report'], ['write', '--code', 'x'], ['undo'], ['tell']].map((words) => [[...words, ...LOAD], DB]),
   'scripts/database-copy/copy.js': [[['status', YES], OLD_DB], [['fill-in', YES], DB]],
+  'scripts/copy-trial/on-next.js': [[['status'], DB, BETA], [['remove'], DB, BETA]],
   'scripts/database-copy/rights.js': [[[YES], DB, ADMIN]],
   'scripts/repair-bookings.js': [[[YES], REST], [['--apply', YES], REST]],
   'scripts/database-copy/back.js': [[['status', YES], OLD_DB]],

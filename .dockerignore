@@ -46,6 +46,7 @@
 !scripts/count-zero-prices.js
 !scripts/releaseMetaQueue.js
 !scripts/count-old-money.js
+!scripts/copy-trial/on-next.js
 !scripts/database-copy/accepted.js
 !scripts/database-copy/agreed.js
 !scripts/database-copy/back.js

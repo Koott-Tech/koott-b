@@ -21,6 +21,7 @@ const names = require('../names');
 const images = require('./images');
 const { storedAt } = require('../settings');
 const { isFront, callFront } = require('../../../utils/siteFront');
+const { ENDED, signInEnded } = require('../../../scripts/settings/signIn');
 
 const SECOND = 1000;
 const LABEL = 'koott.release';
@@ -42,6 +43,7 @@ function cli(region) {
       maxBuffer: 1e8, timeout: 60 * SECOND, killSignal: 'SIGKILL', env: { ...process.env, AWS_RETRY_MODE: 'standard', AWS_MAX_ATTEMPTS: '5' },
     }, (err, stdout, stderr) => {
       if (!err) { resolve(stdout.trim() ? JSON.parse(stdout) : {}); return; }
+      if (ENDED.test(stderr)) { reject(signInEnded()); return; }
       const code = /\((\w+)\) when calling/.exec(stderr)?.[1] || (err.code === 'ENOENT' ? 'NotInstalled' : 'Failed');
       reject(Object.assign(new Error(`AWS refused ${service} ${call} (${code})`), { code }));
     });

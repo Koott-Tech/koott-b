@@ -192,12 +192,16 @@ name on AWS (proposals until story 9.1), `github.js` who approved and whether th
 `targets/` where it goes. `targets/index.js` lists what a target
 must be able to do. `scripts/release-task.js` is the part that runs inside the network.
 
+`once.js` is what a person starts before the first release, `task.js` one command inside the network after it: infra/README.md, "One command inside
+Amazon, after a release".
+
 ## Proof
 
 ```
 node --experimental-vm-modules node_modules/jest/bin/jest.js --runTestsByPath __tests__/releaseSteps.test.js __tests__/releasePlan.test.js __tests__/releaseAws.test.js __tests__/releaseWorkflow.test.js
 node deploy/local-aws/releaseProof.js good|bad|back|killed
 node deploy/local-aws/firstReleaseProof.js
+node deploy/local-aws/onNextProof.js
 ```
 
-The third is the first release in production, on an empty database, and needs Docker. The second needs Docker and a checkout of koott-f (`KOOTT_F`), and uses koott-b's committed files.
+The fourth is `task.js` with the trial of the copy (`--next`), and needs Docker. The third is the first release in production, on an empty database, and needs Docker. The second needs Docker and a checkout of koott-f (`KOOTT_F`), and uses koott-b's committed files.

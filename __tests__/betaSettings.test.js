@@ -125,11 +125,18 @@ it.each([
   'An error occurred (ExpiredTokenException) when calling the DescribeStacks operation: made-up', 'An error occurred (UnrecognizedClientException) when calling the PutParameter operation: made-up',
   "Your session has expired. Please reauthenticate using 'aws login'.", 'Error when retrieving token from sso: Token has expired and refresh failed', 'Unable to locate credentials. made-up',
   'The SSO session associated with this profile has expired or is otherwise invalid.', 'Error loading SSO Token: made-up',
+  'The config profile (made-up-profile) could not be found',
 ])('a sign-in that ran out is said in plain words: %s', async (words) => {
   const program = path.join(site, 'aws-ended');
   fs.writeFileSync(program, `#!${process.execPath}\nconsole.error(${JSON.stringify(words)}); process.exit(254);\n`, { mode: 0o755 });
-  const r = await account().go(['write'], { call: cli('ap-south-1', program) });
-  expect(r).toEqual({ code: 1, text: 'Stopped: the sign-in to AWS has run out, or there is none yet. Sign in again and give the same command again; what is stored stays.' });
+  const was = process.env.AWS_PROFILE;
+  try {
+    for (const [profile, name] of [[undefined, 'default'], ['', 'default'], ['made-up-profile', 'made-up-profile']]) {
+      if (profile === undefined) delete process.env.AWS_PROFILE; else process.env.AWS_PROFILE = profile;
+      const r = await account().go(['write'], { call: cli('ap-south-1', program) }); // eslint-disable-line no-await-in-loop
+      expect(r).toEqual({ code: 1, text: `Stopped: the sign-in to AWS has run out, or there is none yet, for the profile ${name}. Sign in again for that profile, or put AWS_PROFILE=<name> in front of the command, with the name of the profile that is signed in. Then give the same command again; what is stored stays.` });
+    }
+  } finally { if (was === undefined) delete process.env.AWS_PROFILE; else process.env.AWS_PROFILE = was; }
 });
 
 it('each setting left out is named, and no value with it', async () => {

@@ -3,7 +3,7 @@
  * Small things a release asks for from inside the network (story 9.2, deploy/release/steps.js):
  *
  *   node scripts/release-task.js knows payments.plan_id    does the database API know this column?
- *   node scripts/release-task.js knows redeem_coupon()     or this function, or a table: payments
+ *   node scripts/release-task.js knows 'redeem_coupon()'   or this function, or a table: payments
  *   node scripts/release-task.js refresh                   the site draws its pages again. In production it also
  *                                                          says the lines of `opened`, which stop nothing
  *   node scripts/release-task.js opened                    was the site ever opened to clients, and does the
@@ -180,7 +180,7 @@ async function main([what, arg]) {
     // Never 1 for `shown`: that says somebody looked and something is missing.
     try { return await does(); } catch (err) { return { code: what === 'shown' ? 2 : 1, said: `${what === 'shown' ? 'COULD NOT LOOK: ' : ''}something unexpected happened (${err.name}).` }; }
   };
-  const r = (does && await run()) || { ok: false, said: 'Usage: node scripts/release-task.js knows <table.column | table | function()> | refresh | opened | shown' };
+  const r = (does && await run()) || { ok: false, said: "Usage: node scripts/release-task.js knows <table.column | table | 'function()'> | refresh | opened | shown" };
   console.log(r.said);
   process.exitCode = r.code ?? (r.ok ? 0 : 1);
 }

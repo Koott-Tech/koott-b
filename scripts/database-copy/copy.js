@@ -65,7 +65,7 @@
  * Settings: sides.js. Nothing printed holds a password, an address of a person or what a row says.
  */
 const path = require('path');
-const { problems, connect, leave, safeError, Say } = require('./sides');
+const { NAME, problems, connect, leave, safeError, Say } = require('./sides');
 const { describeTarget } = require('../migrate');
 
 const BOTH = ['OLD_DATABASE_URL', 'DATABASE_URL'];
@@ -181,6 +181,16 @@ async function siteWasOpened({ old, fresh, argv, out }, name, after) {
   return 1;
 }
 
+/**
+ * Slot, publication and login have one name each, and a subscription belongs to one database of the new server. So from
+ * another database there, a command would see parts of a copy without its subscription, call them leftovers and take them away.
+ */
+async function goesElsewhere(fresh) {
+  const { rows: [other] } = await fresh.query(`select d.datname as db, current_database() as here from pg_subscription s join pg_database d on d.oid = s.subdbid
+    where s.subname = '${NAME}' and d.datname <> current_database()`);
+  if (other) throw new Say(`the copy that stands on this server goes into ${other.db}, not into ${other.here}. Nothing was changed. This command has to be given there (on the beta: node deploy/release/task.js copy <command> ${other.db === 'koott_next' ? 'with' : 'without'} --next)`);
+}
+
 /** Every command a line names, whole, so that it runs when it is pasted in the koott-b folder. */
 const NAMED = new RegExp(`(?<![\\w/.])copy\\.js (${Object.keys(COMMANDS).join('|')})(?![\\w-])`, 'g');
 const pasted = (line, production) => String(line).replace(NAMED, `node scripts/database-copy/copy.js $1${production ? ' --allow-production' : ''}`);
@@ -210,6 +220,7 @@ async function run({ argv, env, out: print, Client, waitMs, slotMs, limit, way, 
     }
     if (name === 'status' && !ctx.old && !ctx.fresh) { out('PROBLEM. Neither database could be reached.'); out('Health: problem: neither database could be reached'); return 2; }
     const said = command.after ? await siteWasOpened(ctx, name, command.after) : null;
+    if (said === null && ctx.fresh) await goesElsewhere(ctx.fresh);
     return said ?? await command.run(ctx);
   } catch (err) {
     out(name === 'compare' ? `could not compare: ${require('./look').why(err)}` : `${name} did not finish: ${safeError(err)}`);

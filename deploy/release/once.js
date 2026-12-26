@@ -25,6 +25,7 @@
  *   check             is every difference answered (scripts/production-upgrade/check.js), with koott_fresh beside it
  *   copy <command>    one command of scripts/database-copy/copy.js, as its own top says:
  *                     copy status, copy start, copy compare, copy repair <table> <id> … Not those of switch night
+ *                     Only BEFORE the first release. After it: node deploy/release/task.js copy <command>
  *
  *   back-rights       the login koott_back, by which the way back is read (scripts/database-copy/backRights.js), by the
  *                     server's admin. Days before switch night: its address task/BACK_LOGIN_URL and the admin's are stored
@@ -65,6 +66,7 @@ const { records } = require('./record');
 const { storedAt } = require('./settings');
 const aws = require('./targets/aws');
 const images = require('./targets/images');
+const { AGAIN } = require('../../scripts/settings/signIn');
 
 const MINUTE = 60 * 1000;
 const ROOT = path.join(__dirname, '..', '..');
@@ -193,6 +195,7 @@ async function start({ what, work = WORK[what], target, commit, call, say, sleep
   }
   // After a first release the versions belong together, and only a release changes the database.
   const released = value(await stored(n.running), 'api') !== 'none';
+  if (what === 'copy' && released) refuse(`There was a release already. From then on: node deploy/release/task.js copy <command> --target ${target}${target === 'production' ? ' --allow-production' : ''}. It takes the last release by itself.`);
   if (what !== 'fill' && released && !work.afterRelease) refuse('There was a release already. From then on a release migrates, and the database is there.');
   const copyIsOn = value(release, 'database-copy') === 'on';
   const said = storedAt(target, 'release', 'database-copy');
@@ -304,7 +307,7 @@ async function run({ argv, say, call, repo = ROOT, build, sleep = (ms) => new Pr
     const ask = call || aws.cli(names.aws(v.target).region);
     return await (v.what === 'images' ? store : start)({ ...v, call: ask, repo, build, say, sleep, now });
   } catch (err) {
-    say(err instanceof Refused ? `Refused: ${err.message} Nothing was started.` : `Stopped: ${err.message}`);
+    say(err instanceof Refused ? `Refused: ${err.message} Nothing was started.` : `Stopped: ${err.message}${err.code === 'SignInEnded' ? `. ${AGAIN}.` : ''}`);
     return 1;
   }
 }

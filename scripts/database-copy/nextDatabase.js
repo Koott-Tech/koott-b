@@ -98,7 +98,7 @@ async function run({ argv, env, out, Client, steps = STEPS }) {
   }
 }
 
-module.exports = { run, STEPS };
+module.exports = { run, STEPS, FIRST, NEXT, named };
 
 if (require.main === module) {
   require('dotenv').config({ path: path.join(__dirname, '..', '..', '.env'), quiet: true });

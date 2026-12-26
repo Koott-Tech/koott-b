@@ -9,6 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
 const jwt = require('jsonwebtoken');
+const { ENDED, AGAIN, signInEnded } = require('./signIn');
 
 const DATABASE = 'koott'; // bootstrap-database.js makes this one
 const CHECKED = 'sslmode=verify-full&sslrootcert=/app/certs/rds-global-bundle.pem';
@@ -39,8 +40,6 @@ function wordOf(address, name) {
  */
 const loginAt = ({ at, have, key, other, who, host, way }) => `postgresql://${who}:${encodeURIComponent(wordOf(have(key), at(key)))}@${host}:5432/${databaseIn(have(key)) || databaseIn(have(other)) || DATABASE}?${way}`;
 
-/** Our own words for a sign-in that ran out: aws says it with a code, or in a sentence without one. */
-const ENDED = /\((ExpiredToken(Exception)?|UnrecognizedClientException|InvalidClientTokenId)\) when calling|(session|token) (associated with this profile )?has expired|reauthenticate|unable to locate credentials|error loading (sso token|login session token|authorization code)|error loading or redeeming/i;
 /**
  * The `aws` command. A value to store goes in by its standard input, so it is no argument; the rest is names.
  * Only --value can take it from there: aws reads --cli-input-json more than once, and finds nothing the
@@ -60,7 +59,7 @@ function cli(region, program = 'aws') {
     child.stderr.setEncoding('utf8').on('data', (d) => { wrong += d; });
     child.stdin.on('error', () => {}).end(Value ?? '');
     const refused = (code) => reject(Object.assign(new Error(`AWS refused ${service} ${call} (${code})`), { code }));
-    const ended = () => reject(Object.assign(new Error('the sign-in to AWS has run out, or there is none yet. Sign in again and give the same command again; what is stored stays'), { code: 'SignInEnded' }));
+    const ended = () => { const err = signInEnded(); err.message += `. ${AGAIN}; what is stored stays`; reject(err); };
     child.on('error', (err) => refused(err.code === 'ENOENT' ? 'NotInstalled' : 'Failed'));
     child.on('close', (code) => {
       if (code === 127 && value.length) { refused('NotInstalled'); return; } // bash found no such command
