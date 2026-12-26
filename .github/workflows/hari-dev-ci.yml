@@ -80,11 +80,8 @@ jobs:
           echo "- Migrations: $(tail -n 1 migrations-check.log)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Backend tests with coverage (npm test)
-        # Without the files of the next step, whose names stand in package.json alone.
-        run: |
-          timed=$(node -p 'require("./package.json").scripts["test:timing"].match(/__tests__\S+/g).join(" ")')
-          echo "TIMED=$timed" >> "$GITHUB_ENV" # for the money coverage, which runs every file once more
-          npm test -- --ci --testPathIgnorePatterns /node_modules/ $timed
+        # Without the files of the next step (package.json names them in both).
+        run: npm run test:untimed -- --ci
 
       # These hold the program to 10 ms, or to 100 ms for /health. Coverage makes the program itself
       # slower and other test files take the processor, so here they run without both, one at a time.
@@ -99,7 +96,8 @@ jobs:
 
       - name: Money coverage (npm run test:money)
         run: |
-          npm run test:money -- --ci --coverageReporters=json-summary --testPathIgnorePatterns /node_modules/ $TIMED
+          timed=$(node -p 'require("./package.json").scripts["test:timing"].match(/__tests__\S+/g).join(" ")')
+          npm run test:money -- --ci --coverageReporters=json-summary --testPathIgnorePatterns /node_modules/ $timed
           node -e '
             const s = require("./coverage/money/coverage-summary.json");
             const pct = (m) => `${m.pct}% (${m.covered}/${m.total})`;
