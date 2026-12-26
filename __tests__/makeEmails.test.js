@@ -139,6 +139,11 @@ describe('the command', () => {
     ['an environment that is not named', ['send', `--to=${TO}`], { KOOTT_ENV: '' }, 'add --allow-production'],
     ['emails switched off', ['send', `--to=${TO}`], { EMAILS_OFF: 'on' }, 'EMAILS_OFF is on'],
     ['no login', ['send', `--to=${TO}`], { EMAIL_PASSWORD: '' }, 'are not set'],
+    ['an address in brackets', ['send', `--to=<${TO}>`], {}, 'one address'],
+    ['both words for whom', ['send', `--to=${TO}`, '--to-ourselves'], {}, 'either'],
+    ['ourselves, without a mailbox', ['send', '--to-ourselves'], { EMAIL_USER: '' }, 'EMAIL_USER is not set'],
+    ['ourselves, when the login is no address', ['send', '--to-ourselves'], { EMAIL_USER: 'apikey' }, 'EMAIL_USER is not an email address'],
+    ['ourselves, in production', ['send', '--to-ourselves'], { KOOTT_ENV: 'production' }, 'add --allow-production'],
   ])('refuses %s, and connects to nothing', async (_, args, env, words) => {
     await startServer();
     const { code, out, said } = await command(args, env);
@@ -156,6 +161,13 @@ describe('the command', () => {
     expect(new Set(server.got.mails.flatMap((m) => m.to))).toEqual(new Set([TO]));
     // Nobody else stands in a line of the head either.
     server.got.mails.forEach((m) => expect(m.text.split('\n\n')[0]).not.toMatch(/^(cc|bcc):|example\.com/im));
+  });
+
+  it('--to-ourselves sends to the mailbox of the settings only, and prints no address', async () => {
+    await startServer();
+    const { code, said } = await command(['send', '--to-ourselves'], { EMAIL_USER: 'mailbox@koott.test', COMPANY_ADMIN_EMAIL: 'staff.one@koott.test,staff.two@koott.test' });
+    expect([code, said]).toEqual([0, `${ALL} emails with made-up people now go to the mailbox koott-b sends from.\n${ALL} of ${ALL} were sent.\n`]);
+    expect(new Set(server.got.mails.flatMap((m) => m.to))).toEqual(new Set(['mailbox@koott.test']));
   });
 
   it('stops when the mail server does not take the login, and says that nothing went', async () => {

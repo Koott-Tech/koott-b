@@ -9,6 +9,8 @@
  *
  *   node scripts/make-emails.js send --to=<address>   SENDS one of each to that one address, through the mail server
  *                                                     of the settings. Started by a person only
+ *   node scripts/make-emails.js send --to-ourselves   the same, to the mailbox that koott-b sends from (EMAIL_USER):
+ *                                                     for AWS, where a typed address stays readable in the task
  *   --allow-production   needed for `send` in production
  *
  * The kinds stand in scripts/emails/catalogue.js. The page names for each: the kind, for whom it is, its subject
@@ -21,7 +23,7 @@ const fs = require('fs');
 const net = require('net');
 const path = require('path');
 
-const USAGE = 'Usage: make-emails.js [--to-folder=<new folder>] | make-emails.js send --to=<one address> [--allow-production]';
+const USAGE = 'Usage: make-emails.js [--to-folder=<new folder>] | make-emails.js send --to=<one address>|--to-ourselves [--allow-production]';
 /** So that koott-b's files load on a Mac without settings. A setting that is there stays. Keys are random: none stands in the code. */
 const MADE_UP = {
   FRONTEND_URL: 'https://koott.example', SUPABASE_URL: 'http://127.0.0.1:9', NODE_ENV: 'development',
@@ -108,10 +110,10 @@ function toFolder(folder, emails) {
 }
 
 // ── Sending ──────────────────────────────────────────────────────────────────────────────────
-async function sendAll(emails, to, { env, say }) {
+async function sendAll(emails, { to, ourselves }, { env, say }) {
   const { openMail, readFailure } = require('../utils/mailServer');
   const sender = openMail({ user: env.EMAIL_USER, pass: env.EMAIL_PASSWORD });
-  say(`${emails.length} emails with made-up people now go to the one address you gave.`);
+  say(`${emails.length} emails with made-up people now go to ${ourselves ? 'the mailbox koott-b sends from' : 'the one address you gave'}.`);
   let sent = 0;
   for (const { kind, mail } of emails) {
     // Straight to the mail server, not through deliver(): a failure here is no task for the staff. Its own
@@ -135,22 +137,25 @@ function parseArgs(argv, env) {
   const [mode, rest] = argv[0] === 'send' ? ['send', argv.slice(1)] : ['show', argv];
   const allowed = rest.includes('--allow-production');
   const values = (name) => rest.filter((a) => a.startsWith(`--${name}=`)).map((a) => a.slice(name.length + 3));
-  const known = mode === 'send' ? /^--(to=|allow-production$)/s : /^--to-folder=./s;
+  const known = mode === 'send' ? /^--(to=|to-ourselves$|allow-production$)/s : /^--to-folder=./s;
   const unknown = rest.find((a) => !known.test(a));
   if (unknown !== undefined) return { refused: `not understood: ${unknown.split('=')[0]}. ${USAGE}` };
   if (mode === 'show') {
     const folders = values('to-folder');
     return folders.length > 1 ? { refused: `one folder only. ${USAGE}` } : { mode, folder: folders[0] };
   }
-  const to = values('to');
-  if (!to.length || !to[0].trim()) return { refused: 'send needs --to=, the address that gets them all.' };
-  if (to.length > 1 || /[,;\s]/.test(to[0].trim())) return { refused: 'send goes to one address, not to more.' };
+  const ourselves = rest.includes('--to-ourselves');
+  if (ourselves && values('to').length) return { refused: 'either --to= or --to-ourselves.' };
+  const to = ourselves ? [String(env.EMAIL_USER || '')] : values('to');
+  if (ourselves && !to[0]) return { refused: 'EMAIL_USER is not set.' };
+  if (!to.length || !to[0].trim()) return { refused: 'send needs --to=, the address that gets them all, or --to-ourselves.' };
+  if (to.length > 1 || /[,;\s<>():]/.test(to[0].trim())) return { refused: 'send goes to one address, not to more.' };
   const settings = require('../config/env');
-  if (!require('../utils/emailAddress').isValidEmail(to[0].trim())) return { refused: '--to is not an email address.' };
+  if (!require('../utils/emailAddress').isValidEmail(to[0].trim())) return { refused: `${ourselves ? 'EMAIL_USER' : '--to'} is not an email address.` };
   if (settings.koottEnv(env) !== 'local' && !allowed) return { refused: 'this is not a local koott-b (KOOTT_ENV): add --allow-production.' };
   if (settings.read('EMAILS_OFF', env)) return { refused: 'EMAILS_OFF is on: no email goes out here.' };
   if (!env.EMAIL_USER || !env.EMAIL_PASSWORD) return { refused: 'EMAIL_USER and EMAIL_PASSWORD are not set.' };
-  return { mode, to: to[0].trim() };
+  return { mode, to: to[0].trim(), ourselves };
 }
 
 async function run({ argv, env = process.env, out, say, kinds = require('./emails/catalogue').KINDS }) {
@@ -165,7 +170,7 @@ async function run({ argv, env = process.env, out, say, kinds = require('./email
   all.failed.forEach((f) => say(`Not made: ${f}`));
   if (args.mode === 'send') {
     if (all.failed.length) { say('Nothing was sent.'); return 1; }
-    return sendAll(all.emails, args.to, { env, say });
+    return sendAll(all.emails, args, { env, say });
   }
   if (args.folder) toFolder(args.folder, all.emails); else await out(page(all.emails));
   say(`${all.emails.length} emails of ${Object.keys(kinds).length - all.failed.length} kinds were made. None was sent.`);
