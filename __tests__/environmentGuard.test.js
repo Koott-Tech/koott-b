@@ -17,6 +17,7 @@ jest.setTimeout(60000);
 const http = require('http');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
+const { domainToASCII } = require('url');
 const { ROOT, REQUIRED_OK, STAGING_OK } = require('./support/envTestKit.cjs');
 const env = require('../config/env');
 
@@ -191,14 +192,43 @@ describe('requirement 4: a known production project is production', () => {
     ['an encoded pooler user', 'DATABASE_URL', pg('aws-0-ap-south-1.pooler.supabase.com', encoded(`postgres.${REF}`))],
     ['a tab inside a percent code', 'SUPABASE_URL', `https://%\t${REF.charCodeAt(0).toString(16)}${REF.slice(1)}.supabase.co`],
     ['a line break inside a percent code', 'SUPABASE_URL', `https://${REF[0]}%${REF.charCodeAt(1).toString(16)[0]}\n${REF.charCodeAt(1).toString(16)[1]}${REF.slice(2)}.supabase.co`],
-    ['a letter that Node looks up as ss', 'SUPABASE_URL', `https://${REF.replace('ss', '\u{1df95}')}.supabase.co`],
-    ['the same in a database host', 'DATABASE_URL', pg(`db.${REF.replace('ss', '\u{1df95}')}.supabase.co`)],
     ['a mixed-case pooler user', 'DATABASE_URL', pg('aws-0-ap-south-1.pooler.supabase.com', `postgres.${REF.slice(0, 9).toUpperCase()}${REF.slice(9)}`)],
     ['?host= on a local address', 'DATABASE_URL', `${pg('127.0.0.1')}?host=db.${REF}.supabase.co`],
     ['?user= on the pooler', 'DATABASE_URL', `${pg('aws-0-ap-south-1.pooler.supabase.com')}?user=postgres.${encoded(REF)}`],
   ])('%s', (_, setting, value) => {
     expect(names(env.check({ ...others, KOOTT_ENV: 'demo', [setting]: value, PHONE_OTP_ANY_NUMBER: 'on' }))).toEqual(['KOOTT_ENV', 'PHONE_OTP_ANY_NUMBER']);
     expect(names(env.check({ ...REQUIRED_OK, NODE_ENV: 'test', [setting]: value }))).toEqual([setting]);
+  });
+
+  // Which signs count as a letter depends on the Node: U+1DF95 is ss since Unicode 17 (Node 26.15 with ada 4.1),
+  // and an older Node refuses the whole name. So every sign that this Node looks up as a part of the ref is tried.
+  it('every sign that this Node looks up as a letter of the ref', () => {
+    const signs = [];
+    for (let i = 0x80; i < 0x110000; i += 1) {
+      if (i === 0xd800) i = 0xe000;
+      const sign = String.fromCodePoint(i);
+      const letters = domainToASCII(`a${sign}b`).slice(1, -1);
+      if (/^[a-z0-9]+$/.test(letters) && REF.includes(letters)) signs.push([sign, letters]);
+    }
+    expect(signs.map(([, letters]) => letters)).toEqual(expect.arrayContaining(['s', 'a']));
+    expect(signs.length).toBeGreaterThan(200);
+    const seen = (setting, address) => env.atProduction({ [setting]: address }).includes(setting);
+    expect(signs.filter(([sign, letters]) => {
+      const host = `${REF.replace(letters, sign)}.supabase.co`;
+      return domainToASCII(host) !== `${REF}.supabase.co` || !seen('SUPABASE_URL', `https://${host}`) || !seen('DATABASE_URL', pg(`db.${host}`));
+    })).toEqual([]);
+  });
+
+  it.each([['ss', '\u{1df95}'], ['ss', '\u{1d6a6}']])('for %s the sign %s: production, or a name that this Node cannot look up at all', async (letters, sign) => {
+    const host = `${REF.replace(letters, sign)}.supabase.co`;
+    const demo = { ...others, KOOTT_ENV: 'demo', PHONE_OTP_ANY_NUMBER: 'on' };
+    const [byUrl, byDatabase] = [{ SUPABASE_URL: `https://${host}` }, { DATABASE_URL: pg(`db.${host}`) }].map((address) => names(env.check({ ...demo, ...address })));
+    if (domainToASCII(host)) {
+      expect([byUrl, byDatabase]).toEqual(Array(2).fill(['KOOTT_ENV', 'PHONE_OTP_ANY_NUMBER']));
+    } else {
+      expect(byUrl).toEqual(['SUPABASE_URL']); // not a URL: it does not start
+      await expect(require('dns').promises.lookup(`db.${host}`)).rejects.toMatchObject({ code: 'EINVAL' }); // nobody is asked
+    }
   });
 
   it('PRODUCTION_SUPABASE_REFS only adds: the built-in refs count whatever it says', () => {

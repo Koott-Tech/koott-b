@@ -15,6 +15,22 @@ const { interaktWire, withoutIds, CASES, INDIA, LINK } = require('./support/inte
 const RECORDED = require('./fixtures/interaktRequests.json');
 const whatsapp = require('../utils/whatsapp');
 
+/**
+ * The recording was made on a Mac, whose Node takes its words for dates and zones from a newer list
+ * (CLDR 49). The Node of our containers and of GitHub has CLDR 48, which says two things in another
+ * way, as the site did all along. Both are right, and nothing else may differ.
+ */
+const AT = new Date('2027-01-12T10:30:00Z');
+const FORMS = [
+  [['Tue, 12 Jan 2027', 'Tue, 12 Jan, 2027'], AT.toLocaleDateString('en-IN', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' })],
+  [['London time', 'Greenwich Mean Time'], new Intl.DateTimeFormat('en-US', { timeZone: 'Europe/London', timeZoneName: 'long' }).formatToParts(AT).find((p) => p.type === 'timeZoneName').value.replace(/^GMT.*/, 'London time')], // a zone without a name: by its city
+];
+const asThisNodeWrites = (request) => {
+  const said = FORMS.reduce((text, [[recorded], now]) => text.replaceAll(recorded, now), request);
+  const more = Buffer.byteLength(said) - Buffer.byteLength(request);
+  return said.replace(/(Content-Length: )(\d+)/, (_, name, n) => name + (Number(n) + more));
+};
+
 const KEY = 'made-up-key';
 let wire;
 let said;
@@ -49,8 +65,12 @@ describe('the default settings change nothing', () => {
     expect(recorded.name).toBe(name);
     Object.assign(process.env, { INTERAKT_TPL_SAFETY_ALERT: 'safety_alert_v1', INTERAKT_TPL_URGENT_TASK: 'urgent_task_v1' });
     const answer = await whatsapp[send](to, details);
-    expect(wire.requests).toEqual(recorded.requests);
+    expect(wire.requests).toEqual(recorded.requests.map(asThisNodeWrites));
     expect(answer).toEqual(recorded.answer);
+  });
+
+  test('this Node writes the date and the zone in one of the two known forms', () => {
+    FORMS.forEach(([known, now]) => expect(known).toContain(now));
   });
 
   test('without a key, or with a wrong number, the caller gets the reason as before', async () => {
