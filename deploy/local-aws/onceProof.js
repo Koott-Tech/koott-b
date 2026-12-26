@@ -15,12 +15,13 @@
  * koott_fresh goes along, so the check and the start of the copy still pass. Then a broken koott_fresh in every state
  * the row of the opening can have, without and with a person's word, and every fault koott_fresh can have. Last a
  * koott_fresh that is gone: made again after a release, before and after the opening, with koott as it was.
+ * And one of each email, to a made-up mail server on this Mac (support/mailStandin.cjs), which counts what comes for whom.
  * Not shown by it: that AWS takes any of this, and what a real RDS lets its admin give.
  */
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const { Client } = require('pg');
 const stack = require('./stack');
 const { ownRun, onFreePorts } = require('./ownRun');
@@ -40,6 +41,17 @@ const IMAGE = process.env.ONCE_IMAGE;
 const COMMIT = 'c'.repeat(40);
 /** As infra/lib/services.js gives them. */
 const MAY_READ = { 'role/once': ['api', 'bootstrap'], 'role/x': ['api', 'task'] };
+
+/** A mail server in a process of its own: a task that runs holds this one up. `heard()` → { logins, to } so far. */
+const MAILBOX = 'mailbox@koott.test';
+async function mailServer() {
+  const child = spawn(process.execPath, ['-e', `const { authority, mailServer } = require(${JSON.stringify(path.join(ROOT, '__tests__/support/mailStandin.cjs'))});
+    const say = (x) => process.stdout.write(JSON.stringify(x) + '\\n');
+    mailServer({ tls: authority().certificate({ name: 'localhost' }) }).then((s) => { say(s.port); process.stdin.on('data', () => say({ logins: s.got.logins.length, to: s.got.mails.map((m) => m.to.join()) })).on('end', () => process.exit(0)); });`], { stdio: ['pipe', 'pipe', 'inherit'] });
+  const lines = require('readline').createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const next = async () => JSON.parse((await lines.next()).value);
+  return { port: await next(), heard: () => { child.stdin.write('?\n'); return next(); }, close: () => child.stdin.end() };
+}
 
 /** A migration of a later release. A copied table is not touched by it. */
 const LATER = '9999_made_up_by_once_proof.sql';
@@ -160,6 +172,24 @@ async function prove(s, clients, folder) {
   await is('the migrations alone', ['migrate-fresh'], 0, /Applied \d+ migration\(s\)/);
   const checked = await is('every difference is answered', ['check'], 0, /All \d+ differences are answered; 5 rule\(s\) off\./);
   check(!/NOT CHECKED/.test(checked.text), 'the check had the second database beside it', checked.text);
+
+  // ── One of each email ────────────────────────────────────────────────────────────────────
+  const mail = await mailServer();
+  clients.push({ end: async () => mail.close() });
+  passwords.push('made-up-mail-word');
+  await is('refused without the login', ['emails'], 1, /EMAIL_USER, EMAIL_PASSWORD, FRONTEND_URL\. When/, 0);
+  // From inside a container this Mac has another name.
+  Object.entries({ EMAIL_USER: MAILBOX, SMTP_HOST: IMAGE ? 'host.docker.internal' : '127.0.0.1', SMTP_PORT: String(mail.port), SMTP_ALLOW_UNVERIFIED: 'on', FRONTEND_URL: 'https://koott.example', COMPANY_ADMIN_EMAIL: 'staff@koott.test', EMAILS_OFF: 'on' }).forEach(([k, v]) => w.param('api', k, v));
+  secret('api/EMAIL_PASSWORD', 'made-up-mail-word');
+  await is('refused by the script while emails are off', ['emails'], 2, /Refused: EMAILS_OFF is on/);
+  check((await mail.heard()).logins === 0, 'the mail server heard nothing');
+  drop('api/EMAILS_OFF');
+  const emailsGo = async (when, times) => {
+    await is(`${when}, one of each`, ['emails'], 0, /(\d+) emails with made-up people now go to the mailbox koott-b sends from\.[^]*\b(\d+) of \2 were sent\./);
+    const { to } = await mail.heard();
+    check(to.length === 59 * times && to.every((t) => t === MAILBOX), `${when}: 59 came, all for that mailbox`, `${to.length}: ${[...new Set(to)].join()}`);
+  };
+  await emailsGo('before the first release', 1);
 
   // ── The copy ─────────────────────────────────────────────────────────────────────────────
   secret('task/OLD_DATABASE_URL', url('postgres_like', s.PGRST_JWT_SECRET, 'old'));
@@ -343,8 +373,10 @@ async function prove(s, clients, folder) {
     await task(`${when}: every difference is answered with the new koott_fresh`, ['scripts/production-upgrade/check.js'], 0, /All \d+ differences are answered; 5 rule\(s\) off\.$/);
   }
 
+  await emailsGo('after a release', 2);
+
   const all = everything.join('\n');
-  check(!passwords.some((p) => all.includes(p)) && !/postgresql:\/\//.test(all), 'no password and no address was printed');
+  check(!passwords.some((p) => all.includes(p)) && !/postgresql:\/\/|@koott\.test/.test(all), 'no password and no address was printed');
 }
 
 async function main() {

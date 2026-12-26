@@ -26,7 +26,11 @@
  *   copy <command>    one command of scripts/database-copy/copy.js, as its own top says:
  *                     copy status, copy start, copy compare, copy repair <table> <id> … Not those of switch night
  *
- * After a release only bootstrap-fresh and migrate-fresh start, with --commit the one whose changes went into koott last.
+ *   emails            sends one of each kind of email, with made-up people, to the mailbox koott-b sends from, and says how
+ *                     many went (scripts/make-emails.js). Not on the beta, which sends no email. It gets the settings of
+ *                     email and no other, so no database. Before the first release and after one
+ *
+ * After a release only bootstrap-fresh, migrate-fresh and emails start, with --commit the one whose changes went into koott last.
  *
  * All but images run inside the network, as one-off tasks: the database has no other way in. Each gets a
  * task definition in a family of its own. In the family of a release's one-off tasks the newest version
@@ -55,8 +59,11 @@ const ROOT = path.join(__dirname, '..', '..');
 const FRESH = 'koott_fresh';
 const DATABASE = { DATABASE_URL: 'api/DATABASE_URL' };
 const ADMIN = { ADMIN_DATABASE_URL: 'bootstrap/ADMIN_DATABASE_URL' };
+/** What the emails and their way out are made of, and no secret but the password of the mailbox. */
+const MAIL = ['EMAIL_USER', 'EMAIL_PASSWORD', 'EMAIL_FROM', 'EMAIL_FROM_NAME', 'EMAIL_REPLY_TO', 'EMAIL_UNSUBSCRIBE_URL', 'EMAILS_OFF', 'SMTP_HOST', 'SMTP_PORT', 'SMTP_SECURE', 'SMTP_ALLOW_UNVERIFIED',
+  'CLIENT_EMAIL_HEADER_URL', 'THERAPIST_EMAIL_HEADER_URL', 'FRONTEND_URL', 'SITE_URL', 'PUBLIC_APP_URL', 'CLIENT_SITE_URL'];
 /**
- * `places`: whose settings it gets, all of them. `needs`: without these it is not started. `only`: in place of both,
+ * `places`: whose settings it gets, all of them, or with `names` those of these names that are stored. `needs`: without these it is not started. `only`: in place of both,
  * the few secrets it gets, by the name it reads and where that stands. `settings`: plain words, never a secret.
  * `starts`: 'task' when AWS starts it with the role of every other one-off task, which reads `api` and `task`;
  * else OnceStart, which reads `api` and `bootstrap`. `plain`: of `needs`, what is no secret. `afterRelease`: also then. `beforeCopy`: never once the copy runs. `size`: in Fargate's units.
@@ -73,12 +80,13 @@ const WORK = {
   migrate: { image: 'first', command: ['node', 'scripts/migrate.js'], inProduction: ['--after-upgrade'], places: ['api'], needs: ['DATABASE_URL'], beforeCopy: true, limit: 30 * MINUTE },
   'migrate-fresh': { image: 'first', command: ['node', 'scripts/migrate.js', '--only', FRESH], only: { DATABASE_URL: 'task/FRESH_DATABASE_URL' }, starts: 'task', afterRelease: true, limit: 30 * MINUTE },
   check: { image: 'first', command: ['node', 'scripts/production-upgrade/check.js'], only: { ...DATABASE, FRESH_DATABASE_URL: 'task/FRESH_DATABASE_URL' }, starts: 'task', limit: 10 * MINUTE },
+  emails: { image: 'first', command: ['node', 'scripts/make-emails.js', 'send', '--to-ourselves'], places: ['api'], names: MAIL, needs: ['EMAIL_USER', 'EMAIL_PASSWORD', 'FRONTEND_URL'], plain: ['EMAIL_USER', 'FRONTEND_URL'], afterRelease: true, limit: 20 * MINUTE },
   fill: { image: 'fill', command: ['node', 'scripts/beta/fill.js'], places: ['api', 'fill'], needs: ['DATABASE_URL', 'DEMO_USERS_PASSWORD', 'LISTING_WEBHOOK_URL', 'LISTING_WEBHOOK_SECRET'], plain: ['LISTING_WEBHOOK_URL'], limit: 60 * MINUTE, size: { cpu: '512', memory: '1024' } },
 };
 /** Of copy.js. Not open, razorpay-holds and the way back: they belong to a night long after the first release. */
 const OF_COPY = ['status', 'start', 'compare', 'repair', 'stop', 'resume', 'skip', 'take-out', 'add-column', 'fill-in', 'close', 'again', 'remove'];
-/** Until this one has ended well, the admin's address may still be needed. */
-const WITH_ADMIN = ['bootstrap', 'bootstrap-fresh', 'rebuild', 'upgrade', 'rights'];
+/** Until the last of these has ended well, the admin's address may still be needed. `emails` can come at any time between them. */
+const WITH_ADMIN = ['bootstrap', 'bootstrap-fresh', 'rebuild', 'upgrade', 'emails', 'rights'];
 const tookChanges = (r) => (r.steps || []).some((s) => s.step === 'The database changes' && s.seconds !== undefined) || Boolean(r.warnings?.length);
 const KEPT = ['taskRoleArn', 'networkMode', 'requiresCompatibilities', 'runtimePlatform', 'cpu', 'memory'];
 
@@ -115,6 +123,7 @@ function wordsOf(argv) {
   if (!['staging', 'production'].includes(v.target)) refuse('--target is staging or production.');
   if (!/^[0-9a-f]{40}$/.test(v.commit || '')) refuse('--commit is the whole commit of koott-b, 40 characters.');
   if (v.target === 'production' && what === 'fill') refuse('Production is never filled.');
+  if (v.target === 'staging' && what === 'emails') refuse('The test system sends no email (EMAILS_OFF). To look at them all, on a Mac: node scripts/make-emails.js > emails.html.');
   if (v.target === 'production' && what !== 'images' && !v.allowed) refuse('In production only the user starts this, with --allow-production.');
   if (what === 'copy') v.work = copyWork(more);
   return v;
@@ -175,6 +184,7 @@ async function start({ what, work = WORK[what], target, commit, call, say, sleep
   const sealed = (p) => (p.Type === 'SecureString' ? p : refuse(`${p.Name} is stored as plain text. Make a new password, and store it as SecureString.`));
   for (const place of work.places || []) {
     for (const p of await stored(place)) {
+      if (work.names && !work.names.includes(nameOf(p))) continue;
       if ((work.needs || []).includes(nameOf(p)) && !work.plain?.includes(nameOf(p))) sealed(p);
       secrets.set(nameOf(p), p.Name);
     }
@@ -185,7 +195,7 @@ async function start({ what, work = WORK[what], target, commit, call, say, sleep
     secrets.set(name, sealed(p).Name);
   }
   const gone = (work.needs || []).filter((name) => !secrets.has(name));
-  if (gone.length) refuse(`Not stored under ${work.places.map((p) => storedAt(target, p, '')).join(' or ')}: ${gone.join(', ')}. scripts/beta/settings.js makes them.`);
+  if (gone.length) refuse(`Not stored under ${work.places.map((p) => storedAt(target, p, '')).join(' or ')}: ${gone.join(', ')}.${target === 'staging' ? ' scripts/beta/settings.js makes them.' : ' When, and by whom: infra/README.md.'}`);
 
   // After a release: the files that went into koott last, by the records, also when that release went back since.
   const last = released && work.afterRelease ? (await records(aws.bucketStore(call, n.records)).history()).find(tookChanges) || refuse('No release here has a record that its database changes went in, so nobody can say which files koott has.') : null;
@@ -216,7 +226,8 @@ async function start({ what, work = WORK[what], target, commit, call, say, sleep
     try { left = (await stored('bootstrap')).map(nameOf).sort(); } catch (err) { say(`NOT KNOWN whether something is still stored under ${place} (${err.message}). Look there: after rights it has to be empty.`); return; }
     // After a release rights has long ended: then the address is there for this one command.
     const lastWithAdmin = released ? 'bootstrap-fresh' : 'rights';
-    const later = ended !== 0 && what === 'bootstrap' ? left : WITH_ADMIN.includes(what) && !(what === lastWithAdmin && ended === 0) ? left.filter((name) => name === 'ADMIN_DATABASE_URL') : [];
+    const mayWait = released ? [lastWithAdmin] : WITH_ADMIN;
+    const later = ended !== 0 && what === 'bootstrap' ? left : mayWait.includes(what) && !(what === lastWithAdmin && ended === 0) ? left.filter((name) => name === 'ADMIN_DATABASE_URL') : [];
     const over = left.filter((name) => !later.includes(name));
     if (later.length) say(`Still stored under ${place}: ${later.join(', ')}. ${ended !== 0 && (released || what === 'bootstrap') ? `It is needed until ${what} has ended with 0.` : 'It is needed until rights has ended with 0; where no copy is wanted, as on the beta, not any more. Then delete it, and have Secrets Manager change the admin\'s password at once.'}`);
     if (over.length) say(`DELETE NOW, nothing needs it any more: ${over.map((name) => place + name).join(', ')}.${over.includes('ADMIN_DATABASE_URL') ? ' Then have Secrets Manager change the admin\'s password at once.' : ''}`);

@@ -7,7 +7,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { run } = require('../deploy/release/once');
+const { run, WORK } = require('../deploy/release/once');
 const images = require('../deploy/release/targets/images');
 const { createAws } = require('./support/awsWorld.cjs');
 
@@ -252,6 +252,72 @@ describe('the database production is copied into', () => {
     const code = await run({ argv: ['rights', '--target', 'production', '--commit', COMMIT, '--allow-production'], sleep: s.w.sleep, now: () => s.w.time, say: (l) => lines.push(l),
       call: async (service, op, input) => { if (s.w.lost && service === 'ssm') throw new Error('refused (ExpiredToken)'); return call(service, op, input); } });
     expect([code, lines.at(-1)]).toEqual([0, expect.stringMatching(/^NOT KNOWN whether .*ExpiredToken/)]);
+  });
+});
+
+describe('one of each email, to the mailbox koott-b sends from', () => {
+  const MAIL = { EMAIL_USER: 'String', EMAIL_PASSWORD: 'SecureString', FRONTEND_URL: 'String', SMTP_HOST: 'String', EMAILS_OFF: 'String' };
+  const OTHERS = ['SMTP_PASS', 'SMTP_USER', 'RAZORPAY_KEY_SECRET', 'COMPANY_ADMIN_EMAIL'];
+  const withMail = (target = 'production') => {
+    const s = setUp(target);
+    Object.entries(MAIL).forEach(([name, type]) => s.w.param('api', name, 'made-up-value', type));
+    OTHERS.forEach((name) => s.w.param('api', name, 'made-up-value', 'SecureString'));
+    return s;
+  };
+  const release = (s) => {
+    s.w.param('running', 'api', 'koott-production-api:7'); s.w.param('release', 'database-copy', 'on'); s.w.images.set(`koott-b:${COMMIT}`, 'sha256:last');
+    s.w.files.set(`${s.w.n.records}/releases/r1.json`, JSON.stringify({ id: 'r1', kind: 'release', state: 'good', images: { api: { ref: `koott-b:${COMMIT}`, id: 'sha256:last', commit: COMMIT } }, steps: [{ step: 'The database changes', seconds: 3 }] }));
+  };
+  it.each([['before the first release', () => {}, 'sha256:first'], ['after one, while the copy runs', release, 'sha256:last']])('%s: a fixed command, with the settings of email that are stored and no other', async (_, make, image) => {
+    const s = withMail(); make(s);
+    s.w.oneOff = () => ({ code: 0, out: '59 of 59 were sent.' });
+    expect(await s.once('emails', '--allow-production')).toBe(0);
+    const d = s.definition(); const [c] = d.containerDefinitions;
+    expect([c.image.split('@')[1], c.command]).toEqual([image, ['node', 'scripts/make-emails.js', 'send', '--to-ourselves', '--allow-production']]);
+    expect(IN_IMAGE).toContain(c.command[1]);
+    expect(d.executionRoleArn).toMatch(/role\/once$/);
+    expect(c.secrets.map((x) => [x.name, x.valueFrom]).sort()).toEqual(Object.keys(MAIL).map((name) => [name, `/koott/production/api/${name}`]).sort());
+    expect(c.environment.map((e) => `${e.name}=${e.value}`)).toEqual(['KOOTT_ENV=production', 'TRUST_PROXY_HOPS=2']);
+    expect(s.w.lines).toEqual(expect.arrayContaining(['  59 of 59 were sent.', 'emails ended with exit code 0.']));
+    expect(JSON.stringify([d, s.w.lines])).not.toContain('made-up-value');
+  });
+  it('it may get every setting the emails and their way out read, and no secret but the password', () => {
+    const { SETTINGS } = require('../config/env');
+    const { names } = WORK.emails;
+    const read = ['utils/emailService.js', 'utils/mailServer.js'].flatMap((f) => [...fs.readFileSync(path.join(__dirname, '..', f), 'utf8').matchAll(/\benv\.([A-Z_]+)/g)].map((m) => m[1]));
+    // Staff's own addresses: every email goes to the one mailbox.
+    expect([...new Set(read)].filter((n) => !names.includes(n))).toEqual(['COMPANY_ADMIN_EMAIL']);
+    expect(names.filter((n) => SETTINGS.find((x) => x.name === n).secret)).toEqual(['EMAIL_PASSWORD']);
+  });
+  it.each([1, 2])('exit code %s of the script is its own', async (code) => {
+    const s = withMail(); s.w.oneOff = () => ({ code, out: 'x' });
+    expect(await s.once('emails', '--allow-production')).toBe(code);
+  });
+  it.each([
+    ['without the word of the user', 'production', [], /only the user starts this/],
+    ['with an address', 'production', ['--to=a@koott.test', '--allow-production'], /^Refused: Unknown argument/],
+    ['with another word', 'production', ['x', '--allow-production'], /^Refused: Unknown argument/],
+    ['on the beta', 'staging', [], /sends no email/],
+  ])('refused before AWS is asked: %s', async (_, target, words, why) => {
+    const s = withMail(target);
+    expect(await s.once('emails', ...words)).toBe(1);
+    expect([s.w.lines, s.w.calls]).toEqual([[expect.stringMatching(why)], []]);
+  });
+  it.each([
+    ['the login is not stored', (w) => w.params.delete('/koott/production/api/EMAIL_USER'), /production\/api\/: EMAIL_USER\. When, and by whom/],
+    ['its password is stored as plain text', (w) => w.param('api', 'EMAIL_PASSWORD', 'made-up-value', 'String'), /EMAIL_PASSWORD is stored as plain text/],
+  ])('nothing is started when %s', async (_, change, why) => {
+    const s = withMail(); change(s.w);
+    expect(await s.once('emails', '--allow-production')).toBe(1);
+    expect([s.w.lines, started(s.w)]).toEqual([[expect.stringMatching(why)], []]);
+  });
+  it('the admin\'s address is not called done with before rights, and is after a release', async () => {
+    const s = withMail();
+    await s.once('emails', '--allow-production');
+    expect(s.w.lines.join('\n')).toMatch(/Still stored [^\n]*ADMIN_DATABASE_URL\. It is needed until rights/);
+    release(s); s.w.lines.length = 0;
+    await s.once('emails', '--allow-production');
+    expect(s.w.lines.at(-1)).toMatch(/^DELETE NOW.*ADMIN_DATABASE_URL/);
   });
 });
 

@@ -38,7 +38,7 @@ const COMMANDS = {
   'scripts/database-copy/copy.js': 'the copy from the old database: begins it, status and compare every day, and the switch: stop, fill-in --last, compare, open, remove (2.1)',
   'scripts/database-copy/rights.js': 'before the copy, once, by the server\'s admin: the two rights it needs (2.1)',
   'scripts/switch/payments.js': 'switch night and a return: payments still open, the two counts, and after the opening every payment of the pause (2.3)',
-  'scripts/make-emails.js': 'before the switch: every kind of email with made-up people, on one page; nothing is sent (guide, page 1.22)',
+  'scripts/make-emails.js': 'before the switch: every kind of email with made-up people, on one page, or one of each to our own mailbox (guide, page 1.22)',
   'scripts/count-old-money.js': 'after the copy, and again on switch night: old amounts finance should look at (2.1)',
 };
 /** What those commands read. */
