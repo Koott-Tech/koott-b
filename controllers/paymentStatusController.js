@@ -18,6 +18,7 @@ const { getRazorpayInstance, getRazorpayConfig, verifyPaymentSignature: verifyRa
 const { processPaymentCaptured } = require('./razorpayWebhookController');
 const { signedInClaims } = require('../utils/sessionCookie');
 const doors = require('../utils/switchDoors');
+const { forWhoHasPaid } = require('../utils/razorpayRecovery');
 
 const SLOT_TAKEN_REFUNDED = 'The time you picked was booked by someone else before your payment came through. We have refunded the full amount; it usually reaches your account in 5–7 working days. Our team will contact you to find another time.';
 
@@ -289,7 +290,7 @@ const getBookingStatusByOrderId = async (req, res) => {
           try {
             const razorpay = getRazorpayInstance();
             // No answer in time: the state as it is, nothing is marked, and the page asks again
-            const razorpayPayments = await require('../utils/razorpayRecovery').whileTheyWait(razorpay.orders.fetchPayments(orderId));
+            const razorpayPayments = await require('../utils/razorpayRecovery').whileTheyWait(() => razorpay.orders.fetchPayments(orderId));
             if (razorpayPayments && razorpayPayments.items && razorpayPayments.items.length > 0) {
               // Filter for captured payments and pick the most recent one
               const capturedPayments = razorpayPayments.items
@@ -504,7 +505,7 @@ const verifyPaymentSignature = async (req, res) => {
 };
 
 module.exports = {
-  getBookingStatusByOrderId,
+  getBookingStatusByOrderId: forWhoHasPaid(getBookingStatusByOrderId),
   verifyPaymentSignature
 };
 

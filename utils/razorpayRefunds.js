@@ -42,7 +42,7 @@ const seen = (x) => ({
 async function refundsAtRazorpay(rzp, razorpayPaymentId, { failed = false } = {}) {
   const out = [];
   for (let skip = 0; ; skip += 100) {
-    const page = await rzp.payments.fetchMultipleRefund(razorpayPaymentId, { count: 100, skip });
+    const page = await require('./razorpayRecovery').ifTheyPaid(() => rzp.payments.fetchMultipleRefund(razorpayPaymentId, { count: 100, skip }));
     const items = page?.items || [];
     items.filter((x) => x && (failed || x.status !== 'failed')).forEach((x) => out.push(seen(x)));
     if (items.length < 100) return out;

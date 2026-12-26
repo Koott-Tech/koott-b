@@ -15,10 +15,15 @@ const { authenticateToken } = require('../middleware/auth');
 const rateLimit = require('express-rate-limit');
 const { clientIp } = require('../utils/clientIp');
 
-// Rate limiter for booking-status endpoint (prevent enumeration)
+// Against trying order numbers, and against asking Razorpay without end (a payment that is still open is
+// looked up there). Order numbers have 14 letters and digits, so 300 tries find none, and whoever is not
+// the owner reads no time and no link (story 6.1). It has to be wide enough for people who have paid: one
+// visit of the page after paying asks up to 21 times, and 6 times more to count the sale, and a family, an
+// office or a mobile network shares one address. 300 is 11 visits in full. At 30, a reload soon after was
+// refused, and the page told somebody who had paid to contact support.
 const bookingStatusLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 30, // 30 requests per 15 minutes per IP
+  max: 300, // per address in these 15 minutes
   message: {
     success: false,
     message: 'Too many requests. Please try again later.'

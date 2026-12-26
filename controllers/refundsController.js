@@ -294,7 +294,8 @@ async function executeRefund(r, { amount, note = null, decidedBy = null }) {
   };
 
   let rzpPayment;
-  try { rzpPayment = await rzp.payments.fetch(r.razorpay_payment_id); } catch (e) {
+  // No answer in the time of a client who has just paid: nothing is sent, and refund-check does it later
+  try { rzpPayment = await require('../utils/razorpayRecovery').ifTheyPaid(() => rzp.payments.fetch(r.razorpay_payment_id)); } catch (e) {
     return unread(e);
   }
   if (rzpPayment.status !== 'captured' && rzpPayment.status !== 'refunded') return refused(400, `Razorpay shows this payment as "${rzpPayment.status}", so it cannot be refunded.`);

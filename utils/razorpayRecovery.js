@@ -11,15 +11,40 @@
  *                                 browser, the jobs): its real amount, currency and what was sent back
  *                                 (story 7.3). No answer in 3 seconds: as it was ordered, since the
  *                                 client has paid and Razorpay's signature or notice said so before
- *   whileTheyWait(question)    -> the answer to a question to Razorpay, or a throw after 3 seconds: for one that
- *                                 only reads, while a client waits. Never for an order or a refund: there
+ *   whileTheyWait(ask)         -> the answer of ask(), a question to Razorpay, or a throw after 3 seconds: for one
+ *                                 that only reads, while a client waits. Never for an order or a refund: there
  *                                 an answer that is not known is worse than a wait. A late answer is dropped
+ *   forWhoHasPaid(handler)     -> the handler of a request by a client who has just paid. All questions in it
+ *                                 share the 3 seconds: when they are used up, the next one is not asked and
+ *                                 throws. Only the waiting for Razorpay counts, not koott-b's own work, a
+ *                                 therapist's turn, or a refund that is being sent
+ *   ifTheyPaid(ask)            -> a question on the way to a refund: within those 3 seconds in such a request.
+ *                                 Anywhere else (a client who cancels, staff, a notice, a job) as long as
+ *                                 Razorpay takes: there a refund that is not sent would be left to staff
  *   recoverIfPaid(orderId)     -> { state, result? } and, when captured, creates the
  *                                 booking through the same path as the webhook
  */
+const { AsyncLocalStorage } = require('async_hooks');
 const { getRazorpayInstance } = require('../config/razorpay');
 
-const whileTheyWait = (question) => require('../services/unknownPayments').inTime(question, 3000);
+const WAIT_MS = 3000;
+const whoHasPaid = new AsyncLocalStorage(); // { left: ms, over: true once it is answered }
+const inTime = async (ask, ms) => require('../services/unknownPayments').inTime(ask(), ms);
+
+/** @param otherwise  how it is asked outside such a request, and in what goes on after its answer */
+async function shared(ask, otherwise) {
+  const request = whoHasPaid.getStore();
+  if (!request || request.over) return otherwise();
+  if (request.left < 20) throw new Error('no answer in time'); // a timer may end a moment early
+  const begun = performance.now();
+  try { return await inTime(ask, request.left); } finally { request.left -= Math.floor(performance.now() - begun); }
+}
+const whileTheyWait = (ask) => shared(ask, () => inTime(ask, WAIT_MS));
+const ifTheyPaid = (ask) => shared(ask, ask);
+const forWhoHasPaid = (handler) => (req, res) => {
+  const request = { left: WAIT_MS, over: false };
+  return whoHasPaid.run(request, async () => { try { return await handler(req, res); } finally { request.over = true; } });
+};
 
 async function orderPaymentState(orderId) {
   const razorpay = getRazorpayInstance();
@@ -37,7 +62,7 @@ async function orderPaymentState(orderId) {
 async function asRazorpayHasIt(id, payment) {
   const ordered = { id, order_id: payment.razorpay_order_id, amount: Math.round(Number(payment.amount) * 100), currency: 'INR', status: 'captured' };
   try {
-    const real = await whileTheyWait(getRazorpayInstance().payments.fetch(id));
+    const real = await whileTheyWait(() => getRazorpayInstance().payments.fetch(id));
     if (real?.id === id) return { ...real, order_id: ordered.order_id };
   } catch { /* below */ }
   console.warn('⚠️ Razorpay could not be asked for a payment, taken as ordered:', id);
@@ -58,4 +83,4 @@ async function recoverIfPaid(orderId) {
   return { state: 'captured', result };
 }
 
-module.exports = { asRazorpayHasIt, orderPaymentState, recoverIfPaid, whileTheyWait };
+module.exports = { asRazorpayHasIt, orderPaymentState, recoverIfPaid, whileTheyWait, ifTheyPaid, forWhoHasPaid };

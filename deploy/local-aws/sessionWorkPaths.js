@@ -9,13 +9,15 @@
  *   BEFORE=<folder> RAZORPAY=<ms>|never node ... "time|path"  the same of two koott-b's, in turn on one database:
  *                                                           red by the rule below. RAZORPAY: how long it takes
  *                                                           to say what was paid; 0 when not given.
- *                                                           Also `held`, `poll`, `assessment`, `plan`: see TIMED
+ *                                                           Also `held`, `poll`, `assessment`, `plan`, `byHand`,
+ *                                                           `taken`: see TIMED
  *
  * THE RULE for the time to answer (criterion 8; the exception was decided on 26 December 2026): the
  * middle answer is at most 50 ms later than before the story. Where the browser confirms a payment
  * (`site`, `browser`, `assessment`, `plan`) koott-b asks Razorpay what was paid before it books, and the
  * time Razorpay needs for that one answer comes on top, 3,000 ms at most. On every other path it is
- * 50 ms, whatever Razorpay does.
+ * 50 ms, whatever Razorpay does. The 3 seconds are for all questions of a request together: `poll`, `byHand`
+ * and `taken` with RAZORPAY=never are measured alone (before, they waited half a minute and more).
  *
  * koott-b's own controllers run in programs of their own, on a real Postgres. Every row begins with
  * POST /api/payment/create-order's own function. The program is killed before and after each request to
@@ -74,6 +76,7 @@ if (process.argv[2] === 'koott-b') {
     stop: (more) => { const { seen } = stop; Object.assign(stop, { at: 0, seen: 0 }, more); return { seen }; },
     noAnswer: (on) => { noAnswer = on; },
     notice: (entity) => real({ payment: { entity } }, 'proof', true),
+    refunds: () => at('utils/razorpayRefunds').checkOpenRefunds(),
     tidy: () => at('utils/whatsapp/record').tidyRecord(),
     sweep: () => at('services/sessionCreationService').sweepUnfinishedBookings({ leaveMs: 0, againMs: 200 }),
   };
@@ -256,13 +259,27 @@ async function prove(db, only) {
       // Its answer has always waited for Google and the emails: only Razorpay is slow here, else that hides all
       assessment: { ...bought('assessment'), slowMs: 0 },
       plan: bought('plan'),
+      byHand: { // staff booked something for the client since the order: asked when it was paid, and what went back
+        begin: async (p) => { const c = await order(p); await add('sessions', { client_id: c.client, psychologist_id: c.therapist, scheduled_date: DAY2, scheduled_time: '15:00:00', status: 'booked', payment_id: null, created_at: new Date(Date.now() + 1000) }); return c; },
+        act: browser, ends: 500,
+      },
+      taken: { // the hold is over and somebody else has the time: it goes back
+        begin: async (p) => {
+          const c = await order(p);
+          const other = await add('clients', { user_id: (await add('users', { email: `other${c.n}@example.test`, role: 'client' })).id, first_name: 'Other', last_name: 'Test' });
+          await add('sessions', { client_id: other.id, psychologist_id: c.therapist, scheduled_date: DAY, scheduled_time: '11:00:00', status: 'booked', payment_id: null });
+          await q("update slot_locks set slot_expires_at = now() - interval '1 minute' where order_id = $1", [c.order]);
+          return c;
+        },
+        act: browser, ends: 409,
+      },
     };
     const named = only.filter((n) => n !== 'time');
     const razorpayNeeds = RAZORPAY === 'never' ? 3000 : Math.min(Number(RAZORPAY), 3000);
-    const mayBeLater = (name) => 50 + (['site', 'browser', 'assessment', 'plan'].includes(name) ? razorpayNeeds : 0);
+    const mayBeLater = (name) => 50 + (['site', 'browser', 'assessment', 'plan', 'byHand', 'taken'].includes(name) ? razorpayNeeds : 0);
     for (const [name, way] of Object.entries(TIMED).filter(([n]) => !named.length || named.includes(n))) {
       Object.assign(outside, { slowMs: 0, razorpayMs: 0, razorpaySilent: false });
-      const silent = name === 'poll' && RAZORPAY === 'never';
+      const silent = ['poll', 'byHand', 'taken'].includes(name) && RAZORPAY === 'never';
       const sides = { ...(BEFORE && !silent && { before: path.resolve(BEFORE) }), after: CODE };
       const some = [];
       // Made ready by the koott-b of this folder, whichever is measured
@@ -276,16 +293,28 @@ async function prove(db, only) {
       const orders = some.map((c) => c.order);
       while (some.length) {
         for (const side of Object.keys(sides)) {
-          const r = good(await way.act(programs[side], some.shift()), `${name} ${side}`);
+          const r = await way.act(programs[side], some.shift());
+          if (!way.ends) good(r, `${name} ${side}`); else if (r.status !== way.ends) throw new Error(`${name} ${side}: ${JSON.stringify(r).slice(0, 500)}`);
           took[side].push(r.ms);
         }
       }
       // Each was really booked: the page's question (`poll`) is answered with what was read before
       if (!silent) await until(async () => (await q("select 1 from payments where razorpay_order_id = any($1) and status = 'success'", [orders])).length === orders.length, `${name}: every order booked`, 10);
-      else is(await q('select p.status, p.session_id, p.razorpay_payment_id, l.status as hold, count(*)::int as n from payments p join slot_locks l on l.order_id = p.razorpay_order_id where p.razorpay_order_id = any($1) group by 1, 2, 3, 4', [orders]), [{ status: 'pending', session_id: null, razorpay_payment_id: null, hold: 'SLOT_HELD', n: orders.length }], `${name}, Razorpay silent: nothing is marked paid, failed or free`);
+      else if (name === 'poll') is(await q('select p.status, p.session_id, p.razorpay_payment_id, l.status as hold, count(*)::int as n from payments p join slot_locks l on l.order_id = p.razorpay_order_id where p.razorpay_order_id = any($1) group by 1, 2, 3, 4', [orders]), [{ status: 'pending', session_id: null, razorpay_payment_id: null, hold: 'SLOT_HELD', n: orders.length }], `${name}, Razorpay silent: nothing is marked paid, failed or free`);
+      if (silent && name === 'byHand') is(await q("select p.status, p.session_id, (select count(*)::int from tasks t where t.auto_key = 'paid-nothing:' || p.id) as tasks, count(*)::int as n from payments p where p.razorpay_order_id = any($1) group by 1, 2, 3", [orders]), [{ status: 'success', session_id: null, tasks: 1, n: orders.length }], 'byHand, Razorpay silent: nothing booked, each with one task for staff');
+      if (silent && name === 'taken') {
+        const asked = () => outside.asked.filter((what) => what === 'refund').length;
+        const now = async () => [asked(), await q('select r.status, count(*)::int as n from refund_requests r join payments p on p.id = r.payment_id where p.razorpay_order_id = any($1) group by 1', [orders])];
+        is(await now(), [0, [{ status: 'pending', n: orders.length }]], 'taken, Razorpay silent: no refund was sent, each waits');
+        outside.razorpaySilent = false;
+        outside.slowMs = 0;
+        await q("update refund_requests set updated_at = now() - interval '3 minutes'");
+        for (let i = 0; i < 2; i += 1) await Promise.all([a.do('refunds'), b.do('refunds')]);
+        is(await now(), [orders.length, [{ status: 'refunded', n: orders.length }]], '  it answers again: refund-check, twice in two programs at once, sends each back once');
+      }
       // The queues of these programs are not waited for: new ones take the next path
       Object.values(programs).forEach((p) => p.kill());
-      const out = Object.fromEntries(Object.entries(took).map(([side, all]) => { all.sort((x, y) => x - y); return [side, { half: all[25], most: all[47] }]; }));
+      const out = Object.fromEntries(Object.entries(took).map(([side, all]) => { const first = all[0]; all.sort((x, y) => x - y); return [side, { half: all[25], most: all[47], slowest: all[all.length - 1], first }]; }));
       console.log(`times ${JSON.stringify({ path: name, razorpay: RAZORPAY, ...out, load: Number(require('os').loadavg()[0].toFixed(1)) })}`);
       if (silent) check(took.after[took.after.length - 1] <= 3500, `${name}, Razorpay silent: each answer within 3.5 seconds`, out);
       else if (BEFORE) check(out.after.half - out.before.half <= mayBeLater(name), `${name}, Razorpay ${RAZORPAY}: the middle answer is at most ${mayBeLater(name)} ms later than before (${out.after.half - out.before.half})`, out);

@@ -2999,7 +2999,7 @@ module.exports = {
   bookingFailedMail, paymentStoppedMail, riskCheckMail,
   createPaymentOrder,
   createCashPayment,
-  handlePaymentSuccess,
+  handlePaymentSuccess: require('../utils/razorpayRecovery').forWhoHasPaid(handlePaymentSuccess),
   handlePaymentFailure,
   FAILURE_TEXT_MAX,
   getPaymentStatus,

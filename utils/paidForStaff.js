@@ -65,8 +65,8 @@ async function unpaidSessionOf(payment, ids) {
 async function askWhenPaid(razorpayPaymentId) {
   if (!razorpayPaymentId) return null;
   try {
-    const asked = require('../config/razorpay').getRazorpayInstance().payments.fetch(razorpayPaymentId);
-    return Number((await require('./razorpayRecovery').whileTheyWait(asked)).created_at) * 1000 || null;
+    const ask = () => require('../config/razorpay').getRazorpayInstance().payments.fetch(razorpayPaymentId);
+    return Number((await require('./razorpayRecovery').whileTheyWait(ask)).created_at) * 1000 || null;
   } catch { return null; }
 }
 
@@ -110,10 +110,10 @@ async function reasonNotToBook(payment, { date, time, paidAt, razorpayPaymentId,
 }
 
 /** What of this payment went back in Razorpay's own dashboard, as a sentence for staff. Never throws. */
-async function alreadyBack(razorpayPaymentId, limit = (asked) => asked) {
+async function alreadyBack(razorpayPaymentId, limit = (ask) => ask()) {
   if (!razorpayPaymentId) return { whole: false, text: 'Please check in Razorpay whether money was sent back.' };
   try {
-    const p = await limit(require('../config/razorpay').getRazorpayInstance().payments.fetch(razorpayPaymentId));
+    const p = await limit(() => require('../config/razorpay').getRazorpayInstance().payments.fetch(razorpayPaymentId));
     const back = Number(p.amount_refunded || 0) / 100;
     if (!(back > 0)) return { whole: false, none: true, text: 'Nothing of it was sent back so far.' };
     const whole = Number(p.amount_refunded) >= Number(p.amount);
