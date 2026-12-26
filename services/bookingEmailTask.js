@@ -5,6 +5,7 @@
  *                  known, so it is never sent again by itself
  *                  `moved`: the same for the email about a new time
  *   tellWhatsappNotKnown   the same for a WhatsApp message, one task per session whatever the message
+ *   tellWhatsappNotSent    one certainly did not go, and nothing sends it later: also one per session
  *   tellNotDone    the session has begun, and somebody was not told of it, or it has no Meet link. Due at
  *                  once and by email, as other urgent tasks
  *   tellEntryStays people were told a new time with the link they had, and its calendar entry could not
@@ -49,6 +50,15 @@ const tellWhatsappNotKnown = (sessionId, who) => task({
   key: `whatsapp_not_known:${sessionId}`,
 });
 
+const tellWhatsappNotSent = (sessionId, who) => task({
+  title: 'Please check: a WhatsApp message was not sent',
+  details: [
+    `koott-b could not send a WhatsApp message of session ${sessionId} to ${NAMES[who] || who}: the database was away. It did not go out, and koott-b does not send it later by itself.`,
+    'Please tell them by hand. This is the only task about WhatsApp messages of this session that were not sent.',
+  ],
+  key: `whatsapp_not_sent:${sessionId}`,
+});
+
 const tellNotDone = (sessionId, missing, { moved = false } = {}) => {
   const people = missing.filter((x) => NAMES[x]).map((who) => NAMES[who]);
   return task({
@@ -88,4 +98,4 @@ const tellHalfDone = (session, lacks) => task({
   now: istWallTime(String(session.scheduled_date).slice(0, 10), String(session.scheduled_time).slice(0, 5)).getTime() - Date.now() < 24 * 3600e3,
 });
 
-module.exports = { tellNotDone, tellNotKnown, tellWhatsappNotKnown, tellEntryStays, tellHalfDone };
+module.exports = { tellNotDone, tellNotKnown, tellWhatsappNotKnown, tellWhatsappNotSent, tellEntryStays, tellHalfDone };

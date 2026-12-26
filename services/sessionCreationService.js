@@ -1077,7 +1077,7 @@ class MeetLinkCreationQueue {
 
     if (clientDetails.phone_number) {
       try {
-        const r = await whatsapp.sendBookingConfirmation(clientDetails.phone_number, { event: { session: session.id, therapist: slotLock.psychologist_id },
+        const r = await whatsapp.sendBookingConfirmation(clientDetails.phone_number, { event: { session: session.id, therapist: slotLock.psychologist_id, retried: true },
           clientName,
           psychologistName,
           date: slotLock.scheduled_date,
@@ -1098,7 +1098,7 @@ class MeetLinkCreationQueue {
 
     if (psychologistDetails.phone) {
       try {
-        const r = await whatsapp.sendSessionNotificationPsychologist(psychologistDetails.phone, { event: { session: session.id, therapist: slotLock.psychologist_id },
+        const r = await whatsapp.sendSessionNotificationPsychologist(psychologistDetails.phone, { event: { session: session.id, therapist: slotLock.psychologist_id, retried: true },
           therapistName: psychologistName,
           clientName,
           date: slotLock.scheduled_date,

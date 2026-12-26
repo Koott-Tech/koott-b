@@ -277,7 +277,7 @@ async function tell(hold, sessionId, moves) {
     await hold.check();
     // Its record has a line before it leaves (utils/whatsapp), so a repeat after a stop sends nothing twice
     const r = await whatsapp.sendRescheduleNotification(phone, {
-      event: { session: session.id, therapist: session.psychologist_id, change: true, from: details.was },
+      event: { session: session.id, therapist: session.psychologist_id, change: true, from: details.was, retried: true },
       ...words, date: session.scheduled_date, time: session.scheduled_time, meetLink,
     });
     if (r?.later || r?.reason === 'no_record') later = later || new Error('A WhatsApp message could not be sent yet');

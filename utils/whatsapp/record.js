@@ -39,14 +39,15 @@ const sameState = (a, b) => a.starts_at === b.starts_at && !(a.therapist_id && b
 const bookingEvent = (subject, type, recipient) => `${subject}/${type}/${recipient}`;
 
 /**
- * The name of an event. Without a subject, or when staff send again on purpose, each is its own.
+ * The name of an event. Without a subject each is its own; when staff send again, each press is one.
  * A booking is one event for ever. A change of time or therapist is named by the session's version
  * it was made from (`from`) and what it changes to: told twice it is the same event, whatever was
  * told in between, and going back to an earlier time is a new one. Where the caller has no version
  * (a reminder, an assessment) the last different change this person was told stands in for it.
  */
 async function eventOf(id, { type, subject, recipient, change, again, from, ...state }) {
-  if (again || !subject) return `${subject || 'once'}/${type}/${recipient}/${id}`;
+  if (subject && again) return `${subject}/again/${recipient}/${again === true ? id : again}`;
+  if (!subject) return `once/${type}/${recipient}/${id}`;
   const base = bookingEvent(subject, type, recipient);
   if (!change) return base;
   const to = `${state.starts_at}/${state.therapist_id || 'same'}`;
@@ -145,17 +146,21 @@ async function note(id, text) {
  * was away: where a failed WhatsApp message is noted too (sessions.whatsapp_error), and the nightly
  * check tells staff of both. That check comes once, at midnight, so a message that may be missing is
  * also a task for Operations, one per session (story 7.3). The booking's own mark that the messages were sent stays as it is.
- * While the database is away it goes on trying, without holding up the caller.
+ * While the database is away it goes on trying, without holding up the caller. Answers whether staff know:
+ * a line that says `sending` until they do is told by the job below, should this program stop.
  */
-async function tellStaff({ subject, recipient }, what = NOT_KNOWN, waits = TELL_AGAIN_MS) {
+async function tellStaff({ subject, recipient, retried }, what = NOT_KNOWN, waits = TELL_AGAIN_MS) {
   const [table, id] = String(subject || '').split(':');
-  if (table !== 'session') return;
+  if (table !== 'session') return true;
   try {
     await note(id, `${recipient}: ${what}`);
     if (what === NOT_KNOWN) await require('../../services/bookingEmailTask').tellWhatsappNotKnown(id, recipient);
+    else if (!retried) await require('../../services/bookingEmailTask').tellWhatsappNotSent(id, recipient);
+    return true;
   } catch (error) {
     logger[waits.length ? 'warn' : 'error']({ event: 'whatsapp.note-failed', session: id, code: error?.code }, 'WhatsApp result not noted on the session, or no task made of it');
-    if (waits.length) setTimeout(() => tellStaff({ subject, recipient }, what, waits.slice(1)), waits[0]).unref();
+    if (waits.length) setTimeout(() => tellStaff({ subject, recipient, retried }, what, waits.slice(1)), waits[0]).unref();
+    return false;
   }
 }
 
@@ -168,25 +173,28 @@ const forStaff = (error) => [NOT_KNOWN, NOT_RECORDED].some((what) => String(erro
  */
 async function tidyRecord() {
   const stoppedBefore = new Date(Date.now() - STOPPED_AFTER_MS).toISOString();
-  const ids = (await fetchAll(() => supabaseAdmin.from(TABLE).select('id')
-    .eq('state', 'sending').lt('last_try_at', stoppedBefore).order('id'))).map((line) => line.id);
+  const left = await fetchAll(() => supabaseAdmin.from(TABLE).select('id, subject, recipient')
+    .eq('state', 'sending').lt('last_try_at', stoppedBefore).order('id'));
+  // Staff first: a line that is marked is never looked at again. One they could not be told of waits for the next run
+  const ids = [];
+  for (const line of left) if (await tellStaff(line, NOT_KNOWN, [])) ids.push(line.id);
   let notKnown = 0;
   // A few at a time: an answer holds 1,000 lines at most, and nobody would hear of the others.
   for (let i = 0; i < ids.length; i += 100) {
     const { data: stopped, error } = await supabaseAdmin.from(TABLE)
       .update({ state: 'not_known', reason: 'stopped', finished_at: now() })
-      .in('id', ids.slice(i, i + 100)).eq('state', 'sending').lt('last_try_at', stoppedBefore).select('id, subject, recipient, message_type');
+      .in('id', ids.slice(i, i + 100)).eq('state', 'sending').lt('last_try_at', stoppedBefore).select('id, message_type');
     if (error) throw error;
     for (const line of stopped) {
       logger.warn({ event: 'whatsapp.not-known', line: line.id, type: line.message_type, reason: 'stopped' }, 'WhatsApp message left without an answer');
-      await tellStaff(line);
     }
     notKnown += stopped.length;
   }
   const { error: oldError } = await supabaseAdmin.from(TABLE).delete()
     .lt('created_at', new Date(Date.now() - KEEP_DAYS * 86400000).toISOString());
   if (oldError) throw oldError;
-  return { success: true, notKnown };
+  const untold = left.length - ids.length;
+  return untold ? { success: false, reason: `staff could not be told of ${untold} WhatsApp messages`, notKnown } : { success: true, notKnown };
 }
 
 module.exports = { startOf, claim, nextTry, finish, tellStaff, tidyRecord, forStaff, NOT_KNOWN, NOT_RECORDED };

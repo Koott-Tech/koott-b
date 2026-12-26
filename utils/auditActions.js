@@ -62,6 +62,7 @@ const LIST = [
   ['SESSION_DELETED', 'SESSION_DELETED', C.BOOKING],
   ['SESSION_CANCELLED', 'SESSION_CANCELLED', C.BOOKING],
   ['PACKAGE_CONFIRMED_SEPARATE', 'PACKAGE_CONFIRMED_SEPARATE', C.BOOKING], // staff said that an old session is a package of its own (story 5.3)
+  ['WHATSAPP_SENT_AGAIN', 'WHATSAPP_SENT_AGAIN', C.BOOKING], // staff sent a session's WhatsApp message once more (story 7.3)
 
   // ── Reads of clinical data (story 11.1; AD-20): someone outside the care opened a record.
   //    Details name the record (conversation, client, session, alert list) and counts only:

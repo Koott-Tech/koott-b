@@ -171,7 +171,7 @@ describe('2. the reschedule approval rule follows CLIENT_CHANGE_HOURS', () => {
     mockMoved.mockClear();
     expect((await move()).status).toBe(200);
     for (let i = 0; i < 50 && mockMoved.mock.calls.length < 2; i += 1) await journey.settle();
-    const event = { session: SESSION, therapist: IDS.therapist, change: true, from: '2026-12-01T10:00:00.000001+00:00' };
+    const event = { session: SESSION, therapist: IDS.therapist, change: true, from: '2026-12-01T10:00:00.000001+00:00', retried: true };
     expect(mockMoved.mock.calls.map(([, d]) => [d.recipientRole, d.event])).toEqual([['client', event], [undefined, event]]);
   });
 

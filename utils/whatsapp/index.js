@@ -10,7 +10,8 @@
  *                              message of each type, ever
  *   from: updated_at           with change: the session's updated_at as read before the change. It
  *                              names the change: the same one is told once, however late or often
- *   again: true                staff send it again on purpose: one more goes out
+ *   again: id of the press     staff send it again on purpose: one more goes out for each press (true: always)
+ *   retried: true              the caller tries again by itself what certainly did not go: no task for staff
  * Without an event each call is an event of its own.
  */
 const { parsePhoneNumberFromString } = require('libphonenumber-js');
@@ -49,7 +50,8 @@ function about(type, { event = {}, date, time } = {}, recipient = TYPES[type].to
     starts_at: startOf({ date, time }),
     change: Boolean(event.change),
     from: event.from || null,
-    again: Boolean(event.again),
+    again: event.again || null,
+    retried: Boolean(event.retried),
   };
 }
 

@@ -316,6 +316,8 @@ router.put('/sessions/:sessionId', serializeByTherapist, logOnSuccess('changed',
 router.put('/sessions/:sessionId/no-show', sessionController.markSessionAsNoShow);
 // Undo a no-show, cancel-only, Mark complete, or inline status / therapist change within a minute (redesign S2.6)
 router.post('/sessions/:sessionId/revert', require('../controllers/sessionRevertController').revertSession);
+// The session's WhatsApp message once more, after a person said yes (story 7.3)
+router.post('/sessions/:sessionId/whatsapp-again', require('../controllers/whatsappAgainController').sendAgain);
 router.post('/sessions/:sessionId/complete', sessionController.completeSession);
 router.patch('/sessions/:sessionId/cancel-refund', sessionController.cancelRefundSession);
 router.patch('/sessions/:sessionId/cancel-only', sessionController.cancelOnlySession);

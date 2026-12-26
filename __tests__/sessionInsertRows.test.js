@@ -155,16 +155,17 @@ async function callAdmin(handler, body) {
   return res;
 }
 
-/** Each new session told to client and therapist, named by its own id: a wrong one is lost or sent twice (parallel AWS 7.1). */
-const toldOf = (sessions) => sessions.flatMap((s) => ['sendBookingConfirmation', 'sendSessionNotificationPsychologist']
-  .map((name) => [name, { session: s.id, therapist: IDS.therapist }, String(s.scheduled_date).slice(0, 10)]));
+/** Each new session told to client and therapist, named by its own id: a wrong one is lost or sent twice (parallel AWS 7.1).
+ * `retried`: the session's own work tries again what did not go, so staff get no task of it (7.3). */
+const toldOf = (sessions, retried) => sessions.flatMap((s) => ['sendBookingConfirmation', 'sendSessionNotificationPsychologist']
+  .map((name) => [name, { session: s.id, therapist: IDS.therapist, ...(retried && { retried }) }, String(s.scheduled_date).slice(0, 10)]));
 const told = () => mockTold.map(([name, d]) => [name, d.event, String(d.date).slice(0, 10)]);
 const sorted = (list) => [...list].sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1));
-async function expectTold() {
+async function expectTold({ retried = true } = {}) {
   await journey.settle();
   const made = fake.rows('sessions').filter((s) => s.scheduled_date >= DATE);
   expect(made.length).toBeGreaterThan(0);
-  expect(sorted(told())).toEqual(sorted(toldOf(made)));
+  expect(sorted(told())).toEqual(sorted(toldOf(made, retried)));
 }
 
 beforeEach(() => {
@@ -234,7 +235,7 @@ describe('paid online bookings', () => {
       .send({ psychologist_id: IDS.therapist, scheduled_date: DATE, scheduled_time: TIME, transaction_id: 'TXN_ROWS_CREDIT' });
     expect(res.status).toBe(200);
     expect(insertedRows()).toMatchSnapshot();
-    await expectTold();
+    await expectTold({ retried: false });
   });
 
   /* Story 5.8: one payment, one session. */
@@ -301,14 +302,14 @@ describe('staff bookings', () => {
     const res = await callAdmin(admin.createManualBooking, manual());
     expect(res.statusCode).toBe(201);
     expect(insertedRows()).toMatchSnapshot();
-    await expectTold();
+    await expectTold({ retried: false });
   });
 
   it('manual booking: a catalogue package', async () => {
     const res = await callAdmin(admin.createManualBooking, manual({ session_type: 'package_3', amount: 4000 }));
     expect(res.statusCode).toBe(201);
     expect(insertedRows()).toMatchSnapshot();
-    await expectTold();
+    await expectTold({ retried: false });
   });
 
   it('record-only booking (createRecordOnlyBooking)', async () => {
@@ -325,7 +326,7 @@ describe('staff bookings', () => {
     });
     expect(res.statusCode).toBe(200);
     expect(insertedRows()).toMatchSnapshot();
-    await expectTold();
+    await expectTold({ retried: false });
   });
 
   it('record-only package (createRecordOnlyPackage)', async () => {

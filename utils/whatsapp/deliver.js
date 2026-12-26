@@ -48,7 +48,7 @@ async function deliver(message) {
 
   const mine = await claimed(message, choice);
   if (!mine) {
-    await record.tellStaff(message, record.NOT_RECORDED);
+    if (!message.again) await record.tellStaff(message, record.NOT_RECORDED); // the person who pressed reads the answer
     return { success: false, skipped: true, reason: 'no_record' };
   }
   if (mine.line) {
@@ -82,9 +82,9 @@ async function deliver(message) {
     return { success: true, data: result.answer };
   }
   if (outcome === 'unknown') {
-    await record.finish(mine.id, 'not_known', { reason });
     log('warn', 'not-known', { line: mine.id, reason }, 'WhatsApp message left without a clear answer');
-    await record.tellStaff(message);
+    // Staff first: until the line is marked, the job whatsapp-record tells them, should this program stop here
+    if (await record.tellStaff(message) || !mine.id) await record.finish(mine.id, 'not_known', { reason });
     return unknown();
   }
   await record.finish(mine.id, 'refused', { reason });
