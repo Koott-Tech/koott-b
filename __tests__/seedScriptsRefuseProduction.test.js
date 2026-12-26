@@ -28,7 +28,7 @@ const MAINTENANCE = [
   'createMarketingUser', 'fix-multi-session-package-types', 'releaseMetaQueue', 'setListingWebhook',
 ];
 /** Guarded in their own way (this machine only, or --allow-production), or they write nothing. */
-const OTHERS = ['release-task', 'storage-private-buckets', 'storage-voice-bucket', 'migrate', 'closeKnownPasswords', 'bootstrap-database', 'check-package-types', 'check-migrations', 'check-production-commits', 'check-upload-limits', 'env-example', 'test-as-github', 'list-missing-prices', 'healthcheck', 'check-staff-list-gone', 'check-staff-list-saved', 'shown-therapists', 'count-odd-report-headings', 'count-packages-without-plan', 'count-old-calendar-entries', 'count-old-money', 'count-zero-prices', 'list-couple-rates', 'list-lost-rates', 'repair-bookings', 'make-emails', 'backfill-session-commissions-from-july'];
+const OTHERS = ['release-task', 'storage-private-buckets', 'storage-voice-bucket', 'migrate', 'closeKnownPasswords', 'bootstrap-database', 'check-package-types', 'check-migrations', 'check-production-commits', 'check-upload-limits', 'env-example', 'test-as-github', 'list-missing-prices', 'healthcheck', 'check-staff-list-gone', 'check-staff-list-saved', 'shown-therapists', 'count-odd-report-headings', 'count-packages-without-plan', 'count-old-calendar-entries', 'count-old-money', 'count-zero-prices', 'list-couple-rates', 'list-lost-rates', 'list-wrong-plans', 'repair-bookings', 'make-emails', 'backfill-session-commissions-from-july'];
 
 let server;
 let address;

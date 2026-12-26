@@ -341,6 +341,31 @@ describe('requirement 6: GST_MODE=included', () => {
   });
 });
 
+describe('staff change a price while the order is open (5.8): the order, its GST and what was bought keep the old one', () => {
+  const change = () => { fake.table('psychologists').find((p) => p.id === IDS.therapist).individual_session_price = 1800; fake.table('packages')[0].price = 4500; };
+
+  it.each([['off', 0, 1500], ['added', 270, 1770], ['included', 228.81, 1500]])('one session, GST %s', async (mode, tax, total) => {
+    setGst(mode, 18);
+    await createOrder();
+    change();
+    expect((await sendWebhook(total * 100)).status).toBe(200);
+    expect(fake.rows('payments')[0]).toMatchObject({ status: 'success', amount: total, ...(tax && { tax_amount: tax }) });
+    expect(fake.rows('sessions')[0].price).toBe(1500);
+    // The next order: the old price is refused, the new one has its own GST.
+    expect((await createOrder(orderBody({ scheduledTime: '15:00:00' }))).body.expectedPrice).toBe(1800);
+  });
+
+  it.each([['off', {}, 4000], ['added', {}, 4720], ['off', { couponCode: 'TENOFF' }, 3600]])('a package, GST %s %j: the purchase has the price it was ordered at', async (mode, more, total) => {
+    setGst(mode, 18);
+    await createOrder(packageBody(PKG.valid, 4000, more));
+    change();
+    expect((await sendWebhook(total * 100)).status).toBe(200);
+    await journey.settle();
+    expect(fake.rows('payments')[0].amount).toBe(total);
+    expect(fake.rows('client_packages').map((p) => [p.total_amount, p.amount_paid])).toEqual([[4000, 4000]]);
+  });
+});
+
 describe('requirement 4: booking for someone else', () => {
   it('saves a valid bookingFor on the payment (trimmed), never in Razorpay\'s notes', async () => {
     const res = await createOrder(orderBody({ bookingFor: { name: '  Amma Test ', relationship: ' Mother ', age: '58', extra: 'dropped' } }));

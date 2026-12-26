@@ -127,11 +127,14 @@ const cachePublic = (ttlMs) => (req, res, next) => {
  */
 const NON_CONTENT_WRITES = /^\/api\/(analytics|phone-verification|auth|tasks|notifications|safety|me|contact|consent|leads\/inbound|payment\/(failure|verify-signature))(\/|$|\?)/;
 
-/** A successful POST/PUT/PATCH/DELETE (booking, payment, admin/CMS edit) invalidates the public cache. */
+/**
+ * A successful POST/PUT/PATCH/DELETE (booking, payment, admin/CMS edit) invalidates the public cache, and so
+ * does one that failed after a part of it was, or may have been, written: its handler sets res.locals.wrote.
+ */
 const clearPublicCacheOnWrite = (req, res, next) => {
   if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !NON_CONTENT_WRITES.test(req.originalUrl || '')) {
     res.on('finish', () => {
-      if (res.statusCode < 400) globalCache.clearPrefix(PUBLIC_PREFIX);
+      if (res.statusCode < 400 || res.locals?.wrote) globalCache.clearPrefix(PUBLIC_PREFIX);
     });
   }
   next();

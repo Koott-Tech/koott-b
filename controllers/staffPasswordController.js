@@ -22,7 +22,8 @@ const { answeredBusy } = require('../utils/passwordHash');
 const { rolesInReach } = require('../utils/staffRoles');
 const passwords = require('../services/accountPasswords');
 
-const HIGHER_ROLE = (res) => fail(res, 403, 'This person has a login with a higher role than you may change. Please ask Admin or the superadmin.', 'HIGHER_ROLE');
+/** `say` adds what was saved before it (updatePsychologist). */
+const HIGHER_ROLE = (res, say = (text) => text) => fail(res, 403, say('This person has a login with a higher role than you may change. Please ask Admin or the superadmin.'), 'HIGHER_ROLE');
 
 const notWritten = (err) => logger.error({ event: 'auth.staff-change-not-audited', code: err && err.code }, 'Audit row of a staff change to a login not written');
 

@@ -310,6 +310,31 @@ function run(name, st) {
 // real function's row lock gives (story 12.2). Any other rpc is accepted and ignored.
 // fake.failNext('rpc:redeem_coupon', 'rpc', { code: 'PGRST202', message: '…' }) fails one call.
 const RPC = {
+  // 0094_price_and_plans_together.sql; the function itself is tried on Postgres: deploy/local-aws/guardsPlans.js
+  save_therapist_plans: ({ p_therapist, p_price, p_plans, p_delete }) => {
+    const num = (v) => (v == null ? null : Number(v));
+    const therapist = table('psychologists').find((t) => t.id === p_therapist);
+    if (!therapist) return { saved: false, reason: 'therapist_gone' };
+    const [from, to, now] = [num(p_price?.from), num(p_price?.to), num(therapist.individual_session_price)];
+    if (p_price && now !== from && now !== to) return { saved: false, reason: 'price_changed' };
+    const plan = (planId) => table('packages').find((p) => p.id === planId && p.psychologist_id === p_therapist);
+    if ((p_plans || []).some((s) => s.id && !plan(s.id))) return { saved: false, reason: 'plan_gone' };
+    tables.packages = table('packages').filter((p) => p.psychologist_id !== p_therapist || !(p_delete || []).includes(p.id));
+    const chosen = [];
+    for (const { id: planId, ...sent } of p_plans || []) {
+      if (!planId) { table('packages').push({ id: crypto.randomUUID(), psychologist_id: p_therapist, is_active: true, validity_days: null, ...sent }); continue; }
+      if (sent.price != null && num(sent.price) !== num(plan(planId).price)) chosen.push(planId);
+      Object.assign(plan(planId), sent);
+    }
+    const single = () => table('packages').filter((p) => p.psychologist_id === p_therapist && p.package_type === 'individual' && p.is_active !== false && (p.session_count || 1) === 1);
+    const moved = [];
+    if (p_price && from !== to) {
+      therapist.individual_session_price = to;
+      single().filter((p) => to > 0 && !chosen.includes(p.id) && num(p.price) !== to && (!(p.price > 0) || num(p.price) === from) && !/couple|cpl/i.test(p.name || '') && (p.currency || 'INR').toUpperCase() === 'INR')
+        .forEach((p) => { p.price = to; moved.push(p.id); });
+    }
+    return { saved: true, plans: single().map((p) => ({ id: p.id, name: p.name, price: p.price, ...(p.currency && { currency: p.currency }), changed: moved.includes(p.id), chosen: chosen.includes(p.id) })) };
+  },
   // 0082_rates_and_missing_columns.sql
   save_therapist_rates: (a) => {
     const mine = table('doctor_commissions').filter((r) => r.psychologist_id === a.p_therapist);

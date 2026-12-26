@@ -495,6 +495,9 @@ async function prove(which, only) {
         q, one, two, both, program, therapist, pack, session, order, paid, count, ledger, razorpay, ravi, meera, staff, uuid, writes, press, DAY,
       }), require('./guardsOrders').cases({
         q, holder, ownPorts: run.ports, insert, program, therapist, pack, count, ledger, razorpay, person, staff, uuid, sleep, DAY,
+        databaseUrl: db.DATABASE_URL,
+        // The database's own superuser, inside this run's container.
+        superuser: (sql) => supabaseCopy.docker(['exec', '-i', PLAIN ? `${PLAIN.project}-db-1` : `${SUPA.name}-db`, 'sh', '-c', `PGPASSWORD="$POSTGRES_PASSWORD" exec psql -qAt -v ON_ERROR_STOP=1 -h 127.0.0.1 -U ${PLAIN ? 'postgres' : 'supabase_admin'} -d ${PLAIN ? 'koott' : 'postgres'}`], { input: sql }).trim(),
       }));
     }
     for (const [name, round] of Object.entries(BEFORE ? {} : CASES).filter(([n]) => !only || only.split('|').some((part) => n.includes(part)))) {

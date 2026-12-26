@@ -15,6 +15,7 @@ const { recordSlotBooking } = require('../utils/slotEvents');
 const { assertClientPackageHasAvailableSlot, ensureClientPackageRecord, deriveSessionCount } = require('./packageService');
 const { updateSlotLockStatus } = require('./slotLockService');
 const { paidSessionFields, readPaymentWith0049 } = require('../utils/paidSessionFields');
+const { sessionPriceOf } = require('../utils/tax');
 const meetLinkService = require('../utils/meetLinkService');
 const { bookedMinutes } = require('../utils/sessionMeetDuration');
 const { claimTime, minutesOf, PACKAGE_REFUNDED } = require('../utils/bookingGuard');
@@ -179,7 +180,13 @@ async function recordPurchase({ clientId, psychologistId, packageId, sessionId }
     if (error) throw error;
     if (!pkgRow) throw new Error(`Package ${packageId} not found`);
     if (!(Number(pkgRow.session_count) > 1)) return true;
-    const { error: cpErr } = await ensureClientPackageRecord({ clientId, psychologistId, packageId, sessionId, packageData: pkgRow, consumedSessions: 1 });
+    // At the price it was ordered at, before a coupon and GST: staff may have changed the plan's since (5.8).
+    const { data: session, error: sessionError } = await supabaseAdmin.from('sessions').select('payment_id').eq('id', sessionId).maybeSingle();
+    if (sessionError) throw sessionError;
+    const { data: paid, error: paidError } = session?.payment_id ? await supabaseAdmin.from('payments').select('*').eq('id', session.payment_id).maybeSingle() : {};
+    if (paidError) throw paidError;
+    const price = Number(paid?.original_amount) || Number(sessionPriceOf(paid)) || pkgRow.price;
+    const { error: cpErr } = await ensureClientPackageRecord({ clientId, psychologistId, packageId, sessionId, packageData: { ...pkgRow, price }, consumedSessions: 1 });
     if (cpErr) throw cpErr;
     return true;
   } catch (e) {

@@ -1,0 +1,10 @@
+{
+  "story": "Saving a therapist keeps a couple's plan a couple's, and the plan for a single session follows the therapist's price (5.8)",
+  "why": "PUT and POST /api/admin/psychologists made a new couple's plan one person's, and a changed price left the plan for a single session at ₹0 or at the old price. Now a new plan has the type that staff give it, and a plan that is only named a couple's is refused with a question. A changed price is taken over by the plan for a single session when that stood at the old price or at ₹0. A plan at any other price, in another currency or switched off stays, and the answer names it. The price and all plans of one save are written together or not at all, by the database function save_therapist_plans (0094). What clients bought or booked, and orders already made, keep their amounts. The purchase of a package is now recorded at the price it was ordered at; before, a price that staff changed while the order was open stood in it. A price that is not in whole rupees is refused; before, 1,800 was saved as 1. No plan that is stored today changes by this release: scripts/list-wrong-plans.js shows the wrong ones. The form Edit profile in koott-f, open to Admin and HR, sends a package's stored price back when its validity is changed, never a new price and never a type; no screen of koott-f changes a therapist's price or a plan's type today, so only a direct request does. Without 0094 koott-b refuses to save a price, a plan or a validity, saves nothing of that form, and its log names the migration.",
+  "migrations": [
+    "0094_price_and_plans_together"
+  ],
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "wayBack": "It writes no new word: a plan's type is one that the old system has too (individual, package_<n>, couple, couple_package_<n>), and a price is a number as before."
+}

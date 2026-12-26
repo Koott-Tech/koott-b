@@ -18,6 +18,7 @@ const COMMANDS = {
   'scripts/release-task.js': 'every release: has the database API loaded the change, and the site\'s pages again (9.2)',
   'scripts/list-missing-prices.js': 'before opening: what is on sale without a price',
   'scripts/list-couple-rates.js': 'before the switch on production: therapists whose couple follow-up rate is another one, for finance (5.8)',
+  'scripts/list-wrong-plans.js': 'before the switch on production, and when staff ask: plans at ₹0, a couple\'s typed as one person\'s, a single session at another price than the therapist\'s (5.8)',
   'scripts/list-lost-rates.js': 'before the switch on production: rate sheets that lack what an earlier one had, for finance (5.8)',
   'scripts/setListingWebhook.js': 'before opening: where the listing notice goes; without pg_net the worker sends it',
   'scripts/closeKnownPasswords.js': 'before opening: closes passwords that can be guessed (5.10)',

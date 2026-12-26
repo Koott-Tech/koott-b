@@ -2049,6 +2049,18 @@ const createPsychologist = async (req, res) => {
     }
     const { priceBelowZero, refusePrice } = require('../utils/priceBelowZero');
     if (priceBelowZero(req.body)) return refusePrice(res);
+    const therapistPlans = require('../utils/therapistPlans');
+    const ownPrice = therapistPlans.priceInput(price);
+    if (ownPrice.refused) return fail(res, 400, ownPrice.refused.message, ownPrice.refused.code);
+    const planTypes = [];
+    const planPrices = [];
+    for (const pkg of Array.isArray(packages) ? packages : []) {
+      const { type, refused } = therapistPlans.newPlanType(pkg || {}, Number(pkg?.session_count), pkg?.package_type || `package_${pkg?.session_count}`);
+      const read = therapistPlans.priceInput(pkg?.price);
+      if (refused || read.refused) return fail(res, 400, (refused || read.refused).message, (refused || read.refused).code);
+      planTypes.push(type);
+      planPrices.push(read.value);
+    }
     // A random one-time password per new therapist, shown once to whoever created the
     // login (it used to be one fixed password, written in this file, for every therapist).
     // They change it with "Forgot password".
@@ -2060,19 +2072,9 @@ const createPsychologist = async (req, res) => {
     const isPsychiatrist = (designation || '').toLowerCase().includes('psychiatrist');
 
     // Price is OPTIONAL when creating a doctor — only name, email and phone are required.
-    // If provided it must be a positive number; if omitted it defaults to 0 (unset) and the
-    // admin can set the real price later via edit. Defaulting to 0 (not null) avoids any
-    // NOT NULL constraint on psychologists.individual_session_price / packages.price.
-    let individualSessionPrice = 0;
-    if (price !== undefined && price !== null && String(price).trim() !== '') {
-      const parsedPrice = parseInt(price, 10);
-      if (Number.isNaN(parsedPrice) || parsedPrice < 0) {
-        return res.status(400).json(
-          errorResponse('If provided, individual session price must be a valid non-negative number.')
-        );
-      }
-      individualSessionPrice = parsedPrice;
-    }
+    // If omitted it is 0 (unset) and the admin can set the real price later via edit. 0 (not null)
+    // avoids any NOT NULL constraint on psychologists.individual_session_price / packages.price.
+    const individualSessionPrice = ownPrice.value ?? 0;
 
     const specialistCategoryValue =
       specialist_category === 'child_specialist' || specialist_category === 'better_parent'
@@ -2080,8 +2082,7 @@ const createPsychologist = async (req, res) => {
         : null;
 
     // Create psychologist directly in psychologists table (standalone) - after validation passes.
-    // NOTE: only insert columns that actually exist on the psychologists table. Individual
-    // session price is NOT a column here — it's stored on the linked `packages` row below.
+    // NOTE: only insert columns that actually exist on the psychologists table.
     // Optional fields (college/faq/personality/display_order/psychiatrist pricing/etc.) are
     // not columns on this table and are intentionally omitted.
     const psychInsert = {
@@ -2102,6 +2103,8 @@ const createPsychologist = async (req, res) => {
     if (child_specialist_pricing != null) {
       psychInsert.child_specialist_pricing = child_specialist_pricing;
     }
+    // The same as their plan for a single session, below: a later change of the one then finds the other.
+    if (individualSessionPrice > 0) psychInsert.individual_session_price = individualSessionPrice;
 
     const { row: psychologist, taken, error: psychologistError } = await makeLogin('psychologists', psychInsert);
     if (taken === 'psychologists') return res.status(400).json(errorResponse('Psychologist with this email already exists'));
@@ -2159,13 +2162,13 @@ const createPsychologist = async (req, res) => {
         console.log('📦 Creating custom packages:', packages.length);
         
         // NOTE: packages table has no discount_percentage column — do not insert it.
-        const packageData = packages.map(pkg => ({
+        const packageData = packages.map((pkg, i) => ({
           psychologist_id: psychologist.id,
-          package_type: pkg.package_type || `package_${pkg.session_count}`,
+          package_type: planTypes[i],
           name: pkg.name || `Package of ${pkg.session_count} Sessions`,
           description: pkg.description || `${pkg.session_count} therapy sessions${pkg.discount_percentage > 0 ? ` with ${pkg.discount_percentage}% discount` : ''}`,
           session_count: pkg.session_count,
-          price: pkg.price,
+          price: planPrices[i],
         }));
 
         const { error: packagesError } = await supabaseAdmin
@@ -2281,12 +2284,19 @@ const createPsychologist = async (req, res) => {
 };
 
 const updatePsychologist = async (req, res) => {
+  // What fails halfway says what was saved before it, and the public pages are read again (utils/cache.js).
+  const savedBefore = [];
+  const sentence = (text) => (/[.!?]$/.test(text) ? text : `${text}.`);
+  const andSaved = (text) => (savedBefore.length ? `${sentence(text)} Saved before that: ${savedBefore.join(', ')}.` : text);
+  const wrote = (what) => { if (what) savedBefore.push(what); if (res.locals) res.locals.wrote = true; };
   try {
     const { psychologistId } = req.params;
     const updateData = req.body;
 
     const { priceBelowZero, refusePrice } = require('../utils/priceBelowZero');
     if (priceBelowZero(updateData)) return refusePrice(res);
+    const therapistPlans = require('../utils/therapistPlans');
+    const sentPrice = updateData.price !== undefined ? updateData.price : updateData.individual_session_price;
 
     console.log('📝 [ADMIN] Updating psychologist:', psychologistId);
     console.log('📦 [ADMIN] Update data keys:', Object.keys(updateData));
@@ -2304,10 +2314,13 @@ const updatePsychologist = async (req, res) => {
       );
     }
 
+    const newPrice = sentPrice === undefined ? null : therapistPlans.priceInput(sentPrice, psychologist.individual_session_price);
+    if (newPrice?.refused) return fail(res, 400, newPrice.refused.message, newPrice.refused.code);
+
     // Remove fields that are not in the psychologists table
     // Capture password separately so we can update the linked user record
     // Also remove deletePackages flag (it's not a database column, just a control flag)
-    const { price, availability, packages, password, deletePackages, ...psychologistUpdateData } = updateData;
+    const { price, individual_session_price: _price, availability, packages, password, deletePackages, ...psychologistUpdateData } = updateData;
     
     // Explicitly remove deletePackages if it somehow got through (safety check)
     delete psychologistUpdateData.deletePackages;
@@ -2369,6 +2382,23 @@ const updatePsychologist = async (req, res) => {
       }
     }
 
+    // The plans as they were sent, checked before anything is saved (utils/therapistPlans.js).
+    let plansSent = null;
+    let plansToDelete = [];
+    if (Array.isArray(packages)) {
+      const { data: stored, error } = await supabaseAdmin.from('packages').select('id, package_type, name, price, session_count').eq('psychologist_id', psychologistId);
+      if (error) {
+        console.error('❌ [ADMIN] Error reading packages:', error.code || error.message);
+        return fail(res, 500, 'The plans could not be read, so nothing was saved. Please try again.', 'PLANS_NOT_READ');
+      }
+      plansSent = therapistPlans.readPlans(packages, stored || [], packageValidity);
+      if (plansSent.refused) return fail(res, plansSent.refused.status || 400, plansSent.refused.message, plansSent.refused.code);
+      if (deletePackages) {
+        const kept = new Set(plansSent.plans.map((p) => p.id));
+        plansToDelete = (stored || []).map((p) => p.id).filter((planId) => !kept.has(planId));
+      }
+    }
+
     // Remove only undefined values from update data (preserve null for intentional field clearing)
     Object.keys(psychologistUpdateData).forEach(key => {
       if (psychologistUpdateData[key] === undefined) {
@@ -2402,12 +2432,26 @@ const updatePsychologist = async (req, res) => {
     // Only update psychologist profile if there are fields to update
     let updatedPsychologist = psychologist; // Default to existing psychologist data
     const place = newPassword ? takePlace(res) : null; // before anything is saved: a full line saves nothing
+
+    // The price and the plans first, together or not at all: until here nothing was saved.
+    let plansSaved = null;
+    if (newPrice || plansSent?.plans.length || plansToDelete.length) {
+      const from = psychologist.individual_session_price ?? null;
+      plansSaved = await therapistPlans.savePlans(psychologistId, { price: newPrice && { from, to: newPrice.value }, plans: plansSent?.plans, remove: plansToDelete });
+      if (plansSaved.refused?.maybe) wrote();
+      if (plansSaved.refused) return fail(res, plansSaved.refused.status, plansSaved.refused.message, plansSaved.refused.code);
+      const newOne = newPrice && (from === null ? null : Number(from)) !== newPrice.value;
+      const ofPlans = plansSent?.plans.length || plansToDelete.length || plansSaved.plans.some((p) => p.changed);
+      if (newOne || ofPlans) wrote([newOne && 'the price', ofPlans && 'the plans'].filter(Boolean).join(' and '));
+      if (newPrice) updatedPsychologist = { ...psychologist, individual_session_price: newPrice.value };
+    }
     if (newEmail) {
       const moved = await setEmailByStaff(req, account, newEmail);
-      if (moved.reason === 'role') return HIGHER_ROLE(res);
-      if (moved.reason === 'taken') return res.status(400).json(errorResponse('That email already has a Koott login. One email, one role.'));
-      if (!moved.ok) return res.status(500).json(errorResponse('Failed to update psychologist profile'));
-      updatedPsychologist = { ...psychologist, email: newEmail };
+      if (moved.reason === 'role') return HIGHER_ROLE(res, andSaved);
+      if (moved.reason === 'taken') return res.status(400).json(errorResponse(andSaved('That email already has a Koott login. One email, one role.')));
+      if (!moved.ok) return res.status(500).json(errorResponse(andSaved('Failed to update psychologist profile')));
+      wrote('the email');
+      updatedPsychologist = { ...updatedPsychologist, email: newEmail };
     }
     
     // Check if there are any fields to update (besides updated_at)
@@ -2430,7 +2474,7 @@ const updatePsychologist = async (req, res) => {
         const updateMsg = String(updateError.message || '').toLowerCase();
         if (updateError.code === '23505' || updateMsg.includes('duplicate') || updateMsg.includes('unique')) {
           return res.status(400).json(
-            errorResponse('Psychologist with this email already exists')
+            errorResponse(andSaved('Psychologist with this email already exists'))
           );
         }
         // If error is PGRST116 (0 rows), it means the update didn't affect any rows
@@ -2438,14 +2482,15 @@ const updatePsychologist = async (req, res) => {
         if (updateError.code === 'PGRST116') {
           console.error('Update returned 0 rows - psychologist may not exist or update data is invalid');
           return res.status(404).json(
-            errorResponse('Psychologist not found or update data is invalid')
+            errorResponse(andSaved('Psychologist not found or update data is invalid'))
           );
         }
         return res.status(500).json(
-          errorResponse('Failed to update psychologist profile')
+          errorResponse(andSaved('Failed to update psychologist profile'))
         );
       }
       
+      wrote('the details');
       if (updatedData) {
         updatedPsychologist = updatedData;
       }
@@ -2456,119 +2501,9 @@ const updatePsychologist = async (req, res) => {
     // In every table at once, and their earlier sign-ins end; or not at all, and staff are told.
     if (newPassword) {
       const set = await setByStaff(req, { table: 'psychologists', row: { ...psychologist, email: updatedPsychologist.email } }, newPassword, place);
-      if (set.reason === 'role') return HIGHER_ROLE(res);
+      if (set.reason === 'role') return HIGHER_ROLE(res, andSaved);
       if (!set.ok) {
         return fail(res, 500, 'The details were saved, but the new password was not. The old password still works. Please try again.', 'PASSWORD_NOT_SET');
-      }
-    }
-
-    // Handle individual price by storing it in the dedicated field
-    if (price !== undefined) {
-      console.log('💰 Individual price provided:', price);
-      console.log('💰 Psychologist ID:', psychologistId);
-      console.log('💰 Price type:', typeof price);
-      console.log('💰 Parsed price:', parseInt(price));
-      
-      try {
-        // Store price in the dedicated individual_session_price field (as integer)
-        const { error: priceUpdateError } = await supabaseAdmin
-          .from('psychologists')
-          .update({ individual_session_price: parseInt(price) })
-          .eq('id', psychologistId);
-
-        if (priceUpdateError) {
-          console.error('❌ Error updating individual_session_price:', priceUpdateError.code || priceUpdateError.message);
-        } else {
-          console.log('✅ Individual session price updated successfully');
-          // Update the local copy for response
-          updatedPsychologist.individual_session_price = parseInt(price);
-        }
-      } catch (priceError) {
-        console.error('❌ Exception during price update:', priceError);
-        // Continue even if price update fails
-      }
-    }
-
-    // Handle packages if provided
-    if (updateData.packages && Array.isArray(updateData.packages)) {
-      try {
-        // Get existing packages for this psychologist
-        const { data: existingPackages } = await supabaseAdmin
-          .from('packages')
-          .select('id, package_type')
-          .eq('psychologist_id', psychologistId);
-
-        const existingPackageIds = (existingPackages || []).map(p => p.id);
-        // A stored type that isn't a plain therapy pack (couple, psychiatry, Wix-era `package`)
-        // is kept on update; plain `package_<n>` / `individual` rows are still typed from their
-        // session count (story 3.14 follow-up, H68).
-        const storedTypeById = new Map((existingPackages || []).map(p => [String(p.id), p.package_type]));
-
-        // Delete packages if deletePackages flag is set
-        if (updateData.deletePackages) {
-          const packagesToKeep = updateData.packages
-            .filter(pkg => pkg.id && !pkg.id.toString().startsWith('pkg-'))
-            .map(pkg => pkg.id);
-          
-          const packagesToDelete = existingPackageIds.filter(id => !packagesToKeep.includes(id));
-          
-          if (packagesToDelete.length > 0) {
-            await supabaseAdmin
-              .from('packages')
-              .delete()
-              .eq('psychologist_id', psychologistId)
-              .in('id', packagesToDelete);
-            console.log(`✅ [ADMIN] Deleted ${packagesToDelete.length} packages`);
-          }
-        }
-
-        // Process each package (create or update)
-        for (const pkg of updateData.packages) {
-          if (!pkg.name || !pkg.price || !pkg.sessions) continue;
-
-          const storedType = pkg.id ? storedTypeById.get(String(pkg.id)) : undefined;
-          const keepStoredType = typeof storedType === 'string' && storedType !== ''
-            && !/^(package_\d+|individual)$/.test(storedType);
-          const packageData = {
-            psychologist_id: psychologistId,
-            package_type: keepStoredType ? storedType : (pkg.sessions > 1 ? `package_${pkg.sessions}` : 'individual'),
-            session_count: pkg.sessions,
-            price: parseFloat(pkg.price),
-            name: pkg.name,
-            updated_at: new Date().toISOString()
-          };
-          if (packageValidity.has(pkg)) packageData.validity_days = packageValidity.get(pkg);
-
-          // If package has an ID (not a temp ID), update it
-          if (pkg.id && !pkg.id.toString().startsWith('pkg-')) {
-            const { error: packageUpdateError } = await supabaseAdmin
-              .from('packages')
-              .update(packageData)
-              .eq('id', pkg.id)
-              .eq('psychologist_id', psychologistId);
-
-            if (packageUpdateError) {
-              console.error('❌ [ADMIN] Error updating package:', packageUpdateError);
-            } else {
-              console.log(`✅ [ADMIN] Updated package: ${pkg.id}`);
-            }
-          } else {
-            // Create new package
-            packageData.created_at = new Date().toISOString();
-            const { error: packageCreateError } = await supabaseAdmin
-              .from('packages')
-              .insert([packageData]);
-
-            if (packageCreateError) {
-              console.error('❌ [ADMIN] Error creating package:', packageCreateError);
-            } else {
-              console.log(`✅ [ADMIN] Created new package for psychologist`);
-            }
-          }
-        }
-      } catch (packageError) {
-        console.error('❌ [ADMIN] Error handling packages:', packageError);
-        // Continue - package errors shouldn't block psychologist update
       }
     }
 
@@ -2668,12 +2603,14 @@ const updatePsychologist = async (req, res) => {
     }
 
     console.log('✅ [ADMIN] Psychologist updated successfully');
-    return res.json(successResponse(updatedPsychologist, 'Psychologist updated successfully'));
+    const saved = newPrice ? therapistPlans.savedMessage(newPrice.value, plansSaved.plans) : 'Psychologist updated successfully';
+    const said = plansSent?.notSaved.length ? [sentence(saved), ...plansSent.notSaved].join(' ') : saved;
+    return res.json(successResponse(newPrice ? { ...updatedPsychologist, single_session_plans: plansSaved.plans } : updatedPsychologist, said));
 
   } catch (error) {
     if (answeredBusy(error, res)) return undefined;
     console.error('❌ [ADMIN] Error in updatePsychologist:', error);
-    return res.status(500).json(errorResponse('Internal server error while updating psychologist'));
+    return res.status(500).json(errorResponse(andSaved('Internal server error while updating psychologist')));
   }
 };
 
