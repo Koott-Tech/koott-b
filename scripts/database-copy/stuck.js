@@ -285,4 +285,4 @@ async function findOut({ old, fresh }) {
   return { at, trouble: found && { ...found, lsn: transaction.lsn, first: false, others: transaction.changes.length - 1 } };
 }
 
-module.exports = { appliedTo, standsAt, findOut };
+module.exports = { appliedTo, standsAt, findOut, whyNot };

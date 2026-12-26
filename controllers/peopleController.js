@@ -9,7 +9,7 @@ const { supabaseAdmin } = require('../config/supabase');
 const { fetchAll } = require('../utils/fetchAll');
 const { hashPassword } = require('../utils/helpers');
 const { answeredBusy } = require('../utils/passwordHash');
-const { isAdmin, personOf, ONBOARDABLE_ROLES, ROLE_LABEL, STAFF_USER_ROLES, UUID_RE } = require('../utils/staffRoles');
+const { isAdmin, personOf, ONBOARDABLE_ROLES, ROLE_LABEL, STAFF_USER_ROLES, UUID_RE, answeredRoleKept } = require('../utils/staffRoles');
 const { logChanges, change } = require('../utils/accessLog');
 const { isValidEmail } = require('../utils/emailAddress');
 const { key, listPeople, namesFor, teamByName, isMissingTable, NOT_READY, COMPLETE, forgetTeams } = require('../utils/people');
@@ -178,6 +178,7 @@ async function updatePerson(req, res) {
       }
       if (target.role !== b.role) {
         const { error: roleErr } = await supabaseAdmin.from('users').update({ role: b.role, updated_at: new Date().toISOString() }).eq('id', person.id);
+        if (answeredRoleKept(res, roleErr)) return undefined;
         if (roleErr) throw roleErr;
         // The role is read from the database on each request (cached 60 s): drop the cache
         // so the new role applies at once; they open their new dashboard after signing in again.

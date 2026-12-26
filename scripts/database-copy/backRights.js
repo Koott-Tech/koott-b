@@ -1,0 +1,65 @@
+#!/usr/bin/env node
+/**
+ * Makes the login of the return feed on the new server (story 2.3). Run once by the server's admin
+ * before `back.js mark`; safe to run again, also with another password.
+ *
+ *   ADMIN_DATABASE_URL='postgresql://<admin>:<password>@<host>:5432/koott?…' BACK_LOGIN_URL=… \
+ *   node scripts/database-copy/backRights.js [--away] [--allow-production]
+ *
+ * koott_back may sign in and stream changes, and has no right on any table. Still, whoever may stream can
+ * read every change of the whole server, so keep its password like the admin's. The old server signs in
+ * with it. koott_owner may not make logins, so back.js cannot do this. --away drops the login again, after `back.js end`.
+ *
+ * For databases on this Mac only, as back.js: into the hosted new database nobody signs in from outside.
+ */
+const path = require('path');
+const { Client: PgClient } = require('pg');
+const { describeTarget, refusals } = require('../migrate');
+const { scramVerifier } = require('../bootstrap-database');
+const { BACK, q, literal, problems, hosted, login, safeError } = require('./sides');
+
+async function run({ argv, env, out, Client = PgClient }) {
+  const allowProduction = argv.includes('--allow-production');
+  const away = argv.includes('--away');
+  const wrong = argv.find((a) => !['--allow-production', '--away'].includes(a));
+  if (wrong) { out(`unknown argument ${wrong}`); return 2; }
+  const connectionString = env.ADMIN_DATABASE_URL;
+  if (!connectionString) { out('Refusing: ADMIN_DATABASE_URL is not set'); return 2; }
+  if (hosted(env, ['ADMIN_DATABASE_URL', 'BACK_LOGIN_URL']).length) { out('Refusing: the return feed\'s login is for databases on this Mac only (KOOTT_ENV=local). Nothing was changed'); return 2; }
+  const refused = [
+    ...refusals({ connectionString, allowProduction, source: { ...env, DATABASE_URL: connectionString } }).map((r) => r.replace(/DATABASE_URL/g, 'ADMIN_DATABASE_URL')),
+    ...(away ? [] : problems({ env, allowProduction, needs: ['BACK_LOGIN_URL'] })),
+  ];
+  if (refused.length) { refused.forEach((r) => out(`Refusing: ${r}`)); return 2; }
+  out(`New side: ${describeTarget(connectionString)}`);
+  const client = new Client({ connectionString, application_name: 'koott-back-rights', connectionTimeoutMillis: 10000 });
+  client.on('error', () => {});
+  try {
+    await client.connect();
+    const { rows: [is] } = await client.query("select current_database() as db, exists (select 1 from pg_roles where rolname = $1) as there, exists (select 1 from pg_replication_slots where slot_name = $1) as slot", [BACK]);
+    if (away) {
+      if (is.slot) { out('The return feed still has its slot. First: node scripts/database-copy/back.js end. Nothing was changed.'); return 1; }
+      if (is.there) { await client.query(`revoke all on database ${q(is.db)} from ${BACK}`); await client.query(`drop role ${BACK}`); }
+      out(is.there ? `The login ${BACK} is gone.` : `There was no login ${BACK}. Nothing was changed.`);
+      return 0;
+    }
+    await client.query('begin');
+    // A verifier, not the password: neither the server's log nor its statistics can hold it.
+    const word = literal(scramVerifier(login(env.BACK_LOGIN_URL).password));
+    await client.query(is.there ? `alter role ${BACK} password ${word}` : `create role ${BACK} login replication connection limit 10 password ${word}`);
+    await client.query(`grant connect on database ${q(is.db)} to ${BACK}`);
+    await client.query('commit');
+    out(`The login ${BACK} is there. It may stream changes.`);
+    return 0;
+  } catch (err) {
+    out(`Nothing was changed: ${safeError(err)}${err.code === '42501' ? '. The admin needs CREATEROLE, and REPLICATION itself' : ''}`);
+    return 1;
+  } finally { await client.end().catch(() => {}); }
+}
+
+module.exports = { run };
+
+if (require.main === module) {
+  require('dotenv').config({ path: path.join(__dirname, '..', '..', '.env'), quiet: true });
+  run({ argv: process.argv.slice(2), env: process.env, out: (line) => console.log(line) }).then((code) => process.exit(code));
+}

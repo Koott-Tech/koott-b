@@ -29,7 +29,7 @@ const GROUPS = [
   {
     answer: 'kept but not used',
     here: 'production',
-    why: 'Copied as they are, so nothing is lost while Supabase is still open. No koott-b code reads or writes them.',
+    why: 'Copied as they are, so nothing is lost while Supabase is still open. No page or job of koott-b uses them; only the deletion of a client (0080) empties what wix_bookings and user_interaction_logs hold of that person.',
     differences: [
       'table income: row security on -> none',
       'table user_interaction_logs: row security on -> none',
@@ -39,7 +39,7 @@ const GROUPS = [
   {
     answer: 'converted',
     here: 'new',
-    why: 'Production keeps the time as text. 10:30 becomes 10:30:00, the same time; on the way back it is 10:30:00, which the old code reads the same. Postgres also takes 10:30-11:20, 10:30 IST or now without an error and loses a part, so times.js looks for any other form in production before the copy and again at the switch, and the copy waits until there is none.',
+    why: 'Production keeps the time as text. 10:30 becomes 10:30:00, the same time; on the way back it is 10:30:00. The old code shows and sorts that the same, but it compares the text itself in places: its warning of a double manual booking looks for 10:30 and does not find 10:30:00 (koott-backend, adminController.js:1006), so after a way back staff look at the calendar before they enter one by hand. Postgres also takes 10:30-11:20, 10:30 IST or now without an error and loses a part, so times.js looks for any other form in production before the copy and again at the switch, and the copy waits until there is none.',
     differences: [
       'type assessment_sessions.scheduled_time: text -> time without time zone',
       'type free_assessments.scheduled_time: text -> time without time zone',
@@ -242,7 +242,7 @@ const GROUPS = [
   {
     answer: 'kept but not used',
     here: 'production',
-    why: 'Copied and kept. No koott-b code reads or writes it.',
+    why: 'Copied and kept. koott-b reads one of them: three short texts in sessions.wix_payload say whether an old Wix booking was for a couple (utils/sessionCommission.js), and the deletion of a client (0080) leaves only those three. No koott-b code uses the others.',
     differences: [
       'column account_lockouts.created_at: timestamp with time zone not null default now() -> none',
       'column account_lockouts.updated_at: timestamp with time zone not null default now() -> none',

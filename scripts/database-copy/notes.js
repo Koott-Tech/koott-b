@@ -12,6 +12,10 @@
  *   production_upgrade.skipped_rows   the rows of a transaction that was passed over, and when each
  *                                     was repaired
  *
+ *                                     `returned`: back.js end ran here after the site was opened. It stays for
+ *                                     good: copy.js start, resume and again refuse from then on
+ *   production_upgrade.back_refused   and back_kept: the return feed's (backSides.js)
+ *
  * And one of migration 0081, which stays when production_upgrade is dropped:
  *
  *   public.old_system_handover        when open gave the tables to koott-b for the first time, and what

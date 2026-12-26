@@ -14,6 +14,9 @@
  *                      own login, koott_copy, and the password start gives it. Always the direct
  *                      address: Postgres cannot copy through a pooler, of either kind. A hosted
  *                      database needs ?sslmode=require (or verify-full) at the end
+ *   BACK_LOGIN_URL     only for the return feed on this Mac (back.js): the NEW database as the OLD one's
+ *                      server reaches it, with the login koott_back, which backRights.js makes. Never set
+ *                      for a hosted database: nothing outside connects to the new one
  *   COPY_LOG           not needed: stuck.js finds out where and why the copy stopped. Where the new
  *                      database's server log can be read, status looks there when it found nothing:
  *                      container:<name>, rds:<instance> (through the aws command, which koott-b's
@@ -33,12 +36,16 @@
  * database nothing names. Nothing here prints a user, a password or what a row says.
  */
 const { Client: PgClient } = require('pg');
+const settings = require('../../config/env');
 const { describeTarget, refusals } = require('../migrate');
 const { copiedTables } = require('../production-upgrade/check');
 const { NOT_COPIED } = require('../production-upgrade/answers');
 const { loadProduction, readColumn } = require('../production-upgrade/structure');
 
 const NAME = 'koott_copy';
+/** The return feed, new to old (story 2.3, back.js): its publication, slot, subscription and login. */
+const BACK = 'koott_back';
+const LOGINS = Object.freeze({ COPY_LOGIN_URL: NAME, BACK_LOGIN_URL: BACK });
 const TABLES = Object.freeze(copiedTables().sort());
 /** The columns production has in each copied table: { clients: ['id', …] }. The new system has more. */
 const PRODUCTION_COLUMNS = Object.freeze(Object.fromEntries(loadProduction().tables.map((t) => [t.name, t.columns.map((c) => readColumn(c).name)])));
@@ -58,15 +65,15 @@ class Say extends Error {}
 /** Why these settings may not be used, in words; [] when they may. */
 function problems({ env, allowProduction, needs = ['OLD_DATABASE_URL', 'DATABASE_URL'] }) {
   const out = needs.filter((name) => !env[name]).map((name) => `${name} is not set`);
-  for (const name of ['OLD_DATABASE_URL', 'DATABASE_URL', 'COPY_LOGIN_URL'].filter((n) => env[n])) {
+  for (const name of ['OLD_DATABASE_URL', 'DATABASE_URL', ...Object.keys(LOGINS)].filter((n) => env[n] && (n !== 'BACK_LOGIN_URL' || needs.includes(n)))) {
     // migrate.js words its reasons for DATABASE_URL.
     refusals({ connectionString: env[name], allowProduction, source: { ...env, DATABASE_URL: env[name] } })
       .forEach((reason) => out.push(reason.replace(/\bDATABASE_URL/g, name)));
   }
   if (out.length) return [...new Set(out)];
   const remote = (host) => host.includes('.') && !/^127\./.test(host);
-  for (const name of ['OLD_DATABASE_URL', 'COPY_LOGIN_URL'].filter((n) => needs.includes(n) && env[n])) {
-    if (login(env[name]).port === '6543') out.push(`${name} is a transaction pooler (port 6543), which gives each query another session. Use the ${name === 'COPY_LOGIN_URL' ? 'direct address' : 'direct address or the session pooler'}, port 5432`);
+  for (const name of ['OLD_DATABASE_URL', ...Object.keys(LOGINS)].filter((n) => needs.includes(n) && env[n])) {
+    if (login(env[name]).port === '6543') out.push(`${name} is a transaction pooler (port 6543), which gives each query another session. Use the ${name in LOGINS ? 'direct address' : 'direct address or the session pooler'}, port 5432`);
   }
   if (needs.includes('OLD_DATABASE_URL')) {
     const { host, ssl } = login(env.OLD_DATABASE_URL);
@@ -75,13 +82,13 @@ function problems({ env, allowProduction, needs = ['OLD_DATABASE_URL', 'DATABASE
   if (needs.includes('OLD_DATABASE_URL') && needs.includes('DATABASE_URL') && describeTarget(env.OLD_DATABASE_URL) === describeTarget(env.DATABASE_URL)) {
     out.push('OLD_DATABASE_URL and DATABASE_URL are the same database');
   }
-  if (env.COPY_LOGIN_URL && needs.includes('COPY_LOGIN_URL')) {
-    const { user, password, host, ssl } = login(env.COPY_LOGIN_URL);
-    if (user !== NAME) out.push(`COPY_LOGIN_URL must use the login ${NAME}, which is only for the copy`);
-    if (!/^[\x21-\x7e]{16,}$/.test(password)) out.push('COPY_LOGIN_URL needs a password of 16 or more printable characters without spaces');
-    if (/\.pooler\./.test(host)) out.push('COPY_LOGIN_URL is a pooler. Postgres copies only from the direct address of the database');
+  for (const [name, own] of Object.entries(LOGINS).filter(([n]) => env[n] && needs.includes(n))) {
+    const { user, password, host, ssl } = login(env[name]);
+    if (user !== own) out.push(`${name} must use the login ${own}, which is only for the copy`);
+    if (!/^[\x21-\x7e]{16,}$/.test(password)) out.push(`${name} needs a password of 16 or more printable characters without spaces`);
+    if (/\.pooler\./.test(host)) out.push(`${name} is a pooler. Postgres copies only from the direct address of the database`);
     if (remote(host) && !['require', 'verify-ca', 'verify-full'].includes(ssl.sslmode)) {
-      out.push('COPY_LOGIN_URL is a remote address without TLS. Add ?sslmode=require');
+      out.push(`${name} is a remote address without TLS. Add ?sslmode=require`);
     }
   }
   return out;
@@ -101,9 +108,9 @@ function login(url) {
  * What the new database connects to the old one with. row_security=off: a table that would hide
  * rows from this login is then an error, not an empty table.
  */
-function connectionText(url) {
+function connectionText(url, name = NAME) {
   const { ssl, ...parts } = login(url);
-  return Object.entries({ ...parts, ...ssl, connect_timeout: '10', application_name: NAME, options: '-c row_security=off' })
+  return Object.entries({ ...parts, ...ssl, connect_timeout: '10', application_name: name, options: '-c row_security=off' })
     .map(([k, v]) => `${k}='${String(v).replace(/[\\']/g, '\\$&')}'`).join(' ');
 }
 
@@ -118,6 +125,16 @@ function oldAsCopy(env) {
   u.username = encodeURIComponent(user + project);
   u.password = encodeURIComponent(password);
   return u.toString();
+}
+
+/**
+ * The settings among `names` that do not stay on this machine, by the rule scripts/migrate.js has for
+ * KOOTT_ENV=local: this machine, or a container LOCAL_SERVICE_HOSTS names. Under any other KOOTT_ENV all of
+ * them count, because 127.0.0.1 can be a tunnel.
+ */
+function hosted(env, names) {
+  const elsewhere = settings.koottEnv(env) !== null && settings.koottEnv(env) !== 'local';
+  return names.filter((n) => env[n] && (elsewhere || !settings.isLocalStack(env[n], env)));
 }
 
 /** With these a value has one text, whoever asks; and rows a login may not see are an error, not left out. */
@@ -172,5 +189,5 @@ const KNOWN = {
 };
 
 module.exports = {
-  NAME, TABLES, PRODUCTION_COLUMNS, PRODUCTION_TABLES, NOT_COPIED, keyColumn, Say, q, literal, pause, problems, login, connectionText, oldAsCopy, asText, connect, leave, safeError,
+  NAME, BACK, TABLES, PRODUCTION_COLUMNS, PRODUCTION_TABLES, NOT_COPIED, keyColumn, Say, q, literal, pause, problems, hosted, login, connectionText, oldAsCopy, asText, connect, leave, safeError,
 };

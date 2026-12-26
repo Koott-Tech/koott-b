@@ -458,7 +458,7 @@ async function run({ argv, env, out, Client = require('pg').Client, library = PI
   }
 }
 
-module.exports = { run, load, undo, copyState, leftovers, snapshot, differences, codeOf, ownCopies, inPlaceOf, sharedColumns, WRITTEN, SHARED, NOT_SHOWN };
+module.exports = { run, load, undo, copyState, leftovers, snapshot, differences, codeOf, ownCopies, inPlaceOf, sharedColumns, WRITTEN, SHARED, NOT_SHOWN, KEPT };
 
 if (require.main === module) {
   require('dotenv').config({ path: path.join(__dirname, '..', '..', '.env'), quiet: true });

@@ -8,7 +8,7 @@
  * (https://www.postgresql.org/docs/17/protocol-logicalrep-message-formats.html). A row's values are
  * read here to find which row a clash is about (clash.js) and are never printed or kept.
  */
-const { NAME, Say, pause } = require('./sides');
+const { NAME, Say, pause, keyColumn } = require('./sides');
 
 const lsnText = (n) => `${(n >> 32n).toString(16).toUpperCase()}/${(n & 0xffffffffn).toString(16).toUpperCase()}`;
 const lsnNumber = (text) => { const [a, b] = String(text).split('/'); return (BigInt(`0x${a}`) << 32n) + BigInt(`0x${b}`); };
@@ -51,7 +51,9 @@ function readMessage(data, relations) {
     let row = tuple(relation);
     let before = null;
     if (what === 'U' && kind !== 'N') { before = row; kind = String.fromCharCode(int8()); row = tuple(relation); }
-    const idOf = (r) => relation.key.map((k) => r[k]).join(' ');
+    // The return feed sends a user's role with the id (backRules.js): the row is known by the id alone.
+    const parts = relation.key.includes(keyColumn(relation.table)) ? [keyColumn(relation.table)] : relation.key;
+    const idOf = (r) => parts.map((k) => r[k]).join(' ');
     return { what, table: relation.table, id: idOf(row), row, columns: relation.columns, ...(before && idOf(before) !== idOf(row) ? { was: idOf(before) } : {}) };
   }
   if (what === 'T') {
@@ -95,11 +97,15 @@ async function transactionAt(old, lsn, more) {
   return (await waitingUpTo(old, lsnText(lsnNumber(lsn) + 1n), more)).find((t) => t.lsn === lsnText(lsnNumber(lsn))) || null;
 }
 
-/** Every transaction the slot still holds, up to an LSN or, with null, all of them; with `most: 1` only the first. Takes none away. */
-async function waitingUpTo(old, upTo, { tries = 60, waitMs = 250, most = null } = {}) {
+/**
+ * Every transaction the slot still holds, up to an LSN or, with null, all of them; with `most: 1` only the first.
+ * Takes none away. Only what was written there by itself: a row the other direction brought (origin) is not
+ * sent, so it does not wait. `name`: the slot and its publication, which have one name.
+ */
+async function waitingUpTo(old, upTo, { tries = 60, waitMs = 250, most = null, name = NAME } = {}) {
   for (let i = 1; ; i += 1) {
     try {
-      const { rows } = await old.query(`select data from pg_logical_slot_peek_binary_changes('${NAME}', $1, $2, 'proto_version', '1', 'publication_names', '${NAME}')`, [upTo, most]);
+      const { rows } = await old.query(`select data from pg_logical_slot_peek_binary_changes('${name}', $1, $2, 'proto_version', '1', 'publication_names', '${name}', 'origin', 'none')`, [upTo, most]);
       return readTransactions(rows.map((r) => r.data));
     } catch (err) {
       if (err.code !== '55006') throw err; // 55006: the slot is in use

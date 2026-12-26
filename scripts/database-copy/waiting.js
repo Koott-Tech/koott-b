@@ -12,7 +12,7 @@
  * The slot holds every change the new side has not confirmed. Some of those did arrive, so each row
  * they name is looked at on both sides, as compare does. Without the new side all of them count.
  */
-const { NAME, TABLES, Say } = require('./sides');
+const { NAME, BACK, TABLES, Say } = require('./sides');
 const { readOld } = require('./state');
 const { waitingUpTo } = require('./changes');
 const { compare } = require('./compare');
@@ -26,15 +26,19 @@ const LIMIT = { bytes: GB, minutes: 60 };
  * booking there fails instead of getting lost. A session that began before can still write; what it
  * writes waits in the slot, where open and remove find it. These commands never close it themselves:
  * that is a change of the live database (story 2.3).
+ * A login that may write all the same is named, but for our own two: koott_copy, which may only read
+ * there, and koott_back, with which a return feed may write what the new side sends (back.js).
  */
+const OURS = [NAME, BACK];
 async function takesWrites(old) {
   const { rows: [is] } = await old.query(`select
     (select setting = 'on' and source in ('database', 'configuration file') from pg_settings where name = 'default_transaction_read_only') as closed,
     (select coalesce(array_agg(distinct r.rolname::text), '{}') from pg_db_role_setting s join pg_roles r on r.oid = s.setrole
-      where r.rolcanlogin and r.rolname <> $1 and s.setdatabase in (0, (select oid from pg_database where datname = current_database()))
-        and exists (select 1 from unnest(s.setconfig) c where c ~* '^default_transaction_read_only=(off|false|no|0)$')) as still`, [NAME]);
+      where r.rolcanlogin and s.setdatabase in (0, (select oid from pg_database where datname = current_database()))
+        and exists (select 1 from unnest(s.setconfig) c where c ~* '^default_transaction_read_only=(off|false|no|0)$')) as still`);
   if (!is.closed) return 'the old side still takes writes (default_transaction_read_only is not on for the whole database), so a booking there would be lost';
-  return is.still.length ? `the old side still takes writes from the login(s) ${is.still.join(', ')}, so a booking there would be lost` : null;
+  const others = is.still.filter((login) => !OURS.includes(login));
+  return others.length ? `the old side still takes writes from the login(s) ${others.join(', ')}, so a booking there would be lost` : null;
 }
 
 /**

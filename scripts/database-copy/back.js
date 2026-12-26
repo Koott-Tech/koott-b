@@ -1,0 +1,444 @@
+#!/usr/bin/env node
+/**
+ * The return feed (story 2.3): what the new system writes reaches the old database, so that Koott can go
+ * back without losing a booking. What may go and what not: backRules.js. How it travels: backWay.js
+ * chooses that. There is only Postgres's own copy (backFeed.js) so far, for databases on this Mac: every
+ * command but `held` refuses a hosted one, because the new database there lets nobody in from outside.
+ * What to do when something is wrong: ANSWERS.md, 21.
+ *
+ *   node scripts/database-copy/back.js <command> [--allow-production]
+ *
+ *   mark      fixes the point the feed begins at. After `copy.js stop` and `copy.js compare` said match,
+ *             before the content load, rules.js --on and copy.js open. It keeps the present values of
+ *             event_pages and psychologists, and from here on the new side keeps every change on its disk
+ *   start     the old side takes everything since the mark, and then every change. Before copy.js open,
+ *             which refuses while a marked feed does not run
+ *   status    0: everything the new side had at this moment has arrived. 1: not marked, not started,
+ *             behind or stopped, with how far, where and why. 2: it could not be looked at
+ *   stop      holds the feed; the new side keeps every change. start goes on from there
+ *   skip      when the old side refuses a change: says which rows are in its transaction and does nothing;
+ *             with --yes=<position> --by=<initials> passes over it, so that the others go on, and brings
+ *             each of its rows by itself. The ones still refused are noted down, and `held` names them
+ *   repair    tries the noted rows again, with what the new side has now
+ *   held      what the old side does not get, by table and id with the reason
+ *   compare   every row and value of both sides, as `copy.js compare` does, also while the feed runs. What
+ *             `held` lists as not sent does not count. Its last line: match (0), differ (1), could not compare (2)
+ *   put-back  puts the content load's two tables back on the old side, without the feed: when new-load.js undo
+ *             or the feed broke halfway. After end. Before copy.js open: as they were at the mark. After it: only
+ *             what the load wrote and nobody changed since; it names the rest
+ *   end       takes the feed away on both sides, and looks again. Only when nothing more can be written
+ *             on the new side (copy.js close) and everything has arrived.
+ *             --leave            also when not: it says first which rows the old side does not have.
+ *                                For the way back before the opening, and when Koott will never go back
+ *             --new-side-only    when the old database cannot be reached: frees the new side's disk
+ *
+ * Each says what it did, may be run again, and ends with 0 done, 1 not, 2 it could not run.
+ *
+ * Going back before the opening:   new-load.js undo, status until it says ARRIVED, end, rules.js --off,
+ *                                  copy.js resume. When undo stopped: end --leave, put-back, copy.js remove
+ *                                  --leave=all; the first copy does not go on, and another try begins with a
+ *                                  freshly made database
+ * Going back after the opening:    copy.js close, new-load.js undo, status until it says ARRIVED, held,
+ *                                  end, copy.js remove, put-back when undo stopped. The new database is
+ *                                  then kept as it is; another try begins with a freshly made one
+ *
+ * Settings: sides.js; mark, start, stop, status, skip, repair and end need BACK_LOGIN_URL too, whose login
+ * backRights.js makes. Nothing printed holds a password or what a row says.
+ */
+const path = require('path');
+const { NAME, BACK, problems, connect, leave, pause, safeError, Say, TABLES } = require('./sides');
+const { describeTarget } = require('../migrate');
+const slots = require('./backSlot');
+const { transportFor } = require('./backWay');
+const rules = require('./backRules');
+const sides = require('./backSides');
+const notes = require('./notes');
+const { gate, inOne, notEqual } = require('./writes');
+const { takesWrites, listed } = require('./waiting');
+const { waitingUpTo, lsnNumber } = require('./changes');
+const { wayOf, endOf } = require('./way');
+const { size } = require('./words');
+
+const BOTH = ['OLD_DATABASE_URL', 'DATABASE_URL'];
+const ALL = [...BOTH, 'BACK_LOGIN_URL']; // whose login reads the slot, whoever carries the rows
+/** `anywhere`: it only reads and does not use the feed, so it may look at hosted databases too. */
+const COMMANDS = {
+  mark: { needs: ALL, run: mark },
+  start: { needs: ALL, run: start },
+  status: { needs: ALL, run: status },
+  stop: { needs: ALL, run: stop },
+  skip: { needs: ALL, flags: /^--(yes|by)=\S+$/, run: skip },
+  repair: { needs: ALL, run: repair },
+  held: { needs: BOTH, anywhere: true, run: heldBack },
+  compare: { needs: BOTH, run: compare },
+  'put-back': { needs: BOTH, run: putBack },
+  end: { needs: ALL, flags: /^--(leave|new-side-only)$/, run: end },
+};
+const NOTES = ['back_marked', 'back_started'];
+/** Stays for good: this database holds what the site took, so copy.js never fills it again. */
+const RETURNED = 'returned';
+/** From here on somebody is told: the new database's disk holds every change until the old side took it. */
+const MUCH = 1024 ** 3;
+
+const lost = (slot) => !slot || slot.wal_status === 'lost' || slot.invalidation_reason;
+/** Of this session only: the old side may be closed for writing. */
+const mayWrite = (old) => old.query('set default_transaction_read_only = off');
+async function structuresFit(ctx) {
+  const wrong = await sides.problemsBetween(ctx);
+  if (wrong.length) throw new Say(`the feed could stop on the old side, because the two structures do not fit: ${wrong.slice(0, 20).join('; ')}${wrong.length > 20 ? ` and ${wrong.length - 20} more` : ''}. Nothing was changed. Call the builder`);
+}
+
+async function mark(ctx) {
+  const { old, fresh, out } = ctx;
+  const is = await slots.readNew(fresh);
+  const noted = await notes.noted(fresh);
+  if (noted.back_marked) {
+    if (lost(is.slot)) throw new Say('the point was marked, and the new side no longer has the changes since then. The old side would miss some. Go back with: back.js end --leave');
+    out(`Marked already, on ${noted.back_marked.moment} (UTC). Nothing was changed.`);
+    return 0;
+  }
+  if (await notes.opening(fresh)) throw new Say('the site was opened already, so what it wrote before now would never reach the old side. The mark comes before copy.js open');
+  if (await ctx.way.state(ctx)) throw new Say('the old side still has a subscription of an earlier feed. First: back.js end --leave');
+  if ((await require('./state').readNew(fresh))?.on) throw new Say('the copy from the old side is still running. First: copy.js stop, then copy.js compare');
+  const open = await gate(fresh);
+  if (open.off.length) throw new Say(`${open.off.length} table(s) of the new side are open to other writes, so the two sides may not be equal any more. First: copy.js close, copy.js compare`);
+  const missing = await notEqual(fresh);
+  const writes = await takesWrites(old);
+  if (writes) missing.push(`${writes}. Close it as the switch plan says`);
+  if (missing.length) throw new Say(`the feed can only begin where the two sides are equal. Missing: ${missing.map((m, i) => `(${i + 1}) ${m}`).join('; ')}`);
+  await structuresFit(ctx);
+  await slots.asBack(ctx, () => null); // can it sign in? Asked before anything is changed
+
+  if (is.slot) await slots.unpublish(ctx); // of a mark that was cut off: nothing went by it yet
+  const kept = await inOne(fresh, async () => {
+    await sides.guard(fresh);
+    await slots.publish(fresh);
+    return sides.keep(fresh);
+  });
+  await slots.makeSlot(ctx);
+  // Between the two a content load may have begun: its first values would be kept and never sent.
+  if (await sides.sinceKept(fresh)) {
+    await slots.unpublish(ctx);
+    throw new Say(`somebody wrote in ${rules.KEPT.join(' or ')} at this moment. Nothing begins there. Run mark again when that has ended`);
+  }
+  await notes.note(fresh, 'back_marked');
+  out(`Marked: ${TABLES.length} tables. Everything the new side writes from here on goes to the old one once the feed has started, and stays on the new side's disk until then.`);
+  out(`Kept: ${kept} rows of ${rules.KEPT.join(' and ')} as they are now, for back.js put-back.`);
+  out('The new database now refuses: a role the old system does not know for an account it has, and emptying a table in one go. No migration may change these tables until back.js end.');
+  if ((await require('../production-upgrade/rules').state(fresh)).every((r) => r.on)) out('Note: rules.js --on ran before the mark, so the expense category it added is not sent.');
+  return 0;
+}
+
+async function start(ctx) {
+  const { old, fresh, out } = ctx;
+  const noted = await notes.noted(fresh);
+  if (!noted.back_marked) throw new Say('no point is marked for the feed to begin at. First: back.js mark');
+  const is = await slots.readNew(fresh);
+  if (lost(is.slot)) throw new Say('the new side no longer has the changes since the mark, so the old side would miss some. Nothing was started. Go back with: back.js end --leave');
+  const there = await ctx.way.state(ctx);
+  await mayWrite(old);
+  if (there) {
+    if (!noted.back_started) await notes.note(fresh, 'back_started');
+    if (there.on) { out('The feed is there already and running. Nothing was changed.'); return 0; }
+    await ctx.way.goOn(ctx);
+  } else {
+    if (noted.back_started) throw new Say('the feed was started, and its subscription on the old side is gone. Begun again, it could bring rows twice. back.js end --leave names what is missing there');
+    await structuresFit(ctx);
+    await ctx.way.begin(ctx);
+    await notes.note(fresh, 'back_started');
+  }
+  for (const end = Date.now() + 40000; ; await pause(300)) {
+    if ((await slots.readNew(fresh)).slot?.active) break;
+    if (((await ctx.way.state(ctx))?.errors || 0) > (there?.errors || 0)) { out('It is connected, but a change was refused. Look with back.js status'); return 1; }
+    if (Date.now() > end) throw new Say('the feed was set up, but the old server did not connect to the new one within 40 seconds. Look with back.js status');
+  }
+  out(there ? 'It goes on from where it stopped.' : `The feed has started at the mark of ${noted.back_marked.moment} (UTC). Nothing was loaded; the old side has a subscription and nothing else.`);
+  return 0;
+}
+
+const KIND = {
+  rule: 'another row there has a value that may be there only once', value: 'a value does not fit the column', size: 'a value is too long or too large', empty: 'a value is empty that must be there',
+  check: 'a value is not one the old side allows', column: 'the old side does not have a column', table: 'the old side does not have the table',
+};
+
+/** What waits: { all, rows, first, seconds }: the transactions, the rows that are not the same yet, and the first transaction that has one. */
+async function waits(ctx) {
+  const { old, fresh } = ctx;
+  const all = await slots.asBack(ctx, (client) => waitingUpTo(client, null, { name: BACK, tries: 40, most: 10000 }));
+  const named = new Map();
+  for (const t of all) for (const c of t.changes) named.set(c.table, (named.get(c.table) || new Set()).add(c.id));
+  const open = new Set();
+  for (const [table, ids] of named) for (const r of await sides.notSame({ old, fresh, tables: [table], ids: [...ids] })) open.add(`${table} ${r.id}`);
+  const first = all.find((t) => t.changes.some((c) => open.has(`${c.table} ${c.id}`)));
+  const { rows: [{ now }] } = await fresh.query('select extract(epoch from clock_timestamp()) * 1000 as now');
+  const rows = [...open].map((r) => { const [table, id] = r.split(' '); return { table, id }; });
+  return { all, rows, first, seconds: first ? Math.max(1, Math.floor((Number(now) - first.at) / 1000)) : 0 };
+}
+
+/** The change the feed stands at: { at, why }, with null where that is not known. What is tried on the old side is taken back. */
+async function standing({ old }, w) {
+  await mayWrite(old); // for temporary tables
+  const { whyNot } = require('./stuck');
+  // A row that was added, refused and taken away again is the same on both sides: so the others are tried too.
+  for (const at of [w.first, ...w.all.filter((t) => t !== w.first).slice(0, 50)].filter(Boolean)) {
+    const why = await whyNot(old, at);
+    // One that has arrived already is only in its own way.
+    if (why && !(why.sameId && why.inTheWay?.includes(why.id))) return { at, why };
+  }
+  return { at: w.first || null, why: null };
+}
+const reasonOf = (why) => `${KIND[why.kind] || 'Postgres refused it'}${why.column ? `, column ${why.column}` : ''}${why.rule ? `, rule ${why.rule}` : ''}`;
+
+/** { state, … }: none, marked, lost, stopped, arrived, or behind (with `refused` when it does not get on). */
+async function look(ctx) {
+  const { fresh, waitMs = 13000 } = ctx;
+  const noted = await notes.noted(fresh);
+  const first = { fresh: await slots.readNew(fresh), old: await ctx.way.state(ctx) };
+  const is = (state, more) => ({ state, held: Number(first.fresh.slot?.held || 0), keep: Number(first.fresh.keep), noted, ...more });
+  if (!noted.back_marked && !first.fresh.slot && !first.fresh.publication && !first.old) return is('none');
+  if (!noted.back_marked) return is('partly');
+  if (lost(first.fresh.slot)) return is('lost');
+  if (!first.old) return is(noted.back_started ? 'gone' : 'marked');
+  if (!first.old.on) return is('stopped');
+  const target = endOf(first.fresh);
+  for (const end = Date.now() + waitMs; ; await pause(300)) {
+    const slot = (await slots.readNew(fresh)).slot;
+    if (slot?.confirmed && lsnNumber(slot.confirmed) >= target) return is('arrived');
+    if (Date.now() > end) return is('behind', { refused: (await ctx.way.state(ctx))?.errors > first.old.errors, working: slot?.active });
+  }
+}
+
+async function status(ctx) {
+  const { old, out } = ctx;
+  const s = await look(ctx);
+  if (s.state === 'none') out('NO FEED. Neither side has anything of it.');
+  if (s.state === 'partly') out('PARTLY THERE. Something of a feed is left, and no point is marked. back.js mark begins again before the content load; back.js end --leave takes it away.');
+  if (s.state === 'marked') out(`MARKED on ${s.noted.back_marked.moment} (UTC), and not started. Nothing of the new side goes to the old one yet. Next: back.js start`);
+  if (s.state === 'lost') out('LOST. The new side no longer has the waiting changes, so the old side misses some for good. ANSWERS.md, 21');
+  if (s.state === 'gone') out('GONE. The feed was started, and the old side has no subscription any more. ANSWERS.md, 21');
+  if (s.state === 'arrived') out('ARRIVED. The old side has everything the new side had at this moment, but for what back.js held names.');
+  if (s.state === 'stopped') out('STOPPED. The subscription on the old side is switched off. To go on: back.js start');
+  if (s.state === 'behind') out(s.refused ? 'STOPPED AT A CHANGE. The old side refuses it, and tries again every few seconds.' : s.working ? 'BEHIND. Changes are on their way. Look again in a minute.' : 'NOT CONNECTED. The old server does not reach the new one, or is not let in. It goes on by itself when both are there.');
+  if (['marked', 'stopped', 'behind'].includes(s.state)) {
+    let w = null;
+    try { w = await waits(ctx); } catch (err) { if (!(err instanceof Say)) throw err; out(`What waits could not be read: ${err.message.replace(/copy\.js stop/, 'back.js status again')}`); }
+    if (w?.rows.length) out(`${w.rows.length} row(s) have not arrived, for ${w.seconds} second(s): ${listed(w.rows)}`);
+    else if (w) out('No row that waits is different on the old side.');
+    if (w && s.refused) {
+      const { at, why } = await standing(ctx, w);
+      out(why ? `Table: ${why.table}. Row: ${why.id}. Why: ${reasonOf(why)}.${why.inTheWay?.length ? ` In the way on the old side: ${why.table} ${why.inTheWay.join(', ')}.` : ''} To let the others go on: back.js skip` : `${at ? `It stands at the transaction ${at.lsn} of the new side. ` : ''}The reason is not known.`);
+      out('ANSWERS.md, 21');
+    }
+  }
+  const refused = s.state === 'none' ? [] : await sides.refusedRows(ctx.fresh);
+  if (refused.length) out(`${refused.length} row(s) were passed over and are not right on the old side yet: ${listed(refused)}. back.js held says why, back.js repair tries them again`);
+  if (!['none', 'arrived', 'lost'].includes(s.state) || s.held > MUCH) out(`The new side holds ${size(s.held)} of changes for the old one${s.keep > 0 ? `, of ${size(s.keep)} it may` : ', and has no limit for it'}.${s.held > MUCH ? ' ACT NOW: its own disk fills up. ANSWERS.md, 21' : ''}`);
+  return s.state === 'arrived' && !refused.length && s.held <= MUCH ? 0 : 1;
+}
+
+async function stop(ctx) {
+  const { old, fresh, out } = ctx;
+  const there = await ctx.way.state(ctx);
+  if (!there) throw new Say('there is no feed to stop');
+  if (there.on) {
+    await mayWrite(old);
+    await ctx.way.hold(ctx);
+    if (!(await slots.quiet(fresh))) throw new Say('the feed was switched off, but the new side still shows it at work after 40 seconds. Look with back.js status');
+  }
+  out(`${there.on ? 'Stopped.' : 'It was stopped already. Nothing was changed.'} The new side keeps every change until back.js start: do not forget it, its disk fills up.`);
+  return 0;
+}
+
+/** Passes over the one transaction the old side refuses, and brings each of its rows by itself. */
+async function skip(ctx) {
+  const { old, fresh, argv, out } = ctx;
+  const s = await look(ctx);
+  if (s.state !== 'behind' || !s.refused) throw new Say('the feed has not stopped at a change, so there is nothing to skip. Look with back.js status');
+  const { at, why } = await standing(ctx, await waits(ctx));
+  if (!why) throw new Say('it is not known why the old side refuses it, so nothing is skipped. ANSWERS.md, 21');
+  const rows = [...new Map(at.changes.map((c) => [`${c.table} ${c.id}`, { table: c.table, id: c.id }])).values()];
+  out(`The old side refuses one row, and with it this whole transaction (${at.lsn}), ${rows.length} row(s): ${listed(rows)}`);
+  out(`The refused one: ${why.table} ${why.id}: ${reasonOf(why)}`);
+  if (!argv.includes(`--yes=${at.lsn}`)) {
+    out('Nothing was changed. To pass over it and bring its other rows one by one, with your own initials for AB:');
+    out(`  back.js skip --yes=${at.lsn} --by=AB`);
+    return 1;
+  }
+  const by = require('./repair').whoOf(argv);
+  // Noted first: a note too many is found out by repair, a missing one by nobody.
+  await sides.noteRefused(fresh, rows.map((r) => ({ ...r, reason: r.table === why.table && r.id === why.id ? reasonOf(why) : `it was in one transaction with ${why.table} ${why.id}` })), by);
+  await mayWrite(old);
+  await ctx.way.pass(ctx, at.lsn);
+  for (const end = Date.now() + 40000; ; await pause(500)) {
+    const { slot } = await slots.readNew(fresh);
+    if (slot?.confirmed && lsnNumber(slot.confirmed) >= lsnNumber(at.end)) break;
+    if (Date.now() > end) throw new Say('it is noted down, but the feed has not passed it after 40 seconds. Look with back.js status');
+  }
+  out('Passed over. The others go on.');
+  return repair(ctx);
+}
+
+async function repair(ctx) {
+  const { old, fresh, out } = ctx;
+  const noted = await sides.refusedRows(fresh);
+  if (!noted.length) { out('No row that was passed over is waiting.'); return 0; }
+  // Else a change that is still on its way could clash with what is written here, or undo it.
+  if ((await look(ctx)).state !== 'arrived') throw new Say(`other changes are still on their way, so the ${noted.length} row(s) passed over were not tried. When back.js status says ARRIVED: back.js repair`);
+  await mayWrite(old);
+  let left = noted;
+  // A row can wait for another of the same list, so again as long as one of them got through.
+  for (let before = Infinity; left.length && left.length < before;) {
+    before = left.length;
+    const still = [];
+    for (const r of left) {
+      try {
+        const did = await sides.bring(ctx, r.table, r.id);
+        await sides.forgetRefused(fresh, r);
+        out(`${r.table} ${r.id}: ${did}`);
+      } catch (err) {
+        if (!/^(22|23|54)/.test(err.code || '')) throw err;
+        still.push({ ...r, reason: safeError(err) });
+      }
+    }
+    left = still;
+  }
+  for (const r of left) out(`NOT brought: ${r.table} ${r.id}: ${r.reason}`);
+  out(left.length ? `${left.length} row(s) are still not right on the old side. They stay noted, and everything else goes on.` : 'Every row that was passed over is as on the new side now.');
+  return left.length ? 1 : 0;
+}
+
+async function heldBack({ old, fresh, out }) {
+  const h = await sides.held({ old, fresh });
+  for (const u of h.users) out(`HELD BACK  users ${u.id}: the old system does not know the role ${u.role}`);
+  for (const r of h.refused) out(`REFUSED    ${r.table} ${r.id}: ${r.reason}. back.js repair tries it again`);
+  for (const p of h.passwords) out(`PASSWORD   ${p.table} ${p.id}: changed or closed here, and not sent; ${p.how}`);
+  for (const t of h.tables) out(`ONLY HERE  ${t.table}: ${t.rows} row(s). The old system has no such table`);
+  for (const c of h.columns) out(`ONLY HERE  ${c.column}: in ${c.rows} row(s). The old system has no such column`);
+  out(`${h.users.length} account(s) held back, ${h.refused.length} refused row(s), ${h.passwords.length} password(s) not sent, ${h.tables.length} table(s) and ${h.columns.length} column(s) the old system cannot show. All of it stays in the new database.`);
+  return 0;
+}
+
+/** Story 2.2's comparison with the new side leading. It writes no note: the clean days are the first copy's. */
+async function compare({ old, fresh, out, passMs }) {
+  const { lookAtBoth, answerOf, linesOf, lastLine, EXIT } = require('./report');
+  const way = () => wayOf({ from: fresh, to: old, leads: 'new', name: BACK, passMs, waits: async () => ({ unknown: 'look with back.js status' }) });
+  let r;
+  try { r = await lookAtBoth({ old, fresh, way }); } catch (err) { out(`could not compare: ${require('./look').why(err)}`); return 2; }
+  const users = new Set((await sides.heldUsers(fresh)).map((u) => u.id));
+  const [all, skipped] = [r.differences, []];
+  const differences = all.map((found) => rules.meant({ found, users })).filter(Boolean);
+  r = { ...r, differences, skipped };
+  linesOf(r).filter((l) => !/^The old side was read/.test(l)).forEach((l) => out(l));
+  out(`Not counted, because they are held back: ${all.length - differences.length} row(s). back.js held names them.`);
+  const answer = answerOf(r);
+  out(answer === 'differ' ? `differ: ${differences.length} row(s), and none of them is only on its way. ANSWERS.md, 21` : lastLine(r, answer, null));
+  return EXIT[answer];
+}
+
+async function putBack(ctx) {
+  const { old, fresh, out } = ctx;
+  const opened = await notes.opening(fresh);
+  if (!opened && !(await sides.hasKept(fresh))) throw new Say('nothing is kept: back.js mark did not run here');
+  if (await ctx.way.state(ctx)) throw new Say('the feed is still there and could bring the load\'s values again. First: back.js end, or before the opening back.js end --leave');
+  const writes = await takesWrites(old);
+  if (writes) throw new Say(`${writes.replace(/, so a booking.*$/, '')}, and what staff changed there since would be undone. This belongs before the old system starts again`);
+  await mayWrite(old);
+  // At the mark is long ago once the site was open: then only the load's own values go back.
+  const done = await (opened ? sides.putBackLoad : sides.putBack)({ old, fresh });
+  const n = done.changed + done.added + done.removed;
+  out(n ? `Put back on the old side: ${done.changed} row(s) changed, ${done.added} added again, ${done.removed} taken out.` : 'The old side has the earlier values already. Nothing was changed.');
+  if (done.stay.length) { out(`NOT put back, for staff to look at: ${done.stay.join(', ')}`); return 1; }
+  return 0;
+}
+
+/** The feed may only end when nothing is left behind, or a person said that it may. */
+async function nothingLeft(ctx) {
+  const { fresh, argv, out } = ctx;
+  if (argv.includes('--leave')) {
+    const { slot } = await slots.readNew(fresh);
+    if (lost(slot)) { out('Which rows the old side does not have cannot be read from the feed any more.'); return; }
+    const missing = await sides.notSame(ctx);
+    out(missing.length ? `LEFT BEHIND: ${missing.length} row(s) are not the same on the old side: ${listed(missing)}` : 'Both sides are the same in everything the feed sends.');
+    return;
+  }
+  const s = await look(ctx);
+  if (s.state === 'none') return;
+  if (s.state !== 'arrived') throw new Say('not everything has arrived on the old side. Nothing was removed. Look with back.js status. Only if it may be left behind: back.js end --leave');
+  const { off } = await gate(fresh);
+  if (off.length) throw new Say(`${off.length} table(s) of the new side still take writes, and what comes next would be missing on the old side. Nothing was removed. First: copy.js close. Only when Koott will never go back: back.js end --leave`);
+  const missing = await sides.notSame(ctx);
+  if (missing.length) throw new Say(`everything has arrived, and ${missing.length} row(s) are still not the same: ${listed(missing)}. Nothing was removed. ANSWERS.md, 21`);
+}
+
+/**
+ * Both sides were just found to be the same, so what the first copy's slot holds up to then is on the new side.
+ * It is passed over, so that copy.js resume does not bring a row `skip` wrote by hand as it was then.
+ */
+async function seen(old, now) {
+  await old.query("select pg_replication_slot_advance(slot_name, $2::pg_lsn) from pg_replication_slots where slot_name = $1 and not active and wal_status <> 'lost' and confirmed_flush_lsn < $2::pg_lsn", [NAME, now]);
+}
+
+async function end(ctx) {
+  const { old, fresh, out } = ctx;
+  if (old) {
+    const { rows: [{ now }] } = await old.query('select pg_current_wal_lsn()::text as now');
+    await nothingLeft(ctx);
+    await mayWrite(old);
+    await ctx.way.remove(ctx);
+    if (!ctx.argv.includes('--leave')) await seen(old, now);
+  } else out('The old side was not looked at. When it can be reached again: back.js end --leave takes the subscription away there too.');
+  await slots.unpublish(ctx);
+  // The earlier values are for a way back before the opening. After it nobody may write them.
+  const opened = await notes.opening(fresh);
+  await inOne(fresh, async () => {
+    await sides.unguard(fresh);
+    if (opened) await sides.dropKept(fresh);
+    await sides.forgetRefused(fresh);
+    if (opened) await notes.note(fresh, RETURNED);
+    await notes.forget(fresh, ...NOTES);
+  });
+  const left = [old && await ctx.way.state(ctx) && ctx.way.called, ...await slots.readNew(fresh).then((s) => [s.slot && 'the slot', s.publication && 'the publication'])].filter(Boolean);
+  if (left.length) throw new Say(`NOT removed: ${left.join(', ')}`);
+  out(`Removed, and looked at again: ${old ? 'the old side has nothing of the feed, and ' : ''}the new side has no slot and no publication of it, and refuses nothing for it any more.${!opened && await sides.hasKept(fresh) ? ' The kept values stay for back.js put-back, until the next mark.' : ''}`);
+  if (opened) out('The site was opened here, so this database is kept as it is: copy.js start, resume and again refuse from now on. Next, when the old system leads again: copy.js remove, before it takes its first booking. ANSWERS.md, 18');
+  return 0;
+}
+
+const NAMED = new RegExp(`(?<![\\w/.])(back|copy)\\.js (?=${Object.keys(COMMANDS).join('|')}|[a-z])`, 'g');
+/** Every command a line names, whole, so that it runs when it is pasted in the koott-b folder. */
+const pasted = (line) => String(line).replace(NAMED, 'node scripts/database-copy/$1.js ');
+
+async function run({ argv, env, out: print, Client, waitMs }) {
+  const [name, ...rest] = argv;
+  const out = (line) => print(pasted(line));
+  const command = Object.hasOwn(COMMANDS, name || '') ? COMMANDS[name] : null;
+  if (!command) { out(`Say what to do: ${Object.keys(COMMANDS).join(', ')}. See the top of scripts/database-copy/back.js`); return 2; }
+  const wrong = rest.find((a) => a !== '--allow-production' && !command.flags?.test(a));
+  if (wrong) { out(`unknown argument ${wrong}`); return 2; }
+  const newSideOnly = rest.includes('--new-side-only');
+  const needs = command.needs.filter((n) => !newSideOnly || n !== 'OLD_DATABASE_URL');
+  const way = transportFor(env, needs);
+  if (!way && !command.anywhere) { out('Refusing: a database is not on this machine, or KOOTT_ENV does not say local. The return feed is for databases on this Mac only so far: the hosted new database lets nobody in from outside. Nothing was changed. ANSWERS.md, 21'); return 2; }
+  const refused = problems({ env, allowProduction: rest.includes('--allow-production'), needs });
+  if (refused.length) { refused.forEach((reason) => out(`Refusing: ${reason}`)); return 2; }
+  const ctx = { env, way, argv: rest, out, Client, waitMs, old: null, fresh: null };
+  try {
+    for (const [side, setting, called] of [['old', 'OLD_DATABASE_URL', 'Old'], ['fresh', 'DATABASE_URL', 'New']].filter(([, s]) => needs.includes(s))) {
+      out(`${called} side: ${describeTarget(env[setting])}`);
+      try { ctx[side] = await connect(env[setting], { Client }); } catch (err) { out(`${name} could not run: ${safeError(err)}`); return 2; }
+    }
+    return await command.run(ctx);
+  } catch (err) {
+    out(`${name} did not finish: ${safeError(err)}`);
+    return name === 'status' && !(err instanceof Say) ? 2 : 1;
+  } finally {
+    await Promise.all([ctx.old, ctx.fresh].map((c) => c && leave(c)));
+  }
+}
+
+module.exports = { run, pasted, COMMANDS };
+
+if (require.main === module) {
+  require('dotenv').config({ path: path.join(__dirname, '..', '..', '.env'), quiet: true });
+  run({ argv: process.argv.slice(2), env: process.env, out: (line) => console.log(line) }).then((code) => process.exit(code));
+}

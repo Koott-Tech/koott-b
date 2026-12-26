@@ -80,6 +80,9 @@ const LEFT_OUT = {
     'scripts/env-example.js', 'scripts/image-check/', 'scripts/staff-list/', 'scripts/beta/settings.js', 'scripts/beta/mark.js',
   ],
   'proofs with containers and made-up rows': ['scripts/finance-check/'],
+  'the return feed in the form for databases on this Mac only; the hosted sender (10.1) moves them into the image (2.3)': [
+    ...['back.js', 'backFeed.js', 'backRights.js', 'backRules.js', 'backSides.js', 'backSlot.js', 'backWay.js'].map((f) => `scripts/database-copy/${f}`),
+  ],
   'SQL for the database\'s own window, read only': ['scripts/google-accounts-count.sql', 'scripts/known-passwords/'],
   'fills the beta, in an image of its own (FILL_IMAGE)': FILL_IMAGE.filter((f) => f.startsWith('scripts/')),
   'made-up or first rows for a local or demo database': [

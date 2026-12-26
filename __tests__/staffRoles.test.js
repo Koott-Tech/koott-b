@@ -206,6 +206,24 @@ describe('PATCH /superadmin/staff/:id/role', () => {
     expect(r.body.code).toBe('CHANGED_MEANWHILE');
     expect(mockLogAction).not.toHaveBeenCalled();
   });
+
+  it('answers 409 ROLE_KEPT once, in plain words, when the database keeps the role for the way back', async () => {
+    respond.users = (rec) => (isUpdate(rec) ? { error: { code: 'KB023', message: 'internal words' } } : { data: user(2, 'finance') });
+    const r = await patch(id(2), { role: 'hr' });
+    expect([r.statusCode, r.body.code]).toEqual([409, 'ROLE_KEPT']);
+    expect(r.body.message).toMatch(/keeps its role for now/);
+    expect(JSON.stringify(r.body)).not.toMatch(/internal words|KB023/);
+    expect(mockLogAction).not.toHaveBeenCalled();
+    expect(mockCacheDelete).not.toHaveBeenCalled();
+  });
+
+  it('any other failure of the same update stays a 500', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    respond.users = (rec) => (isUpdate(rec) ? { error: { code: 'XX000', message: 'boom' } } : { data: user(2, 'finance') });
+    const r = await patch(id(2), { role: 'hr' });
+    expect(r.statusCode).toBe(500);
+    console.error.mockRestore();
+  });
 });
 
 describe('GET /superadmin/roles', () => {

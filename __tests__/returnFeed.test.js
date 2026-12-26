@@ -1,0 +1,286 @@
+/**
+ * The return feed (story 2.3, part B): what can be seen without a database. Everything a real Postgres must
+ * show is in deploy/local-aws/proveBack.js.
+ */
+const rules = require('../scripts/database-copy/backRules');
+const back = require('../scripts/database-copy/back');
+const copy = require('../scripts/database-copy/copy');
+const backRights = require('../scripts/database-copy/backRights');
+const { open, wayBack } = require('../scripts/database-copy/writes');
+const { takesWrites } = require('../scripts/database-copy/waiting');
+const { transportFor } = require('../scripts/database-copy/backWay');
+const { hosted, TABLES, PRODUCTION_COLUMNS } = require('../scripts/database-copy/sides');
+const { loadProduction } = require('../scripts/production-upgrade/structure');
+const { readTransactions, lsnNumber } = require('../scripts/database-copy/changes');
+const { ROLE_KEPT } = require('../utils/staffRoles');
+const { SHARED } = require('../scripts/wix-backup/new-load');
+
+const { goes, between, meant, SENT, NOT_SENT, ROLES } = rules;
+const ID = '3316dedc-26a1-576e-8f34-9dfde4df58c6';
+/** A whole row of the new side, as text, with everything it has there. */
+const whole = (table, values = {}) => ({ ...Object.fromEntries(PRODUCTION_COLUMNS[table].map((c) => [c, null])), id: ID, only_here: 'x', ...values });
+const user = (role, more = {}) => whole('users', { role, password_hash: 'secret', ...more });
+
+describe('what one change becomes on the old side', () => {
+  it('a new row goes with every column the old side has, and none it does not have', () => {
+    const got = goes({ does: 'added', table: 'payments', id: ID, row: whole('payments', { razorpay_payment_id: 'pay_1' }) });
+    expect(got).toMatchObject({ does: 'add', key: ID });
+    expect(Object.keys(got.values).sort()).toEqual([...PRODUCTION_COLUMNS.payments].sort());
+  });
+
+  it('amounts, days and times go as the text the database wrote, to the last digit', () => {
+    const values = { price: '12345678901234.123456789', scheduled_date: '2026-12-26', scheduled_time: '10:30:00', created_at: '2026-12-26 01:00:00.123456+00' };
+    expect(goes({ does: 'changed', table: 'sessions', id: ID, row: { id: ID, ...values } }).values).toEqual({ id: ID, ...values });
+    for (const read of [1499.995, new Date(0), 5n, undefined]) {
+      expect(() => goes({ does: 'changed', table: 'sessions', id: ID, row: { id: ID, price: read } })).toThrow('sessions.price must be read as text');
+    }
+  });
+
+  it('no password is ever among the values, of a new row or a changed one', () => {
+    for (const does of ['added', 'changed']) {
+      expect(Object.keys(goes({ does, table: 'users', id: ID, row: user('client') }).values)).not.toContain('password_hash');
+      const therapist = goes({ does, table: 'psychologists', id: ID, row: whole('psychologists', { password_hash: 'a', private_note_password_hash: 'b' }) });
+      expect(Object.keys(therapist.values).filter((c) => /password/.test(c))).toEqual([]);
+    }
+    const all = TABLES.flatMap((t) => SENT[t].map((c) => `${t}.${c}`));
+    expect(all.filter((c) => /password/i.test(c))).toEqual([]);
+    expect(Object.entries(NOT_SENT).every(([t, cs]) => cs.every((c) => PRODUCTION_COLUMNS[t].includes(c)))).toBe(true);
+  });
+
+  const change = (from, to) => goes({ does: 'changed', table: 'users', id: ID, row: user(to), before: { id: ID, role: from } });
+  it('an account with a role the old system does not know is held back, with the reason', () => {
+    for (const role of ['operations', 'hr', 'marketing', 'staff', null]) {
+      for (const does of ['added', 'changed', 'deleted']) expect(goes({ does, table: 'users', id: ID, row: user(role) })).toEqual({ does: 'nothing', why: `the old system does not know the role ${role}` });
+    }
+    expect(change('operations', 'hr').does).toBe('nothing');
+  });
+  it('one that gets a known role is a new account there, whole; the old account of one that loses it is never taken away', () => {
+    expect(change('hr', 'finance')).toMatchObject({ does: 'add', key: ID });
+    expect(() => goes({ does: 'changed', table: 'users', id: ID, row: { id: ID, role: 'finance' }, before: { id: ID, role: 'hr' } })).toThrow('must be whole');
+    expect(change('admin', 'marketing').does).toBe('nothing');
+    expect(change('client', 'admin').does).toBe('change');
+    expect(goes({ does: 'deleted', table: 'users', id: ID, row: { id: ID, role: 'client' } })).toEqual({ does: 'delete', key: ID });
+  });
+
+  it('a time of day has its seconds, as the old code looks for it before a client books', () => {
+    expect(rules.asOld('sessions', 'scheduled_time', '10:30:00')).toBe('10:30:00');
+    expect(rules.asOld('sessions', 'scheduled_time', '10:30')).toBe('10:30:00');
+    expect(rules.asOld('sessions', 'scheduled_time', null)).toBeNull();
+    expect(rules.asOld('sessions', 'status', '10:30')).toBe('10:30');
+    expect(goes({ does: 'changed', table: 'assessment_sessions', id: ID, row: { id: ID, scheduled_time: '09:05' } }).values.scheduled_time).toBe('09:05:00');
+  });
+
+  it('the Razorpay number stands where the old side has it, and a number of staff\'s own stays', () => {
+    const number = (row, before) => goes({ does: 'changed', table: 'payments', id: ID, row: { id: ID, ...row }, before }).values.provider_payment_id;
+    expect(number({ razorpay_payment_id: 'pay_1', provider_payment_id: null })).toBe('pay_1');
+    expect(number({ razorpay_payment_id: 'pay_1', provider_payment_id: ' ' })).toBe('pay_1');
+    expect(number({ razorpay_payment_id: 'pay_1', provider_payment_id: 'UPI-7' })).toBe('UPI-7');
+    expect(number({ razorpay_payment_id: 'pay_2', provider_payment_id: 'pay_1' }, { razorpay_payment_id: 'pay_1' })).toBe('pay_2');
+    expect(number({ razorpay_payment_id: 'by hand', provider_payment_id: null })).toBeNull();
+    // From the slot the new side's own column does not come: its trigger has written the number already.
+    expect(number({ provider_payment_id: 'pay_1' })).toBe('pay_1');
+  });
+
+  it('what came from the old side is not sent back to it, nor a table it does not have', () => {
+    expect(goes({ does: 'changed', table: 'sessions', id: ID, row: { id: ID }, fromOld: true }).does).toBe('nothing');
+    expect(goes({ does: 'added', table: 'coupons', id: ID, row: {} })).toEqual({ does: 'nothing', why: 'the old system has no such table' });
+  });
+
+  it('a row whose id changed is found by the earlier one, and a table emptied in one go stops the sender', () => {
+    expect(goes({ does: 'changed', table: 'clients', id: 'new', was: 'old', row: { id: 'new' } })).toEqual({ does: 'change', key: 'old', values: { id: 'new' } });
+    expect(() => goes({ does: 'emptied', table: 'sessions', id: '*' })).toThrow('emptied in one go');
+  });
+});
+
+describe('the two structures, before the start', () => {
+  const copy = () => JSON.parse(JSON.stringify(loadProduction()));
+  const changed = (table, from, to) => { const s = copy(); const t = s.tables.find((x) => x.name === table); const i = t.columns.indexOf(from); if (i < 0) throw new Error(`no ${from}`); if (to) t.columns[i] = to; else t.columns.splice(i, 1); return s; };
+
+  it('production against itself has nothing that could stop the feed', () => {
+    expect(between(copy(), copy())).toEqual([]);
+  });
+  it('an amount of another type, and a value only the old side requires, are named', () => {
+    expect(between(copy(), changed('payments', 'amount numeric', 'amount numeric(10,2)'))).toEqual([expect.stringMatching(/^type payments\.amount: numeric on the old side/)]);
+    expect(between(changed('payments', 'amount numeric', 'amount numeric not null'), copy())).toEqual([expect.stringMatching(/^required payments\.amount/)]);
+  });
+  it('a password the old side requires, or a column it lacks, is named', () => {
+    const has = loadProduction().tables.find((t) => t.name === 'users').columns.find((c) => c.startsWith('password_hash'));
+    expect(between(changed('users', has, 'password_hash text not null'), copy())).toEqual(['the old side requires users.password_hash, and passwords are not sent']);
+    expect(between(changed('clients', loadProduction().tables.find((t) => t.name === 'clients').columns.find((c) => c.startsWith('sex')), null), copy())).toContain('the old side has no column clients.sex');
+  });
+  it('the time columns may be a time here and text there, and no other column may', () => {
+    expect(between(copy(), changed('sessions', 'scheduled_time text', 'scheduled_time time without time zone'))).toEqual([]);
+    expect(between(copy(), changed('sessions', 'status text', 'status time without time zone')).length).toBe(1);
+  });
+  it('the roles sent are exactly those of the old side\'s own rule', () => {
+    const s = copy();
+    const rule = JSON.stringify(s.constraints).includes("'event_organizer'");
+    expect(rule).toBe(true);
+    const less = JSON.parse(JSON.stringify(s).replaceAll("'event_organizer'", "'organizer'"));
+    expect(between(less, copy())).toContain('the roles the old side allows are not the six this feed sends');
+  });
+});
+
+describe('the rest of the rules', () => {
+  it('a difference counts, unless it is a password or an account held back', () => {
+    const users = new Set(['held']);
+    expect(meant({ found: { table: 'users', id: 'held', only: 'new', columns: [] }, users })).toBeNull();
+    expect(meant({ found: { table: 'users', id: 'a', only: null, columns: ['password_hash'] }, users })).toBeNull();
+    expect(meant({ found: { table: 'users', id: 'a', only: null, columns: ['email', 'password_hash'] }, users }).columns).toEqual(['email']);
+    expect(meant({ found: { table: 'users', id: 'b', only: 'new', columns: [] }, users })).not.toBeNull();
+    expect(meant({ found: { table: 'clients', id: 'held', only: 'new', columns: [] }, users })).not.toBeNull();
+  });
+  it('the database and koott-b use one code for a role that is kept, and the kept tables are the load\'s', () => {
+    expect(rules.ROLE_REFUSED).toBe(ROLE_KEPT);
+    expect(rules.GUARD.join('\n')).toContain(`errcode = '${ROLE_KEPT}'`);
+    expect([...rules.KEPT]).toEqual([...SHARED]);
+  });
+  it('everything the guard makes is taken away again', () => {
+    const [made, gone] = [rules.GUARD.join('\n'), rules.UNGUARD.join('\n')];
+    for (const [, kind, name] of made.matchAll(/create (?:or replace )?(function|trigger|unique index if not exists) (\S+?)(?:\(|\s)/g)) expect(gone).toContain(`drop ${kind.split(' ').find((w) => ['function', 'trigger', 'index'].includes(w))} if exists ${kind.includes('index') ? 'public.' : ''}${name}`);
+    expect(gone.match(/koott_back_whole on/g)).toHaveLength(TABLES.length);
+  });
+  it('no rule reaches for a connection: another sender can use them as they are', () => {
+    const source = require('fs').readFileSync(require.resolve('../scripts/database-copy/backRules'), 'utf8');
+    expect(source).not.toMatch(/\basync\b|\bawait\b|\.query\(|subscription|publication|slot\b/);
+  });
+});
+
+describe('where it may run', () => {
+  const HERE = { KOOTT_ENV: 'local', LOCAL_SERVICE_HOSTS: 'new-link', OLD_DATABASE_URL: 'postgresql://a:made-up@127.0.0.1:5501/old', DATABASE_URL: 'postgresql://a:made-up@localhost:5502/koott', BACK_LOGIN_URL: 'postgresql://koott_back:made-up-made-up-1@new-link:5432/koott' };
+  const NAMES = ['OLD_DATABASE_URL', 'DATABASE_URL', 'BACK_LOGIN_URL'];
+  const AWS = 'postgresql://a:made-up@koott.abc.ap-south-1.rds.amazonaws.com:5432/koott?sslmode=require';
+
+  it('hosted is what is not on this machine, and everything once KOOTT_ENV says something else', () => {
+    expect(hosted(HERE, NAMES)).toEqual([]);
+    expect(hosted({ ...HERE, DATABASE_URL: AWS }, NAMES)).toEqual(['DATABASE_URL']);
+    expect(hosted({ ...HERE, LOCAL_SERVICE_HOSTS: '' }, NAMES)).toEqual(['BACK_LOGIN_URL']);
+    for (const KOOTT_ENV of ['staging', 'production', 'demo']) expect(hosted({ ...HERE, KOOTT_ENV }, NAMES)).toEqual(NAMES); // 127.0.0.1 may be a tunnel
+  });
+
+  it('the transport is chosen in one place, and has every answer back.js asks for', () => {
+    const way = transportFor(HERE, NAMES);
+    expect(Object.keys(way).sort()).toEqual(['begin', 'called', 'goOn', 'hold', 'needs', 'pass', 'remove', 'state']);
+    expect(transportFor({ ...HERE, DATABASE_URL: AWS }, NAMES)).toBeNull();
+    const source = require('fs').readFileSync(require.resolve('../scripts/database-copy/back'), 'utf8');
+    expect(source.match(/ctx\.way\.\w+/g).every((w) => w.slice(8) in way)).toBe(true);
+    expect(source).not.toMatch(/require\('\.\/backFeed'\)|alter subscription|pg_subscription/);
+  });
+
+  const never = class { constructor() { throw new Error('it connected'); } };
+  const feedCommands = Object.keys(back.COMMANDS).filter((c) => c !== 'held');
+  it.each(feedCommands)('%s refuses a hosted database before anything connects, also with --allow-production', async (name) => {
+    for (const env of [{ ...HERE, DATABASE_URL: AWS }, { ...HERE, OLD_DATABASE_URL: 'postgresql://postgres:made-up@db.made-up.supabase.co:5432/postgres?sslmode=require' }, { ...HERE, KOOTT_ENV: 'production' }]) {
+      const lines = [];
+      expect(await back.run({ argv: [name, '--allow-production'], env, out: (l) => lines.push(l), Client: never })).toBe(2);
+      expect(lines.join('\n')).toMatch(/^Refusing: .*for databases on this Mac only/);
+      expect(lines.join('\n')).not.toMatch(/made-up/);
+    }
+  });
+  it('only held, which reads and does not use the feed, is not refused for that', () => {
+    expect(Object.entries(back.COMMANDS).filter(([, c]) => c.anywhere).map(([n]) => n)).toEqual(['held']);
+  });
+  it('nor is the feed\'s login made on a hosted server', async () => {
+    const lines = [];
+    expect(await backRights.run({ argv: ['--allow-production'], env: { ...HERE, ADMIN_DATABASE_URL: AWS }, out: (l) => lines.push(l), Client: never })).toBe(2);
+    expect(lines.join('\n')).toMatch(/on this Mac only/);
+  });
+});
+
+describe('the opening', () => {
+  const oldSide = (still, closed = true) => ({ query: async () => ({ rows: [{ closed, still }] }) });
+  it('the feed\'s own login may write on the closed old side, and every other one is named', async () => {
+    expect(await takesWrites(oldSide([]))).toBeNull();
+    expect(await takesWrites(oldSide(['koott_back']))).toBeNull();
+    expect(await takesWrites(oldSide(['koott_back', 'made_up_shop', 'supabase_storage_admin']))).toContain('the login(s) made_up_shop, supabase_storage_admin,');
+    expect(await takesWrites(oldSide(['koott_back_2']))).toContain('koott_back_2');
+    expect(await takesWrites(oldSide(['koott_back'], false))).toContain('still takes writes');
+  });
+
+  const freshSide = (notes, active) => ({ query: async (sql) => {
+    if (/to_regclass/.test(sql)) return { rows: [{ yes: true }] };
+    if (/from production_upgrade\.copy_notes/.test(sql)) return { rows: notes.map((what) => ({ what, at: new Date(0), moment: '', details: {} })) };
+    if (/pg_replication_slots/.test(sql)) return { rows: active === null ? [] : [{ active }] };
+    throw new Error(sql);
+  } });
+  it('knows whether the way back is ready', async () => {
+    expect(await wayBack(freshSide(['stopped'], null), 0)).toBe('none');
+    expect(await wayBack(freshSide(['back_marked'], null), 0)).toBe('waiting');
+    expect(await wayBack(freshSide(['back_marked', 'back_started'], false), 0)).toBe('waiting');
+    expect(await wayBack(freshSide(['back_marked', 'back_started'], true), 0)).toBe('running');
+  });
+  it('open asks for it', () => {
+    expect(open.toString()).toMatch(/wayBack\(fresh/); // what follows from it: proveBack.js, on real servers
+  });
+});
+
+describe('after a real return', () => {
+  const HERE = { KOOTT_ENV: 'local', OLD_DATABASE_URL: 'postgresql://a:made-up@127.0.0.1:5501/old', DATABASE_URL: 'postgresql://a:made-up@localhost:5502/koott', COPY_LOGIN_URL: 'postgresql://koott_copy:made-up-made-up-1@127.0.0.1:5501/old' };
+  /** A new side with these notes. Any statement that is no question fails. */
+  const client = (what, asked = []) => class {
+    on() {} async connect() {} async end() {}
+    async query(sql) {
+      const text = sql.text || sql;
+      asked.push(text);
+      if (/from production_upgrade\.copy_notes/.test(text)) return { rows: what.map((w) => ({ what: w, at: new Date(0), moment: '2027-01-10 20:00:00+00', details: {} })) };
+      if (/to_regclass/.test(text)) return { rows: [{ yes: /copy_notes|\$1/.test(text) }] };
+      if (/^\s*(set|show|select)\b/i.test(text)) return { rows: [{}], rowCount: 0 };
+      throw new Error(`it wrote: ${text}`);
+    }
+  };
+  it.each(['start', 'resume', 'again'].flatMap((c) => [[c, []], [c, ['--old-system-leads-again', '--yes']]]))('copy.js %s %j refuses for good, and says what to do instead', async (name, flags) => {
+    const [lines, asked] = [[], []];
+    expect(await copy.run({ argv: [name, ...flags], env: HERE, out: (l) => lines.push(l), Client: client(['returned'], asked) })).toBe(1);
+    expect(lines.at(-1)).toMatch(/kept as it is: neither emptied nor filled again.*a freshly made database, set as DATABASE_URL, and node scripts\/database-copy\/copy\.js start there/);
+    expect(asked.join()).not.toMatch(/subscription|truncate/i);
+  });
+  it('without that note they do not say so', async () => {
+    const lines = [];
+    await copy.run({ argv: ['resume'], env: HERE, out: (l) => lines.push(l), Client: client([]) }).catch(() => {});
+    expect(lines.join()).not.toMatch(/kept as it is/);
+  });
+});
+
+it('before the opening the first copy does not go on over the content load, and does after its undo', async () => {
+  const { resume } = require('../scripts/database-copy/start');
+  const fresh = (loaded, opened) => ({ query: async (sql) => {
+    if (/pg_publication/.test(sql)) return { rows: [], rowCount: 0 };
+    if (/to_regclass\('public\.old_system_handover'\)/.test(sql)) return { rows: [{ yes: opened }] };
+    if (/to_regclass\('content_load/.test(sql)) return { rows: [{ there: true }] };
+    if (/from content_load\.kept/.test(sql)) return { rows: loaded.map((t) => ({ t })) };
+    if (/old_system_handover/.test(sql)) return { rows: [{ moment: 'x' }] };
+    throw new Error('it went on');
+  } });
+  await expect(resume({ fresh: fresh(['event_pages'], false) })).rejects.toThrow(/content load still stands in event_pages.*new-load\.js undo.*freshly made/);
+  await expect(resume({ fresh: fresh([], false) })).rejects.toThrow('it went on');
+  await expect(resume({ fresh: fresh(['event_pages'], true) })).rejects.toThrow('it went on');
+});
+
+describe('a change of the new side, read from its slot', () => {
+  const n = (size, value) => { const b = Buffer.alloc(size); if (size === 8) b.writeBigUInt64BE(BigInt(value)); else b.writeUIntBE(value, 0, size); return b; };
+  const text = (s) => Buffer.from(`${s}\0`);
+  const tuple = (...values) => Buffer.concat([n(2, values.length), ...values.map((v) => (v === null ? Buffer.from('n') : Buffer.concat([Buffer.from('t'), n(4, Buffer.byteLength(v)), Buffer.from(v)])))]);
+  it('a user is known by the id alone, although the role is part of what is sent', () => {
+    const [t] = readTransactions([
+      Buffer.concat([Buffer.from('B'), n(8, lsnNumber('0/10')), n(8, 0), n(4, 7)]),
+      Buffer.concat([Buffer.from('R'), n(4, 9), text('public'), text('users'), Buffer.from('i'), n(2, 2), n(1, 1), text('id'), n(4, 25), n(4, 0xffffffff), n(1, 1), text('role'), n(4, 25), n(4, 0xffffffff)]),
+      Buffer.concat([Buffer.from('U'), n(4, 9), Buffer.from('K'), tuple(ID, 'client'), Buffer.from('N'), tuple(ID, 'admin')]),
+      Buffer.concat([Buffer.from('C'), n(1, 0), n(8, lsnNumber('0/10')), n(8, lsnNumber('0/20')), n(8, 0)]),
+    ]);
+    expect(t.changes.map((c) => [c.does, c.table, c.id, c.was])).toEqual([['changed', 'users', ID, undefined]]);
+  });
+});
+
+describe('back.js', () => {
+  it('says what to do, refuses an unknown word, and names whole commands', async () => {
+    const lines = [];
+    expect(await back.run({ argv: [], env: {}, out: (l) => lines.push(l) })).toBe(2);
+    expect(await back.run({ argv: ['end', '--yes'], env: {}, out: (l) => lines.push(l) })).toBe(2);
+    expect(lines).toEqual([expect.stringContaining('mark, start, status, stop, skip, repair, held, compare, put-back, end'), 'unknown argument --yes']);
+    expect(back.pasted('First: copy.js stop, then back.js mark')).toBe('First: node scripts/database-copy/copy.js stop, then node scripts/database-copy/back.js mark');
+  });
+});
+
+it('the six roles are none that koott-b alone gives out', () => {
+  expect(ROLES.filter((r) => ['operations', 'hr', 'marketing', 'staff'].includes(r))).toEqual([]);
+});

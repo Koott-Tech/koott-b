@@ -131,6 +131,7 @@ async function start({ name, ports, size = SMALL, limitMb = 256, oldImage = 'pla
   quiet();
   return {
     name, env, old, fresh, rows, api, open, step, owner, secrets: Object.values(word),
+    admin: url('koott_admin', word.admin, ports.fresh, 'koott'),
     superuser: { old: oldSuper.replace(/\/postgres$/, `/${oldDb}`), fresh: freshSuper.replace(/\/postgres$/, '/koott') },
     logSetting: `container:${name}-new`,
     /** What the new server's admin does once, with its own command. */

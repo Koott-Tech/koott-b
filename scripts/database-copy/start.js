@@ -13,7 +13,7 @@
  * first load a slot for each table being loaded, which Postgres removes itself.
  */
 const { Query } = require('pg');
-const { NAME, TABLES, PRODUCTION_COLUMNS, Say, q, literal, pause, login, connectionText, oldAsCopy, connect, leave, safeError } = require('./sides');
+const { NAME, BACK, TABLES, PRODUCTION_COLUMNS, Say, q, literal, pause, login, connectionText, oldAsCopy, connect, leave, safeError } = require('./sides');
 const { appliedTo } = require('./stuck');
 const { readOld, readNew } = require('./state');
 const { close, gate, inOne } = require('./writes');
@@ -124,9 +124,10 @@ async function makePublication(old) {
  * and its parameters (log_statement, log_min_duration_statement). So the address goes in as the data
  * of a COPY, which Postgres never logs, into a table of this transaction only; the statement is put
  * together from that inside the database, and an error is raised again without its text.
+ * origin = none: a row the return feed (back.js) brought to the old side is not sent back here.
  */
 const SUBSCRIBE = `do $$ begin
-  execute format('create subscription ${NAME} connection %L publication ${NAME} with (create_slot = false, slot_name = ${NAME}, copy_data = true, enabled = true, disable_on_error = false, streaming = off)', (select address from pg_temp.koott_copy_address));
+  execute format('create subscription ${NAME} connection %L publication ${NAME} with (create_slot = false, slot_name = ${NAME}, copy_data = true, enabled = true, disable_on_error = false, streaming = off, origin = none)', (select address from pg_temp.koott_copy_address));
 exception when others then
   raise exception using errcode = sqlstate, message = 'the subscription could not be made';
 end $$`;
@@ -161,8 +162,15 @@ async function makeSlot(old, ms = SLOT_MS) {
 }
 const SLOT_MS = 5 * 60 * 1000;
 
+/** Two directions at once would each stop at the other's setup: a user's identity here has the role in it. */
+async function noFeed(fresh) {
+  const { rowCount } = await fresh.query('select 1 from pg_publication where pubname = $1', [BACK]);
+  if (rowCount) throw new Say('the return feed (new to old) is still set up, and only one direction runs at a time. Nothing was changed. First: node scripts/database-copy/back.js end');
+}
+
 async function start(ctx) {
   const { old, fresh, env, out, Client } = ctx;
+  await noFeed(fresh);
   const there = await readNew(fresh);
   const is = await readOld(old);
   if (there && is.slot && is.publication && is.login) {
@@ -238,7 +246,17 @@ async function oldLeads({ fresh, out }) {
   out(`The old system leads again. Forgotten: the site was opened on ${was.moment} (India), and ${was.held === null ? 'what Razorpay held then was not written down' : `Razorpay held ${was.held} rupees then (${was.by})`}.`);
 }
 
+/** Before the opening: what the content load wrote in the old side's own tables would be overwritten in part by the copy. */
+async function noLoad(fresh) {
+  if (await opening(fresh)) return;
+  const { rows: [{ there }] } = await fresh.query("select to_regclass('content_load.kept') is not null as there");
+  const { rows } = there ? await fresh.query('select distinct table_name as t from content_load.kept where table_name = any($1) order by 1', [TABLES]) : { rows: [] };
+  if (rows.length) throw new Say(`the content load still stands in ${rows.map((r) => r.t).join(' and ')} here, so the copy does not go on. Nothing was changed. First: node scripts/wix-backup/new-load.js undo. If that stops: this database is not used any more, copy.js remove --leave=all, and another try begins with a freshly made one. ANSWERS.md, 18`);
+}
+
 async function resume({ old, fresh, out }) {
+  await noFeed(fresh);
+  await noLoad(fresh);
   const there = await readNew(fresh);
   if (!there) throw new Say('there is no copy to go on with. To begin: copy.js start');
   const slot = (await readOld(old)).slot;
@@ -248,6 +266,8 @@ async function resume({ old, fresh, out }) {
   if (there.on) { out('It is running already. Nothing was changed.'); return 0; }
   await forget(fresh, 'stopped', 'compared');
   await oldLeads({ fresh, out });
+  // Its slot also holds what the return feed wrote on the old side since. That came from here (back.js).
+  await fresh.query(`alter subscription ${NAME} set (origin = none)`);
   await fresh.query(`alter subscription ${NAME} enable`);
   await begun({ old, fresh, out });
   out('It goes on from where it stopped.');
@@ -340,6 +360,7 @@ const LINKS_IN = `select conrelid::regclass::text as t, conname as name, pg_get_
 /** Starts again from an empty new side: after a pause that was too long. */
 async function again(ctx) {
   const { old, fresh, argv, out } = ctx;
+  await noFeed(fresh);
   if (!(await isUpgraded(fresh))) throw new Say('the new database is not production\'s structure, upgraded');
   if ((await gate(fresh)).off.length === TABLES.length && !argv.includes('--yes')) {
     out('The new side is open to other writes, so rows only it has may be among them.');
@@ -375,4 +396,4 @@ async function again(ctx) {
   return start(ctx);
 }
 
-module.exports = { start, stop, resume, remove, again };
+module.exports = { start, stop, resume, remove, again, sendRows };

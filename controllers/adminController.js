@@ -1455,6 +1455,7 @@ const updateUserRole = async (req, res) => {
       .single();
 
     if (error) {
+      if (require('../utils/staffRoles').answeredRoleKept(res, error)) return undefined;
       console.error('Update user role error:', error.code || error.message);
       return res.status(500).json(
         errorResponse('Failed to update user role')

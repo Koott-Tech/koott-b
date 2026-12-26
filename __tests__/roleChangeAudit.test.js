@@ -98,14 +98,22 @@ describe('HR People screen: updatePerson', () => {
     expect(staffRows()).toHaveLength(0);
     console.error.mockRestore();
   });
+
+  it('answers 409 ROLE_KEPT and writes no audit row when the database keeps the role for the way back', async () => {
+    respond.users = (rec) => (isUpdate(rec) ? { error: { code: 'KB023', message: 'internal words' } } : { data: { role: 'finance' } });
+    const r = await put({ role: 'marketing' });
+    expect([r.statusCode, r.body.code]).toEqual([409, 'ROLE_KEPT']);
+    expect(staffRows()).toHaveLength(0);
+  });
 });
 
 describe('Admin users list: updateUserRole', () => {
   const admin = require('../controllers/adminController');
   const ADMIN = { id: id(1), role: 'admin', email: 'admin@example.com' };
   // callerRole: since story 11.1 (SB-13) only a superadmin grants admin or superadmin.
-  const put = async (targetRole, newRole, callerRole = 'admin') => {
+  const put = async (targetRole, newRole, callerRole = 'admin', error = null) => {
     respond.users = (rec) => {
+      if (isUpdate(rec) && error) return { error };
       if (isUpdate(rec)) return { data: { id: id(2), role: newRole } };
       if (has(rec, 'eq').some((x) => x[2] === ADMIN.id)) return { data: { role: callerRole } };
       return { data: { role: targetRole, email: 'p2@example.com' } };
@@ -132,6 +140,12 @@ describe('Admin users list: updateUserRole', () => {
     mockLogAction.mockClear();
     await put('client', 'psychologist');
     await put('finance', 'finance');
+    expect(staffRows()).toHaveLength(0);
+  });
+
+  it('answers 409 ROLE_KEPT and writes no audit row when the database keeps the role for the way back', async () => {
+    const r = await put('client', 'finance', 'superadmin', { code: 'KB023', message: 'internal words' });
+    expect([r.statusCode, r.body.code]).toEqual([409, 'ROLE_KEPT']);
     expect(staffRows()).toHaveLength(0);
   });
 });

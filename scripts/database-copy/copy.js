@@ -46,7 +46,8 @@
  *                is stopped, everything is loaded and repaired, `compare` said match since, and the
  *                five rules are on (scripts/production-upgrade/rules.js --on). It names what is
  *                missing, and looks itself whether the old side is closed and whether anything came on the old side since the comparison
- *                (--old-side-gone when that database cannot be reached any more).
+ *                (--old-side-gone when that database cannot be reached any more). When back.js mark ran, the
+ *                return feed must run by then (back.js start); without a mark it says that there is no way back
  *                --razorpay-holds=<rupees> --by=<initials>: as the next one, at once
  *   razorpay-holds <rupees> --by=<initials>
  *                what Razorpay had collected and not paid out at the moment of open, looked up there.
@@ -94,8 +95,9 @@ const COMMANDS = {
     const given = argv.find((a) => a.startsWith('--razorpay-holds='))?.slice(17);
     const held = given === undefined ? null : heldBy(argv, given); // refused before anything is opened
     if (!old) out('The old side cannot be reached, so whatever came there after the comparison is not known and not here.');
-    const { opened, counted, moved, before } = await require('./writes').open({ old, fresh });
+    const { opened, counted, moved, before, back } = await require('./writes').open({ old, fresh });
     out(opened ? `Open: ${opened} tables of the new side take writes again. ${counted} number counters looked at, ${moved.length} moved on${moved.length ? ` (${moved.join(', ')})` : ''}.` : 'It was open already. Nothing was changed.');
+    if (opened && !before && back === 'none') out('NO WAY BACK: no return feed was marked, so what the site takes from now on does not reach the old system. ANSWERS.md, 21');
     if (before) out(`It was open before, since ${before.moment} (India). What the site wrote since then stays, and that moment still counts.`);
     await razorpayHeld(ctx, held);
     return 0;
@@ -139,6 +141,7 @@ async function status({ old, fresh, argv, out, log, waitMs, limit }) {
   s.keptAside = s.opening && await require('./notes').keptAside(fresh);
   s.warning = await require('./waiting').warning({ old, s, limit });
   words(s).forEach((line) => out(line));
+  if (fresh && (await require('./notes').noted(fresh)).returned) out('KEPT AS IT IS. A way back to the old system ended here after the site had been opened, so this database is not filled again. ANSWERS.md, 18');
   const seconds = await secondsBehind({ old, fresh, s });
   const code = exitCode(s);
   const is = health({ s, seconds, limits, attention: code === 1 });
@@ -149,6 +152,10 @@ async function status({ old, fresh, argv, out, log, waitMs, limit }) {
 
 /** Before a command of `after` while the site has its tables: null to go on, or an exit code. */
 async function siteWasOpened({ old, fresh, argv, out }, name, after) {
+  const { returned } = await require('./notes').noted(fresh);
+  if (returned && after === 'back') {
+    throw new Say(`a way back to the old system ended here on ${returned.moment} (UTC), after the site had been opened. So this database holds what the site took, and it is kept as it is: neither emptied nor filled again, also with ${BACK}. Nothing was changed. For another try: a freshly made database, set as DATABASE_URL, and copy.js start there. ANSWERS.md, 18`);
+  }
   const open = await require('./notes').opening(fresh);
   if (!open) return null;
   if (after === 'never' || !argv.includes(BACK)) {

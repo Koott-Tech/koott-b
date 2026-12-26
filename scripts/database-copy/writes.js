@@ -10,7 +10,7 @@
  * The trigger is migration 0077's. All of them are turned in one transaction, which first waits
  * for every write that is going on.
  */
-const { TABLES, Say, q, pause } = require('./sides');
+const { BACK, TABLES, Say, q, pause } = require('./sides');
 const rules = require('../production-upgrade/rules');
 const { noted, opening, noteOpening, unrepaired } = require('./notes');
 
@@ -71,8 +71,8 @@ async function counters(fresh) {
   return { counted: rows.length, moved };
 }
 
-/** Why the site may not have these tables yet, in words; [] when it may. */
-async function notReady(fresh) {
+/** Why the two sides do not count as equal since the copy was stopped, in words; [] when they do. */
+async function notEqual(fresh) {
   const out = [];
   const { rows: [{ t: loading }] } = await fresh.query(`select coalesce(array_agg(c.relname::text order by 1), '{}') as t from pg_subscription s
     join pg_subscription_rel r on r.srsubid = s.oid join pg_class c on c.oid = r.srrelid
@@ -86,8 +86,10 @@ async function notReady(fresh) {
   if (!compared) out.push('the two sides were not compared to the end: copy.js compare');
   else if (stopped && compared.at < stopped.at) out.push('the last comparison was before the copy was stopped: copy.js compare');
   else if (!compared.equal) out.push('the last comparison did not say match: repair what it names, then copy.js compare');
-  return [...out, ...(await rulesOff(fresh))];
+  return out;
 }
+/** Why the site may not have these tables yet, in words; [] when it may. */
+const notReady = async (fresh) => [...await notEqual(fresh), ...await rulesOff(fresh)];
 async function rulesOff(fresh) {
   const off = (await rules.state(fresh)).filter((r) => !r.on).map((r) => r.rule.says);
   return off.length ? [`${off.length} rule(s) are still off, such as "${off[0]}": scripts/production-upgrade/rules.js --on`] : [];
@@ -110,7 +112,20 @@ async function cameSince({ old, fresh }) {
   return equal ? out : [...out, `${unknown}, and the two sides are not equal: copy.js compare names the rows, copy.js again starts over`];
 }
 
-async function open({ old, fresh }) {
+/**
+ * Whether the way back is ready: 'none' when no point was marked for it (back.js mark), 'running', or 'waiting'
+ * when it is marked and nothing carries the changes. Whoever carries them reads the slot, so that tells.
+ */
+async function wayBack(fresh, ms = 15000) {
+  if (!(await noted(fresh)).back_marked) return 'none';
+  for (const end = Date.now() + ms; ; await pause(500)) {
+    const { rows: [is] } = await fresh.query('select active from pg_replication_slots where slot_name = $1', [BACK]);
+    if (is?.active) return 'running';
+    if (Date.now() > end) return 'waiting';
+  }
+}
+
+async function open({ old, fresh, feedMs }) {
   return inOne(fresh, async () => {
     const { rows: [copy] } = await fresh.query("select subenabled as on from pg_subscription where subname = 'koott_copy' and subdbid = (select oid from pg_database where datname = current_database())");
     if (copy?.on) throw new Say('the copy is running. Two would then write in the same tables. Stop it first: copy.js stop');
@@ -121,11 +136,14 @@ async function open({ old, fresh }) {
     const before = await opening(fresh);
     let missing = before ? await rulesOff(fresh) : await notReady(fresh);
     if (!before && !missing.length && old) missing = await cameSince({ old, fresh });
+    // No booking before the way back carries it. Later the feed may stand still for a while: its slot keeps all.
+    const back = await wayBack(fresh, before ? 0 : feedMs);
+    if (!before && old && back === 'waiting') missing.push('the return feed is marked and does not run, so what the site takes would not reach the old side: back.js start, then back.js status until it says ARRIVED');
     if (missing.length) throw new Say(`the site cannot have these tables yet. Missing: ${missing.map((m, i) => `(${i + 1}) ${m}`).join('; ')}. ANSWERS.md, 14`);
     const numbers = await counters(fresh);
     await turn(fresh, on, 'disable');
     await noteOpening(fresh); // from here on the rows are koott-b's own (0081)
-    return { opened: on.length, before, ...numbers };
+    return { opened: on.length, before, back, ...numbers };
   });
 }
 
@@ -165,4 +183,4 @@ async function withoutTriggers(fresh, tables, work) {
   return answer;
 }
 
-module.exports = { GATE, gate, close, open, inOne, quietly, withoutTriggers };
+module.exports = { GATE, gate, close, open, inOne, quietly, withoutTriggers, notEqual, wayBack };

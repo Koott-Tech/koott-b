@@ -22,7 +22,7 @@
  * details { field: 'role', from, to }, so it reads in the Access log like other changes.
  */
 const { supabaseAdmin } = require('../config/supabase');
-const { STAFF_USER_ROLES, ROLE_LABEL, UUID_RE, roleAccess, adminAreas } = require('../utils/staffRoles');
+const { STAFF_USER_ROLES, ROLE_LABEL, UUID_RE, roleAccess, adminAreas, answeredRoleKept } = require('../utils/staffRoles');
 const { logChanges, change } = require('../utils/accessLog');
 const { lastActiveAt } = require('../utils/lastActive');
 
@@ -120,7 +120,7 @@ async function updateStaffRole(req, res) {
       .update({ role, updated_at: new Date().toISOString() })
       .eq('id', id).eq('role', target.role) // only if nobody changed it meanwhile
       .select(COLS).maybeSingle();
-    if (uErr) return handle(res, uErr, 'change the role');
+    if (uErr) return answeredRoleKept(res, uErr) || handle(res, uErr, 'change the role');
     if (!updated) return fail(res, 409, 'The role was changed by someone else. Reload and try again.', 'CHANGED_MEANWHILE');
 
     // The role is read from the database per request (cached 60 s): apply it at once.

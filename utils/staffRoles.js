@@ -174,7 +174,20 @@ async function clientsOnly(req, res, next) {
   return next();
 }
 
+/**
+ * After the switch Koott can go back to the old system for a while. The old one does not know every
+ * role, and an account it has would get lost there with such a role. So the database refuses that
+ * change with this code while the return feed runs (scripts/database-copy/backRules.js). Answers the
+ * request and returns it when `err` is that refusal, else null.
+ */
+const ROLE_KEPT = 'KB023';
+function answeredRoleKept(res, err) {
+  if (err?.code !== ROLE_KEPT) return null;
+  return require('./envelope').fail(res, 409, 'This account keeps its role for now: the old system does not know the new one, and Koott can still go back to it. Make a separate account for the new role.', 'ROLE_KEPT');
+}
+
 module.exports = {
+  ROLE_KEPT, answeredRoleKept,
   clientsOnly,
   ADMINS, STAFF_USER_ROLES, ONBOARDABLE_ROLES, ROLE_LABEL, DASHBOARD_BY_ROLE,
   isAdmin, rolesInReach, isStaff, personOf, allowRoles, requireStaffMember, adminRouteGate, UUID_RE,
