@@ -165,7 +165,10 @@ What the user does:
 
 Koott went back to the old system (`scripts/database-copy/ANSWERS.md`, 18), and wants to try again. The database `koott` is never opened or filled again: it holds what only the new system had. So another one is made beside it on the same server, `koott_next`, by the user. Nothing of the set-up is deployed for it, and no role gets more: `OnceStart` reads the two addresses it needs already.
 
-1. **The earlier try is over**, while `koott` is still the one in use: `back.js end` ended with 0 (or `back.js end --leave`), then `copy.js remove` (or with the word `ANSWERS.md` says). `returnFeed` and `databaseCopy` are off and deployed, so no sender runs. Both have to come first: later no command reaches `koott`. **Delete nothing under `task/`**, also where "Switching off" below says so: the one-off task of the last release names those addresses and does not start without them, and no release is possible until step 11. Was one deleted: store it again under the same name. `make-next` looks for itself and refuses while something of it stands.
+**When it is needed:** as soon as the site was opened on `koott` and the old system leads again, also when nobody booked in between. Also when a way back before the opening ended with `back.js end --leave`, because `undo` had stopped. Not when the return happened before the opening and `copy.js resume` went on: then `koott` is used further (`ANSWERS.md`, 18). Not either when `open` said NO WAY BACK: then `koott` is used further too. But also when `resume` itself says that this database is not used any more. When no other try is planned: "No further try", below.
+
+1. **The earlier try is over**, while `koott` is still the one in use: `back.js end` ended with 0 (or `back.js end --leave`), then `copy.js remove` (or with the word `ANSWERS.md` says). `returnFeed` and `databaseCopy` are off and deployed, so no sender runs. Both have to come first: later no command reaches `koott`. **Delete nothing under `task/`**, also where "Switching off" below says so: the one-off task of the last release names those addresses and does not start without them, and no release is possible until step 11. Was one deleted: store it again under the same name. `OLD_DATABASE_URL` stays for the same reason, and it opens the old, live database with all its rights: so nobody starts a one-off task in this time but for these steps. `make-next` looks for itself and refuses while something of it stands.
+   **A list on paper, made on the day of the return**, before the web addresses go back: from step 6 on no page and no command shows what is in `koott`, and at CloudFront's own addresses nobody can sign in. On it: plans and who bought which, coupons and their use, prices kept with the therapist, refund requests, days off, tasks, staff records, and every table and column that `back.js held` called ONLY HERE. Koott's own people make it from the new panels. They sign in with email and password; Google is refused while the bookings door is shut. A backup of the database is made on the same day (RDS, "Take snapshot").
 2. Store `/koott/production/release/database-copy` as `off`.
 3. Store `bootstrap/ADMIN_DATABASE_URL` once more, as in the table above, with the admin's password of today.
 4. `node deploy/release/once.js make-next --target production --commit <commit> --allow-production`, with the commit of the release whose changes went into `koott` last (another one is refused, and the right one named). It makes the empty database, production's structure, the rights and every migration, shuts both doors of the switch there, so that no job writes to a copied client, and checks it against `koott_fresh`. Good: `koott_next is ready`, exit code 0. Anything else: put right what it names and run the same command again; it goes on where it stood. When only the check fails because `koott_fresh` is behind: `once.js migrate-fresh`, then this one again.
@@ -176,6 +179,7 @@ Koott went back to the old system (`scripts/database-copy/ANSWERS.md`, 18), and 
 9. Store `release/database-copy` as `on`. Then as the first time, in the release's own one-off task: `copy.js start`. It asks the database API which database it reads, and refuses when step 6 or 7 was left out.
 10. When `copy.js status` says `HEALTHY`: `copy.js fill-in`. Then for the way back of this try `back-rights` once more, steps (a) to (c) under `returnFeed` below, with new passwords in both addresses, because `back-rights-away` and `back.js end` took the two logins of the earlier try away. The login `koott_back` is the whole server's, so its command still names `koott`, and `BACK_LOGIN_URL` may name either.
 11. **Now a release**, also when it is the same pair of commits. It wants a therapist on the home page and a post in the sitemap, and the content load does not write while the copy runs. So, one straight after the other, because the old side keeps every change for as long as the copy stands:
+    - `fileCopy` on and deployed: the load looks whether each picture is in the store
     - `node scripts/setListingWebhook.js`, as under "Telling the API and the site to read again": the new database has no address yet
     - `copy.js stop`
     - `new-load.js report`, then `write` with the code it gives
@@ -185,15 +189,36 @@ Koott went back to the old system (`scripts/database-copy/ANSWERS.md`, 18), and 
     - only now `databaseCopy` on again, deploy "watch"
 
     From here on releases migrate `koott_next`.
+
+    **No alarm watches steps 9 to 11**, because `databaseCopy` is off: the old side keeps every change for a copy that stands still, and nobody is told. So one person looks at `copy.js status` every hour while the copy is stopped, and otherwise morning and evening, until the alarms are on again.
+
+    **The release is bad** (it went back by itself, or never got out): do not search with the copy stopped. First `undo`, `resume` and `HEALTHY`, then `release.js finish --undo` if the release stopped half way, because an unfinished one blocks the next. Then find the cause, then step 11 from the beginning; `report` gives a new code. The posts that stayed do no harm, the load replaces them in place.
+
+    **`undo` stopped:** somebody changed one of these rows after the load. Nobody runs `resume`, and nobody changes the row by hand: call the builder with what it printed, the same day, because the old side fills up.
 12. `senderLogin.js`, in the one-off task of that release: it makes the login `koott_sender` on the old side again.
 13. Everything else as the first time, and these are easily forgotten:
     - the file copy once more (`fileCopy` on and deployed, then `scripts/file-copy/run.js`): the old system took files since
     - clients deleted on the new system in the first try: the way back deleted them on the old side too, so the copy brings those with money records as "Deleted client", without the mark `erased_at`; the builder sets it after the opening. Only rows that `back.js end --leave` named as `LEFT BEHIND` may still hold the person: write those ids down in step 1, and delete those clients again after the opening
     - `SHARE_TASKS_SINCE` is the day of the new opening, not of the first
     - on the night the content load again, after `back.js mark`
+    - plans, coupons and prices of the first try, from the list on paper: only after `doors.js bookings open`, because until then the new system refuses to save them, and before packages are sold
+    - Koott's two Google accounts are connected again right after the opening, before the first test booking: their logins stood in `koott`. Not when `GOOGLE_REFRESH_TOKEN` is stored and both are the same account
     - `LIVE_JOBS` on in the evening of the night, while the jobs' door is shut; `SHEET_WRITING` on at its end, when the old system has stopped for good
 
 **There is no third try with these commands.** Once `koott_next` is in use `make-next` refuses, and nothing here empties or drops a database. The builder then adds a name. The same when `koott_next` holds rows already.
+
+**`copy.js again` in `koott_next`**, after a pause that was too long: as in the first try, until the site is opened there. It empties the copied tables and begins anew, so go on at step 10 with `fill-in`; the posts stay. When the content load still stands there: first `undo`.
+
+**When `koott` may go:** no command here drops a database, and it costs nothing more on the same server. Payments and refunds that only the new system knew are in it. So it goes only when finance has them elsewhere, nobody needs the list on paper any more, and a backup of it is kept; by the builder, with the user's yes on that day.
+
+### No further try
+
+The old system stays, and nobody wants another one. After `back.js end`, `copy.js remove`, `senderLogin.js --away`, `once.js back-rights-away` and `old-side.js same` have all ended with 0, and `returnFeed` and `databaseCopy` are off and deployed (the sender and the scheduled looks use these addresses):
+
+- **`task/OLD_DATABASE_URL` is deleted now, by the user.** It opens the old, live database with all its rights, and nothing needs it any more. No login with fewer rights takes its place: whoever reads for a comparison needs one only while there is a copy. Before that day it has to be this login, because `copy.js` and `senderLogin.js` make and take away logins with it.
+- With it go `COPY_LOGIN_URL`, `SENDER_LOGIN_URL`, `BACK_LOGIN_URL` and `FRESH_DATABASE_URL` under `task/`. The logins of the first three are gone already; that of `FRESH_DATABASE_URL` is the new database's owner and stays.
+- **Afterwards the one-off task does not start**, because its definition still names them. That is right as long as the new system stands still. Shall it run again: a release makes a new definition without them. It needs the API and the jobs running, and `release/database-copy` on `off`.
+- An address that was stored may have been read. Whoever wants to be sure changes the password of the old database at Supabase as well. koott-backend has no address of the database in its code; whether anything else uses that password, the user has to know before.
 
 ## One of each email, to Koott's own mailbox
 
