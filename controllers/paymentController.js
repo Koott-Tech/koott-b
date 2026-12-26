@@ -1303,6 +1303,8 @@ const createPaymentOrder = async (req, res) => {
         }
       }
       
+      // Staff deleted the plan while Razorpay made the order: the same answer as before the order.
+      if (paymentError.code === '23503' && /package/i.test(`${paymentError.message} ${paymentError.details || ''}`)) return res.status(400).json({ success: false, message: 'Invalid package selected' });
       return res.status(500).json({
         success: false,
         message: 'Failed to create payment record',

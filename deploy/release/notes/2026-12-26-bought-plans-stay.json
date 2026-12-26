@@ -1,0 +1,13 @@
+{
+  "story": "A plan that was bought is switched off, not deleted (5.3)",
+  "why": "Deleting a plan emptied package_id in payments, sessions and client_packages, so what a client had bought lost its plan and a payment under way found none. Now the database decides in one step (0097): a plan that a session, a purchase, a payment or an order points to is switched off, and only one that nothing points to is deleted. Clients keep what they bought and book its other sessions, a payment that was begun still books, nobody can order the plan anew, and staff can still sell it by hand. PUT /api/admin/psychologists/:id takes deletePlanIds, the plans to delete by their ids; from HR each is a suggestion. The answer says what became of each. deletePackages, which no page sends, follows the same rule. Second, a fault with money: when Admin changed a therapist's price and added a plan for a single session at the old price in the same save, the new plan was moved to the new price too. A plan that is added, or whose price is changed, in a save now keeps the price that staff entered, also when HR suggested both and Admin approves them one after the other. Third, a save that sends only a plan's price or validity no longer changes its type.",
+  "migrations": [
+    "0097_bought_plans_stay"
+  ],
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "wayBack": "The older version works with this database and gets the same rule for deletions, because it calls the same function. It does not say that a plan was switched off instead of deleted, and it does not know deletePlanIds.",
+  "after": [
+    "As Admin, delete a plan of a test therapist that a test client bought: the answer says that it was switched off, and the client still sees the sessions that are left."
+  ]
+}

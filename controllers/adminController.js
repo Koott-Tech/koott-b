@@ -2356,7 +2356,7 @@ const updatePsychologist = async (req, res) => {
     // Remove fields that are not in the psychologists table
     // Capture password separately so we can update the linked user record
     // Also remove deletePackages flag (it's not a database column, just a control flag)
-    const { price, individual_session_price: _price, availability, packages, password, deletePackages, ...psychologistUpdateData } = updateData;
+    const { price, individual_session_price: _price, availability, packages, password, deletePackages, deletePlanIds, ...psychologistUpdateData } = updateData;
     
     // Explicitly remove deletePackages if it somehow got through (safety check)
     delete psychologistUpdateData.deletePackages;
@@ -2425,19 +2425,20 @@ const updatePsychologist = async (req, res) => {
     let plansSent = null;
     let plansToDelete = [];
     let stored = [];
-    if (Array.isArray(packages)) {
+    if (Array.isArray(packages) || (deletePlanIds !== undefined && deletePlanIds !== null)) {
       const { data, error } = await supabaseAdmin.from('packages').select('id, package_type, name, price, session_count, is_active').eq('psychologist_id', psychologistId);
       if (error) {
         console.error('❌ [ADMIN] Error reading packages:', error.code || error.message);
         return fail(res, 500, 'The plans could not be read, so nothing was saved. Please try again.', 'PLANS_NOT_READ');
       }
       stored = data || [];
-      plansSent = therapistPlans.readPlans(packages, stored, packageValidity);
-      if (plansSent.refused) return fail(res, plansSent.refused.status || 400, plansSent.refused.message, plansSent.refused.code);
-      if (deletePackages) {
-        const kept = new Set(plansSent.plans.map((p) => p.id));
-        plansToDelete = stored.map((p) => p.id).filter((planId) => !kept.has(planId));
-      }
+      if (Array.isArray(packages)) plansSent = therapistPlans.readPlans(packages, stored, packageValidity);
+      if (plansSent?.refused) return fail(res, plansSent.refused.status || 400, plansSent.refused.message, plansSent.refused.code);
+      const kept = (plansSent?.plans || []).map((p) => p.id).filter(Boolean);
+      const removal = await therapistPlans.readRemoval(deletePlanIds, kept, stored);
+      if (removal.refused) return fail(res, removal.refused.status, removal.refused.message, removal.refused.code);
+      // `deletePackages`: whatever the list lacks. No page sends it any more; deletePlanIds names the plans.
+      plansToDelete = deletePackages && plansSent ? stored.map((p) => p.id).filter((planId) => !kept.includes(planId)) : removal.remove;
     }
 
     // Remove only undefined values from update data (preserve null for intentional field clearing)
@@ -2657,8 +2658,11 @@ const updatePsychologist = async (req, res) => {
     let saved = 'Psychologist updated successfully';
     if (suggested) saved = priceSuggestions.sentence(suggested);
     else if (newPrice && plansSaved) saved = therapistPlans.savedMessage(newPrice.value, plansSaved.plans);
-    const said = plansSent?.notSaved.length ? [sentence(saved), ...plansSent.notSaved].join(' ') : saved;
-    const more = { ...(newPrice && plansSaved && { single_session_plans: plansSaved.plans }), ...(suggested?.suggestions.length && { price_suggestions: suggested.suggestions }) };
+    // Of a list that only lacks plans, one that was off before is no news.
+    const removed = (plansSaved?.removed || []).filter((p) => p.was_on || p.result === 'deleted' || !deletePackages);
+    const lines = [...therapistPlans.removedLines(removed), ...(plansSent?.notSaved || [])];
+    const said = lines.length ? [sentence(saved), ...lines].join(' ') : saved;
+    const more = { ...(plansSaved?.removed.length && { removed_plans: plansSaved.removed.map(({ id, name, result, why }) => ({ id, name, result, why })) }), ...(newPrice && plansSaved && { single_session_plans: plansSaved.plans }), ...(suggested?.suggestions.length && { price_suggestions: suggested.suggestions }) };
     return res.json(successResponse({ ...updatedPsychologist, ...more }, said));
 
   } catch (error) {

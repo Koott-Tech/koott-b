@@ -9,6 +9,8 @@
  *   six people give one therapist six prices at once, twelve times         the plan has the therapist's price, always
  *   a plan that the database cannot store, in a save with a price            nothing of that save is stored
  *   the plan sent back at the old price, beside a new one                    it follows; typed at another, it is that
+ *   a plan at the old price, added in the save that changes the price         it stays; the one sent back unchanged follows
+ *   only what changed is sent, one thing at a time                           nothing else of that plan or of any other
  *   a plan stored without a type                                            gets the one staff say; a stranger's plan stays
  *   the connection is cut after the database has committed the save          it is saved, and staff read that it
  *                                                                          is not certain, never "Nothing was saved"
@@ -88,6 +90,35 @@ exports.cases = (c) => {
       const r = await put(other, { packages: [{ id, name: 'x', sessions: 1, price: 10 }] });
       return `${back}; ${typed}; ${type}; ${left}; ${r.status} ${codeOf(r)} ${(await of(id)).price}`;
     }],
+    ['added at the old price beside a new price', 'Added 1500, Single Session 1800; Saved. The plan for a single session now costs ₹1,800 too.', async () => {
+      const t = await therapist();
+      good(await put(t, { packages: [{ name: 'Single Session', package_type: 'individual', sessions: 1, price: 1500 }] }), 'the plan');
+      const [{ id }] = await q('select id from packages where psychologist_id = $1', [t]);
+      const r = await put(t, { price: 1800, packages: [{ id, name: 'Single Session', sessions: 1, price: 1500 }, { name: 'Added', package_type: 'individual', sessions: 1, price: 1500 }] });
+      return `${(await q('select name, price::float as price from packages where psychologist_id = $1 order by name', [t])).map((p) => `${p.name} ${p.price}`).join(', ')}; ${r.body.message}`;
+    }],
+    ['only what changed is sent', 'price: price; sessions: package_type session_count; validity_days: validity_days; no other plan', async () => {
+      const t = await therapist();
+      const rows = [['Three', 'package_3', 3, 4200, 90], ['Old one', 'individual', 3, 4100, null], ['No type', null, 2, 3000, 30], ['Two of you', 'couple_package_3', 3, 6900, 60]];
+      for (const r of rows) await q('insert into packages (psychologist_id, name, package_type, session_count, price, validity_days, description) values ($1, $2, $3, $4, $5, $6, $7)', [t, ...r, 'About it']);
+      const all = async () => new Map((await q('select * from packages where psychologist_id = $1', [t])).map((p) => [p.id, p]));
+      const said = new Map(); const others = new Set();
+      for (const [id, plan] of await all()) {
+        for (const sent of [{ price: 4500 }, { sessions: 5 }, { validity_days: 45 }]) {
+          const before = await all();
+          good(await put(t, { packages: [{ id, ...sent }] }), plan.name);
+          const key = Object.keys(sent)[0];
+          for (const [other, now] of await all()) {
+            const changed = Object.keys(now).filter((k) => k !== 'updated_at' && JSON.stringify(now[k]) !== JSON.stringify(before.get(other)[k]));
+            if (other !== id && JSON.stringify(now) !== JSON.stringify(before.get(other))) others.add(now.name);
+            if (other === id && plan.name === 'Three') said.set(key, changed.sort().join(' '));
+            if (other === id && key !== 'sessions' && changed.join() !== key) others.add(`${plan.name} ${key}: ${changed.join()}`);
+            if (other === id && key === 'sessions' && (changed.some((k) => !['package_type', 'session_count'].includes(k)) || now.session_count !== 5)) others.add(`${plan.name} ${key}: ${changed.join()}`);
+          }
+        }
+      }
+      return `${[...said].map(([k, v]) => `${k}: ${v}`).join('; ')}; ${[...others].join(', ') || 'no other plan'}`;
+    }],
     ['cut after it was committed', 'cut 1: 500 PLANS_NOT_CERTAIN, 1800', async () => {
       const t = await therapist();
       // A commit waits here for a second server that does not exist: it is written, and nobody has been told.
@@ -104,8 +135,9 @@ exports.cases = (c) => {
       const [{ own }] = await q('select individual_session_price::float as own from psychologists where id = $1', [t]);
       return `cut ${cut}: ${answer.status} ${codeOf(answer)}, ${own}`;
     }],
-    ['0094 run twice more, and who may call it', 'service_role; anon refused, authenticated refused, 1500; one function, as its caller, path search_path=public', async () => {
-      const file = fs.readFileSync(path.join(__dirname, '../../supabase/migrations/0094_price_and_plans_together.sql'), 'utf8');
+    ['0094 and 0097 run twice more, and who may call it', 'service_role; anon refused, authenticated refused, 1500; one function, as its caller, path search_path=public', async () => {
+      // One after the other: 0094 alone would bring back the rules from before 0097.
+      const file = ['0094_price_and_plans_together', '0097_bought_plans_stay'].map((name) => fs.readFileSync(path.join(__dirname, `../../supabase/migrations/${name}.sql`), 'utf8')).join('\n');
       // 0046 already keeps new functions closed. Opened here by hand, so that the file's own line is tried too.
       await q('grant execute on function public.save_therapist_plans(uuid, jsonb, jsonb, uuid[]) to public, anon, authenticated');
       for (let i = 0; i < 2; i += 1) await q(file);

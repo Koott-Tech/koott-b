@@ -40,7 +40,7 @@ const decide = (approve) => async (req, res) => {
     let message = 'Refused. The price stays as it is.';
     if (approve) {
       message = 'Approved. The new price counts from now on.';
-      if (done.suggestion?.kind === 'delete_plan') message = 'Approved. The plan is deleted.';
+      if (done.suggestion?.kind === 'delete_plan') message = done.stays ? 'Approved. Clients bought or ordered this plan, so it was switched off instead of deleted. They keep what they bought.' : 'Approved. The plan is deleted.';
       // What happened to the plans for a single session, as after Admin's own save.
       if (done.suggestion?.kind === 'therapist_price') message += savedMessage(done.suggestion.new_price, done.plans).replace(/^Saved\./, '');
       if (done.switchedOff) message += ` ${suggestions.howMany(done.switchedOff)} ${done.switchedOff === 1 ? 'was' : 'were'} switched off.`;

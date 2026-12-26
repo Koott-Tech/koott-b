@@ -17464,6 +17464,16 @@
    "volatile": "s"
   },
   {
+   "name": "plans_with_own_price",
+   "args": "p_therapist uuid, p_to numeric",
+   "returns": "uuid[]",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "s"
+  },
+  {
    "name": "price_now",
    "args": "p_therapist uuid, p_kind text, p_package uuid, p_plan jsonb",
    "returns": "jsonb",
@@ -17510,6 +17520,28 @@
    "definer": false,
    "config": [
     "search_path=public"
+   ],
+   "volatile": "v"
+  },
+  {
+   "name": "save_and_remove_plans",
+   "args": "p_therapist uuid, p_price jsonb, p_plans jsonb, p_remove uuid[]",
+   "returns": "jsonb",
+   "definer": false,
+   "config": [
+    "search_path=public",
+    "lock_timeout=5s"
+   ],
+   "volatile": "v"
+  },
+  {
+   "name": "save_therapist_plans",
+   "args": "p_therapist uuid, p_price jsonb, p_plans jsonb, p_delete uuid[]",
+   "returns": "jsonb",
+   "definer": false,
+   "config": [
+    "search_path=public",
+    "lock_timeout=5s"
    ],
    "volatile": "v"
   },
@@ -17693,6 +17725,17 @@
   {
    "name": "suggest_prices",
    "args": "p_therapist uuid, p_by uuid, p_items jsonb, p_plans jsonb",
+   "returns": "jsonb",
+   "definer": false,
+   "config": [
+    "search_path=public",
+    "lock_timeout=5s"
+   ],
+   "volatile": "v"
+  },
+  {
+   "name": "take_plans_away",
+   "args": "p_therapist uuid, p_ids uuid[]",
    "returns": "jsonb",
    "definer": false,
    "config": [

@@ -282,6 +282,43 @@ describe('Admin decides', () => {
       expect((await list()).map((s) => [s.outdated, s.also_changes])).toEqual([[true, []], [true, []]]);
     });
   });
+  describe('a plan at the therapist’s old price, beside the therapist’s new one', () => {
+    const ADDED = { name: 'Added', package_type: 'individual', sessions: 1, price: 1500 };
+    const mine = () => fake.rows('packages').filter((p) => p.psychologist_id === T && p.package_type === 'individual').map((p) => `${p.name} ${p.price}`);
+    const RIGHT = ['Single Session 1800', 'Added 1500'];
+    test('Admin adds it in the same save: it stays, the plan sent back unchanged follows', async () => {
+      const r = await admin({ price: 1800, packages: [{ id: SINGLE, name: 'Single Session', sessions: 1, price: 1500 }, ADDED] });
+      expect([r.status, mine(), r.body.message]).toEqual([200, RIGHT, 'Saved. The plan for a single session now costs ₹1,800 too.']);
+    });
+    test.each([['the plan’s first', ['new_plan', 'therapist_price']], ['the therapist’s first', ['therapist_price', 'new_plan']]])('HR suggests both, Admin approves %s: the same', async (_, order) => {
+      const all = (await hr({ price: 1800, packages: [ADDED] })).body.data.price_suggestions;
+      for (const kind of order) {
+        const [s] = (await list()).filter((x) => x.id === all.find((y) => y.kind === kind).id);
+        if (kind === 'therapist_price') expect(s.also_changes.map((x) => x.name)).toEqual(['Single Session']);
+        expect((await decide('approve', s.id)).status).toBe(200);
+      }
+      expect(mine()).toEqual(RIGHT);
+    });
+    test('the plan’s price was suggested and approved before the therapist’s was suggested: it follows', async () => {
+      const [s] = (await hr({ packages: [ADDED] })).body.data.price_suggestions;
+      await decide('approve', s.id);
+      await new Promise((r) => { setTimeout(r, 5); });
+      const [t] = (await hr({ price: 1800 })).body.data.price_suggestions;
+      expect(t.also_changes.map((x) => x.name)).toEqual(['Single Session', 'Added']);
+      await decide('approve', t.id);
+      expect(mine()).toEqual(['Single Session 1800', 'Added 1800']);
+    });
+  });
+  test.each([['price', { price: 4500 }], ['sessions', { sessions: 5 }], ['validity_days', { validity_days: 45 }]])('only %s is sent for a plan: nothing else of it changes, and no other plan', async (_, sent) => {
+    of(PACK).package_type = 'package_4'; // stored like that by the old system
+    const before = JSON.parse(JSON.stringify(fake.rows('packages')));
+    const wanted = { ...(sent.price && sent), ...(sent.sessions && { session_count: 5, package_type: 'package_5' }), ...(sent.validity_days && sent) };
+    expect((await admin({ packages: [{ id: PACK, ...sent }] })).status).toBe(200);
+    expect(fake.rows('packages')).toEqual(before.map((p) => (p.id === PACK ? { ...p, ...wanted } : p)));
+    fake.table('packages').splice(0, Infinity, ...JSON.parse(JSON.stringify(before)));
+    for (const s of (await hr({ packages: [{ id: PACK, ...sent }] })).body.data.price_suggestions || []) await decide('approve', s.id);
+    expect(fake.rows('packages')).toEqual(before.map((p) => (p.id === PACK ? { ...p, ...wanted } : p)));
+  });
   test('only the price changes: Admin sees the number of sessions before and after', async () => {
     const [s] = (await hr({ packages: [send3({ price: 4500 })] })).body.data.price_suggestions;
     expect([s.old_price, s.new_price, s.old_sessions, s.new_sessions, s.switches_off]).toEqual([4200, 4500, 3, 3, []]);

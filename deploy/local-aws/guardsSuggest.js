@@ -14,6 +14,9 @@
  *                                                          in either order each is as HR wrote it, or stays when refused
  *   both suggested at the same price                       the plan's is approved with the therapist's, by the same
  *                                                          person; a later price brings nothing back. For 2 sessions: open
+ *   a new plan at the old price, or one set to it, beside the therapist's new price
+ *                                                          approved in either order it stays; a plan that is not in
+ *                                                          that save follows. HR sends one changed field: only that
  *   which plans follow, on plans of every kind             the ones named before are the ones moved
  *   Admin changes that plan just before the approval       its own suggestion stays outdated
  *   psychiatry prices, and a plan is added since           refused until Admin has seen it; the ones seen go off
@@ -26,6 +29,8 @@
  *   0096 is not there                                      HR's price refused, all else saved; the file runs again
  */
 const { Client } = require('pg');
+const fs = require('fs');
+const path = require('path');
 const migrate = require('../../scripts/migrate');
 
 exports.cases = (c) => {
@@ -167,6 +172,43 @@ exports.cases = (c) => {
       const [left] = await read(b.t, 'open');
       return `${first}; later ${later} | 2 sessions: ${await statuses(b.t)}, ${left?.old_price}>${left?.new_price} of ${left?.new_sessions}`;
     }],
+    ['a plan at the old price beside the new one', 'its own first: follows Single Session; Added 1500, Set 1500, Single Session 1800 | the therapist’s first: Added 1500, Set 1500, Single Session 1800 | suggested before: follows Added, Single Session', async () => {
+      const names_ = async (t) => (await q('select name, price::float as price from packages where psychologist_id = $1 order by name', [t])).map((p) => `${p.name} ${p.price}`).join(', ');
+      const ADDED = { name: 'Added', package_type: 'individual', sessions: 1, price: 1500 };
+      const both = async () => {
+        const t = await single(); const set = await add(t, 'individual', 1, 1200); await q("update packages set name = 'Set' where id = $1", [set]);
+        const list = await suggest(t, { price: 1800, packages: [{ id: set, price: 1500 }, ADDED] });
+        return { t, own: list.find((s) => s.kind === 'therapist_price').id, plans: list.filter((s) => s.kind !== 'therapist_price').map((s) => s.id) };
+      };
+      const follows = async (t) => (await q("select id from price_suggestions where psychologist_id = $1 and status = 'open' and kind = 'therapist_price'", [t])).length && good(await http(hr, 'GET', `/admin/price-suggestions?therapist=${t}`), 'list').suggestions.find((s) => s.kind === 'therapist_price').also_changes.map((p) => p.name).sort().join(', ');
+      const a = await both();
+      for (const id of a.plans) good(await decide('approve', id), 'a plan');
+      const before = await follows(a.t);
+      good(await decide('approve', a.own), 'the therapist’s');
+      const b = await both();
+      for (const id of [b.own, ...b.plans]) good(await decide('approve', id), 'each');
+      const d = await single(); const [first] = await suggest(d, { packages: [ADDED] });
+      await suggest(d, { price: 1800 }); good(await decide('approve', first.id), 'the earlier one');
+      return `its own first: follows ${before}; ${await names_(a.t)} | the therapist’s first: ${await names_(b.t)} | suggested before: follows ${await follows(d)}`;
+    }],
+    ['HR sends only what changed', 'validity_days 45 at once; price 4500; session_count 5, package_type package_5; nothing else', async () => {
+      const t = await single(); const id = await add(t, 'package_3', 3, 4200);
+      const all = async () => new Map((await q('select * from packages where psychologist_id = $1', [t])).map((p) => [p.id, p]));
+      const out = []; let more = 'nothing else';
+      for (const [sent, waits] of [[{ validity_days: 45 }, 0], [{ price: 4500 }, 1], [{ sessions: 5 }, 1]]) {
+        const before = await all();
+        const list = await suggest(t, { packages: [{ id, ...sent }] });
+        if (list.length !== waits) more = `${list.length} suggestions for ${JSON.stringify(sent)}`;
+        if (waits && JSON.stringify([...await all()].map(([, p]) => [p.price, p.session_count, p.package_type])) !== JSON.stringify([...before].map(([, p]) => [p.price, p.session_count, p.package_type]))) more = 'COUNTED AT ONCE';
+        for (const s of list) good(await decide('approve', s.id), 'approve');
+        for (const [other, now] of await all()) {
+          const changed = Object.keys(now).filter((k) => k !== 'updated_at' && JSON.stringify(now[k]) !== JSON.stringify(before.get(other)[k]));
+          if (other !== id && changed.length) more = `another plan: ${changed}`;
+          if (other === id) out.push(changed.map((k) => `${k} ${Number(now[k]) || now[k]}`).sort().reverse().join(', '));
+        }
+      }
+      return `${out[0]} at once; ${out.slice(1).join('; ')}; ${more}`;
+    }],
     ['which plans follow', 'Old, Zero moved; the same as said', async () => {
       const t = await single();
       const row = (name, price, more = {}) => insert('packages', { id: uuid(), psychologist_id: t, name, package_type: 'individual', session_count: 1, price, ...more });
@@ -286,6 +328,9 @@ exports.cases = (c) => {
       const reload = async (want) => { await q("notify pgrst, 'reload schema'"); for (let i = 0; i < 60; i += 1) { if ((await http(hr, 'GET', '/admin/price-suggestions')).status === want) return; await sleep(250); } throw new Error(`PostgREST never answered ${want}`); };
       await q('drop function price_suggestions_now(uuid[]), decide_price_suggestion(uuid, boolean, uuid, uuid[]), suggest_prices(uuid, uuid, jsonb, jsonb), plans_it_switches_off(uuid, text, jsonb), plans_that_follow(uuid, numeric), price_now(uuid, text, uuid, jsonb)');
       await q('drop table price_suggestions');
+      // 0097 comes after 0096, so it is not there either.
+      await q('drop function save_and_remove_plans(uuid, jsonb, jsonb, uuid[]), take_plans_away(uuid, uuid[]), plans_with_own_price(uuid, numeric)');
+      await q(fs.readFileSync(path.join(__dirname, '../../supabase/migrations/0094_price_and_plans_together.sql'), 'utf8'));
       await reload(503);
       const days = [{ id: three, name: 'package_3', sessions: 3, price: 4200, validity_days: 90 }];
       const rs = [await put(hr, t, { price: 1800, packages: days }), await http(hr, 'POST', '/admin/psychologists', { first_name: 'No', email: `no${Date.now()}@example.test`, price: 1500 }), await put(hr, t, { price: 1500, packages: days })];
@@ -294,7 +339,7 @@ exports.cases = (c) => {
       // As a release does it: where service_role may not pass by row security (AWS), the runner ends by giving it a
       // policy on the new table. The file run by hand alone leaves the table shut for koott-b there.
       const release = async () => {
-        await q("delete from schema_migrations where file_name like '0096%'");
+        await q("delete from schema_migrations where file_name like '0096%' or file_name like '0097%'");
         if ((await migrate.run({ argv: [], connectionString: databaseUrl, source: { KOOTT_ENV: 'local' }, out: () => {} })) !== 0) throw new Error('the runner did not finish');
       };
       await release();

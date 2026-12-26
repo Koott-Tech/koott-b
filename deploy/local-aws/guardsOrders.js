@@ -316,6 +316,7 @@ exports.cases = (c) => {
     'orders: another client asks for the assessment’s time while it is paid': table(ways(() => ({ name: 'asked', kinds: [[ASSESSMENT, '11:00:00']], act: { before: async (w) => { const r = await http(w.other.user, 'POST', '/clients/assessments/reserve-slot', { assessment_id: w.assessment.assessment, psychologist_id: w.t, scheduled_date: DAY, scheduled_time: '11:00:00' }); const s = await http(w.other.user, 'POST', '/payment/create-order', { ...bodyFor(w, { amount: 1500 }), clientName: 'M', clientEmail: w.other.email }); if (r.status < 300 || s.status < 300) throw new Error(`let through ${r.status} ${s.status}`); } } }))),
     ...require('./guardsPlans').cases({ q, therapist, person, staff, DAY, start, http, good, place, pay, browser, notice, ofType, databaseUrl: c.databaseUrl, superuser: c.superuser }),
     ...require('./guardsSuggest').cases({ q, holder, insert, uuid, therapist, person, staff, DAY, start, http, good, place, pay, browser, sleep, databaseUrl: c.databaseUrl, superuser: c.superuser }),
+    ...require('./guardsRemove').cases({ q, holder, insert, uuid, pack, therapist, person, staff, razorpay, DAY, start, http, good, place, pay, browser, notice, later, jobs, sleep, databaseUrl: c.databaseUrl, superuser: c.superuser, table, ways, KINDS, nextBy, look }),
     ...require('./guardsPrice').cases({ q, holder, count, insert, pack, therapist, person, staff, razorpay, DAY, start, http, good, place, pay, browser, nextBy, byHand, sign, uuid }),
   };
 

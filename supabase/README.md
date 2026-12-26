@@ -62,6 +62,8 @@ A migration that changes a table production has may need a line in `answers.js`;
 `node deploy/local-aws/foreignPaymentsProof.js` proves what Razorpay's notices about payments of other sites, or without a row here, do and do not do (0090), also while the copy fills the tables.
 `node deploy/local-aws/guardsProof.js plain 'stopped at every write'` proves that the two emails about a payment whose time was taken go once each, wherever the program stops (0088).
 `node deploy/local-aws/guardsProof.js plain 'HR suggests'` proves that a price which HR enters counts only when Admin approves it, also when two decide at once or a price changes in the same moment (0096).
+`node deploy/local-aws/guardsProof.js plain plans` proves that too, and that a plan which a client bought or ordered is switched off instead of deleted, also while the order is being written (0097).
+Whoever runs 0094 or 0096 again by hand must run 0097 after it: 0097 replaces a function of each.
 `node deploy/local-aws/marketingProof.js` (`upgraded`, `supabase`) proves the numbers of five marketing reports (0083, 0086) and that all of them answer, and prints how long they take with 200,000 events.
 
 **The copy from the old database** (parallel AWS story 2.1) begins after the commands above, with the

@@ -13,7 +13,7 @@
  * A price counts here as a plan's number of sessions does: ₹4,200 for 3 sessions is not ₹4,200 for 1.
  */
 const { supabaseAdmin } = require('../config/supabase');
-const { forCouple, savedNothing } = require('./therapistPlans');
+const { forCouple, savedNothing, cannotRemove } = require('./therapistPlans');
 const { isMissingTable, namesFor, key } = require('./people');
 const { pagedRows } = require('./listPaging');
 const { UUID_RE } = require('./staffRoles');
@@ -30,6 +30,7 @@ const UNDECIDED = {
   plans_changed: { status: 409, message: 'The plans that this switches off have changed. Nothing was approved. Please reload the page and look again.', code: 'PLANS_CHANGED' },
   plan_gone: { status: 409, message: 'This plan is no longer there, so nothing was approved. Please refuse the suggestion.', code: 'PLAN_GONE' },
 };
+const SWITCHED_OFF = { status: 409, message: 'This plan was switched off since this was suggested, so nothing was approved. Please refuse the suggestion.', code: 'PRICE_CHANGED' };
 const DECISION_NOT_SAVED = { status: 500, message: 'This could not be saved. Nothing was changed. Please try again.', code: 'DECISION_NOT_SAVED' };
 const DECISION_NOT_CERTAIN = { status: 500, message: 'It is not certain that this was saved. Please reload the page and look.', code: 'DECISION_NOT_CERTAIN' };
 
@@ -134,14 +135,34 @@ async function suggest(psychologistId, user, items, plans = []) {
   }
 }
 
-/** → { suggestion, plans, switchedOff }, or { refused }. */
+const planOf = async (planId) => {
+  const { data, error } = await supabaseAdmin.from('packages').select('id, is_active').eq('id', planId).maybeSingle();
+  if (error) throw error;
+  return data;
+};
+/** Is the plan of this suggestion switched off? Then its price didn't have to change for a refusal. */
+async function isOff(id) {
+  const { data } = await supabaseAdmin.from('price_suggestions').select('package_id, old_value').eq('id', id).maybeSingle();
+  return Boolean(data?.package_id) && data.old_value.active !== false && (await planOf(data.package_id).catch(() => null))?.is_active === false;
+}
+
+/** → { suggestion, plans, switchedOff, stays }, or { refused }. */
 async function decide(id, user, approve, seen) {
   if (approve && seen !== undefined && seen !== null && !(Array.isArray(seen) && seen.every((x) => UUID_RE.test(String(x))))) return { refused: UNDECIDED.plans_changed };
+  if (approve) {
+    const { data: asked, error: unread } = await supabaseAdmin.from('price_suggestions').select('kind').eq('id', id).maybeSingle();
+    if (unread) return failed(unread, 'Suggestion not read', DECISION_NOT_SAVED, DECISION_NOT_SAVED);
+    const unable = asked?.kind === 'delete_plan' ? await cannotRemove() : null;
+    if (unable) return unable;
+  }
   const { data, error } = await supabaseAdmin.rpc('decide_price_suggestion', { p_id: id, p_approve: approve, p_by: user.id, p_switches_off: seen || null });
   if (error) return failed(error, 'Suggestion not decided', DECISION_NOT_SAVED, DECISION_NOT_CERTAIN);
-  if (!data?.done) return { refused: UNDECIDED[data?.reason] || DECISION_NOT_SAVED };
+  if (!data?.done) return { refused: data?.reason === 'price_changed' && await isOff(id) ? SWITCHED_OFF : UNDECIDED[data?.reason] || DECISION_NOT_SAVED };
   try {
-    return { suggestion: (await read([id]))[0] || null, plans: data.plans, switchedOff: data.switched_off };
+    const suggestion = (await read([id]))[0] || null;
+    // A plan that was to be deleted and is still there was bought or ordered (0097).
+    const stays = approve && suggestion?.kind === 'delete_plan' && await planOf(suggestion.plan.id);
+    return { suggestion, plans: data.plans, switchedOff: data.switched_off, stays: Boolean(stays) };
   } catch (err) {
     console.error('❌ [ADMIN] Suggestion decided, but not read:', err.code || 'no answer');
     return { suggestion: null, plans: data.plans, switchedOff: data.switched_off };
