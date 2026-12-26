@@ -7,12 +7,13 @@
  *
  * Every column that can hold a text is looked at, in every table and every schema of the database:
  *   made up   an address that ends in .invalid; a number of the range that Ofcom keeps for examples
- *             (+44 7700 900000 to 900999)
+ *             (+44 7700 900000 to 900999), or of the one for test bookings (utils/testNumbers.js)
  *   public    what stands in the texts of the public pages (PUBLIC): Koott's own contact details, and
  *             whatever a post names. They are koott.in's own words. Counted on a line of their own
  * It says table, column and count, never the address or the number.
  */
 const path = require('path');
+const { isMadeUp } = require('../../utils/testNumbers');
 
 /** Tables that are the text of public pages from first to last. No person's record is in them. */
 const PUBLIC = Object.freeze(['blogs', 'blog_authors', 'blog_categories', 'blog_topics', 'careers', 'event_pages', 'cms', 'page_meta', 'page_revisions', 'plans', 'curated_reviews', 'tag_options', 'counselling_services', 'assessments', 'better_parenting']);
@@ -21,7 +22,7 @@ const ADDRESS = /[\w.!#$%&'*+/=?^`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+/gi;
 const NUMBER = /(?<![\w.+/-])(?:\+\d[\d ()-]{7,17}\d|(?:0|91)?[6-9]\d{4}[ -]?\d{5})(?![\w-])/g;
 const PHONE_COLUMN = /phone|mobile|whatsapp|contact_number/i;
 const digits = (v) => v.replace(/\D/g, '');
-const isExample = (v) => /^(?:00)?447700900\d{3}$/.test(digits(v)) || /^07700900\d{3}$/.test(digits(v));
+const isExample = (v) => /^(?:00)?447700900\d{3}$/.test(digits(v)) || /^07700900\d{3}$/.test(digits(v)) || isMadeUp(`+${digits(v)}`);
 
 /** How many real ones a cell holds. Pure. */
 function found(text, column = '') {

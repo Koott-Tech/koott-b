@@ -51,11 +51,15 @@ test('every needed setting is named when it is missing', () => {
 test.each([
   ['JWT_SECRET', 'x'], ['CONTACT_RELAY_SECRET', ''], ['RAZORPAY_USE_PRODUCTION', 'off'], ['TRUST_PROXY_HOPS', '1'],
   ['FRONTEND_URL', 'http://localhost:3000'], ['DATABASE_URL', 'postgres://koott:pw@127.0.0.1:5432/koott'], ['GOOGLE_OAUTH_REDIRECT_URI', 'http://localhost:5001/x'],
-  ['PHONE_OTP_ANY_NUMBER', 'on'], ['DEBUG_AUTH', 'on'], ['S3_ENDPOINT', 'http://127.0.0.1:9000'], ['KOOTT_ENV', 'staging'], ['STORAGE_MODE', 's3'],
+  ['PHONE_OTP_ANY_NUMBER', 'on'], ['PHONE_OTP_TEST_NUMBERS', '+913000000001'], ['PHONE_OTP_TEST_CODE', '482913'], ['PHONE_OTP_DEV_ECHO', 'on'], ['DEBUG_AUTH', 'on'], ['S3_ENDPOINT', 'http://127.0.0.1:9000'], ['KOOTT_ENV', 'staging'], ['STORAGE_MODE', 's3'],
   ['PRODUCTION_SUPABASE_REFS', 'db.production.example'],
 ])('production does not go out with a wrong %s', (name, value) => {
   const found = names(problems('production', { ...PRODUCTION, [name]: value }));
   expect(found).toContain(name === 'STORAGE_MODE' ? 'S3_PRIVATE_BUCKET' : name);
+});
+
+test('the beta does not go out with a code for every number', () => {
+  expect(names(problems('staging', { ...PRODUCTION, KOOTT_ENV: 'staging', PRODUCTION_SUPABASE_REFS: 'koott-production', PHONE_OTP_ANY_NUMBER: 'on' }))).toContain('PHONE_OTP_ANY_NUMBER');
 });
 
 test('a flag may be written in any of its ways', () => {

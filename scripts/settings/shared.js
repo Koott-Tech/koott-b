@@ -95,10 +95,10 @@ function placeOf(environment) {
     return out;
   }
 
-  /** Everything under /koott/<environment>: key → { value, sealed }. */
+  /** Everything under /koott/<environment>: key → { value, sealed, changed }; changed: when, as AWS says it. */
   async function storedIn(call) {
     const { Parameters } = await call('ssm', 'get-parameters-by-path', { Path: at('').slice(0, -1), Recursive: true, WithDecryption: true });
-    return new Map((Parameters || []).map((p) => [p.Name.slice(at('').length), { value: p.Value, sealed: p.Type === 'SecureString' }]));
+    return new Map((Parameters || []).map((p) => [p.Name.slice(at('').length), { value: p.Value, sealed: p.Type === 'SecureString', changed: p.LastModifiedDate }]));
   }
   /** `isNew`: AWS refuses it when somebody else has stored one meanwhile. */
   const put = (call, { key, secret, value }, isNew) => call('ssm', 'put-parameter', { Name: at(key), Value: value, Overwrite: !isNew, ...(secret ? { Type: 'SecureString', KeyId: KEY } : { Type: 'String' }) })

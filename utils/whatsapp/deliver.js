@@ -3,7 +3,7 @@
  *
  * What the caller gets, as before this module:
  *   { success: true, data }                       the sender took it
- *   { success: false, skipped: true, reason }     nothing went out: off, missing_env, invalid_phone, no_record
+ *   { success: false, skipped: true, reason }     nothing went out: off, made_up_number, missing_env, invalid_phone, no_record
  *   { success: false, error: { message } }        refused, busy or not reachable, after every try
  * and new:
  *   { success: false, unknown: true, reason }     it may have arrived: do not send it again
@@ -15,6 +15,7 @@ const crypto = require('crypto');
 const logger = require('../logger');
 const { TYPES, senderOf } = require('./types');
 const record = require('./record');
+const { sendsNothing } = require('../testNumbers');
 
 const SENDERS = { interakt: require('./senders/interakt'), aws: require('./senders/aws') };
 
@@ -58,10 +59,11 @@ async function deliver(message) {
       : unknown({ repeated: true });
   }
 
-  const skip = !sender ? 'off' : sender.missing() || (message.to ? null : 'invalid_phone');
+  const madeUp = message.to && sendsNothing(`${message.to.countryCode}${message.to.phoneNumber}`);
+  const skip = !sender ? 'off' : madeUp ? 'made_up_number' : sender.missing() || (message.to ? null : 'invalid_phone');
   if (skip) {
     await record.finish(mine.id, skip === 'invalid_phone' ? 'refused' : 'off', { reason: skip, tries: mine.tries - 1 });
-    log(skip === 'off' ? 'info' : 'warn', 'skipped', { line: mine.id, reason: skip }, 'WhatsApp message not sent');
+    log(['off', 'made_up_number'].includes(skip) ? 'info' : 'warn', 'skipped', { line: mine.id, reason: skip }, 'WhatsApp message not sent');
     return { success: false, skipped: true, reason: skip };
   }
 

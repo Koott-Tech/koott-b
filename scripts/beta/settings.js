@@ -9,10 +9,12 @@
  *   node scripts/beta/settings.js write         does it, then checks. Safe to run again
  *   node scripts/beta/settings.js check         what is stored, with the release's own rules
  *   node scripts/beta/settings.js type <NAME>   one value that only the user has, typed without being shown
+ *   node scripts/beta/settings.js testers       SHOWS the 20 made-up numbers for test bookings and their code
+ *     --new-code      first makes another code. The numbers stay
  *   node scripts/beta/settings.js bootstrap     the three values for making the database (infra/README.md)
  *     --site <koott-f>   its checkout, for its half of the rules; else the folder koott-f beside this one
  *
- * NO VALUE IS SHOWN: not on the screen, not in an error, not in an argument of a command (`ps` shows
+ * NO VALUE IS SHOWN, but by `testers`: not on the screen, not in an error, not in an argument of a command (`ps` shows
  * those), not in a file. Whoever needs one reads it in the AWS console, Parameter Store.
  *
  * What is made by chance, and what the user typed, is never made again: a second run keeps it. What
@@ -31,6 +33,7 @@ const jwt = require('jsonwebtoken');
 const env = require('../../config/env');
 const release = require('../../deploy/release/settings');
 const names = require('../../deploy/release/names').aws('staging');
+const testing = require('../../utils/testNumbers');
 const { validatePassword } = require('../../utils/passwordPolicy');
 const { CHECKED, random, passwordIn, loginIn, fits, loginAt, cli, placeOf, changesOf, siteRules } = require('../settings/shared');
 
@@ -48,6 +51,28 @@ function readable() {
 /** One that koott-b itself takes as a password. */
 function loginPassword() {
   for (;;) { const p = `${readable()}-K7!`; if (validatePassword(p).valid) return p; }
+}
+
+/** Numbers that belong to nobody (utils/testNumbers.js): a new person at the beta takes one of them. */
+const TESTERS = 20;
+const NUMBERS = 'api/PHONE_OTP_TEST_NUMBERS'; const CODE = 'api/PHONE_OTP_TEST_CODE';
+function testNumbers() {
+  const all = new Set();
+  while (all.size < TESTERS) all.add(`${testing.START}${String(crypto.randomInt(1e8)).padStart(8, '0')}`);
+  return [...all].join(',');
+}
+/** Never `not`, nor the code that stands in this repository. */
+function testCode(not) {
+  const known = env.SETTINGS.find((s) => s.name === 'PHONE_OTP_TEST_CODE').default;
+  for (;;) { const c = String(crypto.randomInt(1e6)).padStart(6, '0'); if (c !== known && c !== not) return c; }
+}
+
+/** Has a release ended since the numbers and the code were stored? null: AWS does not say. */
+function releasedSince(stored) {
+  const running = stored.get('running/api'); // each release writes its version there (deploy/release/names.js)
+  if (running?.value === 'none') return false;
+  const [released, ...made] = ['running/api', NUMBERS, CODE].map((k) => Date.parse(stored.get(k)?.changed));
+  return [released, ...made].some(Number.isNaN) ? null : made.every((t) => t < released);
 }
 
 /** The beta's addresses. They are the final ones from the start, also while `namesOn` is still off. */
@@ -112,6 +137,8 @@ function plan({ infra, outputs = {} }) {
   ['JWT_SECRET', 'CONTACT_RELAY_SECRET', 'SITE_CALL_SECRET', 'FRONTEND_REVALIDATE_SECRET', 'LISTING_WEBHOOK_SECRET', 'REQUEST_SIGNING_SECRET', 'SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY'].forEach((name) => made(`api/${name}`));
   made('api/EMAIL_PASSWORD', () => `${STAND_IN}${random()}`);
   made('api/KNOWN_PASSWORD_RULES', () => JSON.stringify([`made-up-${random()}`]));
+  add(NUMBERS, 'made', false, (have) => have(NUMBERS) || testNumbers());
+  made(CODE, () => testCode());
   user('RAZORPAY_TEST_KEY_ID', false, 'rzp_test_');
   user('RAZORPAY_TEST_KEY_SECRET', true);
   user('RAZORPAY_TEST_WEBHOOK_SECRET', true);
@@ -159,6 +186,9 @@ async function problemsOf({ stored, list, infra, siteFolder }) {
     if (!is) out.push(`${key}: is missing`);
     else if (secret && !is.sealed) out.push(`${key}: is a secret and not stored as SecureString`);
   });
+  // Test numbers that could be somebody's, or a way in for every number.
+  if (String(api.PHONE_OTP_TEST_NUMBERS || '').split(',').some((n) => n && !testing.isMadeUp(n))) say('api', [{ name: 'PHONE_OTP_TEST_NUMBERS', problem: 'holds a number that may belong to somebody. Delete it in the console, then write' }]);
+  if (api.PHONE_OTP_ANY_NUMBER) say('api', [{ name: 'PHONE_OTP_ANY_NUMBER', problem: 'must not be set: only the listed numbers take the code' }]);
   // No live key anywhere in the account (criterion 7).
   stored.forEach(({ value }, key) => { if (/rzp_live_/.test(value)) out.push(`${key}: is a live key of Razorpay`); });
   return [...new Set(out)];
@@ -187,8 +217,9 @@ function typed(question, { input = process.stdin, output = process.stdout } = {}
 async function run({ argv, out, call = null, ask = typed, infra = require('../../infra/settings/staging.json') }) {
   const [what, ...rest] = argv;
   const name = what === 'type' ? rest.shift() : null;
-  const known = ['list', 'look', 'write', 'check', 'type', 'bootstrap'].includes(what);
-  if (!known || !(rest.length === 0 || (rest.length === 2 && rest[0] === '--site'))) { out('Say list, look, write, check, type <NAME> or bootstrap (see the top of this file).'); return 1; }
+  const newCode = what === 'testers' && rest[0] === '--new-code' && Boolean(rest.shift());
+  const known = ['list', 'look', 'write', 'check', 'type', 'testers', 'bootstrap'].includes(what);
+  if (!known || !(rest.length === 0 || (rest.length === 2 && rest[0] === '--site'))) { out('Say list, look, write, check, type <NAME>, testers or bootstrap (see the top of this file).'); return 1; }
   const siteFolder = path.resolve(rest[1] || path.join(__dirname, '../../../koott-f'));
   try {
     if (what === 'list') {
@@ -214,6 +245,22 @@ async function run({ argv, out, call = null, ask = typed, infra = require('../..
     let stored = await storedIn(aws);
     const list = plan({ infra, outputs });
 
+    if (what === 'testers') {
+      const [numbers, old] = [NUMBERS, CODE].map((k) => stored.get(k)?.value);
+      if (!numbers || !old) { out('Run write first: it makes the numbers and the code.'); return 1; }
+      const code = newCode ? testCode(old) : old;
+      if (newCode) await put(aws, { key: CODE, secret: true, value: code }, false);
+      out('For test bookings on the beta. Each new person takes a number of their own. Nothing is sent to it.');
+      numbers.split(',').forEach((n, i) => out(`${String(i + 1).padStart(3)}.  ${n.slice(3, 8)} ${n.slice(8)}`));
+      out(`The code for all of them: ${code}`);
+      const taken = newCode ? null : releasedSince(stored);
+      if (newCode) out('This code is new. The beta takes it after the next release; until then the old one.');
+      else if (taken === false) out('They do not work yet: the beta takes them with the next release.');
+      else if (taken === null) out('They work once a release has followed.');
+      out('Tell it only to the testers, and close this window afterwards.');
+      return 0;
+    }
+
     if (what === 'bootstrap') {
       const [owner, authenticator] = ['api/DATABASE_URL', 'rest/PGRST_DB_URI'].map((k) => passwordIn(stored.get(k)?.value));
       if (!owner || !authenticator) { out('Run write first: the two logins get the passwords that stand in the settings.'); return 1; }
@@ -235,6 +282,7 @@ async function run({ argv, out, call = null, ask = typed, infra = require('../..
       }
       out(changes.length ? `${changes.length} of ${list.length} settings ${what === 'write' ? 'written' : 'would be written'}.` : `All ${list.length} settings stand as they should. Nothing to write.`);
       if (what === 'look') return 0;
+      if (changes.some((c) => [NUMBERS, CODE].includes(c.key))) out('The numbers and the code for test bookings work after the next release. The command testers shows them.');
       stored = await storedIn(aws);
     }
     const problems = await problemsOf({ stored, list, infra, siteFolder });
@@ -249,6 +297,6 @@ async function run({ argv, out, call = null, ask = typed, infra = require('../..
   }
 }
 
-module.exports = { run, plan, changesOf, cli, typed, forGitHub, addressesOf };
+module.exports = { testCode, run, plan, changesOf, cli, typed, forGitHub, addressesOf };
 
 if (require.main === module) run({ argv: process.argv.slice(2), out: (l) => console.log(l) }).then((code) => process.exit(code));

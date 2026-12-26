@@ -52,7 +52,7 @@ it('stops at the step that fails; only "nobody was told" goes on, and ends with 
 
 it.each([
   ['demo.client@demo.koott.invalid +447700900001', '', 0, 0], ['a.b@example.org', '', 1, 0], ['x@y.invalid.example.org', '', 1, 0],
-  ['+91 98123 45678', '', 0, 1], ['call 9812345678 now', '', 0, 1], ['0712 345678', 'phone_number', 0, 1], ['+44 7700 900999', 'phone_number', 0, 0], ['+44 7700 901000', 'phone_number', 0, 1],
+  ['+91 98123 45678', '', 0, 1], ['call 9812345678 now', '', 0, 1], ['0712 345678', 'phone_number', 0, 1], ['+44 7700 900999', 'phone_number', 0, 0], ['+913012345678', 'phone_number', 0, 0], ['+91 31123 45678', 'phone_number', 0, 1], ['+44 7700 901000', 'phone_number', 0, 1],
   ['2f6b9812345678-aa', '', 0, 0],
 ])('counts %s in column "%s"', (text, column, addresses, numbers) => { expect(found(text, column)).toEqual({ addresses, numbers }); });
 

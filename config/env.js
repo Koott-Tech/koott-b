@@ -257,9 +257,9 @@ const SETTINGS = Object.freeze([
   S('WhatsApp', 'WHATSAPP_AWS_TPL_LANG', 'string', { who: 'fixed in code', needed: [], default: 'en', doc: 'Language of the templates at AWS' }),
   S('WhatsApp', 'WORKSHOP_REGISTRATION_NOTIFY_PHONE', 'string', { who: 'the Koott team', needed: [], doc: 'Also told of each workshop registration; unset: OPERATIONS_WHATSAPP_NUMBER' }),
   S('WhatsApp', 'OPERATIONS_WHATSAPP_NUMBER', 'string', { who: 'the Koott team', needed: ['production'], doc: 'Operations WhatsApp number' }),
-  S('WhatsApp', 'PHONE_OTP_ANY_NUMBER', 'flag', { who: 'fixed in code', needed: [], must: { production: '' }, default: false, doc: 'on (laptop / tests / demo testing phase): every number takes PHONE_OTP_TEST_CODE, nothing is sent; that code opens no existing account. Never against production (see PRODUCTION_SUPABASE_REFS)' }),
+  S('WhatsApp', 'PHONE_OTP_ANY_NUMBER', 'flag', { who: 'fixed in code', needed: [], must: { staging: '', production: '' }, default: false, doc: 'on (laptop / tests / demo testing phase): every number takes PHONE_OTP_TEST_CODE, nothing is sent; that code opens no existing account. Never against production (see PRODUCTION_SUPABASE_REFS)' }),
   S('WhatsApp', 'PHONE_OTP_TEST_NUMBERS', 'string', { who: 'fixed in code', needed: [], must: { production: '' }, doc: 'Comma-separated numbers that take PHONE_OTP_TEST_CODE. Never against production (see PRODUCTION_SUPABASE_REFS)' }),
-  S('WhatsApp', 'PHONE_OTP_TEST_CODE', 'string', { who: 'fixed in code', needed: [], default: '123456', doc: 'The fixed code of the test numbers' }),
+  S('WhatsApp', 'PHONE_OTP_TEST_CODE', 'string', { secret: true, who: 'fixed in code', needed: [], must: { production: '' }, default: '123456', doc: 'The fixed code of the test numbers. The beta needs one of its own (scripts/beta/settings.js)' }),
   S('WhatsApp', 'PHONE_OTP_DEV_ECHO', 'flag', { who: 'fixed in code', needed: [], must: { staging: '', production: '' }, default: false, doc: 'on (never in production): the API answer carries the code. Never against production (see PRODUCTION_SUPABASE_REFS)' }),
 
   // ── Google (Meet, calendar, sign-in, Search Console) ───────────────────────────
@@ -617,6 +617,14 @@ function bypassProblems(source = process.env) {
   return [];
 }
 
+/** On the beta the code of the test numbers is one of its own: the default stands in this public repository. Never a value. */
+function testCodeProblems(source = process.env) {
+  if (koottEnv(source) !== 'staging' || isUnset(source.PHONE_OTP_TEST_NUMBERS)) return [];
+  const code = String(source.PHONE_OTP_TEST_CODE ?? '').trim();
+  return /^\d{6}$/.test(code) && code !== BY_NAME.get('PHONE_OTP_TEST_CODE').default ? []
+    : [{ name: 'PHONE_OTP_TEST_CODE', problem: 'needs six digits of its own in staging, not the ones of this repository' }];
+}
+
 /** Without the list the sign-in could not refuse the passwords on it (story 5.10). */
 function knownPasswordProblems(source = process.env) {
   if (!['staging', 'production'].includes(koottEnv(source)) || !isUnset(source.KNOWN_PASSWORD_RULES)) return [];
@@ -739,6 +747,8 @@ function stagingProblems(source = process.env) {
   if (plain(source.SITE_ADDRESSES).split(',').some((entry) => LIVE_SITE_NAMES.includes(entry.trim().split(/\s+/)[3]))) add('SITE_ADDRESSES', 'has a cookie domain of the live site');
   if (['', 'koott_session'].includes(plain(source.SESSION_COOKIE_NAME))) add('SESSION_COOKIE_NAME', "must be set in staging, and not koott_session: production's cookie reaches staging too");
   if (read('EMAILS_OFF', source) !== true) add('EMAILS_OFF', 'must be on in staging');
+  // Only the listed numbers of scripts/beta/settings.js take a fixed code. What bypassProblems says is not said twice.
+  if (read('PHONE_OTP_ANY_NUMBER', source) === true && !bypassProblems(source).length) add('PHONE_OTP_ANY_NUMBER', 'must be off in staging: only the listed test numbers take the code');
   if (read('META_CAPI_ENABLED', source)) add('META_CAPI_ENABLED', 'must be off in staging');
   return out;
 }
@@ -766,7 +776,7 @@ function check(source = process.env) {
   if (!isUnset(source.SHARE_TASKS_SINCE) && !require('../utils/istDate').isYmd(String(source.SHARE_TASKS_SINCE).trim())) {
     problems.push({ name: 'SHARE_TASKS_SINCE', problem: 'must be a day, as 2027-01-31' });
   }
-  return problems.concat(missingKeyProblems(source), knownPasswordProblems(source), googleSignInProblems(source), whatsappProblems(source), fileStoreProblems(source), dataProblems(source), bypassProblems(source), stagingProblems(source), siteProblems(source));
+  return problems.concat(missingKeyProblems(source), knownPasswordProblems(source), googleSignInProblems(source), whatsappProblems(source), fileStoreProblems(source), dataProblems(source), bypassProblems(source), testCodeProblems(source), stagingProblems(source), siteProblems(source));
 }
 
 /** One line naming every problem (names and reasons only, never a value). */

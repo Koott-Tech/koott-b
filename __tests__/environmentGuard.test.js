@@ -52,9 +52,9 @@ describe('every pairing of KOOTT_ENV, NODE_ENV, address and bypass', () => {
     demo       development  -/-    A/AB   A/AB   K/KB   K/KB   K/KB   A/AB   A/AB
     demo       test         -/-    -/B    -/B    K/KB   K/KB   K/KB   -/B    -/B
     demo       production   -/-    -/B    -/B    K/KB   K/KB   K/KB   -/B    -/B
-    staging    development  -/-    A/AB   A/AB   K/KB   K/KB   K/KB   A/AB   A/AB
-    staging    test         -/-    -/B    -/B    K/KB   K/KB   K/KB   -/B    -/B
-    staging    production   -/-    -/B    -/B    K/KB   K/KB   K/KB   -/B    -/B
+    staging    development  -/B    A/AB   A/AB   K/KB   K/KB   K/KB   A/AB   A/AB
+    staging    test         -/B    -/B    -/B    K/KB   K/KB   K/KB   -/B    -/B
+    staging    production   -/B    -/B    -/B    K/KB   K/KB   K/KB   -/B    -/B
     production development  N/NB   N/NB   N/NB   N/NB   N/NB   N/NB   N/NB   N/NB
     production test         N/NB   N/NB   N/NB   N/NB   N/NB   N/NB   N/NB   N/NB
     production production   -/B    -/B    -/B    -/B    -/B    -/B    -/B    -/B
@@ -70,7 +70,7 @@ describe('every pairing of KOOTT_ENV, NODE_ENV, address and bypass', () => {
     unset      production   K/K    K/K    K/K    K/KB   K/KB   K/KB   K/K    K/K
     local      production   -/-    -/-    A/A    K/KB   K/KB   K/KB   A/A    A/A
     demo       production   -/-    -/-    -/-    K/KB   K/KB   K/KB   -/-    -/-
-    staging    production   -/-    -/-    -/-    K/KB   K/KB   K/KB   -/-    -/-
+    staging    production   -/B    -/B    -/B    K/KB   K/KB   K/KB   -/B    -/B
     production production   -/B    -/B    -/B    -/B    -/B    -/B    -/B    -/B
     prodution  production   K/K    K/K    K/K    K/KB   K/KB   K/KB   K/K    K/K
   `;

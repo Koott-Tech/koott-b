@@ -3,8 +3,9 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const jwt = require('jsonwebtoken');
-const { run, cli, plan, typed } = require('../scripts/beta/settings');
+const { run, cli, plan, typed, testCode } = require('../scripts/beta/settings');
 const env = require('../config/env');
+const { normalizePhone } = require('../utils/testNumbers');
 const { validatePassword } = require('../utils/passwordPolicy');
 
 const infra = { region: 'ap-south-1', siteNames: ['beta.koott.in'], apiNames: ['api.beta.koott.in'], mediaName: 'media.beta.koott.in' };
@@ -137,6 +138,65 @@ it.each([
       expect(r).toEqual({ code: 1, text: `Stopped: the sign-in to AWS has run out, or there is none yet, for the profile ${name}. Sign in again for that profile, or put AWS_PROFILE=<name> in front of the command, with the name of the profile that is signed in. Then give the same command again; what is stored stays.` });
     }
   } finally { if (was === undefined) delete process.env.AWS_PROFILE; else process.env.AWS_PROFILE = was; }
+});
+
+describe('the numbers for test bookings', () => {
+  const NUMBERS = '/koott/staging/api/PHONE_OTP_TEST_NUMBERS'; const CODE = '/koott/staging/api/PHONE_OTP_TEST_CODE';
+  it('twenty and a code are made once and kept; only testers shows them', async () => {
+    const a = account();
+    const texts = [(await a.go(['write'])).text];
+    const [numbers, code] = [NUMBERS, CODE].map((k) => a.store.get(k));
+    const list = numbers.Value.split(',');
+    expect([new Set(list).size, code.Type]).toEqual([20, 'SecureString']);
+    list.forEach((n) => { expect(n).toMatch(/^\+9130\d{8}$/); expect(normalizePhone(n.slice(3))).toBe(n); });
+    expect(code.Value).toMatch(/^\d{6}$/);
+    expect(a.store.has('/koott/staging/api/PHONE_OTP_ANY_NUMBER')).toBe(false);
+    for (const c of ['write', 'look', 'check', 'list', 'bootstrap']) texts.push((await a.go([c])).text);
+    expect([a.store.get(NUMBERS), a.store.get(CODE)]).toEqual([numbers, code]);
+    const shown = (t) => [code.Value, ...list, ...list.map((n) => n.slice(3))].filter((v) => t.replace(/ /g, '').includes(v));
+    expect(shown(texts.join('\n'))).toEqual([]);
+    const n = a.puts().length;
+    const r = await a.go(['testers']);
+    expect([r.code, a.puts().length, r.text.includes(`The code for all of them: ${code.Value}`)]).toEqual([0, n, true]);
+    list.forEach((v) => expect(r.text).toContain(`${v.slice(3, 8)} ${v.slice(8)}`));
+  });
+  it('--new-code makes another code and keeps the numbers', async () => {
+    const a = account();
+    expect(await a.go(['testers'])).toEqual({ code: 1, text: expect.stringMatching(/Run write first/) });
+    await a.go(['write']);
+    const [numbers, code] = [NUMBERS, CODE].map((k) => a.store.get(k).Value);
+    const r = await a.go(['testers', '--new-code']);
+    const now = a.store.get(CODE);
+    expect([a.store.get(NUMBERS).Value, now.Type, now.Value === code, r.text.includes(now.Value)]).toEqual([numbers, 'SecureString', false, true]);
+    expect(r.text).toMatch(/after the next release/);
+    expect((await a.go(['write', '--new-code'])).code).toBe(1);
+  });
+  it('says that a release has to follow: write when it made them, testers as long as none did', async () => {
+    const a = account(); const RUNNING = '/koott/staging/running/api';
+    const dated = (k, LastModifiedDate) => a.store.set(k, { ...a.store.get(k), LastModifiedDate });
+    expect((await a.go(['write'])).text).toContain('The numbers and the code for test bookings work after the next release. The command testers shows them.');
+    expect((await a.go(['write'])).text).not.toContain('test bookings');
+    const [NOT_YET, DEPENDS] = ['They do not work yet: the beta takes them with the next release.', 'They work once a release has followed.'];
+    expect((await a.go(['testers'])).text).toContain(DEPENDS);
+    a.store.set(RUNNING, { Value: 'none', Type: 'String' });
+    expect((await a.go(['testers'])).text).toContain(NOT_YET);
+    a.store.set(RUNNING, { Value: 'abc', Type: 'String', LastModifiedDate: '2026-12-27T10:00:00+05:30' });
+    dated(NUMBERS, '2026-12-27T09:00:00+05:30'); dated(CODE, '2026-12-27T05:00:00+00:00'); // 10:30 in India
+    expect((await a.go(['testers'])).text).toContain(NOT_YET);
+    dated(CODE, '2026-12-27T09:30:00+05:30');
+    const r = await a.go(['testers']);
+    expect([NOT_YET, DEPENDS].filter((t) => r.text.includes(t))).toEqual([]);
+  });
+  it('never the code that stands in this repository', () => {
+    const given = [123456, 123456, 7]; const spy = jest.spyOn(require('crypto'), 'randomInt').mockImplementation(() => given.shift());
+    try { expect(testCode()).toBe('000007'); } finally { spy.mockRestore(); }
+  });
+  it.each([[NUMBERS, '+919812345678', /PHONE_OTP_TEST_NUMBERS: /], [CODE, '123456', /PHONE_OTP_TEST_CODE: /], ['/koott/staging/api/PHONE_OTP_ANY_NUMBER', 'on', /PHONE_OTP_ANY_NUMBER: /]])('check refuses a wrong %s', async (k, Value, why) => {
+    const a = account(); await a.go(['write']); a.store.set(k, { Value, Type: k === CODE ? 'SecureString' : 'String' });
+    const r = await a.go(['check']);
+    expect([r.code, r.text]).toEqual([1, expect.stringMatching(why)]);
+    if (Value !== 'on') expect(r.text).not.toContain(Value);
+  });
 });
 
 it('each setting left out is named, and no value with it', async () => {

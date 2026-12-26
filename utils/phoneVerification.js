@@ -18,7 +18,8 @@
  * reserved numbers rather than "any number with 123456": a verified number signs
  * the client straight into the account holding it, so a blanket code would let
  * anyone type someone else's number and land inside their account. Unset the
- * variable and the bypass does not exist.
+ * variable and the bypass does not exist. The beta's are made by scripts/beta/settings.js, with a code of their
+ * own that no answer says; they belong to nobody, and nothing is sent to them (utils/testNumbers.js).
  *
  * TESTING PHASE — PHONE_OTP_ANY_NUMBER=true: every number skips WhatsApp and takes
  * PHONE_OTP_TEST_CODE, so testers can book with their own numbers. A number verified
@@ -38,10 +39,10 @@
 const env = require('../config/env');
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
-const { parsePhoneNumberFromString } = require('libphonenumber-js');
 const { supabaseAdmin } = require('../config/supabase');
 const whatsapp = require('./whatsapp');
 const { tiedTo } = require('./sites');
+const { normalizePhone, isTestNumber } = require('./testNumbers');
 
 const CODE_TTL_MINUTES = 5;
 const MAX_ATTEMPTS = 5;
@@ -53,20 +54,10 @@ const TOKEN_PURPOSE = 'phone_verified';
 // Derived from JWT_SECRET but distinct, so a phone token can never pass as a login token.
 const secret = () => crypto.createHash('sha256').update(`${env.JWT_SECRET}:phone-verification`).digest('hex');
 
-/** Any user-typed number -> E.164 ("+919876543210"), or null. Bare 10 digits = India. */
-function normalizePhone(raw) {
-  const cleaned = String(raw || '').trim().replace(/[\s\-().]/g, '');
-  if (!cleaned) return null;
-  const candidate = /^\d{10}$/.test(cleaned) ? `+91${cleaned}` : (cleaned.startsWith('+') ? cleaned : `+${cleaned}`);
-  const parsed = parsePhoneNumberFromString(candidate);
-  return parsed && parsed.isValid() ? parsed.number : null;
-}
-
-/** Reserved numbers that take the fixed code instead of one sent on WhatsApp. */
-const testNumbers = () => String(env.PHONE_OTP_TEST_NUMBERS || '')
-  .split(',').map((n) => normalizePhone(n)).filter(Boolean);
-const testCode = () => String(env.PHONE_OTP_TEST_CODE || '123456').trim();
-const isTestNumber = (phone) => testNumbers().includes(phone);
+/** The fixed code of the test numbers. */
+const testCode = () => String(env.PHONE_OTP_TEST_CODE).trim();
+/** For the page to show. Never on the beta: there the testers get the code from the user alone. */
+const shownCode = () => (env.KOOTT_ENV === 'staging' ? {} : { devCode: testCode() });
 const anyNumber = () => env.PHONE_OTP_ANY_NUMBER;
 
 const hashCode = (phone, code) => crypto.createHmac('sha256', secret()).update(`${phone}:${code}`).digest('hex');
@@ -90,7 +81,7 @@ async function sendCode(rawPhone, rawChannel = 'whatsapp', site = null) {
       phone,
       expiresAt: new Date(Date.now() + CODE_TTL_MINUTES * 60 * 1000).toISOString(),
       resendAfter: 0,
-      devCode: testCode(),
+      ...shownCode(),
       testNumber: true,
       channel,
     };
@@ -102,7 +93,7 @@ async function sendCode(rawPhone, rawChannel = 'whatsapp', site = null) {
       phone,
       expiresAt: new Date(Date.now() + CODE_TTL_MINUTES * 60 * 1000).toISOString(),
       resendAfter: 0,
-      devCode: testCode(),
+      ...shownCode(),
       testNumber: true,
       channel,
     };
@@ -166,6 +157,24 @@ async function sendCode(rawPhone, rawChannel = 'whatsapp', site = null) {
   };
 }
 
+/**
+ * Has this listed number had its wrong tries? Its code is always the same, so nothing was stored when it was
+ * asked for. Each try is a row of its own, written before the code is looked at: of many at one moment none is
+ * missed. No code stands in it, and with all its tries used it is never one. The right code removes them.
+ */
+async function triesUsed(phone) {
+  const { data: mine, error } = await supabaseAdmin.from('phone_verifications')
+    .insert({ phone, code_hash: 'a try', attempts: MAX_ATTEMPTS, expires_at: new Date(Date.now() + CODE_TTL_MINUTES * 60 * 1000).toISOString() })
+    .select('id').single();
+  if (error) throw error;
+  const { data: tries, error: readError } = await supabaseAdmin.from('phone_verifications')
+    .select('id').eq('phone', phone).eq('code_hash', 'a try').gt('expires_at', new Date().toISOString());
+  if (readError) throw readError;
+  if ((tries || []).length <= MAX_ATTEMPTS) return false;
+  await supabaseAdmin.from('phone_verifications').delete().eq('id', mine.id); // waiting does not begin again
+  return true;
+}
+
 async function verifyCode(rawPhone, rawCode, site = null) {
   const proven = { purpose: TOKEN_PURPOSE, ...(site && { site }) };
   const phone = normalizePhone(rawPhone);
@@ -173,7 +182,14 @@ async function verifyCode(rawPhone, rawCode, site = null) {
   if (!phone) return fail(400, 'Please enter a valid mobile number.');
 
   if (isTestNumber(phone)) {
+    try {
+      if (await triesUsed(phone)) return fail(429, `Too many wrong attempts. Please try again in ${CODE_TTL_MINUTES} minutes.`);
+    } catch (error) {
+      console.error('❌ phone_verifications: the tries of a test number could not be counted:', error.message);
+      return fail(500, 'We could not check the code just now. Please try again.');
+    }
     if (code !== testCode()) return fail(400, 'That code does not match. Retry again.');
+    await supabaseAdmin.from('phone_verifications').delete().eq('phone', phone).eq('code_hash', 'a try');
     console.warn('⚠️  OTP bypass accepted for a test number');
     return { ok: true, phone, token: jwt.sign({ ...proven, phone }, secret(), { expiresIn: TOKEN_TTL }) };
   }
