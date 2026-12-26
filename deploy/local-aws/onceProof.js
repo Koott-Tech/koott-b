@@ -13,7 +13,8 @@
  * called production all the way, so every command needs --allow-production here as there.
  * At the end releases with a made-up new migration, by the release's own target (targets/aws.js) and its own words:
  * koott_fresh goes along, so the check and the start of the copy still pass. Then a broken koott_fresh in every state
- * the row of the opening can have, without and with a person's word, and every fault koott_fresh can have.
+ * the row of the opening can have, without and with a person's word, and every fault koott_fresh can have. Last a
+ * koott_fresh that is gone: made again after a release, before and after the opening, with koott as it was.
  * Not shown by it: that AWS takes any of this, and what a real RDS lets its admin give.
  */
 const fs = require('fs');
@@ -200,7 +201,7 @@ async function prove(s, clients, folder) {
   check(await tables('other') === 0, 'and it is still empty');
 
   w.param('running', 'api', 'koott-production-api:7');
-  for (const words of [['bootstrap'], ['bootstrap-fresh'], ['rebuild'], ['upgrade'], ['rights'], ['migrate'], ['check'], ['copy', 'start'], ['copy', 'status']]) await is('refused after a release', words, 1, /There was a release already/, 0);
+  for (const words of [['bootstrap'], ['rebuild'], ['upgrade'], ['rights'], ['migrate'], ['check'], ['copy', 'start'], ['copy', 'status']]) await is('refused after a release', words, 1, /There was a release already/, 0);
 
   // ── Releases between the preparation and the night ───────────────────────────────────────
   secret('api/DATABASE_URL', url('koott_owner', s.DB_OWNER_PASSWORD, 'koott'));
@@ -317,6 +318,30 @@ async function prove(s, clients, folder) {
   w.files.set(`${w.n.records}/releases/r1.json`, JSON.stringify({ id: 'r1', kind: 'release', state: 'good', images: { api: { ref: `koott-b:${COMMIT}`, id: 'sha256:first', commit: COMMIT } }, steps: [{ step: 'The database changes', seconds: 1 }] }));
   await is('brings koott_fresh up after a release', ['migrate-fresh'], 0, /applied 9999_made_up/);
   check(await has() === '1,1', 'both have it again', await has());
+
+  // ── koott_fresh is gone: made again, before the opening while the copy is on, and after it ─────
+  const koott = async () => (await own.query(`select (select jsonb_agg(m order by file_name) from public.schema_migrations m)::text
+    || (select jsonb_agg(c order by table_name, ordinal_position) from information_schema.columns c where table_schema = 'public')::text
+    || (select jsonb_agg(p order by p.oid) from pg_proc p where pronamespace = 'public'::regnamespace)::text
+    || (select count(*) from public.sessions) || shobj_description((select oid from pg_database where datname = 'koott'), 'pg_database')
+    || (select jsonb_agg(x order by x.rolname) from (select rolname, rolpassword, rolbypassrls, rolsuper, rolcreaterole, rolcreatedb, rolreplication, (select setconfig from pg_db_role_setting where setrole = r.oid and setdatabase = 0) as its from pg_authid r where rolname !~ '^pg_') x)::text
+    || (select jsonb_agg(a order by a.oid) from (select oid, relname, relacl::text, relrowsecurity from pg_class where relnamespace = 'public'::regnamespace) a)::text as is`)).rows[0].is;
+  await own.query("set timezone = 'UTC'");
+  for (const [when, make] of [['before the opening', () => forgetOpening(asOwner)], ['after the opening', () => noteOpening(asOwner)]]) {
+    await make();
+    w.param('release', 'database-copy', 'on');
+    await root.query('drop database koott_fresh with (force)');
+    const was = await koott();
+    await is(`${when}: gone, and this alone does not bring it back`, ['migrate-fresh'], 1, /database "koott_fresh" does not exist/);
+    await is(`${when}: without the admin's address`, ['bootstrap-fresh'], 1, /bootstrap\/ADMIN_DATABASE_URL is not stored/, 0);
+    secret('bootstrap/ADMIN_DATABASE_URL', url('koott_admin', s.DB_ADMIN_PASSWORD, 'postgres'));
+    await is(`${when}: made again`, ['bootstrap-fresh'], 0, /made database koott_fresh[^]*koott_fresh now says that it is production[^]*\nDELETE NOW[^\n]*ADMIN_DATABASE_URL\. Then have Secrets Manager[^\n]*$/);
+    drop('bootstrap/ADMIN_DATABASE_URL');
+    await is(`${when}: every file again`, ['migrate-fresh'], 0, /Applied \d+ migration\(s\)/);
+    check(await has() === '1,1', `${when}: both have it again`, await has());
+    check(typeof was === 'string' && await koott() === was, `${when}: koott's structure, ledger, mark, rights and logins are as they were`);
+    await task(`${when}: every difference is answered with the new koott_fresh`, ['scripts/production-upgrade/check.js'], 0, /All \d+ differences are answered; 5 rule\(s\) off\.$/);
+  }
 
   const all = everything.join('\n');
   check(!passwords.some((p) => all.includes(p)) && !/postgresql:\/\//.test(all), 'no password and no address was printed');

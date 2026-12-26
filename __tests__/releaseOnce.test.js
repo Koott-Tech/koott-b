@@ -151,28 +151,33 @@ describe('the database production is copied into', () => {
     expect(c.environment.map((e) => `${e.name}=${e.value}`)).toEqual(['KOOTT_ENV=production', 'TRUST_PROXY_HOPS=2', ...(what === 'bootstrap-fresh' ? ['DB_NAME=koott_fresh'] : [])]);
     expect(JSON.stringify([d, s.w.lines])).not.toContain('made-up-value');
   });
-  it.each(NEW.filter(([what]) => what !== 'migrate-fresh'))('%s: nothing is started after a release', async (what) => {
+  it.each(NEW.filter(([what]) => !what.endsWith('-fresh')))('%s: nothing is started after a release', async (what) => {
     const s = setUp('production');
     only(s); s.w.param('running', 'api', 'koott-production-api:7');
     expect(await s.once(...what.split(' '), '--allow-production')).toBe(1);
     expect(started(s.w)).toEqual([]);
   });
-  describe('migrate-fresh after a release', () => {
+  describe.each([
+    ['migrate-fresh', ['scripts/migrate.js', '--only', 'koott_fresh'], ['DATABASE_URL', 'task/FRESH_DATABASE_URL'], 'x', []],
+    ['bootstrap-fresh', ['scripts/bootstrap-database.js'], ADMIN, 'once', ['DB_NAME=koott_fresh']],
+  ])('%s after a release, and while the copy runs', (what, command, [name, at], role, settings) => {
     const LAST = 'd'.repeat(40);
     const after = (records, commit = LAST) => {
-      const s = setUp('production');
+      const s = setUp('production'); only(s);
       s.w.param('running', 'api', 'koott-production-api:7');
       s.w.images.set(`koott-b:${LAST}`, 'sha256:last'); s.w.images.set(`koott-b:${COMMIT}`, 'sha256:before');
       records.forEach((r, i) => s.w.files.set(`${s.w.n.records}/releases/r${i}.json`, JSON.stringify({ id: `r${i}`, ...r })));
       const lines = [];
-      return run({ argv: ['migrate-fresh', '--target', 'production', '--commit', commit, '--allow-production'], call: s.w.callAs('a-person'), say: (l) => lines.push(l), sleep: s.w.sleep, now: () => s.w.time }).then((code) => ({ code, lines, s }));
+      return run({ argv: [what, '--target', 'production', '--commit', commit, '--allow-production'], call: s.w.callAs('a-person'), say: (l) => lines.push(l), sleep: s.w.sleep, now: () => s.w.time }).then((code) => ({ code, lines, s }));
     };
     const good = (commit, id, more = {}) => ({ kind: 'release', state: 'good', images: { api: { ref: `koott-b:${commit}`, id, commit } }, steps: [{ step: 'The database changes', seconds: 3 }], ...more });
     it.each([['good', {}], ['that went back, because the changes stay', { state: 'went back' }], ['that stopped after a warning', { state: 'went back', steps: [{ step: 'The database changes' }], warnings: ['x'] }]])('runs with the image of the last release %s', async (_, more) => {
       const { code, s } = await after([good(COMMIT, 'sha256:before'), good(LAST, 'sha256:last', more), { kind: 'back', state: 'good', images: { api: { commit: COMMIT } }, steps: [] }]);
       expect(code).toBe(0);
       const [c] = s.definition().containerDefinitions;
-      expect([c.image.split('@')[1], c.command, c.secrets]).toEqual(['sha256:last', ['node', 'scripts/migrate.js', '--only', 'koott_fresh', '--allow-production'], [{ name: 'DATABASE_URL', valueFrom: '/koott/production/task/FRESH_DATABASE_URL' }]]);
+      expect([c.image.split('@')[1], c.command, c.secrets]).toEqual(['sha256:last', ['node', ...command, '--allow-production'], [{ name, valueFrom: `/koott/production/${at}` }]]);
+      expect(s.definition().executionRoleArn).toMatch(new RegExp(`role/${role}$`));
+      expect(c.environment.map((e) => `${e.name}=${e.value}`)).toEqual(['KOOTT_ENV=production', 'TRUST_PROXY_HOPS=2', ...settings]);
     });
     it.each([
       ['another commit', [good(COMMIT, 'sha256:before'), good(LAST, 'sha256:last')], COMMIT, new RegExp(`the release r1\\. Say --commit ${LAST}`)],
@@ -183,7 +188,7 @@ describe('the database production is copied into', () => {
       expect([code, lines, started(s.w)]).toEqual([1, [expect.stringMatching(why)], []]);
     });
   });
-  it.each(['bootstrap', 'bootstrap-fresh', 'rebuild', 'upgrade', 'migrate'])('%s: nothing is started while the copy runs', async (what) => {
+  it.each(['bootstrap', 'rebuild', 'upgrade', 'migrate'])('%s: nothing is started while the copy runs', async (what) => {
     const s = setUp('production'); only(s);
     expect(await s.once(what, '--allow-production')).toBe(1);
     expect([s.w.lines, started(s.w)]).toEqual([[expect.stringMatching(/says that the database copy runs/)], []]);
@@ -213,8 +218,12 @@ describe('the database production is copied into', () => {
     expect(s.w.lines.join()).not.toContain('made-up-word');
   });
 
-  const left = async (what, code, stored = SECRETS.bootstrap) => {
+  const left = async (what, code, stored = SECRETS.bootstrap, released = false) => {
     const s = setUp('production');
+    if (released) {
+      s.w.param('running', 'api', 'koott-production-api:7'); s.w.images.set(`koott-b:${COMMIT}`, 'sha256:last');
+      s.w.files.set(`${s.w.n.records}/releases/r1.json`, JSON.stringify({ id: 'r1', kind: 'release', state: 'good', images: { api: { ref: `koott-b:${COMMIT}`, id: 'sha256:last', commit: COMMIT } }, steps: [{ step: 'The database changes', seconds: 3 }] }));
+    }
     s.w.oneOff = () => ({ code, out: 'x' });
     SECRETS.bootstrap.filter((n) => !stored.includes(n)).forEach((n) => s.w.params.delete(`/koott/production/bootstrap/${n}`));
     await s.once(what, '--allow-production');
@@ -228,6 +237,12 @@ describe('the database production is copied into', () => {
     expect(await left('rights', 1, ['ADMIN_DATABASE_URL'])).toMatch(/^Still stored [^\n]*$/);
     for (const what of ['rights', 'migrate', 'check']) expect(await left(what, 0, ['ADMIN_DATABASE_URL'])).toMatch(/^DELETE NOW.*bootstrap\/ADMIN_DATABASE_URL\. Then have Secrets Manager change the admin's password at once\.$/);
     expect(await left('migrate', 0, [])).toBe('');
+  });
+  it('after a release the admin\'s address is there for bootstrap-fresh alone, and goes right after it', async () => {
+    expect(await left('bootstrap-fresh', 0, ['ADMIN_DATABASE_URL'])).toMatch(/^Still stored [^\n]*until rights has ended with 0[^\n]*$/);
+    expect(await left('bootstrap-fresh', 0, ['ADMIN_DATABASE_URL'], true)).toMatch(/^DELETE NOW[^\n]*bootstrap\/ADMIN_DATABASE_URL\. Then have Secrets Manager change the admin's password at once\.$/);
+    expect(await left('bootstrap-fresh', 1, ['ADMIN_DATABASE_URL'], true)).toMatch(/^Still stored [^\n]*ADMIN_DATABASE_URL\. It is needed until bootstrap-fresh has ended with 0\.$/);
+    expect(await left('migrate-fresh', 0, ['ADMIN_DATABASE_URL'], true)).toMatch(/^DELETE NOW[^\n]*$/);
   });
   it('and says so when it cannot be looked at', async () => {
     const s = setUp('production');

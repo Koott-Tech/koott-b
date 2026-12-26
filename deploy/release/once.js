@@ -13,17 +13,20 @@
  * --target, --commit and --allow-production as above:
  *
  *   bootstrap         the logins and the empty database
- *   bootstrap-fresh   a second one, koott_fresh, which the check measures against. It never holds a row
+ *   bootstrap-fresh   a second one, koott_fresh, which the check measures against. It never holds a row. Lost later, it
+ *                     is made again the same way, also after a release and while the copy runs: koott is not touched.
+ *                     Then migrate-fresh
  *   rebuild, upgrade  production's structure, and what the migrations need changed in it (scripts/production-upgrade)
  *   rights            what the copy needs, by the server's admin (scripts/database-copy/rights.js). Nothing after it
  *                     needs the admin: the last line says what is still stored of the admin's and has to be deleted
  *   migrate           in production only on that structure: before rebuild and upgrade it refuses
  *   migrate-fresh     the same files alone, in koott_fresh. Later releases do it by themselves (scripts/migrate.js),
- *                     or say that koott_fresh is behind. Then this command alone also runs after a release, with
- *                     --commit the one whose changes went into koott last
+ *                     or say that koott_fresh is behind. Then this command runs after a release too
  *   check             is every difference answered (scripts/production-upgrade/check.js), with koott_fresh beside it
  *   copy <command>    one command of scripts/database-copy/copy.js, as its own top says:
  *                     copy status, copy start, copy compare, copy repair <table> <id> … Not those of switch night
+ *
+ * After a release only bootstrap-fresh and migrate-fresh start, with --commit the one whose changes went into koott last.
  *
  * All but images run inside the network, as one-off tasks: the database has no other way in. Each gets a
  * task definition in a family of its own. In the family of a release's one-off tasks the newest version
@@ -60,8 +63,9 @@ const ADMIN = { ADMIN_DATABASE_URL: 'bootstrap/ADMIN_DATABASE_URL' };
  */
 const WORK = {
   bootstrap: { image: 'first', command: ['node', 'scripts/bootstrap-database.js'], places: ['bootstrap'], needs: ['ADMIN_DATABASE_URL', 'DB_OWNER_PASSWORD', 'DB_AUTHENTICATOR_PASSWORD'], beforeCopy: true, limit: 10 * MINUTE },
-  // The logins are there by then, and keep their passwords when none is given.
-  'bootstrap-fresh': { image: 'first', command: ['node', 'scripts/bootstrap-database.js'], only: ADMIN, settings: { DB_NAME: FRESH }, beforeCopy: true, limit: 10 * MINUTE },
+  // The logins are there by then, and keep their passwords when none is given. It names koott_fresh alone, so neither
+  // a release nor the copy is in its way: just then a lost koott_fresh stops the releases, until it is made again.
+  'bootstrap-fresh': { image: 'first', command: ['node', 'scripts/bootstrap-database.js'], only: ADMIN, settings: { DB_NAME: FRESH }, afterRelease: true, limit: 10 * MINUTE },
   rebuild: { image: 'first', command: ['node', 'scripts/production-upgrade/rebuild.js'], only: DATABASE, beforeCopy: true, limit: 10 * MINUTE },
   upgrade: { image: 'first', command: ['node', 'scripts/production-upgrade/upgrade.js'], only: DATABASE, beforeCopy: true, limit: 10 * MINUTE },
   rights: { image: 'first', command: ['node', 'scripts/database-copy/rights.js', '--database=koott'], only: ADMIN, limit: 10 * MINUTE },
@@ -210,9 +214,11 @@ async function start({ what, work = WORK[what], target, commit, call, say, sleep
     const place = storedAt(target, 'bootstrap', '');
     let left;
     try { left = (await stored('bootstrap')).map(nameOf).sort(); } catch (err) { say(`NOT KNOWN whether something is still stored under ${place} (${err.message}). Look there: after rights it has to be empty.`); return; }
-    const later = ended !== 0 && what === 'bootstrap' ? left : WITH_ADMIN.includes(what) && !(what === 'rights' && ended === 0) ? left.filter((name) => name === 'ADMIN_DATABASE_URL') : [];
+    // After a release rights has long ended: then the address is there for this one command.
+    const lastWithAdmin = released ? 'bootstrap-fresh' : 'rights';
+    const later = ended !== 0 && what === 'bootstrap' ? left : WITH_ADMIN.includes(what) && !(what === lastWithAdmin && ended === 0) ? left.filter((name) => name === 'ADMIN_DATABASE_URL') : [];
     const over = left.filter((name) => !later.includes(name));
-    if (later.length) say(`Still stored under ${place}: ${later.join(', ')}. ${what === 'bootstrap' && ended !== 0 ? 'It is needed until bootstrap has ended with 0.' : 'It is needed until rights has ended with 0; where no copy is wanted, as on the beta, not any more. Then delete it, and have Secrets Manager change the admin\'s password at once.'}`);
+    if (later.length) say(`Still stored under ${place}: ${later.join(', ')}. ${ended !== 0 && (released || what === 'bootstrap') ? `It is needed until ${what} has ended with 0.` : 'It is needed until rights has ended with 0; where no copy is wanted, as on the beta, not any more. Then delete it, and have Secrets Manager change the admin\'s password at once.'}`);
     if (over.length) say(`DELETE NOW, nothing needs it any more: ${over.map((name) => place + name).join(', ')}.${over.includes('ADMIN_DATABASE_URL') ? ' Then have Secrets Manager change the admin\'s password at once.' : ''}`);
   }
 
