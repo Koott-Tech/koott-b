@@ -96,7 +96,7 @@ const COMMANDS = {
     const given = argv.find((a) => a.startsWith('--razorpay-holds='))?.slice(17);
     const held = given === undefined ? null : heldBy(argv, given); // refused before anything is opened
     if (!old) out('The old side cannot be reached, so whatever came there after the comparison is not known and not here.');
-    const { opened, counted, moved, before, back } = await require('./writes').open({ old, fresh });
+    const { opened, counted, moved, before, back } = await require('./writes').open({ old, fresh, tell: (how) => out(`Is the old side closed? ${how}`) });
     out(opened ? `Open: ${opened} tables of the new side take writes again. ${counted} number counters looked at, ${moved.length} moved on${moved.length ? ` (${moved.join(', ')})` : ''}.` : 'It was open already. Nothing was changed.');
     if (opened && !before && back === 'none') out('NO WAY BACK: no return feed was marked, so what the site takes from now on does not reach the old system. ANSWERS.md, 21');
     if (before) out(`It was open before, since ${before.moment} (India). What the site wrote since then stays, and that moment still counts.`);

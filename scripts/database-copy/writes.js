@@ -100,10 +100,10 @@ async function rulesOff(fresh) {
  * a payment reported late: it would be missing here for good. [] when not. Looked at last, right
  * before the tables are opened.
  */
-async function cameSince({ old, fresh }) {
+async function cameSince({ old, fresh }, tell) {
   const { notArrived, takesWrites, listed } = require('./waiting');
-  const writes = await takesWrites(old);
-  const out = writes ? [`${writes}. Close it as the switch plan says`] : [];
+  const writes = await takesWrites(old, tell);
+  const out = writes ? [`${writes}. Close it with the lines of scripts/switch/old-side.js`] : [];
   const { rows, unknown } = await notArrived({ old, fresh });
   if (rows?.length) out.push(`${rows.length} row(s) of the old side changed after the copy was stopped and are not here: ${listed(rows)}. When the old side is closed: copy.js resume, wait for HEALTHY, stop, compare`);
   if (rows) return out;
@@ -125,7 +125,7 @@ async function wayBack(fresh, ms = 15000) {
   }
 }
 
-async function open({ old, fresh, feedMs }) {
+async function open({ old, fresh, feedMs, tell = () => {} }) {
   return inOne(fresh, async () => {
     const { rows: [copy] } = await fresh.query("select subenabled as on from pg_subscription where subname = 'koott_copy' and subdbid = (select oid from pg_database where datname = current_database())");
     if (copy?.on) throw new Say('the copy is running. Two would then write in the same tables. Stop it first: copy.js stop');
@@ -137,14 +137,15 @@ async function open({ old, fresh, feedMs }) {
     let missing = before ? await rulesOff(fresh) : await notReady(fresh);
     // After a way back the old system may lead, and then two systems would take bookings.
     const { returned } = before && old ? await noted(fresh) : {};
+    // Closed first, then compared with what it was: so nothing can come between the two.
+    const writes = returned ? await require('./waiting').takesWrites(old, tell) : null;
     if (returned?.old_was && returned.old_was !== await require('./look').wholeOf(old)) {
       throw new Say('a way back ended here, and the old system took writes since. So it leads, what it took is not here, and this database is not opened any more. Nothing was changed. For another try: a freshly made database. ANSWERS.md, 18');
     }
     if (returned) {
-      const writes = await require('./waiting').takesWrites(old);
       if (writes) missing.push(`${writes}. A way back ended here, so that system may lead now, and what it took since is not here. ANSWERS.md, 18`);
     }
-    if (!before && !missing.length && old) missing = await cameSince({ old, fresh });
+    if (!before && !missing.length && old) missing = await cameSince({ old, fresh }, tell);
     // No booking before the way back carries it. Later the feed may stand still for a while: its slot keeps all.
     const back = await wayBack(fresh, before ? 0 : feedMs);
     if (!before && old && back === 'waiting') missing.push('the return feed is marked and does not run, so what the site takes would not reach the old side: back.js start, then back.js status until it says ARRIVED');

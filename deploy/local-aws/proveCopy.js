@@ -363,7 +363,7 @@ async function main() {
     await client.end();
     check(tooLate === '25006' && (await count(old, 'public.sessions', `id = '${idOf('sessions', 1023)}'`)) === 0, '8: a booking tried after the old side is closed fails there, so it is not lost', tooLate);
     await boss.query("create role made_up_shop login; alter role made_up_shop set default_transaction_read_only = off");
-    await closed('while one login of the old side may still write; it is named', /still takes writes from the login\(s\) made_up_shop/);
+    await closed('while one login of the old side may still write; it is named', /still takes writes \(the login\(s\) made_up_shop may write/);
     await boss.query('drop role made_up_shop');
     await closed('when the old side is closed but the booking of the gap is not here', new RegExp(`Missing: \\(1\\) ${late21}`));
     await go(['resume']);

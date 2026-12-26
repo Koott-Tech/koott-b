@@ -12,7 +12,7 @@
  * The slot holds every change the new side has not confirmed. Some of those did arrive, so each row
  * they name is looked at on both sides, as compare does. Without the new side all of them count.
  */
-const { NAME, BACK, TABLES, Say } = require('./sides');
+const { TABLES, Say } = require('./sides');
 const { readOld } = require('./state');
 const { waitingUpTo } = require('./changes');
 const { compare } = require('./compare');
@@ -22,23 +22,16 @@ const GB = 1024 ** 3;
 const LIMIT = { bytes: GB, minutes: 60 };
 
 /**
- * Closed means that every new session of the old database is read-only, whoever signs in, so that a
- * booking there fails instead of getting lost. A session that began before can still write; what it
- * writes waits in the slot, where open and remove find it. These commands never close it themselves:
- * that is a change of the live database (story 2.3).
- * A login that may write all the same is named, but for our own two: koott_copy, which may only read
- * there, and koott_back, with which a return feed may write what the new side sends (back.js).
+ * Closed means both locks: every new session is read-only, and nobody but the owner of the tables may write
+ * there (oldSide.js, which also tries it). The first alone does not hold the old system's API. A transaction
+ * from before can still be completed; what it wrote waits in the slot, where open and remove find it. These commands
+ * never close it themselves: that is a change of the live database (scripts/switch/old-side.js prints the lines).
+ * `tell`: is told how it was found out: tried, or only read.
  */
-const OURS = [NAME, BACK];
-async function takesWrites(old) {
-  const { rows: [is] } = await old.query(`select
-    (select setting = 'on' and source in ('database', 'configuration file') from pg_settings where name = 'default_transaction_read_only') as closed,
-    (select coalesce(array_agg(distinct r.rolname::text), '{}') from pg_db_role_setting s join pg_roles r on r.oid = s.setrole
-      where r.rolcanlogin and s.setdatabase in (0, (select oid from pg_database where datname = current_database()))
-        and exists (select 1 from unnest(s.setconfig) c where c ~* '^default_transaction_read_only=(off|false|no|0)$')) as still`);
-  if (!is.closed) return 'the old side still takes writes (default_transaction_read_only is not on for the whole database), so a booking there would be lost';
-  const others = is.still.filter((login) => !OURS.includes(login));
-  return others.length ? `the old side still takes writes from the login(s) ${others.join(', ')}, so a booking there would be lost` : null;
+async function takesWrites(old, tell = () => {}) {
+  const { why, how } = await require('./oldSide').stillOpen(old);
+  tell(how);
+  return why;
 }
 
 /**

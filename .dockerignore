@@ -64,6 +64,7 @@
 !scripts/database-copy/history.js
 !scripts/database-copy/look.js
 !scripts/database-copy/notes.js
+!scripts/database-copy/oldSide.js
 !scripts/database-copy/repair.js
 !scripts/database-copy/report.js
 !scripts/database-copy/rights.js
@@ -116,6 +117,7 @@
 !scripts/live-therapists/parse.js
 !scripts/seedLiveVoiceIntros.js
 !scripts/switch/doors.js
+!scripts/switch/old-side.js
 !scripts/switch/payments.js
 !scripts/wix-backup/addresses.js
 !scripts/wix-backup/fetch.js

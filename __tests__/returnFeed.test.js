@@ -191,11 +191,11 @@ describe('where it may run', () => {
 });
 
 describe('the opening', () => {
-  const oldSide = (still, closed = true) => ({ query: async () => ({ rows: [{ closed, still }] }) });
+  const oldSide = (still, closed = true) => ({ query: async (sql) => ({ rows: /as closed/.test(sql) ? [{ closed, logins: false, still, api: null }] : [] }) }); // the rights: oldSide.test.js
   it('the feed\'s own login may write on the closed old side, and every other one is named', async () => {
     expect(await takesWrites(oldSide([]))).toBeNull();
     expect(await takesWrites(oldSide(['koott_back']))).toBeNull();
-    expect(await takesWrites(oldSide(['koott_back', 'made_up_shop', 'supabase_storage_admin']))).toContain('the login(s) made_up_shop, supabase_storage_admin,');
+    expect(await takesWrites(oldSide(['koott_back', 'made_up_shop', 'made_up_two']))).toContain('the login(s) made_up_shop, made_up_two may write');
     expect(await takesWrites(oldSide(['koott_back_2']))).toContain('koott_back_2');
     expect(await takesWrites(oldSide(['koott_back'], false))).toContain('still takes writes');
   });
@@ -277,7 +277,7 @@ describe('what refuses, and what is said, around a way back', () => {
     if (/pg_trigger t join pg_class/.test(text)) return rows(TABLES.map((t) => ({ t, on: closed })));
     if (/hashtextextended/.test(text)) return rows([{ is: whole }]);
     if (/as inserted/.test(text)) return rows([{ slot, publication: 0, keep: '-1', inserted: '0/1', written: '0/1' }]);
-    if (/default_transaction_read_only/.test(text) && /as closed|closed/.test(text)) return rows([{ closed: shut, still: [] }]);
+    if (/default_transaction_read_only/.test(text) && /as closed/.test(text)) return rows([{ closed: shut, logins: false, still: [], api: null }]);
     if (/pg_current_wal_lsn\(\)::text as now/.test(text)) return rows([{ now: '0/1' }]);
     const at = /from (?:only )?public\."?([a-z_]+)"?/.exec(text)?.[1];
     return rows(only[at] || []);

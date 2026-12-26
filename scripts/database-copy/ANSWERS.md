@@ -209,10 +209,10 @@ At the switch the new site may only write when nothing is missing. `open` change
 - **Not compared, compared before the stop, or the answer was not `match`:** `node scripts/database-copy/copy.js compare`, without a table's name. If it names rows: `node scripts/database-copy/copy.js resume`, answer 13, `node scripts/database-copy/copy.js stop`, and compare again. The old system must be closed by then, or new bookings are named each time.
 - **Rules still off:** `node scripts/production-upgrade/rules.js --on`. If it names rows that break a rule, staff correct them in the old system; then `node scripts/database-copy/copy.js resume`, `stop` and `compare` once more.
 
-- **The old side still takes writes:** a booking there would be lost. Close it as the switch plan says; these commands never do that themselves. If a login is named, that login has its own exception. Our own two are never named: `koott_copy`, which may only read there, and `koott_back`, with which a return feed writes.
+- **The old side still takes writes:** a booking there would be lost. It names what is still open, and it tried: as each role of the old system's API a write that names no row. Close it: answer 22; these commands never do that themselves. If a login is named, that login has its own exception or a right of its own. A session that wrote before and is not done ends by itself, mostly within a minute; then run the command again. Our own two are never named: `koott_copy`, which may only read there, and `koott_back`, with which a return feed writes.
 - **The return feed is marked and does not run:** what the site takes would not reach the old side. `node scripts/database-copy/back.js start`, then `node scripts/database-copy/back.js status` until it says ARRIVED. Answer 21.
 - **It opens and says NO WAY BACK:** nobody marked a point for the return feed. The site works, but going back then means that staff enter what it took by hand. If a way back is wanted, run `node scripts/database-copy/copy.js close` at once and call the builder.
-- **A way back ended here, so that system may lead now:** `back.js end` ran here after the opening, and the old system takes writes. Two systems would then take bookings. If the old system leads, this database is not opened any more: answer 18. If Koott had only given the way back up, close the old side as the switch plan says; then `open` works.
+- **A way back ended here, so that system may lead now:** `back.js end` ran here after the opening, and the old system takes writes. Two systems would then take bookings. If the old system leads, this database is not opened any more: answer 18. If Koott had only given the way back up, close the old side (answer 22); then `open` works.
 - **Rows changed after the copy was stopped:** the old side took a booking or a payment after `stop`, and it is not here. Close the old side first. Then `node scripts/database-copy/copy.js resume`, wait until status says HEALTHY, `stop`, `compare`, `open`.
 - **The old side keeps no list any more, and the two sides are not equal:** the copy was removed too early. `node scripts/database-copy/copy.js compare` names the rows. Call the builder.
 
@@ -220,7 +220,7 @@ At the switch the new site may only write when nothing is missing. `open` change
 
 `open` looks at the old side itself, at the last moment. Only when that database is gone for good: `node scripts/database-copy/copy.js open --old-side-gone`. Then nobody knows whether something came at the end.
 
-The whole order at the switch: the old side is closed, so that it refuses every write; the last changes arrive and `status` says HEALTHY, `stop`, `fill-in --last`, `compare`, `back.js mark`, the content load, `rules.js --on`, `back.js start` and `back.js status` until it says ARRIVED, what Razorpay holds looked up (answer 17), `open`. `remove` waits until Koott will never go back: without the first copy the old system can only lead again by loading everything anew.
+The whole order at the switch: the old side is closed, so that it refuses every write (answer 22); the last changes arrive and `status` says HEALTHY, `stop`, `fill-in --last`, `compare`, `back.js mark`, the content load, `rules.js --on`, `back.js start` and `back.js status` until it says ARRIVED, what Razorpay holds looked up (answer 17), `open`. `remove` waits until Koott will never go back: without the first copy the old system can only lead again by loading everything anew.
 
 **After the switch, and before the first client is deleted on the new system:** `production_upgrade.taken_out` keeps whole rows that were taken out of the new side, so personal data, and a deletion does not reach them. Staff look at its rows; then the owner of the database runs `drop table if exists production_upgrade.taken_out;` by hand. No command does that. `remove` and `status` say PERSONAL DATA until it is gone.
 
@@ -267,13 +267,13 @@ Only when Koott decides that the old system leads again. With the return feed (a
 1. `node scripts/wix-backup/new-load.js undo`. If it stops, use the other list below.
 2. `node scripts/database-copy/back.js status` until it says ARRIVED, then `node scripts/database-copy/back.js end`.
 3. `node scripts/production-upgrade/rules.js --off`, then `node scripts/database-copy/copy.js resume`. It refuses while loaded content still stands on the new side.
-4. Let the old system write again, as the switch plan says.
+4. Let the old system write again: answer 22.
 
 **Before `open`, when undo stopped:** the old side can be put right, the new one is not used any more.
 
 1. `node scripts/database-copy/back.js end --leave`, then `node scripts/database-copy/back.js put-back`. The old side is right now. The rules stay as they are.
 2. `node scripts/database-copy/copy.js remove --leave=all`. The first copy does not go on.
-3. Let the old system write again. Another try begins with a freshly made database, set as `DATABASE_URL`, and `node scripts/database-copy/copy.js start`.
+3. Let the old system write again (answer 22). Another try begins with a freshly made database, set as `DATABASE_URL`, and `node scripts/database-copy/copy.js start`.
 
 **After `open`:**
 
@@ -283,7 +283,7 @@ Only when Koott decides that the old system leads again. With the return feed (a
 4. `node scripts/database-copy/back.js end`. It looks at every row once more and refuses while one is missing. If it was cut off, run it again.
 5. `node scripts/database-copy/copy.js remove`, before the old system takes its first booking. Otherwise the old database keeps every change for a copy that never comes, and its disk fills up.
 6. Only when undo stopped: `node scripts/database-copy/back.js put-back`. It takes back on the old side what the load wrote and nobody changed since, and names the rest (exit code 1).
-7. Let the old system write again. First staff shut out the therapists that `held` named as switched off here: answer 21.
+7. Let the old system write again: answer 22. First staff shut out the therapists that `held` named as switched off here: answer 21.
 
 **The new database is then kept as it is:** it holds what the site took. `start`, `resume` and `again` refuse there from now on, also with `--old-system-leads-again`. For another try, make a fresh database, set it as `DATABASE_URL`, and begin with `node scripts/database-copy/copy.js start`.
 
@@ -292,7 +292,7 @@ Only when Koott decides that the old system leads again. With the return feed (a
 1. `node scripts/database-copy/copy.js close`.
 2. `node scripts/database-copy/copy.js resume --old-system-leads-again` names every row only the new side has or that is not the same, with counts. It changes nothing yet. Keep the list: staff enter those bookings and payments in the old system. A row named as not the same can also be one the old side changed since.
 3. The same command with `--yes`. It prints the moment of `open` and the amount Razorpay held, and forgets both. The site's own rows still stand on the new side: `compare` names them. Once they are in the old system, take each away with `node scripts/database-copy/copy.js take-out`, which keeps it aside.
-4. Let the old system write again. If the copy was removed already, `node scripts/database-copy/copy.js again --old-system-leads-again` does the same as step 2, and with `--yes` it empties the copied tables.
+4. Let the old system write again (answer 22). If the copy was removed already, `node scripts/database-copy/copy.js again --old-system-leads-again` does the same as step 2, and with `--yes` it empties the copied tables.
 
 **When status said LOST or GONE after the opening:** `close`, then `node scripts/database-copy/back.js end --leave`, which compares every row and names each one the old side does not have or has otherwise. Keep that list: afterwards no command knows it. Staff enter them in the old system. Go on with step 5 of the list for after `open`.
 
@@ -360,6 +360,52 @@ Never start the sender from a Mac against the hosted databases while its task ru
 - **Psychiatrists' prices typed on the new site** go back as packages: 15 minutes, 30 minutes, and bundles of 15 minutes. After a return the old site offers clients the new bundles **and the packages that were switched off**, because its booking page does not look at that switch. Nobody has to switch anything on for clients. Staff look at each psychiatrist's packages there and take out what should not be sold, but never one a client still has sessions of. When staff book a package by hand there, a switched-off one is not found by its kind. The two prices kept with the therapist have no place on the old side: `held` names those columns.
 - Times come back as `10:30:00`, also where the old side had `10:30`. The old system's check before a client books looks for `10:30:00`, so that is right. Only its warning of a double manual booking looks for `10:30` and misses such a session: look at the calendar before entering one by hand.
 - Before the opening the first copy goes on afterwards, and brings what `put-back` or `repair` wrote by hand to the new side again. For a therapist that can bring an old password along: close the known passwords once more before the next `open`.
+
+### 22. Closing the old database for writing, and opening it again
+
+`default_transaction_read_only` alone does **not** close it: the old system's API asks for writing at each request, and a booking is saved all the same. Closed means two locks: that setting, and no right to write in any table of `public` for anybody but the owner of the tables, also not through a view, a routine or a trigger of another schema. No program does this. It prints the lines, and a person pastes them, with the user's own yes for that day.
+
+**Days before**, with the user's yes: `node scripts/switch/old-side.js look --allow-production`. It then only reads, in a transaction that can only read, and tries nothing. The exit code is 1, because nothing is closed yet. It also tells the Postgres version, Supabase's settings about rights, who owns the tables, what `postgres` may do for the sender's own login, and which other logins may write. `UNKNOWN` means not known, never good: tell the builder. The same for a login marked `NOT KNOWN`. It names what `WILL STAND IN THE WAY`, and `lines` refuses on the night for the same things. What to do with each:
+
+- **A login that may act as `postgres`, such as `cli_login_postgres`:** Supabase's command line makes that one when somebody uses it on this project without the database password. `postgres` can neither take it away nor drop it. The person who owns the Supabase account removes it with Supabase's own service: `DELETE https://api.supabase.com/v1/projects/<project>/cli/login-role`, with an access token of that account (Supabase's help page: "Permission denied when deleting the cli_login_postgres role"). After that nobody uses that command line on this project until the switch is over, because it makes the login again. Another such login: Supabase's support.
+- **A view, a routine or a trigger of another schema, another login that may write by itself, or a right `postgres` may not take away:** call the builder. It was not there when this was written.
+
+**To close:**
+
+1. `node scripts/switch/old-side.js lines --keep=s3:file-copy-reports/<name> --files-go-on --allow-production` saves what opens the database again in one file, and prints the block CLOSE, last and alone. Both come from the rights as they are at that moment, so do it the same night. Exit code 1: it names why, nothing was saved, and there is nothing to paste.
+2. `node scripts/switch/old-side.js show open --keep=s3:file-copy-reports/<name> --allow-production` prints the block that opens again. Keep it in Supabase's SQL window too, as a snippet of its own. Then the way back needs neither this computer nor Amazon. It holds no password.
+3. `node scripts/switch/old-side.js show close --keep=s3:file-copy-reports/<name> --allow-production` prints the block CLOSE once more, because the one that OPENS was the last on the screen. Its first line must begin with `-- CLOSES`. Paste it, all of it, and run it once. **"Success" in the window proves nothing, only `look` does.** It is all or nothing: a part of it changes nothing. Most parts are an error, but **without its last two lines the block reports success and changes nothing**. Whole, it answers with a row that begins `Nothing is proved yet`. After an error run `rollback;`, paste it again, and if it says the same, call the builder.
+4. `node scripts/switch/old-side.js look --allow-production`: exit code 0 and `CLOSED`. 1 says what is still open; 2 says that nothing is known. When it says `ONLY ONE OF THE TWO LOCKS IS ON`: paste the block once more. Still the same: call the builder. A table that Supabase itself made after the closing brings its own rights, and no pasting takes those away.
+
+The lock works at once, also in sessions that are open, so none has to be ended for it. Two things to know:
+
+- A transaction that wrote before is still completed. `look` names it until it is done, and what it wrote waits in the copy: `open` names it (answer 14).
+- A session with the login `postgres` that began before the closing can still write. `look` names the sessions of that login (`Open now with the login that may still write`). End what is not yours, with the line it prints.
+
+The copy, the return feed and its sender go on: they read, or write as the owner of the tables.
+
+**Files.** `--files-go-on` puts the setting on the two logins that could write in the tables, `postgres` and `authenticator`. Bookings are closed just the same; the old system could still save a file, but no row that names it. Without that word the setting is on the whole database, and Supabase Storage refuses every new file too as soon as it connects anew, because its list of files is in that database. New files then wait for repair, and a return lacks them. Supabase does not let us leave only Storage out.
+
+**To open again**, as the last step of a return and before the old program is started:
+
+1. `node scripts/switch/old-side.js show open --keep=s3:file-copy-reports/<name> --allow-production`, or the snippet. Paste it and run it once.
+2. `node scripts/switch/old-side.js same --keep=s3:file-copy-reports/<name> --allow-production`: exit code 0 and `THE SAME`. Otherwise it names each right that is missing or new. A table that was dropped since the closing stops nothing: it is named as `GONE`.
+3. Only when it was closed without `--files-go-on`: Supabase Storage still refuses files until it connects anew. Paste `select pg_terminate_backend(pid) from pg_stat_activity where usename = 'supabase_storage_admin';`.
+4. Only then start the old program. It writes in its first seconds (it frees held slots and closes old payments), and its jobs would fail on a closed database.
+
+**When neither the file nor the snippet is there any more:** these lines give Supabase's usual rights to write. **Whether this database had just those is not known until `look` ran on it, days before:** its line `The lines for a lost file … would give back` says so. Write that answer down. Paste them as `postgres`:
+
+```sql
+begin read write;
+grant insert, update, delete, truncate on all tables in schema public to anon, authenticated, service_role;
+alter default privileges for role postgres in schema public grant insert, update, delete, truncate on tables to anon, authenticated, service_role;
+alter database postgres reset default_transaction_read_only;
+alter role postgres reset default_transaction_read_only;
+alter role authenticator reset default_transaction_read_only;
+commit;
+```
+
+Then `node scripts/switch/old-side.js look --allow-production`: exit code 1 and `neither of the two locks is on, as on every day before the closing`. `same` cannot be asked without the file. A right that was narrower than usual, one of another login, or a function that writes as its owner is then not as it was: call the builder.
 
 ## What these commands do not notice, or do slowly
 

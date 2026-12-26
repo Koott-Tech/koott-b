@@ -86,8 +86,11 @@ function inS3(place, { s3, Bucket, folder }) {
   };
 }
 
+/** The place itself: { ready, read(name), write(name, text) }. Also for scripts/switch/old-side.js. */
+const openStore = ({ dir, inImage }) => (IN_S3.test(dir || '') ? inS3(dir, reportsInS3()) : onDisk(dir, inImage));
+
 function openPapers({ dir, stores, inImage }) {
-  const store = IN_S3.test(dir || '') ? inS3(dir, reportsInS3()) : onDisk(dir, inImage);
+  const store = openStore({ dir, inImage });
   const stateFile = `state-${crypto.createHash('sha256').update(stores).digest('hex').slice(0, 8)}.json`;
   const read = async (name, none) => {
     const text = await store.read(name);
@@ -120,4 +123,4 @@ function openPapers({ dir, stores, inImage }) {
   };
 }
 
-module.exports = { openPapers, IN_S3 };
+module.exports = { openPapers, openStore, IN_S3 };

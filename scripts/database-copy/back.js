@@ -116,7 +116,7 @@ async function mark(ctx) {
   if (open.off.length) throw new Say(`${open.off.length} table(s) of the new side are open to other writes, so the two sides may not be equal any more. First: copy.js close, copy.js compare`);
   const missing = await notEqual(fresh);
   const writes = await takesWrites(old);
-  if (writes) missing.push(`${writes}. Close it as the switch plan says`);
+  if (writes) missing.push(`${writes}. Close it with the lines of scripts/switch/old-side.js`);
   if (missing.length) throw new Say(`the feed can only begin where the two sides are equal. Missing: ${missing.map((m, i) => `(${i + 1}) ${m}`).join('; ')}`);
   await structuresFit(ctx);
   await slots.asBack(ctx, () => null); // can it sign in? Asked before anything is changed

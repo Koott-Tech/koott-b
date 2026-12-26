@@ -1,0 +1,10 @@
+{
+  "story": "Closing the old database for real (2.3)",
+  "why": "The read-only setting alone does not stop the old system: its API asks for writing at each request. copy.js open now also wants that nobody but the owner of the old tables has a right to write there, and tries it with a write that names no row and is rolled back. A new command, scripts/switch/old-side.js, only reads: it says whether the old side is closed and, days before, what would stand in the way; it prints and keeps the lines a person pastes to close it and to open it again with the same rights.",
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "before": [],
+  "after": [
+    "Nothing to run. On switch night the closing has its own order: scripts/database-copy/ANSWERS.md, 22."
+  ]
+}

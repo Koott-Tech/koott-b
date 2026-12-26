@@ -156,7 +156,20 @@ async function prove() {
     const arrived = (ms = 90000) => until('the feed to arrive', async () => (await run('status')).code === 0, ms, 300);
     const q = async (sql, params) => (await fresh.query(sql, params)).rows;
     const oq = async (sql, params) => (await old.query(sql, params)).rows;
-    const oldWrites = (on) => old.query(`alter database old ${on ? 'reset default_transaction_read_only' : 'set default_transaction_read_only = on'}`);
+    // The old side is closed and opened as on the night: with the lines of scripts/switch/old-side.js, by its own login.
+    await old.query('create role anon; create role authenticated; create role service_role bypassrls; grant anon, authenticated, service_role to postgres_like');
+    const chiefOfOld = await w.open(env.OLD_DATABASE_URL);
+    await chiefOfOld.query('grant all on all tables in schema public to anon, authenticated, service_role; alter default privileges in schema public grant all on tables to anon, authenticated, service_role');
+    const oldSide = require('../../scripts/database-copy/oldSide');
+    let lines = null;
+    const oldWrites = async (on) => {
+      const c = await w.open(env.OLD_DATABASE_URL);
+      if (!on) { const state = await oldSide.readState(c); lines = { state, ...oldSide.linesOf(state) }; }
+      await c.query(on ? lines.open : lines.close);
+      await c.end();
+      const { why } = await oldSide[on ? 'openAgain' : 'stillOpen'](await w.open(env.OLD_DATABASE_URL), lines.state);
+      check(why === null, on ? 'the old side opened again: every right is what it was' : 'the old side closed: default and rights, and a write was tried', why);
+    };
     const rights = async (...argv) => { const lines = []; const code = await backRights.run({ argv, env: { ...env, ADMIN_DATABASE_URL: w.admin }, out: (l) => lines.push(l) }); said.push(lines.join('\n')); return { code, text: lines.join('\n') }; };
     /** What differs and should not: the proof's own look, without what is held back. */
     const equal = async (what, { expect = [] } = {}) => {
@@ -186,7 +199,7 @@ async function prove() {
     await mustForward('stop');
     await refused('mark is refused before the two sides were compared, and while the old side takes writes', ['mark'], /last comparison was before|not compared to the end/);
     await mustForward('compare');
-    await refused('mark is refused while the old side takes writes', ['mark'], /Close it as the switch plan says/);
+    await refused('mark is refused while the old side takes writes', ['mark'], /Close it with the lines of scripts\/switch\/old-side\.js/);
     await oldWrites(false);
     const before = { old: await things(old), fresh: await things(fresh) };
     const untouched = async () => same({ ...await things(fresh), logins: null }, { ...before.fresh, logins: null });
@@ -327,7 +340,7 @@ async function prove() {
     const chief = await w.open(w.superuser.old);
     await chief.query('set default_transaction_read_only = off');
     await chief.query('create role koott_back login; alter role koott_back set default_transaction_read_only = off; create role made_up_shop login; alter role made_up_shop set default_transaction_read_only = off');
-    await shut('open names another login that may write on the old side, and not the feed\'s own', /still takes writes from the login\(s\) made_up_shop,/, /koott_back/);
+    await shut('open names another login that may write on the old side, and not the feed\'s own', /still takes writes \(the login\(s\) made_up_shop may write/, /koott_back/);
     await chief.query('drop role made_up_shop');
     const opened = await mustForward('open');
     check(!/NO WAY BACK/.test(opened.text), 'with the feed\'s own exception alone the site opens', opened.text);
@@ -552,8 +565,11 @@ async function prove() {
     check(!differs.length && !left.fresh.relations.some((r) => /back/.test(r)), 'nor on the new side', [differs, left.fresh.relations.filter((r) => /back/.test(r))]);
     const removed = await forward('remove');
     check(removed.code === 0 && !(await things(old)).slots.length, 'copy.js remove then takes the first copy off the old side, with nothing left to name', removed.text);
-    const now = await readStructure(old);
-    check(same(now, structure), 'the old side\'s whole structure is then the one from before the first copy', Object.keys(now).filter((k) => !same(now[k], structure[k])).map((k) => [k, ...apart(...[now[k], structure[k]].map((x) => Object.entries(x).map((e) => JSON.stringify(Array.isArray(x) ? e[1] : e))))]));
+    const asBefore = async (what, seen) => {
+      const [now, was] = [await readStructure(old), structure].map((x) => ({ ...x, definitions: Object.fromEntries(Object.entries(x.definitions).filter(([name]) => seen(name))) }));
+      check(same(now, was), what, Object.keys(now).filter((k) => !same(now[k], was[k])).map((k) => [k, ...apart(...[now[k], was[k]].map((x) => Object.entries(x).map((e) => JSON.stringify(Array.isArray(x) ? e[1] : e))))]));
+    };
+    await asBefore('the old side\'s whole structure is then the one from before the first copy, but for the rights that closing took', (name) => !/^rights (new r|table|column|function) /.test(name));
     const texts = async () => (await oq('select id::text, description, experience_years::text as y, phone from public.psychologists where id = any($1) order by array_position($1, id)', [[1, 2, 3].map((n) => idOf('psychologists', n))]));
     const loaded = await texts();
     const putAfter = await run('put-back');
@@ -564,6 +580,7 @@ async function prove() {
     check(back3[1].description === 'Staff text' && back3[2].phone === '+12025550188' && putAfter.text.includes(`${idOf('psychologists', 2)} (somebody changed description since the load)`), 'and what staff changed since stays, and is named', [back3, putAfter.text]);
     check(!(await oq("select 1 from public.event_pages where slug = 'loaded-page'")).length && !(await oq("select 1 from public.event_pages where title = 'Loaded title'")).length, 'the load\'s page is gone there, and its title too');
     await oldWrites(true);
+    await asBefore('and opened again it is the same, with every right', () => true);
     await more(old, 'users', 900002, 900002);
     const twice = await forward('open');
     check(twice.code === 1 && /way back ended here, and the old system took writes since/.test(twice.text), 'and copy.js open is refused there for good once the old system took a write', twice.text);
