@@ -236,7 +236,9 @@ it('Operations and admins may; HR, therapists, clients and strangers may not', a
   const body = { to: 'client', seen: 'none' };
   expect((await press(body, { who: ADMIN, role: 'admin' })).body.code).toBe('ASK_FIRST');
   for (const who of [{ who: HR, role: 'hr' }, { who: IDS.therapist, role: 'psychologist' }, { who: IDS.user, role: 'client' }]) expect((await press({ ...body, sure: true }, who)).status).toBe(403);
-  expect((await request(app).post(`/api/admin/sessions/${S}/whatsapp-again`).send({ ...body, sure: true })).status).toBe(401);
+  const stranger = () => request(app).post(`/api/admin/sessions/${S}/whatsapp-again`);
+  expect((await stranger().set('Origin', 'http://localhost:3000').send({ ...body, sure: true })).status).toBe(401);
+  expect((await stranger().send({ ...body, sure: true })).status).toBe(403); // not even from the site
   expect(wire.requests).toHaveLength(0);
 });
 
