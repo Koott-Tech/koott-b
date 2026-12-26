@@ -8,7 +8,7 @@ let mockGoogle;
 jest.mock('googleapis', () => ({ google: {
   auth: { OAuth2: class { setCredentials() {} on() {} }, GoogleAuth: class {} },
   calendar: () => ({ events: {
-    list: async () => ({ data: { items: mockGoogle.old } }),
+    list: async () => { if (mockGoogle.unreadable) throw new Error('timeout'); return { data: { items: mockGoogle.old } }; },
     get: async ({ eventId }) => ({ data: mockGoogle.events.get(eventId) }),
     delete: async ({ eventId, sendUpdates }) => { mockGoogle.deleted.push([eventId, sendUpdates]); return {}; },
     insert: async ({ requestBody, resource, sendUpdates }) => {
@@ -132,6 +132,18 @@ describe('the list', () => {
     expect(mockGoogle.events.size).toBe(0);
   });
 
+  test('a booked assessment without its link is listed, and not repaired', async () => {
+    const one = (n, over = {}) => ({ id: id(n), status: 'booked', scheduled_date: day(3), scheduled_time: '10:00:00', google_meet_link: null, created_at: ago(2 * HOUR), updated_at: ago(2 * HOUR), ...over });
+    seed({
+      assessment_sessions: [one(31), one(32, { google_meet_link: 'https://meet.google.com/new?hs=122&authuser=0' }), one(33, { google_meet_link: LINK }), one(34, { status: 'reserved' }), one(35, { status: 'cancelled' }), one(36, { scheduled_date: day(-1) }), one(37, { created_at: ago(49 * HOUR) }), one(38, { updated_at: ago(60e3) })],
+      old_system_handover: [{ opened_at: ago(48 * HOUR), razorpay_held: 0 }],
+    });
+    const before = JSON.stringify(fake.rows('assessment_sessions'));
+    const { code, text } = await command('--apply');
+    expect([code, [...text.split('Looking again')[1].matchAll(/assessment (\S{36})/g)].map((m) => m[1])]).toEqual([1, [id(31), id(32)]]);
+    expect([JSON.stringify(fake.rows('assessment_sessions')), mockGoogle.events.size]).toEqual([before, 0]);
+  });
+
   test('a message that was sent again by hand counts as told', async () => {
     seed({ sessions: [booking(11, { email_sent_at: null, whatsapp_sent_at: null })], payments: [payment(11)], whatsapp_messages: [{ id: id(900), subject: `session:${id(11)}`, state: 'accepted' }] });
     expect((await command()).code).toBe(0);
@@ -198,6 +210,71 @@ describe('--apply', () => {
     expect(session(11).google_calendar_event_id).toBeNull();
     expect(mockGoogle.deleted).toEqual([[expect.any(String), 'none']]);
     nobodyTold();
+  });
+
+  // While Google works: [what happens, is the entry the session's, what the session has at the end]
+  const at = (over) => Object.assign(fake.table('sessions')[0], over);
+  const made = () => [...mockGoogle.events.keys()][0];
+  test.each([
+    ['the client asks for another time', () => at({ status: 'reschedule_requested' }), true, made],
+    ['staff decline a wish to move', () => at({ status: 'booked' }), true, made, 'reschedule_requested'],
+    ["the booking's own work saves the same entry", () => at({ status: 'reschedule_requested', google_calendar_event_id: made(), google_meet_link: LINK }), true, made],
+    ['staff move it with that entry', () => at({ scheduled_time: '21:00:00', google_calendar_event_id: made(), google_meet_link: LINK }), true, made],
+    ['another program gives it another entry', () => at({ google_calendar_event_id: 'theirs', google_meet_link: LINK }), false, () => 'theirs'],
+    ['moved to another hour', () => at({ scheduled_time: '21:00:00' }), false, () => null],
+    ['given to another therapist', () => at({ psychologist_id: LINKLESS }), false, () => null],
+    ['completed', () => at({ status: 'completed' }), false, () => null],
+  ])('%s while Google makes the entry', async (_, change, stays, has, status = 'booked') => {
+    for (const quiet of [true, false]) {
+      mockGoogle.events.clear();
+      mockGoogle.deleted = [];
+      seed({ sessions: [booking(11, { status, google_meet_link: null, google_calendar_event_id: null })], payments: [payment(11)] });
+      mockGoogle.meanwhile = change;
+      const out = await require('../services/sessionMeetRepairService').regenerateSessionMeet(id(11), { quiet });
+      expect([out.success, mockGoogle.deleted.map(([, to]) => to), session(11).google_calendar_event_id]).toEqual([stays, stays ? [] : [quiet ? 'none' : 'all'], has()]);
+    }
+  });
+
+  test('the session cannot be read again: its entry stays', async () => {
+    seed({ sessions: [booking(11, { google_meet_link: null, google_calendar_event_id: null })], payments: [payment(11)] });
+    mockGoogle.meanwhile = () => { at({ status: 'cancelled' }); fake.failNext('sessions', 'select', { code: '57014', message: 'x' }); };
+    expect(await require('../services/sessionMeetRepairService').regenerateSessionMeet(id(11), { quiet: true })).toMatchObject({ success: false });
+    expect(mockGoogle.deleted).toEqual([]);
+  });
+
+  test.each([['the therapist’s calendar', THERAPIST], ['the company’s calendar', LINKLESS]])('%s has an older entry without a link, or cannot be read: no second one is made', async (_, therapist) => {
+    const links = require('../utils/meetLinkService');
+    const company = jest.spyOn(links, 'companyCalendar').mockImplementation(async () => require('googleapis').google.calendar());
+    const s = booking(11, { psychologist_id: therapist, google_meet_link: null, google_calendar_event_id: null });
+    seed({ sessions: [s], payments: [payment(11)] });
+    mockGoogle.old = [{ id: 'older', status: 'confirmed', summary: 'Koott - Test Client', start: { dateTime: `${s.scheduled_date}T${s.scheduled_time}+05:30` }, attendees: [{ email: 'client@e2e.test' }] }];
+    const linkless = await command('--apply');
+    mockGoogle.unreadable = true;
+    const unread = await command('--apply');
+    company.mockRestore();
+    expect([linkless.code, unread.code, mockGoogle.events.size, session(11).google_calendar_event_id]).toEqual([1, 1, 0, null]);
+    expect(linkless.text).toContain('NOT done: no link: it has a calendar entry without a Meet link');
+    expect(unread.text).toContain('NOT done: no link: the calendar could not be read');
+  });
+
+  test('a door of the switch is shut: nothing is repaired, and looking and closing go on', async () => {
+    const rows = { sessions: [booking(11, { google_meet_link: null, google_calendar_event_id: null })], payments: [payment(11)], work: [line(12)] };
+    for (const shut of [{ bookings: 'open', jobs: 'shut' }, { bookings: 'shut', jobs: 'open' }]) {
+      seed({ ...rows, switch_doors: [{ only_row: true, ...shut }] });
+      const { code, text } = await command('--apply');
+      expect([code, mockGoogle.events.size]).toEqual([2, 0]);
+      expect(text).toContain('the doors of the switch are not open');
+      expect([(await command()).code, (await command('work')).code, (await command('close', id(712))).code]).toEqual([1, 1, 0]);
+    }
+    seed({ ...rows, work: [], switch_doors: [{ only_row: true, bookings: 'open', jobs: 'open' }] });
+    expect((await command('--apply')).code).toBe(0);
+  });
+
+  test('the door is shut while it repairs: no other booking is begun', async () => {
+    seed({ sessions: [11, 12].map((n) => booking(n, { google_meet_link: null, google_calendar_event_id: null })), payments: [payment(11), payment(12)], switch_doors: [{ only_row: true, bookings: 'open', jobs: 'open' }] });
+    mockGoogle.meanwhile = () => { fake.table('switch_doors')[0].jobs = 'shut'; };
+    expect((await command('--apply')).code).toBe(2);
+    expect(mockGoogle.events.size).toBe(1);
   });
 
   test('Google says no: listed as not done, without the text of the error', async () => {

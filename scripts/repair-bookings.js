@@ -16,10 +16,12 @@
  *
  * Nobody is told of a repair: no email, no WhatsApp, no invitation from Google. A person tells them.
  * What each reason means, and what is left alone: services/halfDoneBookings.js. A payment without a session
- * is only listed: no booking is made up for it.
+ * is only listed: no booking is made up for it. A booked assessment without its link is only listed too: its
+ * link is told in its messages, so a person makes and sends it.
  *
  * It runs with the settings of the worker, and --apply only where LIVE_JOBS is on: a system that only
- * stands beside another one makes nothing in Google.
+ * stands beside another one makes nothing in Google. It does not repair either while a door of the switch is
+ * shut (scripts/switch/doors.js). The other three work then too: a way back needs them.
  *
  * Exit code: 0 nothing on the list; 1 something is on it (after --apply: is left); 2 it could not look or was
  * not allowed to, so nothing is known. A list is whole only with its last line, "End of the list".
@@ -60,11 +62,20 @@ async function mayTouch(supabaseAdmin, settings, args) {
   return production;
 }
 
+/** The doors of the switch (migration 0087). Without the table or its row they are open. */
+async function mustBeOpen(supabaseAdmin) {
+  if (!(await require('../utils/schemaReady').schemaReady('switch_doors', 'bookings, jobs', { strict: true }))) return;
+  const { data, error } = await supabaseAdmin.from('switch_doors').select('bookings, jobs').maybeSingle();
+  if (error) throw error;
+  if (data && (data.bookings !== 'open' || data.jobs !== 'open')) throw new Say(`the doors of the switch are not open (bookings ${data.bookings}, jobs ${data.jobs}), so nothing more is repaired. Open them first (scripts/switch/doors.js)`);
+}
+
 const day = (s) => `${String(s.scheduled_date).slice(0, 10)} ${String(s.scheduled_time).slice(0, 5)}`;
 
 async function show(out) {
-  const { findHalfDone, findPaidOnly, WANTS, REPAIRS } = require('../services/halfDoneBookings');
+  const { findHalfDone, findAssessments, findPaidOnly, WANTS, REPAIRS } = require('../services/halfDoneBookings');
   const { bookings, working, from } = await findHalfDone();
+  const assessments = await findAssessments({ from });
   const paid = await findPaidOnly({ from });
   out(from ? `What the old system made before ${new Date(from).toISOString()} is left alone.` : 'No switch from an old system is noted (old_system_handover), so nothing is left out for it.');
   if (working) out(`${working} booking(s) are so new that koott-b may still work on them. They are not on this list.`);
@@ -73,16 +84,19 @@ async function show(out) {
     out(`  session ${b.id}  ${day(b.session)} India time`);
     b.wants.forEach((w) => out(`      ${w.padEnd(9)} ${WANTS[w]}${REPAIRS.includes(w) && !b.wants.includes('work') ? '  [--apply repairs it]' : ''}`));
   }
+  out(`Booked assessments ahead without a Google Meet link: ${assessments.length}`);
+  assessments.forEach((a) => out(`  assessment ${a.id}  ${day(a)} India time`));
   out(`Payments that succeeded and have no session: ${paid.length}`);
   paid.forEach((p) => out(`  payment ${p.id}  ${p.told ? 'Finance has or had a task for it' : 'nobody has a task for it yet'}`));
-  return { bookings, paid, from, open: bookings.length + paid.length };
+  return { bookings, from, open: bookings.length + assessments.length + paid.length };
 }
 
 const end = (out, n, left = '') => { out(n ? `End of the list: ${n}${left}.` : 'End of the list: nothing.'); return n ? 1 : 0; };
 
-async function apply(out, { production }) {
+async function apply(out, { production }, supabaseAdmin) {
   const settings = require('../config/env');
   if (settings.LIVE_JOBS !== true) throw new Say('LIVE_JOBS is not on here, so this system makes nothing in Google. Run it with the settings of the worker that is live');
+  await mustBeOpen(supabaseAdmin);
   const { repair, REPAIRS } = require('../services/halfDoneBookings');
   const before = await show(out);
   if (production && !before.from) throw new Say('the moment of the switch is not noted in old_system_handover, so bookings of the old system cannot be told apart');
@@ -90,6 +104,7 @@ async function apply(out, { production }) {
   out(`Repairing ${todo.length}. Nobody is told of it.`);
   let changed = 0;
   for (const b of todo) {
+    await mustBeOpen(supabaseAdmin); // shut meanwhile: what is begun is finished, no other begins
     const { done, notDone } = await repair(b);
     changed += done.length ? 1 : 0;
     [...done.map((d) => `done: ${d}`), ...notDone.map((d) => `NOT done: ${d}`)].forEach((line) => out(`  session ${b.id}  ${line}`));

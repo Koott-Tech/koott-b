@@ -4,6 +4,7 @@
  * Operations for each new one.
  *
  *   findHalfDone({ madeSince })   { bookings, working, from }: reads only. Each booking { id, session, payment, wants }
+ *   findAssessments()             booked assessments ahead without a Google Meet link: only for the command's list
  *   findPaidOnly()                payments that succeeded and have no session: ids
  *   repair(booking)               { done, notDone }: in words. Nobody is told: no email, no WhatsApp, no
  *                                 invitation from Google. Safe to run again
@@ -108,6 +109,13 @@ async function findHalfDone({ madeSince = null, now = Date.now() } = {}) {
   return { bookings, working, from };
 }
 
+/** A reserved one is not booked: until it is paid it has no link. */
+async function findAssessments({ from, now = Date.now() }) {
+  const rows = await fetchAll(() => supabaseAdmin.from('assessment_sessions').select('id, status, scheduled_date, scheduled_time, google_meet_link, created_at, updated_at')
+    .in('status', ACTIVE_SESSION_STATUSES).gte('scheduled_date', todayIst()).order('id'), { order: [['scheduled_date'], ['scheduled_time']] });
+  return rows.filter((a) => isAhead(a) && !hasLink(a) && !isOld(a.created_at, from) && !(now - Date.parse(a.updated_at || a.created_at) < SETTLED_MS));
+}
+
 /** Finance has a task for most of them already (jobs/paidWithNothing.js): `told`. */
 async function findPaidOnly({ from, now = Date.now() }) {
   const { findPaidWithNothing, assessmentNotBooked } = require('../jobs/paidWithNothing');
@@ -171,4 +179,4 @@ async function tellOperations({ now = Date.now() } = {}) {
   return failed ? { success: false, reason: `${failed} of ${bookings.length} tasks not written` } : { success: true, found: bookings.length };
 }
 
-module.exports = { findHalfDone, findPaidOnly, repair, tellOperations, WANTS, REPAIRS };
+module.exports = { findHalfDone, findAssessments, findPaidOnly, repair, tellOperations, WANTS, REPAIRS };

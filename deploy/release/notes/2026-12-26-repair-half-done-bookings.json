@@ -4,7 +4,7 @@
   "swap": "may run side by side",
   "backIsSafe": true,
   "after": [
-    "Run node scripts/repair-bookings.js with the settings of the worker. It only looks. Exit code 0: nothing to do. 1: read the list. 2: it could not look.",
+    "Run node scripts/repair-bookings.js with the settings of the worker. It only looks. It needs both doors of the switch open only for --apply. Exit code 0: nothing to do. 1: read the list. 2: it could not look.",
     "Then with --apply, when the list says that it repairs something. Tell the clients and therapists on the list by hand."
   ]
 }

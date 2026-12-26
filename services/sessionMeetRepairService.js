@@ -4,7 +4,8 @@ const { supabaseAdmin } = require('../config/supabase');
 const { istWallTime } = require('../utils/istDate');
 const meetLinkService = require('../utils/meetLinkService');
 const { addMinutesToTime } = require('../utils/helpers');
-const { minutesOf, stillAs } = require('../utils/bookingGuard');
+const { minutesOf } = require('../utils/bookingGuard');
+const { ACTIVE_SESSION_STATUSES } = require('../utils/sessionSlots');
 const { startsInPast, authOf } = require('../utils/pastStart');
 const { emergencyContactFor } = require('../utils/emergencyContact');
 const { eventIdOf } = require('../utils/calendarEventId');
@@ -18,6 +19,8 @@ const {
 /** The link that everybody gets who has none is no link. */
 const realLink = (link) => (link && !link.includes('meet.google.com/new') ? link : null);
 const LOG_PREFIX = '[meetRepair]';
+const CHANGED = 'the session was changed meanwhile';
+const SECOND = 'it has a calendar entry without a Meet link, and koott-b would make a second one';
 
 /**
  * Silently (re)create the Google Calendar event + Meet link for ONE session — no emails,
@@ -32,7 +35,8 @@ const LOG_PREFIX = '[meetRepair]';
  *
  * Google does send its own invitation for a new event. `quiet` (scripts/repair-bookings.js): it does not.
  * Then, as after a booking, a therapist without Google gets the event on the company's account, and an
- * event without a link is not saved: the next try finds it by its id.
+ * event without a link is not saved: the next try finds it by its id. It makes none when the calendar
+ * cannot be read, or has an entry of this session without a link: that would be a second one.
  *
  * @returns {Promise<{ success: boolean, eventId?: string, meetLink?: string|null, adopted?: boolean, error?: string }>}
  */
@@ -40,16 +44,22 @@ const LOG_PREFIX = '[meetRepair]';
  * The Koott invite already on the therapist's calendar for this session's exact start, if
  * any: same start (±1 min), a Koott title, and the client's email among the guests (else the
  * client's name in the title), as production's 288ec23 matches it.
- * A calendar that cannot be read answers null: better a duplicate than no invite at all.
+ * A calendar that cannot be read answers null: better a duplicate than no invite at all. `quiet`: it
+ * throws, and without a therapist's Google it looks in the company's calendar, where the event is made then.
  */
-async function findExistingSessionEvent({ session, userAuth, clientEmail, clientName }) {
+async function findExistingSessionEvent({ session, userAuth, clientEmail, clientName, quiet = false }) {
   try {
     const startMs = istWallTime(session.scheduled_date, session.scheduled_time || '00:00').getTime();
     if (!Number.isFinite(startMs)) return null;
     const { google } = require('googleapis');
-    const auth = new google.auth.OAuth2({ clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET, transporterOptions: { timeout: 25 * 1000 } });
-    auth.setCredentials(userAuth);
-    const { data } = await google.calendar({ version: 'v3', auth }).events.list({
+    let calendar;
+    if (userAuth) {
+      const auth = new google.auth.OAuth2({ clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET, transporterOptions: { timeout: 25 * 1000 } });
+      auth.setCredentials(userAuth);
+      calendar = google.calendar({ version: 'v3', auth });
+    } else calendar = await meetLinkService.companyCalendar();
+    if (!calendar) return null; // the service account's own is not searched: only its fixed ids keep it from a second one
+    const { data } = await calendar.events.list({
       calendarId: 'primary',
       timeMin: new Date(startMs - 60000).toISOString(),
       timeMax: new Date(startMs + 60000).toISOString(),
@@ -70,15 +80,35 @@ async function findExistingSessionEvent({ session, userAuth, clientEmail, client
     return { eventId: match.id, meetLink: match.hangoutLink || null };
   } catch (e) {
     logger.warn({ event: 'meet-repair.calendar-unreadable', sessionId: session.id }, 'Could not check the calendar before creating an event');
+    if (quiet) throw e;
     return null;
   }
 }
 
-/** On the session only while it is where and how it was: it may be moved or cancelled while Google works. */
+/**
+ * On the session only while it is on, with this therapist at this time, and nobody else gave it an entry:
+ * it may be moved, cancelled or finished while Google works. Another status alone (the client asks for
+ * another time, staff decline it) changes nothing about its entry.
+ */
 async function saveOn(session, fields) {
-  const { data, error } = await stillAs(supabaseAdmin.from('sessions').update(fields), session).select('id');
+  const query = supabaseAdmin.from('sessions').update(fields).eq('id', session.id).eq('psychologist_id', session.psychologist_id)
+    .eq('scheduled_date', session.scheduled_date).eq('scheduled_time', session.scheduled_time).in('status', ACTIVE_SESSION_STATUSES);
+  const had = session.google_calendar_event_id;
+  const { data, error } = await (had == null ? query.is('google_calendar_event_id', null) : query.eq('google_calendar_event_id', had)).select('id');
   if (error) throw error;
   return Boolean(data?.length);
+}
+
+/**
+ * The session was not as it was: the new entry goes, unless the session names it now. Another program can
+ * have found the same one by its id and saved it, and staff can have moved it. Not read: it stays.
+ */
+async function dropUnused(sessionId, eventId, creds, { quiet }) {
+  const { data: now, error } = await supabaseAdmin.from('sessions').select('google_calendar_event_id, google_meet_link').eq('id', sessionId).maybeSingle();
+  if (error) throw error;
+  if (String(now?.google_calendar_event_id || '').split(',').some((id) => id.trim() === eventId)) return { success: true, eventId, meetLink: now.google_meet_link || null };
+  await meetLinkService.deleteCalendarEvent(eventId, creds, { quiet });
+  return { success: false, error: CHANGED };
 }
 
 async function regenerateSessionMeet(sessionId, { quiet = false } = {}) {
@@ -89,9 +119,9 @@ async function regenerateSessionMeet(sessionId, { quiet = false } = {}) {
     .maybeSingle();
   if (sErr || !session) return { success: false, error: sErr?.message || 'session not found' };
   const link = realLink(session.google_meet_link);
-  if (quiet && session.google_calendar_event_id && !link && session.google_calendar_event_id !== eventIdOf(session)) {
-    return { success: false, error: 'it has a calendar entry without a Meet link, and koott-b would make a second one' };
-  }
+  // Its own id, or one with a number behind it (insertEvent): making it again finds it. Any other: not
+  const isOurs = (eventId) => eventId.startsWith(eventIdOf(session));
+  if (quiet && session.google_calendar_event_id && !link && !isOurs(session.google_calendar_event_id)) return { success: false, error: SECOND };
   if (session.google_calendar_event_id && (link || !quiet)) return { success: true, eventId: session.google_calendar_event_id, meetLink: session.google_meet_link || null };
   if (startsInPast(session)) return { success: false, error: 'its time has passed, so no event is made' };
   if (!session.client_id || !session.psychologist_id) return { success: false, error: 'client/psychologist not resolved' };
@@ -134,8 +164,13 @@ async function regenerateSessionMeet(sessionId, { quiet = false } = {}) {
   // The row lost its event id, but the invite the client already holds is usually still on
   // the therapist's calendar: creating another sends a SECOND invite with a different Meet
   // link. Adopt it; create one only when there really is none.
-  const changed = { success: false, error: 'the session was changed meanwhile' };
-  const adopted = creds && await findExistingSessionEvent({ session, userAuth: creds, clientEmail, clientName });
+  let adopted = null;
+  if (creds || quiet) {
+    try { adopted = await findExistingSessionEvent({ session, userAuth: creds, clientEmail, clientName, quiet }); } catch {
+      return { success: false, error: 'the calendar could not be read, so a second entry could be made' };
+    }
+  }
+  if (quiet && adopted && !adopted.meetLink && !isOurs(adopted.eventId)) return { success: false, error: SECOND };
   if (adopted && (adopted.meetLink || !quiet)) {
     const saved = await saveOn(session, {
       google_calendar_event_id: adopted.eventId,
@@ -145,7 +180,7 @@ async function regenerateSessionMeet(sessionId, { quiet = false } = {}) {
         google_meet_start_url: adopted.meetLink,
       } : {}),
     });
-    if (!saved) return changed;
+    if (!saved) return { success: false, error: CHANGED };
     logger.info({ event: 'meet-repair.adopted', sessionId }, 'Re-linked the session to its existing calendar event');
     return { success: true, eventId: adopted.eventId, meetLink: adopted.meetLink || session.google_meet_link || null, adopted: true };
   }
@@ -163,10 +198,7 @@ async function regenerateSessionMeet(sessionId, { quiet = false } = {}) {
       google_calendar_event_id: meetResult.eventId,
       google_calendar_id: meetResult.calendarId || null,
     });
-    if (!saved) { // moved or cancelled while Google made it: this event is not the session's
-      await meetLinkService.deleteCalendarEvent(meetResult.eventId, creds, { quiet });
-      return changed;
-    }
+    if (!saved) return await dropUnused(sessionId, meetResult.eventId, creds, { quiet });
     console.log(`${LOG_PREFIX} 🔧 regenerated calendar event for ${sessionId} → ${meetResult.eventId}`);
     return { success: true, eventId: meetResult.eventId, meetLink: meetResult.meetLink || session.google_meet_link || null };
   } catch (e) {

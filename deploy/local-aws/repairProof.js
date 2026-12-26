@@ -124,6 +124,11 @@ async function prove(db, only) {
     check(!/Meera|Anil|example\.test|\+91/.test(list.text) && await all() === before, '  no name, address, number or link, and nothing was written', list.text);
     const off = await repair(['--apply'], { LIVE_JOBS: 'off' });
     is([off.code, await all() === before], [2, true], '--apply where the jobs are off: exit 2, nothing written');
+    if ((await q("select to_regclass('public.switch_doors') is not null as yes"))[0].yes) { // migration 0087
+      await q("insert into switch_doors (jobs) values ('shut')");
+      is([(await repair(['--apply'])).code, await all() === before], [2, true], '--apply with the jobs door shut: exit 2, nothing written');
+      await q("update switch_doors set jobs = 'open'");
+    }
     is([(await repair([], { KOOTT_ENV: 'production', NODE_ENV: 'production' })).code, (await repair([], { DATABASE_API_URL: 'http://127.0.0.1:9' })).code], [2, 2], 'production without --allow-production, and a database that does not answer: exit 2');
 
     const first = await repair(['--apply']);
