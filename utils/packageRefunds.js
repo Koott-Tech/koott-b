@@ -18,6 +18,7 @@
  */
 const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
+const { orderedPlan } = require('./orderedPlan');
 
 const PAID = ['success', 'completed', 'captured', 'paid', 'refunded'];
 const LIVE = ['booked', 'rescheduled', 'confirmed', 'scheduled', 'upcoming'];
@@ -82,8 +83,9 @@ async function packageOf(session) {
   let total = Number(purchase?.total_sessions ?? purchase?.session_count ?? session.session_count) || 0;
   if (total <= 1 && !session.package_group_id) {
     const pkg = purchase ? null : await one('packages', 'id', session.package_id);
-    if (!(Number(pkg?.session_count) > 1)) return null; // one session, paid for on its own
-    total = 0; // a package today, but what was bought is not known
+    const sold = purchase ? null : orderedPlan(await one('payments', 'id', session.payment_id))?.session_count;
+    if (!((sold ?? Number(pkg?.session_count)) > 1)) return null; // one session, paid for on its own
+    total = sold || 0; // 0: a package today, but what was bought is not known
   }
 
   const group = purchase?.id || session.package_group_id || null;

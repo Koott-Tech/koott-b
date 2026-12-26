@@ -190,7 +190,9 @@ const GOLDEN = {
     payment: {
       transaction_id: '<txnid>', razorpay_order_id: ORDER, session_id: null, psychologist_id: IDS.therapist, client_id: IDS.client,
       package_id: PKG.valid, amount: 4000, session_type: 'Package Session', status: 'pending',
-      razorpay_params: { orderId: ORDER, amount: 400000, currency: 'INR', receipt: '<txnid>', notes: NOTES({ packageId: PKG.valid, sessionType: 'Package Session' }) },
+      razorpay_params: { orderId: ORDER, amount: 400000, currency: 'INR', receipt: '<txnid>', notes: NOTES({ packageId: PKG.valid, sessionType: 'Package Session' }),
+        // Since story 5.8: the plan as it was ordered (orderedPlan.test.js)
+        ordered_plan: { id: PKG.valid, name: '3 sessions', package_type: 'package_3', session_count: 3, validity_days: 90 } },
       created_at: '<now>',
     },
   },

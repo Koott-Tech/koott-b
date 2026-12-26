@@ -23,7 +23,7 @@ async function purchaseWithSessionsLeft(clientId, psychologistId, now = Date.now
     if (isPlanPurchase(p)) {
       if (Date.parse(p.expires_at) > now && must(await purchaseHasRoom(p))) return p;
     } else if (must(await assertClientPackageHasAvailableSlot(supabaseAdmin, clientId, p.package))
-      && must(await purchaseHasRoom({ ...p, session_count: p.session_count ?? p.package.session_count }))) {
+      && must(await purchaseHasRoom(p))) {
       return p;
     }
   }

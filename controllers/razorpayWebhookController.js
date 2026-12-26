@@ -19,6 +19,7 @@ const { recordRazorpayFee } = require('../utils/paymentChannel');
 const { getRazorpayConfig, verifyWebhookSignature } = require('../config/razorpay');
 const { getSlotLockByOrderId, updateSlotLockStatus } = require('../services/slotLockService');
 const { classifyFailedAttempt } = require('../utils/paymentAttempts');
+const { asOrdered, orderedPlan } = require('../utils/orderedPlan');
 const { takenSlotWords } = require('../utils/takenSlotWords');
 const { createSessionFromSlotLock, insertSessionRow, sessionOfPayment, recordPurchase, purchasedPackage, typeOfPaidSession, startWork } = require('../services/sessionCreationService');
 const { tellIfOdd, notAsOrdered, unpaidSessionOf, paidAtOf, reasonNotToBook, financeHasIt, FINANCE_DECIDES, forSession, leaveToStaff, isAssessmentPayment } = require('../utils/paidForStaff');
@@ -619,7 +620,7 @@ const processPaymentCapturedUnlocked = async (payload, eventId, skipSignatureChe
       if (paymentRecord.package_id) {
         const { data: pkg } = await supabaseAdmin
           .from('packages').select('package_type').eq('id', paymentRecord.package_id).maybeSingle();
-        packageType = pkg?.package_type || null;
+        packageType = asOrdered(pkg, paymentRecord)?.package_type || null;
       }
       const { findOverlaps } = require('../utils/sessionSlots');
       const overlaps = await findOverlaps({
@@ -991,7 +992,7 @@ const handleLegacyPaymentDirect = async (paymentRecord, paymentId, amount, paidA
     // The purchase of a package first, then its payment: without it the job finds the payment again.
     const finish = async (sessionId, message) => {
       await written();
-      if (!purchase || await recordPurchase({ clientId, psychologistId, packageId: purchase, sessionId })) {
+      if (!(purchase || orderedPlan(paymentRecord)) || await recordPurchase({ clientId, psychologistId, packageId: purchase, sessionId })) {
         await supabaseAdmin.from('payments').update({ session_id: sessionId }).eq('id', paymentRecord.id).is('session_id', null);
       }
       return { success: true, message, sessionId };
@@ -1019,7 +1020,7 @@ const handleLegacyPaymentDirect = async (paymentRecord, paymentId, amount, paidA
     if (paymentRecord.package_id && paymentRecord.package_id !== 'null' && paymentRecord.package_id !== 'undefined' && paymentRecord.package_id !== 'individual') {
       sessionData.package_id = paymentRecord.package_id;
     }
-    sessionData.session_type = paymentRecord.session_type || await typeOfPaidSession(sessionData.package_id);
+    sessionData.session_type = paymentRecord.session_type || await typeOfPaidSession(sessionData.package_id, paymentRecord);
 
     // What follows (Meet link, emails, WhatsApp) is saved with the session, as for any website booking
     const work = { kind: 'booked' };

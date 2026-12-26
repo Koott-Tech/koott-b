@@ -1,4 +1,5 @@
 const { supabaseAdmin } = require('../config/supabase');
+const { soldPlans, asOrdered } = require('../utils/orderedPlan');
 const logger = require('../utils/logger');
 const { publicMessage, fail } = require('../utils/envelope');
 const { privateNotesOf } = require('../utils/privateNotes');
@@ -816,9 +817,10 @@ const getAllSessions = async (req, res) => {
             });
           }
 
+          const sold = await soldPlans(sessions, packages);
           sessions.forEach(session => {
             if (session.package_id && packagesMap[session.package_id]) {
-              const pkg = { ...packagesMap[session.package_id] };
+              const pkg = { ...(sold.get(session.id) || packagesMap[session.package_id]) };
               const totalSessions = pkg.session_count || 0;
               const key = `${session.client_id}_${session.package_id}`;
               pkg.completed_sessions = completedCountsByClientPackage[key] || 0;
@@ -1276,6 +1278,8 @@ const getSessionById = async (req, res) => {
           console.log('✅ Package object exists in response:', session.package);
         }
         
+        if (session.package) session.package = { ...((await soldPlans([session], [{ ...session.package, id: session.package_id }])).get(session.id)) };
+
         // Count completed sessions for this package
         const { data: packageSessions, error: sessionsError } = await supabaseAdmin
           .from('sessions')
@@ -2861,7 +2865,7 @@ async function transferSession(req, res) {
         // Fetch payment info for email receipt/pricing details
         const { data: paymentRows } = await supabaseAdmin
           .from('payments')
-          .select('amount, package_id, notes')
+          .select('amount, package_id, notes, razorpay_params')
           .eq('session_id', sessionId)
           .order('created_at', { ascending: true });
 
@@ -2869,7 +2873,8 @@ async function transferSession(req, res) {
 
         let packageInfo = null;
         if (paymentRow?.package_id) {
-          const { data: pkg } = await supabaseAdmin.from('packages').select('package_type, session_count').eq('id', paymentRow.package_id).single();
+          const { data: now } = await supabaseAdmin.from('packages').select('package_type, session_count').eq('id', paymentRow.package_id).single();
+          const pkg = asOrdered(now, paymentRow);
           if (pkg) {
             const { data: pkgSessions } = await supabaseAdmin
               .from('sessions')

@@ -19,6 +19,7 @@
  */
 const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
+const { soldPlans } = require('../utils/orderedPlan');
 const { fetchAll, fetchAllByIds } = require('../utils/fetchAll');
 const { isMissing } = require('../utils/schemaReady');
 const { getBookingTimeColumnKey, appendBookingTimeSelectFragment } = require('../utils/sessionsBookingTimeColumn');
@@ -189,6 +190,7 @@ async function computeDashboard({ from = null, to = null, charts = false, now = 
   ]);
 
   const recentWaiting = await waitingRows(recent, recentLedger);
+  const soldAs = await soldPlans(recent, recentPlans);
 
   // ── the range's cards ──
   const kept = paidIn.filter(pays);
@@ -312,12 +314,11 @@ async function computeDashboard({ from = null, to = null, charts = false, now = 
       };
     });
   const clientById = new Map(recentClients.map((c) => [c.id, c]));
-  const planById = new Map(recentPlans.map((p) => [p.id, p]));
   const recentSessions = recent.map((s) => {
     const ledger = recentLedger.get(s.id);
     const p = nameOf(s.psychologist_id);
     const c = clientById.get(s.client_id);
-    const plan = s.package_id ? planById.get(s.package_id) : null;
+    const plan = s.package_id ? soldAs.get(s.id) || null : null;
     const place = plan ? sessions
       .filter((x) => x.package_id === s.package_id && x.client_id === s.client_id)
       .sort((a, b) => String(getSessionBookingCreatedAtIso(a) || '').localeCompare(String(getSessionBookingCreatedAtIso(b) || '')) || String(a.id).localeCompare(String(b.id)))

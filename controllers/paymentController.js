@@ -25,6 +25,7 @@ const { classifyFailedAttempt } = require('../utils/paymentAttempts');
 const { ensureBookableTherapist } = require('../utils/bookableTherapist');
 const { taxFor, paymentTaxColumns } = require('../utils/tax');
 const { parseBookingFor, INVALID_CODE: BOOKING_FOR_INVALID, INVALID_MESSAGE: BOOKING_FOR_MESSAGE } = require('../utils/bookingFor');
+const { noteOf, orderedPlan } = require('../utils/orderedPlan');
 const { insertSessionRow, sessionOfPayment, recordPurchase, purchasedPackage, startWork } = require('../services/sessionCreationService');
 const planService = require('../services/planService');
 const planPurchaseService = require('../services/planPurchaseService'); // story 8.2
@@ -857,6 +858,7 @@ const createPaymentOrder = async (req, res) => {
     // compared with it; what Razorpay is asked for is computed from it below.
     let expectedPrice = null;
     let packageType = 'individual';
+    let ordered = null; // the plan as it is now: what the client gets, also when staff change it before they pay
 
     if (assessmentSessionId) {
       // An assessment order: the caller's own reservation, still 'reserved' (someone else's
@@ -886,7 +888,7 @@ const createPaymentOrder = async (req, res) => {
       // Use supabaseAdmin to bypass RLS (backend has proper auth/authorization)
       const { data: packageData, error: packageError } = await supabaseAdmin
         .from('packages')
-        .select('price, psychologist_id, package_type, is_active')
+        .select('*')
         .eq('id', packageId)
         .eq('psychologist_id', psychologistId)
         .single();
@@ -904,6 +906,7 @@ const createPaymentOrder = async (req, res) => {
       
       expectedPrice = packageData.price;
       packageType = packageData.package_type;
+      ordered = noteOf(packageData);
       console.log('💰 Package price validation:', {
         packageId,
         expectedPrice,
@@ -1238,7 +1241,8 @@ const createPaymentOrder = async (req, res) => {
         notes: {
           ...orderOptions.notes,
           clientId: actualClientId // Store actual clientId in notes
-        }
+        },
+        ...(ordered ? { ordered_plan: ordered } : {})
       },
       created_at: new Date().toISOString()
     };
@@ -2087,7 +2091,7 @@ const handlePaymentSuccess = async (req, res) => {
         supabaseAdmin,
         clientId,
         pkgForQuota,
-        { purchasePaymentId: paymentRecord.id } // this booking was just paid for
+        { purchasePaymentId: paymentRecord.id, payment: paymentRecord } // this booking was just paid for
       );
       if (!quotaCheck.ok) {
         console.error('❌ Package quota exceeded:', quotaCheck);
@@ -2334,7 +2338,7 @@ const handlePaymentSuccess = async (req, res) => {
     // The purchase of a package comes first: when it cannot be written, the payment stays without its
     // session, and booking-recovery finishes both (jobs/paidWithNothing.js).
     const purchase = purchasedPackage(paymentRecord);
-    const recorded = !purchase || await recordPurchase({ clientId, psychologistId: actualPsychologistId, packageId: purchase, sessionId: session.id });
+    const recorded = !(purchase || orderedPlan(paymentRecord)) || await recordPurchase({ clientId, psychologistId: actualPsychologistId, packageId: purchase, sessionId: session.id });
     const updateData = {
         status: 'success',
         razorpay_payment_id: razorpay_payment_id,

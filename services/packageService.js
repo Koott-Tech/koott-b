@@ -1,6 +1,7 @@
 const { supabaseAdmin } = require('../config/supabase');
 const { withPlaces, freeNumber, PLACE_COLUMNS } = require('../utils/packageRefunds');
 const { purchaseValidity } = require('../utils/packageValidity');
+const { asOrdered, sessionsSold } = require('../utils/orderedPlan');
 const { nextSessionMinutes } = require('../utils/sessionMeetDuration');
 
 /**
@@ -64,26 +65,27 @@ const countSessionsTowardClientPackageQuota = async (supabaseAdmin, clientId, ca
 };
 
 /**
- * Paid purchases of a catalog package by a client — each successful payment buys
- * session_count sessions. excludePaymentId leaves out the purchase being booked now. A refunded
+ * Paid purchases of a catalog package by a client, and the sessions they bought: each payment as many as
+ * stood in its order, `perPurchase` for one that does not say. excludePaymentId leaves out the purchase being booked now. A refunded
  * purchase that had a session counts as well, as its refunded session does: a client whose session
  * was refunded can buy the same one again.
  */
-const countPaidPurchases = async (supabaseAdmin, clientId, catalogPackageId, excludePaymentId = null) => {
+const countPaidPurchases = async (supabaseAdmin, clientId, catalogPackageId, perPurchase, excludePaymentId = null) => {
   let query = supabaseAdmin
     .from('payments')
-    .select('id, status, session_id')
+    .select('id, status, session_id, razorpay_params')
     .eq('client_id', clientId)
     .eq('package_id', catalogPackageId)
     .in('status', ['success', 'completed', 'refunded']);
   if (excludePaymentId) query = query.neq('id', excludePaymentId);
   const { data, error } = await query;
-  return { error, count: (data || []).filter((p) => p.status !== 'refunded' || p.session_id).length };
+  const paid = (data || []).filter((p) => p.status !== 'refunded' || p.session_id);
+  return { error, count: paid.length, sessions: paid.reduce((n, p) => n + sessionsSold(p, perPurchase), 0) };
 };
 
 /**
  * Returns ok: false if the client has used every session they paid for on this catalog
- * package. Allowance = session_count × paid purchases (at least one), so buying the same
+ * package. Allowance = what each paid purchase bought (at least one purchase), so buying the same
  * plan again — e.g. a second single "Individual session" — adds its own sessions instead
  * of being refused after payment.
  *
@@ -92,9 +94,10 @@ const countPaidPurchases = async (supabaseAdmin, clientId, catalogPackageId, exc
  * @param {object} packageRow - row from packages (must include id, session_count / package_type for deriveSessionCount)
  * @param {{ purchasePaymentId?: string }} [options] - the payment being booked right now
  *   (a paid booking): that purchase counts on top of the earlier ones.
+ * @param {object} [options.payment] - its row: how many sessions were ordered (utils/orderedPlan.js)
  * @returns {Promise<{ ok: boolean, httpStatus?: number, message?: string, used?: number, limit?: number }>}
  */
-const assertClientPackageHasAvailableSlot = async (supabaseAdmin, clientId, packageRow, { purchasePaymentId = null } = {}) => {
+const assertClientPackageHasAvailableSlot = async (supabaseAdmin, clientId, packageRow, { purchasePaymentId = null, payment = null } = {}) => {
   if (!packageRow || !packageRow.id) {
     return { ok: true };
   }
@@ -104,12 +107,12 @@ const assertClientPackageHasAvailableSlot = async (supabaseAdmin, clientId, pack
     return { ok: true };
   }
 
-  const [{ error, used }, { error: purchaseError, count: paid }] = await Promise.all([
+  const [{ error, used }, { error: purchaseError, count: paid, sessions: bought }] = await Promise.all([
     countSessionsTowardClientPackageQuota(supabaseAdmin, clientId, packageRow.id),
-    countPaidPurchases(supabaseAdmin, clientId, packageRow.id, purchasePaymentId)
+    countPaidPurchases(supabaseAdmin, clientId, packageRow.id, perPurchase, purchasePaymentId)
   ]);
-  const purchases = purchasePaymentId ? paid + 1 : Math.max(paid, 1);
-  const limit = perPurchase * purchases;
+  const now = purchasePaymentId ? sessionsSold(payment, perPurchase) : 0;
+  let limit = now || paid ? bought + now : perPurchase;
 
   if (error || purchaseError) {
     return {
@@ -119,6 +122,12 @@ const assertClientPackageHasAvailableSlot = async (supabaseAdmin, clientId, pack
     };
   }
 
+  if (used >= limit) {
+    // The purchases say what was sold, also when the plan has fewer sessions today and the order does not say.
+    const { data: sold, error: soldError } = await supabaseAdmin.from('client_packages').select('id, session_count, total_sessions').eq('client_id', clientId).eq('package_id', packageRow.id);
+    if (soldError) return { ok: false, httpStatus: 500, message: 'Failed to verify package session quota' };
+    limit = Math.max(limit, (sold || []).reduce((n, p) => n + deriveSessionCount(p, 0), 0) + now);
+  }
   if (used >= limit) {
     return {
       ok: false,
@@ -140,7 +149,7 @@ const assertClientPackageHasAvailableSlot = async (supabaseAdmin, clientId, pack
  * @param {Object} params
  * @param {string} params.clientId
  * @param {string} params.psychologistId
- * @param {string} params.packageId
+ * @param {string|null} params.packageId - null: the plan was deleted since; packageData says what was ordered
  * @param {string} params.sessionId
  * @param {string} [params.purchasedAt]
  * @param {Object} [params.packageData] - Optional package row to avoid refetch
@@ -155,7 +164,7 @@ const ensureClientPackageRecord = async ({
   packageData = null,
   consumedSessions = 1
 }) => {
-  if (!clientId || !psychologistId || !packageId) {
+  if (!clientId || !psychologistId || !(packageId || (packageData && sessionId))) {
     return {
       created: false,
       data: null,
@@ -165,13 +174,12 @@ const ensureClientPackageRecord = async ({
 
   try {
     // Avoid duplicate rows for the same first session
-    const { data: existing, error: existingError } = await supabaseAdmin
+    const mine = supabaseAdmin
       .from('client_packages')
       .select('id, client_id, package_id, first_session_id, session_count, total_sessions, package_type')
       .eq('client_id', clientId)
-      .eq('package_id', packageId)
-      .eq('first_session_id', sessionId || null)
-      .maybeSingle();
+      .eq('first_session_id', sessionId || null);
+    const { data: existing, error: existingError } = await (packageId ? mine.eq('package_id', packageId) : mine.is('package_id', null)).maybeSingle();
 
     if (existingError && existingError.code !== 'PGRST116') {
       return {
@@ -380,6 +388,8 @@ const PURCHASE_FIELDS = `
         id,
         client_id,
         package_id,
+        session_count,
+        total_sessions,
         remaining_sessions,
         purchased_at,
         created_at,
@@ -518,7 +528,9 @@ const nextMinutesFor = async (session) => {
     // An older package without a purchase row: Book next makes one from its sessions.
     const { data, error } = await supabaseAdmin.from('packages').select('id, package_type, session_count').eq('id', session.package_id).maybeSingle();
     if (error) throw error;
-    pkg = data;
+    const { data: paid, error: paidError } = session.payment_id ? await supabaseAdmin.from('payments').select('id, razorpay_params').eq('id', session.payment_id).maybeSingle() : {};
+    if (paidError) throw paidError;
+    pkg = data && asOrdered(data, paid);
     if (pkg) sessions = await readSessionsOf({ id: null, client_id: session.client_id, package_id: pkg.id, package: pkg });
   }
   if (!pkg) return null;

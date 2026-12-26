@@ -1,5 +1,6 @@
 const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
+const { soldPlans, orderedOf, orderedPlan, typeOfSize } = require('../utils/orderedPlan');
 const { clientMaySee, isVerifying, beingVerified } = require('../utils/refunds');
 const { publicMessage } = require('../utils/envelope');
 const {
@@ -706,6 +707,7 @@ const getSessions = async (req, res) => {
       // Fetch package information for sessions that have package_id (optimized batch query)
       const packageIds = [...new Set((sessions || []).map(s => s.package_id).filter(Boolean))];
       let packagesMap = {};
+      let sold = new Map();
       let sessionNumberMap = {};
       
       if (packageIds.length > 0) {
@@ -720,6 +722,7 @@ const getSessions = async (req, res) => {
               acc[pkg.id] = pkg;
               return acc;
             }, {});
+            sold = await soldPlans(sessions, packagesData);
             
             const { data: allPackageSessions, error: sessionsError } = await supabaseAdmin
                 .from('sessions')
@@ -773,6 +776,10 @@ const getSessions = async (req, res) => {
         session.booking_for = bookingForAnswer(session.booking_for);
         if (session.package_id && packagesMap[session.package_id]) {
           session.package = { ...packagesMap[session.package_id] };
+          const own = sold.get(session.id);
+          if (own && own.session_count !== session.package.session_count) {
+            Object.assign(session.package, { session_count: own.session_count, package_type: own.package_type, total_sessions: own.session_count, remaining_sessions: Math.max(own.session_count - (session.package.completed_sessions || 0), 0) });
+          }
           if (sessionNumberMap[session.id]) {
             session.package.session_number = sessionNumberMap[session.id];
           }
@@ -2471,10 +2478,10 @@ const getSession = async (req, res) => {
           .single();
         
         if (!packageError && packageData) {
-          session.package = packageData;
+          session.package = { ...(await soldPlans([session], [packageData])).get(session.id) };
           console.log('✅ Package data fetched:', {
             id: packageData.id,
-            session_count: packageData.session_count
+            session_count: session.package.session_count
           });
           
           // Fetch all sessions for this package to determine session_number
@@ -2486,7 +2493,7 @@ const getSession = async (req, res) => {
             .order('created_at', { ascending: true });
           
           if (!sessionsError && packageSessions) {
-            const totalSessions = packageData.session_count || 0;
+            const totalSessions = session.package.session_count || 0;
             const completedSessions = packageSessions.filter(s => s.status === 'completed').length;
             
             let sessionNumber = null;
@@ -2499,7 +2506,7 @@ const getSession = async (req, res) => {
             session.package.remaining_sessions = Math.max(totalSessions - completedSessions, 0);
             session.package.session_number = sessionNumber;
           } else {
-            const totalSessions = packageData.session_count || 0;
+            const totalSessions = session.package.session_count || 0;
             session.package.total_sessions = totalSessions;
             session.package.completed_sessions = 0;
             session.package.remaining_sessions = totalSessions;
@@ -2811,7 +2818,7 @@ const getClientPackages = async (req, res) => {
 
     const { data: packageSessions, error: packageSessionsError } = await supabaseAdmin
       .from('sessions')
-      .select('id, package_id, psychologist_id, status, scheduled_date, created_at')
+      .select('id, package_id, psychologist_id, payment_id, status, scheduled_date, created_at')
       .eq('client_id', clientId)
       .not('package_id', 'is', null);
 
@@ -2854,6 +2861,8 @@ const getClientPackages = async (req, res) => {
           }, null);
 
           const psychologistId = earliestSession?.psychologist_id || packageRecord.psychologist_id;
+          // What was ordered, not what the plan has become since
+          const { id: _of, ...ordered } = (await orderedOf(sessionsForPackage)).get(earliestSession?.id) || {};
 
           const { created, error: backfillError } = await ensureClientPackageRecord({
             clientId,
@@ -2861,7 +2870,7 @@ const getClientPackages = async (req, res) => {
             packageId,
             sessionId: earliestSession?.id || null,
             purchasedAt: earliestSession?.created_at || new Date().toISOString(),
-            packageData: packageRecord,
+            packageData: { ...packageRecord, ...ordered },
             consumedSessions: Math.max(completedSessions, 1)
           });
 
@@ -2890,7 +2899,7 @@ const getClientPackages = async (req, res) => {
     // It throws when they cannot be read: no counts and no length without them.
     const allPackageSessionsForCount = await require('../utils/fetchAll').fetchAll(() => supabaseAdmin
       .from('sessions')
-      .select('id, package_id, package_group_id, status, package_cancel_rule, session_type, scheduled_date, scheduled_time, package_session_number')
+      .select('id, package_id, package_group_id, status, package_cancel_rule, session_type, scheduled_date, scheduled_time, package_session_number, payment_id')
       .eq('client_id', clientId)
       .not('package_id', 'is', null)
       .order('id'));
@@ -2909,7 +2918,11 @@ const getClientPackages = async (req, res) => {
     };
     const byPurchase = {};
     const ungroupedByPlan = {};
-    (await withPlaces(allPackageSessionsForCount)).forEach((session) => {
+    // One that was sold as a single session belongs to no package, though its plan has more sessions now.
+    const orderedAs = await orderedOf(allPackageSessionsForCount.filter((s) => !s.package_group_id));
+    const planSize = new Map((clientPackages || []).map((p) => [p.package_id, deriveSessionCount(p)]));
+    const single = (s) => !s.package_group_id && orderedAs.get(s.id)?.session_count === 1 && planSize.get(s.package_id) > 1;
+    (await withPlaces(allPackageSessionsForCount.filter((s) => !single(s)))).forEach((session) => {
       if (session.package_group_id) tally(byPurchase, session.package_group_id, session);
       else if (session.package_id) tally(ungroupedByPlan, session.package_id, session);
     });
@@ -3000,6 +3013,7 @@ const getClientPackages = async (req, res) => {
 
       return {
         ...pkg,
+        ...(pkg.package && pkg.package.session_count !== totalSessions ? { package: { ...pkg.package, session_count: totalSessions, package_type: typeOfSize(pkg.package.package_type, totalSessions) } } : {}),
         total_sessions: totalSessions,
         // How long the next session is: what is offered, booked and put in the calendar.
         session_minutes: planId ? nextSessionMinutes('individual') : nextSessionMinutes(pkg.package?.package_type || pkg.package_type,
@@ -3156,7 +3170,7 @@ const bookRemainingSession = async (req, res, _next, tries = 0) => {
         );
       }
       // …and THIS purchase must have a free slot (two purchases of one plan are counted apart).
-      const roomCheck = await purchaseHasRoom({ ...clientPackage, session_count: clientPackage.session_count ?? clientPackage.package?.session_count });
+      const roomCheck = await purchaseHasRoom(clientPackage);
       if (!roomCheck.ok) {
         return res.status(roomCheck.httpStatus || 400).json(
           errorResponse(roomCheck.message || 'No remaining sessions in this package')
@@ -3300,7 +3314,7 @@ const bookRemainingSession = async (req, res, _next, tries = 0) => {
 
     // It joins its purchase as it is written, so that two bookings at once never take one place
     // (a purchase of one session is not a group).
-    const bought = deriveSessionCount({ ...clientPackage, session_count: clientPackage.session_count ?? clientPackage.package?.session_count }, 0);
+    const bought = deriveSessionCount(clientPackage, 0);
     let purchase = !isPlan && bought > 1 ? { group: clientPackage.id, total: bought } : null;
     // Without a catalogue package as staff's Book next: its number in the same step (0079).
     if (own) purchase = { group: own.id, total: own.session_count, first: own.first, numbers: missingNumbers(own.sessions) };
@@ -3379,7 +3393,7 @@ const bookRemainingSession = async (req, res, _next, tries = 0) => {
     // The session joins the purchase it was booked from (group id = purchase id). A plan
     // session was written in its group, and so was one without a catalogue package.
     if (!isPlan && !own) {
-      const grouped = await assignSessionToPurchase(session.id, { ...clientPackage, session_count: clientPackage.session_count ?? clientPackage.package?.session_count });
+      const grouped = await assignSessionToPurchase(session.id, clientPackage);
       if (!grouped.ok) console.error('bookRemainingSession: could not group session', session.id, grouped.error?.message);
     }
 
@@ -4076,7 +4090,7 @@ const bookSessionWithCredit = async (req, res) => {
       original_scheduled_date: formattedDate
     };
     const creditPackage = purchasedPackage(payment);
-    sessionInsert.session_type = payment.session_type || await typeOfPaidSession(creditPackage);
+    sessionInsert.session_type = payment.session_type || await typeOfPaidSession(creditPackage, payment);
     if (creditPackage) sessionInsert.package_id = creditPackage;
 
     if (meetData) {
@@ -4143,7 +4157,7 @@ const bookSessionWithCredit = async (req, res) => {
 
     // Mark payment as fully used. The purchase of a package first: when it cannot be written, the
     // payment stays without its session, and booking-recovery finishes both.
-    const recorded = !creditPackage || await recordPurchase({ clientId, psychologistId: psychologist_id, packageId: creditPackage, sessionId: session.id });
+    const recorded = !(creditPackage || orderedPlan(payment)) || await recordPurchase({ clientId, psychologistId: psychologist_id, packageId: creditPackage, sessionId: session.id });
     const { error: updateError } = await supabaseAdmin
       .from('payments')
       .update({

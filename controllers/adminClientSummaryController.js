@@ -51,8 +51,12 @@ const fullName = (p) => {
 const sessionOut = (s) => ({
   id: s.id, scheduledAt: scheduledAtOf(s), status: s.status, therapistName: fullName(s.psychologist), sessionType: s.session_type || null,
 });
-const packageName = (cp) => cp.package?.name
-  || String(cp.package?.package_type || cp.package_type || 'Package').replace(/_/g, ' ');
+/** The plan's own name, unless it has another number of sessions today than this client bought. */
+const packageName = (cp) => {
+  const now = Number(cp.package?.session_count);
+  const changed = now > 0 && Boolean(cp.package_type) && deriveSessionCount(cp, 0) !== now;
+  return (!changed && cp.package?.name) || String((!changed && cp.package?.package_type) || cp.package_type || 'Package').replace(/_/g, ' ');
+};
 
 /**
  * The client's package purchases with how many sessions each has used. One that staff sold without a

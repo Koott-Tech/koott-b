@@ -1,0 +1,11 @@
+{
+  "story": "What a client gets is what stood in their order (5.8)",
+  "why": "When staff changed a plan's number of sessions while a client was paying for it, the client paid for 3 sessions and got 2, 1 or 5. Now the order keeps the plan as it stands when it is made (payments.razorpay_params, ordered_plan: name, type, number of sessions, validity; Razorpay is not told), and the purchase, the sessions that follow, a refund of a part and what client and staff read go by it. An order from before does not say and goes on as today.",
+  "migrations": [],
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "wayBack": "An older koott-b does not read ordered_plan and books by the plan as it is now, as before. Purchases already made keep their own number.",
+  "after": [
+    "select count(*) from payments where package_id is not null and created_at > now() - interval '1 day' and not razorpay_params ? 'ordered_plan' and razorpay_order_id is not null: 0 for orders made after the release."
+  ]
+}

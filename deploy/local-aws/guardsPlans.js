@@ -15,6 +15,9 @@
  *   a plan stored without a type                                            gets the one staff say; a stranger's plan stays
  *   the connection is cut after the database has committed the save          it is saved, and staff read that it
  *                                                                          is not certain, never "Nothing was saved"
+ *   staff change a plan's sessions, or it goes, while a client pays          what stood in the order, by every way in
+ *   two people, one before the change and one after                         each their own
+ *   a plan that is switched off                                             staff still sell it by hand
  *   who may call the function in the database                               only the server's role; anon and a
  *                                                                          signed-in one are refused; the file runs again
  *   the list, from the database's owner, on rows of every kind             each wrong one, by its own reason
@@ -24,7 +27,7 @@ const fs = require('fs');
 const path = require('path');
 
 exports.cases = (c) => {
-  const { q, therapist, person, staff, DAY, start, http, good, place, pay, browser, notice, ofType, databaseUrl, superuser } = c;
+  const { q, therapist, person, staff, DAY, start, http, good, place, pay, browser, notice, ofType, later, jobs, pack, databaseUrl, superuser } = c;
   const put = (t, body) => http(staff, 'PUT', `/admin/psychologists/${t}`, body);
   const plans = async (t) => (await q('select package_type, price::float as price from packages where psychologist_id = $1 order by created_at, id', [t])).map((p) => `${p.package_type} ${p.price}`).join(', ');
   const list = () => {
@@ -34,7 +37,98 @@ exports.cases = (c) => {
 
   const codeOf = (r) => r.body?.code ?? r.code;
 
+  // ── What an open order gets when its plan changes ──
+  const ORDERED = '3 package_3 90 days, booked 1 2 3 of 3, no more, one given back 1300';
+  const planOf = async (t) => {
+    const id = await pack(t, 'package_3', 3900, 3);
+    await q('update packages set validity_days = 90 where id = $1', [id]);
+    // Free times enough for more sessions than were bought
+    await q('update availability set time_slots = $2 where psychologist_id = $1', [t, JSON.stringify(['9:00 AM', '11:00 AM', ...[1, 2, 3, 4, 5, 6, 7, 8].map((h) => `${h}:00 PM`)])]);
+    return id;
+  };
+  const orderOf = (w, packageId, amount = 3900) => place(w, { type: 'individual', booked: 'session+purchase', body: async () => ({ data: { packageId, amount, sessionType: 'Package Session' } }) });
+  const WAYS = {
+    browser: async (w, p) => { await pay(p); await browser(p); },
+    notice: async (w, p) => { await pay(p); await notice(p); },
+    both: async (w, p) => { await pay(p); await Promise.all([browser(p), notice(p)]); },
+    jobs: async (w, p) => { await pay(p); await later(w, 16); await jobs(); await later(w, 10); await jobs(); },
+    // Stopped after the session: no purchase, and the payment does not name it
+    cut: async (w, p) => {
+      await pay(p); await browser(p);
+      await q('update sessions set package_group_id = null, package_session_number = null where client_id = $1', [w.who.client]);
+      await q('delete from client_packages where client_id = $1', [w.who.client]);
+      await q('update payments set session_id = null where client_id = $1', [w.who.client]);
+      await later(w, 16); await jobs(); await later(w, 10); await jobs();
+    },
+  };
+  /** What the client has now, all sessions they may book booked, and what one session given back is worth. */
+  const has = async (w) => {
+    const [cp, ...more] = await q('select * from client_packages where client_id = $1', [w.who.client]);
+    if (!cp || more.length) return `purchases ${more.length + (cp ? 1 : 0)}: ${JSON.stringify(await q('select status, session_type, session_count from sessions where client_id = $1', [w.who.client]))}`;
+    const size = Number(cp.session_count ?? cp.total_sessions);
+    let said = 0;
+    for (let i = 0; i < size + 1 && said < 300; i += 1) {
+      const r = await http(w.who.user, 'POST', '/clients/book-remaining-session', { package_id: cp.id, scheduled_date: DAY, scheduled_time: `${13 + i}:00:00` });
+      said = r.status;
+      if (said >= 500) return `next: ${said} ${JSON.stringify(r.body)}`;
+    }
+    const rows = await q("select id, package_session_number as n, session_count as of from sessions where client_id = $1 and status = 'booked' order by 2", [w.who.client]);
+    const last = rows[rows.length - 1].id;
+    const off = await http(w.who.user, 'PUT', `/clients/sessions/${last}/cancel`, {});
+    const [back] = await q('select amount_suggested::float as amount from refund_requests where session_id = $1', [last]);
+    return `${size} ${cp.package_type} ${cp.validity_days} days, booked ${rows.map((r) => r.n).join(' ')} of ${[...new Set(rows.map((r) => r.of))].join('/')}, ${said === 400 ? 'no more' : `then ${said}`}, one given back ${back?.amount ?? `${off.status} ${JSON.stringify(off.body)}`}`;
+  };
+  const CHANGES = {
+    '3 to 5': (t, id) => put(t, { packages: [{ id, sessions: 5, validity_days: 30 }] }),
+    '3 to 2': (t, id) => put(t, { packages: [{ id, sessions: 2, validity_days: 30 }] }),
+    '3 to 1': (t, id) => put(t, { packages: [{ id, sessions: 1, validity_days: 30 }] }),
+    '3 to deleted': (t) => put(t, { deletePackages: true, packages: [] }),
+    '3 to deleted in the database': async (t, id) => { await q('delete from packages where id = $1', [id]); return { status: 200, body: {} }; },
+  };
+  const SESSIONS = Object.entries(CHANGES).map(([name, change]) => [`sessions ${name} while the client pays`, Object.keys(WAYS).map((w) => `${w}: ${ORDERED}`).join('; '), async () => {
+    const got = [];
+    for (const [way, run] of Object.entries(WAYS)) {
+      const w = { payments: [], t: await therapist(), who: await person('Ravi') };
+      const id = await planOf(w.t);
+      const p = await orderOf(w, id);
+      good(await change(w.t, id), name);
+      await run(w, p);
+      got.push(`${way}: ${await has(w)}`);
+    }
+    return got.join('; ');
+  }]);
+
   const LIST = [
+    ...SESSIONS,
+    ['two people, one before the change and one after', `Ravi ${ORDERED}; Meera 5 package_5 30 days, booked 1 2 3 4 5 of 5, no more, one given back 1300`, async () => {
+      const t = await therapist(); const id = await planOf(t);
+      const ravi = { payments: [], t, who: await person('Ravi') }; const meera = { payments: [], t, who: await person('Meera') };
+      const first = await orderOf(ravi, id);
+      good(await put(t, { packages: [{ id, sessions: 5, price: 6500, validity_days: 30 }] }), '3 to 5');
+      meera.at = { '11:00:00': '09:00:00' };
+      const second = await orderOf(meera, id, 6500);
+      await pay(second); good(await browser(second), 'the second'); await pay(first); good(await browser(first), 'the first');
+      const one = await has(ravi);
+      await q("update sessions set status = 'cancelled' where client_id = $1 and package_session_number > 1", [ravi.who.client]); // their times are free again
+      return `Ravi ${one}; Meera ${await has(meera)}`;
+    }],
+    ['an order from before, that does not say', '5 package_5 30 days', async () => {
+      const w = { payments: [], t: await therapist(), who: await person('Ravi') };
+      const id = await planOf(w.t); const p = await orderOf(w, id);
+      await q("update payments set razorpay_params = razorpay_params - 'ordered_plan' where client_id = $1", [w.who.client]);
+      good(await CHANGES['3 to 5'](w.t, id), '3 to 5');
+      await pay(p); good(await browser(p), 'paid');
+      return (await has(w)).split(',')[0];
+    }],
+    ['a switched-off plan, sold by staff', 'off; client 400, staff 201: 3 package_3, booked 1 2 3 of 3, no more', async () => {
+      const w = { payments: [], t: await therapist(), who: await person('Ravi') };
+      const id = await planOf(w.t);
+      await q('update packages set is_active = false where id = $1', [id]);
+      const asked = await http(w.who.user, 'POST', '/payment/create-order', { psychologistId: w.t, scheduledDate: DAY, scheduledTime: '11:00:00', clientName: 'Ravi', clientEmail: w.who.email, packageId: id, sessionType: 'Package Session', amount: 3900 });
+      const sold = await http(staff, 'POST', '/admin/bookings/manual', { client_id: w.who.client, psychologist_id: w.t, package_id: id, session_type: 'Package Session', scheduled_date: DAY, scheduled_time: '11:00', amount: 3900, payment_received_date: new Date().toISOString().slice(0, 10), payment_method: 'cash' });
+      const [{ is_active: on }] = await q('select is_active from packages where id = $1', [id]);
+      return `${on ? 'ON' : 'off'}; client ${asked.status}, staff ${sold.status}${sold.status < 300 ? '' : JSON.stringify(sold.body)}: ${(await has(w)).split(', one given')[0].replace(/ \w+ days/, '')}`;
+    }],
     ['a new therapist, then a price and a couple’s plan', 'individual 1800, couple 2600', async () => {
       const email = `new${Date.now()}@example.test`;
       const { psychologist } = good(await http(staff, 'POST', '/admin/psychologists', { first_name: 'New', last_name: 'Sample', email, phone: '+12025550100' }), 'add');

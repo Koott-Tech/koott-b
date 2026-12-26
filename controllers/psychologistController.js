@@ -1,4 +1,5 @@
 const { supabaseAdmin } = require('../config/supabase');
+const { soldPlans } = require('../utils/orderedPlan');
 const { publicMessage, fail } = require('../utils/envelope');
 const logger = require('../utils/logger');
 const { A: AUDIT } = require('../utils/auditActions');
@@ -316,6 +317,7 @@ const getSessions = async (req, res) => {
           ]);
           const packagesMap = packages.reduce((acc, p) => { acc[p.id] = p; return acc; }, {});
 
+          const sold = await soldPlans(enrichedRegular, packages);
           const sessionToPackageInfo = {};
           if (allPackageSessions && allPackageSessions.length > 0) {
             const byKey = {};
@@ -341,7 +343,9 @@ const getSessions = async (req, res) => {
           }
           enrichedRegular.forEach(s => {
             if (s.package_id && sessionToPackageInfo[s.id]) {
-              const info = sessionToPackageInfo[s.id];
+              const info = { ...sessionToPackageInfo[s.id] };
+              const own = sold.get(s.id);
+              if (own?.session_count) Object.assign(info, { package_type: own.package_type || info.package_type, session_count: own.session_count, total_sessions: own.session_count });
               s.package = {
                 package_type: info.package_type,
                 session_count: info.session_count,

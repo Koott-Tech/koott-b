@@ -12,6 +12,7 @@
  */
 
 const { supabaseAdmin } = require('../config/supabase');
+const { sessionsSold } = require('../utils/orderedPlan');
 const { clientMaySee } = require('../utils/refunds');
 const { successResponse, errorResponse } = require('../utils/helpers');
 const { sessionIcs, googleCalendarLink } = require('../utils/sessionCalendar');
@@ -106,7 +107,7 @@ const wasPaid = (p) => !NOT_PAID.has(String(p?.status || '').toLowerCase().trim(
  * Figma 8074:13442), from the package when there is one, else from the payment row.
  */
 function planLabelOf(p, pkg) {
-  const count = Number(pkg?.session_count ?? p?.session_count) || 1;
+  const count = Number(sessionsSold(p, pkg?.session_count ?? p?.session_count)) || 1;
   const type = String(pkg?.package_type || p?.package_type || p?.session_type || '').toLowerCase();
   const kind = type.includes('couple') ? 'couple' : type.includes('psychiatr') ? 'psychiatry' : '';
   if (count > 1) return `${count} session ${kind ? `${kind} ` : ''}pack`;

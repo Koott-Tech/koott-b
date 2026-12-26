@@ -4,6 +4,7 @@
  */
 
 const { supabaseAdmin } = require('../config/supabase');
+const { asOrdered } = require('../utils/orderedPlan');
 const userInteractionLogger = require('../utils/userInteractionLogger');
 const { bookedMinutes, formatDurationHuman } = require('../utils/sessionMeetDuration');
 
@@ -53,11 +54,12 @@ const generateAndStoreReceipt = async (sessionData, paymentData, clientData, psy
     if (isPackage && packageId) {
       try {
         console.log('🔍 Fetching package data for package_id:', packageId);
-        const { data: packageData, error: packageError } = await supabaseAdmin
+        const { data: now, error: packageError } = await supabaseAdmin
           .from('packages')
           .select('session_count, name, package_type, price')
           .eq('id', packageId)
           .single();
+        const packageData = asOrdered(now, paymentData); // what was paid for, not what the plan has become
         console.log('🔍 Package data fetch result:', {
           packageData,
           packageError,

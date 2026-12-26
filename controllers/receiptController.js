@@ -1,5 +1,6 @@
 const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
+const { sessionsSold } = require('../utils/orderedPlan');
 const { successResponse, errorResponse } = require('../utils/helpers');
 
 // A failed read answers the standard error (H96): before, it answered 200 with [], so the
@@ -74,7 +75,7 @@ const getClientReceipts = async (req, res) => {
     if (paymentIdList.length > 0) {
       const { data: paymentsData, error: paymentsError } = await supabaseAdmin
         .from('payments')
-        .select('id, transaction_id, amount, status, completed_at, created_at')
+        .select('id, transaction_id, amount, status, completed_at, created_at, razorpay_params')
         .in('id', paymentIdList);
       if (paymentsError) {
         // Without payments every receipt would be dropped below: an error, not an empty list.
@@ -140,7 +141,7 @@ const getClientReceipts = async (req, res) => {
         const psych = session.psychologist_id ? psychologistMap.get(session.psychologist_id) : null;
         const pkg = session.package_id ? packageMap.get(session.package_id) : null;
         const sessionType = session.package_id && pkg ? 'package' : 'individual';
-        const packageSessionCount = pkg ? (pkg.session_count || null) : null;
+        const packageSessionCount = pkg ? (sessionsSold(payment, pkg.session_count) || null) : null;
         return {
           id: r.id, // Use receipt ID instead of session ID for proper download
           receipt_id: r.id,

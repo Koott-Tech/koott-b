@@ -15,6 +15,7 @@ const { recordSlotBooking } = require('../utils/slotEvents');
 const { assertClientPackageHasAvailableSlot, ensureClientPackageRecord, deriveSessionCount } = require('./packageService');
 const { updateSlotLockStatus } = require('./slotLockService');
 const { paidSessionFields, readPaymentWith0049 } = require('../utils/paidSessionFields');
+const { asOrdered, orderedPlan } = require('../utils/orderedPlan');
 const { sessionPriceOf } = require('../utils/tax');
 const meetLinkService = require('../utils/meetLinkService');
 const { bookedMinutes } = require('../utils/sessionMeetDuration');
@@ -153,10 +154,11 @@ const purchasedPackage = (payment) => (payment.package_id && !['null', 'undefine
  * The type of a session whose payment names none. Never empty: the lists leave out a session without
  * a type. A plan of one session is no package: the therapist's share of it is a single session's.
  */
-async function typeOfPaidSession(packageId) {
-  if (!packageId) return 'Individual Session';
-  const { data, error } = await supabaseAdmin.from('packages').select('package_type, session_count').eq('id', packageId).maybeSingle();
+async function typeOfPaidSession(packageId, payment = null) {
+  if (!packageId && !orderedPlan(payment)) return 'Individual Session';
+  const { data: now, error } = packageId ? await supabaseAdmin.from('packages').select('package_type, session_count').eq('id', packageId).maybeSingle() : {};
   if (error) throw error;
+  const data = asOrdered(now, payment);
   if (/couple/i.test(data?.package_type || '')) return 'couple';
   return data && deriveSessionCount(data) <= 1 ? 'Individual Session' : 'Package Session';
 }
@@ -171,22 +173,24 @@ async function sessionOfPayment(paymentId) {
 
 /**
  * The purchase of a paid package, with this as its first session (its group id is the purchase id).
+ * As it was ordered (utils/orderedPlan.js): staff may have changed the plan since, or it is gone.
  * Safe to run again. False when it could not be written: the payment then stays without its session,
  * which is how booking-recovery knows that it is not finished (story 5.8).
  */
 async function recordPurchase({ clientId, psychologistId, packageId, sessionId }) {
   try {
-    const { data: pkgRow, error } = await supabaseAdmin.from('packages').select('*').eq('id', packageId).maybeSingle();
+    const { data: now, error } = packageId ? await supabaseAdmin.from('packages').select('*').eq('id', packageId).maybeSingle() : {};
     if (error) throw error;
-    if (!pkgRow) throw new Error(`Package ${packageId} not found`);
-    if (!(Number(pkgRow.session_count) > 1)) return true;
     // At the price it was ordered at, before a coupon and GST: staff may have changed the plan's since (5.8).
     const { data: session, error: sessionError } = await supabaseAdmin.from('sessions').select('payment_id').eq('id', sessionId).maybeSingle();
     if (sessionError) throw sessionError;
     const { data: paid, error: paidError } = session?.payment_id ? await supabaseAdmin.from('payments').select('*').eq('id', session.payment_id).maybeSingle() : {};
     if (paidError) throw paidError;
+    const pkgRow = asOrdered(now, paid);
+    if (!pkgRow) throw new Error(`Package ${packageId} not found`);
+    if (!(Number(pkgRow.session_count) > 1)) return true;
     const price = Number(paid?.original_amount) || Number(sessionPriceOf(paid)) || pkgRow.price;
-    const { error: cpErr } = await ensureClientPackageRecord({ clientId, psychologistId, packageId, sessionId, packageData: { ...pkgRow, price }, consumedSessions: 1 });
+    const { error: cpErr } = await ensureClientPackageRecord({ clientId, psychologistId, packageId: pkgRow.id, sessionId, packageData: { ...pkgRow, price }, consumedSessions: 1 });
     if (cpErr) throw cpErr;
     return true;
   } catch (e) {
@@ -203,7 +207,7 @@ async function recordPurchase({ clientId, psychologistId, packageId, sessionId }
 async function finishPaidBooking({ slotLock, session, paymentRecord, packageId }) {
   // A paid package booking is a new purchase: record it. The browser's /payment/success call does the
   // same; this covers the webhook / recovery path when the browser never came back.
-  if (packageId && !(await recordPurchase({ clientId: slotLock.client_id, psychologistId: slotLock.psychologist_id, packageId, sessionId: session.id }))) return;
+  if ((packageId || orderedPlan(paymentRecord)) && !(await recordPurchase({ clientId: slotLock.client_id, psychologistId: slotLock.psychologist_id, packageId, sessionId: session.id }))) return;
 
   const { error: paymentUpdateError } = await supabaseAdmin
     .from('payments')
@@ -352,7 +356,7 @@ const createSessionFromSlotLock = async (slotLock, { paidAt = null, razorpayPaym
       sessionData.package_id = paymentRecord.package_id;
     }
 
-    sessionData.session_type = paymentRecord.session_type || await typeOfPaidSession(sessionData.package_id);
+    sessionData.session_type = paymentRecord.session_type || await typeOfPaidSession(sessionData.package_id, paymentRecord);
 
     if (sessionData.package_id) {
       const { data: pkgForQuota, error: pkgQuotaErr } = await supabaseAdmin
@@ -379,7 +383,7 @@ const createSessionFromSlotLock = async (slotLock, { paidAt = null, razorpayPaym
         supabaseAdmin,
         slotLock.client_id,
         pkgForQuota,
-        { purchasePaymentId: paymentRecord.id } // this booking was just paid for
+        { purchasePaymentId: paymentRecord.id, payment: paymentRecord } // this booking was just paid for
       );
       if (!quotaCheck.ok) {
         console.error('❌ Package quota exceeded (slot lock):', quotaCheck);
@@ -799,13 +803,15 @@ class MeetLinkCreationQueue {
     // Fetch package details if this is a package session
     let packageInfo = details.package || null;
     let meetDurationMinutes = isNext ? await minutesOf(state) : bookedMinutes({ sessionType: session.session_type, durationMinutes: session.duration_minutes });
-    if (paymentRecord.package_id && paymentRecord.package_id !== 'null' && paymentRecord.package_id !== 'undefined' && paymentRecord.package_id !== 'individual') {
+    const paidPlan = purchasedPackage(paymentRecord);
+    if (paidPlan || orderedPlan(paymentRecord)) {
       try {
-        const { data: packageData, error: packageError } = await supabaseAdmin
+        const { data: planNow, error: packageError } = paidPlan ? await supabaseAdmin
           .from('packages')
           .select('id, package_type, session_count')
-          .eq('id', paymentRecord.package_id)
-          .single();
+          .eq('id', paidPlan)
+          .maybeSingle() : {};
+        const packageData = asOrdered(planNow, paymentRecord); // what was bought, not what the plan has become
         
         if (!packageError && packageData) {
           meetDurationMinutes = bookedMinutes({ packageType: packageData.package_type, sessionType: session.session_type, durationMinutes: session.duration_minutes });
@@ -815,7 +821,7 @@ class MeetLinkCreationQueue {
           let progressQuery = supabaseAdmin.from('sessions').select('id, status');
           progressQuery = grp?.package_group_id
             ? progressQuery.eq('package_group_id', grp.package_group_id)
-            : progressQuery.eq('package_id', paymentRecord.package_id).eq('client_id', slotLock.client_id);
+            : paidPlan ? progressQuery.eq('package_id', paidPlan).eq('client_id', slotLock.client_id) : progressQuery.eq('id', session.id);
           const { data: packageSessions, error: sessionsError } = await progressQuery;
           
           if (!sessionsError && packageSessions) {
@@ -1158,7 +1164,7 @@ async function linkPayment(session, payment, { paid } = {}) {
     if (error) throw error;
     await require('../utils/paymentChannel').recordRazorpayFee(payment.id); // never throws
   }
-  if (packageId && !(await recordPurchase({ clientId: session.client_id, psychologistId: session.psychologist_id, packageId, sessionId: session.id }))) return;
+  if ((packageId || orderedPlan(payment)) && !(await recordPurchase({ clientId: session.client_id, psychologistId: session.psychologist_id, packageId, sessionId: session.id }))) return;
   const { error } = await supabaseAdmin.from('payments').update({ session_id: session.id }).eq('id', payment.id).is('session_id', null);
   if (error) throw error;
 }

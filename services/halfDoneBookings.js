@@ -25,6 +25,7 @@
  */
 const { supabaseAdmin } = require('../config/supabase');
 const logger = require('../utils/logger');
+const { sessionsSold } = require('../utils/orderedPlan');
 const { fetchAll, fetchAllByIds } = require('../utils/fetchAll');
 const { todayIst } = require('../utils/istDate');
 const { startsInPast } = require('../utils/pastStart');
@@ -50,11 +51,11 @@ const WANTS = {
 /** The link that everybody gets who has none is no link. */
 const hasLink = (s) => Boolean(s.google_meet_link) && !s.google_meet_link.includes('meet.google.com/new');
 const SESSION = 'id, client_id, psychologist_id, payment_id, status, source, scheduled_date, scheduled_time, package_group_id, google_meet_link, google_calendar_event_id, notified_at, email_sent_at, whatsapp_sent_at, created_at';
-const PAYMENT = 'id, status, session_id, package_id, razorpay_order_id';
+const PAYMENT = 'id, status, session_id, package_id, razorpay_order_id, razorpay_params';
 const isAhead = (s) => ACTIVE_SESSION_STATUSES.includes(s.status) && Boolean(s.scheduled_time) && !startsInPast(s);
 
 /** Paid online for a package of more than one session. Staff write a purchase together with its sessions. */
-const isPackage = (payment, sizes) => Boolean(payment?.razorpay_order_id) && payment.status === 'success' && sizes.get(payment.package_id) > 1;
+const isPackage = (payment, sizes) => Boolean(payment?.razorpay_order_id) && payment.status === 'success' && sessionsSold(payment, sizes.get(payment.package_id)) > 1;
 
 /** What this booking wants, of what can be read from its own rows. */
 function wantsOf(session, payment, sizes) {

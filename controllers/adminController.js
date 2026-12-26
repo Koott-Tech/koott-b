@@ -1,6 +1,7 @@
 const AUDIT = require('../utils/auditActions').A; // every audit action, one list (AD-20)
 const auditLogger = require('../utils/auditLogger');
 const { supabaseAdmin } = require('../config/supabase');
+const { soldPlans, orderedOf, asOrdered } = require('../utils/orderedPlan');
 const { publicMessage, fail } = require('../utils/envelope');
 const { clientRecordsOf, refuseClientRecord } = require('../utils/clientRecord');
 const { parseValidityDays } = require('../utils/packageValidity');
@@ -3835,10 +3836,11 @@ const updateSession = async (req, res, _next, again = 0) => {
           const clientEmail = clientWithUser?.user && (Array.isArray(clientWithUser.user) ? clientWithUser.user?.[0]?.email : clientWithUser.user?.email);
 
           // Payment amount and package info for email
-          const { data: paymentRow } = await ownPayment(sessionId, 'id, amount, package_id, notes, created_at');
+          const { data: paymentRow } = await ownPayment(sessionId, 'id, amount, package_id, notes, created_at, razorpay_params');
           let packageInfo = null;
           if (paymentRow?.package_id) {
-            const { data: pkg } = await supabaseAdmin.from('packages').select('id, package_type, session_count').eq('id', paymentRow.package_id).single();
+            const { data: now } = await supabaseAdmin.from('packages').select('id, package_type, session_count').eq('id', paymentRow.package_id).single();
+            const pkg = asOrdered(now, paymentRow);
             if (pkg) {
               const { data: pkgSessions } = await supabaseAdmin
                 .from('sessions')
@@ -4382,13 +4384,13 @@ const bookPackageNextSession = async (req, res, _next, tries = 0) => {
 
     // Fallback: if still no client_packages, derive from packages + sessions and create record
     if (!clientPackage) {
-      const { data: pkgRow, error: pkgErr } = await supabaseAdmin
+      const { data: planNow, error: pkgErr } = await supabaseAdmin
         .from('packages')
         .select('id, package_type, session_count, psychologist_id')
         .eq('id', package_id)
         .single();
 
-      if (pkgErr || !pkgRow) {
+      if (pkgErr || !planNow) {
         return res.status(404).json(
           errorResponse('Package not found')
         );
@@ -4396,7 +4398,7 @@ const bookPackageNextSession = async (req, res, _next, tries = 0) => {
 
       const { data: packageSessionsCheck } = await supabaseAdmin
         .from('sessions')
-        .select(PLACE_COLUMNS)
+        .select(`${PLACE_COLUMNS}, payment_id`)
         .eq('package_id', package_id)
         .eq('client_id', client_id);
 
@@ -4407,6 +4409,9 @@ const bookPackageNextSession = async (req, res, _next, tries = 0) => {
         if (s.status === 'completed') completedCheck++;
         else if (s.uses_place) bookedCheck++;
       });
+      // What was ordered, not what the plan has become since (utils/orderedPlan.js)
+      const [ordered] = (await orderedOf(packageSessionsCheck || [])).values();
+      const pkgRow = { ...planNow, ...(ordered ? { session_count: ordered.session_count, package_type: ordered.package_type || planNow.package_type } : {}) };
       const totalCheck = deriveSessionCount(pkgRow);
       const remainingCheck = Math.max(totalCheck - completedCheck - bookedCheck, 0);
 
@@ -4429,6 +4434,7 @@ const bookPackageNextSession = async (req, res, _next, tries = 0) => {
         package_id,
         remaining_sessions: remainingSessions,
         status: remainingSessions > 0 ? 'active' : 'completed',
+        ...(ordered ? { total_sessions: totalCheck } : {}),
       };
 
       const { data: inserted, error: insertErr } = await supabaseAdmin
@@ -4445,6 +4451,8 @@ const bookPackageNextSession = async (req, res, _next, tries = 0) => {
               id,
               client_id,
               package_id,
+              session_count,
+              total_sessions,
               remaining_sessions,
               package:packages(id, package_type, session_count, psychologist_id)
             `)
@@ -4662,7 +4670,7 @@ const getPackagesWithRemainingSessions = async (req, res) => {
     //    first session that stands alone, by session_count > 1
     const sessions = await fetchAll(() => supabaseAdmin
       .from('sessions')
-      .select('id, client_id, psychologist_id, package_id, package_group_id, session_type, session_count, status, package_cancel_rule, scheduled_date, scheduled_time, price, created_at')
+      .select('id, client_id, psychologist_id, package_id, package_group_id, session_type, session_count, status, package_cancel_rule, scheduled_date, scheduled_time, price, created_at, payment_id')
       .or('package_id.not.is.null,package_group_id.not.is.null,session_count.gt.1')
       .neq('session_type', 'free_assessment')
       .order('id'), { order: [['created_at']] });
@@ -4717,6 +4725,7 @@ const getPackagesWithRemainingSessions = async (req, res) => {
     }
     // Reference for later — also used in psychIds collection below
     const packages = Object.values(packagesMap);
+    const sold = await soldPlans(sessions, packages);
 
     const clientIds = [...new Set(Object.values(byKey).map(p => p.client_id))];
     const clients = await fetchAllByIds(clientIds, (part) => supabaseAdmin
@@ -4752,7 +4761,8 @@ const getPackagesWithRemainingSessions = async (req, res) => {
     const result = [];
     Object.values(byKey).forEach(entry => {
       // Resolve package metadata — a real package looks it up; grouped entries synthesize one
-      const pkg = entry.kind === 'real' ? packagesMap[entry.package_id] : null;
+      // As it was sold; bought more than once in different sizes, the largest
+      const pkg = entry.kind === 'real' ? entry.sessions.map((s) => sold.get(s.id)).filter(Boolean).sort((a, b) => b.session_count - a.session_count)[0] : null;
       const total = entry.kind === 'real'
         ? (pkg?.session_count || 0)
         : (Number(entry.session_count) || 0);
