@@ -11,8 +11,12 @@
  * A task gets what its definition says and nothing else: the plain words, and the secrets it names, read from where
  * they stand, and only when the role that starts it may read that place (infra/lib/services.js). The environment is
  * called production all the way, so every command needs --allow-production here as there.
+ * At the end a release with a made-up new migration, by the release's own target (targets/aws.js) and its own words:
+ * koott_fresh goes along, so the check and the start of the copy still pass.
  * Not shown by it: that AWS takes any of this, and what a real RDS lets its admin give.
  */
+const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { Client } = require('pg');
@@ -23,6 +27,7 @@ const { createAws } = require('../../__tests__/support/awsWorld.cjs');
 const { run: once } = require('../release/once');
 const { scramVerifier } = require('../../scripts/bootstrap-database');
 const rebuild = require('../../scripts/production-upgrade/rebuild');
+const { copiedTables } = require('../../scripts/production-upgrade/check');
 const { loadProduction } = require('../../scripts/production-upgrade/structure');
 
 const run = ownRun('koott-once-proof', { plain: [55740, 55741] });
@@ -32,13 +37,29 @@ const COMMIT = 'c'.repeat(40);
 /** As infra/lib/services.js gives them. */
 const MAY_READ = { 'role/once': ['api', 'bootstrap'], 'role/x': ['api', 'task'] };
 
+/** A migration of a later release. A copied table is not touched by it. */
+const LATER = '9999_made_up_by_once_proof.sql';
+const LATER_SQL = 'create table public.made_up_by_once_proof (id int primary key);\nalter table public.made_up_by_once_proof enable row level security;\nrevoke all on table public.made_up_by_once_proof from anon, authenticated;\n';
+/** Where the code of a one-off task stands: of a later release it is this checkout and that one file more. */
+let code = ROOT;
+let more = [];
+function laterRelease(folder) {
+  const file = path.join(folder, LATER);
+  fs.writeFileSync(file, LATER_SQL);
+  if (IMAGE) { more = ['-v', `${file}:/app/supabase/migrations/${LATER}:ro`]; return; }
+  code = path.join(folder, 'koott-b');
+  fs.cpSync(ROOT, code, { recursive: true, filter: (from) => !/^(node_modules|\.git|infra|\.env.*)$/.test(path.relative(ROOT, from)) });
+  fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(code, 'node_modules'));
+  fs.copyFileSync(file, path.join(code, 'supabase/migrations', LATER));
+}
+
 let failed = 0; let passed = 0;
 function check(ok, what, detail = '') {
   if (ok) passed += 1; else failed += 1;
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${ok ? '' : `\n     ${detail}`}`);
 }
 
-async function prove(s, clients) {
+async function prove(s, clients, folder) {
   const port = run.plain.dbPort;
   const url = (user, password, name) => `postgresql://${user}:${password}@127.0.0.1:${port}/${name}`;
   const open = async (name, user = 'postgres', password = s.DB_SUPERUSER_PASSWORD) => { const c = new Client({ connectionString: url(user, password, name) }); c.on('error', () => {}); await c.connect(); clients.push(c); return c; };
@@ -74,7 +95,7 @@ async function prove(s, clients) {
   let started = 0;
   w.oneOff = (command) => {
     started += 1;
-    const d = [...w.definitions.values()].filter((x) => x.family === w.n.once).at(-1);
+    const d = [...w.definitions.values()].at(-1); // registered just before
     const [c] = d.containerDefinitions;
     const env = Object.fromEntries(c.environment.map((e) => [e.name, e.value]));
     const role = d.executionRoleArn.slice(d.executionRoleArn.lastIndexOf(':') + 1);
@@ -87,13 +108,13 @@ async function prove(s, clients) {
     const options = { encoding: 'utf8', timeout: 5 * 60000, killSignal: 'SIGKILL', maxBuffer: 1 << 26 };
     if (!IMAGE) {
       const [, ...args] = command;
-      const r = spawnSync(process.execPath, ['--require', path.join(ROOT, '__tests__/support/noDotenv.cjs'), ...args], { ...options, cwd: ROOT, env: { PATH: process.env.PATH, NODE_ENV: 'production', ...env } });
+      const r = spawnSync(process.execPath, ['--require', path.join(ROOT, '__tests__/support/noDotenv.cjs'), ...args], { ...options, cwd: code, env: { PATH: process.env.PATH, NODE_ENV: 'production', ...env } });
       return { code: r.status, out: `${r.stdout}${r.stderr}`.trim() };
     }
     // Inside, the database is its neighbour. COPY_LOGIN_URL is read by the database's own server, not here.
     for (const [k, v] of Object.entries(env)) if (k !== 'COPY_LOGIN_URL') env[k] = v.replace(`@127.0.0.1:${port}/`, '@db:5432/');
     const r = spawnSync('docker', ['run', '--rm', '--pull', 'never', '--init', '--name', `${run.name}-task`, '--network', `${run.name}_default`, '--read-only', '--user', '1000:1000', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--memory', '512m',
-      ...Object.keys(env).flatMap((k) => ['-e', k]), IMAGE, ...command], { ...options, env: { PATH: process.env.PATH, HOME: process.env.HOME, ...env } });
+      ...more, ...Object.keys(env).flatMap((k) => ['-e', k]), IMAGE, ...command], { ...options, env: { PATH: process.env.PATH, HOME: process.env.HOME, ...env } });
     return { code: r.status, out: `${r.stdout}${r.stderr}`.trim() };
   };
   const everything = [];
@@ -147,7 +168,7 @@ async function prove(s, clients) {
   let r;
   for (let i = 0; i < 30; i += 1) { r = await go('copy', 'status'); if (r.code !== 3) break; await new Promise((done) => { setTimeout(done, 1000); }); }
   check(r.code === 0 && /HEALTHY[^]*copy\.behind/.test(r.text), 'once.js copy status: HEALTHY, exit code 0', r.text);
-  await is('both sides are the same', ['copy', 'compare'], 0, /EQUAL: \d+ rows in 37 table/);
+  await is('both sides are the same', ['copy', 'compare'], 0, /match: \d+ rows in 37 table/);
   const fresh = await open('koott');
   const lost = id('sessions', 3);
   await fresh.query('begin');
@@ -156,7 +177,7 @@ async function prove(s, clients) {
   await fresh.query('commit');
   await is('a lost row is named', ['copy', 'compare', 'sessions'], 1, new RegExp(`missing on the new side: ${lost}`));
   await is('and brought back', ['copy', 'repair', 'sessions', lost], 0, /./);
-  await is('and all is the same again', ['copy', 'compare'], 0, /EQUAL/);
+  await is('and all is the same again', ['copy', 'compare'], 0, /match: \d+ rows/);
 
   // ── With production's rows in it nothing may make it again ───────────────────────────────
   for (const what of ['bootstrap', 'rebuild', 'upgrade', 'migrate']) await is('refused while the copy runs', [what], 1, /says that the database copy runs/, 0);
@@ -177,6 +198,38 @@ async function prove(s, clients) {
 
   w.param('running', 'api', 'koott-production-api:7');
   for (const words of [['bootstrap'], ['bootstrap-fresh'], ['rebuild'], ['upgrade'], ['rights'], ['migrate'], ['migrate-fresh'], ['check'], ['copy', 'start'], ['copy', 'status']]) await is('refused after a release', words, 1, /There was a release already/, 0);
+
+  // ── Releases between the preparation and the night ───────────────────────────────────────
+  secret('api/DATABASE_URL', url('koott_owner', s.DB_OWNER_PASSWORD, 'koott'));
+  laterRelease(folder);
+  const release = w.target('asha');
+  /** A release's own one-off task, as deploy/release/steps.js starts it. */
+  const task = async (what, words, wanted, pattern) => {
+    const r = await release.task({ id: 'sha256:first' }, ['node', ...words, '--allow-production'], { ms: 15 * 60000 });
+    everything.push(r.out);
+    check(r.code === wanted && pattern.test(r.out), `a release's task, ${words.join(' ')}: ${what}, exit code ${wanted}`, `exit ${r.code} ${r.why || ''}\n     ${r.out}`);
+  };
+  const has = async () => { const found = []; for (const name of ['koott', 'koott_fresh']) found.push((await (await open(name)).query('select count(*)::int as n from public.schema_migrations where file_name = $1', [LATER])).rows[0].n); return found.join(); };
+  // Empty again, as after the preparation: the copy begins with no row on the new side.
+  await (await open('koott')).query(`set session_replication_role = replica; truncate ${copiedTables().map((t) => `public."${t}"`).join(', ')} cascade`);
+  drop('task/FRESH_DATABASE_URL');
+  await task('without the second address only the database itself', ['scripts/migrate.js'], 0, /^applied 9999_made_up/m);
+  secret('task/FRESH_DATABASE_URL', url('koott_owner', s.DB_OWNER_PASSWORD, 'koott_fresh'));
+  check(await has() === '1,0', 'koott_fresh is behind', await has());
+  await task('refused, koott_fresh is behind', ['scripts/database-copy/copy.js', 'start'], 1, /check\.js does not pass\. Nothing was started/);
+  await task('with it stored the next release brings koott_fresh up', ['scripts/migrate.js'], 0, /First koott_fresh[^]*applied 9999_made_up[^]*Now the database itself[^]*Nothing to apply/);
+  check(await has() === '1,1', 'both have it', await has());
+  await (await open('koott')).query(`drop table public.made_up_by_once_proof; delete from public.schema_migrations where file_name = '${LATER}'`);
+  await (await open('koott_fresh')).query(`drop table public.made_up_by_once_proof; delete from public.schema_migrations where file_name = '${LATER}'`);
+  await task('one release, both databases', ['scripts/migrate.js'], 0, /First koott_fresh[^]*applied 9999_made_up[^]*Now the database itself[^]*applied 9999_made_up/);
+  await task('every difference is answered', ['scripts/production-upgrade/check.js'], 0, /All \d+ differences are answered; 5 rule\(s\) off\.$/);
+  await task('begins', ['scripts/database-copy/copy.js', 'start'], 0, /The copy has started: 37 tables/);
+  let last;
+  for (let i = 0; i < 30; i += 1) { last = await release.task({ id: 'sha256:first' }, ['node', 'scripts/database-copy/copy.js', 'status', '--allow-production']); if (last.code !== 3) break; await new Promise((done) => { setTimeout(done, 1000); }); }
+  check(last.code === 0 && /HEALTHY/.test(last.out), "a release's task, copy.js status: HEALTHY, exit code 0", last.out);
+  await task('both sides are the same', ['scripts/database-copy/copy.js', 'compare'], 0, /match: \d+ rows/);
+  await task('is taken away', ['scripts/database-copy/copy.js', 'remove', '--leave=all'], 0, /Removed, and looked at again/);
+
   const all = everything.join('\n');
   check(!passwords.some((p) => all.includes(p)) && !/postgresql:\/\//.test(all), 'no password and no address was printed');
 }
@@ -184,6 +237,7 @@ async function prove(s, clients) {
 async function main() {
   const began = Date.now();
   const clients = [];
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'koott-once-proof-'));
   const remove = () => stack.remove(run.plain, { stdio: 'ignore' });
   try {
     const [s, env] = onFreePorts(run.plain, ['dbPort'], () => {
@@ -193,11 +247,12 @@ async function main() {
       return [made, its];
     }, remove);
     stack.compose(run.plain, ['exec', '-T', 'db', 'psql', '-q', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-d', 'postgres'], { env, input: stack.adminSql(s.DB_ADMIN_PASSWORD), stdio: ['pipe', 'ignore', 'inherit'] });
-    await prove(s, clients);
+    await prove(s, clients, folder);
   } catch (err) {
     check(false, `stopped: ${err.stack}`);
   } finally {
     await Promise.all(clients.map((c) => c.end().catch(() => {})));
+    fs.rmSync(folder, { recursive: true, force: true });
   }
   console.log(`${failed ? `${failed} FAILED, ` : 'All passed: '}${passed} checks in ${Math.round((Date.now() - began) / 1000)} s, ${IMAGE ? 'each task in a container of the image' : 'each task as a process of this Mac'}`);
   process.exit(failed ? 1 : 0);

@@ -118,7 +118,7 @@ In production it takes the place of step 7. The database begins as production's 
 | `bootstrap/DB_OWNER_PASSWORD`, `bootstrap/DB_AUTHENTICATOR_PASSWORD` | just before `bootstrap` | `OnceStart` alone | as soon as `bootstrap` has ended with 0 |
 | `bootstrap/ADMIN_DATABASE_URL`: the admin's login, which AWS keeps in Secrets Manager, at `…:5432/postgres?` and the end that "The certificate of the database" gives | just before `bootstrap` | `OnceStart` alone | as soon as `rights` has ended with 0. **At once afterwards** Secrets Manager changes the admin's password |
 | `api/DATABASE_URL`: the login `koott_owner`, database `koott` | step 5 | whatever runs koott-b | stays |
-| `task/FRESH_DATABASE_URL`: the same as `api/DATABASE_URL`, but for the database's name, `koott_fresh` | before `migrate-fresh` | what starts one-off tasks (`TaskStart`), and a release | when the copy is no longer needed: `copy.js start` asks for it too |
+| `task/FRESH_DATABASE_URL`: the same as `api/DATABASE_URL`, but for the database's name, `koott_fresh` | before `migrate-fresh` | what starts one-off tasks (`TaskStart`), and a release | when the copy has been removed for good, after the switch: the user, see below |
 
 Each command with `--target production --commit <commit> --allow-production`, by the user, one after the other, and the next one only when this one ended with exit code 0:
 
@@ -136,7 +136,9 @@ Each command with `--target production --commit <commit> --allow-production`, by
 
 **The copy** (`scripts/database-copy/copy.js`) begins after the first release, as the setting `databaseCopy` below says, and then runs as the release's own one-off task. If it has to begin earlier, or be tried: store `OLD_DATABASE_URL`, `COPY_LOGIN_URL` and `FRESH_DATABASE_URL` under `task/`, switch `databaseCopyWayOut` on, set `release/database-copy` to `on`, and then `once.js copy start`, `copy status`, `copy compare`, `copy repair <table> <id>`; `copy stop` and `copy remove` take it back. These tasks start with the role of every other one-off task, which reads that place already; no role was given more for it.
 
-If a release with new migrations comes before the copy begins, `koott_fresh` lacks them, and `copy.js start` says so and starts nothing. `once.js` does not run any more then.
+**Releases between the preparation and the night** bring `koott_fresh` along by themselves: with `task/FRESH_DATABASE_URL` stored, the release's own step "The database changes" (`scripts/migrate.js`) applies every new file there first and then in `koott`. So `check.js` and `copy.js start` find both alike, and nobody has to remember anything. When `koott_fresh` cannot be brought up, the release stops there and `koott` was not touched. After a release `once.js` starts nothing any more; `check.js` and `copy.js` then run as the release's own one-off task, `koott-production-task`.
+
+**`task/FRESH_DATABASE_URL` stays until the copy has been removed for good**: `copy.js remove` has ended with 0 after the switch, and nobody can want `copy.js start` or `copy.js again` any more, so not before the way back to the old system is closed. Then the user deletes it in the console, with `OLD_DATABASE_URL` and `COPY_LOGIN_URL`. Deleted too early, releases leave `koott_fresh` behind and `copy.js start` refuses; stored again, the next release brings it up. The database `koott_fresh` itself may stay, it is empty. Whoever drops it deletes the address first, or the next release stops.
 
 ## Settings that need more than a deploy
 

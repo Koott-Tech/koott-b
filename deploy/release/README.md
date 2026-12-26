@@ -36,6 +36,7 @@ changes itself.
 
 - A new API or jobs process starts only when nothing of the old one is left.
 - When something fails, the old three are put back, within 5 minutes. A database change is never taken back.
+- As long as `task/FRESH_DATABASE_URL` is stored, the database changes go into `koott_fresh` first (`infra/README.md`, "The database production is copied into").
 - Where a note says that going back is not safe, that holds from the moment the new API has started: API
   and jobs stay stopped, and the last lines say who decides. A release after such a stop keeps to it: when it
   fails too, bookings stay paused.

@@ -18,7 +18,7 @@
  *   rights            what the copy needs, by the server's admin (scripts/database-copy/rights.js). Nothing after it
  *                     needs the admin: the last line says what is still stored of the admin's and has to be deleted
  *   migrate           in production only on that structure: before rebuild and upgrade it refuses
- *   migrate-fresh     the same files alone, in koott_fresh
+ *   migrate-fresh     the same files alone, in koott_fresh. Later releases do it by themselves (scripts/migrate.js)
  *   check             is every difference answered (scripts/production-upgrade/check.js), with koott_fresh beside it
  *   copy <command>    one command of scripts/database-copy/copy.js, as its own top says:
  *                     copy status, copy start, copy compare, copy repair <table> <id> … Not those of switch night

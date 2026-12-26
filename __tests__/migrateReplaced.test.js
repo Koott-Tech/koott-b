@@ -6,7 +6,7 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { run, readMigrations, REPLACED, LEDGER_SQL, CLOSED_SQL } = require('../scripts/migrate');
+const { run, runWithFresh, readMigrations, REPLACED, LEDGER_SQL, CLOSED_SQL } = require('../scripts/migrate');
 const { createFakeDb, tempMigrations } = require('./support/fakeMigrationDb.cjs');
 
 const CONDITION = 'select old_cannot_run as holds';
@@ -164,5 +164,38 @@ describe('where the files alone would make the wrong database', () => {
     expect(await go(never, tempMigrations({}), ['--only', 'koott_fresh'])).toMatchObject({ code: 1, text: expect.stringMatching(/does not name the database koott_fresh/) });
     expect((await go(never, tempMigrations({}), ['--only'])).code).toBe(1);
     expect((await go(upgraded(false), tempMigrations({ '0001_a.sql': 'select 1;' }), ['--only', 'x'], [])).code).toBe(0);
+  });
+});
+
+describe('koott_fresh goes along with every run while its address is stored', () => {
+  const FILE = { '0001_a.sql': 'select 1;' };
+  const both = async ({ argv = [], source = {}, fresh = createFakeDb(), own = createFakeDb(), dir = tempMigrations(FILE) } = {}) => {
+    const lines = []; const seen = [];
+    function Client(options) { const name = options.connectionString.split('/').at(-1); seen.push(name); return new (name === 'koott' ? own : fresh).Client(options); }
+    const code = await runWithFresh({ argv, connectionString: 'postgresql://u:p@127.0.0.1:1/koott', dir, Client, replaced: [], out: (l) => lines.push(l), source: { KOOTT_ENV: 'local', FRESH_DATABASE_URL: 'postgresql://u:p@127.0.0.1:1/koott_fresh', ...source } });
+    return { code, seen, text: lines.join('\n'), ran: [ran(fresh), ran(own)] };
+  };
+  it('first there, then the database itself; and only there what only it lacks', async () => {
+    expect(await both()).toMatchObject({ code: 0, seen: ['koott_fresh', 'koott'], ran: [['select 1;'], ['select 1;']] });
+    const own = createFakeDb(); const dir = tempMigrations(FILE);
+    await go(own, dir, [], []);
+    const later = await both({ own, dir });
+    expect(later).toMatchObject({ code: 0, ran: [['select 1;'], ['select 1;']] });
+    expect(later.text).toMatch(/Applied 1 migration[^]*Nothing to apply/);
+  });
+  it('what fails there leaves the database itself untouched', async () => {
+    const r = await both({ dir: tempMigrations({ '0001_a.sql': 'FAIL_HERE;' }) });
+    expect(r).toMatchObject({ code: 1, seen: ['koott_fresh'], ran: [expect.anything(), []] });
+    expect(r.text).toMatch(/FAILED 0001_a\.sql[^]*the database itself was not touched/);
+  });
+  it('an address that names another database is refused, before anything connects', async () => {
+    expect(await both({ source: { FRESH_DATABASE_URL: 'postgresql://u:p@127.0.0.1:1/other' } })).toMatchObject({ code: 1, seen: [], text: expect.stringMatching(/does not name the database koott_fresh/) });
+  });
+  it('production needs its word for both', async () => {
+    expect(await both({ source: { KOOTT_ENV: 'production' } })).toMatchObject({ code: 1, seen: [] });
+    expect(await both({ source: { KOOTT_ENV: 'production' }, argv: ['--allow-production'] })).toMatchObject({ code: 0, seen: ['koott_fresh', 'koott'] });
+  });
+  it.each([['no address', [], ''], ['--status', ['--status'], undefined], ['--only', ['--only', 'koott'], undefined], ['--baseline', ['--baseline', '0001_a.sql'], undefined]])('%s: the database itself alone', async (_, argv, address) => {
+    expect(await both({ argv, source: address === undefined ? {} : { FRESH_DATABASE_URL: address } })).toMatchObject({ code: 0, seen: ['koott'] });
   });
 });

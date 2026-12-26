@@ -23,6 +23,11 @@
  *                                               (config/env.js productionSupabaseRefs()); the
  *                                               user's own act (AD-22)
  *
+ * With FRESH_DATABASE_URL set, a run without --only brings that database up first: koott_fresh, which holds no
+ * row and which scripts/production-upgrade/check.js measures against. A release's one-off task has that address
+ * for as long as it is stored (infra/README.md), so no release can leave koott_fresh behind, which would stop the
+ * start of the database copy. First, and not after: what fails there fails before DATABASE_URL is touched.
+ *
  * Rules:
  *   - Each file runs in its own transaction with its ledger row: it is recorded only when it
  *     committed. A file with a `concurrently` statement (0024) cannot run in a transaction, so
@@ -636,8 +641,29 @@ async function run({
   }
 }
 
+/** The database that holds the migrations alone. No other is ever taken for it. */
+const FRESH = 'koott_fresh';
+
+/** What the command does: koott_fresh first, when its address is there, and then the database itself. */
+async function runWithFresh(options) {
+  const { argv = process.argv.slice(2), source = process.env, out = (line) => console.log(line) } = options;
+  const args = parseArgs(argv);
+  const fresh = String(source.FRESH_DATABASE_URL || '').trim();
+  if (fresh && args.mode === 'apply' && !args.only && !args.problems.length) {
+    out(`First ${FRESH}, which the check before the database copy measures against:`);
+    const code = await run({ ...options, argv: ['--only', FRESH, ...(args.allowProduction ? ['--allow-production'] : [])], connectionString: fresh });
+    if (code !== 0) {
+      out(`Stopped: ${FRESH} did not get every migration, and the database itself was not touched. The address meant above is FRESH_DATABASE_URL. Without ${FRESH} the copy cannot start. Is the copy gone for good, that address is deleted where it is stored (infra/README.md).`);
+      return code;
+    }
+    out('Now the database itself:');
+  }
+  return run(options);
+}
+
 module.exports = {
   run,
+  runWithFresh,
   readMigrations,
   splitStatements,
   describeTarget,
@@ -657,7 +683,7 @@ module.exports = {
 if (require.main === module) {
   // A scripts/ CLI: the same .env as the API; config/env.js (13.4a) reads each setting when asked.
   require('dotenv').config({ path: path.join(__dirname, '..', '.env'), quiet: true });
-  run({ connectionString: env.DATABASE_URL, productionRefs: env.productionSupabaseRefs() })
+  runWithFresh({ connectionString: env.DATABASE_URL, productionRefs: env.productionSupabaseRefs() })
     .then((code) => process.exit(code))
     .catch((err) => {
       console.error(`Failed: ${err.message}`);
