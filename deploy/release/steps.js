@@ -26,7 +26,7 @@
 const crypto = require('crypto');
 const { Lost, mask } = require('./record');
 const { FRESH_SAYS } = require('../../scripts/migrate');
-const { OPENED_SAYS } = require('../../scripts/release-task');
+const { OPENED_SAYS, HOLDS_NO } = require('../../scripts/release-task');
 const { LISTS, HOME, SITEMAP, BLOG, slugsIn, saysNone, pageLists } = require('../../utils/siteLists');
 
 const SECOND = 1000;
@@ -48,8 +48,18 @@ const imageOf = (images, app) => (app === 'site' ? images.site : images.api);
 
 const saysLine = (out, words) => String(out).split('\n').some((line) => line.trim() === words);
 const says = (out, what) => saysLine(out, FRESH_SAYS[what]);
-/** scripts/release-task.js, openedSays: false only when it said "never". Anything else counts as opened. */
-const openedIn = (out) => !saysLine(out, OPENED_SAYS.never);
+/** scripts/release-task.js, opened: 'never', 'returned', 'opened', or 'unknown', also when it said nothing of it. */
+const stateIn = (out) => Object.keys(OPENED_SAYS).find((is) => saysLine(out, OPENED_SAYS[is])) || 'unknown';
+/** With these nobody is on the new site. */
+const LED_BY_OLD = ['never', 'returned'];
+/** The newest image there is asks, because an older one may not know the question: on a way back that is the one that runs. */
+const askOpened = (target, r) => target.task((r.kind === 'back' && r.previous?.images.api) || r.images.api, ['node', 'scripts/release-task.js', 'opened'], { ms: 2 * 60 * SECOND, from: r.madeFrom?.task });
+/** For --old-system-leads, before anything is changed: null, or why it does not count. */
+async function wordRefused(target, r) {
+  const { out } = await askOpened(target, r);
+  return LED_BY_OLD.includes(stateIn(out)) ? null : `--old-system-leads does not count here: ${stateIn(out) === 'opened' ? 'the database says that the site was opened to clients and not closed for the old system' : 'the database does not say whether the site was ever opened to clients'}. Nothing was changed. Without the word the site has to show therapists and posts.`;
+}
+const THE_WORD = 'The database holds none either. Only while the old system leads this may pass: start it again with --old-system-leads (on GitHub: old_system_leads). It counts as long as the database says that the site was never opened, or that Koott went back';
 
 /** For everybody who reads the run and its record. It names the command, and no address. */
 const freshBehind = ({ environment, commit, where }) => `KOOTT_FRESH IS BEHIND. koott has every database change and the release went on, but koott_fresh (the parameter task/FRESH_DATABASE_URL) did not get them all, and until it has, the database copy cannot be started. This brings it up: node deploy/release/once.js migrate-fresh --target ${environment} --commit ${commit}${environment === 'production' ? ' --allow-production' : ''}.${where ? ` Why: ${where}` : ''}`;
@@ -65,7 +75,7 @@ function failedChange({ out, why, where }) {
 }
 
 /** An empty list went through, on a site nobody was let in to yet. */
-const noneYet = ({ one }) => `NO ${one.toUpperCase()} IS ON THE SITE. The API answers, and its list is empty. That passes only because this site was never opened to clients. Before it is opened, this has to end with 0: node scripts/release-task.js shown`;
+const noneYet = ({ one }, word) => `NO ${one.toUpperCase()} IS ON THE SITE. The API answers, its list is empty, and the database holds none. That passes only because ${word ? 'the old system leads: whoever started this said so, and the database agrees' : 'this site was never opened to clients'}. Before it is opened, this has to end with 0: node scripts/release-task.js shown`;
 
 function createSteps({ target, records, turn, say, now = Date.now, sleep = sleepFor }) {
   const limits = { ...LIMITS, ...target.limits };
@@ -140,6 +150,8 @@ function createSteps({ target, records, turn, say, now = Date.now, sleep = sleep
     const done = await change(() => target.task(r.images.api, ['node', 'scripts/migrate.js', ...(r.said?.freshMayWait ? ['--fresh-may-wait'] : []), ...(target.environment === 'production' ? ['--allow-production'] : [])], { ms: limits.database, from: r.madeFrom?.task }));
     if (done.code !== 0) throw new Error(`the database changes did not go in: ${failedChange(done)}`);
     delete r.warnings; // of an earlier try, when this is `finish`
+    r.changesWentIn = true; // once.js goes by it, also when the release goes back after this
+    await save(r);
     if (says(done.out, 'behind')) {
       r.warnings = [freshBehind({ environment: target.environment, commit: r.images.api.commit, where: done.where })];
       await save(r);
@@ -151,41 +163,51 @@ function createSteps({ target, records, turn, say, now = Date.now, sleep = sleep
   }
 
   /**
-   * Before the first opening the database can be empty: the first release in production comes before the copy, and
-   * posts come on the night of the switch. Only there, only when the database says so itself, and when no release
-   * ever found the site opened: after a return another database may be used, which knows nothing of that.
+   * Whether an empty list may pass: only in production, only when the database itself holds nothing to list, and either
+   *   - it was never opened to clients, and no release ever found it opened. The first release comes before the copy, and
+   *     posts come on the night of the switch. After a return another database may be used, which knows of no opening. Or
+   *   - the old system leads: the person who started this said so (--old-system-leads), and the database agrees.
+   * → { yes } or { word: true } when only that word is missing.
    */
-  let opened; // a release is told by its `refresh`; going back does not do that, and asks
-  async function neverOpened(r) {
-    if (target.environment !== 'production') return false;
-    if (opened === undefined) opened = openedIn((await change(() => target.task(r.images.api, ['node', 'scripts/release-task.js', 'opened'], { ms: 2 * 60 * SECOND, from: r.madeFrom?.task }))).out);
-    return !opened && !(await records.history()).some((x) => x.id !== r.id && x.wasOpened);
+  let told; // a release is told by its `refresh`; going back does not do that, and asks
+  async function mayBeEmpty(r, list) {
+    if (target.environment !== 'production') return {};
+    if (told === undefined) told = (await change(() => askOpened(target, r))).out;
+    if (!saysLine(told, HOLDS_NO[list])) return {};
+    const state = stateIn(told);
+    if (!LED_BY_OLD.includes(state)) return {};
+    if (r.said?.oldSystemLeads) return { yes: true };
+    return state === 'never' && !(await records.history()).some((x) => x.id !== r.id && x.wasOpened) ? { yes: true } : { word: true };
   }
 
-  async function listed(r, list, page, others = []) {
+  async function listed(r, name, page, others = []) {
+    const list = LISTS[name];
     const answer = await target.ask('api', list.api);
-    if (saysNone(answer, list.key) && await neverOpened(r)) {
+    const empty = saysNone(answer, list.key) ? await mayBeEmpty(r, name) : {};
+    if (empty.yes) {
       for (const p of [page, ...others]) await until(async () => (await target.ask('site', p.path)).status === 200, limits.pages, `${p.name} did not answer`);
-      r.warnings = [...new Set([...(r.warnings || []), noneYet(list)])];
+      const line = noneYet(list, r.said?.oldSystemLeads);
+      r.warnings = [...new Set([...(r.warnings || []), line])];
       await save(r);
-      say(noneYet(list));
+      say(line);
       return;
     }
     const slugs = slugsIn(answer.text, list.key);
-    await until(async () => pageLists(await target.ask('site', page.path), slugs, list.link), limits.pages, `${page.name} lists no ${list.one}`);
+    await until(async () => pageLists(await target.ask('site', page.path), slugs, list.link), limits.pages, `${page.name} lists no ${list.one}`)
+      .catch((err) => { throw empty.word ? new Error(`${err.message}. ${THE_WORD}`) : err; });
   }
 
   /** The home page lists therapists, the posts are listed, and no log keeps Google's one-time code. */
   async function pages(r) {
     if (r.kind === 'release') {
-      const told = await change(() => target.task(r.images.api, ['node', 'scripts/release-task.js', 'refresh'], { ms: 60 * SECOND, from: r.madeFrom?.task }));
-      if (told.code !== 0) throw new Error(told.why || told.out.trim().split('\n').at(-1));
-      opened = openedIn(told.out);
-      if (saysLine(told.out, OPENED_SAYS.opened)) r.wasOpened = true; // for later releases: neverOpened()
+      const done = await change(() => target.task(r.images.api, ['node', 'scripts/release-task.js', 'refresh'], { ms: 60 * SECOND, from: r.madeFrom?.task }));
+      if (done.code !== 0) throw new Error(done.why || done.out.trim().split('\n').at(-1));
+      told = done.out;
+      if (['opened', 'returned'].includes(stateIn(told))) r.wasOpened = true; // for later releases: mayBeEmpty()
     }
-    await listed(r, LISTS.therapists, HOME);
+    await listed(r, 'therapists', HOME);
     // A site that search engines may not list has an empty sitemap, on purpose.
-    await listed(r, LISTS.posts, ...(target.indexed ? [SITEMAP, [BLOG]] : [BLOG]));
+    await listed(r, 'posts', ...(target.indexed ? [SITEMAP, [BLOG]] : [BLOG]));
 
     const code = `made-up-${crypto.randomBytes(8).toString('hex')}`;
     await target.ask('site', `/auth/callback?code=${code}`);
@@ -311,4 +333,4 @@ function createSteps({ target, records, turn, say, now = Date.now, sleep = sleep
   return { run };
 }
 
-module.exports = { createSteps, LIMITS, FINISHED, slugsIn };
+module.exports = { createSteps, wordRefused, LIMITS, FINISHED, slugsIn };

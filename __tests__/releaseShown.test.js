@@ -8,7 +8,7 @@ const mockEnv = { koottEnv: () => mockEnv.KOOTT_ENV };
 jest.mock('../config/env', () => mockEnv);
 jest.mock('../scripts/database-copy/writes', () => ({ gate: async () => ({ off: mockGate }) }));
 let mockGate = [];
-const { shown, openedIn, openedSays } = require('../scripts/release-task');
+const { shown, openedIn, openedSays, main, OPENED_SAYS, HOLDS_NO } = require('../scripts/release-task');
 
 const listen = (name, answer) => new Promise((resolve) => {
   const asked = [];
@@ -83,29 +83,55 @@ describe('shown', () => {
 });
 
 describe('opened', () => {
-  const database = ({ handover = true, upgraded = true, row = null, notes = [], used = false } = {}) => ({
+  const DAY = (d) => new Date(Date.UTC(2027, 0, d));
+  const database = ({ handover = true, upgraded = true, row = null, notes = {}, used = false, empty = [] } = {}) => ({
     query: async (sql) => ({ rows: /as handover/.test(sql) ? [{ handover, upgraded }]
       : /to_regclass/.test(sql) ? [{ yes: true }]
-        : /from public\.old_system_handover/.test(sql) ? (row ? [row] : [])
-          : /copy_notes/.test(sql) ? notes.map((what) => ({ what, at: new Date(), details: {} }))
-            : [{ used }] }),
+        : /from public\.old_system_handover/.test(sql) ? (row ? [{ at: row }] : [])
+          : /copy_notes/.test(sql) ? Object.entries(notes).map(([what, at]) => ({ what, at, details: {} }))
+            : /as yes/.test(sql) ? [{ yes: !empty.some((t) => sql.includes(`public.${t} `)) }] : [{ used }] }),
   });
   it.each([
     ['before the copy: no row anywhere', {}, ['clients'], 'never'],
-    ['the copy runs or was stopped: people are there, and nobody else may write', { used: true }, [], 'never'],
-    ['copy.js open ran', { row: { moment: 'x' } }, [], 'opened'],
-    ['the row went with a return, without a marked feed', { notes: ['stopped', 'was_opened'] }, [], 'opened'],
-    ['back.js end ran after the opening', { notes: ['returned'] }, [], 'opened'],
+    ['the copy runs or was stopped: people are there, and nobody else may write', { used: true, notes: { stopped: DAY(1) } }, [], 'never'],
+    ['copy.js open ran', { row: DAY(1) }, ['clients'], 'opened'],
+    ['opened, and closed for a while', { row: DAY(1) }, [], 'opened'],
+    ['the row went with a return, without a marked feed', { notes: { stopped: DAY(1), was_opened: DAY(2) } }, [], 'returned'],
+    ['a return with a marked feed: the row stays', { row: DAY(1), notes: { returned: DAY(2) } }, [], 'returned'],
+    ['Koott stays on the new system, and only the feed ended', { row: DAY(1), notes: { returned: DAY(2) } }, ['clients'], 'opened'],
+    ['some tables take writes after a return', { notes: { was_opened: DAY(2) } }, ['clients'], 'opened'],
+    ['opened again after a return', { row: DAY(3), notes: { was_opened: DAY(2) } }, ['clients'], 'opened'],
+    ['opened again after a return, and closed for a while', { row: DAY(3), notes: { was_opened: DAY(2) } }, [], 'opened'],
     ['people are there, and the tables are open: opened in another way', { used: true }, ['clients'], 'unknown'],
     ['no table of the opening', { handover: false }, ['clients'], 'unknown'],
     ['not made from production\'s structure', { upgraded: false }, ['clients'], 'unknown'],
+    ['the copy\'s notes were dropped after an opening', { upgraded: false, row: DAY(1) }, ['clients'], 'opened'],
   ])('%s', async (_, is, off, says) => { mockGate = off; expect(await openedIn(database(is))).toBe(says); });
-  it('outside production, and when the database does not answer, it is not known', async () => {
-    let asked = 0;
-    class Client { on() {} async connect() { asked += 1; throw new Error('away'); } async end() {} }
-    Object.assign(mockEnv, { KOOTT_ENV: 'staging', DATABASE_URL: 'postgresql://x' });
-    expect([await openedSays({ Client }), asked]).toEqual(['unknown', 0]);
-    mockEnv.KOOTT_ENV = 'production';
-    expect([await openedSays({ Client }), asked]).toEqual(['unknown', 1]);
+
+  const client = (query) => { let asked = 0; class Client { on() {} async connect() { asked += 1; } async end() {} async query(...a) { return query(...a); } } return { Client, asked: () => asked }; };
+  it.each([[[], []], [['psychologists'], ['therapists']], [['blogs'], ['posts']], [['psychologists', 'blogs'], ['therapists', 'posts']]])('without rows in %j it says so', async (empty, lists) => {
+    Object.assign(mockEnv, { KOOTT_ENV: 'production', DATABASE_URL: 'postgresql://x' }); mockGate = ['clients'];
+    expect(await openedSays(client(database({ empty }).query))).toEqual({ is: 'never', said: [OPENED_SAYS.never, ...lists.map((l) => HOLDS_NO[l])].join('\n') });
   });
+  it('outside production, and when the database does not answer, it is not known', async () => {
+    const away = client(async () => { throw new Error('away'); });
+    const unknown = { is: 'unknown', said: OPENED_SAYS.unknown };
+    Object.assign(mockEnv, { KOOTT_ENV: 'staging', DATABASE_URL: 'postgresql://x' });
+    expect([await openedSays(away), away.asked()]).toEqual([unknown, 0]);
+    mockEnv.KOOTT_ENV = 'production';
+    expect([await openedSays(away), away.asked()]).toEqual([unknown, 1]);
+  });
+});
+
+it.each([['shown', 2, /^COULD NOT LOOK: something unexpected happened \(TypeError\)\.$/], ['opened', 1, /^something unexpected happened/]])('%s that breaks ends with %s, and gives nothing away', async (what, code, said) => {
+  const lines = []; const { log } = console; const before = [process.exitCode, Object.getOwnPropertyDescriptor(mockEnv, 'SITE_ADDRESSES'), mockEnv.koottEnv];
+  console.log = (l) => lines.push(l);
+  const breaks = () => { throw new TypeError('made-up-secret'); };
+  mockEnv.SITE_ADDRESSES = 'main http://www.koott.localhost:1 http://api.koott.localhost:1 koott.localhost, portal http://portal.localhost http://api.portal.localhost portal.localhost';
+  mockEnv.koottEnv = breaks;
+  const now = jest.spyOn(Date, 'now').mockImplementation(breaks);
+  try { await main([what]); expect([process.exitCode, lines]).toEqual([code, [expect.stringMatching(said)]]); } finally {
+    now.mockRestore(); console.log = log; process.exitCode = before[0]; mockEnv.koottEnv = before[2];
+    if (before[1]) Object.defineProperty(mockEnv, 'SITE_ADDRESSES', before[1]); else delete mockEnv.SITE_ADDRESSES;
+  }
 });

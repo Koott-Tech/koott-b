@@ -121,8 +121,16 @@ let t = ''; process.stdin.on('data', (c) => { t += c; }).on('end', () => process
     expect(r.code).toBe(0);
     expect(r.calls.map((c) => c[1])).toEqual(['plan', 'build']);
     expect(r.calls[0]).toEqual(expect.arrayContaining(['--api=abc1234', '--site=def5678', '--fresh-may-wait=founder', '--target=staging', '--site-repo=../koott-f']));
-    expect(JSON.stringify(r.calls)).not.toContain('approved');
+    expect(JSON.stringify(r.calls)).not.toMatch(/approved|old-system-leads/);
     expect([r.summary, r.output]).toEqual(['THE PAGE', `plan=${Buffer.from('{"a":"plan"}').toString('base64')}\n`]);
+  });
+
+  it('--old-system-leads goes to the plan and to back, and only when it was chosen', () => {
+    expect(flow.on.workflow_dispatch.inputs.old_system_leads).toMatchObject({ type: 'boolean', default: false });
+    const given = (job, name, WHAT, OLD_SYSTEM_LEADS) => shell(job, name, { WHAT, OLD_SYSTEM_LEADS, PLAN: '', APPROVER: 'asha' }).calls.filter((c) => c.includes('--old-system-leads')).map((c) => c[1]);
+    const both = (chosen) => [['prepare', 'Plan'], ['release', 'Release']].flatMap(([job, name]) => ['release', 'back', 'finish'].flatMap((what) => { fs.rmSync(path.join(dir, 'calls'), { force: true }); return given(job, name, what, chosen); }));
+    expect(both('true')).toEqual(['plan', 'back', 'back']);
+    expect(both('false')).toEqual([]);
   });
 
   it('a plan with problems shows them and hands nothing on, so nobody is asked', () => {

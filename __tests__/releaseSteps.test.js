@@ -6,7 +6,7 @@
 const { run, back, finish, ending } = require('../deploy/release/release');
 const { openTarget, lookOnly, METHODS } = require('../deploy/release/targets');
 const { FRESH_SAYS } = require('../scripts/migrate');
-const { OPENED_SAYS } = require('../scripts/release-task');
+const { OPENED_SAYS, HOLDS_NO } = require('../scripts/release-task');
 const { createWorld, OLD, NEW, LATER } = require('./support/releaseWorld.cjs');
 
 const UNSAFE = { safe: false, why: 'It could refund twice.', decides: 'the founder' };
@@ -404,15 +404,23 @@ describe('koott_fresh and the page of a release', () => {
   });
 });
 
+it.each([['fails', undefined], ['not loaded', true]])('the record says whether the database changes went in, also when their step did not end: %s', async (database, went) => {
+  world();
+  w.database = database;
+  const r = await run(w.ctx(), w.plan(), 'Maya');
+  expect([r.state, r.steps.find((s) => s.step === 'The database changes').seconds, JSON.parse(w.files.get(`releases/${r.id}`)).changesWentIn]).toEqual(['not changed', undefined, went]);
+});
+
 describe('no therapist and no post yet: the releases in production before the opening', () => {
   const THERAPISTS = '/api/public/psychologists'; const POSTS = '/api/blogs?limit=50';
   const none = (key) => ({ status: 200, text: JSON.stringify({ data: { [key]: [] } }) });
   /** An empty database in production, as the first release finds it. */
-  const empty = ({ opened = OPENED_SAYS.never, environment = 'production', ...options } = {}) => {
+  const NOTHING = Object.values(HOLDS_NO);
+  const empty = ({ opened = OPENED_SAYS.never, holdsNo = NOTHING, environment = 'production', ...options } = {}) => {
     world({ first: true, ...options });
     // The settings are looked at as on a Mac: here only the steps matter, and they begin with the first line of the log.
     Object.defineProperty(w.target, 'environment', { get: () => (w.log.length ? environment : 'local') });
-    Object.assign(w, { opened, answers: { [THERAPISTS]: none('psychologists'), [POSTS]: none('blogs') } });
+    Object.assign(w, { opened: [opened, ...holdsNo].join('\n'), answers: { [THERAPISTS]: none('psychologists'), [POSTS]: none('blogs') } });
     return w.plan();
   };
   const warned = [expect.stringMatching(/^NO THERAPIST IS ON THE SITE\. .*never opened.*release-task\.js shown$/), expect.stringMatching(/^NO POST IS ON THE SITE\. /)];
@@ -437,6 +445,8 @@ describe('no therapist and no post yet: the releases in production before the op
     ['nobody knows whether it was opened', { opened: OPENED_SAYS.unknown }],
     ['the task says nothing of it, as an older image', { opened: '' }],
     ['a line only holds those words', { opened: `NOTICE: ${OPENED_SAYS.never}` }],
+    ['Koott went back to the old system, and nobody says so', { opened: OPENED_SAYS.returned }],
+    ['the database holds therapists that this version does not list', { holdsNo: [HOLDS_NO.posts] }],
     ['staging', { environment: 'staging' }],
     ['a Mac', { environment: 'local' }],
   ])('as strict as ever: %s', async (_, how) => { const plan = empty(how); failed(await run(w.ctx(), plan, 'Maya'), /^the home page lists no therapist within/); });
@@ -463,7 +473,7 @@ describe('no therapist and no post yet: the releases in production before the op
     w.answers = {};
     const before = await run(w.ctx(), plan, 'Maya');
     expect(before).toMatchObject({ state: 'good', wasOpened: true });
-    Object.assign(w, { opened: OPENED_SAYS.never, answers: { [THERAPISTS]: none('psychologists') }, time: w.time + 60000 });
+    Object.assign(w, { opened: [OPENED_SAYS.never, ...NOTHING].join('\n'), answers: { [THERAPISTS]: none('psychologists') }, time: w.time + 60000 });
     w.log.length = 0;
     const r = await run(w.ctx(), w.plan({ turn: 1, commits: { api: LATER.api.commit, site: LATER.site.commit }, images: LATER, previous: { release: before.id, images: NEW } }), 'Maya');
     expect([r.state, r.reason]).toEqual(['went back', expect.stringMatching(/lists no therapist/)]);
@@ -474,5 +484,72 @@ describe('no therapist and no post yet: the releases in production before the op
     good('20261201-000000-later', LATER); good('20261202-000000-old', OLD);
     const r = await back(w.ctx(), { approvedBy: 'Maya' });
     expect([r.state, w.log.filter((l) => l.endsWith('opened')).length]).toEqual([state, 1]);
+  });
+  it('the database holds posts that this version does not list: strict for them alone', async () => {
+    const plan = empty({ holdsNo: [HOLDS_NO.therapists] });
+    const r = await run(w.ctx(), plan, 'Maya');
+    expect([r.state, r.reason, r.warnings]).toEqual(['nothing runs', expect.stringMatching(/^the sitemap lists no post within/), [warned[0]]]);
+  });
+
+  describe('--old-system-leads', () => {
+    const word = { oldSystemLeads: true };
+    const passed = [expect.stringMatching(/^NO THERAPIST .*the database holds none\. That passes only because the old system leads: whoever started this said so/), expect.stringMatching(/^NO POST /)];
+    /** One that found the site opened, and then LATER, OLD. The site is empty now. */
+    const after = (opened, options = {}) => {
+      const plan = empty({ first: false, opened, ...options });
+      const good = (id, images) => w.files.set(`releases/${id}`, JSON.stringify({ id, kind: 'release', state: 'good', wasOpened: true, images, runningNow: images, back: { safe: true }, steps: [] }));
+      good('20261201-000000-later', LATER); good('20261202-000000-old', OLD);
+      return plan;
+    };
+    it.each([['Koott went back', OPENED_SAYS.returned], ['another try in a new database', OPENED_SAYS.never]])('%s: with the word it is good, says so, and the record keeps it', async (_, opened) => {
+      after(opened);
+      const r = await run(w.ctx(), w.plan(), 'Maya', word);
+      expect(r).toMatchObject({ state: 'good', said: word, warnings: passed });
+      expect(JSON.parse(w.files.get(`releases/${r.id}`))).toMatchObject({ said: word, warnings: passed });
+    });
+    it('a return that a release found stays in its record, as an opening does', async () => {
+      after(OPENED_SAYS.returned);
+      expect((await run(w.ctx(), w.plan(), 'Maya', word)).wasOpened).toBe(true);
+      after(OPENED_SAYS.never);
+      expect((await run(w.ctx(), w.plan(), 'Maya', word)).wasOpened).toBeUndefined();
+    });
+    it('said to `plan`, it need not be said again', async () => {
+      after(OPENED_SAYS.returned);
+      expect(await run(w.ctx(), w.plan({ said: word }), 'Maya')).toMatchObject({ state: 'good', warnings: passed });
+    });
+    it('back takes it too, and asks with the image that runs: the older one may not know the question', async () => {
+      after(OPENED_SAYS.returned);
+      const asked = []; const { task } = w.target;
+      w.target.task = (i, args, o) => { if (args.includes('opened')) asked.push(i.id); return task(i, args, o); };
+      expect(await back(w.ctx(), { approvedBy: 'Maya', ...word })).toMatchObject({ state: 'good', kind: 'back', said: word, warnings: passed });
+      expect(asked).toEqual([OLD.api.id, OLD.api.id]);
+    });
+    it.each([
+      ['the site is open', OPENED_SAYS.opened, /the database says that the site was opened to clients and not closed for the old system/],
+      ['nobody knows', OPENED_SAYS.unknown, /the database does not say whether/], ['an older image', '', /the database does not say whether/],
+    ])('refused before anything changes: %s', async (_, opened, why) => {
+      for (const go of [() => run(w.ctx(), w.plan(), 'Maya', word), () => back(w.ctx(), { approvedBy: 'Maya', ...word })]) {
+        after(opened);
+        await expect(go()).rejects.toThrow(why);
+        expect([w.log, w.files.size, runs()]).toEqual([['task scripts/release-task.js opened'], 2, PAIR(OLD)]);
+      }
+    });
+    it('it passes no list that the database could fill', async () => {
+      after(OPENED_SAYS.returned, { holdsNo: [HOLDS_NO.posts] });
+      const r = await run(w.ctx(), w.plan(), 'Maya', word);
+      expect([r.state, r.reason]).toEqual(['went back', expect.stringMatching(/^the home page lists no therapist within 90 s$/)]);
+    });
+    it('opened while the release went on: strict again', async () => {
+      after(OPENED_SAYS.returned);
+      const { task } = w.target;
+      w.target.task = (i, args, o) => { if (args.includes('refresh')) w.opened = [OPENED_SAYS.opened, ...NOTHING].join('\n'); return task(i, args, o); };
+      expect((await run(w.ctx(), w.plan(), 'Maya', word)).state).toBe('went back');
+    });
+    it.each([[OPENED_SAYS.returned, true], [OPENED_SAYS.never, true], [OPENED_SAYS.opened, false], [OPENED_SAYS.unknown, false]])('without it the release that fails names it only where it would count: %s', async (opened, names) => {
+      after(opened);
+      const r = await run(w.ctx(), w.plan(), 'Maya');
+      expect(r.state).toBe('went back');
+      expect(/start it again with --old-system-leads \(on GitHub: old_system_leads\)/.test(ending(r).lines[0])).toBe(names);
+    });
   });
 });

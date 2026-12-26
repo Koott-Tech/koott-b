@@ -33,6 +33,10 @@ on:
         description: 'release: goes on also when koott_fresh cannot be brought up (infra/README.md): which role decided. A role, because everybody can read this run'
         type: choice
         options: [nobody, founder, tech lead, operations lead, finance lead]
+      old_system_leads:
+        description: 'release or back while the old system leads: the site may be without therapists and posts. The database has to agree (deploy/release/README.md)'
+        type: boolean
+        default: false
       to:
         description: 'back: which release (empty: the one before)'
         type: string
@@ -59,6 +63,7 @@ env:
   SITE: ${{ inputs.site }}
   NOT_ON_STAGING: ${{ inputs.not_on_staging }}
   FRESH_MAY_WAIT: ${{ inputs.fresh_may_wait }}
+  OLD_SYSTEM_LEADS: ${{ inputs.old_system_leads }}
   TO: ${{ inputs.to }}
   DECIDED_BY: ${{ inputs.decided_by }}
 
@@ -156,14 +161,16 @@ jobs:
         run: |
           release() { node deploy/release/release.js "$@" "--target=$ENVIRONMENT" --site-repo=../koott-f; }
           out="$RUNNER_TEMP/release"
+          words=()
+          if [ "$OLD_SYSTEM_LEADS" = true ]; then words+=(--old-system-leads); fi
           case "$WHAT" in
             release)
-              release plan "--api=$API" "--site=$SITE" "--not-on-staging=$NOT_ON_STAGING" "--fresh-may-wait=$FRESH_MAY_WAIT" "--out=$out" || { cat "$out/page.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null; exit 1; }
+              release plan "--api=$API" "--site=$SITE" "--not-on-staging=$NOT_ON_STAGING" "--fresh-may-wait=$FRESH_MAY_WAIT" "${words[@]}" "--out=$out" || { cat "$out/page.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null; exit 1; }
               release build "--plan=$out/plan.json"
               cat "$out/page.md" >> "$GITHUB_STEP_SUMMARY"
               echo "plan=$(base64 -w0 < "$out/plan.json")" >> "$GITHUB_OUTPUT"
               ;;
-            back) release back "--to=$TO" "--decided-by=$DECIDED_BY" | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            back) release back "--to=$TO" "--decided-by=$DECIDED_BY" "${words[@]}" | tee -a "$GITHUB_STEP_SUMMARY" ;;
             finish) release finish | tee -a "$GITHUB_STEP_SUMMARY" ;;
             undo) release finish --undo | tee -a "$GITHUB_STEP_SUMMARY" ;;
           esac
@@ -208,12 +215,14 @@ jobs:
           APPROVER: ${{ steps.approval.outputs.name }}
         run: |
           release() { node deploy/release/release.js "$@" "--target=$ENVIRONMENT" --site-repo=../koott-f "--approved-by=$APPROVER" | tee -a "$GITHUB_STEP_SUMMARY"; }
+          words=()
+          if [ "$OLD_SYSTEM_LEADS" = true ]; then words+=(--old-system-leads); fi
           case "$WHAT" in
             release)
               base64 -d <<< "$PLAN" > "$RUNNER_TEMP/plan.json"
               release run "--plan=$RUNNER_TEMP/plan.json"
               ;;
-            back) release back "--to=$TO" "--decided-by=$DECIDED_BY" ;;
+            back) release back "--to=$TO" "--decided-by=$DECIDED_BY" "${words[@]}" ;;
             finish) release finish ;;
             undo) release finish --undo ;;
           esac

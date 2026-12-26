@@ -3,9 +3,22 @@
  * the night of the switch (`node scripts/release-task.js shown`). It asks nobody itself: whoever calls says how.
  * This file is in koott-b's image; deploy/ is not.
  */
+const env = require('../config/env');
+
 const LISTS = Object.freeze({
   therapists: { one: 'therapist', api: '/api/public/psychologists', key: 'psychologists', link: '/service-page/' },
   posts: { one: 'post', api: '/api/blogs?limit=50', key: 'blogs', link: '/post/' },
+});
+/** The account that holds free assessments: never in a list, but its times are booked publicly. */
+const assessmentEmail = () => (env.FREE_ASSESSMENT_PSYCHOLOGIST_EMAIL || 'assessment.koott@gmail.com').toLowerCase();
+/**
+ * Which rows those two answers hold, for whoever asks the database itself (scripts/release-task.js). The API's own words
+ * for it stand in controllers/publicPsychologistsController.js (list) and controllers/blogController.js (getAllBlogs);
+ * __tests__/siteLists.test.js holds the two against each other.
+ */
+const ROWS = Object.freeze({
+  therapists: { table: 'psychologists', is: { shown_on_site: true }, not: () => ({ email: assessmentEmail() }) },
+  posts: { table: 'blogs', is: { status: 'published' }, not: () => ({}) },
 });
 const HOME = Object.freeze({ path: '/', name: 'the home page' });
 const SITEMAP = Object.freeze({ path: '/sitemap.xml', name: 'the sitemap' });
@@ -24,4 +37,4 @@ const slugsIn = (text, key) => (rowsIn(text, key) || []).map((x) => x?.slug).fil
 const saysNone = ({ status, text }, key) => status === 200 && rowsIn(text, key)?.length === 0;
 const pageLists = ({ status, text }, slugs, link) => status === 200 && slugs.some((s) => text.includes(`${link}${encodeURIComponent(s)}`));
 
-module.exports = { LISTS, HOME, SITEMAP, BLOG, rowsIn, slugsIn, saysNone, pageLists };
+module.exports = { LISTS, ROWS, assessmentEmail, HOME, SITEMAP, BLOG, rowsIn, slugsIn, saysNone, pageLists };

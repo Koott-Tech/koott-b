@@ -3,10 +3,11 @@
  * One release of koott-b and koott-f together (story 9.2; README.md says it at length).
  *
  *   node deploy/release/release.js plan   --target local|staging|production --api <commit> --site <commit>
- *                                         [--not-on-staging <role>] [--fresh-may-wait <role>]
+ *                                         [--not-on-staging <role>] [--fresh-may-wait <role>] [--old-system-leads]
  *   node deploy/release/release.js build  --target … --plan <file>
- *   node deploy/release/release.js run    --target … --plan <file> --approved-by <name>
+ *   node deploy/release/release.js run    --target … --plan <file> --approved-by <name> [--old-system-leads]
  *   node deploy/release/release.js back   --target … [--to <release>] --approved-by <name> [--decided-by <role>]
+ *                                         [--old-system-leads]
  *   node deploy/release/release.js finish --target … --approved-by <name> [--undo]
  *
  *   --api-repo, --site-repo   the two checkouts, with their history (this folder; ../koott-f)
@@ -15,6 +16,10 @@
  *
  * --fresh-may-wait: a koott_fresh that cannot be brought up does not stop this release. Without it, it does as
  * long as the database does not say that the site was opened on the new system (scripts/migrate.js).
+ *
+ * --old-system-leads: the site may be without therapists and posts, because nobody is on it: Koott went back to the old
+ * system, or another try begins in a new database. The database is asked first, and has to agree (scripts/release-task.js,
+ * opened). Said to `plan` it stands on the page and in the plan, so `run` need not hear it again.
  *
  * <role> is one of names.js, never a person: on GitHub everybody can read the run.
  *
@@ -33,7 +38,7 @@ const notesOf = require('./notes');
 const settingsOf = require('./settings');
 const env = require('../../config/env');
 const { records: openRecords, mask, Refused, Lost } = require('./record');
-const { createSteps, FINISHED } = require('./steps');
+const { createSteps, wordRefused, FINISHED } = require('./steps');
 const { openTarget } = require('./targets');
 const { askSite } = require('./siteCode');
 
@@ -159,7 +164,7 @@ const waitingOf = (git, commit, applied) => git.files(commit, MIGRATIONS).filter
 
 // ── plan ─────────────────────────────────────────────────────────────────────────
 /** Steps 1 and 2. Reads everything, changes nothing, and names all that is missing at once. */
-async function plan({ target, records, apiRepo, siteRepo, api, site, notOnStaging, freshMayWait }) {
+async function plan({ target, records, apiRepo, siteRepo, api, site, notOnStaging, freshMayWait, oldSystemLeads }) {
   await nobodyElse(records);
   const missing = await target.ready();
   if (missing.length) return { problems: missing }; // nothing more can be asked
@@ -192,6 +197,7 @@ async function plan({ target, records, apiRepo, siteRepo, api, site, notOnStagin
   }
 
   if (freshMayWait) said.freshMayWait = `koott_fresh may stay behind in this release: when it cannot be brought up, the release goes on and says so. Decided by: the ${freshMayWait}`;
+  if (oldSystemLeads) said.oldSystemLeads = true;
 
   // The database changes. Without a koott-b that ran here before, nothing can be asked inside the network.
   let applied = null;
@@ -288,6 +294,7 @@ async function plan({ target, records, apiRepo, siteRepo, api, site, notOnStagin
   };
 }
 
+const OLD_LEADS = 'This release was started with --old-system-leads: the site may be without therapists and posts, because nobody is on it. The database is asked before anything changes, and has to agree';
 /** Somebody else's words on the page: shown as they are, never as a picture, a table, or a link that hides its address. */
 const plain = (text) => text.replace(/[\\`*_[\]<>|~#!]/g, '\\$&');
 
@@ -311,7 +318,7 @@ function page(p) {
     `| koott-b (API and jobs) | ${was('api')} | ${p.commits.api.slice(0, 7)} | ${plain(p.subjects.api)} |`,
     `| koott-f (site) | ${was('site')} | ${p.commits.site.slice(0, 7)} | ${plain(p.subjects.site)} |`,
     ...list('Before you approve', [...new Set([
-      ...p.notes.flatMap((n) => n.before || []), ...p.notices, ...(p.said.freshMayWait ? [`${p.said.freshMayWait}.`] : []),
+      ...p.notes.flatMap((n) => n.before || []), ...p.notices, ...(p.said.freshMayWait ? [`${p.said.freshMayWait}.`] : []), ...(p.said.oldSystemLeads ? [`${OLD_LEADS}.`] : []),
       ...(p.stopOldFirst ? ['No refunds by hand from the approval until the release has ended.'] : []),
     ])]),
     ...list('What happens after your approval', [
@@ -370,7 +377,12 @@ async function begin(ctx, r, turnNumber) {
   return toItsEnd(createSteps({ target, records, turn, say, now, sleep }).run(r));
 }
 
-async function run(ctx, p, approvedBy) {
+async function wordCounts(target, r) {
+  const why = r.said.oldSystemLeads && await wordRefused(target, r);
+  if (why) throw new Refused(why);
+}
+
+async function run(ctx, p, approvedBy, { oldSystemLeads = false } = {}) {
   const { target, records, now, apiRepo, siteRepo } = ctx;
   if (p.environment !== target.environment) throw new Refused(`This plan is for ${p.environment}, not for ${target.environment}.`);
   if (p.problems.length || !p.images) throw new Refused('This plan is not ready to run: it has problems, or its images were not built.');
@@ -391,7 +403,9 @@ async function run(ctx, p, approvedBy) {
     const more = waitingOf(gitOf(apiRepo), p.commits.api, applied).map((f) => path.basename(f, '.sql')).filter((m) => !p.migrations.includes(m));
     if (more.length) throw new Refused(`The database lacks changes that were not on the page: ${more.join(', ')}. Make a new plan.`);
   }
-  return begin(ctx, newRelease(p, { kind: 'release', approvedBy, now }), p.turn);
+  const r = newRelease({ ...p, said: { ...p.said, ...(oldSystemLeads && { oldSystemLeads }) } }, { kind: 'release', approvedBy, now });
+  await wordCounts(target, r);
+  return begin(ctx, r, p.turn);
 }
 
 /** It broke off after it had begun, so something may be stopped. Never to be taken for "nothing was changed". */
@@ -401,7 +415,7 @@ const toItsEnd = (going) => going.catch((err) => { throw err instanceof Lost ? e
 const samePair = (a, b) => Boolean(a && b) && a.api.id === b.api.id && a.site.id === b.site.id;
 
 /** Runs a pair that was good before. Without a name of who approves it only says what it would do. */
-async function back(ctx, { to, approvedBy, decidedBy }) {
+async function back(ctx, { to, approvedBy, decidedBy, oldSystemLeads }) {
   const { target, records, say, now } = ctx;
   await nobodyElse(records);
   const missing = await target.ready();
@@ -425,12 +439,14 @@ async function back(ctx, { to, approvedBy, decidedBy }) {
   say(`Back to ${chosen.id}: koott-b ${chosen.images.api.commit.slice(0, 7)}, koott-f ${chosen.images.site.commit.slice(0, 7)}. Nothing is built, and the database stays as it is.`);
   if (!approvedBy) { say('Nothing was changed. To do it: the same command with --approved-by <name>.'); return null; }
   const p = {
-    environment: target.environment, images: chosen.images, said: decidedBy ? { decidedBy } : {},
+    environment: target.environment, images: chosen.images, said: { ...(decidedBy && { decidedBy }), ...(oldSystemLeads && { oldSystemLeads }) },
     // From a stop there is nothing safe to return to: if this fails too, it is a stop again, with the same reason.
     previous: current, back: stopped ? stopped.back : { safe: true }, newStarted: Boolean(stopped), siteBuild: chosen.siteBuild,
     madeFrom: chosen.definitions, // it runs as it ran
   };
-  return begin(ctx, newRelease(p, { kind: 'back', approvedBy, now }), (await records.lastTurn()).n);
+  const r = newRelease(p, { kind: 'back', approvedBy, now });
+  await wordCounts(target, r);
+  return begin(ctx, r, (await records.lastTurn()).n);
 }
 
 /** Without a name of who approves it only says what it would do. */
@@ -489,7 +505,7 @@ async function main(argv, { say = (line) => console.log(mask(line)), open = open
   let target;
   try {
     const { values: v, positionals: [what, ...more] } = parseArgs({ args: argv, allowPositionals: true, options: {
-      target: text, api: text, site: text, plan: text, to: text, out: text, stack: text, 'approved-by': text, 'decided-by': text, 'not-on-staging': text, 'fresh-may-wait': text, 'api-repo': text, 'site-repo': text, undo: { type: 'boolean' },
+      target: text, api: text, site: text, plan: text, to: text, out: text, stack: text, 'approved-by': text, 'decided-by': text, 'not-on-staging': text, 'fresh-may-wait': text, 'api-repo': text, 'site-repo': text, undo: { type: 'boolean' }, 'old-system-leads': { type: 'boolean' },
     } });
     if (!['plan', 'build', 'run', 'back', 'finish'].includes(what) || more.length) throw new Refused('Say what to do: plan, build, run, back or finish.');
     const approvedBy = (v['approved-by'] || '').trim();
@@ -501,6 +517,8 @@ async function main(argv, { say = (line) => console.log(mask(line)), open = open
       if (!names.roles.includes(given)) throw new Refused(`--${field} is a role, not a name or a reason, because everybody can read the run: ${names.roles.join(', ')}.`);
       return given;
     };
+    const oldSystemLeads = Boolean(v['old-system-leads']);
+    if (oldSystemLeads && !['plan', 'run', 'back'].includes(what)) throw new Refused('--old-system-leads belongs to plan, run or back. A release that is finished keeps what was said when it began.');
     const [decidedBy, notOnStaging, freshMayWait] = [role('decided-by'), role('not-on-staging'), role('fresh-may-wait')];
     const apiRepo = path.resolve(v['api-repo'] || ROOT);
     const siteRepo = path.resolve(v['site-repo'] || path.join(ROOT, '../koott-f'));
@@ -508,7 +526,7 @@ async function main(argv, { say = (line) => console.log(mask(line)), open = open
     const ctx = { target, records: openRecords(target.store, { now }), say, now, sleep, apiRepo, siteRepo };
 
     if (what === 'plan') {
-      const p = await plan({ ...ctx, api: v.api, site: v.site, notOnStaging, freshMayWait });
+      const p = await plan({ ...ctx, api: v.api, site: v.site, notOnStaging, freshMayWait, oldSystemLeads });
       const out = path.resolve(v.out || path.join(__dirname, '.out'));
       fs.mkdirSync(out, { recursive: true });
       const written = mask(page(p));
@@ -527,9 +545,9 @@ async function main(argv, { say = (line) => console.log(mask(line)), open = open
         say(`Built. koott-b: ${built.images.api.id}. koott-f: ${built.images.site.id}.`);
         return 0;
       }
-      return await close(ctx, await run(ctx, p, approvedBy));
+      return await close(ctx, await run(ctx, p, approvedBy, { oldSystemLeads }));
     }
-    return await close(ctx, what === 'back' ? await back(ctx, { to: v.to, approvedBy, decidedBy }) : await finish(ctx, { approvedBy, undo: v.undo }));
+    return await close(ctx, what === 'back' ? await back(ctx, { to: v.to, approvedBy, decidedBy, oldSystemLeads }) : await finish(ctx, { approvedBy, undo: v.undo }));
   } catch (err) {
     if (err instanceof Lost) { say(err.message); return 3; }
     if (err instanceof BrokeOff) {

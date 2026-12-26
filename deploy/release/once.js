@@ -106,7 +106,11 @@ const OF_COPY = ['status', 'start', 'compare', 'repair', 'stop', 'resume', 'skip
 const WITH_ADMIN = ['bootstrap', 'bootstrap-fresh', 'rebuild', 'upgrade', 'emails', 'back-rights', 'back-rights-away', 'make-next', 'rights'];
 /** After a release each of these is alone in needing it: stored for that one command, and gone after it. */
 const ADMIN_ONCE_MORE = ['bootstrap-fresh', 'back-rights', 'back-rights-away', 'make-next'];
-const tookChanges = (r) => (r.steps || []).some((s) => s.step === 'The database changes' && s.seconds !== undefined) || Boolean(r.warnings?.length);
+/**
+ * Whether this release's changes went into koott. It says so itself (steps.js, `changesWentIn`). Records from before
+ * that word: the step ended, or it warned that koott_fresh stayed behind. Another warning says nothing of the database.
+ */
+const tookChanges = (r) => Boolean(r.changesWentIn) || (r.steps || []).some((s) => s.step === 'The database changes' && s.seconds !== undefined) || (r.warnings || []).some((l) => l.startsWith('KOOTT_FRESH IS BEHIND.'));
 const KEPT = ['taskRoleArn', 'networkMode', 'requiresCompatibilities', 'runtimePlatform', 'cpu', 'memory'];
 
 class Refused extends Error {}

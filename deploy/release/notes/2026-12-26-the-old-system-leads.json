@@ -1,0 +1,8 @@
+{
+  "story": "A release while the old system leads (9.2, 2.3)",
+  "why": "After a return, and in the database of another try, the site can hold no therapists or no posts. Whoever starts the release says --old-system-leads, and the database has to agree. A list may be empty only when the database holds nothing for it.",
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "before": [],
+  "after": []
+}

@@ -20,13 +20,11 @@
  * any signed-in client; hiddenAsUnknown(name, 'query') the ones with the id after the question mark.
  * What a hidden therapist's client or staff get there is never kept by a cache.
  */
-const env = require('../config/env');
 const { supabaseAdmin } = require('../config/supabase');
 const { isStaff } = require('./staffRoles');
 const { fail } = require('./envelope');
+const { assessmentEmail } = require('./siteLists');
 
-const assessmentEmail = () => (env.FREE_ASSESSMENT_PSYCHOLOGIST_EMAIL || 'assessment.koott@gmail.com').toLowerCase();
-/** The account that holds free assessments: never in a list, but its times are booked publicly. */
 const isAssessmentAccount = (row) => String(row?.email || '').toLowerCase() === assessmentEmail();
 const isShown = (row) => row?.shown_on_site === true;
 

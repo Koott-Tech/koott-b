@@ -11,7 +11,7 @@ const { plan, page, run, back, main } = release;
 const notes = require('../deploy/release/notes');
 const { NEW_COLUMNS } = require('../scripts/production-upgrade/newColumns');
 const { mask, masked, fileStore, records, Refused } = require('../deploy/release/record');
-const { createWorld, NEW } = require('./support/releaseWorld.cjs');
+const { createWorld, OLD, NEW } = require('./support/releaseWorld.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const GOOD = { story: 'A made-up story', why: 'Because.', swap: 'may run side by side', backIsSafe: true };
@@ -328,6 +328,25 @@ describe('the command', () => {
     expect(await call('back', '--target', 'local', `--${field}`, 'Asha')).toBe(1);
     expect(say.join()).toMatch(/is a role, not a name or a reason, because everybody can read the run: founder, tech lead/);
     for (const ok of ['founder', 'nobody', '']) { await call('back', '--target', 'local', `--${field}`, ok); expect(say.join()).not.toMatch(/is a role/); }
+  });
+  it('--old-system-leads reaches plan, run and back, stands on the page, and belongs to no other word', async () => {
+    const s = setUp(); const lines = [];
+    const go = (...args) => { lines.length = 0; return main([...args, '--target', 'local', '--old-system-leads'], { say: (l) => lines.push(l), open: () => s.w.target, now: () => s.w.time, sleep: s.w.sleep }); };
+    const out = path.join(dir, 'out');
+    expect(await go('plan', '--out', out, '--api', s.from.api, '--site', s.from.site, '--api-repo', s.api.at, '--site-repo', s.site.at)).toBe(0);
+    expect(fs.readFileSync(path.join(out, 'page.md'), 'utf8')).toMatch(/## Before you approve\n[^#]*- This release was started with --old-system-leads: the site may be without therapists and posts/);
+    expect(JSON.parse(fs.readFileSync(path.join(out, 'plan.json'), 'utf8')).said.oldSystemLeads).toBe(true);
+    expect(page(await s.ask())).not.toContain('old-system-leads');
+
+    // The made-up database says nothing, so the word is refused: that shows it arrived.
+    s.w = createWorld();
+    const file = path.join(dir, 'plan.json'); fs.writeFileSync(file, JSON.stringify(s.w.plan()));
+    const nothing = [1, [expect.stringMatching(/^--old-system-leads does not count here: the database does not say/)]];
+    expect([await go('run', '--plan', file, '--approved-by', 'asha'), lines]).toEqual(nothing);
+    const good = (id, images) => s.w.files.set(`releases/${id}`, JSON.stringify({ id, kind: 'release', state: 'good', images, runningNow: images, back: { safe: true } }));
+    good('r1', NEW); good('r2', OLD);
+    expect([await go('back', '--approved-by', 'asha'), lines.slice(-1)]).toEqual(nothing);
+    expect([await go('finish'), lines]).toEqual([1, [expect.stringMatching(/belongs to plan, run or back/)]]);
   });
   it('refuses a plan of another environment', async () => {
     const w = createWorld();

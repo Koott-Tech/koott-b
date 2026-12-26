@@ -5,8 +5,9 @@
  *   node scripts/release-task.js knows payments.plan_id    does the database API know this column?
  *   node scripts/release-task.js knows redeem_coupon()     or this function, or a table: payments
  *   node scripts/release-task.js refresh                   the site draws its pages again. In production it also
- *                                                          says the line of `opened`, which stops nothing
- *   node scripts/release-task.js opened                    was the site ever opened to clients? One fixed line
+ *                                                          says the lines of `opened`, which stop nothing
+ *   node scripts/release-task.js opened                    was the site ever opened to clients, and does the
+ *                                                          database hold therapists and posts to list? Fixed lines
  *   node scripts/release-task.js shown                     does the site show therapists and posts? Reads only
  *
  * `knows` asks for PostgREST's own description, because it is made from what PostgREST has loaded.
@@ -15,25 +16,32 @@
  *
  * `opened` says "never" only in production, in a database that began as production's structure, that has no row of
  * an opening, knows of no return, and where nobody can have booked: its copied tables take no writes, or hold no
- * client, session or payment. Everything else, and whatever cannot be read, counts as opened.
+ * client, session or payment. "Returned": it was opened, and a return to the old system closed those tables
+ * again. Everything else, and whatever cannot be read, counts as opened.
  *
  * `shown` is for the night of the switch, before `doors.js bookings open` and after the web addresses have moved:
  * a release may pass without therapists and posts until the opening (deploy/release/steps.js), this never does.
- * It asks the main site of SITE_ADDRESSES and its API as a visitor does, for about a minute at most. First /health of
- * both has to be koott's own: until the addresses have moved, the old site answers there, with the same links.
+ * It asks the main site of SITE_ADDRESSES and its API as a visitor does, again and again for a minute; when they
+ * answer slowly, the last look can take about two minutes more. First /health of both has to be koott's own: until
+ * the addresses have moved, the old site answers there, with the same links.
  *
  * Exit 0: yes, or done; `opened`: it is known. Exit 1: not in time, or refused; `shown`: names what is missing.
  * Exit 2, `shown` only: it could not look, which is never good. Prints no address and no key.
  */
 const env = require('../config/env');
-const { LISTS, HOME, SITEMAP, BLOG, rowsIn, slugsIn, pageLists } = require('../utils/siteLists');
+const { LISTS, ROWS, HOME, SITEMAP, BLOG, rowsIn, slugsIn, pageLists } = require('../utils/siteLists');
 
 const LIMIT_MS = 60 * 1000;
 /** Whole lines, always the same, by which a release knows it (deploy/release/steps.js). */
 const OPENED_SAYS = Object.freeze({
   never: 'NEVER OPENED. On this database the site was never opened to clients.',
+  returned: 'RETURNED. The site was opened to clients on this database, and the old system leads again.',
   opened: 'OPENED. The site was opened to clients on this database.',
   unknown: 'NOT KNOWN whether the site was ever opened to clients. It counts as opened.',
+});
+const HOLDS_NO = Object.freeze({
+  therapists: 'THE DATABASE HOLDS NO THERAPIST that the site should list.',
+  posts: 'THE DATABASE HOLDS NO POST that the site should list.',
 });
 const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
 
@@ -61,38 +69,57 @@ async function knows(what, { limitMs = LIMIT_MS, pauseMs = 1000 } = {}) {
   return { ok: false, said: `The database API does not know ${what} after ${Math.round(limitMs / 1000)} s: ${last}.` };
 }
 
-/** 'never', 'opened' or 'unknown', from the new database itself. */
+/** 'never', 'returned', 'opened' or 'unknown', from the new database itself. */
 async function openedIn(client) {
   const { rows: [is] } = await client.query(`select to_regclass('public.old_system_handover') is not null as handover,
     to_regclass('production_upgrade.state') is not null and to_regclass('production_upgrade.copy_notes') is not null as upgraded`);
-  const { opening, noted } = require('./database-copy/notes');
-  if (is.handover && await opening(client)) return 'opened';
-  if (!is.handover || !is.upgraded) return 'unknown';
-  // A return deletes that row; what stays of it are these two notes (database-copy/start.js and back.js).
-  const notes = await noted(client);
-  if (notes.was_opened || notes.returned) return 'opened';
-  // Opened in another way than with copy.js open: then people can have booked here.
+  if (!is.handover) return 'unknown';
+  const { rows: [row] } = await client.query('select opened_at as at from public.old_system_handover');
+  if (!is.upgraded) return row ? 'opened' : 'unknown';
+  const notes = await require('./database-copy/notes').noted(client);
   const { off } = await require('./database-copy/writes').gate(client);
+  // A return leaves one of these notes (database-copy/back.js and start.js). back.js writes its own also when Koott
+  // stays on the new system and only ends the feed. But each return begins with copy.js close, and nobody can work on
+  // the new system while its tables are closed. Both together, and no opening since: the old system leads.
+  const ends = [notes.was_opened, notes.returned].filter(Boolean);
+  if (ends.length && !off.length && (!row || ends.some((n) => n.at > row.at))) return 'returned';
+  if (row || ends.length) return 'opened';
+  // Opened in another way than with copy.js open: then people can have booked here.
   if (!off.length) return 'never';
   const { rows: [{ used }] } = await client.query('select exists (select 1 from public.clients) or exists (select 1 from public.sessions) or exists (select 1 from public.payments) as used');
   return used ? 'unknown' : 'never';
 }
+/** Whether the database holds a row that the site should list: 'therapists' or 'posts' (utils/siteLists.js, ROWS). */
+async function holds(client, list) {
+  const { table, is, not } = ROWS[list];
+  const values = [...Object.values(is), ...Object.values(not())];
+  const where = [...Object.keys(is).map((c) => [c, '=']), ...Object.keys(not()).map((c) => [c, '<>'])].map(([c, how], i) => `${c} ${how} $${i + 1}`);
+  return (await client.query(`select exists (select 1 from public.${table} where ${where.join(' and ')}) as yes`, values)).rows[0].yes;
+}
+/** → { is, said }: the line of OPENED_SAYS, and one of HOLDS_NO for each list that the database has nothing for. */
 async function openedSays({ Client = require('pg').Client } = {}) {
-  if (env.koottEnv() !== 'production' || !env.DATABASE_URL) return 'unknown';
+  const unknown = { is: 'unknown', said: OPENED_SAYS.unknown };
+  if (env.koottEnv() !== 'production' || !env.DATABASE_URL) return unknown;
   // Short, because a release's `refresh` waits for it.
   const client = new Client({ connectionString: env.DATABASE_URL, application_name: 'koott-release', connectionTimeoutMillis: 5000, statement_timeout: 4000, query_timeout: 5000 });
   client.on('error', () => {});
-  try { await client.connect(); return await openedIn(client); } catch (_) { return 'unknown'; } finally { await client.end().catch(() => {}); }
+  try {
+    await client.connect();
+    const is = await openedIn(client);
+    const lines = [OPENED_SAYS[is]];
+    for (const list of Object.keys(HOLDS_NO)) if (!(await holds(client, list))) lines.push(HOLDS_NO[list]);
+    return { is, said: lines.join('\n') };
+  } catch (_) { return unknown; } finally { await client.end().catch(() => {}); }
 }
 async function opened() {
-  const is = await openedSays();
-  return { ok: is !== 'unknown', said: OPENED_SAYS[is] };
+  const { is, said } = await openedSays();
+  return { ok: is !== 'unknown', said };
 }
 
 async function refresh() {
   const { revalidateTags, TAGS, NO_FRONT } = require('../utils/revalidate');
   const [r, is] = await Promise.all([revalidateTags([...TAGS]), env.koottEnv() === 'production' ? openedSays() : null]);
-  if (r.status === 200) return { ok: true, said: `The site draws its pages again.${is ? `\n${OPENED_SAYS[is]}` : ''}` };
+  if (r.status === 200) return { ok: true, said: `The site draws its pages again.${is ? `\n${is.said}` : ''}` };
   if (r.reason === NO_FRONT) return { ok: false, said: `The site was not told to draw its pages again: ${NO_FRONT}. Store the output SiteAddress of the stack front as release/site-front, and release again (infra/README.md).` };
   return { ok: false, said: `The site did not take the call to draw its pages again: ${r.status || r.reason || r.error}.` };
 }
@@ -149,11 +176,15 @@ async function shown({ limitMs = LIMIT_MS, pauseMs = 3000 } = {}) {
 
 async function main([what, arg]) {
   const does = { knows: () => arg && knows(arg), refresh, opened, shown }[what];
-  const r = (does && await does()) || { ok: false, said: 'Usage: node scripts/release-task.js knows <table.column | table | function()> | refresh | opened | shown' };
+  const run = async () => {
+    // Never 1 for `shown`: that says somebody looked and something is missing.
+    try { return await does(); } catch (err) { return { code: what === 'shown' ? 2 : 1, said: `${what === 'shown' ? 'COULD NOT LOOK: ' : ''}something unexpected happened (${err.name}).` }; }
+  };
+  const r = (does && await run()) || { ok: false, said: 'Usage: node scripts/release-task.js knows <table.column | table | function()> | refresh | opened | shown' };
   console.log(r.said);
   process.exitCode = r.code ?? (r.ok ? 0 : 1);
 }
 
 if (require.main === module) main(process.argv.slice(2));
 
-module.exports = { has, knows, refresh, opened, openedIn, openedSays, shown, OPENED_SAYS };
+module.exports = { has, knows, refresh, opened, openedIn, openedSays, shown, OPENED_SAYS, HOLDS_NO, main };

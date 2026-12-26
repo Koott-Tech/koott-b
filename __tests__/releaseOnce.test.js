@@ -178,13 +178,20 @@ describe('the database production is copied into', () => {
       return run({ argv: [what, '--target', 'production', '--commit', commit, '--allow-production'], call: s.w.callAs('a-person'), say: (l) => lines.push(l), sleep: s.w.sleep, now: () => s.w.time }).then((code) => ({ code, lines, s }));
     };
     const good = (commit, id, more = {}) => ({ kind: 'release', state: 'good', images: { api: { ref: `koott-b:${commit}`, id, commit } }, steps: [{ step: 'The database changes', seconds: 3 }], ...more });
-    it.each([['good', {}], ['that went back, because the changes stay', { state: 'went back' }], ['that stopped after a warning', { state: 'went back', steps: [{ step: 'The database changes' }], warnings: ['x'] }]])('runs with the image of the last release %s', async (_, more) => {
+    it.each([['good', {}], ['that went back, because the changes stay', { state: 'went back' }], ['that stopped after a warning', { state: 'went back', steps: [{ step: 'The database changes' }], warnings: ['KOOTT_FRESH IS BEHIND. koott has every database change'] }], ['that says so itself', { state: 'went back', steps: [{ step: 'The database changes' }], changesWentIn: true }]])('runs with the image of the last release %s', async (_, more) => {
       const { code, s } = await after([good(COMMIT, 'sha256:before'), good(LAST, 'sha256:last', more), { kind: 'back', state: 'good', images: { api: { commit: COMMIT } }, steps: [] }]);
       expect(code).toBe(0);
       const [c] = s.definition().containerDefinitions;
       expect([c.image.split('@')[1], c.command, c.secrets]).toEqual(['sha256:last', ['node', ...command, '--allow-production'], secrets.map(([name, at]) => ({ name, valueFrom: `/koott/production/${at}` }))]);
       expect(s.definition().executionRoleArn).toMatch(new RegExp(`role/${role}$`));
       expect(c.environment.map((e) => `${e.name}=${e.value}`)).toEqual(['KOOTT_ENV=production', 'TRUST_PROXY_HOPS=2', ...settings]);
+    });
+    it('release A, release B, back to A with a warning about posts: B is still the one whose changes are in', async () => {
+      const back = { kind: 'back', state: 'good', images: { api: { ref: `koott-b:${COMMIT}`, id: 'sha256:before', commit: COMMIT } }, steps: [], warnings: ['NO POST IS ON THE SITE. The API answers'] };
+      const all = [good(COMMIT, 'sha256:before', { warnings: back.warnings }), good(LAST, 'sha256:last', { warnings: back.warnings }), back];
+      expect((await after(all)).code).toBe(0);
+      const old = await after(all, COMMIT);
+      expect([old.code, old.lines]).toEqual([1, [expect.stringContaining(`Say --commit ${LAST}`)]]);
     });
     it.each([
       ['another commit', [good(COMMIT, 'sha256:before'), good(LAST, 'sha256:last')], COMMIT, new RegExp(`the release r1\\. Say --commit ${LAST}`)],

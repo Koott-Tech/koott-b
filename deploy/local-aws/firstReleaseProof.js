@@ -6,7 +6,8 @@
  *   node deploy/local-aws/firstReleaseProof.js       about 4 minutes; needs Docker
  *
  *   1. as on staging the empty database is refused; 2. as in production it passes, and says so; 3. `shown` stays strict,
- *   also with both doors shut; 4. after an opening, and after a return from it, the same database is refused again.
+ *   also with both doors shut; 4. after an opening, and after a return from it, the same database is refused again;
+ *   5. after the return it passes for whoever says --old-system-leads, and before the return that word is refused.
  *
  * The web addresses have not moved: the site's name leads to a foreign server, which must receive nothing, and the
  * site is told at a stand-in for CloudFront (firstReleaseFronts.cjs).
@@ -22,9 +23,10 @@ const { Client } = require('pg');
 const stack = require('./stack');
 const { ownRun } = require('./ownRun');
 const { records, fileStore } = require('../release/record');
-const { createSteps } = require('../release/steps');
+const { createSteps, wordRefused } = require('../release/steps');
 const local = require('../release/targets/local');
-const { noteOpening, note, forgetOpening } = require('../../scripts/database-copy/notes');
+const { noteOpening, note } = require('../../scripts/database-copy/notes');
+const { close } = require('../../scripts/database-copy/writes');
 
 const ROOT = path.join(__dirname, '..', '..');
 const own = ownRun('koott-first-release', { plain: [55752, 55753], ports: { api: 55754, site: 55755 } });
@@ -94,12 +96,15 @@ async function main() {
     return { code: r.status, out: `${r.stdout}${r.stderr}`.trim() };
   };
   let n = 0; let good = null;
+  const production = { task: (image, args, o) => tasks.task(image, args, o) };
+  /** Both lists have nothing in the database. */
+  const NONE = /^THE DATABASE HOLDS NO THERAPIST .*\nTHE DATABASE HOLDS NO POST /m;
   /** One release as deploy/release/release.js begins it, from its first step on. */
-  const release = async (environment) => {
+  const release = async (environment, said = {}) => {
     n += 1;
     const target = { ...apps, environment, task: (image, args, o) => tasks.task(image, environment === 'production' || !args.includes('scripts/migrate.js') ? args : [...args, '--allow-production'], o), limits: { pages: 8000, watch: 10000 } };
     const id = `20261226-00000${n}-ccccccc`;
-    const r = { id, kind: 'release', environment, state: 'running', images: { ...images }, previous: good, migrations: [], ask: null, order: 'api first', pause: false, back: { safe: true }, said: {}, steps: [], newStarted: false };
+    const r = { id, kind: 'release', environment, state: 'running', images: { ...images }, previous: good, migrations: [], ask: null, order: 'api first', pause: false, back: { safe: true }, said, steps: [], newStarted: false };
     await store.save(r);
     const turn = await store.take(id, (await store.lastTurn()).n);
     const done = await createSteps({ target, records: store, turn, say: (l) => console.log(`     | ${l}`) }).run(r);
@@ -124,7 +129,7 @@ async function main() {
   spawnSync('docker', ['restart', '--timeout', '2', `${name}-api`], { stdio: 'ignore' });
   for (let i = 0; i < 60 && !(await apps.healthy('api')); i += 1) await new Promise((done) => { setTimeout(done, 500); });
   r = await task('scripts/release-task.js', 'refresh');
-  check(r.code === 0 && /NEVER OPENED/.test(r.out), 'refresh says that the site was never opened', r);
+  check(r.code === 0 && /NEVER OPENED/.test(r.out) && !/HOLDS NO/.test(r.out), 'refresh says that the site was never opened, and that the database holds both', r);
   r = shown();
   check(r.code === 0, 'shown: 0 with both there, while the doors are shut and the sitemap is empty on purpose', r);
   spawnSync('docker', ['stop', '--timeout', '2', `${name}-api`], { stdio: 'ignore' });
@@ -132,17 +137,22 @@ async function main() {
   check(r.code === 2 && /COULD NOT LOOK: the API/.test(r.out), 'shown: 2 without the API', r);
   spawnSync('docker', ['start', `${name}-api`], { stdio: 'ignore' });
 
-  // Without its rows again. What copy.js open writes, and what a return leaves, by their own functions.
+  // Without its rows again. What copy.js open and close and back.js end do, by their own functions.
   await client.query('delete from psychologists; delete from blogs');
+  const says = async (what, line, code = 0) => { r = await task('scripts/release-task.js', 'opened'); check(r.code === code && r.out.startsWith(line) && NONE.test(r.out), `opened: ${what}: ${line}`, r); };
   await noteOpening(client);
-  r = await task('scripts/release-task.js', 'opened');
-  check(r.code === 0 && /^OPENED\./.test(r.out), 'opened: said', r);
-  await note(client, 'was_opened', {});
-  await forgetOpening(client);
-  r = await task('scripts/release-task.js', 'opened');
-  check(r.code === 0 && /^OPENED\./.test(r.out), 'opened: still said after a return', r);
+  await says('after the opening', 'OPENED.');
+  await note(client, 'returned', {});
+  await says('Koott stays on the new system, and only the feed ended', 'OPENED.');
+  const asked = { said: { oldSystemLeads: true }, images };
+  check(/does not count here: the database says that the site was opened/.test(await wordRefused(production, asked)), 'the word does not count while the new system is open');
+  await close(client);
+  await says('after a return, with its tables closed', 'RETURNED.');
+  check(await wordRefused(production, asked) === null, 'now the word counts');
   const later = await release('production');
-  check(later.state === 'went back' && /lists no therapist/.test(later.reason), `the same empty database after an opening and a return: "${later.state}", ${later.reason}`, later);
+  check(later.state === 'went back' && /lists no therapist .*--old-system-leads/.test(later.reason), `without the word: "${later.state}", ${later.reason}`, later);
+  const led = await release('production', { oldSystemLeads: true });
+  check(led.state === 'good' && led.warnings?.length === 2 && led.warnings.every((l) => l.includes('the old system leads')), `with it: "${led.state}", with ${led.warnings?.length} warnings`, led);
 
   const told = arrivedAt('front');
   check(told.length >= 3 && told.every((l) => l === `POST ${SITE}/api/revalidate with the secret`), `the site was told ${told.length} times at CloudFront's own name, under its own`, told);

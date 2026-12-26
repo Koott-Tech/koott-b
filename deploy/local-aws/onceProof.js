@@ -273,7 +273,7 @@ async function prove(s, clients, folder, env) {
   await task('one release, both databases', ['scripts/migrate.js'], 0, /First koott_fresh[^]*applied 9999_made_up[^]*Now the database itself[^]*applied 9999_made_up/);
   await task('every difference is answered', ['scripts/production-upgrade/check.js'], 0, /All \d+ differences are answered; 5 rule\(s\) off\.$/);
   /** What a release goes by when no therapist and no post is there yet (scripts/release-task.js). It takes no flag. */
-  const opened = async (what, line) => { const r = await release.task({ id: 'sha256:first' }, ['node', 'scripts/release-task.js', 'opened']); everything.push(r.out); check(r.code === (/^NOT/.test(line) ? 1 : 0) && r.out.split('\n').at(-1).startsWith(line), `was the site opened? ${what}: ${line}`, `exit ${r.code}\n     ${r.out}`); };
+  const opened = async (what, line) => { const r = await release.task({ id: 'sha256:first' }, ['node', 'scripts/release-task.js', 'opened']); everything.push(r.out); check(r.code === (/^NOT/.test(line) ? 1 : 0) && r.out.split('\n').some((l) => l.startsWith(line)), `was the site opened? ${what}: ${line}`, `exit ${r.code}\n     ${r.out}`); };
   await opened('before the copy', 'NEVER OPENED.');
   await task('begins', ['scripts/database-copy/copy.js', 'start'], 0, /The copy has started: 37 tables/);
   let last;
@@ -311,7 +311,7 @@ async function prove(s, clients, folder, env) {
     ['no table', () => own.query('alter table public.old_system_handover rename to old_system_handover_away'), false],
     ['never a copy, and no row', () => own.query('alter table public.old_system_handover_away rename to old_system_handover'), false],
   ];
-  const SAYS = { 'the first copy runs': 'NEVER OPENED.', 'the copy is only stopped': 'NEVER OPENED.', 'the row may not be read (42501)': 'NOT KNOWN', 'no table': 'NOT KNOWN' };
+  const SAYS = { 'the row is deleted by a return': 'RETURNED.', 'the copy is removed': 'RETURNED.', 'never a copy, and no row': 'RETURNED.', 'the first copy runs': 'NEVER OPENED.', 'the copy is only stopped': 'NEVER OPENED.', 'the row may not be read (42501)': 'NOT KNOWN', 'no table': 'NOT KNOWN' };
   for (const [what, make, wasOpened, lock, why] of states) {
     const made = await make();
     check(!made || made.code === undefined || made.code === 0, `made: ${what}`, made?.out);
