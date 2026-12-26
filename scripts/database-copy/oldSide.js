@@ -14,7 +14,7 @@
  * right at every statement. Only what a transaction wrote before is still completed; stillOpen names such a session,
  * and what it wrote waits in the copy's slot, where copy.js open finds it.
  *
- * Not taken away: the owner's right (`postgres`), with which the return feed and its sender write, and that of a
+ * Not taken away: the owner's right (`postgres`), with which the return feed writes, that of our own sender's login, and that of a
  * superuser (Supabase itself). Sequences stay: a number alone is no booking.
  *
  * auth and storage are not public tables, and no booking stands there. The first lock on the whole database also stops
@@ -22,7 +22,7 @@
  * repair, and a return lacks it. `postgres` may not leave Storage's login out of it (a reserved role). So with `files`
  * the lock is put on the two logins instead: for the tables of public it is the same, and files still arrive.
  *
- *   stillOpen(old)          { why, how, whole, locks }   why it is not closed, or null; how that was found out; whether the
+ *   stillOpen(old, runs)    { why, how, whole, locks, sender }   why it is not closed, or null; how that was found out; whether the
  *                                            first lock is on the whole database; which of the two is on
  *   lasting(old, state)     [in words]       what would keep it open although the lines were pasted. Can be asked days before
  *   openAgain(old, saved)   { why, without } why its rights are not those of the saved state, or null when they are, and
@@ -36,7 +36,8 @@
  *
  * Nothing here changes a right. The blocks are for a person to paste (scripts/switch/old-side.js).
  */
-const { NAME, BACK, Say, q, literal } = require('./sides');
+const { NAME, BACK, SENDER, Say, q, literal } = require('./sides');
+const { holds, tooMuch, MAKE } = require('./senderLogin');
 
 /** Whom the old system's API writes as. */
 const API = ['anon', 'authenticated', 'service_role'];
@@ -44,8 +45,12 @@ const API = ['anon', 'authenticated', 'service_role'];
 const GATE = 'authenticator';
 const STORAGE = 'supabase_storage_admin';
 const RIGHTS = ['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE'];
-/** koott_copy may only read there; with koott_back a return feed may write what the new side sends (back.js). */
-const OURS = [NAME, BACK];
+/**
+ * koott_copy may only read there; with koott_back a return feed may write what the new side sends (back.js), and with
+ * koott_sender our own sender does. That one keeps its rights when the database is closed, is no part of the saved
+ * state, and is looked at by itself (senders, below).
+ */
+const OURS = [NAME, BACK, SENDER];
 const SETTING = 'default_transaction_read_only';
 const EVERYBODY = 'PUBLIC';
 
@@ -58,7 +63,7 @@ const who = (column) => `case when ${column} = 0 then '${EVERYBODY}' else pg_get
 /** Every right somebody has from one list (acl) of an object that belongs to `owner`, but for the owner's own. */
 const given = (kind, { name, col = 'null::text', owner, from, when, rights = RIGHTS }) => `select '${kind}' as kind, ${name} as name, ${col} as col, ${owner}::regrole::text as owner,
     ${who('a.grantee')} as to, ${who('a.grantor')} as by, a.privilege_type as right, a.is_grantable as option
-  from ${from} a where ${when} and a.grantee <> ${owner} and a.privilege_type in (${rights.map(literal).join(', ')})`;
+  from ${from} a where ${when} and a.grantee <> ${owner} and a.grantee is distinct from to_regrole('${SENDER}')::oid and a.privilege_type in (${rights.map(literal).join(', ')})`;
 const GIVEN = [
   given('table', { name: "format('%I.%I', 'public', c.relname)", owner: 'c.relowner', from: 'pg_class c cross join lateral aclexplode(c.relacl)', when: inPublic }),
   given('column', { name: "format('%I.%I', 'public', c.relname)", col: 't.attname::text', owner: 'c.relowner', rights: ['INSERT', 'UPDATE'], when: `${inPublic} and not t.attisdropped`,
@@ -262,7 +267,7 @@ const OWNERS = `select 'session ' || pid || ' (' || coalesce(nullif(left(applica
 const WRITING = `select distinct coalesce('session ' || l.pid, 'a prepared transaction') as is from pg_locks l join pg_class c on c.oid = l.relation and ${inPublic}
   where l.locktype = 'relation' and l.database = (select oid from pg_database where datname = current_database()) and l.pid is distinct from pg_backend_pid()
     and l.mode in ('RowExclusiveLock', 'ShareRowExclusiveLock', 'ExclusiveLock', 'AccessExclusiveLock') and l.granted
-    and not exists (select 1 from pg_stat_activity a where a.pid = l.pid and (a.backend_type like 'logical replication%' or a.backend_type = 'autovacuum worker' or (a.usename = current_user and a.application_name = 'koott-database-copy'))) order by 1`;
+    and not exists (select 1 from pg_stat_activity a where a.pid = l.pid and (a.backend_type like 'logical replication%' or a.backend_type = 'autovacuum worker' or a.usename = '${SENDER}' or (a.usename = current_user and a.application_name = 'koott-database-copy'))) order by 1`;
 
 /**
  * Tries to write in every table as one of the API's roles: { open, odd }, or null when this login may not act as it.
@@ -406,7 +411,29 @@ async function allowed(old, state) {
   return lines;
 }
 
-async function stillOpen(old) {
+/** Who is signed in as the sender. Where Postgres does not show us an address or a time, it says so. */
+const SIGNED_IN = `select 'session ' || pid || ' (from ' || coalesce(host(client_addr), 'an address that is not shown') || ', program ' || coalesce(nullif(left(application_name, 40), ''), 'without a name')
+    || ', since ' || coalesce(to_char(backend_start at time zone 'Asia/Kolkata', 'DD Mon HH24:MI') || ' India', 'a time that is not shown') || ')' as is from pg_stat_activity where usename = '${SENDER}' order by pid`;
+/**
+ * The sender's login on this side: { how, why }, in words, or null when there is none. Who is signed in with it can write
+ * in the closed database, and Postgres cannot tell the sender from a stranger with its password. So its sessions are
+ * printed, and they count as right only while a way back runs. `runs()`: true, false, or null when nobody can say.
+ */
+async function senders(old, runs) {
+  const its = await holds(old);
+  if (!its) return null;
+  const why = its.more.length ? [tooMuch(its.more)] : [];
+  const { rows: open } = await old.query(SIGNED_IN);
+  if (!open.length) {
+    return { why, how: its.login ? `LEFT OVER? The login ${SENDER} of the way back's sender may still write, and nobody is signed in with it. That is right only before back.js start, or while the sender stands still (node scripts/database-copy/back.js status). Otherwise: ${MAKE} --away`
+      : `The login ${SENDER} is still there, and can no longer sign in. What keeps it: ${MAKE} --away` };
+  }
+  const on = await runs();
+  if (!on) why.push(`${SENDER} is signed in, and ${on === false ? 'no way back runs' : 'whether a way back runs is not known'}`);
+  return { why, how: `Signed in as ${SENDER}, and may write: ${some(open.map((o) => o.is))}. That is right only while a way back runs, and only for the sender itself: one session, for a moment two. ${on ? 'A way back runs. Is each of them the sender?' : on === false ? 'NO WAY BACK RUNS.' : 'Whether one runs is NOT KNOWN here: DATABASE_URL, the new database, is not set or did not answer.'} If one is not yours, shut the login out: ${MAKE} --away --also-open` };
+}
+
+async function stillOpen(old, runs = async () => null) {
   const { rows: [is] } = await old.query(LOCKS);
   const why = [];
   if (!is.closed && !is.logins) why.push(`${SETTING} is not on for the whole database, nor for the logins that could write`);
@@ -430,12 +457,14 @@ async function stillOpen(old) {
   }
   const { rows: writing } = closing ? await old.query(WRITING) : { rows: [] };
   if (writing.length) why.push(`${some(writing.map((w) => w.is))} wrote before and is not done. It ends by itself, or a person ends it; then run this again`);
+  const sender = await senders(old, runs);
+  if (sender) why.push(...sender.why);
   const { rows: owners } = closing ? await old.query(OWNERS) : { rows: [] };
   const how = [!is.api ? 'This database has none of the API\'s roles, so only the rights were read.'
     : !closing ? 'Nothing was tried, only read: neither of the two locks is on.' : [tried.length && `TRIED as ${tried.join(', ')}: a write in every table of public, with no row and rolled back.`,
       blind.length && `NOT TRIED, only the rights were read, for ${blind.join(', ')}: this login may not act as it.`].filter(Boolean).join(' '),
-  owners.length && `Open now with the login that may still write: ${some(owners.map((o) => o.is))}. One from before the closing writes without being asked. If it is not yours, end it: select pg_terminate_backend(<number>);`].filter(Boolean).join('\n');
-  return { whole: is.closed, locks, why: why.length ? `${FIRST} (${why.join('; ')}), so a booking there would be lost` : null, how };
+  owners.length && `Open now with the login that may still write: ${some(owners.map((o) => o.is))}. One from before the closing writes without being asked. If it is not yours, end it: select pg_terminate_backend(<number>);`, sender?.how].filter(Boolean).join('\n');
+  return { whole: is.closed, locks, sender: Boolean(sender), why: why.length ? `${FIRST} (${why.join('; ')}), so a booking there would be lost` : null, how };
 }
 
 /** What two states do not have in common: { gone, more }, each a right in words. */

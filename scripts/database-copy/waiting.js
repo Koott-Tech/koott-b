@@ -4,7 +4,7 @@
  *
  * and how long they have waited, for copy.js status.
  *
- *   takesWrites(old)             why the old side is not closed, in words, or null when it is
+ *   takesWrites(old, tell, fresh) why the old side is not closed, in words, or null when it is
  *   warning({ old, s })          why the waiting changes are too many or too old, in words, or null
  *   behind({ old, s })           for how many seconds the new side has been behind, 0, or null: not known
  *   notArrived({ old, fresh })   { rows: [{ table, id }] }, or { unknown: why } when the slot cannot say
@@ -26,13 +26,16 @@ const LIMIT = { bytes: GB, minutes: 60 };
  * there (oldSide.js, which also tries it). The first alone does not hold the old system's API. A transaction
  * from before can still be completed; what it wrote waits in the slot, where open and remove find it. These commands
  * never close it themselves: that is a change of the live database (scripts/switch/old-side.js prints the lines).
- * `tell`: is told how it was found out: tried, or only read.
+ * `tell`: is told how it was found out: tried, or only read. `fresh`: says whether a way back runs, for its sender's login.
  */
-async function takesWrites(old, tell = () => {}) {
-  const { why, how } = await require('./oldSide').stillOpen(old);
+async function takesWrites(old, tell = () => {}, fresh = null) {
+  const { why, how } = await require('./oldSide').stillOpen(old, fresh ? () => wayBackRuns(fresh) : undefined);
   tell(how);
   return why;
 }
+
+/** From back.js start to back.js end, also while it is stopped. */
+const wayBackRuns = async (fresh) => Boolean((await require('./notes').noted(fresh)).back_started);
 
 /**
  * How long the first change that did not arrive has waited, by the old side's own clock: { ms }, with
@@ -107,4 +110,4 @@ async function notArrived({ old, fresh }) {
 
 const listed = (rows) => `${rows.slice(0, 100).map((r) => `${r.table} ${r.id === '*' ? '(every row)' : r.id}`).join(', ')}${rows.length > 100 ? ` and ${rows.length - 100} more` : ''}`;
 
-module.exports = { notArrived, takesWrites, warning, behind, listed };
+module.exports = { notArrived, takesWrites, wayBackRuns, warning, behind, listed };

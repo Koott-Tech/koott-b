@@ -115,7 +115,7 @@ const DATABASE = (s) => ({
 
 /** Names of the secrets: koott-b's own list, the site's and PostgREST's. */
 const ofKoottB = SETTINGS.filter((x) => x.secret).map((x) => x.name);
-const SECRET = { site: SITE_SECRETS, rest: REST.secrets, api: ofKoottB, jobs: ofKoottB, task: ofKoottB, sender: ['BACK_LOGIN_URL', 'DATABASE_URL', 'OLD_DATABASE_URL'] };
+const SECRET = { site: SITE_SECRETS, rest: REST.secrets, api: ofKoottB, jobs: ofKoottB, task: ofKoottB, sender: ['BACK_LOGIN_URL', 'DATABASE_URL', 'SENDER_LOGIN_URL'] };
 /** The doors of the load balancer: to whom, and at which port. */
 const LISTENS = (s) => PORTS.front[s.namesOn ? 'encrypted' : 'plain'];
 

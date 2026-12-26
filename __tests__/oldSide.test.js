@@ -3,7 +3,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { linesOf, fileOf, readFile, stillOpen, lasting, changed, command, allowed, unusual } = require('../scripts/database-copy/oldSide');
+const { readState, linesOf, fileOf, readFile, stillOpen, lasting, changed, command, allowed, unusual } = require('../scripts/database-copy/oldSide');
 const { run, parseArgs, FILE } = require('../scripts/switch/old-side');
 
 const right = (name, to, word, more = {}) => ({ kind: 'table', name: `public.${name}`, col: null, owner: 'postgres', to, by: 'postgres', right: word, option: false, ...more });
@@ -99,7 +99,7 @@ describe('the file', () => {
 });
 
 /** An old side that answers as told. `asked` gets every statement. */
-const server = ({ closed = true, logins = false, still = [], api = API, writers = [], functions = [], writing = [], tried = {}, blind = [], beside = [], stays = [], owners = [] } = {}, asked = []) => {
+const server = ({ closed = true, logins = false, still = [], api = API, writers = [], functions = [], writing = [], sender = null, tried = {}, blind = [], beside = [], stays = [], owners = [] } = {}, asked = []) => {
   let as = null;
   return { asked, query: async (sql) => {
     asked.push(sql);
@@ -107,6 +107,8 @@ const server = ({ closed = true, logins = false, still = [], api = API, writers 
     if (/as closed/.test(sql)) return rows([{ closed, logins, still, api }]);
     if (/pg_relation_is_updatable/.test(sql)) return rows(beside);
     if (/as how from/.test(sql)) return rows(stays);
+    if (/pg_shdepend/.test(sql.text)) return rows(sender ? [{ login: true, closed: [], ...sender }] : []);
+    if (/usename = 'koott_sender' order by pid/.test(sql)) return rows((sender?.open || []).map((is) => ({ is })));
     if (/backend_start/.test(sql)) return rows(owners);
     if (/has_any_column_privilege/.test(sql)) return rows(writers);
     if (/has_function_privilege/.test(sql)) return rows(functions);
@@ -136,8 +138,33 @@ describe('is it closed?', () => {
     ['a login has an exception', { still: ['made_up_shop'] }, /the login\(s\) made_up_shop may write/],
     ['Storage has an exception and a right in public', { still: ['supabase_storage_admin'], writers: [{ role: 'supabase_storage_admin', n: 1, such: 'x' }] }, /the login\(s\) supabase_storage_admin/],
   ])('no, when %s', async (what, is, says) => { expect((await stillOpen(server(is))).why).toMatch(says); });
-  it('an exception for Storage alone, or for our own two, is none', async () => {
-    expect((await stillOpen(server({ still: ['supabase_storage_admin', 'koott_copy', 'koott_back'] }))).why).toBeNull();
+  it('an exception for Storage alone, or for our own three, is none', async () => {
+    expect((await stillOpen(server({ still: ['supabase_storage_admin', 'koott_copy', 'koott_back', 'koott_sender'] }))).why).toBeNull();
+  });
+  it('the sender\'s login that nobody uses is named as left over, and does not make it open', async () => {
+    const [none, idle, out] = await Promise.all([null, {}, { login: false }].map((sender) => stillOpen(server({ sender }))));
+    expect([none, idle, out].map((i) => [i.why, i.sender])).toEqual([[null, false], [null, true], [null, true]]);
+    expect(none.how).not.toMatch(/koott_sender/);
+    expect(idle.how).toMatch(/LEFT OVER\? .*koott_sender.*senderLogin\.js --away/);
+    expect(out.how).toMatch(/can no longer sign in/);
+  });
+  it('who is signed in with it is printed, and is right only while a way back runs', async () => {
+    const sender = { open: ['session 7 (from 10.0.0.9, program psql, since 10 Jan 19:00 India)'] };
+    const [yes, no, unknown, unasked] = await Promise.all([async () => true, async () => false, async () => null, undefined].map((runs) => stillOpen(server({ sender }), runs)));
+    [yes, no, unknown, unasked].forEach((i) => expect(i.how).toMatch(/session 7 \(from 10\.0\.0\.9, program psql, since.*That is right only while a way back runs/));
+    expect(yes.why).toBeNull();
+    expect(no.why).toMatch(/koott_sender is signed in, and no way back runs/);
+    [unknown, unasked].forEach((i) => expect(i.why).toMatch(/koott_sender is signed in, and whether a way back runs is not known/));
+  });
+  it('a sender\'s login that holds more than it needs is not closed, whoever is signed in', async () => {
+    expect((await stillOpen(server({ sender: { groups: ['service_role'] } }), async () => true)).why).toMatch(/koott_sender holds more than the sender needs: it is a member of service_role/);
+  });
+  it('the closing does not take its rights: they are not read for the lines', async () => {
+    const asked = [];
+    await readState({ query: async (sql) => { asked.push(sql); return { rows: [{}] }; } });
+    const lists = asked.filter((sql) => /aclexplode/.test(sql));
+    expect(lists).toHaveLength(4);
+    lists.forEach((sql) => expect(sql).toMatch(/a\.grantee is distinct from to_regrole\('koott_sender'\)/));
   });
   it('names the sessions of the owner\'s login, and does not call it open for them', async () => {
     const is = await stillOpen(server({ owners: [{ is: 'session 9 (psql, since 10 Jan 19:00 India)' }] }));
@@ -157,7 +184,7 @@ describe('is it closed?', () => {
     const { asked, ...old } = server({ closed: false, writers: [{ role: 'service_role', n: 41, such: 'sessions' }], owners: [{ is: 'session 9' }], writing: [{ is: 'session 12' }] });
     const is = await stillOpen(old);
     expect([is.locks, /service_role has the right/.test(is.why), is.how]).toEqual([[false, false], true, 'Nothing was tried, only read: neither of the two locks is on.']);
-    expect(asked.filter((q) => !/^\s*(select|with)\b/i.test(q))).toEqual([]);
+    expect(asked.filter((q) => !/^\s*(select|with)\b/i.test(q.text || q))).toEqual([]);
     expect(is.why).not.toMatch(/session 12/);
   });
   it('says plainly for whom only the rights were read', async () => {

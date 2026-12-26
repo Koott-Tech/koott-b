@@ -17,6 +17,9 @@
  *   BACK_LOGIN_URL     only for the return feed (back.js): the NEW database with the login koott_back, which
  *                      backRights.js makes. On this Mac as the OLD one's server reaches it; for hosted
  *                      databases the address of DATABASE_URL, because only our own sender uses it there
+ *   SENDER_LOGIN_URL   only for the return feed between hosted databases: the OLD database with the login
+ *                      koott_sender, which senderLogin.js makes and sender.js writes with. Host, port and end as in
+ *                      OLD_DATABASE_URL; behind the session pooler the login is koott_sender.<project>
  *   COPY_LOG           not needed: stuck.js finds out where and why the copy stopped. Where the new
  *                      database's server log can be read, status looks there when it found nothing:
  *                      container:<name>, rds:<instance> (through the aws command, which koott-b's
@@ -45,6 +48,8 @@ const { loadProduction, readColumn } = require('../production-upgrade/structure'
 const NAME = 'koott_copy';
 /** The return feed, new to old (story 2.3, back.js): its publication, slot, subscription and login. */
 const BACK = 'koott_back';
+/** The login on the OLD side with which our own sender writes (senderLogin.js). */
+const SENDER = 'koott_sender';
 const LOGINS = Object.freeze({ COPY_LOGIN_URL: NAME, BACK_LOGIN_URL: BACK });
 const TABLES = Object.freeze(copiedTables().sort());
 /** The columns production has in each copied table: { clients: ['id', …] }. The new system has more. */
@@ -62,30 +67,36 @@ const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 /** A refusal or a known failure: its message may be printed. Every other error is not (safeError). */
 class Say extends Error {}
 
+const STRONG = /^[\x21-\x7e]{16,}$/;
+const WEAK = 'needs a password of 16 or more printable characters without spaces';
 /** Why these settings may not be used, in words; [] when they may. */
 function problems({ env, allowProduction, needs = ['OLD_DATABASE_URL', 'DATABASE_URL'] }) {
   const out = needs.filter((name) => !env[name]).map((name) => `${name} is not set`);
-  for (const name of ['OLD_DATABASE_URL', 'DATABASE_URL', ...Object.keys(LOGINS)].filter((n) => env[n] && (n !== 'BACK_LOGIN_URL' || needs.includes(n)))) {
+  for (const name of ['OLD_DATABASE_URL', 'DATABASE_URL', 'SENDER_LOGIN_URL', ...Object.keys(LOGINS)].filter((n) => env[n] && (!['BACK_LOGIN_URL', 'SENDER_LOGIN_URL'].includes(n) || needs.includes(n)))) {
     // migrate.js words its reasons for DATABASE_URL.
     refusals({ connectionString: env[name], allowProduction, source: { ...env, DATABASE_URL: env[name] } })
       .forEach((reason) => out.push(reason.replace(/\bDATABASE_URL/g, name)));
   }
   if (out.length) return [...new Set(out)];
   const remote = (host) => host.includes('.') && !/^127\./.test(host);
-  for (const name of ['OLD_DATABASE_URL', ...Object.keys(LOGINS)].filter((n) => needs.includes(n) && env[n])) {
+  const toOld = ['OLD_DATABASE_URL', 'SENDER_LOGIN_URL'].filter((n) => needs.includes(n));
+  for (const name of [...toOld, ...Object.keys(LOGINS)].filter((n) => needs.includes(n) && env[n])) {
     if (login(env[name]).port === '6543') out.push(`${name} is a transaction pooler (port 6543), which gives each query another session. Use the ${name in LOGINS ? 'direct address' : 'direct address or the session pooler'}, port 5432`);
   }
-  if (needs.includes('OLD_DATABASE_URL')) {
-    const { host, ssl } = login(env.OLD_DATABASE_URL);
-    if (remote(host) && ['', 'disable'].includes(ssl.sslmode || '')) out.push('OLD_DATABASE_URL is a remote address without TLS. End it in ?sslmode=verify-full&sslrootcert=<file>, as scripts/database-copy/sides.js says');
+  for (const name of toOld) {
+    const { host, ssl } = login(env[name]);
+    if (remote(host) && ['', 'disable'].includes(ssl.sslmode || '')) out.push(`${name} is a remote address without TLS. End it in ?sslmode=verify-full&sslrootcert=<file>, as scripts/database-copy/sides.js says`);
+    if (needs.includes('DATABASE_URL') && describeTarget(env[name]) === describeTarget(env.DATABASE_URL)) out.push(`${name} and DATABASE_URL are the same database`);
   }
-  if (needs.includes('OLD_DATABASE_URL') && needs.includes('DATABASE_URL') && describeTarget(env.OLD_DATABASE_URL) === describeTarget(env.DATABASE_URL)) {
-    out.push('OLD_DATABASE_URL and DATABASE_URL are the same database');
+  if (needs.includes('SENDER_LOGIN_URL')) {
+    const { user, password } = login(env.SENDER_LOGIN_URL);
+    if (user.replace(/\.[^.]+$/, '') !== SENDER) out.push(`SENDER_LOGIN_URL must use the login ${SENDER}, which is only for the sender (behind the pooler ${SENDER}.<project>)`);
+    if (!STRONG.test(password)) out.push(`SENDER_LOGIN_URL ${WEAK}`);
   }
   for (const [name, own] of Object.entries(LOGINS).filter(([n]) => env[n] && needs.includes(n))) {
     const { user, password, host, ssl } = login(env[name]);
     if (user !== own) out.push(`${name} must use the login ${own}, which is only for the copy`);
-    if (!/^[\x21-\x7e]{16,}$/.test(password)) out.push(`${name} needs a password of 16 or more printable characters without spaces`);
+    if (!STRONG.test(password)) out.push(`${name} ${WEAK}`);
     if (/\.pooler\./.test(host)) out.push(`${name} is a pooler. Postgres copies only from the direct address of the database`);
     if (remote(host) && !['require', 'verify-ca', 'verify-full'].includes(ssl.sslmode)) {
       out.push(`${name} is a remote address without TLS. Add ?sslmode=require`);
@@ -189,5 +200,5 @@ const KNOWN = {
 };
 
 module.exports = {
-  NAME, BACK, TABLES, PRODUCTION_COLUMNS, PRODUCTION_TABLES, NOT_COPIED, keyColumn, Say, q, literal, pause, problems, hosted, login, connectionText, oldAsCopy, asText, connect, leave, safeError,
+  NAME, BACK, SENDER, TABLES, PRODUCTION_COLUMNS, PRODUCTION_TABLES, NOT_COPIED, keyColumn, Say, q, literal, pause, problems, hosted, login, connectionText, oldAsCopy, asText, connect, leave, safeError,
 };

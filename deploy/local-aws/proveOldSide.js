@@ -16,6 +16,7 @@ const pairs = require('./copyPair');
 const { docker } = require('./supabaseCopy');
 const { roleToken } = require('./stack');
 const back = require('../../scripts/database-copy/back');
+const senderLogin = require('../../scripts/database-copy/senderLogin');
 const backRights = require('../../scripts/database-copy/backRights');
 const { run: oldSide, FILE } = require('../../scripts/switch/old-side');
 
@@ -44,10 +45,11 @@ async function prove(proof) {
     const { old: root, fresh } = w;
     const [client, therapist] = [(await root.query('select id from public.clients order by id limit 1')).rows[0].id, (await root.query('select id from public.psychologists order by id limit 1')).rows[0].id];
     const word = { api: crypto.randomBytes(18).toString('hex'), jwt: crypto.randomBytes(24).toString('hex'), back: crypto.randomBytes(18).toString('hex') };
-    const env = { ...w.env, LOCAL_SERVICE_HOSTS: `${name}-old-link,${name}-new-link`, BACK_LOGIN_URL: `postgresql://koott_back:${word.back}@${name}-new-link:5432/koott` };
+    const env = { ...w.env, LOCAL_SERVICE_HOSTS: `${name}-old-link,${name}-new-link`, BACK_LOGIN_URL: `postgresql://koott_back:${word.back}@${name}-new-link:5432/koott`, SENDER_LOGIN_URL: w.env.OLD_DATABASE_URL.replace(/\/\/[^@]+@/, `//koott_sender:${word.back}@`) };
     const said = [];
     const command = (run) => async (...argv) => { const lines = []; const code = await run({ argv, env, out: (l) => lines.push(l) }); const text = lines.join('\n'); said.push(text); return { code, text }; };
     const [side, feed, copy] = [command(oldSide), command(back.run), async (...argv) => { const r = await w.copy(argv, env); said.push(r.text); return r; }];
+    const its = command(senderLogin.run);
     const must = async (r) => { const got = await r; if (got.code) throw new Error(got.text); return got; };
     /** As the SQL window sends it: all of it in one go, in a new session of `postgres`. */
     const paste = async (sql, url = env.OLD_DATABASE_URL) => { const c = await w.open(url); try { await c.query(sql); return null; } catch (err) { await c.query('rollback'); return err.message; } finally { await c.end(); } };
@@ -236,13 +238,25 @@ async function prove(proof) {
     const { rows: [{ id: fromNew }] } = await fresh.query(`insert into public.sessions (${Object.keys(b)}) values (${Object.keys(b).map((_, i) => `$${i + 1}`)}) returning id`, Object.values(b));
     await until('the feed', async () => (await feed('status')).code === 0, 90000, 300);
     check((await root.query('select 1 from public.sessions where id = $1', [fromNew])).rowCount === 1 && (await side('look')).code === 0, 'the return feed writes a booking of the new side into the closed old one, which stays closed', said.at(-1));
-    // As sender.js begins its session (backSend.js), with the login `postgres`.
-    const sender = await postgres();
-    await sender.query('set default_transaction_read_only = off; set session_replication_role = replica; set synchronous_commit = on');
-    await sender.query('begin');
-    const sent = await row(sender, '11').then(() => 'written', (err) => err.code);
+    // The sender's own login, made while the database is closed, and its session as sender.js begins it.
+    await must(its());
+    const left = await side('look');
+    check(left.code === 0 && /LEFT OVER\? .*koott_sender/.test(left.text) && /^CLOSED: .*Only this login, koott_sender and Supabase/m.test(left.text), 'koott_sender without a sender is named as left over, and the database counts as closed', left.text);
+    const sender = await w.open(env.SENDER_LOGIN_URL);
+    await require('../../scripts/database-copy/backSend').ready(sender);
+    await sender.query("set application_name = 'made-up-shop'; begin");
+    const sent = await row(sender, '11').then(() => 'written', (err) => err.code || err.message);
+    const busy = await side('look');
+    show('look, while somebody is signed in as koott_sender and a way back runs:', busy.text);
+    check(sent === 'written' && busy.code === 0 && /Signed in as koott_sender, and may write: session \d+ \(from \S+, program made-up-shop, since .* India\)\. That is right only while a way back runs/.test(busy.text) && !/LEFT OVER/.test(busy.text), 'its session writes in the closed database; look names it, and that a way back runs', [sent, busy.text]);
+    const address = env.DATABASE_URL;
+    delete env.DATABASE_URL;
+    const blind = await side('look');
+    env.DATABASE_URL = address;
+    check(blind.code === 1 && /whether a way back runs is not known/.test(blind.text) && !/^CLOSED/m.test(blind.text), 'without the new database look does not know whether a way back runs, and does not say closed', blind.text);
     await sender.query('rollback');
-    check(sent === 'written', 'and so does a session as our own sender begins it, as `postgres`', sent);
+    await sender.end();
+    await must(its('--away'));
 
     // ── The return ────────────────────────────────────────────────────────────────────────────
     await must(copy('close'));
@@ -278,10 +292,22 @@ async function prove(proof) {
     const { wholeOf } = require('../../scripts/database-copy/look');
     const rows = await wholeOf(root);
     const keep2 = `--keep=${path.join(folder, 'files')}`;
+    await must(its()); // this time the sender's login is there before the closing
     check((await side('lines', keep2, '--files-go-on')).code === 0, 'lines --files-go-on', said.at(-1).slice(-500));
     const close2 = await block('close', keep2);
     show('its lines about the first lock:', close2.split('\n').filter((l) => /read_only/.test(l)).join('\n'));
     check(await paste(close2) === null, 'pasted');
+    const goesOn = await w.open(env.SENDER_LOGIN_URL);
+    await goesOn.query('set default_transaction_read_only = off; begin');
+    const wroteOn = await row(goesOn, '17').then(() => 'written', (err) => err.code || err.message);
+    const stranger = await side('look');
+    show('look, while somebody is signed in as koott_sender and no way back runs:', stranger.text);
+    check(stranger.code === 1 && /koott_sender is signed in, and no way back runs/.test(stranger.text) && !/^CLOSED/m.test(stranger.text), 'somebody signed in as koott_sender when no way back runs: not closed', stranger.text);
+    await goesOn.query('rollback');
+    await goesOn.end();
+    const saved2 = fs.readFileSync(path.join(keep2.slice('--keep='.length), FILE), 'utf8');
+    check(wroteOn === 'written' && (await side('look')).code === 0 && !/koott_sender/.test(saved2), 'the closing leaves the sender\'s login its rights, and the saved state does not know it', [wroteOn, said.at(-1)]);
+    await must(its('--away'));
     docker(['restart', '-t', '5', `${name}-rest`, `${name}-storage`]);
     await until('PostgREST', async () => (await api('sessions?limit=1')).status === 200, 60000);
     await until('Storage', async () => (await files('status', 'GET')).status === 200, 120000);

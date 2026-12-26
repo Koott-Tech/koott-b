@@ -66,8 +66,8 @@ const TASKS = {
 const SENDER = {
   service: true, most: 1, stop: 30, size: { cpu: 256, memory: 512 },
   command: (environment) => ['node', 'scripts/database-copy/sender.js', ...(environment === 'production' ? ['--allow-production'] : [])],
-  /** Its secrets, and the place each stands in. No more: it needs nothing else of the API or of a one-off task. */
-  secrets: { DATABASE_URL: 'api', OLD_DATABASE_URL: 'task', BACK_LOGIN_URL: 'task' },
+  /** Its secrets, and the place each stands in. No more: not the address of the login that owns the old tables either. */
+  secrets: { DATABASE_URL: 'api', SENDER_LOGIN_URL: 'task', BACK_LOGIN_URL: 'task' },
 };
 /** What runs with these settings. */
 const tasksOf = (settings) => ({ ...TASKS, ...(settings.returnFeed && { sender: { ...SENDER, command: SENDER.command(settings.environment) } }) });

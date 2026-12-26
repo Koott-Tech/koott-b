@@ -11,8 +11,10 @@
  *   node deploy/local-aws/proveSend.js away       the old side refuses, is slow, read-only, off, or another; the new
  *                                                 one restarts
  *   node deploy/local-aws/proveSend.js day        a day of standstill in miniature: disk, memory, speed
- *   node deploy/local-aws/proveSend.js supabase   the old side is Supabase's own server, with its login `postgres`, and
- *                                                 with a login of the sender's own
+ *   node deploy/local-aws/proveSend.js supabase   the old side is Supabase's own server, with its login `postgres`;
+ *                                                 the cases of `login` there too
+ *   node deploy/local-aws/proveSend.js login      the sender's own login: made, looked at before anything begins, given an
+ *                                                 old session by a pooler at the start and in the middle, taken away
  *   node deploy/local-aws/proveSend.js hangs      a connection that stands and brings nothing: named, survived, and TERM
  *                                                 ends the sender all the same; two looks of a person do not end it
  *   node deploy/local-aws/proveSend.js locked     somebody holds a row of the old side for four minutes: no sign of life
@@ -24,6 +26,7 @@
  * each change that was completed, in its order. That is compared with what was written on the new side, so a change
  * that came twice shows even when the row is right. Everything is removed at the end. Exit 0 when all pass.
  */
+const { spawnSync } = require('child_process');
 const crypto = require('crypto');
 const net = require('net');
 const { Client } = require('pg');
@@ -34,6 +37,7 @@ const { startSender, killAll } = require('./aSender');
 const keeping = require('./keepingPooler');
 const back = require('../../scripts/database-copy/back');
 const backRights = require('../../scripts/database-copy/backRights');
+const senderLogin = require('../../scripts/database-copy/senderLogin');
 const way = require('../../scripts/database-copy/backSend');
 const { TABLES } = require('../../scripts/database-copy/sides');
 
@@ -50,14 +54,19 @@ const show = (title, text) => console.log(`     ${title}\n${text.split('\n').map
 const uuid = () => crypto.randomUUID();
 const proof = require('./ownRun').ownRun(`koott-send-${PART}`, { ports: { old: 55511, fresh: 55512 } });
 
-/** The two servers as they are at the switch: copied, stopped, compared, the old side closed, the point marked. */
+/** The old side's address with the sender's own login. */
+/** Every sign that means something in SQL, in a shell or in an address. */
+const ODD = 'Aa1\'"\\%$@:/?#&;--{}[]<>|~!^*()+=';
+const loginUrl = (address) => { const u = new URL(address); [u.username, u.password] = ['koott_sender', encodeURIComponent(ODD + crypto.randomBytes(9).toString('hex'))]; return u.toString(); };
+/** The two servers as they are at the switch: copied, stopped, compared, the old side closed, the sender's login made. */
 async function world({ oldImage = 'plain', transport = way } = {}) {
   const w = await pairs.start({ name: proof.name, ports: proof.ports, oldImage });
   const word = crypto.randomBytes(18).toString('hex');
-  const env = { ...w.env, LOCAL_SERVICE_HOSTS: `${w.name}-old-link,${w.name}-new-link`, BACK_LOGIN_URL: `postgresql://koott_back:${word}@${w.name}-new-link:5432/koott` };
+  const env = { ...w.env, LOCAL_SERVICE_HOSTS: `${w.name}-old-link,${w.name}-new-link`, BACK_LOGIN_URL: `postgresql://koott_back:${word}@${w.name}-new-link:5432/koott`, SENDER_LOGIN_URL: loginUrl(w.env.OLD_DATABASE_URL) };
   const said = [];
   const senders = [];
   const run = async (...argv) => { const lines = []; const code = await back.run({ argv, env, out: (l) => lines.push(l), way: transport }); const text = lines.join('\n'); said.push(text); return { code, text }; };
+  const giveLogin = async (...argv) => { const lines = []; const code = await senderLogin.run({ argv, env, out: (l) => lines.push(l) }); const text = lines.join('\n'); said.push(text); return { code, text }; };
   const must = async (...argv) => { const r = await run(...argv); if (r.code) throw new Error(`back ${argv.join(' ')}: ${r.text}`); return r; };
   const forward = async (...argv) => { const r = await w.copy(argv, env); if (r.code) throw new Error(`copy ${argv.join(' ')}: ${r.text}`); return r; };
   await w.old.query("update public.sessions set status = 'cancelled' where id = $1", [require('./productionRows').id('sessions', 7)]);
@@ -67,12 +76,17 @@ async function world({ oldImage = 'plain', transport = way } = {}) {
   await forward('stop');
   await forward('compare');
   const oldDb = new URL(env.OLD_DATABASE_URL).pathname.slice(1);
+  // Closed as on the night (story 2.3): new sessions only read, and the API's roles have no right to write.
+  await w.old.query(`do $$ declare r text; begin for r in select rolname from pg_roles where rolname in ('anon', 'authenticated', 'service_role') loop
+    execute format('revoke insert, update, delete, truncate on all tables in schema public from %I', r); end loop; end $$`);
   await w.old.query(`alter database ${oldDb} set default_transaction_read_only = on`);
   await w.fresh.query('alter role koott_admin replication');
   await backRights.run({ argv: [], env: { ...env, ADMIN_DATABASE_URL: w.admin }, out: (l) => said.push(l) });
-  if (oldImage === 'plain') await w.old.query('grant set on parameter session_replication_role to postgres_like, koott_copy'); // as Supabase's `postgres` may
+  if (oldImage === 'plain') await w.old.query('grant set on parameter session_replication_role to postgres_like'); // as Supabase's `postgres` may
+  const login = await giveLogin();
+  if (login.code) throw new Error(login.text);
   const x = {
-    w, env, said, senders, run, must, word,
+    w, env, said, senders, run, must, word, giveLogin, sure: async (r) => { const got = await r; if (got.code) throw new Error(got.text); },
     sender: (o = {}) => { const s = startSender({ env, ...o }); senders.push(s); return s; },
     /** Starts one and waits until the feed is started. */
     begin: async (o) => { const s = x.sender(o); show('back.js start:', (await must('start')).text); return s; },
@@ -92,7 +106,7 @@ async function world({ oldImage = 'plain', transport = way } = {}) {
 
 // ── What was given to the old side, change by change ─────────────────────────────────────────
 async function ledger(x) {
-  await x.old.query(`create schema proof; create table proof.given (n bigserial primary key, xid text not null default pg_current_xact_id()::text, t text, op text, id text, v text);
+  await x.old.query(`create schema proof; create table proof.given (n bigserial primary key, pid int not null default pg_backend_pid(), xid text not null default pg_current_xact_id()::text, t text, op text, id text, v text);
     create function proof.note() returns trigger language plpgsql security definer as $f$ begin
       insert into proof.given (t, op, id, v) values (tg_table_name, tg_op, coalesce(to_jsonb(new), to_jsonb(old)) ->> 'id', case when tg_op = 'DELETE' then null else to_jsonb(new) ->> 'price' end); return null; end $f$;
     create trigger proof_note after insert or update or delete on public.sessions for each row execute function proof.note();
@@ -148,6 +162,170 @@ async function line(port) {
 }
 const seconds = (since) => Math.round((Date.now() - since) / 1000);
 
+/**
+ * The sender's own login, on either kind of old side. A sender runs when this begins; afterwards one runs too. `some`
+ * writes that many transactions on the new side.
+ */
+/** What the login may not do, tried with it; and what the command does when it is cut off, or given a wrong address. */
+async function mayNot(x, chief) {
+  await x.old.query("alter system set log_statement = 'all'");
+  await x.old.query('select pg_reload_conf()');
+  await sleep(500);
+  check((await x.giveLogin()).code === 0, 'made while the server writes every statement into its log');
+  await x.old.query('alter system reset log_statement');
+  await x.old.query('select pg_reload_conf()');
+  const box = `${x.w.name}-old`;
+  const log = ['logs', 'exec'].map((how) => { const r = spawnSync('docker', how === 'logs' ? ['logs', box] : ['exec', box, 'sh', '-c', 'cat /var/log/postgresql/* 2>/dev/null'], { encoding: 'utf8', maxBuffer: 1 << 28 }); return r.stdout + r.stderr; }).join('');
+  check(/create role koott_sender/.test(log) && !log.includes(ODD.slice(3)) && !log.includes(decodeURIComponent(new URL(x.env.SENDER_LOGIN_URL).password).slice(-18)), 'the log has the statement, and not the password');
+  const me = await x.w.open(x.env.SENDER_LOGIN_URL);
+  await me.query('set default_transaction_read_only = off');
+  await chief.query('create table public.made_up_later (a int)');
+  const { rows: [{ pid }] } = await chief.query('select pg_backend_pid() as pid');
+  const passed = [];
+  for (const sql of ['set session_replication_role = origin', 'reset session_replication_role', 'alter role koott_sender reset session_replication_role', 'alter role koott_sender connection limit 50',
+    `set role ${new URL(x.env.OLD_DATABASE_URL).username}`, 'create table public.made_up (a int)', 'create schema made_up', 'truncate public.clients', 'drop table public.clients', 'alter table public.clients disable trigger all',
+    'select 1 from public.made_up_later', `select pg_terminate_backend(${pid})`, "select pg_read_file('/etc/passwd')", "copy (select 1) to program 'id'", 'select 1 from pg_shadow', "select 1 from pg_logical_slot_peek_changes('koott_copy', null, 1)"]) {
+    const code = await me.query(sql).then(() => 'done', (err) => err.code);
+    if (code !== '42501') passed.push([sql, code]);
+  }
+  check(!passed.length, 'of sixteen things the sender does not need, Postgres refuses each', passed);
+  await me.end();
+  await chief.query('drop table public.made_up_later');
+  await chief.query('alter role koott_sender nobypassrls');
+  check((await x.giveLogin()).code === 0 && !(await senderLogin.wrongWith(chief)).length, 'run again it mends a login that lacks something');
+  await x.sure(x.giveLogin('--away', '--also-open'));
+  // Cut off at each of its statements: none of it, or a login that is right.
+  const half = [];
+  let whole = 0;
+  for (let n = 2; n < 14; n += 1) {
+    let i = 0;
+    const Cut = class extends Client { query(...a) { i += 1; if (i === n) this.connection.stream.destroy(); return super.query(...a); } };
+    const code = await senderLogin.run({ argv: [], env: x.env, out: () => {}, Client: Cut });
+    const is = await senderLogin.holds(chief);
+    if (is && (is.lacks.length || is.more.length)) half.push([n, is]);
+    if (is) whole += 1;
+    if (!is && code === 0) half.push([n, 'said done']);
+    if (is) await x.sure(x.giveLogin('--away', '--also-open'));
+  }
+  check(!half.length && whole > 0 && whole < 12, 'cut off at each statement: there is none, or the right one', [half, whole]);
+  const right = x.env.SENDER_LOGIN_URL;
+  const other = new URL(right);
+  [other.host, other.pathname] = [new URL(x.env.DATABASE_URL).host, new URL(x.env.DATABASE_URL).pathname];
+  x.env.SENDER_LOGIN_URL = other.toString();
+  const no = await x.giveLogin();
+  x.env.SENDER_LOGIN_URL = right;
+  check(no.code === 1 && /cannot be used yet/.test(no.text), 'the address of another database: it says that the login cannot be used', no.text);
+  x.env.KOOTT_ENV = 'production';
+  const live = await x.giveLogin();
+  x.env.KOOTT_ENV = 'local';
+  check(live.code === 2 && /--allow-production/.test(live.text), 'production without the flag is refused', live.text);
+  await x.sure(x.giveLogin('--away', '--also-open'));
+  check(!(await senderLogin.holds(chief)), 'nothing of it is left');
+}
+
+async function ownLogin(x, some) {
+  const chief = await x.w.open(x.env.OLD_DATABASE_URL);
+  await chief.query('set default_transaction_read_only = off');
+  const { rows: [is] } = await x.old.query("select rolsuper or rolcreatedb or rolcreaterole or rolreplication as more, rolconnlimit as most, rolbypassrls as sees, has_schema_privilege(oid, 'public', 'create') as makes, (select count(*)::int from pg_class c where relkind in ('r', 'p') and relnamespace = 'public'::regnamespace and has_table_privilege(r.oid, c.oid, 'TRUNCATE, REFERENCES, TRIGGER')) as wide from pg_roles r where rolname = 'koott_sender'");
+  check(!is.more && !is.makes && !is.wide && is.sees && is.most === 5, 'koott_sender may make and drop nothing, and has 5 connections', is);
+  // A login of that name that holds more is refused by name, by the command and by back.js start.
+  await x.old.query('create role made_up_group; create role made_up_shop login');
+  for (const [give, take, says] of [
+    ['alter role koott_sender createrole', 'alter role koott_sender nocreaterole', 'it has the attribute createrole'],
+    ['grant made_up_group to koott_sender', 'revoke made_up_group from koott_sender', 'it is a member of made_up_group'],
+    ['grant koott_sender to made_up_shop', 'revoke koott_sender from made_up_shop', 'made_up_shop is a member of it'],
+    ['grant select on proof.given to koott_sender', 'revoke select on proof.given from koott_sender', 'it has a right on table proof.given'],
+    ['grant update (price) on public.sessions to koott_sender', 'revoke update (price) on public.sessions from koott_sender', 'it has a right on column price of table'],
+    ['grant truncate on public.clients to koott_sender', 'revoke truncate on public.clients from koott_sender', 'it has the right truncate on clients'],
+    ['grant select on public.clients to koott_sender with grant option', 'revoke grant option for select on public.clients from koott_sender', 'it has the right select, and may give it on, on clients'],
+    ['grant create on schema public to koott_sender', 'revoke create on schema public from koott_sender', 'it has the right create on schema public'],
+    ['alter role koott_sender set default_transaction_read_only = off', 'alter role koott_sender reset default_transaction_read_only', 'it has the setting default_transaction_read_only=off'],
+  ]) {
+    await x.old.query(give);
+    const [no, why] = [await x.giveLogin(), await senderLogin.wrongWith(chief)];
+    check(no.code === 1 && /Nothing was changed: /.test(no.text) && no.text.includes(says) && why.length === 1 && why[0].includes(says), `refused by name: ${says}`, [no.text, why]);
+    await x.old.query(take);
+  }
+  await x.old.query('drop role made_up_group; drop role made_up_shop');
+  check(!(await senderLogin.wrongWith(chief)).length, 'and without them it is the login that is wanted', await senderLogin.wrongWith(chief));
+
+  // Every one that runs: with two, the other could carry what the next one is looked at for.
+  for (const s of x.senders.filter((one) => !one.over)) { s.kill('SIGTERM'); await s.exited; }
+
+  // Through a pooler that still keeps sessions from before the login got its setting.
+  const pooler = await keeping.start({ port: proof.ports.old });
+  const through = pooler.url(x.env.SENDER_LOGIN_URL);
+  await chief.query('alter role koott_sender reset session_replication_role');
+  const early = [];
+  for (let i = 0; i < 2; i += 1) {
+    const c = new Client({ connectionString: through });
+    c.on('error', () => {});
+    await c.connect();
+    early.push({ c, pid: (await c.query('select pg_backend_pid() as pid')).rows[0].pid });
+  }
+  const again = await x.giveLogin();
+  check(again.code === 0, 'made again for a login that is there: it gets the setting back', again.text);
+  const ended = async (pid) => !(await x.old.query('select 1 from pg_stat_activity where pid = $1', [pid])).rowCount;
+  await early[0].c.end();
+  await sleep(300);
+  const lone = startSender({ env: { ...x.env, SENDER_LOGIN_URL: through } });
+  x.senders.push(lone);
+  const second = uuid();
+  await x.fresh.query("insert into public.users (id, email, role) values ($1, 'held2@example.invalid', 'hr')", [second]);
+  await more(x.fresh, 'clients', 700051, 700051, SMALL, { user_id: `'${second}'::uuid` });
+  await some(10);
+  await x.arrived();
+  check((await x.old.query('select 1 from public.clients where user_id = $1', [second])).rowCount === 1 && !lone.over, 'links are off for it', lone.lines);
+  check(pooler.handedOn === 1 && await ended(early[0].pid) && lone.lines.some((l) => /began before the login got its setting.*Nothing is written in it.*senderLogin\.js/.test(l)), 'given an old session by the pooler it said why, ended it, took a new one and went on by itself', [pooler.handedOn, lone.lines]);
+
+  // Its connection is lost in the middle of a transaction, and the pooler hands it the other old session.
+  await early[1].c.end();
+  await sleep(300);
+  const holds = await x.w.open(x.w.superuser.old);
+  await holds.query('set default_transaction_read_only = off; begin; lock table public.payments in share mode');
+  const work10 = some(10);
+  const { rows: [{ pid }] } = await until('it to wait in the middle', async () => { const r = await x.old.query("select pid from pg_stat_activity where usename = 'koott_sender' and wait_event_type = 'Lock'"); return r.rowCount && r; }, 30000);
+  await x.old.query('select pg_terminate_backend($1)', [pid]);
+  await holds.query('rollback');
+  await work10;
+  await x.arrived();
+  check(pooler.handedOn === 2 && await ended(early[1].pid) && !lone.over, 'the same after a connection that was lost in the middle of a transaction', [pooler.handedOn, lone.lines]);
+  check(!(await x.old.query('select 1 from proof.given where pid = any($1)', [early.map((e) => e.pid)])).rowCount, 'and no change was written in either of the old sessions');
+  await eachOnce(x, 'through the pooler, with two old sessions and a lost connection');
+  await equal(x, 'with that login');
+
+  const busy = await x.giveLogin('--away');
+  check(busy.code === 1 && /koott_sender is signed in/.test(busy.text), 'the login is not taken away by itself while it is signed in', busy.text);
+  // It made something of its own, and a session of it is open: end shuts it out all the same, says so, and frees the new side.
+  const stays = await x.w.open(x.env.SENDER_LOGIN_URL);
+  for (const sql of ['set default_transaction_read_only = off', 'select lo_create(0)', 'create temp table made_up (a int)']) await stays.query(sql);
+  const end = await x.run('end', '--leave');
+  show('back.js end, when the login owns something:', end.text);
+  check(end.code === 1 && /can no longer sign in or write; it stands there because it owns large object \d+\. Look whether/.test(end.text) && !/the old side has nothing of the feed/.test(end.text), 'back.js end says in plain words what is left', end.text);
+  check(!(await x.top.query("select 1 from pg_replication_slots where slot_name = 'koott_back'")).rowCount && /NO FEED/.test((await x.run('status')).text), 'and the feed is gone from the new side all the same');
+  const wrote = await stays.query("update public.sessions set notes = 'x' where false").then(() => 'written', () => 'no');
+  const enters = await x.w.open(x.env.SENDER_LOGIN_URL).then(() => 'in', () => 'no');
+  check(wrote === 'no' && enters === 'no' && !(await x.old.query("select 1 from pg_stat_activity where usename = 'koott_sender'")).rowCount, 'its open session was ended, and it does not come in again', [wrote, enters]);
+  const again2 = await x.giveLogin('--away');
+  check(again2.code === 1 && /NOT GONE: the login koott_sender can no longer/.test(again2.text), '--away says the same', again2.text);
+  await chief.query(/grant koott_sender to current_user .*$/m.exec(end.text)[0]);
+  check(!(await x.old.query("select 1 from pg_roles where rolname = 'koott_sender'")).rowCount && (await x.run('end', '--leave')).code === 0, 'the lines it prints finish it, by the login of OLD_DATABASE_URL, and end is then done');
+  await x.giveLogin();
+  check((await x.giveLogin('--away')).code === 0, 'a login without anything of its own just goes');
+  check((await x.giveLogin('--away')).code === 0, 'and away again finds none');
+  // Somebody let it give a right on, and it did: it is shut out and goes all the same, and what it gave goes too.
+  await x.giveLogin();
+  await chief.query('grant select on public.clients to koott_sender with grant option');
+  const gives = await x.w.open(x.env.SENDER_LOGIN_URL);
+  for (const sql of ['set default_transaction_read_only = off', 'grant select on public.clients to public']) await gives.query(sql);
+  await gives.end().catch(() => {});
+  const gave = await x.giveLogin('--away', '--also-open');
+  const { rows: [{ stands }] } = await chief.query("select exists (select 1 from pg_roles where rolname = 'koott_sender') or exists (select 1 from pg_class c, aclexplode(c.relacl) a where c.oid = 'public.clients'::regclass and a.grantee = 0) as stands");
+  check(gave.code === 0 && !stands, 'a login that gave a right on to others goes too, and that right with it', [gave.text, stands]);
+  await mayNot(x, chief);
+  pooler.close();
+}
+
 const PARTS = {
   // ── The same as Postgres's own copy ────────────────────────────────────────────────────────
   async same() {
@@ -164,7 +342,7 @@ const PARTS = {
       await x.connect();
       await x.top.query('create publication proof_all for all tables');
       await x.top.query("select pg_create_logical_replication_slot('proof_all', 'pgoutput')");
-      const env2 = { ...env, OLD_DATABASE_URL: env.OLD_DATABASE_URL.replace(/\/old$/, '/old2') };
+      const env2 = { ...env, ...Object.fromEntries(['OLD_DATABASE_URL', 'SENDER_LOGIN_URL'].map((k) => [k, env[k].replace(/\/old$/, '/old2')])) };
       const second = await w.open(env2.OLD_DATABASE_URL);
       const owner = await w.open(env.DATABASE_URL);
       await way.begin({ old: second, fresh: owner });
@@ -528,7 +706,7 @@ const PARTS = {
       await ledger(x);
       await x.must('mark');
       const [o, f] = [await line(proof.ports.old), await line(proof.ports.fresh)];
-      const env = { ...x.env, OLD_DATABASE_URL: o.url(x.env.OLD_DATABASE_URL), DATABASE_URL: f.url(x.env.DATABASE_URL) };
+      const env = { ...x.env, SENDER_LOGIN_URL: o.url(x.env.SENDER_LOGIN_URL), DATABASE_URL: f.url(x.env.DATABASE_URL) };
       const go = (more_ = {}) => { const s = startSender({ env, ...more_ }); x.senders.push(s); return s; };
       let n = 700001;
       const some = async (count) => { for (const end = n + count; n < end; n += 1) await work(x, n); };
@@ -717,6 +895,48 @@ const PARTS = {
     } finally { await x.close(); }
   },
 
+  // ── The sender's own login ─────────────────────────────────────────────────────────────────
+  async login() {
+    const x = await world();
+    try {
+      await ledger(x);
+      await x.must('mark');
+      const chief = await x.w.open(x.env.OLD_DATABASE_URL);
+      await chief.query('set default_transaction_read_only = off');
+      const none = async () => !(await x.fresh.query("select 1 from pg_class where relname = 'back_sender'")).rowCount;
+      const refused = async (what, sql, pattern, mend) => {
+        await chief.query(sql);
+        const r = await x.run('start');
+        check(r.code === 1 && pattern.test(r.text) && /Nothing was started\. First: node scripts\/database-copy\/senderLogin\.js/.test(r.text) && await none(), `start is refused before anything is made: ${what}`, r.text);
+        if (mend) await chief.query(mend);
+      };
+      await refused('without the setting', 'alter role koott_sender reset session_replication_role', /does not have the setting that keeps links and triggers off/);
+      show('back.js start on a login without the setting:', x.said.at(-1));
+      check((await x.giveLogin()).code === 0, 'senderLogin.js puts that right');
+      await refused('row security holds for it', 'alter role koott_sender nobypassrls', /row security holds/, 'alter role koott_sender bypassrls');
+      await refused('a right on one table is missing', 'revoke insert on public.payments from koott_sender', /may not read and write in payments/, 'grant insert on public.payments to koott_sender');
+      check((await x.giveLogin('--away')).code === 0, 'taken away while nobody is signed in with it');
+      await refused('there is none', 'select 1', /there is no login koott_sender/);
+      // Made on another day by a login that may not give the setting: nothing half made.
+      await x.old.query('revoke set on parameter session_replication_role from postgres_like');
+      const not = await x.giveLogin();
+      check(not.code === 1 && /Nothing was changed.*42501/.test(not.text) && !(await x.old.query("select 1 from pg_roles where rolname = 'koott_sender'")).rowCount, 'a login that may not give the setting makes nothing', not.text);
+      await x.old.query('grant set on parameter session_replication_role to postgres_like');
+      show('senderLogin.js:', (await x.giveLogin()).text);
+      const pooled = await x.w.open(x.env.SENDER_LOGIN_URL);
+      check((await pooled.query("select pg_get_userbyid(oid) from pg_roles where rolname = current_user")).rowCount === 1, 'its password lets it in');
+      await pooled.end();
+      await x.begin();
+      let n = 700001;
+      const some = async (count) => { for (const end = n + count; n < end; n += 1) await work(x, n); };
+      await some(5);
+      await x.arrived();
+      await ownLogin(x, some);
+      const words = new URL(x.env.SENDER_LOGIN_URL).password;
+      check(![...x.said, ...x.senders.flatMap((s) => s.lines)].join('\n').includes(words) && !x.w.oldLog().includes(words), 'its password was never printed, and is not in the old server\'s log');
+    } finally { await x.close(); }
+  },
+
   // ── Supabase's own server ──────────────────────────────────────────────────────────────────
   async supabase() {
     const x = await world({ oldImage: 'supabase' });
@@ -750,39 +970,9 @@ const PARTS = {
       await equal(x, 'at the end');
       check(s.over.signal === 'SIGKILL', 'the first was killed');
 
-      // A login of the sender's own, made by `postgres` (tryRights.js, 2b): it may not set it, and comes with it.
-      x.senders.at(-1).kill('SIGTERM');
-      await x.senders.at(-1).exited;
-      const own = crypto.randomBytes(18).toString('hex');
-      const chief = await x.w.open(x.env.OLD_DATABASE_URL);
-      await chief.query('set default_transaction_read_only = off');
-      await chief.query(`create role koott_sender login bypassrls password '${own}';
-        grant usage on schema public to koott_sender; grant select, insert, update, delete on all tables in schema public to koott_sender`);
-      const u = new URL(x.env.OLD_DATABASE_URL);
-      [u.username, u.password] = ['koott_sender', own];
-      // Through a pooler that still keeps a session from before the login got its setting.
-      const pooler = await keeping.start({ port: proof.ports.old });
-      u.port = pooler.port;
-      const early = new Client({ connectionString: u.toString() });
-      await early.connect();
-      await early.query('select 1');
-      await early.end();
-      await sleep(300);
-      await chief.query("alter role koott_sender set session_replication_role = 'replica'");
-      const lone = startSender({ env: { ...x.env, OLD_DATABASE_URL: u.toString() } });
-      x.senders.push(lone);
-      const second = uuid();
-      await x.fresh.query("insert into public.users (id, email, role) values ($1, 'held2@example.invalid', 'hr')", [second]);
-      await more(x.fresh, 'clients', 700051, 700051, SMALL, { user_id: `'${second}'::uuid` });
-      await some(10);
-      await x.arrived();
-      await eachOnce(x, 'with a login of the sender\'s own instead of `postgres`');
-      check((await x.old.query('select 1 from public.clients where user_id = $1', [second])).rowCount === 1 && !lone.over, 'links are off for it too', lone.lines);
-      check(pooler.handedOn > 0 && lone.lines.some((l) => /may not switch off links and triggers, so nothing is written/.test(l)), 'given an old session by the pooler it wrote nothing in it, ended it and took a new one', [pooler.handedOn, lone.lines]);
-      await equal(x, 'with that login');
+      await ownLogin(x, some);
       // The first copy goes on before the opening: what the feed brought does not come back.
       const one = idOf('sessions', 700001);
-      await x.must('end', '--leave');
       await x.fresh.query('update public.sessions set price = 5.5 where id = $1', [one]);
       const resumed = await x.w.copy(['resume'], x.env);
       check(resumed.code === 0, 'the first copy resumes', resumed.text);

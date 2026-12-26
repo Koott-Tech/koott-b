@@ -18,10 +18,11 @@
  * Whether it really runs, Postgres itself knows: it lets one program at a time read the slot, and lets go of one that
  * does not answer for a minute. Between two tries nobody reads it; then heard_at tells.
  */
-const { BACK, Say, q, pause, safeError } = require('./sides');
+const { BACK, SENDER, Say, q, pause, safeError } = require('./sides');
 const { lsnNumber } = require('./changes');
 const { inOne } = require('./writes');
 const { note } = require('./notes');
+const { wrongWith, takeAway, MAKE } = require('./senderLogin');
 
 const TABLE = 'production_upgrade.back_sender';
 const START = 'node scripts/database-copy/sender.js';
@@ -34,17 +35,15 @@ const IDLE = 12 * 64 * 1024 * 1024;
 const OLD_IS = `select system_identifier || '/' || (select oid from pg_database where datname = current_database()) || '/' || left(pg_walfile_name(pg_current_wal_lsn()), 8) as is from pg_control_system()`;
 /**
  * How the sender's session on the old side is. No link and no trigger is set off there, as when Postgres's own copy
- * writes. A login of the sender's own may come with that and not be allowed to set it (tryRights.js, 2b). Supabase lets
- * `postgres` set it by this statement, and refuses set_config().
+ * writes. Its login comes with that (senderLogin.js) and may not set it. So each session is asked before its first row:
+ * one that began before the login got the setting, and that a pooler kept, has not got it.
  */
 const SESSION = `set default_transaction_read_only = off; set synchronous_commit = on;
   set lock_timeout = '60s'; set statement_timeout = '5min'`;
 async function ready(old) {
   await old.query(SESSION);
-  const off = async () => (await old.query("select current_setting('session_replication_role') as is")).rows[0]?.is === 'replica';
-  if (await off()) return;
-  await old.query('set session_replication_role = replica');
-  if (!(await off())) throw new Say('links and triggers of the old side could not be switched off for the sender\'s session, so nothing is written');
+  const { rows } = await old.query("select current_setting('session_replication_role') as is");
+  if (rows[0]?.is !== 'replica') throw new Say(`The old side: this session of ${SENDER} has links and triggers on. It began before the login got its setting, or the login has not got it. Nothing is written in it; the next try has a new one. If this goes on: ${MAKE}`);
 }
 
 /** The row, or null when there is no feed. */
@@ -76,10 +75,8 @@ async function state({ fresh }) {
 
 /** The old side as the sender needs it, tried before anything is made: { is }. */
 async function fits(old) {
-  try { await ready(old); } catch (err) {
-    if (err.code !== '42501') throw err;
-    throw new Say('this login of the old database may not switch off links and triggers for its own session (session_replication_role). With them on, a row could be refused because it points at an account that is held back, or be changed on arrival. Use the login `postgres` of Supabase, or let its admin run once: grant set on parameter session_replication_role to <the login>');
-  } finally { await old.query('set session_replication_role = origin').catch(() => {}); }
+  const missing = await wrongWith(old);
+  if (missing.length) throw new Say(`the sender cannot write on the old side: ${missing.join('; ')}. Nothing was started. First: ${MAKE}`);
   try {
     const { rows: [is] } = await old.query(OLD_IS);
     await old.query(`select pg_logical_emit_message(false, '${BACK}', '', true)`);
@@ -116,9 +113,12 @@ async function pass({ fresh }, lsn) {
   lsnNumber(lsn);
   await fresh.query(`update ${TABLE} set pass = $1`, [lsn]);
 }
+/** Also the sender's login on the old side, when that can be reached. Before the row: else a second try would not come here. */
 async function remove(ctx) {
-  if (!(await read(ctx.fresh))) return false;
-  await hold(ctx);
+  const there = await read(ctx.fresh);
+  if (there) await hold(ctx);
+  if (ctx.old) ctx.stays = (await takeAway(ctx.old)).stays; // back.js end says it, and still frees the new side
+  if (!there) return false;
   await ctx.fresh.query(`drop table ${TABLE}`);
   return true;
 }

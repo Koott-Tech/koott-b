@@ -9,7 +9,8 @@
  * It ends with 0 when back.js end took the feed away or when it is told to end (TERM); 1 when a person must look: it
  * cannot know what the old side has, or another one sends already; 2 when its settings are wrong. Every other trouble
  * is tried again every 5 seconds, and back.js status says what it is. It may be started again at any time.
- * Settings: OLD_DATABASE_URL, DATABASE_URL, BACK_LOGIN_URL, as for back.js (sides.js). For databases on this Mac it
+ * Settings: DATABASE_URL, BACK_LOGIN_URL, and SENDER_LOGIN_URL, the old side with the sender's own login (sides.js,
+ * senderLogin.js). It never has the address of the login that owns the old tables. For databases on this Mac it
  * refuses: there Postgres's own copy carries the feed (backFeed.js).
  *
  * What is written: what backRules.goes() answers for each change, in one transaction for one, in their order. The
@@ -42,7 +43,7 @@ const { goes, SENT } = require('./backRules');
 const { noteRefused, refusedRows } = require('./backSides');
 const { read, outcome, ready, TABLE, OLD_IS } = require('./backSend');
 
-const ALL = ['OLD_DATABASE_URL', 'DATABASE_URL', 'BACK_LOGIN_URL'];
+const ALL = ['SENDER_LOGIN_URL', 'DATABASE_URL', 'BACK_LOGIN_URL'];
 /** How much may wait in memory: read and not written yet, and written and not answered yet. */
 const MOST = { bytes: 4 * 1024 * 1024, statements: 500 };
 /**
@@ -263,7 +264,7 @@ async function settle({ desk, old, feed, row }) {
 async function stuck({ env, Client, times }, pid) {
   let other = null;
   try {
-    other = await connect(env.OLD_DATABASE_URL, { Client, limitMs: times.limit / 3 });
+    other = await connect(env.SENDER_LOGIN_URL, { Client, limitMs: times.limit / 3 });
     const { rows: [is] } = await other.query("select state = 'active' and wait_event_type is distinct from 'Client' as works from pg_stat_activity where pid = $1", [pid]);
     return !is?.works;
   } catch { return true; } finally { if (other) await drop(other, 1000); }
@@ -276,12 +277,11 @@ async function session(ctx, row) {
   const end = (why, ms = times.cut) => { over ||= why; feed.fail(why); cutting ||= setTimeout(() => cut(ctx.open.old), ms); };
   try {
     try {
-      old = await connect(env.OLD_DATABASE_URL, { Client: known(piped(Client), ctx.open.old), limitMs: times.limit });
+      old = await connect(env.SENDER_LOGIN_URL, { Client: known(piped(Client), ctx.open.old), limitMs: times.limit });
       // Before the first row. A pooler can hand on a session from before the login got this: ended, the next try has a new one.
       await ready(old).catch(async (err) => {
-        if (err.code !== '42501') throw err;
-        await old.query('select pg_terminate_backend(pg_backend_pid())').catch(() => {});
-        throw new Say('The old side: this login may not switch off links and triggers, so nothing is written');
+        if (err instanceof Say) await old.query('select pg_terminate_backend(pg_backend_pid())').catch(() => {});
+        throw err;
       });
       await old.query(`set idle_in_transaction_session_timeout = ${times.open}`);
       pid = (await old.query('select pg_backend_pid() as pid')).rows[0].pid;
@@ -415,7 +415,7 @@ async function run({ argv, env, out, Client = PgClient, forProof = false, at = (
   const refused = problems({ env, allowProduction: argv.includes('--allow-production'), needs: ALL });
   if (refused.length) { refused.forEach((r) => out(`Refusing: ${r}`)); return 2; }
   out(`From the new side: ${describeTarget(env.DATABASE_URL)}`);
-  out(`To the old side: ${describeTarget(env.OLD_DATABASE_URL)}`);
+  out(`To the old side: ${describeTarget(env.SENDER_LOGIN_URL)}`);
 
   const ctx = { env, Client, at, slot, origin, times: { ...TIMES, ...times }, me: randomUUID(), desk: null, stop: null, told: false, busySince: null, nothingToDo: null, counts: { rows: 0, transactions: 0, taken: 0, at: 0n }, open: { old: new Set(), new: new Set() } };
   const { times: { tick, quiet, limit, cut: grace } } = ctx;

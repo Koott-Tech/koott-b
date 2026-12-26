@@ -102,7 +102,7 @@ async function rulesOff(fresh) {
  */
 async function cameSince({ old, fresh }, tell) {
   const { notArrived, takesWrites, listed } = require('./waiting');
-  const writes = await takesWrites(old, tell);
+  const writes = await takesWrites(old, tell, fresh);
   const out = writes ? [`${writes}. Close it with the lines of scripts/switch/old-side.js`] : [];
   const { rows, unknown } = await notArrived({ old, fresh });
   if (rows?.length) out.push(`${rows.length} row(s) of the old side changed after the copy was stopped and are not here: ${listed(rows)}. When the old side is closed: copy.js resume, wait for HEALTHY, stop, compare`);
@@ -138,7 +138,7 @@ async function open({ old, fresh, feedMs, tell = () => {} }) {
     // After a way back the old system may lead, and then two systems would take bookings.
     const { returned } = before && old ? await noted(fresh) : {};
     // Closed first, then compared with what it was: so nothing can come between the two.
-    const writes = returned ? await require('./waiting').takesWrites(old, tell) : null;
+    const writes = returned ? await require('./waiting').takesWrites(old, tell, fresh) : null;
     if (returned?.old_was && returned.old_was !== await require('./look').wholeOf(old)) {
       throw new Say('a way back ended here, and the old system took writes since. So it leads, what it took is not here, and this database is not opened any more. Nothing was changed. For another try: a freshly made database. ANSWERS.md, 18');
     }

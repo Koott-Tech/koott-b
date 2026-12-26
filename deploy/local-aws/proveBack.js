@@ -147,8 +147,9 @@ async function prove() {
   const senders = []; // each ends by itself when back.js end takes its feed away
   try {
     let { old, fresh } = w;
-    const env = { ...w.env, LOCAL_SERVICE_HOSTS: `${NAME}-old-link,${NAME}-new-link`, BACK_LOGIN_URL: `postgresql://koott_back:${word}@${NAME}-new-link:5432/koott` };
-    const run = async (...argv) => { const lines = []; if (argv[0] === 'start' && senders.at(-1)?.over) senders.push(startSender({ env })); const code = await back.run({ argv, env, out: (l) => lines.push(l), way: SENDER ? require('../../scripts/database-copy/backSend') : null }); const text = lines.join('\n'); said.push(text); return { code, text }; };
+    const env = { ...w.env, LOCAL_SERVICE_HOSTS: `${NAME}-old-link,${NAME}-new-link`, BACK_LOGIN_URL: `postgresql://koott_back:${word}@${NAME}-new-link:5432/koott`, SENDER_LOGIN_URL: w.env.OLD_DATABASE_URL.replace(/\/\/[^@]+@/, `//koott_sender:${word}@`) };
+    const giveLogin = async (...argv) => { const lines = []; const code = await require('../../scripts/database-copy/senderLogin').run({ argv, env, out: (l) => lines.push(l) }); said.push(lines.join('\n')); return { code, text: lines.join('\n') }; };
+    const run = async (...argv) => { const lines = []; if (argv[0] === 'start' && senders.length) { await giveLogin(); if (senders.at(-1).over) senders.push(startSender({ env })); } const code = await back.run({ argv, env, out: (l) => lines.push(l), way: SENDER ? require('../../scripts/database-copy/backSend') : null }); const text = lines.join('\n'); said.push(text); return { code, text }; };
     const must = async (...argv) => { const r = await run(...argv); if (r.code) throw new Error(`back ${argv.join(' ')}: ${r.text}`); return r; };
     const forward = async (...argv) => { const r = await w.copy(argv, env); said.push(r.text); return r; };
     const mustForward = async (...argv) => { const r = await forward(...argv); if (r.code) throw new Error(`copy ${argv.join(' ')}: ${r.text}`); return r; };
@@ -250,8 +251,10 @@ async function prove() {
     check((await must('mark')).text.includes('Marked already'), 'mark again changes nothing');
     await load();
     if (SENDER) {
-      await refused('start is refused while the login of the old side may not switch off links and triggers', ['start'], /session_replication_role/);
+      await refused('start is refused before the sender has its login on the old side', ['start'], /there is no login koott_sender.*senderLogin\.js/);
       await w.old.query('grant set on parameter session_replication_role to postgres_like'); // as Supabase's `postgres` may
+      const made = await giveLogin();
+      check(made.code === 0, 'senderLogin.js makes it', made.text);
       await refused('start says so when no sender runs', ['start'], /no sender has taken it up/);
       const none = await run('status');
       check(none.code === 1 && /NOT CONNECTED\. NO SENDER RUNS, and none ever did/.test(none.text), 'and so does status', none.text);

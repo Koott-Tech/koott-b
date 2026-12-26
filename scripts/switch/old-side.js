@@ -23,7 +23,8 @@
  *                                        when the laptop is gone. Or a folder on this disk
  *   --allow-production                   needed for production, by the rules of scripts/migrate.js
  *
- * Setting: OLD_DATABASE_URL, as sides.js describes it: with the login that will paste the lines (`postgres`).
+ * Settings: OLD_DATABASE_URL, as sides.js describes it: with the login that will paste the lines (`postgres`). While
+ * somebody is signed in as koott_sender, look also reads DATABASE_URL, the new side: does a way back run?
  *
  * Exit codes: look 0 closed, 1 not closed; lines and show 0 printed, 1 refused, nothing saved, no line printed; same
  * 0 the same, 1 not; any of them 2 when it could not look, so nothing is known.
@@ -76,9 +77,9 @@ function placeOf(keep, env) {
 const numbered = (list) => list.map((l, i) => `(${i + 1}) ${l}`).join('; ');
 
 const RUN = {
-  async look({ old, out, args }) {
+  async look({ old, out, args, runs }) {
     if (await neither(old)) await old.query('begin read only'); // its end: leave()
-    const { why, how, whole, locks } = await stillOpen(old);
+    const { why, how, whole, locks, sender } = await stillOpen(old, runs);
     out(how);
     await alsoWrites(old, out, whole);
     if (why && !locks[0] && !locks[1]) {
@@ -90,7 +91,7 @@ const RUN = {
       return 1;
     }
     if (why && locks[0] !== locks[1]) out(`ONLY ONE OF THE TWO LOCKS IS ON: ${locks[0] ? 'new sessions only read, but the API\'s roles still have the right to write' : 'the rights are gone, but new sessions are not read-only'}. The block CLOSE does both or nothing: paste it again, all of it, and run ${command('look', { production: args.allowProduction })}. Still the same: call the builder. A table that Supabase itself made after the closing brings its own rights, and no pasting takes those away.`);
-    out(why ? `NOT CLOSED: ${why}.` : 'CLOSED: both locks are on. Only this login and Supabase itself can write in the tables.');
+    out(why ? `NOT CLOSED: ${why}.` : `CLOSED: both locks are on. Only this login${sender ? ', koott_sender' : ''} and Supabase itself can write in the tables.`);
     return why ? 1 : 0;
   },
   async lines({ old, out, args, place }) {
@@ -121,6 +122,16 @@ const RUN = {
   },
 };
 
+/** Whether a way back runs, as the new database says it; null when it is not set or does not answer. Only read. */
+async function askNew(env, Client) {
+  if (!env.DATABASE_URL) return null;
+  let fresh;
+  try {
+    fresh = await connect(env.DATABASE_URL, { Client, limitMs: 20e3 });
+    return await require('../database-copy/waiting').wayBackRuns(fresh);
+  } catch { return null; } finally { if (fresh) await leave(fresh); }
+}
+
 async function run({ argv, env, out, Client = PgClient }) {
   let old;
   try {
@@ -138,7 +149,7 @@ async function run({ argv, env, out, Client = PgClient }) {
       out(`Old side: ${describeTarget(env.OLD_DATABASE_URL)}. Nothing is changed here.`);
       old = await connect(env.OLD_DATABASE_URL, { Client, limitMs: 120e3 });
     }
-    return await RUN[args.mode]({ old, out, args, place, saved });
+    return await RUN[args.mode]({ old, out, args, place, saved, runs: () => askNew(env, Client) });
   } catch (err) {
     if (err instanceof Say && argv[0] === 'lines' && old) { out(`REFUSED: ${err.message}.`); return 1; }
     out(`Could not look, so nothing is known: ${safeError(err)}`);

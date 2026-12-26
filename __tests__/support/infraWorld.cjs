@@ -101,7 +101,7 @@ function world(settings) {
     for (const kind of ['Start', 'Role']) add(V, `${Id}${kind}`, 'AWS::IAM::Role', { AssumeRolePolicyDocument: doc(...letIn[`services/${Id}${kind}`]), Policies: own(`services/${Id}${kind}`) });
     add(V, `${Id}Definition`, 'AWS::ECS::TaskDefinition', {
       Family: `${names.prefix}-${app}`, NetworkMode: 'awsvpc', Cpu: String(isSender ? 256 : settings[app].cpu), Memory: String(isSender ? 512 : settings[app].memory), RuntimePlatform: { CpuArchitecture: 'ARM64' }, Tags: tag(app), ...(app === 'site' && { Volumes: [{ Name: 'pictures' }] }), ExecutionRoleArn: arn(`${Id}Start`), TaskRoleArn: arn(`${Id}Role`),
-      ContainerDefinitions: [{ ...real(containers[app], V), Secrets: isSender ? [['task', 'BACK_LOGIN_URL'], ['api', 'DATABASE_URL'], ['task', 'OLD_DATABASE_URL']].map(([place, Name]) => ({ Name, ValueFrom: join('arn:', ref('AWS::Partition'), ':ssm:ap-south-1:', ref('AWS::AccountId'), `:parameter/koott/${e}/${place}/${Name}`) })) : [secret(settingsApp)] }],
+      ContainerDefinitions: [{ ...real(containers[app], V), Secrets: isSender ? [['task', 'BACK_LOGIN_URL'], ['api', 'DATABASE_URL'], ['task', 'SENDER_LOGIN_URL']].map(([place, Name]) => ({ Name, ValueFrom: join('arn:', ref('AWS::Partition'), ':ssm:ap-south-1:', ref('AWS::AccountId'), `:parameter/koott/${e}/${place}/${Name}`) })) : [secret(settingsApp)] }],
     });
     if (!t.service) continue;
     const first = (before, after) => ({ 'Fn::If': ['NotReleasedYet', before, after] });

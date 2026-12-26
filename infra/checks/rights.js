@@ -31,7 +31,7 @@ function rights(s, names) {
 
   const one = (place, name) => arn('ssm', `parameter/koott/${e}/${place}/${name}`);
   for (const app of Object.keys(tasksOf(s))) {
-    const reads = app === 'sender' ? [one('api', 'DATABASE_URL'), one('task', 'OLD_DATABASE_URL'), one('task', 'BACK_LOGIN_URL')]
+    const reads = app === 'sender' ? [one('api', 'DATABASE_URL'), one('task', 'SENDER_LOGIN_URL'), one('task', 'BACK_LOGIN_URL')]
       : ({ site: ['site'], rest: ['rest'], task: ['api', 'task'] }[app] || ['api']).map(settings); // /task/: for one-off tasks alone
     // AWS starts the container with this one: its settings, its log, its image.
     out[`services/${cap(app)}Start`] = [

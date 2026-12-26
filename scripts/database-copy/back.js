@@ -115,7 +115,7 @@ async function mark(ctx) {
   const open = await gate(fresh);
   if (open.off.length) throw new Say(`${open.off.length} table(s) of the new side are open to other writes, so the two sides may not be equal any more. First: copy.js close, copy.js compare`);
   const missing = await notEqual(fresh);
-  const writes = await takesWrites(old);
+  const writes = await takesWrites(old, undefined, fresh);
   if (writes) missing.push(`${writes}. Close it with the lines of scripts/switch/old-side.js`);
   if (missing.length) throw new Say(`the feed can only begin where the two sides are equal. Missing: ${missing.map((m, i) => `(${i + 1}) ${m}`).join('; ')}`);
   await structuresFit(ctx);
@@ -355,7 +355,7 @@ async function putBack(ctx) {
   const opened = await notes.opening(fresh);
   if (!opened && !(await sides.hasKept(fresh))) throw new Say('nothing is kept: back.js mark did not run here');
   if (await ctx.way.state(ctx)) throw new Say('the feed is still there and could bring the load\'s values again. First: back.js end, or before the opening back.js end --leave');
-  const writes = await takesWrites(old);
+  const writes = await takesWrites(old, undefined, fresh);
   if (writes) throw new Say(`${writes.replace(/, so a booking.*$/, '')}, and what staff changed there since would be undone. This belongs before the old system starts again`);
   await mayWrite(old);
   // At the mark is long ago once the site was open: then only the load's own values go back.
@@ -399,7 +399,7 @@ async function seen(old, now) {
 
 async function end(ctx) {
   const { old, fresh, out } = ctx;
-  const leads = old && await takesWrites(old); // before this session may write itself
+  const leads = old && await takesWrites(old, undefined, fresh); // before this session may write itself
   if (old) {
     const { rows: [{ now }] } = await old.query('select pg_current_wal_lsn()::text as now');
     await nothingLeft(ctx);
@@ -407,7 +407,7 @@ async function end(ctx) {
     await ctx.way.remove(ctx);
     if (!ctx.argv.includes('--leave')) await seen(old, now);
   } else if (ctx.way.onNewSide) {
-    out('The old side was not looked at. Nothing of the feed is set up there; it keeps the rows it got.');
+    out('The old side was not looked at. It keeps the rows it got, and the login koott_sender, which may still write there. When it can be reached: node scripts/database-copy/senderLogin.js --away');
     await ctx.way.remove(ctx);
   } else out('The old side was not looked at. When it can be reached again: back.js end --leave takes the subscription away there too.');
   await slots.unpublish(ctx);
@@ -426,8 +426,9 @@ async function end(ctx) {
   });
   const left = [(old || ctx.way.onNewSide) && await ctx.way.state(ctx) && ctx.way.called, ...await slots.readNew(fresh).then((s) => [s.slot && 'the slot', s.publication && 'the publication'])].filter(Boolean);
   if (left.length) throw new Say(`NOT removed: ${left.join(', ')}`);
-  out(`Removed, and looked at again: ${old ? 'the old side has nothing of the feed, and ' : ''}the new side has no slot and no publication of it, and refuses nothing for it any more.${!opened && await sides.hasKept(fresh) ? ' The kept values stay for back.js put-back, until the next mark.' : ''}`);
+  out(`Removed, and looked at again: ${old && !ctx.stays ? 'the old side has nothing of the feed, and ' : ''}the new side has no slot and no publication of it, and refuses nothing for it any more.${!opened && await sides.hasKept(fresh) ? ' The kept values stay for back.js put-back, until the next mark.' : ''}`);
   if (back) out('The site was opened here, so this database is kept as it is: copy.js start, resume and again refuse from now on. Next, when the old system leads again: copy.js remove, before it takes its first booking. ANSWERS.md, 18');
+  if (ctx.stays) { out(`One thing is left on the old side: ${ctx.stays}`); return 1; }
   return 0;
 }
 

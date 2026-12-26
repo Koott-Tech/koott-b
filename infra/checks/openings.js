@@ -165,7 +165,7 @@ module.exports = [
     ['the sender runs an image nobody named', 'tasks', /Image is not the expected/, (t) => { container(t, 'sender').Image = 'koott-b:newest'; }],
     ['the sender stands in the group of the API', 'doors', /own group only/, (t) => { service(t, 'sender').NetworkConfiguration.AwsvpcConfiguration.SecurityGroups = service(t, 'api').NetworkConfiguration.AwsvpcConfiguration.SecurityGroups; }],
     ['the sender writes where no alarm reads', 'tasks', /LogConfiguration is not the expected/, (t) => { container(t, 'sender').LogConfiguration.Options['awslogs-group'] = '/koott/other'; }],
-    ['the sender starts without the old database\'s address', 'tasks', /three addresses/, (t) => { const c = container(t, 'sender'); c.Secrets = c.Secrets.filter((x) => x.Name !== 'OLD_DATABASE_URL'); }],
+    ['the sender starts without the old database\'s address', 'tasks', /three addresses/, (t) => { const c = container(t, 'sender'); c.Secrets = c.Secrets.filter((x) => x.Name !== 'SENDER_LOGIN_URL'); }],
     ['the sender starts with every secret of the API', 'roles', /SenderStart.*not on its list: ssm:GetParameters/, (t) => give(startRole(t, 'sender'), 'ssm:GetParameters', 'arn:aws:ssm:x:parameter/koott/x/api/*')],
     ['the sender may read the files', 'roles', /SenderRole.*not on its list: s3:GetObject/, (t) => give(taskRole(t, 'sender'), 's3:GetObject', 'arn:aws:s3:::x/*')],
     ['the sender can write into its own container', 'tasks', /ReadonlyRootFilesystem is not the expected/, (t) => { container(t, 'sender').ReadonlyRootFilesystem = false; }],

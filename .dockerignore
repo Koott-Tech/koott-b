@@ -50,6 +50,7 @@
 !scripts/database-copy/back.js
 !scripts/database-copy/backFeed.js
 !scripts/database-copy/backRights.js
+!scripts/database-copy/senderLogin.js
 !scripts/database-copy/backRules.js
 !scripts/database-copy/backSend.js
 !scripts/database-copy/backSides.js

@@ -7,10 +7,10 @@ const way = require('../scripts/database-copy/backSend');
 const sender = require('../scripts/database-copy/sender');
 const { goes, SENT } = require('../scripts/database-copy/backRules');
 const { readTransactions, waitingUpTo, lsnNumber } = require('../scripts/database-copy/changes');
-const { PRODUCTION_COLUMNS } = require('../scripts/database-copy/sides');
+const { PRODUCTION_COLUMNS, problems } = require('../scripts/database-copy/sides');
 
 const ID = '3316dedc-26a1-576e-8f34-9dfde4df58c6';
-const HERE = { KOOTT_ENV: 'local', OLD_DATABASE_URL: 'postgresql://a:made-up@127.0.0.1:5501/old', DATABASE_URL: 'postgresql://a:made-up@localhost:5502/koott', BACK_LOGIN_URL: 'postgresql://koott_back:made-up-made-up-1@localhost:5502/koott' };
+const HERE = { KOOTT_ENV: 'local', OLD_DATABASE_URL: 'postgresql://a:made-up@127.0.0.1:5501/old', DATABASE_URL: 'postgresql://a:made-up@localhost:5502/koott', BACK_LOGIN_URL: 'postgresql://koott_back:made-up-made-up-1@localhost:5502/koott', SENDER_LOGIN_URL: 'postgresql://koott_sender:made-up-made-up-2@127.0.0.1:5501/old' };
 const AWAY = { ...HERE, KOOTT_ENV: 'staging', DATABASE_URL: 'postgresql://a:made-up@koott.abc.ap-south-1.rds.amazonaws.com:5432/koott?sslmode=require' };
 const never = class { constructor() { throw new Error('it connected'); } };
 const run = async (o) => { const lines = []; const code = await sender.run({ argv: [], out: (l) => lines.push(l), Client: never, ...o }); return { code, text: lines.join('\n') }; };
@@ -36,6 +36,61 @@ describe('where it may run', () => {
     expect(r.code).toBe(2);
     expect(r.text).toMatch(/--allow-production/);
     expect(r.text).not.toMatch(/made-up/);
+  });
+});
+
+describe('the login of its own (senderLogin.js)', () => {
+  const senderLogin = require('../scripts/database-copy/senderLogin');
+  const HOST = `x.pooler.supabase.com:5432/postgres?sslmode=verify-full&sslrootcert=${require('path').join(__dirname, '..', 'certs', 'supabase-root-2021.crt')}`;
+  const wrong = (url) => problems({ env: { ...AWAY, SENDER_LOGIN_URL: url }, needs: ['SENDER_LOGIN_URL', 'DATABASE_URL', 'BACK_LOGIN_URL'] }).join('\n');
+  it('the sender takes no other login, and never the one that owns the tables', () => {
+    expect(wrong(`postgresql://koott_sender.madeupref:made-up-made-up-2@${HOST}`)).not.toMatch(/SENDER_LOGIN_URL/);
+    expect(wrong(`postgresql://postgres.madeupref:made-up-made-up-2@${HOST}`)).toMatch(/must use the login koott_sender/);
+    expect(wrong(`postgresql://koott_sender.madeupref:short@${HOST}`)).toMatch(/16 or more/);
+    expect(wrong(`postgresql://koott_sender.madeupref:made-up-made-up-2@${HOST.replace('5432', '6543')}`)).toMatch(/transaction pooler/);
+    expect(wrong(`postgresql://koott_sender.madeupref:made-up-made-up-2@${HOST.split('?')[0]}`)).toMatch(/SENDER_LOGIN_URL is a remote address without TLS/);
+    expect(wrong(AWAY.DATABASE_URL)).toMatch(/SENDER_LOGIN_URL and DATABASE_URL are the same database/);
+    const source = require('fs').readFileSync(require.resolve('../scripts/database-copy/sender'), 'utf8');
+    expect(source).not.toMatch(/OLD_DATABASE_URL/);
+  });
+  it('gets only what it needs, in one transaction, and its password is sent as a verifier', async () => {
+    const [sent, lines] = [[], []];
+    const Client = class {
+      constructor(o) { this.own = /koott_sender/.test(o.connectionString); }
+      on() {} async connect() {} async end() {}
+      async query(q) {
+        const sql = q.text || q; if (!this.own) sent.push(sql);
+        return { rows: /pg_db_role_setting/.test(sql) ? (sent.includes('commit') ? [{ login: true, sees: true, enters: true, role: 'replica', closed: [] }] : []) : [{ is: 'replica' }] };
+      }
+    };
+    const code = await senderLogin.run({ argv: [], env: HERE, out: (l) => lines.push(l), Client });
+    expect([code, lines.at(-1)]).toEqual([0, expect.stringMatching(/links and triggers are off/)]);
+    const work = sent.slice(sent.indexOf('begin read write'), sent.indexOf('commit') + 1);
+    expect(work).toHaveLength(6);
+    expect(work[1]).toMatch(/^create role koott_sender login bypassrls connection limit 5 password 'SCRAM-SHA-256\$/);
+    expect(work[2]).toBe("alter role koott_sender set session_replication_role=replica");
+    expect(work[4]).toMatch(/^grant select, insert, update, delete on table public\./);
+    expect([...sent, ...lines].join('\n')).not.toMatch(/made-up-made-up/);
+  });
+  it.each([
+    ['an attribute', { attributes: ['createrole'] }, 'it has the attribute createrole'],
+    ['a membership', { groups: ['service_role'] }, 'it is a member of service_role'],
+    ['a member', { members: ['made_up_shop'] }, 'made_up_shop is a member of it'],
+    ['a right elsewhere', { things: ['it has a right on table made_up'] }, 'it has a right on table made_up'],
+    ['a wider right', { rights: ['it has the right truncate on clients'] }, 'it has the right truncate on clients'],
+    ['a setting', { settings: ['default_transaction_read_only=off'] }, 'it has the setting default_transaction_read_only=off'],
+    ['more connections', { connections: -1 }, 'it may have any number of connections'],
+  ])('a login of that name with %s more is refused by name, and nothing is changed', async (_, more, says) => {
+    const [sent, lines] = [[], []];
+    const Client = class { on() {} async connect() {} async end() {} async query(q) { sent.push(q.text || q); return { rows: [{ login: true, sees: true, enters: true, role: 'replica', closed: [], ...more }] }; } };
+    expect(await senderLogin.run({ argv: [], env: HERE, out: (l) => lines.push(l), Client })).toBe(1);
+    expect(lines.at(-1)).toContain(`Nothing was changed: there is a login koott_sender already. koott_sender holds more than the sender needs: ${says}. Find out who gave it that`);
+    expect(sent.join()).not.toMatch(/create role|alter role|grant /);
+    const old = { query: async () => ({ rows: [{ login: true, sees: true, enters: true, role: 'replica', closed: [], ...more }] }) };
+    expect((await senderLogin.wrongWith(old)).join()).toContain(says); // and back.js start
+  });
+  it('knows only its own arguments', async () => {
+    for (const argv of [['--also-open'], ['--yes'], ['--away', 'x']]) expect(await senderLogin.run({ argv, env: HERE, out: () => {}, Client: never })).toBe(2);
   });
 });
 
@@ -146,20 +201,66 @@ describe('back.js with the sender', () => {
     expect(await way.outcome(old(Object.assign(new Error('in the future'), { code: '22023' })), '9')).toBeNull();
     await expect(way.outcome(old(Object.assign(new Error('gone'), { code: '57P01' })), '9')).rejects.toThrow('gone');
   });
-  it('begin refuses a login that may not switch off links and triggers, before anything is made', async () => {
-    const asked = [];
-    const old = { query: async (sql) => { asked.push(sql); if (/^set session_replication_role = replica/.test(sql)) throw Object.assign(new Error('no'), { code: '42501' }); return { rows: [] }; } };
+  /** The old side's answer about the login koott_sender. */
+  const GOOD = { login: true, sees: true, enters: true, role: 'replica', closed: [] };
+  const asked = (is, sql = []) => ({ sql, query: async (q) => { sql.push(q.text || q); return { rows: /pg_db_role_setting/.test(q.text || '') && is ? [is] : /pg_control_system/.test(q) ? [{ is: 'x' }] : [] }; } });
+  it.each([
+    ['no login', null, /there is no login koott_sender/],
+    ['no setting', { ...GOOD, role: null }, /does not have the setting that keeps links and triggers off/],
+    ['another value', { ...GOOD, role: 'origin' }, /does not have the setting/],
+    ['row security', { ...GOOD, sees: false }, /row security holds/],
+    ['a table it may not write in', { ...GOOD, closed: ['payments'] }, /may not read and write in payments/],
+    ['no sign-in', { ...GOOD, login: false }, /may not sign in/],
+  ])('begin refuses before anything is made, and says what to run: %s', async (_, is, why) => {
     const none = { query: async () => { throw new Error('it wrote on the new side'); } };
-    await expect(way.begin({ old, fresh: none })).rejects.toThrow(/may not switch off links and triggers.*grant set on parameter session_replication_role/);
+    const old = asked(is);
+    await expect(way.begin({ old, fresh: none })).rejects.toThrow(why);
+    await expect(way.begin({ old, fresh: none })).rejects.toThrow(/Nothing was started\. First: node scripts\/database-copy\/senderLogin\.js/);
+    expect(old.sql.join()).not.toMatch(/emit_message/);
+    await expect(way.begin({ old: asked(GOOD), fresh: none })).rejects.toThrow('it wrote on the new side');
   });
-  it('a login that comes with links and triggers off is not asked to set it, which it may not', async () => {
-    const asked = (now, takes = true) => { const sql = []; return { sql, query: async (s) => { sql.push(s); if (takes && /^set session_replication_role/.test(s)) now = 'replica'; return { rows: [{ is: now }] }; } }; };
-    const [own, chief] = [asked('replica'), asked('origin')];
-    await way.ready(own);
-    await way.ready(chief);
-    expect(own.sql.join()).not.toMatch(/set session_replication_role/);
-    expect(chief.sql).toContain('set session_replication_role = replica');
-    await expect(way.ready(asked('origin', false))).rejects.toThrow(/could not be switched off.*nothing is written/); // accepted, and without effect
+  it('a session is only looked at: the login may not set it, and one without the setting is not written in', async () => {
+    const session = (now) => { const sql = []; return { sql, query: async (q) => { sql.push(q); return { rows: [{ is: now }] }; } }; };
+    const good = session('replica');
+    await way.ready(good);
+    expect(good.sql.join()).not.toMatch(/set session_replication_role/);
+    for (const now of ['origin', 'local', undefined]) await expect(way.ready(session(now))).rejects.toThrow(/began before the login got its setting, or the login has not got it\. Nothing is written in it.*senderLogin\.js/);
+  });
+  /** An old side with the login on it. `fails`: { a piece of a statement: the code it is refused with }. */
+  const withLogin = (fails, more = {}) => {
+    const did = [];
+    let there = true;
+    return { did, query: async (q) => {
+      const sql = q.text || q;
+      did.push(sql);
+      const no = Object.keys(fails).find((piece) => sql.startsWith(piece));
+      if (no) throw Object.assign(new Error('no'), { code: fails[no], severity: 'ERROR' });
+      if (/^drop role/.test(sql)) there = false;
+      return { rows: /pg_shdepend/.test(sql) && there ? [{ login: false, closed: [], ...more }] : [] };
+    } };
+  };
+  const newSide = (did) => ({ query: async (q) => { did.push(q); return { rows: /to_regclass/.test(q) ? [{ yes: true }] : [row({ wanted: false })] }; } });
+  it('remove shuts the login out first, for good, and only then drops it', async () => {
+    const old = withLogin({});
+    const ctx = { old, fresh: newSide(old.did) };
+    expect(await way.remove(ctx)).toBe(true);
+    const at = (piece) => old.did.findIndex((q) => q.startsWith(piece));
+    expect([at('alter role koott_sender nologin'), at('revoke all on table'), at('commit'), at('drop role'), at('drop table')].every((n, i, all) => n > (i ? all[i - 1] : 0))).toBe(true);
+    expect(ctx.stays).toBeNull();
+    expect(await way.remove({ old: null, fresh: newSide([]) })).toBe(true); // the old side is away
+  });
+  it('a login that owns something is shut out all the same: it is said in plain words, and the feed is still taken away', async () => {
+    const old = withLogin({ 'drop role': '2BP01' }, { things: ['it owns large object 7'] });
+    const ctx = { old, fresh: newSide(old.did) };
+    expect(await way.remove(ctx)).toBe(true);
+    expect(old.did).toEqual(expect.arrayContaining(['commit', expect.stringMatching(/^drop table/)]));
+    expect(old.did).not.toContain('rollback');
+    expect(ctx.stays).toMatch(/^the login koott_sender can no longer sign in or write; it stands there because it owns large object 7\. .*To finish.*drop owned by koott_sender; drop role koott_sender;$/);
+  });
+  it('one that could not be shut out stops the end, before the feed\'s row goes', async () => {
+    const old = withLogin({ 'alter role': '42501' });
+    await expect(way.remove({ old, fresh: newSide(old.did) })).rejects.toThrow(/could not be shut out.*may still write there/);
+    expect(old.did.join()).not.toMatch(/drop table/);
   });
   it('hold waits while a transaction noted before is still under way on the old side', async () => {
     const statuses = ['in progress', 'in progress', 'committed'];
@@ -244,5 +345,41 @@ describe('the program\'s loop, with databases that answer as told', () => {
     const r = await go({ old: () => {}, slot, lost: true, ms: 2000 });
     expect(r.code).toBe(1);
     expect(r.lines.at(-1)).toMatch(/^LOST\./);
+  });
+});
+
+describe('a session from before the login got its setting', () => {
+  const { EventEmitter } = require('events');
+  const senderLogin = require('../scripts/database-copy/senderLogin');
+  const old = (roles) => {
+    const sessions = [];
+    const Client = class extends EventEmitter {
+      constructor(o) { super(); this.connection = new EventEmitter(); this.connection.stream = Object.assign(new EventEmitter(), { destroy() {}, setNoDelay() {} }); this.own = /koott_sender/.test(o.connectionString); if (this.own) { this.n = sessions.length; sessions.push([]); } }
+      async connect() {} async end() {}
+      async query(q) {
+        const sql = q.text || q; if (this.own) sessions[this.n].push(sql);
+        if (/current_setting\('session_replication_role'\)/.test(sql)) return { rows: [{ is: roles[this.n] || 'replica' }] };
+        if (/pg_db_role_setting/.test(sql)) return { rows: [{ login: true, sees: true, enters: true, role: 'replica', closed: [] }] };
+        if (/to_regclass/.test(sql)) return { rows: [{ yes: true }] };
+        if (/back_sender/.test(sql)) return { rows: [{ wanted: true, sender: null, xid: null, old_is: 'x', is: 'x' }], rowCount: 1 };
+        return { rows: [{ is: 'x' }], rowCount: 1 };
+      }
+    };
+    return { sessions, Client };
+  };
+  it('senderLogin.js ends an old session and takes another', async () => {
+    const o = old(['origin']);
+    expect(await senderLogin.run({ argv: [], env: HERE, out: () => {}, Client: o.Client })).toBe(0);
+    expect(o.sessions).toHaveLength(2);
+    expect(o.sessions[0].join()).toMatch(/pg_terminate_backend\(pg_backend_pid/);
+  });
+  it('the sender writes nothing in an old session, ends it, and takes another by itself', async () => {
+    const o = old(['origin', 'origin']); const lines = []; let stop;
+    const done = sender.run({ argv: [], env: HERE, out: (l) => lines.push(l), Client: o.Client, forProof: true, times: { again: 5 }, onStop: (s) => { stop = s; } });
+    for (let i = 0; i < 100 && o.sessions.length < 2; i += 1) await new Promise((r) => { setTimeout(r, 10); });
+    stop(); await done;
+    expect(o.sessions.length).toBeGreaterThan(1);
+    for (const s of o.sessions.slice(0, 2)) { expect(s.join()).toMatch(/pg_terminate_backend\(pg_backend_pid/); expect(s.join()).not.toMatch(/insert|update|begin/i); }
+    expect(lines.join('\n')).toMatch(/links and triggers on/);
   });
 });
