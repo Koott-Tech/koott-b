@@ -78,6 +78,7 @@
 !scripts/file-copy/run.js
 !scripts/file-copy/stage.js
 !scripts/release-task.js
+!scripts/repair-bookings.js
 !scripts/production-upgrade/answers.js
 !scripts/production-upgrade/check.js
 !scripts/production-upgrade/command.js

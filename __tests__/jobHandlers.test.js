@@ -14,6 +14,7 @@ jest.mock('../jobs/listingRefreshJob', () => ({ runListingRefresh: jest.fn() }))
 jest.mock('../jobs/fileRepairJob', () => ({ runFileRepair: jest.fn() }));
 jest.mock('../jobs/clientErasureJob', () => ({ runClientErasure: jest.fn() }));
 jest.mock('../jobs/dailyCrawlerJob', () => ({ runDailyCrawler: jest.fn() }));
+jest.mock('../services/halfDoneBookings', () => ({ tellOperations: jest.fn(async () => ({ success: true })) }));
 jest.mock('../services/autoTasksService', () => ({ runAutoTasks: jest.fn() }));
 jest.mock('../services/sessionCreationService', () => ({ sweepUnfinishedBookings: jest.fn() }));
 jest.mock('../services/staffBookings', () => ({ finishLostWork: jest.fn(async () => 0) }));
@@ -70,6 +71,17 @@ it('booking-sweeper looks after the staff bookings too, also when the website on
   require('../services/sessionCreationService').sweepUnfinishedBookings.mockRejectedValueOnce(new Error('no answer'));
   await expect(byName('booking-sweeper').handler()).rejects.toThrow('no answer');
   expect(finishLostWork).toHaveBeenCalledTimes(1);
+});
+
+it('missing-links-crawler gives Operations its tasks after the check of today, also when that fails', async () => {
+  const { tellOperations } = require('../services/halfDoneBookings');
+  const { runDailyCrawler } = require('../jobs/dailyCrawlerJob');
+  tellOperations.mockClear();
+  runDailyCrawler.mockImplementationOnce(async () => { expect(tellOperations).not.toHaveBeenCalled(); throw new Error('no answer'); });
+  await expect(byName('missing-links-crawler').handler()).rejects.toThrow('no answer');
+  expect(tellOperations).toHaveBeenCalledTimes(1);
+  tellOperations.mockResolvedValueOnce({ success: false, reason: '1 of 2 tasks not written' });
+  await expect(byName('missing-links-crawler').handler()).resolves.toMatchObject({ success: false });
 });
 
 it('slot-lock-cleanup releases expired slots, then closes abandoned payments', async () => {

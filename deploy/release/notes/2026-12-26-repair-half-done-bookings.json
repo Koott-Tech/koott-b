@@ -1,0 +1,10 @@
+{
+  "story": "Bookings that stayed half done are found and repaired (7.3)",
+  "why": "A booking of before could stay without its Meet link, its calendar entry, its package, or its payment. A command lists them and repairs what it can, and tells nobody. The nightly job gives Operations one task for each new one. The command also lists the open work of bookings and closes the lines a person names, which a way back needs.",
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "after": [
+    "Run node scripts/repair-bookings.js with the settings of the worker. It only looks. Exit code 0: nothing to do. 1: read the list. 2: it could not look.",
+    "Then with --apply, when the list says that it repairs something. Tell the clients and therapists on the list by hand."
+  ]
+}

@@ -40,13 +40,16 @@ const keyOf = (payment) => taskKey(payment.id);
 /**
  * The payments that led to nothing, each with its held time (`lock`), or null; and those whose
  * session is there and not yet written on them (`booked`).
+ * `all`: however old, and also those Finance has a task for (`told`): scripts/repair-bookings.js.
  */
-async function findPaidWithNothing(now = Date.now()) {
-  const paid = await fetchAll(() => supabaseAdmin.from('payments')
-    .select('id, amount, razorpay_order_id, razorpay_payment_id, razorpay_params, completed_at')
-    .eq('status', 'success').is('session_id', null).is('plan_id', null).not('razorpay_order_id', 'is', null)
-    .gte('completed_at', new Date(now - LOOK_BACK).toISOString()).lte('completed_at', new Date(now - SETTLED_AFTER).toISOString())
-    .order('id'), { order: [['completed_at']] });
+async function findPaidWithNothing(now = Date.now(), { all = false } = {}) {
+  const paid = await fetchAll(() => {
+    const query = supabaseAdmin.from('payments')
+      .select('id, amount, razorpay_order_id, razorpay_payment_id, razorpay_params, completed_at')
+      .eq('status', 'success').is('session_id', null).is('plan_id', null).not('razorpay_order_id', 'is', null)
+      .lte('completed_at', new Date(now - SETTLED_AFTER).toISOString());
+    return (all ? query : query.gte('completed_at', new Date(now - LOOK_BACK).toISOString())).order('id');
+  }, { order: [['completed_at']] });
   if (!paid.length) return [];
   const ids = paid.map((p) => p.id);
   const known = (table) => fetchAllByIds(ids, (part) => supabaseAdmin.from(table).select('id, payment_id').in('payment_id', part).order('id'));
@@ -60,8 +63,8 @@ async function findPaidWithNothing(now = Date.now()) {
   const booked = new Set(rows[0].map((r) => r.payment_id));
   const told = new Set(tasks.map((t) => t.auto_key));
   const lockOf = new Map(locks.map((l) => [l.order_id, l]));
-  return paid.filter((p) => booked.has(p.id) || (!has.has(p.id) && !told.has(keyOf(p))))
-    .map((p) => ({ ...p, lock: lockOf.get(p.razorpay_order_id) || null, booked: booked.has(p.id) }))
+  return paid.filter((p) => booked.has(p.id) || (!has.has(p.id) && (all || !told.has(keyOf(p)))))
+    .map((p) => ({ ...p, told: told.has(keyOf(p)), lock: lockOf.get(p.razorpay_order_id) || null, booked: booked.has(p.id) }))
     .filter((p) => p.booked || p.lock?.status !== 'SESSION_CREATED');
 }
 
@@ -117,4 +120,4 @@ async function settlePaidWithNothing() {
   return out;
 }
 
-module.exports = { settlePaidWithNothing, findPaidWithNothing };
+module.exports = { settlePaidWithNothing, findPaidWithNothing, assessmentNotBooked };

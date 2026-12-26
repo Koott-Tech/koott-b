@@ -8,7 +8,10 @@
  *                  once and by email, as other urgent tasks
  *   tellEntryStays people were told a new time with the link they had, and its calendar entry could not
  *                  be moved there. `turn`: the new time
+ *   tellHalfDone   a booking ahead lacks something, found by the day's check (services/halfDoneBookings.js)
  */
+const { istWallTime } = require('../utils/istDate');
+
 const NAMES = { client: 'the client', therapist: 'the therapist', staff: 'staff' };
 
 async function task({ title, details, key, now = false }) {
@@ -62,4 +65,16 @@ const tellEntryStays = (sessionId, { turn, soon }) => task({
   now: soon,
 });
 
-module.exports = { tellNotDone, tellNotKnown, tellEntryStays };
+/** `lacks`: in words, without names. One that starts within a day is urgent. */
+const tellHalfDone = (session, lacks) => task({
+  title: 'Please check: a booking is not finished',
+  details: [
+    `Session ${session.id} on ${String(session.scheduled_date).slice(0, 10)} at ${String(session.scheduled_time).slice(0, 5)} (India time):`,
+    ...lacks.map((what) => `- ${what}.`),
+    'Please look at it, and tell the client and the therapist by hand if they do not know. The technical team can repair links, payments and packages with scripts/repair-bookings.js, which tells nobody.',
+  ],
+  key: `booking_half_done:${session.id}`,
+  now: istWallTime(String(session.scheduled_date).slice(0, 10), String(session.scheduled_time).slice(0, 5)).getTime() - Date.now() < 24 * 3600e3,
+});
+
+module.exports = { tellNotDone, tellNotKnown, tellEntryStays, tellHalfDone };

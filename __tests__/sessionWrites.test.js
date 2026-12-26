@@ -63,6 +63,7 @@ const NAMED = {
   'services/packageService.js': [['sessions update patch', 'the purchase a new session belongs to']],
   'services/sessionCreationService.js': [['sessions update fields', 'when emails and WhatsApp messages went out']],
   'utils/bookingGuard.js': [['sessions update kept', 'private notes marked as private, and nothing else, before a write that does not go through the guard']],
+  'services/sessionMeetRepairService.js': [['sessions update fields', 'the meeting’s link, and only while the session is still so']],
   'services/staffBookingWork.js': [
     ['sessions update fields', 'the new session’s event and Meet link, and only while it is still as booked'],
     ['sessions update fields', 'when emails and WhatsApp messages went out'],

@@ -549,8 +549,9 @@ class MeetLinkService {
         event,
         eventId: sessionData.eventId,
         conferenceDataVersion: 1,
-        // Send calendar invites to all attendees so they get the event and notifications (client, psychologist, admin, meet.koott)
-        sendUpdates: 'all'
+        // Send calendar invites to all attendees so they get the event and notifications (client, psychologist, admin, meet.koott).
+        // `quiet`: the event is in their calendars, and Google sends nobody a message (scripts/repair-bookings.js)
+        sendUpdates: sessionData.quiet ? 'none' : 'all'
       });
 
       log('✅ Real Meet link created with OAuth via Calendar API');
@@ -1210,6 +1211,7 @@ class MeetLinkService {
   /**
    * Generate a unique Meet link for a session
    * This is the main method that should be called
+   * sessionData.quiet: Google sends no invitation.
    * With sessionData.eventId (utils/calendarEventId.js) a repeat finds the first event. `unclear` in the answer: no
    * link now, but a later try may well give one.
    */
@@ -1232,7 +1234,8 @@ class MeetLinkService {
         clientEmail: sessionData.clientEmail,
         psychologistEmail: sessionData.psychologistEmail,
         attendees: sessionData.attendees, // Support both formats
-        eventId: sessionData.eventId
+        eventId: sessionData.eventId,
+        quiet: sessionData.quiet === true
       };
       
       // Create Meet link

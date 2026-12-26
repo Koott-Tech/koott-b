@@ -89,8 +89,15 @@ const JOBS = Object.freeze([
     { doc: 'Deletes audit entries past AUDIT_LOG_RETENTION_DAYS, protected ones past AUDIT_LOG_PROTECTED_RETENTION_DAYS (Sunday 03:00 IST)' }),
 
   job('missing-links-crawler', '0 0 * * *',
-    () => require('./dailyCrawlerJob').runDailyCrawler(),
-    { reportAfter: 1, doc: "Emails staff today's sessions missing a calendar event, Meet link, email or WhatsApp (00:00 IST)" }),
+    async () => {
+      // One after the other: the first repairs links of today, which the second then finds. A fault in it does not stop the second.
+      const [today] = await Promise.allSettled([require('./dailyCrawlerJob').runDailyCrawler()]);
+      const [halfDone] = await Promise.allSettled([require('../services/halfDoneBookings').tellOperations()]);
+      const failed = [today, halfDone].find((r) => r.status === 'rejected');
+      if (failed) throw failed.reason;
+      return halfDone.value?.success === false ? halfDone.value : today.value;
+    },
+    { reportAfter: 1, doc: "Emails staff today's sessions missing a calendar event, Meet link, email or WhatsApp, and gives Operations one task for each new booking ahead that is half done (00:00 IST)" }),
 
   job('daily-booking-report', '0 0 * * *',
     () => require('../services/dailyBookingReport').sendDailyBookingReport(),
