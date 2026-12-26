@@ -113,6 +113,12 @@ describe('bootstrap writes the word', () => {
 });
 
 describe('the content load looks at the word too', () => {
+  it.each([['report'], ['write', '--code', 'x'], ['undo']])('production without a word: %s is refused before anything', async (...what) => {
+    const made = pg({});
+    const r = await collect((out) => load({ argv: [...what, '--target', 'production', '--approve', 'LOAD-NEW-PRODUCTION'], env: { KOOTT_ENV: 'production', NODE_ENV: 'production', DATABASE_URL: HOST }, out, Client: made.Client, storage: {} }));
+    expect([r.code, made.sent.some((s) => /begin/.test(s))]).toEqual([1, false]);
+    expect(r.text).toMatch(/Refusing: This database does not say what it is, and --target is production\. Nothing done\./);
+  });
   const HOST = 'postgresql://u:pw@db.example.invalid:5432/koott';
   const go = (db, target, more = []) => collect((out) => load({ argv: ['report', '--target', target, ...more], env: { KOOTT_ENV: target, NODE_ENV: 'production', DATABASE_URL: HOST }, out, Client: db.Client, storage: {} }));
   it.each([

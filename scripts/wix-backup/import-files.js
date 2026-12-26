@@ -16,7 +16,8 @@
  *         Pictures of Wix's own library are never fetched (library.js). The list has { "replace": true } for
  *         one that is open or left out, and the replacement's entry, under the old name, for one that has it.
  * upload  puts the listed files into the public bucket static-files, folder site/, and the therapists'
- *         voice intros (scripts/seedLiveVoiceIntros.js) into therapist-voice, wherever STORAGE_MODE says. One that is there already, byte for byte, is left alone. No row is written.
+ *         voice intros (scripts/seedLiveVoiceIntros.js) into therapist-voice, wherever STORAGE_MODE says: with both, too,
+ *         they go to S3 alone, because the old system does not have these two folders. One that is there already, byte for byte, is left alone. No row is written.
  *
  *   --dry-run   says what it would do; --dir <folder> and --list <file> stand for the two in data/
  *
@@ -29,7 +30,7 @@ const path = require('path');
 const { pool, get } = require('./fetch');
 const { mediaOf } = require('./media');
 const { wixFilesIn, addressesOf, cellsWith } = require('./addresses');
-const { targetOf } = require('./target');
+const { targetOf, besideTheOld } = require('./target');
 const { PICTURES, isLibrary, stateOf, faultsOf } = require('./library');
 const { INTROS, fileOf, objectPathOf } = require('../seedLiveVoiceIntros');
 
@@ -209,7 +210,8 @@ async function main(argv = process.argv.slice(2), env = process.env, fetcher = g
   if (!['fetch', 'upload'].includes(what)) throw new Error('Say fetch or upload (see the top of this file).');
   const database = what === 'fetch' && argv.includes('--database');
   if (what === 'upload' || database) {
-    const target = targetOf(argv, env, database ? ['DATABASE_URL'] : []);
+    const { VOICE_BUCKET } = require('../../utils/voiceIntro');
+    const target = targetOf(argv, env, database ? ['DATABASE_URL'] : [], besideTheOld(env, [BUCKET, VOICE_BUCKET]));
     if (!target.ok) throw new Error(`Refusing to run: ${target.reason} Nothing done.`);
   }
   let result;

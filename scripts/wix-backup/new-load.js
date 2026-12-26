@@ -38,7 +38,7 @@
  * From the first look to the end nobody else can write in those tables (they can be read): a save by staff
  * waits its second and then goes on top. If somebody is writing already for 5 seconds, the load stops.
  *
- * It stops, and keeps nothing, when: a production Supabase project is named anywhere; the target is not
+ * It stops, and keeps nothing, when: a production Supabase project is named where it could write (target.js); the target is not
  * the one the settings say; the copy from the old database is running (copyState); a picture is not in the
  * list or not in the store; a therapist is not decided; a row holds a Wix or Supabase address that koott-b
  * does not turn into the site's own when it reads it (leftovers). All of it is one transaction.
@@ -54,7 +54,7 @@ const path = require('path');
 const { readBundle, plan, writeRows } = require('./load');
 const { wixFilesIn, cellsWith, OUTSIDE } = require('./addresses');
 const { PICTURES, stateOf, faultsOf, placesIn } = require('./library');
-const { targetOf, valueOf } = require('./target');
+const { targetOf, besideTheOld, valueOf } = require('./target');
 const { matchProfiles, addIfMissing } = require('../live-therapists/match');
 const { newRowFor, fillsFor, isOwnRow, isEmpty } = require('../live-therapists/load');
 const { INTROS, objectPathOf } = require('../seedLiveVoiceIntros');
@@ -414,7 +414,8 @@ async function run({ argv, env, out, Client = require('pg').Client, library = PI
   if (!['report', 'write', 'undo', 'tell'].includes(what)) { out('Say report, write, undo or tell (see the top of this file).'); return 1; }
   const wrong = rest.find((a, i) => i % 2 === 0 && !FLAGS.includes(a));
   if (wrong !== undefined || rest.length % 2) { out(`unknown argument ${wrong ?? rest.at(-1)}`); return 1; }
-  const target = targetOf(rest, env, ['DATABASE_URL']);
+  // It writes to DATABASE_URL alone. In the file store it only looks whether a picture is there.
+  const target = targetOf(rest, env, ['DATABASE_URL'], besideTheOld(env, []));
   if (!target.ok) { out(`Refusing: ${target.reason} Nothing done.`); return 1; }
   const code = valueOf(rest, '--code');
   if (what === 'write' && !code) { out('write needs --code, which the report gives. Nothing done.'); return 1; }
@@ -429,7 +430,7 @@ async function run({ argv, env, out, Client = require('pg').Client, library = PI
     const { throughPg, whyNot } = require('../../utils/databaseMark');
     const says = what === 'tell' ? null : await throughPg(client).mark();
     const not = what === 'tell' ? null : target.target !== 'production' ? await whyNot(throughPg(client), { KOOTT_ENV: target.target })
-      : says && says !== 'production' ? `This database says that it is ${says}, and --target is production.` : null;
+      : says !== 'production' ? `This database ${says ? `says that it is ${says}` : 'does not say what it is'}, and --target is production.` : null;
     if (not) { out(`Refusing: ${not} Nothing done.`); return 1; }
     if (what === 'tell') return await tell(client, refresh, out);
     let problems;

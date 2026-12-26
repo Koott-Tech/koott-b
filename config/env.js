@@ -544,6 +544,12 @@ function atProduction(source = process.env) {
     && (productionRefIn(source[name], refs) || (name === 'DATABASE_URL' && productionRefIn(source.PGOPTIONS, refs))));
 }
 
+/** The same for a key: Supabase's own name their project in the middle part, which only decoding shows. */
+function productionRefInKey(raw, refs = productionSupabaseRefs()) {
+  const [, middle] = /^[\w-]+\.([\w-]+)\.[\w-]+$/.exec(String(raw ?? '').trim()) || [];
+  return productionRefIn(raw, refs) || (middle ? productionRefIn(Buffer.from(middle, 'base64url').toString('utf8'), refs) : null);
+}
+
 /** Problems with where the address settings point, for this KOOTT_ENV and NODE_ENV. Never a value. */
 function dataProblems(source = process.env) {
   const nodeEnv = String(source.NODE_ENV || '').trim();
@@ -820,6 +826,7 @@ const api = {
   needsKoottEnv,
   productionSupabaseRefs,
   productionRefIn,
+  productionRefInKey,
   atProduction,
   bypassesOn,
   check,

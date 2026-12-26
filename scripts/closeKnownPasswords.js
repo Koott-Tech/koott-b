@@ -21,13 +21,16 @@
  * at hand; the next --apply goes on from there. Run it again after a rule was added: with other
  * rules it starts from the beginning, and what is closed stays closed.
  *
- * It refuses production Supabase, whatever KOOTT_ENV says: it is for the new system's database.
+ * It refuses production Supabase, whatever KOOTT_ENV says: it is for the new system's database. On the new
+ * production three settings may name the old one, because nothing is written there (NOT_ITS_DATABASE). There the
+ * database itself has to say that it is production's new one, before anything is read (utils/databaseMark.js).
  */
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const { Worker } = require('worker_threads');
 const settings = require('../config/env');
+const { throughApi } = require('../utils/databaseMark');
 const { KINDS, parseRules, madeBy, isClosed, closedHash } = require('../utils/knownPasswords');
 
 const STEP = 50;
@@ -47,15 +50,25 @@ const TABLES = Object.freeze([
 const LABELS = { psychologists: 'therapists', clients: 'old client rows' };
 const labelOf = (t, row) => LABELS[t.table] || { clients: 'clients (login)', therapists: 'therapists (login)', staff: 'staff' }[t.kind(row)];
 
+/**
+ * The one client of this script is the database at DATABASE_API_URL (config/supabase.js); with that one set
+ * these are only the file store and the sign-in, which it never asks. Without it SUPABASE_URL is the database.
+ */
+const NOT_ITS_DATABASE = Object.freeze(['SUPABASE_URL', 'STORAGE_URL', 'AUTH_URL']);
+
 /** Why this must not run here, or null. Names only, never a value. */
 function refusal(env = process.env, { allowProduction = false } = {}) {
   const { KNOWN_PRODUCTION_SUPABASE_REFS: known, DATA_SETTINGS } = settings;
   const environment = settings.koottEnv(env);
   const set = DATA_SETTINGS.filter((name) => String(env[name] || '').trim());
-  const named = (names) => `${names.join(', ')} names a production Supabase project. This script is for the new system's own database.`;
-  const old = set.filter((name) => settings.productionRefIn(env[name], known)
+  const ownDatabase = settings.serviceAddresses(env).database.own;
+  const named = (names) => `${names.join(', ')} names a production Supabase project. This script is for the new system's own database.${ownDatabase ? '' : ' DATABASE_API_URL has to say where that is: without it the passwords would be closed in the old one.'}`;
+  const looked = environment === 'production' && ownDatabase ? set.filter((name) => !NOT_ITS_DATABASE.includes(name)) : set;
+  const old = looked.filter((name) => settings.productionRefIn(env[name], known)
     || (name === 'DATABASE_URL' && settings.productionRefIn(env.PGOPTIONS, known))
     || (settings.isSupabase(env[name]) && (environment === 'production' || settings.atProduction(env).includes(name))));
+  // An address can hide whose it is; a key of the old project cannot.
+  if (settings.productionRefInKey(env.DATABASE_API_KEY, settings.productionSupabaseRefs(env))) old.push('DATABASE_API_KEY');
   if (old.length) return named(old);
   const problems = settings.dataProblems(env);
   if (problems.length) return settings.describe(problems).replace('koott-b cannot start; fix', 'fix');
@@ -117,7 +130,16 @@ const must = ({ data, error, count }, what) => {
 /** clients.password_hash: only a database copied from the old system may have it. */
 const noSuchColumn = (error) => Boolean(error && (error.code === '42703' || error.code === 'PGRST204'));
 
-async function run({ db, rules, args, print, stopped, fingerprint }) {
+/** In production: throws unless the database itself says that it is production's new one. The old one has no such word. */
+async function mustBeTheNewOne(db, env) {
+  if (settings.koottEnv(env) !== 'production') return;
+  const no = (why) => Object.assign(new Error(`${why}.`), { refused: true });
+  const says = await throughApi(db).mark().catch((err) => { throw no(err.message); });
+  if (says !== 'production') throw no(`this database ${says ? `says that it is ${says}` : 'does not say what it is'}, and KOOTT_ENV is production`);
+}
+
+async function run({ db, rules, args, print, stopped, fingerprint, env = process.env }) {
+  await mustBeTheNewOne(db, env);
   const candidatesFor = (t, row) => [...new Set([...rules[t.kind(row)], ...rules.everyone]
     .flatMap((rule) => t.emails(row).filter(Boolean).flatMap((email) => madeBy(rule, email))
       .concat(rule.some((p) => p.part) ? [] : madeBy(rule, ''))))];
@@ -224,6 +246,10 @@ if (require.main === module) {
   run({ db: require('../config/supabase').supabaseAdmin, rules, args, print: (l) => console.log(l), stopped: () => stop, fingerprint })
     .then(({ ended }) => process.exit(ended ? 3 : 0))
     .catch((err) => {
+      if (err.refused) {
+        console.error(`Refusing to run: ${err.message} Nothing done.`);
+        process.exit(1);
+      }
       // The message is this script's own and the code Postgres's; a database error's text could name a row.
       console.error(`Stopped on an error: ${/^Could not /.test(err.message) ? err.message : 'unexpected'}${err.code ? ` (${err.code})` : ''}. What was closed stays closed; run it again to go on.`);
       process.exit(1);

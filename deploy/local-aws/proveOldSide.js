@@ -19,6 +19,7 @@ const back = require('../../scripts/database-copy/back');
 const senderLogin = require('../../scripts/database-copy/senderLogin');
 const backRights = require('../../scripts/database-copy/backRights');
 const { run: oldSide, FILE } = require('../../scripts/switch/old-side');
+const times = require('../../scripts/production-upgrade/times');
 
 const STORAGE_IMAGE = 'public.ecr.aws/supabase/storage-api:v1.90.1';
 const { until } = pairs;
@@ -183,6 +184,12 @@ async function prove(proof) {
     const look3 = await side('look');
     check(look3.code === 0 && /TRIED as anon, authenticated, service_role: a write in every table/.test(look3.text) && /^CLOSED: /m.test(look3.text), 'when it is done: CLOSED, exit 0, and it was tried as all three', look3.text);
     show('look, closed:', look3.text);
+    const [oldTimes, newTimes] = [await command(times.run)('--old-side'), await command(times.run)()];
+    check(oldTimes.code === 0 && /^Old side \(OLD_DATABASE_URL\): .*, reading only\nAll [1-9]\d* times are kept whole\.$/.test(oldTimes.text), 'times.js --old-side reads the closed old side, and says whom it asked', oldTimes.text);
+    check(newTimes.code === 1 && /^Target: /.test(newTimes.text) && /is a time without time zone here, not text/.test(newTimes.text), 'without the word it looks at DATABASE_URL, the new side, and refuses it', newTimes.text);
+    const wrongLines = [];
+    const wrongOld = await times.run({ argv: ['--old-side'], env: { ...env, OLD_DATABASE_URL: env.DATABASE_URL }, out: (l) => wrongLines.push(l) });
+    check(wrongOld === 1 && /not text\. This look is for the copy's source, not for the new database\.$/.test(wrongLines.at(-1)), '--old-side with the new side in OLD_DATABASE_URL refuses, and does not name its own word as the way out', wrongLines);
     const alive = await idle.query('update public.clients set location = location where false').then(() => 'let in', (err) => err.code);
     check(alive === 'let in' && /Open now with the login that may still write: .*pg_terminate_backend/.test(look3.text), 'a session of `postgres` from before the closing can still write, and look names such sessions', [alive, look3.text]);
     await idle.end();

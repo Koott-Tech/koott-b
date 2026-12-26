@@ -832,7 +832,7 @@ describe('scripts/closeKnownPasswords.js refuses', () => {
     ['no rules', { KNOWN_PASSWORD_RULES: '' }, /KNOWN_PASSWORD_RULES is not set/],
     ['malformed rules', { KNOWN_PASSWORD_RULES: '["Hid{"]' }, /KNOWN_PASSWORD_RULES: (?!.*Hid)/],
     ['production Supabase', { SUPABASE_URL: `https://${ref}.supabase.co` }, /production Supabase|SUPABASE_URL/],
-    ['production Supabase as production', { KOOTT_ENV: 'production', SUPABASE_URL: `https://${ref}.supabase.co` }, /SUPABASE_URL names a production/],
+    ['production Supabase as production', { KOOTT_ENV: 'production', DATABASE_API_URL: '', SUPABASE_URL: `https://${ref}.supabase.co` }, /SUPABASE_URL names a production/],
     ['production without the flag', { KOOTT_ENV: 'production', DATABASE_API_URL: 'https://db.example.invalid' }, /--allow-production/],
     ['another machine without KOOTT_ENV', { KOOTT_ENV: '', DATABASE_API_URL: 'https://db.example.invalid' }, /KOOTT_ENV/],
   ])('%s', (_what, vars, why) => expect(refusal({ ...OK, ...vars })).toMatch(why));

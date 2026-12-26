@@ -49,7 +49,7 @@ starts them, from a Mac (infra/README.md, "The database production is copied int
 | `node scripts/production-upgrade/upgrade.js` | The changes the migrations need. All or nothing, and only on exactly that structure without rows. |
 | `node scripts/migrate.js` | Every migration, as anywhere else. |
 | `node scripts/production-upgrade/check.js` | Every difference from production has an answer in `answers.js`, and the answer is true. `FRESH_DATABASE_URL` names a second database made by the migrations alone, for the full check, with rights, policies, triggers and function bodies. |
-| `node scripts/production-upgrade/times.js` | On the copy's source, reading only: every time kept as text is HH:MM or HH:MM:SS. Before the copy, and again at the switch. |
+| `node scripts/production-upgrade/times.js` | On the copy's source, reading only (`--old-side`: the one at `OLD_DATABASE_URL`, as in a one-off task at Amazon): every time kept as text is HH:MM or HH:MM:SS. Before the copy, and again at the switch. |
 | `node scripts/production-upgrade/rules.js` | The five rules left off while rows are copied, and the rows that break them. `--on` before koott-b takes bookings there; `--off` before going back. |
 | `node scripts/shown-therapists.js` | Everyone with a page on koott.in is marked as shown, and nobody else. `--mark` marks them. |
 

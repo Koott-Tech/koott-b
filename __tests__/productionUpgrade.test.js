@@ -146,6 +146,90 @@ describe('the times production keeps as text', () => {
     ['00:00', '10:30', '23:59:59'].forEach((t) => expect(t).toMatch(kept));
     ['10:30-11:20', '10:30 IST', '2026-03-04 10:30', '10:30:60', 'now', '10:30:15.5', ' 10:30', '9:30', '24:00', '10:30 PM', ''].forEach((t) => expect(t).not.toMatch(kept));
   });
+
+  describe('which database is looked at', () => {
+    const { run } = require('../scripts/production-upgrade/times');
+    const NEW = 'postgresql://koott_owner:pw@new.example.test:5432/koott';
+    const OLD = 'postgresql://postgres:pw@old.example.test:5432/postgres?sslmode=require&uselibpqcompat=true';
+    const BOTH = { KOOTT_ENV: 'staging', DATABASE_URL: NEW, OLD_DATABASE_URL: OLD };
+    /** A database that holds `type` columns with `bad` rows in the first; every statement is kept, with whom it went to. */
+    async function go(argv, env, { type = 'text', bad = [], fails, failsIn } = {}) {
+      const said = []; const sql = []; const asked = [];
+      let n = 0;
+      let open = false; // inside a transaction, where Postgres refuses `discard all`
+      class Client {
+        constructor({ connectionString }) { asked.push(new URL(connectionString).hostname); }
+        on() {}
+        async connect() { if (fails) throw fails; }
+        async end() {}
+        async query(q) {
+          const text = q.text || q;
+          if (text === 'discard all' && open) throw Object.assign(new Error('x'), { code: '25001' });
+          sql.push(text);
+          if (/^begin/.test(text)) open = true;
+          if (/^(commit|rollback)$/.test(text)) open = false;
+          if (/format_type/.test(text) && failsIn) throw failsIn;
+          if (/format_type/.test(text)) return { rows: [{ type }] };
+          if (/::int as n/.test(text)) return { rows: [{ n: 2 }] };
+          if (/ !~ /.test(text)) { n += 1; return { rows: n === 1 ? bad.map((id) => ({ id })) : [] }; }
+          return { rows: [] };
+        }
+      }
+      const code = await run({ argv, env, out: (l) => said.push(l), Client });
+      return { code, said: said.join('\n'), sql, asked };
+    }
+
+    it('--old-side: OLD_DATABASE_URL, and it says so', async () => {
+      const r = await go(['--old-side'], BOTH);
+      expect(r).toMatchObject({ code: 0, asked: ['old.example.test'] });
+      expect(r.said).toBe('Old side (OLD_DATABASE_URL): old.example.test:5432/postgres, reading only\nAll 12 times are kept whole.');
+    });
+    it('without the word: DATABASE_URL, as for a rehearsal', async () => {
+      const r = await go([], BOTH);
+      expect(r).toMatchObject({ code: 0, asked: ['new.example.test'] });
+      expect(r.said).toBe('Target: new.example.test:5432/koott\nAll 12 times are kept whole.');
+    });
+    it.each([
+      ['the word without OLD_DATABASE_URL', ['--old-side'], { ...BOTH, OLD_DATABASE_URL: '' }, /^Refusing: OLD_DATABASE_URL is not set$/],
+      ['no word and no DATABASE_URL', [], { ...BOTH, DATABASE_URL: '' }, /^DATABASE_URL is not set$/],
+      ['the old side without TLS', ['--old-side'], { ...BOTH, OLD_DATABASE_URL: OLD.split('?')[0] }, /^Refusing: OLD_DATABASE_URL is a remote address without TLS/],
+      ['the transaction pooler', ['--old-side'], { ...BOTH, OLD_DATABASE_URL: OLD.replace(':5432', ':6543') }, /^Refusing: OLD_DATABASE_URL is a transaction pooler/],
+      ['production without its word', ['--old-side'], { ...BOTH, KOOTT_ENV: 'production', NODE_ENV: 'production' }, /--allow-production/],
+      ['a word nobody knows', ['--old-side', '--old'], BOTH, /^unknown argument --old$/],
+    ])('%s: refused, and nobody is asked', async (_, argv, env, why) => {
+      const r = await go(argv, env);
+      expect(r).toMatchObject({ code: 1, asked: [] });
+      expect(r.said).toMatch(why);
+    });
+    it.each([[['--old-side']], [[]]])('columns that are no text are refused (%j), and only the look at the new one names the word', async (argv) => {
+      const r = await go(argv, BOTH, { type: 'time without time zone' });
+      expect(r.code).toBe(1);
+      expect(r.said).toMatch(/Refusing: \w+\.\w+ is a time without time zone here, not text\. This look is for the copy's source, not for the new database\./);
+      expect(/ With --old-side it looks at OLD_DATABASE_URL\.$/.test(r.said)).toBe(!argv.length);
+    });
+    it('on the old side only reading is possible, inside the look and outside it, and nothing stays set', async () => {
+      const { sql } = await go(['--old-side'], BOTH);
+      const begins = sql.findIndex((s) => /^begin/.test(s));
+      expect(sql.indexOf('set default_transaction_read_only = on')).toBeGreaterThan(-1);
+      expect(sql.indexOf('set default_transaction_read_only = on')).toBeLessThan(begins);
+      expect(sql[begins]).toMatch(/ read only$/);
+      expect(sql.filter((s) => !/^(select|begin|commit$|rollback$|set default_transaction_read_only = on$|discard all$)/.test(s))).toEqual([]);
+      expect(sql.at(-1)).toBe('discard all');
+    });
+    it.each([['a refusal', { type: 'time without time zone' }], ['an error', { failsIn: Object.assign(new Error('x'), { code: '42501', severity: 'ERROR' }) }]])('after %s the transaction is ended too, and nothing stays set', async (_, world) => {
+      const { code, sql } = await go(['--old-side'], BOTH, world);
+      expect(code).toBe(1);
+      expect(sql.slice(-2)).toEqual(['rollback', 'discard all']);
+    });
+    it('rows that would lose something: exit code 1, by id; and no answer is no "whole"', async () => {
+      const r = await go(['--old-side'], BOTH, { bad: ['id-1'] });
+      expect(r.code).toBe(1);
+      expect(r.said).toMatch(/: id-1\nDo not copy yet: 1 of 12 times/);
+      const silent = await go(['--old-side'], BOTH, { fails: Object.assign(new Error('x'), { code: 'ECONNREFUSED' }) });
+      expect(silent).toMatchObject({ code: 1 });
+      expect(silent.said).toMatch(/Could not look, so nothing is known: the database could not be reached \(ECONNREFUSED\)$/);
+    });
+  });
 });
 
 describe('the files', () => {
