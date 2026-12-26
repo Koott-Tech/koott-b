@@ -113,8 +113,13 @@ beforeAll(async () => {
     const refused = req.url.includes('/security_logs');
     const one = String(req.headers.accept).includes('pgrst.object');
     req.resume();
+    // Without migration 0087: PostgREST's answer for a function it does not have, so the bookings door is open.
+    if (req.url.includes('/rpc/switch_doors_')) {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ code: 'PGRST202', message: 'no such function (test)' }));
+    }
     res.writeHead(refused ? 500 : one ? 406 : 200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify(refused ? { code: 'XX000', message: 'refused (test)' } : one ? { code: 'PGRST116', message: 'no rows' } : []));
+    return res.end(JSON.stringify(refused ? { code: 'XX000', message: 'refused (test)' } : one ? { code: 'PGRST116', message: 'no rows' } : []));
   });
   await new Promise((r) => { database.listen(0, '127.0.0.1', r); });
   let up = false;

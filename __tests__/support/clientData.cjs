@@ -420,6 +420,9 @@ const NOT_CLIENT = {
   redirects: 'id from_path to_path status_code reason is_active hits created_by created_at updated_at',
   revoked_users: 'id user_id reason expires_at created_at revoked_at',
   schema_migrations: 'file_name checksum applied_at baseline replaced_by',
+  switch_doors: 'only_row bookings bookings_since jobs jobs_since turn first_job_at first_job', // names of jobs only
+  switch_door_programs: 'program turn busy jobs seen_at',
+  switch_door_stopped: 'program jobs busy heard_at said_at said_by', // said_by: initials of staff
   session_work: 'id session_id kind name details steps tries work_by work_until tried_at created_at finished_at ended', // ids and how far the work is, no text
   sheet_writer: 'id holder until',
   sign_in_limits: 'key tries until',

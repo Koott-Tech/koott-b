@@ -77,6 +77,8 @@ describe('no business scheduler outside the worker', () => {
     'utils/advancedBotDetector.js',
     'utils/securityMonitor.js',
     'utils/securityNotifications.js',
+    'jobs/lock.js', // says every 5 seconds which jobs run, only while one does (story 2.3)
+    'utils/switchDoors.js', // no job and no sweep: asks every 2 seconds whether the bookings door is open (story 2.3)
   ];
 
   const files = runtimeFiles().map((rel) => rel.split('\\').join('/'));

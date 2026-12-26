@@ -442,7 +442,7 @@ async function buildDashboard({ dateFrom, dateTo, allTime = false, includeCharts
       razorpay_fee_percent: FEE_PERCENT,
       ...change(live.growthMoM),
     };
-    if (past) {
+    if (past && require('../utils/switchDoors').bookingsOpen()) {
       // Kept for later, without making the person wait. A failure leaves the stored month as it was.
       storeSnapshot(past.year, past.month, snapshotFrom(figures))
         .catch((error) => console.error('[financeDashboard] monthly snapshot not stored:', error?.code || error?.message));

@@ -21,6 +21,7 @@ let warned = false;
 function noteActivity(user, now = Date.now()) {
   try {
     if (!user || !user.id || !STAFF_USER_ROLES.includes(user.role)) return false;
+    if (!require('./switchDoors').bookingsOpen()) return false; // reading must change no copied row (story 2.3)
     const prev = lastWrite.get(user.id);
     if (prev && now - prev < THROTTLE_MS) return false;
     lastWrite.set(user.id, now);

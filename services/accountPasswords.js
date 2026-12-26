@@ -150,6 +150,8 @@ function afterAnswer(res, fn) {
 const linkHash = (token, site) => crypto.createHmac('sha256', `${env.JWT_SECRET}:password-link`).update(tiedTo(site, String(token))).digest('hex');
 
 async function refusedKnownPassword({ table, row }) {
+  // It changes the account: at the next try, when the bookings door is open again (story 2.3)
+  if (!require('../utils/switchDoors').bookingsOpen()) return;
   if (!isClosed(row.password_hash)) {
     const cutoffMs = Date.now();
     const { data: closed, error } = await supabaseAdmin.rpc('close_known_password', {

@@ -17,6 +17,7 @@ const { getSlotLockByOrderId } = require('../services/slotLockService');
 const { getRazorpayInstance, getRazorpayConfig, verifyPaymentSignature: verifyRazorpaySignature } = require('../config/razorpay');
 const { processPaymentCaptured } = require('./razorpayWebhookController');
 const { signedInClaims } = require('../utils/sessionCookie');
+const doors = require('../utils/switchDoors');
 
 const SLOT_TAKEN_REFUNDED = 'The time you picked was booked by someone else before your payment came through. We have refunded the full amount; it usually reaches your account in 5–7 working days. Our team will contact you to find another time.';
 
@@ -72,6 +73,8 @@ const answerFor = (owner, data) => (owner ? data : { ...data, session: withoutTi
  * @param {Object} res - Express response
  */
 const getBookingStatusByOrderId = async (req, res) => {
+  // A GET that can finish a booking: while the bookings door is shut it only looks (story 2.3)
+  const leave = doors.enter();
   try {
     const { orderId } = req.params;
 
@@ -240,7 +243,7 @@ const getBookingStatusByOrderId = async (req, res) => {
         session = sessionData;
         console.log('✅ Found session by slot details, updating payment record...');
         // Update payment record with session_id for future queries (reconciliation side-effect)
-        const { error: updatePayErr } = await supabaseAdmin
+        const { error: updatePayErr } = !leave ? {} : await supabaseAdmin
           .from('payments')
           .update({ session_id: sessionData.id })
           .eq('razorpay_order_id', orderId);
@@ -276,7 +279,7 @@ const getBookingStatusByOrderId = async (req, res) => {
     // If slot is SLOT_HELD and payment is still pending, reconcile from Razorpay (webhook may not reach dev / localhost).
     // Keep this short so the success page is not stuck waiting if POST /payment/success was missed.
     const RAZORPAY_RECONCILE_AFTER_MS = env.PAYMENT_RECONCILE_AFTER_MS;
-    if (slotLock.status === 'SLOT_HELD' && paymentRecord.status === 'pending') {
+    if (leave && slotLock.status === 'SLOT_HELD' && paymentRecord.status === 'pending') {
       // Verify paymentRecord.created_at exists and is valid before computing age
       if (paymentRecord.created_at && !isNaN(new Date(paymentRecord.created_at).getTime())) {
         const paymentAge = Date.now() - new Date(paymentRecord.created_at).getTime();
@@ -419,6 +422,8 @@ const getBookingStatusByOrderId = async (req, res) => {
       success: false,
       message: 'Failed to get booking status'
     });
+  } finally {
+    leave?.();
   }
 };
 

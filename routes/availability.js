@@ -138,7 +138,9 @@ router.get('/psychologist/:id/range', syncLimiter, async (req, res, next) => {
     // Optionally run a real-time Google Calendar sync for this psychologist
     // when ?sync=1 or ?sync=true is passed (used by therapist profile page).
     // Rate limiting is applied via syncLimiter middleware above
-    if (isSyncRequest) {
+    // Not while the bookings door is shut (story 2.3): it writes the times it found. They are shown as stored.
+    const leave = isSyncRequest ? require('../utils/switchDoors').enter() : null;
+    if (leave) {
       try {
         console.log(`🔄 Running on-demand calendar sync for psychologist ${psychologistId} before availability range fetch`);
         await calendarSyncService.syncPsychologistById(psychologistId);
@@ -146,6 +148,8 @@ router.get('/psychologist/:id/range', syncLimiter, async (req, res, next) => {
       } catch (syncError) {
         console.error(`⚠️ On-demand calendar sync failed for psychologist ${psychologistId}:`, syncError.message || syncError);
         // Do not fail the request if sync fails; fall back to last known DB state
+      } finally {
+        leave();
       }
     }
 

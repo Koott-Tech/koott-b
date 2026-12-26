@@ -11,10 +11,13 @@
 const path = require('path');
 
 // ── a fake Postgres: one lock table shared by every connection ──────────────────────────────
-const server = { locks: new Map(), connections: 0, queries: [] };
+const server = { locks: new Map(), connections: 0, queries: [], door: 'none' }; // door: migration 0087
 let nextId = 1;
 class FakeClient {
+  static all = [];
+
   constructor(opts) {
+    FakeClient.all.push(this);
     this.opts = opts;
     this.id = nextId++;
     this.handlers = {};
@@ -28,6 +31,11 @@ class FakeClient {
   async query(sql, params) {
     if (this.ended) throw new Error('Client was closed and is not queryable');
     server.queries.push({ client: this.id, sql, params });
+    if (/switch_doors_worker/.test(sql)) return server.line ? server.line() : { rows: [{ written: true }] };
+    if (/switch_doors_job/.test(sql)) {
+      if (typeof server.door === 'function') return server.door(this);
+      return { rows: [{ door: server.door }] };
+    }
     const key = params.join(':');
     const held = server.locks.get(key);
     if (/pg_try_advisory_lock/.test(sql)) {
@@ -42,6 +50,7 @@ class FakeClient {
     }
     throw new Error(`unexpected query ${sql}`);
   }
+  ref() {}
   async end() {
     this.ended = true;
     [...server.locks.entries()].forEach(([k, v]) => { if (v.client === this.id) server.locks.delete(k); });
@@ -81,6 +90,7 @@ beforeEach(() => {
   server.connections = 0;
   server.queries.length = 0;
   server.down = false;
+  server.door = 'none';
 });
 
 it('connects with DATABASE_URL through pg itself (pg mocked)', async () => {
@@ -124,7 +134,7 @@ it('takes and releases the lock on the same connection, the job\'s own key', asy
   await a.runner.run(job(async () => {
     expect(server.locks.size).toBe(1);
   }));
-  const [take, give] = server.queries;
+  const [take, give] = server.queries.filter((q) => /advisory/.test(q.sql));
   expect(take.sql).toMatch(/pg_try_advisory_lock\(\$1::int, \$2::int\)/);
   expect(give.sql).toMatch(/pg_advisory_unlock\(\$1::int, \$2::int\)/);
   expect(take.params).toEqual([...byName('booking-recovery').lockKey]);
@@ -194,7 +204,7 @@ it('the recovery job takes no lock through Supabase rpc', async () => {
   const res = await a.runner.run(byName('booking-recovery'));
   expect(res.status).toBe('ok');
   expect(rpc).not.toHaveBeenCalled();
-  expect(server.queries.map((q) => q.sql.match(/pg_\w+/)[0])).toEqual(['pg_try_advisory_lock', 'pg_advisory_unlock']);
+  expect(server.queries.map((q) => q.sql.match(/pg_\w+|switch_doors_job/)[0])).toEqual(['pg_try_advisory_lock', 'switch_doors_job', 'pg_advisory_unlock']);
   await a.lock.end();
 });
 
@@ -228,4 +238,117 @@ it('--run (untilExit): after release and end the lock is still held, and does no
   await lock.end();
   expect(unref).toHaveBeenCalledTimes(1);
   expect(await createPgLock({ connectionString: URL, log: quietLog() }).acquire([1, 2])).toBe(false);
+});
+
+describe('the jobs door of the switch (story 2.3)', () => {
+  const ran = async (door, more = {}) => {
+    server.door = door;
+    server.queries.length = 0;
+    const w = makeWorker();
+    const handler = jest.fn();
+    const result = await w.runner.run({ ...job(handler), ...more });
+    const { queries } = server;
+    await w.lock.end();
+    return { result, runs: handler.mock.calls.length, asked: queries.filter((q) => /switch_doors_job/.test(q.sql)), queries, log: w.log };
+  };
+
+  it('is asked before every run, under the lock and on its connection, by the job\'s name', async () => {
+    const { runs, asked, queries } = await ran('open');
+    expect(runs).toBe(1);
+    expect(asked).toHaveLength(1);
+    expect(asked[0].params).toEqual(['booking-recovery', expect.any(String), ['booking-recovery']]);
+    expect(queries.map((q) => /try_advisory|doors_job|doors_worker|unlock/.exec(q.sql)[0])).toEqual(['try_advisory', 'doors_job', 'doors_worker', 'unlock']);
+    expect(new Set(queries.map((q) => q.client)).size).toBe(1);
+  });
+
+  it('shut: the job does not run, one line says why, and its lock is free again', async () => {
+    const { result, runs, log } = await ran('shut');
+    expect([result, runs, server.locks.size]).toEqual([{ status: 'skipped', reason: 'door-shut' }, 0, 0]);
+    expect(log.info).toHaveBeenCalledTimes(1);
+  });
+
+  it('cannot be read, or the lock went while it was asked: the job is held back', async () => {
+    const lost = (client) => { client.kill(); throw new Error('terminated'); };
+    for (const door of [() => { throw new Error('no answer'); }, () => ({ rows: [{}] }), () => { throw Object.assign(new Error('denied'), { code: '42501' }); }, lost]) {
+      const { result, runs } = await ran(door);
+      expect([result, runs, server.locks.size]).toEqual([{ status: 'skipped', reason: 'door-unread' }, 0, 0]);
+    }
+    const w = makeWorker();
+    await expect(w.lock.door('x', [1, 2])).rejects.toThrow('lost'); // never on a new connection, without the lock
+  });
+
+  it('a job whose connection was lost still says that it runs, on a new one, and says when it has ended', async () => {
+    server.door = 'open';
+    server.queries.length = 0;
+    const lock = createPgLock({ connectionString: URL, log: quietLog(), beatMs: 10 });
+    const said = () => server.queries.filter((q) => /switch_doors_worker/.test(q.sql)).map((q) => q.params[1]);
+    await lock.acquire([7, 8]);
+    const [first] = server.queries;
+    const cut = () => FakeClient.all.forEach((c) => { if (!c.ended) c.kill(); });
+    await lock.door('refund-check', [7, 8]);
+    cut();
+    await new Promise((r) => { setTimeout(r, 60); });
+    expect(said().length).toBeGreaterThan(1);
+    expect(new Set(said().map(String))).toEqual(new Set(['refund-check']));
+    expect(server.queries.at(-1).client).not.toBe(first.client);
+    // Another job may not go by that new connection when it took its lock on the lost one.
+    await expect(lock.door('refund-check', [7, 8])).rejects.toThrow('lost');
+    expect(await lock.release([7, 8])).toBe(false);
+    expect(said().at(-1)).toEqual([]);
+    await lock.end();
+  });
+
+  it('--run says that nothing runs only at the very end', async () => {
+    server.door = 'open';
+    server.queries.length = 0;
+    const lock = createPgLock({ connectionString: URL, log: quietLog(), untilExit: true });
+    const said = () => server.queries.filter((q) => /switch_doors_worker/.test(q.sql)).map((q) => q.params[1]);
+    await lock.acquire([7, 9]);
+    await lock.door('refund-check', [7, 9]);
+    await lock.release([7, 9]);
+    await lock.end();
+    expect(said()).toEqual([]);
+    await lock.done();
+    expect(said()).toEqual([[]]);
+  });
+
+  it('both doors open and the line cannot be written: the job runs, and the log says so', async () => {
+    const { runs, result, log } = await ran('open-unwritten');
+    expect([runs, result.status]).toEqual([1, 'ok']);
+    expect(log.warn).toHaveBeenCalledWith(expect.objectContaining({ event: 'job.line', job: 'booking-recovery' }), expect.any(String));
+  });
+
+  it('a line that is never answered: one question at a time, and no end waits for it', async () => {
+    server.door = 'open';
+    server.queries.length = 0;
+    server.line = () => new Promise(() => {});
+    try {
+      const lock = createPgLock({ connectionString: URL, log: quietLog(), beatMs: 5, tellMs: 40 });
+      await lock.acquire([7, 6]);
+      await lock.door('refund-check', [7, 6]);
+      await new Promise((r) => { setTimeout(r, 60); });
+      expect(await lock.release([7, 6])).toBe(true);
+      const run = createPgLock({ connectionString: URL, log: quietLog(), beatMs: 5, tellMs: 40, untilExit: true });
+      await run.acquire([7, 5]);
+      await run.door('refund-check', [7, 5]);
+      await run.release([7, 5]);
+      await run.done();
+      expect(server.queries.filter((q) => /switch_doors_worker/.test(q.sql))).toHaveLength(2);
+      await lock.end();
+    } finally { server.line = null; }
+  });
+
+  it('without migration 0087, and for listing-refresh, all is as before', async () => {
+    expect((await ran(() => { throw Object.assign(new Error('no function'), { code: '42883' }); })).runs).toBe(1);
+    const { runs, asked } = await ran('shut', { live: false });
+    expect([runs, asked]).toEqual([1, []]);
+    expect(require('../jobs/registry').JOBS.filter((j) => !j.live).map((j) => j.name)).toEqual(['listing-refresh']);
+  });
+
+  it('--run: 0 when it was held back, 1 when the door cannot be read', async () => {
+    const { runOnce } = require('../worker');
+    const once = async (door) => { server.door = door; const w = makeWorker(); return runOnce('booking-recovery', { jobs: [job(jest.fn())], lock: w.lock, runner: w.runner, log: w.log }); };
+    expect(await once('shut')).toBe(0);
+    expect(await once(() => { throw new Error('no answer'); })).toBe(1);
+  });
 });

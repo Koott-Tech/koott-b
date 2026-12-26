@@ -11,7 +11,10 @@
  *     AUTO_TASKS, ANALYTICS_OUTBOX_ENABLED, SHEET_WRITING) is off: nothing is written or sent, and no lock
  *     or database connection is asked for (offReason, below);
  *   - the same job is still running in this process;
- *   - another process holds its lock (jobs/lock.js).
+ *   - another process holds its lock (jobs/lock.js);
+ *   - the job is live and the jobs door of the switch is shut, or cannot be read (migration 0087,
+ *     scripts/switch/doors.js; no row or no migration: open). Asked under the job's lock, before
+ *     every run, also at the worker's start and with --run.
  * A handler that returns { idle: true } found nothing to do: no line is logged.
  * A handler that throws, or returns { success: false }, is a failed run: logged and reported
  * through utils/observability; the lock is released either way. A job with `reportAfter` runs so
@@ -73,6 +76,17 @@ function createRunner({ lock = null, log = logger } = {}) {
 
     const started = Date.now();
     try {
+      if (job.live && lock && lock.door) {
+        let door;
+        try {
+          door = await lock.door(job.name, job.lockKey);
+        } catch (err) {
+          log.error({ job: job.name, event: 'job.skipped', reason: 'door-unread', err }, `Job ${job.name} skipped: the jobs door could not be read. It is asked again at the job's next turn`);
+          report(job, err);
+          return { status: 'skipped', reason: 'door-unread' };
+        }
+        if (door === 'shut') return skip(job, 'door-shut', `Job ${job.name} skipped: the jobs door is shut (scripts/switch/doors.js)`);
+      }
       const result = await job.handler();
       if (result && result.success === false) {
         const reason = typeof result.reason === 'string' ? result.reason : undefined;

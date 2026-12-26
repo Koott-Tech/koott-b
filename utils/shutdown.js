@@ -6,6 +6,7 @@
  *   shutdown.onSignals();                      // server.js, before anything slow loads
  *   shutdown.watch(app.listen(PORT));
  *   shutdown.stopping()                        // true once a stop has begun
+ *   shutdown.atEnd(fn)                         // one thing to do when nothing is left, before the exit
  *
  *   exitWhenIdle({ code: 0, limitMs });        // worker.js, once its jobs are done; --run too
  *
@@ -36,9 +37,9 @@ const stopAsked = () => asked;
 
 /**
  * Exit with `code` once the event loop has nothing left, or with `limitCode` after limitMs. `code` may
- * be a function, asked at the end.
+ * be a function, asked at the end. `last`: one thing more to do then, before the exit; it never throws.
  */
-function exitWhenIdle({ code = 0, limitCode = code, limitMs = SHUTDOWN_GRACE_MS, log = logger, proc = process } = {}) {
+function exitWhenIdle({ code = 0, limitCode = code, last = null, limitMs = SHUTDOWN_GRACE_MS, log = logger, proc = process } = {}) {
   const from = Date.now();
   const timer = setTimeout(() => {
     log.warn({ event: 'shutdown.limit', ms: Date.now() - from, left: proc.getActiveResourcesInfo() }, 'Stopping at the time limit with work unfinished');
@@ -46,14 +47,18 @@ function exitWhenIdle({ code = 0, limitCode = code, limitMs = SHUTDOWN_GRACE_MS,
   }, limitMs);
   timer.unref(); // it must not itself keep the process alive
   proc.once('beforeExit', () => {
-    log.info({ event: 'shutdown.done', ms: Date.now() - from }, 'Stopped: nothing left to do');
-    proc.exit(typeof code === 'function' ? code() : code);
+    const leave = () => {
+      log.info({ event: 'shutdown.done', ms: Date.now() - from }, 'Stopped: nothing left to do');
+      proc.exit(typeof code === 'function' ? code() : code);
+    };
+    if (last) last().finally(leave); else leave();
   });
 }
 
 function createShutdown({ graceMs = SHUTDOWN_GRACE_MS, log = logger, proc = process } = {}) {
   let server = null;
   let stopping = false;
+  let last = null;
   const answers = new Set(); // responses not yet closed
   const busy = new Map(); // every open socket -> how many of those are on it
 
@@ -85,7 +90,7 @@ function createShutdown({ graceMs = SHUTDOWN_GRACE_MS, log = logger, proc = proc
     stopping = true;
     askToStop();
     log.info({ event: 'api.stop', signal, inFlight: answers.size }, `API stopping (${signal})`);
-    exitWhenIdle({ limitMs: graceMs, log, proc });
+    exitWhenIdle({ limitMs: graceMs, log, proc, last });
     if (!server) return;
     net.Server.prototype.close.call(server); // the listener only; see the header
     answers.forEach((res) => {
@@ -99,7 +104,7 @@ function createShutdown({ graceMs = SHUTDOWN_GRACE_MS, log = logger, proc = proc
   // `on`, not `once`: with the handler gone, a second signal would kill the process.
   const onSignals = () => ['SIGTERM', 'SIGINT'].forEach((s) => proc.on(s, () => stop(s)));
 
-  return { watch, stop, onSignals, stopping: () => stopping };
+  return { watch, stop, onSignals, stopping: () => stopping, atEnd: (fn) => { last = fn; } };
 }
 
 module.exports = { createShutdown, exitWhenIdle, askToStop, stopAsked, SHUTDOWN_GRACE_MS };

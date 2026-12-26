@@ -15,7 +15,7 @@ class FakeClient {
       this.socket = net.connect(Number(this.url.port), this.url.hostname, resolve).on('error', reject);
     });
   }
-  async query() { return { rows: [{ locked: true, released: true }] }; }
+  async query() { return { rows: [{ locked: true, released: true, door: 'none' }] }; }
   unref() { this.socket.unref(); }
   async end() { this.socket.destroy(); }
 }

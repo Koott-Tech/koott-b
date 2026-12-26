@@ -8,12 +8,13 @@
  *   node worker.js --run <name> runs that one job once, under its lock and the live-jobs
  *                               rule. When a worker is running it just now, it waits for that
  *                               first. Exits 0 when its work is done, or the job is switched off
- *                               here (one line says so); 1 when it failed, could not reach
- *                               Postgres for its lock, was stopped or not finished within 10
+ *                               here or held back by the shut jobs door of the switch (one line
+ *                               says so); 1 when it failed, could not reach Postgres for its lock, was stopped or not finished within 10
  *                               minutes, or the name is unknown (the known names are listed)
  *
  * Live jobs (all but listing-refresh: they write data or message people) run only with LIVE_JOBS=on;
- * off by default, as on a laptop and in CI (jobs/runner.js).
+ * off by default, as on a laptop and in CI (jobs/runner.js), and only while the jobs door of the
+ * switch is open (scripts/switch/doors.js; without its row it is).
  *
  * Each run holds a Postgres advisory lock on the job's key over the worker's own connection
  * from DATABASE_URL (jobs/lock.js), so a second worker, or a --run of the same job, skips it.
@@ -135,7 +136,7 @@ async function runOnce(name, { againMs = LOCK_AGAIN_MS, limitMs = RUN_LIMIT_MS, 
       await new Promise((r) => { setTimeout(r, againMs); });
       res = await runner.run(job);
     }
-    return res.status === 'failed' || ['locked', 'lock-error'].includes(res.reason) ? 1 : 0;
+    return res.status === 'failed' || ['locked', 'lock-error', 'door-unread'].includes(res.reason) ? 1 : 0;
   } finally {
     if (lock) await lock.end();
   }
@@ -158,7 +159,8 @@ async function main(argv = process.argv.slice(2), exit = (code) => process.exit(
   process.on('unhandledRejection', observability.handleUnhandledRejection);
   if (name !== null) {
     let code = 1; // until the job says otherwise
-    const end = (limitMs) => exitWhenIdle({ code: () => code, limitCode: 1, limitMs });
+    const lock = defaultLock({ untilExit: true });
+    const end = (limitMs) => exitWhenIdle({ code: () => code, limitCode: 1, limitMs, last: lock.done });
     end(RUN_LIMIT_MS);
     let stopping = false;
     ['SIGTERM', 'SIGINT'].forEach((signal) => process.on(signal, () => {
@@ -168,7 +170,7 @@ async function main(argv = process.argv.slice(2), exit = (code) => process.exit(
       askToStop();
       end(SHUTDOWN_GRACE_MS);
     }));
-    code = await runOnce(name, { lock: defaultLock({ untilExit: true }) });
+    code = await runOnce(name, { lock });
     return undefined;
   }
   process.on('uncaughtException', (err) => observability.handleUncaughtException(err));

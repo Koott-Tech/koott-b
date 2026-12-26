@@ -1,0 +1,14 @@
+{
+  "story": "Two doors for the night of the switch: bookings and jobs (2.3, part A)",
+  "why": "During the switch people must be able to read but not to change anything, and no job may run before the opening. One row in the database says so; every program asks for it. Without the row, as today everywhere, nothing changes.",
+  "migrations": [
+    "0087_two_doors_for_the_switch"
+  ],
+  "swap": "may run side by side",
+  "backIsSafe": false,
+  "backWhy": "The older version does not know the doors. While one is shut it would take bookings and run jobs all the same. With both open, or without the row, going back is safe: look with node scripts/switch/doors.js status.",
+  "decides": "the founder",
+  "after": [
+    "node scripts/switch/doors.js status: it says that there is no row, or how both doors stand. Nothing else is to be done until the switch."
+  ]
+}

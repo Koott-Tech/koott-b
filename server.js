@@ -241,6 +241,13 @@ try {
   console.warn('   This reduces egress by 60-80% - highly recommended!');
 }
 
+// While the bookings door is shut (the switch, story 2.3): reading works, every change is refused, in
+// this one place, before any route. New routes need nothing (utils/switchDoors.js).
+const doors = require('./utils/switchDoors');
+if (!underJest) doors.start();
+shutdown.atEnd(doors.gone);
+app.use(doors.guard);
+
 // The three public assessments (story 5.1): health data, with a body limit of its own, so it goes
 // before the app's own parser.
 app.use('/api/assessment-reports', require('./routes/assessmentReports'));

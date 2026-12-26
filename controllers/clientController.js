@@ -2830,6 +2830,9 @@ const getClientPackages = async (req, res) => {
 
       for (const [packageId, sessionsForPackage] of sessionsByPackage.entries()) {
         if (existingPackageIds.has(packageId)) continue;
+        // Reading must change no copied row while the bookings door is shut (story 2.3): at the next look.
+        const leave = require('../utils/switchDoors').enter();
+        if (!leave) break;
 
         try {
           const { data: packageRecord } = await supabaseAdmin
@@ -2870,6 +2873,8 @@ const getClientPackages = async (req, res) => {
           }
         } catch (backfillException) {
           console.error('Exception while backfilling client package:', backfillException);
+        } finally {
+          leave();
         }
       }
 
