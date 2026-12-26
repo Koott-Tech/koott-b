@@ -4,6 +4,7 @@
  *   tellNotKnown   koott-b was stopped while a booking email was going out: whether it arrived is not
  *                  known, so it is never sent again by itself
  *                  `moved`: the same for the email about a new time
+ *   tellWhatsappNotKnown   the same for a WhatsApp message, one task per session whatever the message
  *   tellNotDone    the session has begun, and somebody was not told of it, or it has no Meet link. Due at
  *                  once and by email, as other urgent tasks
  *   tellEntryStays people were told a new time with the link they had, and its calendar entry could not
@@ -36,6 +37,16 @@ const tellNotKnown = (sessionId, copies, { moved = false, turn = '' } = {}) => t
     'It may have arrived. koott-b does not send it again by itself. Please look in the sent mail, or ask, before you send it.',
   ],
   key: `${moved ? 'reschedule' : 'booking'}_email_not_known:${sessionId}:${turn ? `${turn}:` : ''}${copies.join('+')}`,
+});
+
+const tellWhatsappNotKnown = (sessionId, who) => task({
+  title: 'Please check: did this WhatsApp message arrive?',
+  details: [
+    `koott-b does not know whether a WhatsApp message of session ${sessionId} to ${NAMES[who] || who} arrived: it stopped while sending, or got no clear answer.`,
+    'It may have arrived. koott-b does not send it again by itself. Please ask, or look in Interakt, before you send it.',
+    'This is the only task about WhatsApp messages of this session. If more of them are not known, the note on the session names them.',
+  ],
+  key: `whatsapp_not_known:${sessionId}`,
 });
 
 const tellNotDone = (sessionId, missing, { moved = false } = {}) => {
@@ -77,4 +88,4 @@ const tellHalfDone = (session, lacks) => task({
   now: istWallTime(String(session.scheduled_date).slice(0, 10), String(session.scheduled_time).slice(0, 5)).getTime() - Date.now() < 24 * 3600e3,
 });
 
-module.exports = { tellNotDone, tellNotKnown, tellEntryStays, tellHalfDone };
+module.exports = { tellNotDone, tellNotKnown, tellWhatsappNotKnown, tellEntryStays, tellHalfDone };

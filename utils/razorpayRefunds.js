@@ -217,6 +217,7 @@ async function checkOpenRefunds() {
       console.warn('refund-check: not sent', r.id, e?.message);
     }
   }
+  result.errors += await require('../services/takenSlotEmails').tellLeftOver();
   // The program stopped between the notice and its task: the task is made now (one per refund number).
   const { data: failed, error: failedError } = await supabaseAdmin.from('refund_requests').select('*')
     .eq('status', 'failed').eq('razorpay_status', 'failed').gte('updated_at', new Date(Date.now() - 3 * 864e5).toISOString()).limit(100);
@@ -254,4 +255,4 @@ async function finishByHand() {
   return n;
 }
 
-module.exports = { notReached, mayGoByItself, financeTask, failedRefundsDone, refundsAtRazorpay, isClearNo, sendRefund, settle, settleFromList, checkOpenRefunds, isUnclear, isSlotRefund, seen, NOT_SENT_HOURS, CUT_OFF_MS };
+module.exports = { notReached, mayGoByItself, teamTask, financeTask, failedRefundsDone, refundsAtRazorpay, isClearNo, sendRefund, settle, settleFromList, checkOpenRefunds, isUnclear, isSlotRefund, seen, NOT_SENT_HOURS, CUT_OFF_MS };

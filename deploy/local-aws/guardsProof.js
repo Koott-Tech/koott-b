@@ -95,7 +95,7 @@ function child() {
     .forEach((m) => put(path.join(ROOT, m), nothing()));
   // With MEET=ask the proof decides how long a calendar call takes, and what happens during it.
   if (process.env.MEET === 'ask') put(path.join(ROOT, 'utils/meetLinkService'), new Proxy({}, { get: (_t, k) => (k === 'then' ? undefined : async (data) => askParent('meet', { call: k, data })) }));
-  put(path.join(ROOT, 'utils/emailService'), new Proxy({}, { get: (_t, k) => (k === 'then' ? undefined : async (o) => { if (k === 'sendEmail') await askParent('mail', { to: o.to, subject: o.subject }); return { success: true }; }) }));
+  put(path.join(ROOT, 'utils/emailService'), new Proxy({}, { get: (_t, k) => (k === 'then' ? undefined : async (o) => { if (k === 'sendEmail') await askParent('mail', { to: o.to, subject: o.subject, about: o.about }); return { success: true }; }) }));
   ['log', 'warn', 'error', 'info'].forEach((k) => { console[k] = (...a) => { if (process.env.SHOW) process.stderr.write(`${k} ${a.map((x) => (typeof x === 'string' ? x : require('util').inspect(x))).join(' ')}\n`); }; });
   const at = (m) => require(path.join(ROOT, m));
   const HANDLERS = {
@@ -248,6 +248,7 @@ async function prove(which, only) {
       },
     };
     const env = (more, code) => ({
+      COMPANY_ADMIN_EMAIL: 'staff@example.test', // who hears of a payment for a taken time
       PROOF_CODE: code,
       PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: os.tmpdir(), TZ: 'UTC', NODE_ENV: 'development', KOOTT_ENV: 'local', LIVE_JOBS: 'off', EMAILS_OFF: 'on', REFUND_EMAILS: 'on',
       DATABASE_URL: db.DATABASE_URL, DATABASE_API_URL: db.DATABASE_API_URL, DATABASE_API_KEY: db.DATABASE_API_KEY,
@@ -487,7 +488,7 @@ async function prove(which, only) {
       }), require('./guardsDecisions').cases({
         q, insert, one, two, both, program, therapist, pack, session, order, paid, purchase, requests, press, count, good, winner, ledger, razorpay, ravi, meera, staff, uuid, writes, sleep, atPurchase, DAY, ROUNDS,
       }), require('./guardsStops').cases({
-        q, one, two, program, therapist, pack, session, order, paid, count, ledger, razorpay, ravi, meera, staff,
+        q, one, two, program, therapist, pack, session, order, paid, count, ledger, razorpay, ravi, meera, staff, mails,
       }), require('./guardsCredit').cases({
         q, one, two, both, program, therapist, pack, session, order, paid, count, ledger, razorpay, ravi, meera, staff, uuid, writes, press, DAY,
       }), require('./guardsOrders').cases({

@@ -202,9 +202,8 @@ const takenSlotClientMail = ({ refunded, notes, amountInr, whenIst }) => ({
  * Not when the client has that time already, with a session no Razorpay payment paid for: perhaps
  * this payment was for it, and only staff can tell (utils/paidForStaff.js).
  */
-const refundTakenSlot = async ({ paymentRecord, slotLock, paymentId, amount, clashes, paidAt = null }) => {
+const refundTakenSlot = async ({ paymentRecord, slotLock, paymentId, amount, clashes, paidAt = null, waitForEmails = false }) => {
   const orderId = paymentRecord.razorpay_order_id;
-  const notes = paymentRecord.razorpay_params?.notes || {};
   const whenIst = `${slotLock.scheduled_date} ${String(slotLock.scheduled_time || '').slice(0, 5)} IST`;
   const amountInr = (Number(amount) || 0) / 100;
 
@@ -254,6 +253,7 @@ const refundTakenSlot = async ({ paymentRecord, slotLock, paymentId, amount, cla
   let refundError = null;
   let notReached = false;
   let unknown = request.status === 'processing' && !refundId;
+  let second = false;
   // Less is left of it than was paid: staff decide, with what is left (refundsController, lessLeft).
   const forStaff = request.status === 'failed' && Number(request.amount_suggested) < Number(request.amount_paid);
   const now = !refundId && !forStaff && ['pending', 'failed'].includes(request.status);
@@ -265,6 +265,7 @@ const refundTakenSlot = async ({ paymentRecord, slotLock, paymentId, amount, cla
       });
       refundId = out.ok ? out.refund.id : null;
       unknown = Boolean(out.unknown) || out.status === 409; // 409: another process is sending it
+      second = out.status === 409;
       notReached = out.code === 'RAZORPAY_NOT_REACHED'; // it stays open, and refund-check sends it
       leftToStaff = out.code === 'LESS_LEFT';
       if (out.code === 'ALL_BACK') return { success: false, error: 'SLOT_ALREADY_BOOKED', refunded: true, message: 'This payment was already refunded.' };
@@ -276,24 +277,12 @@ const refundTakenSlot = async ({ paymentRecord, slotLock, paymentId, amount, cla
   }
   const refunded = Boolean(refundId) || request.status === 'refunded';
 
-  // Told once: when this run opened or sent it. A retry of a refused refund that is refused
-  // again, or while Razorpay cannot be reached, tells nobody a second time.
-  const tell = now && (opened.created || refunded || (request.status === 'pending' && !notReached));
-  const emailService = require('../utils/emailService');
-  const alertTo = env.PAYMENT_ALERT_EMAIL || env.COMPANY_ADMIN_EMAIL;
-  if (tell && alertTo) {
-    emailService.sendEmail({
-      about: { kind: 'Paid after the slot was taken, to staff', id: paymentRecord.id },
-      to: alertTo,
-      ...takenSlotStaffMail({ refunded, unknown, refundId, refundError, notes, amountInr, whenIst, slotLock, orderId, paymentId, clashes }),
-    }).catch((e) => console.error('❌ Could not send the refund alert email:', e?.message));
-  }
-  if (tell && notes.clientEmail) {
-    emailService.sendEmail({
-      about: { kind: 'Paid after the slot was taken, to the client', id: paymentRecord.id },
-      to: notes.clientEmail,
-      ...takenSlotClientMail({ refunded, notes, amountInr, whenIst }),
-    }).catch((e) => console.error('❌ Could not email the client about the refund:', e?.message));
+  // Told once (services/takenSlotEmails.js). Not by the one of two that came second: the other is sending it.
+  // Razorpay is not kept waiting for it; what a stop cuts off, the job refund-check does.
+  if (now && !second) {
+    const told = require('../services/takenSlotEmails').tellTakenSlot(request.id, { clashes: clashes || [], refundError, unmarked: opened.created || refunded || (request.status === 'pending' && !notReached) })
+      .catch((e) => console.error('❌ A payment for a taken time: not everybody was told, the job tries again:', e?.message));
+    if (waitForEmails) await told;
   }
 
   return {
@@ -355,7 +344,7 @@ const finishTakenSlot = async (request) => {
   const lock = await getSlotLockByOrderId(paymentRecord.razorpay_order_id);
   const notes = paymentRecord.razorpay_params?.notes || {};
   const out = await refundTakenSlot({
-    paymentRecord, paymentId: request.razorpay_payment_id, amount: Math.round(Number(request.amount_paid) * 100), clashes: [],
+    paymentRecord, paymentId: request.razorpay_payment_id, amount: Math.round(Number(request.amount_paid) * 100), clashes: [], waitForEmails: true,
     slotLock: (lock?.success && lock.data) || { psychologist_id: request.psychologist_id, scheduled_date: notes.scheduledDate, scheduled_time: notes.scheduledTime },
   });
   return out.refunded === true;

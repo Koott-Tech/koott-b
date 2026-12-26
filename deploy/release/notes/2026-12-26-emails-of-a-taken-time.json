@@ -1,0 +1,15 @@
+{
+  "story": "What a client and staff hear when the paid time was taken (7.3)",
+  "why": "When a client paid after somebody else had booked the time, the two emails about it left without a mark: a stop lost them. The client's went to the address in the order, which is a made-up one for a client who signed in while booking, and a refund that Razorpay refused was only an email. Now each email goes once and is marked before it leaves (refund_requests.taken_email_staff and taken_email_client), the job refund-check sends what is left, and the address is the one in the client's record. Without a real address, and for a refund that has to be made by hand, Operations get one task.",
+  "migrations": [
+    "0088_emails_of_a_taken_time"
+  ],
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "after": [
+    "While a koott-b of the version before still runs beside 0088, a payment for a taken time that it handles gets both emails twice: it does not write down that it sent them, and refund-check sends them again. The money goes back once. End the old version soon after the swap.",
+    "A WhatsApp message that may be missing is now a task for Operations at once, one per session, and no longer only a line in the midnight check.",
+    "select status, taken_email_staff, taken_email_client from refund_requests where slot_taken order by created_at desc limit 20: no line older than 40 minutes with 'to send' or 'sending'.",
+    "Requests from before the migration stay empty there: nobody is written to about them."
+  ]
+}

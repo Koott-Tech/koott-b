@@ -12435,6 +12435,24 @@
      "generated": null,
      "identity": null,
      "collation": null
+    },
+    {
+     "name": "taken_email_staff",
+     "type": "text",
+     "notNull": false,
+     "default": "'to send'::text",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "taken_email_client",
+     "type": "text",
+     "notNull": false,
+     "default": "'to send'::text",
+     "generated": null,
+     "identity": null,
+     "collation": null
     }
    ],
    "constraints": [

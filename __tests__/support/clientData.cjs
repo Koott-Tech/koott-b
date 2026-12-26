@@ -62,7 +62,7 @@ const KEPT = {
   },
   refund_requests: {
     keep: 'id session_id payment_id client_id psychologist_id razorpay_payment_id currency amount_paid amount_suggested amount_refunded source requested_by_type status razorpay_refund_id razorpay_status decided_by decided_at refunded_at created_at updated_at package_rule refund_key slot_taken',
-    empty: 'reason decision_note failure_reason requested_by_id',
+    empty: 'reason decision_note failure_reason requested_by_id taken_email_staff taken_email_client',
     find: 'client_id, or the client\'s sessions and payments',
     why: 'Money that went back.',
   },

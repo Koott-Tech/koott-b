@@ -10,18 +10,21 @@
  * so two writes side by side are also seen with only the one and only the other. No notice comes
  * again and no browser asks again: only the jobs run. Then each payment must have led to exactly one
  * thing: a session, its money back once, a refund that staff see as unclear (stopped after the
- * refund was claimed, so nobody can know whether it was sent), or a task.
+ * refund was claimed, so nobody can know whether it was sent), or a task. Of a payment whose time was
+ * taken, staff and the client also get one email each, or it is noted that one may have arrived (0088).
  */
 const crypto = require('crypto');
 
 exports.cases = (c) => {
-  const { q, one, two, program, therapist, pack, session, order, paid, count, ledger, razorpay, ravi, meera, staff } = c;
+  const { q, one, two, program, therapist, pack, session, order, paid, count, ledger, razorpay, ravi, meera, staff, mails } = c;
   const back = (rzp) => ledger.get(rzp).refunds.reduce((n, r) => n + r.amount, 0) / 100;
   const atOrder = new Map();
+  const TOLD = ['taken_email_staff', 'taken_email_client'];
 
   /** A paid order in the state a scenario starts from. */
   const make = async ({ lapsed, taken, noHold, packs, finished }) => {
     razorpay.orderPayments = (o) => ({ items: atOrder.has(o) ? [atOrder.get(o)] : [] });
+    await q("update users set email = 'ravi@example.test' where id = $1", [ravi.user.id]); // an address that can be written to
     const t = await therapist();
     const more = packs ? { packageId: await pack(t, 'package_3', 1500, 3) } : {};
     const o = (await one.run(...order(t, ravi, '11:00:00', more))).body.data.orderId;
@@ -44,10 +47,21 @@ exports.cases = (c) => {
     for (let i = 0; i < 4; i += 1) {
       await q("update payments set created_at = now() - interval '20 minutes', completed_at = case when completed_at is null then null else now() - interval '10 minutes' end where razorpay_order_id = any($1)", [orders]);
       await q("update slot_locks set slot_expires_at = now() - interval '1 minute' where order_id = any($1)", [orders]);
-      await q("update refund_requests set updated_at = now() - interval '10 minutes' where razorpay_payment_id = any($1)", [list.map((x) => x.rzp)]);
+      await q("update refund_requests set updated_at = now() - interval '10 minutes', created_at = now() - interval '10 minutes' where razorpay_payment_id = any($1)", [list.map((x) => x.rzp)]);
+      for (const c of TOLD) await q(`update refund_requests set ${c} = 'sending 2020-01-01T00:00:00.000Z' where razorpay_payment_id = any($1) and ${c} like 'sending %'`, [list.map((x) => x.rzp)]);
       if (process.env.STEPS) console.log(`       jobs, round ${i + 1}`);
       await two.run('allJobs');
     }
+  };
+  /** What is wrong with the two emails about a taken time, or null. */
+  const untold = async (p, request) => {
+    const [row] = await q(`select ${TOLD.join(', ')} from refund_requests where id = $1`, [request.id]);
+    for (const [column, to] of [[TOLD[0], 'to staff'], [TOLD[1], 'to the client']]) {
+      const n = mails.filter((m) => m.about?.id === p.id && m.about.kind === `Paid after the slot was taken, ${to}`).length;
+      const tasks = await count('tasks where auto_key = $1', [`taken-email:${request.id}:${column}`]);
+      if (!(row[column] === 'sent' && n === 1 && !tasks) && !(row[column] === 'may have arrived' && n <= 1 && tasks === 1)) return `EMAIL ${to}: ${row[column]}, ${n} sent, ${tasks} tasks`;
+    }
+    return null;
   };
   const outcome = async (x) => {
     const [p] = await q('select id, status, session_id from payments where razorpay_order_id = $1', [x.o]);
@@ -55,6 +69,8 @@ exports.cases = (c) => {
     const rows = await q('select id, status, razorpay_refund_id from refund_requests where payment_id = $1', [p.id]);
     const tasks = await count('tasks where auto_key = $1', [`paid-nothing:${p.id}`]);
     const sent = back(x.rzp);
+    const wrong = rows.length === 1 && await untold(p, rows[0]);
+    if (wrong) return wrong;
     if (live.length === 1 && !sent && !rows.length && !tasks && p.status === 'success') {
       if (p.session_id !== live[0].id) return 'BOOKED, NOT ON ITS PAYMENT';
       if (x.packs && (await count('client_packages where first_session_id = $1', [live[0].id])) !== 1) return 'BOOKED, NO PACKAGE';
@@ -81,6 +97,8 @@ exports.cases = (c) => {
     await inTime('arming', p.run('stopAt', stop));
     const answer = await inTime('the call', p.run(...x[by]));
     if (answer) await inTime('its background work', p.run('settled'));
+    // Nobody waits for some writes, so the answer can be out before the program stops for a missing one
+    if (answer && stop.mode) await Promise.race([gone, new Promise((go) => { setTimeout(go, 2000); })]);
     x.names = p.steps || (answer && !stop.mode ? (await inTime('its steps', p.run('steps'))).body : null);
     x.killed = Boolean(p.steps);
     p.kill('SIGKILL');

@@ -44,7 +44,7 @@ const atInterakt = () => wire.requests.map((r) => JSON.parse(r.slice(r.indexOf('
 beforeAll(async () => { wire = await interaktWire(); });
 afterAll(() => wire.close());
 beforeEach(() => {
-  fake.reset({ sessions: [{ id: 501, whatsapp_error: null }] });
+  fake.reset({ sessions: [{ id: 501, whatsapp_error: null }], teams: [{ id: '0e2e0000-0000-4000-8000-000000000131', name: 'Operations' }], tasks: [] });
   aws.reset();
   wire.requests.length = 0;
   wire.answer = () => ({ status: 200, body: '{"result":true,"id":"m-1"}' });
@@ -520,6 +520,7 @@ describe('the job', () => {
   test('a stopped message becomes not known and is noted; lines over 90 days go', async () => {
     const line = (id, more) => ({ id, event: id, message_type: 'BOOKING_CONFIRMATION', subject: 'session:501', recipient: 'client', state: 'accepted', created_at: ago(1000), last_try_at: ago(1000), ...more });
     fake.reset({
+      teams: [{ id: '0e2e0000-0000-4000-8000-000000000131', name: 'Operations' }], tasks: [],
       sessions: [{ id: 501, whatsapp_sent_at: 'x', whatsapp_error: 'therapist: not sent (x)' }],
       whatsapp_messages: [
         line('stopped', { state: 'sending', last_try_at: ago(6 * 60000) }), line('busy', { state: 'sending' }),
@@ -529,6 +530,22 @@ describe('the job', () => {
     expect(await tidyRecord()).toEqual({ success: true, notKnown: 1 });
     expect(lines().map((l) => [l.id, l.state])).toEqual([['stopped', 'not_known'], ['busy', 'sending'], ['kept', 'accepted']]);
     expect(fake.rows('sessions')[0]).toEqual({ id: 501, whatsapp_sent_at: 'x', whatsapp_error: 'therapist: not sent (x); client: not known, it may have arrived' });
+  });
+  test('Operations get one task for a session, however many messages of it may be missing, and none for one that did not go', async () => {
+    await tellStaff({ subject: 'session:501', recipient: 'client' }, NOT_RECORDED);
+    expect(fake.rows('tasks')).toEqual([]);
+    for (const recipient of ['client', 'therapist', 'client']) await tellStaff({ subject: 'session:501', recipient });
+    expect(fake.rows('tasks')).toMatchObject([{
+      auto_key: 'whatsapp_not_known:501', assignee_id: '0e2e0000-0000-4000-8000-000000000131', title: 'Please check: did this WhatsApp message arrive?',
+      details: expect.stringMatching(/session 501 to the client arrived[^]*does not send it again by itself/),
+    }]);
+  });
+  test('a task that could not be written is tried again', async () => {
+    fake.failNext('tasks', 'upsert', { message: 'away' });
+    await tellStaff({ subject: 'session:501', recipient: 'client' }, undefined, [20]);
+    expect(fake.rows('tasks')).toEqual([]);
+    await new Promise((r) => { setTimeout(r, 200); });
+    expect(fake.rows('tasks')).toHaveLength(1);
   });
   test.each(['select', 'update', 'delete'])('it fails aloud when the database does: %s', async (op) => {
     fake.reset({ whatsapp_messages: [{ id: 'stopped', state: 'sending', last_try_at: ago(6 * 60000), created_at: ago(1000) }] });

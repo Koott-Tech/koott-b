@@ -20,6 +20,7 @@ afterEach(() => jest.restoreAllMocks());
 test('the job: 1,250 stopped messages of 1,250 sessions are all marked, and each session is noted', async () => {
   const session = (i) => `0e2e0701-0000-4000-8000-${String(i).padStart(12, '0')}`;
   db.load({
+    teams: [{ id: '0e2e0000-0000-4000-8000-000000000131', name: 'Operations' }], tasks: [],
     sessions: Array.from({ length: 1250 }, (_, i) => ({ id: session(i), whatsapp_error: null })),
     whatsapp_messages: [...many(1250, (i) => ({ subject: `session:${session(i)}`, state: 'sending', last_try_at: ago(6 * 60000) })), ...many(1250, () => ({ created_at: ago(91 * 864e5) })), ...many(5, () => ({ state: 'sending' }))],
   });

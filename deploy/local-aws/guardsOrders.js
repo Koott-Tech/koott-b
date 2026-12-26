@@ -200,6 +200,12 @@ exports.cases = (c) => {
     await each(async (r) => {
       const { w } = r;
       [w.t, w.who, w.other] = [await therapist(), await person('Ravi'), await person('Meera')];
+      // An address that can be written to: without one, Operations have a task when the time was taken (takenSlotEmails.js)
+      for (const p of [w.who, w.other]) {
+        p.email = p.user.email = p.email.replace('.invalid', '.test');
+        await q('update users set email = $2 where id = $1', [p.user.id, p.email]);
+        await q('update clients set email = $2 where id = $1', [p.client, p.email]);
+      }
       if (r.prepare) await r.prepare(w);
       for (const [kind, time] of r.kinds) await place(w, kind, time);
       if (r.act?.before) await r.act.before(w);

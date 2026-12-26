@@ -395,7 +395,7 @@ async function prove(db, only) {
     await Promise.all([a.do('sweep'), b.do('sweep')]);
     // Killed after a message was written down as going out: nobody can know whether it left, so koott-b does
     // not send it a second time by itself, and staff hear of it (an email: a task; WhatsApp: a note on the
-    // session, which the day's check mails to them). So one may be missing, only when it is noted so.
+    // session, and one task). So one may be missing, only when it is noted so.
     await q("update whatsapp_messages set last_try_at = now() - interval '6 minutes' where state = 'sending'");
     good(await a.do('tidy'), 'the job whatsapp-record');
     const table = {};
@@ -407,9 +407,10 @@ async function prove(db, only) {
       const twice = [of(c.n).mails.slice(c.base.mails), of(c.n).whatsapps.slice(c.base.whatsapps)].some((l) => new Set(l).size !== l.length);
       const [{ whatsapp_error: note }] = await q('select whatsapp_error from sessions where id = $1', [c.first.id]);
       const [{ n: tasks }] = await q('select count(*)::int as n from tasks where auto_key like $1', [`%_email_not_known:${c.first.id}%`]);
-      const noted = whatsapps.every((who) => String(note).includes(`${who}: not known`)) && tasks === emails.length;
+      const [{ n: waTasks }] = await q('select count(*)::int as n from tasks where auto_key = $1', [`whatsapp_not_known:${c.first.id}`]);
+      const noted = whatsapps.every((who) => String(note).includes(`${who}: not known`)) && tasks === emails.length && waTasks === (whatsapps.length ? 1 : 0);
       const fine = (sent, missing) => sent <= 2 && sent >= 2 - missing.length;
-      if (JSON.stringify([got[0], got[1], got[4]]) !== JSON.stringify([right[0], right[1], 0]) || twice || !noted || !fine(got[2], emails) || !fine(got[3], whatsapps)) wrong.push([at, got, steps1, note, tasks]);
+      if (JSON.stringify([got[0], got[1], got[4]]) !== JSON.stringify([right[0], right[1], 0]) || twice || !noted || !fine(got[2], emails) || !fine(got[3], whatsapps)) wrong.push([at, got, steps1, note, tasks, waTasks]);
       const kind = `${got[2]} emails${emails.length ? ` (${emails.length} not known)` : ''}, ${got[3]} WhatsApp${whatsapps.length ? ` (${whatsapps.length} not known)` : ''}`;
       table[kind] = (table[kind] || 0) + 1;
     }

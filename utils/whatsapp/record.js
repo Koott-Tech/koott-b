@@ -143,14 +143,18 @@ async function note(id, text) {
 /**
  * Notes on the session that a message's fate is not known, or that it did not go because the record
  * was away: where a failed WhatsApp message is noted too (sessions.whatsapp_error), and the nightly
- * check tells staff of both. The booking's own mark that the messages were sent stays as it is.
+ * check tells staff of both. That check comes once, at midnight, so a message that may be missing is
+ * also a task for Operations, one per session (story 7.3). The booking's own mark that the messages were sent stays as it is.
  * While the database is away it goes on trying, without holding up the caller.
  */
 async function tellStaff({ subject, recipient }, what = NOT_KNOWN, waits = TELL_AGAIN_MS) {
   const [table, id] = String(subject || '').split(':');
   if (table !== 'session') return;
-  try { await note(id, `${recipient}: ${what}`); } catch (error) {
-    logger[waits.length ? 'warn' : 'error']({ event: 'whatsapp.note-failed', session: id, code: error?.code }, 'WhatsApp result not noted on the session');
+  try {
+    await note(id, `${recipient}: ${what}`);
+    if (what === NOT_KNOWN) await require('../../services/bookingEmailTask').tellWhatsappNotKnown(id, recipient);
+  } catch (error) {
+    logger[waits.length ? 'warn' : 'error']({ event: 'whatsapp.note-failed', session: id, code: error?.code }, 'WhatsApp result not noted on the session, or no task made of it');
     if (waits.length) setTimeout(() => tellStaff({ subject, recipient }, what, waits.slice(1)), waits[0]).unref();
   }
 }

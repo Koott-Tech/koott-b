@@ -26,7 +26,7 @@ const confirm = (over = {}) => whatsapp.sendBookingConfirmation(INDIA, {
 beforeAll(async () => { wire = await interaktWire(); });
 afterAll(() => wire.close());
 beforeEach(() => {
-  fake.reset({ sessions: [{ id: 501, whatsapp_error: null }] });
+  fake.reset({ sessions: [{ id: 501, whatsapp_error: null }], teams: [{ id: '0e2e0000-0000-4000-8000-000000000131', name: 'Operations' }], tasks: [] });
   Object.keys(process.env).filter((k) => /^(WHATSAPP_|INTERAKT_)/.test(k)).forEach((k) => { delete process.env[k]; });
   process.env.INTERAKT_API_KEY = KEY;
   wire.requests.length = 0;
@@ -112,6 +112,7 @@ describe('what an answer means', () => {
     expect(wire.requests).toHaveLength(1);
     expect(lines()).toMatchObject([{ state: 'not_known', reason, tries: 1 }]);
     expect(fake.rows('sessions')[0].whatsapp_error).toBe('client: not known, it may have arrived');
+    expect(fake.rows('tasks').map((t) => t.auto_key)).toEqual(['whatsapp_not_known:501']);
   });
 
   test('a login code, a safety alert and an urgent task are tried once', async () => {

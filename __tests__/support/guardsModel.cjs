@@ -159,7 +159,7 @@ function guards({ table, insert, stamp = nowIso, keep = () => false }) {
         || (order && table('slot_locks').some((l) => l.order_id === order && l.status === 'SESSION_CREATED'))
         || requests().some((r) => r.payment_id === a.p_payment_id && r.requested_by_type !== 'razorpay')) return { ok: false, reason: 'was_booked' };
       const row = insert('refund_requests', {
-        status: 'pending', currency: 'INR', ...clone(a.p_request), session_id: null, payment_id: a.p_payment_id, source: 'system', requested_by_type: 'system', slot_taken: true, updated_at: nowIso(),
+        status: 'pending', currency: 'INR', ...clone(a.p_request), session_id: null, payment_id: a.p_payment_id, source: 'system', requested_by_type: 'system', slot_taken: true, taken_email_staff: 'to send', taken_email_client: 'to send', updated_at: nowIso(),
       });
       return { ok: true, created: true, request: clone(row) };
     },
