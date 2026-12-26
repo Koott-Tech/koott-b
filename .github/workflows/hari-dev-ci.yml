@@ -41,7 +41,8 @@ jobs:
   checks:
     name: Backend checks (Node 26)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # The whole suite runs twice (npm test, and test:money for its own figures): about 12 minutes each.
+    timeout-minutes: 40
     defaults:
       run:
         shell: bash
@@ -79,7 +80,16 @@ jobs:
           echo "- Migrations: $(tail -n 1 migrations-check.log)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Backend tests with coverage (npm test)
-        run: npm test -- --ci
+        # Without the files of the next step, whose names stand in package.json alone.
+        run: |
+          timed=$(node -p 'require("./package.json").scripts["test:timing"].match(/__tests__\S+/g).join(" ")')
+          echo "TIMED=$timed" >> "$GITHUB_ENV" # for the money coverage, which runs every file once more
+          npm test -- --ci --testPathIgnorePatterns /node_modules/ $timed
+
+      # These hold the program to 10 ms, or to 100 ms for /health. Coverage makes the program itself
+      # slower and other test files take the processor, so here they run without both, one at a time.
+      - name: Tests that measure time (npm run test:timing)
+        run: npm run test:timing -- --ci
 
       # Story 12.3: the clock reads answer in IST under both zones (AWS runs in UTC).
       - name: Zone tests under UTC and Asia/Kolkata (npm run test:zones)
@@ -89,7 +99,7 @@ jobs:
 
       - name: Money coverage (npm run test:money)
         run: |
-          npm run test:money -- --ci --coverageReporters=json-summary
+          npm run test:money -- --ci --coverageReporters=json-summary --testPathIgnorePatterns /node_modules/ $TIMED
           node -e '
             const s = require("./coverage/money/coverage-summary.json");
             const pct = (m) => `${m.pct}% (${m.covered}/${m.total})`;
