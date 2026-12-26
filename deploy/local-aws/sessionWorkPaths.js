@@ -243,7 +243,8 @@ async function prove(db, only) {
       ...PATHS,
       held: { begin: (p) => order(p), act: PATHS.notice.act }, // Razorpay's notice, with a held time
       poll: { // the page after paying asks how it stands, and neither the browser's call nor the notice arrived
-        // Not with RAZORPAY=never: only the real library gives this question up, after 30 seconds
+        // RAZORPAY=never: this folder's alone, as the version before gave up only in the real library, after 30
+        // seconds. Then nothing is booked or marked, and the answer comes within 3.5 seconds
         begin: async (p) => { const c = await order(p); await q("update payments set created_at = created_at - interval '1 minute' where razorpay_order_id = $1", [c.order]); return c; },
         act: (p, c) => p.do('poll', { params: { orderId: c.order } }),
       },
@@ -254,7 +255,8 @@ async function prove(db, only) {
     const named = only.filter((n) => n !== 'time');
     for (const [name, way] of Object.entries(TIMED).filter(([n]) => !named.length || named.includes(n))) {
       Object.assign(outside, { slowMs: 0, razorpayMs: 0, razorpaySilent: false });
-      const sides = { ...(BEFORE && { before: path.resolve(BEFORE) }), after: CODE };
+      const silent = name === 'poll' && RAZORPAY === 'never';
+      const sides = { ...(BEFORE && !silent && { before: path.resolve(BEFORE) }), after: CODE };
       const some = [];
       // Made ready by the koott-b of this folder, whichever is measured
       const ready = await koott(path.join(__dirname, '..', '..'));
@@ -272,12 +274,14 @@ async function prove(db, only) {
         }
       }
       // Each was really booked: the page's question (`poll`) is answered with what was read before
-      await until(async () => (await q("select 1 from payments where razorpay_order_id = any($1) and status = 'success'", [orders])).length === orders.length, `${name}: every order booked`, 10);
+      if (!silent) await until(async () => (await q("select 1 from payments where razorpay_order_id = any($1) and status = 'success'", [orders])).length === orders.length, `${name}: every order booked`, 10);
+      else is(await q('select p.status, p.session_id, p.razorpay_payment_id, l.status as hold, count(*)::int as n from payments p join slot_locks l on l.order_id = p.razorpay_order_id where p.razorpay_order_id = any($1) group by 1, 2, 3, 4', [orders]), [{ status: 'pending', session_id: null, razorpay_payment_id: null, hold: 'SLOT_HELD', n: orders.length }], `${name}, Razorpay silent: nothing is marked paid, failed or free`);
       // The queues of these programs are not waited for: new ones take the next path
       Object.values(programs).forEach((p) => p.kill());
       const out = Object.fromEntries(Object.entries(took).map(([side, all]) => { all.sort((x, y) => x - y); return [side, { half: all[25], most: all[47] }]; }));
       console.log(`times ${JSON.stringify({ path: name, razorpay: RAZORPAY, ...out, load: Number(require('os').loadavg()[0].toFixed(1)) })}`);
-      if (BEFORE) check(out.after.half - out.before.half <= 50, `${name}, Razorpay ${RAZORPAY}: the middle answer is at most 50 ms later than before`, out);
+      if (silent) check(took.after[took.after.length - 1] <= 3500, `${name}, Razorpay silent: each answer within 3.5 seconds`, out);
+      else if (BEFORE) check(out.after.half - out.before.half <= 50, `${name}, Razorpay ${RAZORPAY}: the middle answer is at most 50 ms later than before`, out);
     }
     return;
   }

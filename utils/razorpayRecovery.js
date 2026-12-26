@@ -11,10 +11,15 @@
  *                                 browser, the jobs): its real amount, currency and what was sent back
  *                                 (story 7.3). No answer in 3 seconds: as it was ordered, since the
  *                                 client has paid and Razorpay's signature or notice said so before
+ *   whileTheyWait(question)    -> the answer to a question to Razorpay, or a throw after 3 seconds: for one that
+ *                                 only reads, while a client waits. Never for an order or a refund: there
+ *                                 an answer that is not known is worse than a wait. A late answer is dropped
  *   recoverIfPaid(orderId)     -> { state, result? } and, when captured, creates the
  *                                 booking through the same path as the webhook
  */
 const { getRazorpayInstance } = require('../config/razorpay');
+
+const whileTheyWait = (question) => require('../services/unknownPayments').inTime(question, 3000);
 
 async function orderPaymentState(orderId) {
   const razorpay = getRazorpayInstance();
@@ -32,8 +37,7 @@ async function orderPaymentState(orderId) {
 async function asRazorpayHasIt(id, payment) {
   const ordered = { id, order_id: payment.razorpay_order_id, amount: Math.round(Number(payment.amount) * 100), currency: 'INR', status: 'captured' };
   try {
-    const { inTime } = require('../services/unknownPayments');
-    const real = await inTime(getRazorpayInstance().payments.fetch(id), 3000);
+    const real = await whileTheyWait(getRazorpayInstance().payments.fetch(id));
     if (real?.id === id) return { ...real, order_id: ordered.order_id };
   } catch { /* below */ }
   console.warn('⚠️ Razorpay could not be asked for a payment, taken as ordered:', id);
@@ -54,4 +58,4 @@ async function recoverIfPaid(orderId) {
   return { state: 'captured', result };
 }
 
-module.exports = { asRazorpayHasIt, orderPaymentState, recoverIfPaid };
+module.exports = { asRazorpayHasIt, orderPaymentState, recoverIfPaid, whileTheyWait };

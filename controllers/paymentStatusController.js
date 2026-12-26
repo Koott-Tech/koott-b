@@ -288,7 +288,8 @@ const getBookingStatusByOrderId = async (req, res) => {
           
           try {
             const razorpay = getRazorpayInstance();
-            const razorpayPayments = await razorpay.orders.fetchPayments(orderId);
+            // No answer in time: the state as it is, nothing is marked, and the page asks again
+            const razorpayPayments = await require('../utils/razorpayRecovery').whileTheyWait(razorpay.orders.fetchPayments(orderId));
             if (razorpayPayments && razorpayPayments.items && razorpayPayments.items.length > 0) {
               // Filter for captured payments and pick the most recent one
               const capturedPayments = razorpayPayments.items

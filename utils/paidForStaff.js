@@ -26,7 +26,8 @@
  *   tellIfOdd(payment, entity)      it is booked, and Razorpay's own payment has another amount or currency: one
  *                                   task for Finance. Only when Razorpay could not be asked before
  *                                   the booking. Throws when the task could not be written
- *   alreadyBack(razorpayPaymentId)  what went back in Razorpay's own dashboard, for the task
+ *   alreadyBack(razorpayPaymentId, limit)  what went back in Razorpay's own dashboard, for the task. `limit`:
+ *                                   whileTheyWait, where a client may be waiting
  *   leaveToStaff({ payment, ... })  the task, then the payment, then the hold. Throws when the task
  *                                   could not be written, so that the next run does it again.
  */
@@ -64,7 +65,8 @@ async function unpaidSessionOf(payment, ids) {
 async function askWhenPaid(razorpayPaymentId) {
   if (!razorpayPaymentId) return null;
   try {
-    return Number((await require('../config/razorpay').getRazorpayInstance().payments.fetch(razorpayPaymentId)).created_at) * 1000 || null;
+    const asked = require('../config/razorpay').getRazorpayInstance().payments.fetch(razorpayPaymentId);
+    return Number((await require('./razorpayRecovery').whileTheyWait(asked)).created_at) * 1000 || null;
   } catch { return null; }
 }
 
@@ -108,10 +110,10 @@ async function reasonNotToBook(payment, { date, time, paidAt, razorpayPaymentId,
 }
 
 /** What of this payment went back in Razorpay's own dashboard, as a sentence for staff. Never throws. */
-async function alreadyBack(razorpayPaymentId) {
+async function alreadyBack(razorpayPaymentId, limit = (asked) => asked) {
   if (!razorpayPaymentId) return { whole: false, text: 'Please check in Razorpay whether money was sent back.' };
   try {
-    const p = await require('../config/razorpay').getRazorpayInstance().payments.fetch(razorpayPaymentId);
+    const p = await limit(require('../config/razorpay').getRazorpayInstance().payments.fetch(razorpayPaymentId));
     const back = Number(p.amount_refunded || 0) / 100;
     if (!(back > 0)) return { whole: false, none: true, text: 'Nothing of it was sent back so far.' };
     const whole = Number(p.amount_refunded) >= Number(p.amount);
@@ -123,7 +125,7 @@ async function alreadyBack(razorpayPaymentId) {
 
 async function leaveToStaff({ payment, razorpayPaymentId, amountInr, amountText = null, details, paidAt = null }) {
   const { financeTask } = require('./razorpayRefunds');
-  const back = await alreadyBack(razorpayPaymentId);
+  const back = await alreadyBack(razorpayPaymentId, require('./razorpayRecovery').whileTheyWait);
   const written = await financeTask({
     title: `Paid online, please check what it was for: ${amountText || inr(amountInr)}`,
     details: `Razorpay payment ${razorpayPaymentId || '-'} (order ${payment.razorpay_order_id}). ${details} ${back.text}`,

@@ -11,6 +11,9 @@
  *   not finished for 2 hours                    one task, and no job touches it again
  *   the database gives no answer                nothing changes, 500, and the next time it works
  *   Razorpay gives no answer                    the job fails, nothing changes
+ *   the same, and a client waits                each question ends after 3 seconds. The page after paying hears the
+ *                                               state as it is, and asks again; nothing is marked, now or by a
+ *                                               late answer
  */
 jest.mock('../config/supabase', () => require('./support/fakeSupabase.cjs').mockModule());
 const mockRzp = {
@@ -261,6 +264,59 @@ describe('what was not paid as ordered, when Razorpay’s notice is not the firs
     expect((await browser()).status).toBe(200);
     expect([booked()[0], state()[3], fake.rows('payments')[0].gateway_fee]).toEqual([1, [], 35.4]);
   });
+});
+
+describe('Razorpay is silent while a client waits', () => {
+  const never = () => new Promise(() => {});
+  const page = () => request(app).get(`/api/payment/booking-status/${ORDER}`);
+  const pending = async () => {
+    await order();
+    fake.table('payments')[0].created_at = new Date(Date.now() - MINUTE).toISOString();
+  };
+  const all = () => JSON.stringify(['payments', 'slot_locks', 'sessions', 'tasks', 'refund_requests'].map((t) => fake.rows(t)));
+  const timed = async (call) => { const begun = Date.now(); const res = await call(); return [res, Date.now() - begun]; };
+
+  it.each([['with the payment', (ok) => ok({ items: [entity(1)] })], ['with an error', (_ok, no) => no(new Error('late'))]])('the page after paying: 3 seconds, still waiting, nothing marked; a late answer %s changes nothing; asked again, it is booked', async (_what, late) => {
+    const lost = [];
+    const note = (e) => lost.push(e);
+    process.on('unhandledRejection', note);
+    try {
+      await pending();
+      const before = all();
+      let ends;
+      mockRzp.orders.fetchPayments.mockReturnValueOnce(new Promise((...both) => { ends = both; }));
+      const [res, ms] = await timed(page);
+      expect([res.status, res.body.data.status, res.body.data.payment.status, res.body.data.session]).toEqual([200, 'SLOT_HELD', 'pending', null]);
+      expect(ms).toBeGreaterThan(2900);
+      expect(ms).toBeLessThan(4500);
+      expect(all()).toBe(before);
+      late(...ends);
+      await new Promise((r) => { setTimeout(r, 100); });
+      expect([all(), lost]).toEqual([before, []]);
+      mockRzp.orders.fetchPayments.mockResolvedValue({ items: [entity(1)] });
+      await page();
+      expect((await page()).body.data.status).toBe('COMPLETED');
+      expect(state()).toEqual(['success', 1, 0, []]);
+    } finally { process.off('unhandledRejection', note); }
+  }, 15000);
+  const browser = (from) => request(app).post('/api/payment/success').set('X-Forwarded-For', from).send({ razorpay_order_id: ORDER, razorpay_payment_id: PAY, razorpay_signature: journey.checkoutSignature(ORDER, PAY) });
+  it('the browser, paid in dollars, silent when asked what went back: the task says that Razorpay could not be asked', async () => {
+    await order();
+    mockRzp.payments.fetch.mockResolvedValueOnce(entity(1, { currency: 'USD' })).mockImplementation(never);
+    const [res, ms] = await timed(() => browser('10.6.0.1'));
+    expect([res.status, state()]).toEqual([500, ['success', 0, 0, [taskKey()]]]);
+    expect(fake.rows('tasks')[0].details).toMatch(/Razorpay could not be asked whether money was already sent back/);
+    expect(ms).toBeLessThan(4500);
+  }, 15000);
+  it('the browser, staff booked by hand since the order, silent when asked when it was paid: left to staff, no second session', async () => {
+    await order();
+    fake.table('sessions').push({ id: '0e2e0000-0000-4000-8000-000000000152', client_id: IDS.client, psychologist_id: IDS.therapist, status: 'booked', payment_id: null, scheduled_date: journey.istDate(6), scheduled_time: '12:00:00', created_at: new Date(Date.now() + 1000).toISOString() });
+    mockRzp.payments.fetch.mockRejectedValueOnce(new Error('no answer')).mockImplementationOnce(never).mockResolvedValue({ amount: 150000, amount_refunded: 0 });
+    const [res, ms] = await timed(() => browser('10.6.0.2'));
+    expect([res.status, state()]).toEqual([500, ['success', 1, 0, [taskKey()]]]);
+    expect(ms).toBeGreaterThan(2900);
+    expect(ms).toBeLessThan(4500);
+  }, 15000);
 });
 
 describe('another amount than was ordered', () => {
