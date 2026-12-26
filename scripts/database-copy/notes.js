@@ -14,7 +14,10 @@
  *
  *                                     `returned`: back.js end took a marked feed away here after the site was opened. It stays for
  *                                     good: copy.js start, resume and again refuse from then on
- *   production_upgrade.back_refused   and back_kept: the return feed's (backSides.js)
+ *                                     `back_sent`: since when the return feed's own sender may have written on the
+ *                                     old side: copy.js resume then looks for that (start.js, passFeed)
+ *   production_upgrade.back_refused   and back_kept: the return feed's (backSides.js); back_sender: its sender's
+ *                                     (backSend.js)
  *
  * And one of migration 0081, which stays when production_upgrade is dropped:
  *

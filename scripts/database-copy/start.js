@@ -19,6 +19,7 @@ const { readOld, readNew } = require('./state');
 const { close, gate, inOne } = require('./writes');
 const { noted, note, forget, opening, forgetOpening, keptAside, loaded } = require('./notes');
 const { notArrived, listed } = require('./waiting');
+const { waitingUpTo } = require('./changes');
 const { isUpgraded } = require('../production-upgrade/command');
 const { scramVerifier } = require('../bootstrap-database');
 const migrate = require('../migrate');
@@ -253,6 +254,20 @@ async function noLoad(fresh) {
   if (stands.length) throw new Say(`the content load still stands in ${stands.join(' and ')} here, so the copy does not go on. Nothing was changed. First: node scripts/wix-backup/new-load.js undo. If that stops: this database is not used any more, copy.js remove --leave=all, and another try begins with a freshly made one. ANSWERS.md, 18`);
 }
 
+/**
+ * What the return feed's own sender wrote on the old side came from here, and the copy cannot tell it from the old
+ * system's rows: Postgres lets only a superuser mark them. So it is passed over before the copy goes on. What was
+ * written by hand after it (back.js put-back) still comes.
+ */
+async function passFeed(old) {
+  const waiting = await waitingUpTo(old, null, { byFeed: true });
+  const last = waiting.findLastIndex((t) => t.byFeed);
+  if (last < 0) return;
+  const between = waiting.slice(0, last).filter((t) => !t.byFeed);
+  if (between.length) throw new Say(`the return feed wrote on the old side, and so did others in between: ${listed(between.flatMap((t) => t.changes))}. The copy would bring both, and what the feed wrote is older than what stands here. Nothing was changed. This database is not used any more: copy.js remove --leave=all, and another try begins with a freshly made one. ANSWERS.md, 18`);
+  await old.query('select pg_replication_slot_advance($1, $2::pg_lsn)', [NAME, waiting[last].end]);
+}
+
 async function resume({ old, fresh, out }) {
   await noFeed(fresh);
   await noLoad(fresh);
@@ -263,6 +278,7 @@ async function resume({ old, fresh, out }) {
   const { off } = await gate(fresh);
   if (off.length) throw new Say(`${off.length} table(s) of the new side have been open to other writes, such as ${off[0]}, so the two sides may no longer be equal. Close them (copy.js close), compare (copy.js compare), then resume`);
   if (there.on) { out('It is running already. Nothing was changed.'); return 0; }
+  if ((await noted(fresh)).back_sent) await passFeed(old);
   await forget(fresh, 'stopped', 'compared');
   await oldLeads({ fresh, out });
   // Its slot also holds what the return feed wrote on the old side since. That came from here (back.js).
@@ -402,4 +418,4 @@ async function again(ctx) {
   return start(ctx);
 }
 
-module.exports = { start, stop, resume, remove, again, sendRows };
+module.exports = { start, stop, resume, passFeed, remove, again, sendRows };

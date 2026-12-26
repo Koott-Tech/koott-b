@@ -30,13 +30,15 @@ const MADE_UP = { siteNames: ['www.one.example', 'two.example'], apiNames: ['api
 /** Each switch: [off, on]. */
 const SWITCHES = {
   namesOn: [false, true], standby: [false, true], wayOut: ['public address', 'NAT gateway'], databaseCopyWayOut: [false, true],
-  fileCopy: [false, true], filesInBoth: [false, true], databaseCopy: [false, true], floodLimit: [0, 1000], canSleep: [false, true], sitePassword: [false, true],
+  fileCopy: [false, true], filesInBoth: [false, true], databaseCopy: [false, true], returnFeed: [false, true], floodLimit: [0, 1000], canSleep: [false, true], sitePassword: [false, true],
 };
 const NEVER_LIVE = ['canSleep', 'sitePassword']; // the settings refuse them in production
 const { environment: _, ...set } = base;
 const fits = (more) => !check(environment, { ...set, ...more }).length;
 /** What must go off with it, when a switch goes on. */
-const WITHOUT = { databaseCopy: { canSleep: false }, canSleep: { databaseCopy: false } };
+/** The settings refuse a way back that could not stand still for two days. */
+const WIDE = { stoppedCopyGb: 50, databaseGb: 80, databaseUpToGb: 120 };
+const WITHOUT = { databaseCopy: { canSleep: false }, returnFeed: WIDE, canSleep: { databaseCopy: false } };
 const flips = Object.fromEntries(Object.entries(SWITCHES).map(([name, [off, on]]) => {
   const next = base[name] === off ? on : off;
   return [name, { [name]: next, ...(next === on && WITHOUT[name]), ...(name === 'namesOn' && !base.siteNames.length && MADE_UP) }];
@@ -47,7 +49,7 @@ if (forgotten.length) wrong.push(`the check does not try both positions of ${for
  * Where both environments are built alike, to be compared (check.js). As they are set they may differ: one
  * has its addresses on and the other not yet. What is never on in production stays off here.
  */
-const ALIKE = Object.fromEntries([0, 1].map((i) => [i ? 'everything on' : 'everything off', { ...MADE_UP, ...Object.fromEntries(Object.entries(SWITCHES).map(([k, v]) => [k, v[NEVER_LIVE.includes(k) ? 0 : i]])) }]));
+const ALIKE = Object.fromEntries([0, 1].map((i) => [i ? 'everything on' : 'everything off', { ...MADE_UP, ...(i && WIDE), ...Object.fromEntries(Object.entries(SWITCHES).map(([k, v]) => [k, v[NEVER_LIVE.includes(k) ? 0 : i]])) }]));
 const variants = {
   'as set': {}, ...flips, 'all the other way round': Object.assign({}, ...Object.values(flips)), ...ALIKE,
   ...(!Object.keys(base.leadNames).length && { 'addresses that lead to another': { ...MADE_UP, namesOn: true } }),

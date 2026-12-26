@@ -17,7 +17,7 @@ const price = (name) => { if (!prices[name]) throw new Error(`There is no price 
 /** Guesses of a month's use, for each environment. Koott's files are 1,524 today, its database 112 MB. */
 const USE = { staging: { filesGb: 5, imagesGb: 3, logsGb: 1, balancerUnits: 0.1 }, production: { filesGb: 10, imagesGb: 3, logsGb: 5, balancerUnits: 0.5 } };
 const FIGURES = 3; // WhatsApp failed, jobs stuck, a release that went back
-const figuresOf = (s) => FIGURES + (s.filesInBoth ? 1 : 0) + (s.databaseCopy ? 1 : 0); // files to repair, copy behind
+const figuresOf = (s) => FIGURES + (s.filesInBoth ? 1 : 0) + (s.databaseCopy ? 1 : 0) + (s.returnFeed ? 1 : 0); // files to repair, copy behind, the sender's sign of life
 /** The alarm for a release that went back looks at two figures, and Amazon counts each. */
 const alarmsOf = (s) => Object.keys(watchOf(s)).length + 1;
 /** Amazon counts a minute at least for each one-off task that starts. */
@@ -41,20 +41,24 @@ function lines(s) {
     [`Files, app images and logs (${use.filesGb}, ${use.imagesGb} and ${use.logsGb} GB)`, use.filesGb * price('filesGb') + use.imagesGb * price('imagesGb') + use.logsGb * price('logsGb'), true],
     ['Alarms, the key of the secrets, the database\'s password, names inside the network', alarmsOf(s) * price('alarm') + figuresOf(s) * price('metric') + price('key') + price('secret') + price('zone')],
     ...(s.databaseCopy ? [[`The look at the database copy, every ${COPY.minutes} minutes for a minute, and the comparison each night`, looksCost(s), true]] : []),
+    ...(s.returnFeed ? [[`The sender of the way back: ${s.task.cpu / 1024} processor, ${s.task.memory / 1024} GB, and its public address`, taskCost(s.task) + HOURS * price('address')]] : []),
     ...(s.floodLimit ? [['Flood limit in front of the site and the API', 2 * price('wafEach') + price('wafMillion'), true]] : []),
   ];
 }
+/** The way back needs the larger disk (settings/index.js), and a disk never shrinks again. */
+const WAY_BACK = { returnFeed: true, databaseGb: 80, databaseUpToGb: 120, stoppedCopyGb: 50 };
 const total = (rows) => rows.reduce((sum, [, d]) => sum + d, 0);
 
 /** What each choice of the user would add to an environment, in dollars a month. */
 function choices(s) {
-  const off = { ...s, standby: false, wayOut: 'public address', floodLimit: 0, databaseCopy: false, filesInBoth: false };
+  const off = { ...s, standby: false, wayOut: 'public address', floodLimit: 0, databaseCopy: false, filesInBoth: false, returnFeed: false };
   const more = (change) => total(lines({ ...off, ...change })) - total(lines(off));
   return [
     ['A standby database in the second zone', more({ standby: true }), 'When the database server fails, the second one takes over in a minute or two. Without it: some time without bookings while Amazon starts another'],
     ['A NAT gateway instead of public addresses', more({ wayOut: 'NAT gateway' }), `One layer of protection more: the servers have no public address at all. Plus $${price('natGb')} for each GB. The public addresses fall away`],
     ['A flood limit in front of the site and the API', more({ floodLimit: 1000 }), `Stops one visitor who asks for thousands of pages. Plus $${price('wafMillion')} for each million requests; one million is counted`],
     ['The look at the database copy, the comparison each night and their alarms, while the copy runs', more({ databaseCopy: true, filesInBoth: true }), 'Somebody is told when the copy falls behind, when the two databases are not the same or were not compared, when the old database holds too much for it, and when files wait for repair'],
+    [`The way back open: its sender and alarms, and ${WAY_BACK.databaseGb} GB for the database`, more(WAY_BACK), `The old system stays ready to take over again. $${((WAY_BACK.databaseGb - s.databaseGb) * price('databaseGb')).toFixed(2)} of it is the disk, which stays that large also afterwards`],
     ['The way out for the database copy', 0, 'Free (an outgoing gateway for IPv6). Only what the database sends is paid, a few cents'],
   ];
 }
@@ -66,6 +70,7 @@ function table() {
   const [staging, production] = ['staging', 'production'].map((e) => settingsOf(e));
   const [a, b] = [lines(staging), lines(production)];
   const both = total(a) + total(b);
+  const open = total(a) + total(lines({ ...production, ...WAY_BACK }));
   const row = (...c) => `| ${c.join(' | ')} |`;
   const one = (name, rows) => [`### ${name}`, '', '| Part | A month | In rupees |', '|---|---|---|', ...rows.map(([w, d, guess]) => row(w + (guess ? ' (depends on use)' : ''), money(d), inRupees(d))), row('**Together**', `**${money(total(rows))}**`, `**${inRupees(total(rows))}**`), ''];
   return [
@@ -73,7 +78,7 @@ function table() {
     `Made by \`node infra/cost/table.js\`: do not edit by hand. Amazon's list prices for ${region}, read on ${read}, without tax. $1 = ₹${rupees.perDollar} ([source](${rupees.source})).`, '',
     ...one('Staging', a), ...one('Production', b),
     '### The weeks when the old and the new system both run', '',
-    `Staging and production together: **${money(both)}** a month (${inRupees(both)}), about ${money(both / 2)} for the 14 days after the switch. Supabase, Vercel and the old server go on costing what they cost today; their bills are not in this table. Staging can sleep when nobody tests: its four services then cost nothing.`, '',
+    `Staging and production together: **${money(both)}** a month (${inRupees(both)}). With the way back open, from the switch on: **${money(open)}** a month (${inRupees(open)}), about ${money(open / 2)} for the 14 days after the switch. Supabase, Vercel and the old server go on costing what they cost today; their bills are not in this table. Staging can sleep when nobody tests: its four services then cost nothing.`, '',
     '### What each choice would add to production', '', '| Choice | A month | What it brings |', '|---|---|---|', ...choices(production).map(([w, d, why]) => row(w, d ? `${money(d)} (${inRupees(d)})` : 'nothing', why)), '',
     'CloudFront is free up to 1,000 GB and 10 million requests a month; above that a GB costs $0.109 in India. The free amounts of alarms and logs are not taken off. Certificates, plain settings, budgets and warnings by email are free too. One-off tasks during a release cost less than a cent.', '',
     '### Prices used', '', '| What | Price | Source |', '|---|---|---|', ...Object.values(prices).map(([d, what, source]) => row(what, `$${d}`, `[Amazon](${source})`)), '',
@@ -81,4 +86,4 @@ function table() {
 }
 
 if (require.main === module) console.log(table());
-module.exports = { choices, lines, table, total };
+module.exports = { WAY_BACK, choices, lines, table, total };

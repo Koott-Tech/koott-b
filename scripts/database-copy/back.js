@@ -2,8 +2,8 @@
 /**
  * The return feed (story 2.3): what the new system writes reaches the old database, so that Koott can go
  * back without losing a booking. What may go and what not: backRules.js. How it travels: backWay.js
- * chooses that. There is only Postgres's own copy (backFeed.js) so far, for databases on this Mac: every
- * command but `held` refuses a hosted one, because the new database there lets nobody in from outside.
+ * chooses that. For databases on this Mac Postgres's own copy (backFeed.js). For hosted ones our own sender,
+ * a task that must run beside these commands: node scripts/database-copy/sender.js.
  * What to do when something is wrong: ANSWERS.md, 21.
  *
  *   node scripts/database-copy/back.js <command> [--allow-production]
@@ -14,7 +14,7 @@
  *   start     the old side takes everything since the mark, and then every change. Before copy.js open,
  *             which refuses while a marked feed does not run
  *   status    0: everything the new side had at this moment has arrived. 1: not marked, not started,
- *             behind or stopped, with how far, where and why. 2: it could not be looked at
+ *             behind or stopped, with how far, where and why, or that no sender runs. 2: it could not be looked at
  *   stop      holds the feed; the new side keeps every change. start goes on from there
  *   skip      when the old side refuses a change: says which rows are in its transaction and does nothing;
  *             with --yes=<position> --by=<initials> passes over it, so that the others go on, and brings
@@ -61,7 +61,6 @@ const { size } = require('./words');
 
 const BOTH = ['OLD_DATABASE_URL', 'DATABASE_URL'];
 const ALL = [...BOTH, 'BACK_LOGIN_URL']; // whose login reads the slot, whoever carries the rows
-/** `anywhere`: it only reads and does not use the feed, so it may look at hosted databases too. */
 const COMMANDS = {
   mark: { needs: ALL, run: mark },
   start: { needs: ALL, run: start },
@@ -69,7 +68,7 @@ const COMMANDS = {
   stop: { needs: ALL, run: stop },
   skip: { needs: ALL, flags: /^--(yes|by)=\S+$/, run: skip },
   repair: { needs: ALL, run: repair },
-  held: { needs: BOTH, anywhere: true, run: heldBack },
+  held: { needs: BOTH, run: heldBack },
   compare: { needs: BOTH, run: compare },
   'put-back': { needs: BOTH, run: putBack },
   end: { needs: ALL, flags: /^--(leave|new-side-only)$/, run: end },
@@ -79,6 +78,17 @@ const NOTES = ['back_marked', 'back_started'];
 const RETURNED = 'returned';
 /** From here on somebody is told: the new database's disk holds every change until the old side took it. */
 const MUCH = 1024 ** 3;
+
+/** What is said when the old side's subscription carries the rows; a transport may say it in its own words (backWay.js). */
+const WORDS = {
+  left: 'the old side still has a subscription of an earlier feed',
+  gone: 'GONE. The feed was started, and the old side has no subscription any more. ANSWERS.md, 21',
+  goneStart: 'the feed was started, and its subscription on the old side is gone. Begun again, it could bring rows twice',
+  stopped: 'STOPPED. The subscription on the old side is switched off. To go on: back.js start',
+  notYet: 'the feed was set up, but the old server did not connect to the new one within 40 seconds. Look with back.js status',
+  only: 'the old side has a subscription and nothing else',
+};
+const words = (ctx) => ({ ...WORDS, ...ctx.way.words });
 
 const lost = (slot) => !slot || slot.wal_status === 'lost' || slot.invalidation_reason;
 /** Of this session only: the old side may be closed for writing. */
@@ -98,7 +108,7 @@ async function mark(ctx) {
     return 0;
   }
   if (await notes.opening(fresh)) throw new Say('the site was opened already, so what it wrote before now would never reach the old side. The mark comes before copy.js open');
-  if (await ctx.way.state(ctx)) throw new Say('the old side still has a subscription of an earlier feed. First: back.js end --leave');
+  if (await ctx.way.state(ctx)) throw new Say(`${words(ctx).left}. First: back.js end --leave`);
   const stands = await notes.loaded(fresh, TABLES);
   if (stands.length) throw new Say(`the content load already stands in ${stands.join(' and ')} here. The old side would never get it, and the values kept for a way back would be the loaded ones. Nothing was changed. First: node scripts/wix-backup/new-load.js undo, then copy.js compare, back.js mark, and the load again`);
   if ((await require('./state').readNew(fresh))?.on) throw new Say('the copy from the old side is still running. First: copy.js stop, then copy.js compare');
@@ -141,10 +151,10 @@ async function start(ctx) {
   await mayWrite(old);
   if (there) {
     if (!noted.back_started) await notes.note(fresh, 'back_started');
-    if (there.on) { out('The feed is there already and running. Nothing was changed.'); return 0; }
+    if (there.on && there.running !== false) { out('The feed is there already and running. Nothing was changed.'); return 0; }
     await ctx.way.goOn(ctx);
   } else {
-    if (noted.back_started) throw new Say('the feed was started, and its subscription on the old side is gone. Begun again, it could bring rows twice. back.js end --leave names what is missing there');
+    if (noted.back_started) throw new Say(`${words(ctx).goneStart}. back.js end --leave names what is missing there`);
     await structuresFit(ctx);
     await ctx.way.begin(ctx);
     await notes.note(fresh, 'back_started');
@@ -152,9 +162,9 @@ async function start(ctx) {
   for (const end = Date.now() + 40000; ; await pause(300)) {
     if ((await slots.readNew(fresh)).slot?.active) break;
     if (((await ctx.way.state(ctx))?.errors || 0) > (there?.errors || 0)) { out('It is connected, but a change was refused. Look with back.js status'); return 1; }
-    if (Date.now() > end) throw new Say('the feed was set up, but the old server did not connect to the new one within 40 seconds. Look with back.js status');
+    if (Date.now() > end) throw new Say(words(ctx).notYet);
   }
-  out(there ? 'It goes on from where it stopped.' : `The feed has started at the mark of ${noted.back_marked.moment} (UTC). Nothing was loaded; the old side has a subscription and nothing else.`);
+  out(there ? 'It goes on from where it stopped.' : `The feed has started at the mark of ${noted.back_marked.moment} (UTC). Nothing was loaded; ${words(ctx).only}.`);
   return 0;
 }
 
@@ -206,7 +216,7 @@ async function look(ctx) {
   for (const end = Date.now() + waitMs; ; await pause(300)) {
     const slot = (await slots.readNew(fresh)).slot;
     if (slot?.confirmed && lsnNumber(slot.confirmed) >= target) return is('arrived');
-    if (Date.now() > end) return is('behind', { refused: (await ctx.way.state(ctx))?.errors > first.old.errors, working: slot?.active });
+    if (Date.now() > end) { const now = await ctx.way.state(ctx); return is('behind', { refused: now?.errors > first.old.errors, working: slot?.active, says: now?.says }); }
   }
 }
 
@@ -217,10 +227,10 @@ async function status(ctx) {
   if (s.state === 'partly') out('PARTLY THERE. Something of a feed is left, and no point is marked. back.js mark begins again before the content load; back.js end --leave takes it away.');
   if (s.state === 'marked') out(`MARKED on ${s.noted.back_marked.moment} (UTC), and not started. Nothing of the new side goes to the old one yet. Next: back.js start`);
   if (s.state === 'lost') out('LOST. The new side no longer has the waiting changes, so the old side misses some for good. ANSWERS.md, 21');
-  if (s.state === 'gone') out('GONE. The feed was started, and the old side has no subscription any more. ANSWERS.md, 21');
+  if (s.state === 'gone') out(words(ctx).gone);
   if (s.state === 'arrived') out('ARRIVED. The old side has everything the new side had at this moment, but for what back.js held names.');
-  if (s.state === 'stopped') out('STOPPED. The subscription on the old side is switched off. To go on: back.js start');
-  if (s.state === 'behind') out(s.refused ? 'STOPPED AT A CHANGE. The old side refuses it, and tries again every few seconds.' : s.working ? 'BEHIND. Changes are on their way. Look again in a minute.' : 'NOT CONNECTED. The old server does not reach the new one, or is not let in. It goes on by itself when both are there.');
+  if (s.state === 'stopped') out(words(ctx).stopped);
+  if (s.state === 'behind') out(s.refused ? 'STOPPED AT A CHANGE. The old side refuses it, and tries again every few seconds.' : s.working ? 'BEHIND. Changes are on their way. Look again in a minute.' : `NOT CONNECTED. ${s.says || 'The old server does not reach the new one, or is not let in. It goes on by itself when both are there.'}`);
   if (['marked', 'stopped', 'behind'].includes(s.state)) {
     let w = null;
     try { w = await waits(ctx); } catch (err) { if (!(err instanceof Say)) throw err; out(`What waits could not be read: ${err.message.replace(/copy\.js stop/, 'back.js status again')}`); }
@@ -228,7 +238,7 @@ async function status(ctx) {
     else if (w) out('No row that waits is different on the old side.');
     if (w && s.refused) {
       const { at, why } = await standing(ctx, w);
-      out(why ? `Table: ${why.table}. Row: ${why.id}. Why: ${reasonOf(why)}.${why.inTheWay?.length ? ` In the way on the old side: ${why.table} ${why.inTheWay.join(', ')}.` : ''} To let the others go on: back.js skip` : `${at ? `It stands at the transaction ${at.lsn} of the new side. ` : ''}The reason is not known.`);
+      out(why ? `Table: ${why.table}. Row: ${why.id}. Why: ${reasonOf(why)}.${why.inTheWay?.length ? ` In the way on the old side: ${why.table} ${why.inTheWay.join(', ')}.` : ''} To let the others go on: back.js skip` : `${at ? `It stands at the transaction ${at.lsn} of the new side. ` : ''}The reason is not known.${s.says ? ` ${s.says}` : ''}`);
       out('ANSWERS.md, 21');
     }
   }
@@ -323,9 +333,10 @@ async function heldBack({ old, fresh, out }) {
 }
 
 /** Story 2.2's comparison with the new side leading. It writes no note: the clean days are the first copy's. */
-async function compare({ old, fresh, out, passMs }) {
+async function compare(ctx) {
+  const { old, fresh, out, passMs } = ctx;
   const { lookAtBoth, answerOf, linesOf, lastLine, EXIT } = require('./report');
-  const way = () => wayOf({ from: fresh, to: old, leads: 'new', name: BACK, passMs, waits: async () => ({ unknown: 'look with back.js status' }) });
+  const way = () => wayOf({ from: fresh, to: old, leads: 'new', name: BACK, passMs, there: () => ctx.way.state(ctx), waits: async () => ({ unknown: 'look with back.js status' }) });
   let r;
   try { r = await lookAtBoth({ old, fresh, way }); } catch (err) { out(`could not compare: ${require('./look').why(err)}`); return 2; }
   const users = new Set((await sides.heldUsers(fresh)).map((u) => u.id));
@@ -395,6 +406,9 @@ async function end(ctx) {
     await mayWrite(old);
     await ctx.way.remove(ctx);
     if (!ctx.argv.includes('--leave')) await seen(old, now);
+  } else if (ctx.way.onNewSide) {
+    out('The old side was not looked at. Nothing of the feed is set up there; it keeps the rows it got.');
+    await ctx.way.remove(ctx);
   } else out('The old side was not looked at. When it can be reached again: back.js end --leave takes the subscription away there too.');
   await slots.unpublish(ctx);
   // The earlier values are for a way back before the opening. After it nobody may write them.
@@ -410,7 +424,7 @@ async function end(ctx) {
     if (back) await notes.note(fresh, RETURNED, then);
     await notes.forget(fresh, ...NOTES);
   });
-  const left = [old && await ctx.way.state(ctx) && ctx.way.called, ...await slots.readNew(fresh).then((s) => [s.slot && 'the slot', s.publication && 'the publication'])].filter(Boolean);
+  const left = [(old || ctx.way.onNewSide) && await ctx.way.state(ctx) && ctx.way.called, ...await slots.readNew(fresh).then((s) => [s.slot && 'the slot', s.publication && 'the publication'])].filter(Boolean);
   if (left.length) throw new Say(`NOT removed: ${left.join(', ')}`);
   out(`Removed, and looked at again: ${old ? 'the old side has nothing of the feed, and ' : ''}the new side has no slot and no publication of it, and refuses nothing for it any more.${!opened && await sides.hasKept(fresh) ? ' The kept values stay for back.js put-back, until the next mark.' : ''}`);
   if (back) out('The site was opened here, so this database is kept as it is: copy.js start, resume and again refuse from now on. Next, when the old system leads again: copy.js remove, before it takes its first booking. ANSWERS.md, 18');
@@ -421,7 +435,8 @@ const NAMED = new RegExp(`(?<![\\w/.])(back|copy)\\.js (?=${Object.keys(COMMANDS
 /** Every command a line names, whole, so that it runs when it is pasted in the koott-b folder. */
 const pasted = (line) => String(line).replace(NAMED, 'node scripts/database-copy/$1.js ');
 
-async function run({ argv, env, out: print, Client, waitMs }) {
+/** `way`: only for the proofs, which run the hosted form on databases of this Mac. No setting and no argument reaches it. */
+async function run({ argv, env, out: print, Client, waitMs, way = null }) {
   const [name, ...rest] = argv;
   const out = (line) => print(pasted(line));
   const command = Object.hasOwn(COMMANDS, name || '') ? COMMANDS[name] : null;
@@ -430,11 +445,9 @@ async function run({ argv, env, out: print, Client, waitMs }) {
   if (wrong) { out(`unknown argument ${wrong}`); return 2; }
   const newSideOnly = rest.includes('--new-side-only');
   const needs = command.needs.filter((n) => !newSideOnly || n !== 'OLD_DATABASE_URL');
-  const way = transportFor(env, needs);
-  if (!way && !command.anywhere) { out('Refusing: a database is not on this machine, or KOOTT_ENV does not say local. The return feed is for databases on this Mac only so far: the hosted new database lets nobody in from outside. Nothing was changed. ANSWERS.md, 21'); return 2; }
   const refused = problems({ env, allowProduction: rest.includes('--allow-production'), needs });
   if (refused.length) { refused.forEach((reason) => out(`Refusing: ${reason}`)); return 2; }
-  const ctx = { env, way, argv: rest, out, Client, waitMs, old: null, fresh: null };
+  const ctx = { env, way: way || transportFor(env, needs), argv: rest, out, Client, waitMs, old: null, fresh: null };
   try {
     for (const [side, setting, called] of [['old', 'OLD_DATABASE_URL', 'Old'], ['fresh', 'DATABASE_URL', 'New']].filter(([, s]) => needs.includes(s))) {
       out(`${called} side: ${describeTarget(env[setting])}`);

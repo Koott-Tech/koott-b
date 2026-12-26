@@ -90,6 +90,9 @@ const WATCH = {
 const watchOf = (settings) => ({
   ...WATCH,
   ...(settings.filesInBoth && { 'files-to-repair': 'bad' }),
+  // No figure means that nothing is kept for the way back any more.
+  // way-back-silent does not hang on that figure of Amazon's: the sender itself says that it gets on.
+  ...(settings.returnFeed && { 'way-back-stands': 'bad', 'way-back-silent': 'bad' }),
   // A look that did not start says nothing: that is copy-behind's to notice, so the other one stays quiet.
   ...(settings.databaseCopy && { 'copy-behind': 'bad', 'copy-act-now': 'fine', 'copy-compare': 'bad' }),
 });

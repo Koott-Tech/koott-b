@@ -133,6 +133,12 @@ module.exports = [
   ['the alarm "act now" is gone', 'alarms', /copy-act-now is missing/, (t) => dropAlarm(t, 'copy-act-now'), (s) => s.databaseCopy],
   ['the look at the copy goes on without the copy', 'kinds', /Scheduler::Schedule is not on the list/, (t) => { stackOf(t, 'AWS::SNS::Topic').Resources.Left = { Type: 'AWS::Scheduler::Schedule', Properties: {} }; }, (s) => !s.databaseCopy],
   ['the alarm of the copy rings without a copy', 'alarms', /copy-behind is there although/, (t, s) => { const x = structuredClone(of(t, 'AWS::CloudWatch::Alarm')[0]); x.Properties.AlarmName = `koott-${s.environment}-copy-behind`; stackOf(t, 'AWS::SNS::Topic').Resources.Left = x; }, (s) => !s.databaseCopy],
+  ['the way back stands still and nobody is told', 'alarms', /way-back-stands is missing/, (t) => dropAlarm(t, 'way-back-stands'), (s) => s.returnFeed],
+  ['the sender of the way back is silent and nobody is told', 'alarms', /way-back-silent is missing/, (t) => dropAlarm(t, 'way-back-silent'), (s) => s.returnFeed],
+  ['silence of the sender counts as fine', 'alarms', /silence as a problem/, (t) => { alarm(t, 'way-back-silent').TreatMissingData = 'notBreaching'; }, (s) => s.returnFeed],
+  ['nobody counts the sender\'s signs of life', 'alarms', /signs of life/, (t) => { of(t, 'AWS::Logs::MetricFilter').find((r) => words(r).includes('way-back.alive')).Properties.LogGroupName = '/koott/other'; }, (s) => s.returnFeed],
+  ['the disk is nearly full beside the way back before somebody is told', 'alarms', /below 15 GB/, (t) => { alarm(t, 'database-storage').Threshold = 3 * 1024 ** 3; }, (s) => s.returnFeed],
+  ['somebody is told only when the way back is lost', 'alarms', /half of stoppedCopyGb/, (t) => { alarm(t, 'way-back-stands').Threshold *= 2; }, (s) => s.returnFeed],
   ['nobody counts the files to repair', 'alarms', /files-to-repair is missing/, (t) => dropAlarm(t, 'files-to-repair'), (s) => s.filesInBoth],
 
   // One of each

@@ -260,7 +260,7 @@ Finance enters each payout's gross **before Razorpay's fee and after its refunds
 
 ### 18. Going back to the old system after the switch
 
-Only when Koott decides that the old system leads again. With the return feed (answer 21) the old side has what the site took. **On this Mac only for now:** the hosted feed is not built yet (story 10.1).
+Only when Koott decides that the old system leads again. With the return feed (answer 21) the old side has what the site took.
 
 **Before `open`:** no client has written anything.
 
@@ -318,7 +318,7 @@ A clean day has a comparison that said `match`, and none that said `differ`. A d
 
 ### 21. The return feed (`back.js`)
 
-After the switch every change of the new database also goes to the old one, so that going back loses no booking. `back.js` refuses hosted databases: this form is for a Mac only, because the hosted new database lets nobody in from outside. Its commands stand in the head of `scripts/database-copy/back.js`; each ends with 0 done, 1 not, 2 it could not run.
+After the switch every change of the new database also goes to the old one, so that going back loses no booking. Between hosted databases a program of our own carries it, **the sender**: the task that runs `node scripts/database-copy/sender.js` inside the new database's network. It must run from `back.js start` until `back.js end`. On a Mac Postgres does that itself, and there is no sender. The commands of `back.js` stand in the head of `scripts/database-copy/back.js`; each ends with 0 done, 1 not, 2 it could not run.
 
 What `node scripts/database-copy/back.js status` says, with exit code 0 only for ARRIVED:
 
@@ -326,10 +326,22 @@ What `node scripts/database-copy/back.js status` says, with exit code 0 only for
 - **MARKED, and not started:** `node scripts/database-copy/back.js start`.
 - **BEHIND:** look again in a minute.
 - **STOPPED:** somebody ran `stop`. `node scripts/database-copy/back.js start` goes on from there.
-- **NOT CONNECTED:** the old server does not reach the new one, or is not let in. It goes on by itself when both are there. If the login `koott_back` was changed: `node scripts/database-copy/backRights.js`.
+- **NOT CONNECTED, with NO SENDER RUNS:** see "When the sender stands still" below.
+- **NOT CONNECTED** otherwise: the two databases do not reach each other, or one lets nobody in; behind it stands why, when the sender knows it. It goes on by itself when both are there. If the login `koott_back` was changed: `node scripts/database-copy/backRights.js`.
 - **STOPPED AT A CHANGE:** the old side refuses a row, and everything after it waits. Status names the table, the row and why. Put it right on the new side or the old one if you can. If not: `node scripts/database-copy/back.js skip` lists the rows of that transaction and prints the command that passes over it. The others then go on, its good rows are brought one by one, and the refused one stays named until `repair` gets it through. If the reason is not known, skip nothing and call the builder.
 - **LOST or GONE:** the old side misses changes for good, so there is no way back with the feed. `node scripts/database-copy/back.js end --leave` frees the new server's disk and names the rows the old side does not have. Staff would enter those by hand on a way back.
 - **ACT NOW:** the new server keeps too much for the old one. Put the reason right, or give the way back up with `node scripts/database-copy/back.js end --leave`. When the old database is gone for good: `node scripts/database-copy/back.js end --new-side-only`.
+
+**When the sender stands still** (hosted databases only). The new database keeps every change meanwhile, but only up to a limit, and `status` says for how many hours that still is. In production the limit is 50 GB: more than two days, because Amazon's database writes about 18 GB a day even when nobody uses it. An email comes after 15 minutes without a sign that the sender gets on (`way-back-silent`), also after `back.js stop`, and another when half of the limit is full (`way-back-stands`), after about a day and a half; then there is still about as long. **When it is full, the way back is lost for good.** The new site goes on without any trouble: its database never fills up from this.
+
+1. `node scripts/database-copy/back.js status`. **NO SENDER RUNS** says when it was last heard of and its last words. Start its task again. It may be started at any time: it asks the old side what became of its last transaction, so nothing is missing and nothing comes twice.
+2. **"The sender runs, and tries again every few seconds"**, with a reason: put the reason right (the old database is off, takes no writes, or refuses the login). Nothing else is needed. When a line only hangs, the reason stands there after one to two minutes; until then status says BEHIND.
+3. **"Nobody can say whether the old side has the transaction"**, or **"The old database is not the one the feed was started with, or it was restored since":** the sender has stopped on purpose and stops again each time it is started. Do not delete anything. Call the builder.
+4. **"Another sender reads the feed":** two were started. The second one ended by itself; there is nothing to do. When both have ended, start one.
+
+The sender's own log has a line at least every 5 minutes, also when there is nothing to send. No line for 10 minutes: it does not run, or it hangs. Stop its task (that takes at most 20 seconds) and start it again.
+
+Never start the sender from a Mac against the hosted databases while its task runs.
 
 **What the old side never gets**, and `held` lists by table and id:
 

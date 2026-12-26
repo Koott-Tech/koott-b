@@ -42,7 +42,7 @@ const SETTINGS = {
   database: [(v) => (/^t4g\.(micro|small|medium|large)$/.test(v) ? null : 'must be a size such as t4g.small'), 'The size of the database server'],
   databaseGb: [whole(20, 200), 'Its storage at the start'],
   databaseUpToGb: [whole(21, 1000), 'It grows by itself up to this'],
-  stoppedCopyGb: [whole(1, 50), 'The most a database copy that stands still may fill'],
+  stoppedCopyGb: [whole(1, 50), 'The most a database copy or a way back that stands still may fill. Fuller, that one is lost, and the database goes on (KEEP_GB)'],
   standby: [yesNo, 'A second database server in the other zone. Costs as much again; off until the user decides (10.5)'],
   backupDays: [whole(1, 35), 'Daily backups are kept this long'],
   versionDays: [whole(30, 30), 'A replaced or deleted file can be brought back this long'],
@@ -53,10 +53,19 @@ const SETTINGS = {
   fileCopy: [yesNo, 'The one-off task may read and write the files (never delete): for scripts/file-copy in the weeks of the move, and for the load of the old site\'s content, which looks whether each picture is there'],
   filesInBoth: [yesNo, 'On while koott-b runs with STORAGE_MODE=both: the alarm for files that wait for repair. Not the same weeks as fileCopy, so its own switch'],
   databaseCopy: [yesNo, 'On while the database copy runs (2.1): it is looked at every 5 minutes, with two alarms'],
+  returnFeed: [yesNo, 'On from back.js start to back.js end (2.3): the alarm when the way back to the old system stands still'],
   floodLimit: [(v) => (v === 0 || (Number.isInteger(v) && v >= 100) ? null : 'must be 0 (off), or 100 and more'), 'Requests one address may make in five minutes in front of the site and the API. Costs money each month'],
   canSleep: [yesNo, 'May be switched off when nobody uses it. Never production'],
   sitePassword: [yesNo, 'One shared password in front of the site (lib/password.js). The API and the media stay open. Never production'],
 };
+
+/**
+ * `aDay`: what an Amazon database that nobody uses writes for a copy that stands still. Every 5 minutes a file of
+ * 64 MB is closed, however little is in it: 18 GB. `days`: so long a way back may stand still and be put right.
+ * `own`: Koott's own changes in that time; its whole database is 0.1 GB. `beside`: free of all this, for the data, what
+ * is written between two clean-ups, and the alarm at 3 GB. The live database goes before any way back.
+ */
+const KEEP_GB = { aDay: 18, days: 2, own: 4, beside: 15 };
 
 /**
  * Where a way back from Supabase into the new database would be described. It is empty on purpose:
@@ -81,7 +90,9 @@ function check(environment, values) {
   if (new Set(all).size !== all.length) problems.push('an address stands in two places');
   if (v.namesOn && (!v.siteNames.length || !v.mediaName)) problems.push('namesOn needs siteNames, apiNames and mediaName');
   if (v.databaseUpToGb <= v.databaseGb) problems.push('databaseUpToGb must be more than databaseGb');
-  if (v.stoppedCopyGb >= v.databaseGb) problems.push('stoppedCopyGb must be less than databaseGb: a stopped copy would fill the whole storage');
+  if (v.stoppedCopyGb + KEEP_GB.beside > v.databaseGb) problems.push(`stoppedCopyGb must leave ${KEEP_GB.beside} GB of databaseGb free: a stopped copy would fill the whole storage`);
+  const least = KEEP_GB.aDay * KEEP_GB.days + KEEP_GB.own;
+  if (v.returnFeed && v.stoppedCopyGb < least) problems.push(`returnFeed needs stoppedCopyGb of ${least} or more: with less, a sender that stands still for ${KEEP_GB.days} days has lost the way back`);
   // A copy that sleeps makes the old, live database keep its changes until its storage is full.
   if (v.canSleep && v.databaseCopy) problems.push('canSleep must be false while databaseCopy is on: the old database would keep every change for a copy that sleeps');
   if (environment === 'production' && v.canSleep) problems.push('canSleep must be false in production');
@@ -100,4 +111,4 @@ function settingsOf(environment, folder = __dirname) {
   return Object.freeze({ environment, ...values });
 }
 
-module.exports = { ENVIRONMENTS, SETTINGS, WAY_BACK, check, settingsOf };
+module.exports = { KEEP_GB, ENVIRONMENTS, SETTINGS, WAY_BACK, check, settingsOf };

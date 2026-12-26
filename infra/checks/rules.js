@@ -11,6 +11,7 @@
 const { readAll } = require('./read');
 const { BUDGET, TOLD, DOORS, ERRORS, KEPT, NEVER_LIMITED, TASKS, watchOf } = require('../lib/parts');
 const { DATABASE, SECRET } = require('./lists');
+const { KEEP_GB } = require('../settings');
 const { onlyThese } = require('./onlyThese');
 
 /** Amazon's ready-made rule "keep nothing". */
@@ -250,6 +251,14 @@ function look(templates, settings, names) {
   // ── Alarms and budget ────────────────────────────────────────────────────────
   const alarms = new Map(of('AWS::CloudWatch::Alarm').map((a) => [flat(a.props.AlarmName).replace(`${names.prefix}-`, ''), a]));
   const watched = watchOf(settings);
+  if (settings.returnFeed && alarms.has('way-back-stands')) {
+    const p = alarms.get('way-back-stands').props;
+    must('alarms', alarms.get('way-back-stands'), p.MetricName === 'OldestReplicationSlotLag' && p.Threshold * 2 === settings.stoppedCopyGb * 1024 ** 3 && p.ComparisonOperator === 'GreaterThanOrEqualToThreshold', 'must ring when half of stoppedCopyGb is kept for the way back');
+  }
+  if (settings.returnFeed) {
+    must('alarms', 'way-back-silent', of('AWS::Logs::MetricFilter').some((f) => f.props.LogGroupName === `/koott/${settings.environment}/task` && String(f.props.FilterPattern).includes('way-back.alive') && JSON.stringify(f.props.MetricTransformations).includes('WayBackAlive')), 'nobody counts the sender\'s signs of life');
+    if (alarms.has('database-storage')) must('alarms', alarms.get('database-storage'), alarms.get('database-storage').props.Threshold === KEEP_GB.beside * 1024 ** 3, `must ring below ${KEEP_GB.beside} GB while a way back is kept`);
+  }
   [...alarms.keys()].filter((n) => !watched[n]).forEach((n) => wrong('alarms', n, 'is there although nothing makes its figures'));
   for (const [name, silence] of Object.entries(watched)) {
     const a = alarms.get(name);

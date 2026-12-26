@@ -47,6 +47,14 @@
 !scripts/count-old-money.js
 !scripts/database-copy/accepted.js
 !scripts/database-copy/agreed.js
+!scripts/database-copy/back.js
+!scripts/database-copy/backFeed.js
+!scripts/database-copy/backRights.js
+!scripts/database-copy/backRules.js
+!scripts/database-copy/backSend.js
+!scripts/database-copy/backSides.js
+!scripts/database-copy/backSlot.js
+!scripts/database-copy/backWay.js
 !scripts/database-copy/changes.js
 !scripts/database-copy/clash.js
 !scripts/database-copy/compare.js
@@ -59,6 +67,7 @@
 !scripts/database-copy/repair.js
 !scripts/database-copy/report.js
 !scripts/database-copy/rights.js
+!scripts/database-copy/sender.js
 !scripts/database-copy/settle.js
 !scripts/database-copy/sides.js
 !scripts/database-copy/start.js

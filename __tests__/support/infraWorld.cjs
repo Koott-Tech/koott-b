@@ -139,7 +139,8 @@ function world(settings) {
   // Watch
   add(A, 'Alarms', 'AWS::SNS::Topic', {});
   add(A, 'WhoMayTell', 'AWS::SNS::TopicPolicy', { PolicyDocument: doc(...letIn['watch/WhoMayTell']) });
-  for (const [name, silence] of Object.entries(watchOf(settings))) add(A, `alarm${cap(name).replace(/-/g, '')}`, 'AWS::CloudWatch::Alarm', { AlarmName: `${names.prefix}-${name}`, AlarmActions: [ref('Alarms')], OKActions: [ref('Alarms')], TreatMissingData: silence === 'bad' ? 'breaching' : 'notBreaching' });
+  for (const [name, silence] of Object.entries(watchOf(settings))) add(A, `alarm${cap(name).replace(/-/g, '')}`, 'AWS::CloudWatch::Alarm', { AlarmName: `${names.prefix}-${name}`, AlarmActions: [ref('Alarms')], OKActions: [ref('Alarms')], TreatMissingData: silence === 'bad' ? 'breaching' : 'notBreaching', ...(name === 'way-back-stands' && { MetricName: 'OldestReplicationSlotLag', ComparisonOperator: 'GreaterThanOrEqualToThreshold', Threshold: settings.stoppedCopyGb * 512 * 1024 ** 2 }), ...(name === 'database-storage' && { Threshold: (settings.returnFeed ? 15 : 3) * 1024 ** 3 }) });
+  if (settings.returnFeed) add(A, 'WayBackAliveLines', 'AWS::Logs::MetricFilter', { LogGroupName: `/koott/${e}/task`, FilterPattern: 'way-back.alive', MetricTransformations: [{ MetricName: 'WayBackAlive' }] });
   const [K, M] = [{}, {}];
   for (const [into, id, filter] of [[M, 'budget', { CostFilters: { TagKeyValue: [`user:koott:environment$${e}`] } }], [K, 'accountBudget', {}]]) add(into, id, 'AWS::Budgets::Budget', { Budget: { ...filter, CostTypes: { IncludeCredit: false } }, NotificationsWithSubscribers: BUDGET.map(([NotificationType, Threshold]) => ({ Notification: { NotificationType, Threshold, ComparisonOperator: 'GREATER_THAN' }, Subscribers: ['AlarmEmail', 'SecondAlarmEmail'].map((who) => ({ SubscriptionType: 'EMAIL', Address: { Ref: who } })) })) });
 

@@ -14,9 +14,9 @@
  *                      own login, koott_copy, and the password start gives it. Always the direct
  *                      address: Postgres cannot copy through a pooler, of either kind. A hosted
  *                      database needs ?sslmode=require (or verify-full) at the end
- *   BACK_LOGIN_URL     only for the return feed on this Mac (back.js): the NEW database as the OLD one's
- *                      server reaches it, with the login koott_back, which backRights.js makes. Never set
- *                      for a hosted database: nothing outside connects to the new one
+ *   BACK_LOGIN_URL     only for the return feed (back.js): the NEW database with the login koott_back, which
+ *                      backRights.js makes. On this Mac as the OLD one's server reaches it; for hosted
+ *                      databases the address of DATABASE_URL, because only our own sender uses it there
  *   COPY_LOG           not needed: stuck.js finds out where and why the copy stopped. Where the new
  *                      database's server log can be read, status looks there when it found nothing:
  *                      container:<name>, rds:<instance> (through the aws command, which koott-b's
@@ -185,7 +185,7 @@ const KNOWN = {
   '28P01': 'the password is wrong', '28000': 'this login may not connect', 42501: 'this login may not do that',
   '55P03': 'other work holds a table it needs. Run it again', '40P01': 'it and other work waited for each other. Run it again',
   '3D000': 'there is no such database', 23503: 'a row points at one that is not there', '57P03': 'the database is starting or stopping',
-  53400: 'a limit of the server is reached', 53300: 'the server has no connection left',
+  25006: 'the database takes no writes now', 53400: 'a limit of the server is reached', 53300: 'the server has no connection left',
 };
 
 module.exports = {

@@ -65,4 +65,4 @@ async function unpublish(ctx) {
   await fresh.query(`drop publication if exists ${BACK}`);
 }
 
-module.exports = { readNew, publish, makeSlot, unpublish, quiet, asBack };
+module.exports = { freshAsBack, readNew, publish, makeSlot, unpublish, quiet, asBack };

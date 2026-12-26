@@ -1,0 +1,11 @@
+{
+  "story": "The way back between the hosted databases: our own sender (2.3)",
+  "why": "The hosted new database lets nobody in from outside, so Postgres's own copy cannot carry the return feed there. A program of our own, scripts/database-copy/sender.js, does it from inside the network, and back.js now also works with hosted databases. All its files are in the image now. The API and the jobs do not change. In copy.js one thing does: what the sender wrote on the old side is not counted as late there, and resume passes over it.",
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "before": [],
+  "after": [
+    "Nothing to run with this release. On switch night, before back.js start: one task with this image and the command node scripts/database-copy/sender.js --allow-production, never two, and once before that backRights.js by the server's admin. scripts/database-copy/ANSWERS.md, 21.",
+    "Three days or more before switch night, by the user: production's database gets its larger disk and the 50 GB for a way back that stands still (infra/README.md, stoppedCopyGb), deploy the stack data. From back.js start to back.js end the setting returnFeed is on (stack watch): three alarms, way-back-silent, way-back-stands and database-storage."
+  ]
+}

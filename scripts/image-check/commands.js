@@ -38,6 +38,9 @@ const COMMANDS = {
   'scripts/database-copy/copy.js': 'the copy from the old database: begins it, status and compare every day, and the switch: stop, fill-in --last, compare, open, remove (2.1)',
   'scripts/database-copy/rights.js': 'before the copy, once, by the server\'s admin: the two rights it needs (2.1)',
   'scripts/repair-bookings.js': 'after the opening, and when a booking stayed half done: lists and repairs them; before a way back: the open work of bookings (7.3, 2.3)',
+  'scripts/database-copy/back.js': 'the return feed from the new database to the old one: mark and start on switch night, status every day after it, end on a return (2.3)',
+  'scripts/database-copy/backRights.js': 'before the return feed, once, by the server\'s admin: its login (2.3)',
+  'scripts/database-copy/sender.js': 'from `back.js start` on, for as long as Koott can go back: the task that carries the return feed (2.3)',
   'scripts/switch/payments.js': 'switch night and a return: payments still open, the two counts, and after the opening every payment of the pause (2.3)',
   'scripts/make-emails.js': 'before the switch: every kind of email with made-up people, on one page, or one of each to our own mailbox (guide, page 1.22)',
   'scripts/count-old-money.js': 'after the copy, and again on switch night: old amounts finance should look at (2.1)',
@@ -47,7 +50,7 @@ const PARTS = [
   ...['addresses.js', 'checking.js', 'command.js', 'copying.js', 'papers.js', 'pool.js', 'stage.js'].map((f) => `scripts/file-copy/${f}`),
   ...['answers.js', 'command.js', 'facts.js', 'production.json', 'structure.js', 'upgrade.sql'].map((f) => `scripts/production-upgrade/${f}`),
   'scripts/production-upgrade/newColumns.js',
-  ...['accepted.js', 'agreed.js', 'changes.js', 'clash.js', 'compare.js', 'fillIn.js', 'health.js', 'history.js', 'look.js', 'notes.js', 'repair.js', 'report.js', 'settle.js', 'sides.js', 'start.js', 'state.js', 'stuck.js', 'waiting.js', 'way.js', 'words.js', 'writes.js'].map((f) => `scripts/database-copy/${f}`),
+  ...['accepted.js', 'agreed.js', 'backFeed.js', 'backRules.js', 'backSend.js', 'backSides.js', 'backSlot.js', 'backWay.js', 'changes.js', 'clash.js', 'compare.js', 'fillIn.js', 'health.js', 'history.js', 'look.js', 'notes.js', 'repair.js', 'report.js', 'settle.js', 'sides.js', 'start.js', 'state.js', 'stuck.js', 'waiting.js', 'way.js', 'words.js', 'writes.js'].map((f) => `scripts/database-copy/${f}`),
   'scripts/emails/catalogue.js', // of make-emails.js
   'scripts/live-therapists/match.js',
   'data/live-therapists-2026-12-09.json',
@@ -81,9 +84,6 @@ const LEFT_OUT = {
   ],
   'asks a hosted test database one question, from a Mac, before the switch (2.3, 10.1)': ['scripts/database-copy/tryRights.js'],
   'proofs with containers and made-up rows': ['scripts/finance-check/'],
-  'the return feed in the form for databases on this Mac only; the hosted sender (10.1) moves them into the image (2.3)': [
-    ...['back.js', 'backFeed.js', 'backRights.js', 'backRules.js', 'backSides.js', 'backSlot.js', 'backWay.js'].map((f) => `scripts/database-copy/${f}`),
-  ],
   'SQL for the database\'s own window, read only': ['scripts/google-accounts-count.sql', 'scripts/known-passwords/'],
   'fills the beta, in an image of its own (FILL_IMAGE)': FILL_IMAGE.filter((f) => f.startsWith('scripts/')),
   'made-up or first rows for a local or demo database': [

@@ -4,6 +4,8 @@
  * 17 servers of its own with made-up rows. The copy forward runs first, as at the switch.
  *
  *   node deploy/local-aws/proveBack.js      about two minutes; SHOW=1 prints what koott-b logs
+ *   node deploy/local-aws/proveBack.js sender      the same cases, carried by our own sender (backSend.js), the form
+ *                                                  for hosted databases
  *
  * In this order: what mark refuses; the way back before the opening, with put-back and with a lost feed; the
  * feed from the mark over the content load and rules.js to the opening; every case of the ticket, written
@@ -55,6 +57,8 @@ const pairs = require('./copyPair');
 const { more, idOf, SMALL } = require('./madeUpProduction');
 
 const { until, sleep } = pairs;
+const { startSender, killAll } = require('./aSender');
+const SENDER = process.argv[2] === 'sender';
 const proof = process.argv[2] === '--program' ? null : require('./ownRun').ownRun('koott-back', { ports: { old: 55501, fresh: 55502, rest: 55503, nowhere: 55504 } });
 const { name: NAME, ports: PORTS } = proof || {};
 let passed = 0;
@@ -140,10 +144,11 @@ async function prove() {
   const pair = await pairs.start({ name: NAME, ports: { old: PORTS.old, fresh: PORTS.fresh }, rest: PORTS.rest });
   const w = { ...pair, tables: TABLES, folder: fs.mkdtempSync(path.join(os.tmpdir(), `${NAME}-`)) };
   let koott;
+  const senders = []; // each ends by itself when back.js end takes its feed away
   try {
     let { old, fresh } = w;
     const env = { ...w.env, LOCAL_SERVICE_HOSTS: `${NAME}-old-link,${NAME}-new-link`, BACK_LOGIN_URL: `postgresql://koott_back:${word}@${NAME}-new-link:5432/koott` };
-    const run = async (...argv) => { const lines = []; const code = await back.run({ argv, env, out: (l) => lines.push(l) }); const text = lines.join('\n'); said.push(text); return { code, text }; };
+    const run = async (...argv) => { const lines = []; if (argv[0] === 'start' && senders.at(-1)?.over) senders.push(startSender({ env })); const code = await back.run({ argv, env, out: (l) => lines.push(l), way: SENDER ? require('../../scripts/database-copy/backSend') : null }); const text = lines.join('\n'); said.push(text); return { code, text }; };
     const must = async (...argv) => { const r = await run(...argv); if (r.code) throw new Error(`back ${argv.join(' ')}: ${r.text}`); return r; };
     const forward = async (...argv) => { const r = await w.copy(argv, env); said.push(r.text); return r; };
     const mustForward = async (...argv) => { const r = await forward(...argv); if (r.code) throw new Error(`copy ${argv.join(' ')}: ${r.text}`); return r; };
@@ -231,8 +236,17 @@ async function prove() {
     check(short.code === 1 && /remove --leave=all --end-short-way-back/.test(short.text) && (await things(old)).slots.length === 1, 'copy.js remove asks for a word while the first copy is the short way back', short.text);
     check((await must('mark')).text.includes('Marked already'), 'mark again changes nothing');
     await load();
-    await refused('start is refused until the old side\'s admin allows a subscription', ['start'], /grant pg_create_subscription/);
-    await old.query('grant pg_create_subscription to postgres_like');
+    if (SENDER) {
+      await refused('start is refused while the login of the old side may not switch off links and triggers', ['start'], /session_replication_role/);
+      await w.old.query('grant set on parameter session_replication_role to postgres_like'); // as Supabase's `postgres` may
+      await refused('start says so when no sender runs', ['start'], /no sender has taken it up/);
+      const none = await run('status');
+      check(none.code === 1 && /NOT CONNECTED\. NO SENDER RUNS, and none ever did/.test(none.text), 'and so does status', none.text);
+      senders.push(startSender({ env }));
+    } else {
+      await refused('start is refused until the old side\'s admin allows a subscription', ['start'], /grant pg_create_subscription/);
+      await old.query('grant pg_create_subscription to postgres_like');
+    }
     show('start:', (await must('start')).text);
     check(/already and running/.test((await must('start')).text), 'start again changes nothing');
     await arrived();
@@ -556,7 +570,7 @@ async function prove() {
     check(same(await whole(), keptWhole) && (await forward('again', '--old-system-leads-again', '--yes')).code === 1, 'the old system writes again, and the new database stays as it is, also without the first copy');
 
     // ── What was printed and logged ───────────────────────────────────────────────────────────
-    const text = said.join('\n');
+    const text = [...said, ...senders.flatMap((s) => s.lines)].join('\n');
     const people = [/@example\.invalid/, /\+1202555/, /Client\d/, /Loaded t/, /Staff text/, /Made-up (note|town|desk)/i].filter((p) => p.test(text));
     check(!people.length && ![word, ...w.secrets].some((s) => text.includes(s)), `${said.length} answers hold no password and nothing a row says`, people.map(String));
     check(!(w.log() + w.oldLog()).includes(word), 'neither server\'s log holds the feed\'s password');
@@ -577,7 +591,7 @@ async function equalNow(w, q, look) {
 if (process.argv[2] === '--program') program();
 else if (require.main === module) {
   const started = Date.now();
-  const clean = () => { programs.forEach((p) => p.kill('SIGKILL')); pairs.remove(NAME); };
+  const clean = () => { programs.forEach((p) => p.kill('SIGKILL')); killAll(); pairs.remove(NAME); };
   proof.atEnd(clean); // however it ends (ownRun.js)
   prove().catch((err) => { check(false, `stopped: ${err.stack}`); if (said.length) console.log(`     last words of a command:\n${said.at(-1)}`); })
     .finally(() => { console.log(`${failed ? `${failed} FAILED, ` : 'All passed: '}${passed} checks in ${Math.round((Date.now() - started) / 1000)} s`); process.exit(failed ? 1 : 0); });

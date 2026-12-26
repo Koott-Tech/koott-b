@@ -11,6 +11,7 @@ const { CfnMetricFilter } = require('aws-cdk-lib/aws-logs');
 const { CfnSubscription, CfnTopic, CfnTopicPolicy } = require('aws-cdk-lib/aws-sns');
 const { watchOf, TOLD } = require('./parts');
 const copyWatch = require('./copyWatch');
+const { KEEP_GB } = require('../settings');
 const { arn, doc, given, part } = require('./base');
 
 const cap = (w) => w[0].toUpperCase() + w.slice(1);
@@ -47,7 +48,10 @@ module.exports = function watch(stack, x) {
   for (const app of ['api', 'jobs']) count(`WhatsappFailedLines${cap(app)}`, app, 'WhatsAppFailed', '{ $.event = "whatsapp.refused" || $.event = "whatsapp.not-known" || $.event = "whatsapp.record-failed" }');
   if (s.filesInBoth) count('FilesToRepairLines', 'jobs', 'FilesToRepair', '{ $.event = "files.waiting" && $.count = * }', '$.count');
   if (s.databaseCopy) count('CopyBehindLines', 'task', 'CopyBehindSeconds', '{ $.event = "copy.behind" && $.seconds = * }', '$.seconds');
+  if (s.returnFeed) count('WayBackAliveLines', 'task', 'WayBackAlive', '{ $.event = "way-back.alive" }');
   const copy = s.databaseCopy && copyWatch(stack, x);
+  // While a way back is kept, its full limit still leaves this much. Less, and something else fills the disk.
+  const freeGb = s.returnFeed ? KEEP_GB.beside : 3;
 
   // AWS says when it gave up starting a service. A release that went back for another reason has to say so
   // itself, as a figure (README.md); the alarm counts both.
@@ -65,7 +69,7 @@ module.exports = function watch(stack, x) {
     ...Object.fromEntries(['site', 'api'].map((app) => [`${app}-errors`, over({ namespace: 'AWS/ApplicationELB', metricName: 'HTTPCode_Target_5XX_Count', dimensions: behindBalancer(app), statistic: 'Sum', threshold: 10, period: 5 * MINUTE, for: 1, says: `10 failed answers of ${app} in 5 minutes` })])),
     'api-memory': over({ namespace: 'AWS/ECS', metricName: 'MemoryUtilization', dimensions: inCluster('api'), statistic: 'Maximum', threshold: 85, period: MINUTE, for: 5, says: 'The API uses 85 % of its memory; full, it ends (5.9)' }),
     'jobs-stuck': over({ namespace: own, metricName: 'JobsStuck', statistic: 'Sum', threshold: 10, period: 15 * MINUTE, for: 1, says: 'A job of the worker does not end: "still running here" 10 times in 15 minutes' }),
-    'database-storage': under({ namespace: 'AWS/RDS', metricName: 'FreeStorageSpace', dimensions: ofDatabase, statistic: 'Minimum', threshold: 3 * GB, period: 5 * MINUTE, for: 3, says: 'Less than 3 GB free in the database' }),
+    'database-storage': under({ namespace: 'AWS/RDS', metricName: 'FreeStorageSpace', dimensions: ofDatabase, statistic: 'Minimum', threshold: freeGb * GB, period: 5 * MINUTE, for: 3, says: `Less than ${freeGb} GB free in the database` }),
     'database-processor': over({ namespace: 'AWS/RDS', metricName: 'CPUUtilization', dimensions: ofDatabase, statistic: 'Average', threshold: 80, period: 5 * MINUTE, for: 3, says: 'The database works at 80 % for 15 minutes' }),
     'database-connections': over({ namespace: 'AWS/RDS', metricName: 'DatabaseConnections', dimensions: ofDatabase, statistic: 'Maximum', threshold: Math.floor(connectionsOf(s.database) * 0.7), period: 5 * MINUTE, for: 2, says: '70 % of the connections that the database allows' }),
     'copy-behind': over({ namespace: own, metricName: 'CopyBehindSeconds', statistic: 'Maximum', threshold: 300, period: 5 * MINUTE, for: 3, says: 'The database copy is 5 minutes behind, or says nothing: scripts/database-copy/ANSWERS.md' }),
@@ -74,6 +78,10 @@ module.exports = function watch(stack, x) {
       // An hour each, because AWS lets only such an alarm look back over more than a day.
       'copy-compare': under({ namespace: 'AWS/Events', metricName: 'MatchedEvents', dimensions: [{ name: 'RuleName', value: copy.same.ref }], statistic: 'Sum', threshold: 1, period: 60 * MINUTE, for: 26, says: 'For 26 hours no comparison said that both databases are the same: it said something else, or it did not run. scripts/database-copy/ANSWERS.md, 13' }),
     }),
+    // The changes the database keeps for the old side's sender. Half of the limit: then a day or more is left.
+    'way-back-stands': over({ namespace: 'AWS/RDS', metricName: 'OldestReplicationSlotLag', dimensions: ofDatabase, statistic: 'Maximum', threshold: (s.stoppedCopyGb * GB) / 2, period: 5 * MINUTE, for: 3, says: 'The way back to the old system stands still, and half of what is kept for it is full. Full, it is lost. scripts/database-copy/ANSWERS.md, 21' }),
+    // Once a minute from sender.js, only when it got on or has nothing to do.
+    'way-back-silent': under({ namespace: own, metricName: 'WayBackAlive', statistic: 'Sum', threshold: 1, period: 5 * MINUTE, for: 3, says: 'For 15 minutes the sender of the way back did not say that it gets on: it does not run, or it cannot send. scripts/database-copy/ANSWERS.md, 21' }),
     'files-to-repair': over({ namespace: own, metricName: 'FilesToRepair', statistic: 'Minimum', threshold: 1, period: 15 * MINUTE, for: 2, says: 'Files wait for repair for half an hour, or nobody counts them' }),
     'whatsapp-failed': over({ namespace: own, metricName: 'WhatsAppFailed', statistic: 'Sum', threshold: 3, period: 60 * MINUTE, for: 1, says: '3 WhatsApp messages failed in an hour' }),
     'release-went-back': over({ threshold: 1, for: 1, says: 'A release went back, or AWS gave up starting a service', metrics: [

@@ -7,16 +7,17 @@
  *   node scripts/database-copy/backRights.js [--away] [--allow-production]
  *
  * koott_back may sign in and stream changes, and has no right on any table. Still, whoever may stream can
- * read every change of the whole server, so keep its password like the admin's. The old server signs in
- * with it. koott_owner may not make logins, so back.js cannot do this. --away drops the login again, after `back.js end`.
+ * read every change of the whole server, so keep its password like the admin's. On this Mac the old server signs in
+ * with it, between hosted databases our own sender (sender.js), from inside the new one's network. koott_owner may not
+ * make logins, so back.js cannot do this. --away drops the login again, after `back.js end`.
  *
- * For databases on this Mac only, as back.js: into the hosted new database nobody signs in from outside.
+ * On RDS nobody may give REPLICATION: Amazon's own role rds_replication stands for it, and its admin may give that.
  */
 const path = require('path');
 const { Client: PgClient } = require('pg');
 const { describeTarget, refusals } = require('../migrate');
 const { scramVerifier } = require('../bootstrap-database');
-const { BACK, q, literal, problems, hosted, login, safeError } = require('./sides');
+const { BACK, q, literal, problems, login, safeError } = require('./sides');
 
 async function run({ argv, env, out, Client = PgClient }) {
   const allowProduction = argv.includes('--allow-production');
@@ -25,7 +26,6 @@ async function run({ argv, env, out, Client = PgClient }) {
   if (wrong) { out(`unknown argument ${wrong}`); return 2; }
   const connectionString = env.ADMIN_DATABASE_URL;
   if (!connectionString) { out('Refusing: ADMIN_DATABASE_URL is not set'); return 2; }
-  if (hosted(env, ['ADMIN_DATABASE_URL', 'BACK_LOGIN_URL']).length) { out('Refusing: the return feed\'s login is for databases on this Mac only (KOOTT_ENV=local). Nothing was changed'); return 2; }
   const refused = [
     ...refusals({ connectionString, allowProduction, source: { ...env, DATABASE_URL: connectionString } }).map((r) => r.replace(/DATABASE_URL/g, 'ADMIN_DATABASE_URL')),
     ...(away ? [] : problems({ env, allowProduction, needs: ['BACK_LOGIN_URL'] })),
@@ -36,7 +36,7 @@ async function run({ argv, env, out, Client = PgClient }) {
   client.on('error', () => {});
   try {
     await client.connect();
-    const { rows: [is] } = await client.query("select current_database() as db, exists (select 1 from pg_roles where rolname = $1) as there, exists (select 1 from pg_replication_slots where slot_name = $1) as slot", [BACK]);
+    const { rows: [is] } = await client.query("select current_database() as db, exists (select 1 from pg_roles where rolname = $1) as there, exists (select 1 from pg_replication_slots where slot_name = $1) as slot, exists (select 1 from pg_roles where rolname = 'rds_replication') as rds", [BACK]);
     if (away) {
       if (is.slot) { out('The return feed still has its slot. First: node scripts/database-copy/back.js end. Nothing was changed.'); return 1; }
       if (is.there) { await client.query(`revoke all on database ${q(is.db)} from ${BACK}`); await client.query(`drop role ${BACK}`); }
@@ -46,13 +46,14 @@ async function run({ argv, env, out, Client = PgClient }) {
     await client.query('begin');
     // A verifier, not the password: neither the server's log nor its statistics can hold it.
     const word = literal(scramVerifier(login(env.BACK_LOGIN_URL).password));
-    await client.query(is.there ? `alter role ${BACK} password ${word}` : `create role ${BACK} login replication connection limit 10 password ${word}`);
+    await client.query(is.there ? `alter role ${BACK} password ${word}` : `create role ${BACK} login${is.rds ? '' : ' replication'} connection limit 10 password ${word}`);
+    if (is.rds) await client.query(`grant rds_replication to ${BACK}`);
     await client.query(`grant connect on database ${q(is.db)} to ${BACK}`);
     await client.query('commit');
     out(`The login ${BACK} is there. It may stream changes.`);
     return 0;
   } catch (err) {
-    out(`Nothing was changed: ${safeError(err)}${err.code === '42501' ? '. The admin needs CREATEROLE, and REPLICATION itself' : ''}`);
+    out(`Nothing was changed: ${safeError(err)}${err.code === '42501' ? '. The admin needs CREATEROLE, and REPLICATION itself (on RDS: rds_replication, with the right to give it)' : ''}`);
     return 1;
   } finally { await client.end().catch(() => {}); }
 }

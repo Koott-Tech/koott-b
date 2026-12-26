@@ -161,29 +161,32 @@ describe('where it may run', () => {
   it('the transport is chosen in one place, and has every answer back.js asks for', () => {
     const way = transportFor(HERE, NAMES);
     expect(Object.keys(way).sort()).toEqual(['begin', 'called', 'goOn', 'hold', 'needs', 'pass', 'remove', 'state']);
-    expect(transportFor({ ...HERE, DATABASE_URL: AWS }, NAMES)).toBeNull();
+    // Between hosted databases our own sender carries it (returnSender.test.js), and Postgres's own copy never does.
+    for (const env of [{ ...HERE, DATABASE_URL: AWS }, { ...HERE, KOOTT_ENV: 'production' }]) {
+      const sender = transportFor(env, NAMES);
+      expect(sender).toBe(require('../scripts/database-copy/backSend'));
+      expect(Object.keys(sender)).toEqual(expect.arrayContaining(Object.keys(way)));
+    }
     const source = require('fs').readFileSync(require.resolve('../scripts/database-copy/back'), 'utf8');
-    expect(source.match(/ctx\.way\.\w+/g).every((w) => w.slice(8) in way)).toBe(true);
+    const more = ['words', 'onNewSide']; // what only the sender says: backWay.js
+    expect(source.match(/ctx\.way\.\w+/g).map((w) => w.slice(8)).filter((w) => !(w in way) && !more.includes(w))).toEqual([]);
     expect(source).not.toMatch(/require\('\.\/backFeed'\)|alter subscription|pg_subscription/);
   });
 
   const never = class { constructor() { throw new Error('it connected'); } };
-  const feedCommands = Object.keys(back.COMMANDS).filter((c) => c !== 'held');
-  it.each(feedCommands)('%s refuses a hosted database before anything connects, also with --allow-production', async (name) => {
-    for (const env of [{ ...HERE, DATABASE_URL: AWS }, { ...HERE, OLD_DATABASE_URL: 'postgresql://postgres:made-up@db.made-up.supabase.co:5432/postgres?sslmode=require' }, { ...HERE, KOOTT_ENV: 'production' }]) {
-      const lines = [];
-      expect(await back.run({ argv: [name, '--allow-production'], env, out: (l) => lines.push(l), Client: never })).toBe(2);
-      expect(lines.join('\n')).toMatch(/^Refusing: .*for databases on this Mac only/);
-      expect(lines.join('\n')).not.toMatch(/made-up/);
-    }
-  });
-  it('only held, which reads and does not use the feed, is not refused for that', () => {
-    expect(Object.entries(back.COMMANDS).filter(([, c]) => c.anywhere).map(([n]) => n)).toEqual(['held']);
-  });
-  it('nor is the feed\'s login made on a hosted server', async () => {
+  it.each(Object.keys(back.COMMANDS))('%s refuses production without --allow-production, before anything connects', async (name) => {
     const lines = [];
-    expect(await backRights.run({ argv: ['--allow-production'], env: { ...HERE, ADMIN_DATABASE_URL: AWS }, out: (l) => lines.push(l), Client: never })).toBe(2);
-    expect(lines.join('\n')).toMatch(/on this Mac only/);
+    expect(await back.run({ argv: [name], env: { ...HERE, KOOTT_ENV: 'production', DATABASE_URL: AWS }, out: (l) => lines.push(l), Client: never })).toBe(2);
+    expect(lines.join('\n')).toMatch(/^Refusing: .*--allow-production/);
+    expect(lines.join('\n')).not.toMatch(/made-up/);
+  });
+  it.each([[true, 'login connection limit 10', true], [false, 'login replication connection limit 10', false]])('the feed\'s login on a server with rds_replication: %s', async (rds, made, given) => {
+    const asked = [];
+    const Client = class { on() {} async connect() {} async end() {} async query(sql) { asked.push(sql); return { rows: [{ db: 'koott', there: false, slot: false, rds }] }; } };
+    expect(await backRights.run({ argv: [], env: { ...HERE, ADMIN_DATABASE_URL: HERE.DATABASE_URL }, out: () => {}, Client })).toBe(0);
+    expect(asked.find((s) => /^create role/.test(s))).toContain(`create role koott_back ${made} password`);
+    expect(asked.includes('grant rds_replication to koott_back')).toBe(given);
+    expect(asked.join()).not.toContain('made-up-made-up-1');
   });
 });
 

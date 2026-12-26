@@ -2,6 +2,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { WAY_BACK } = require('../infra/cost/table');
 const { ENVIRONMENTS, check, settingsOf } = require('../infra/settings');
 const { look } = require('../infra/checks/rules');
 const { namesOnlyTouch, whileChanging } = require('../infra/checks/changing');
@@ -24,7 +25,7 @@ describe.each(ENVIRONMENTS)('%s', (environment) => {
   });
 });
 
-describe.each([['floodLimit', 1000], ['fileCopy', true], ['filesInBoth', true], ['databaseCopy', true]])('openings that need the setting %s', (name, value) => {
+describe.each([['floodLimit', 1000], ['fileCopy', true], ['filesInBoth', true], ['databaseCopy', true], ['returnFeed', true]])('openings that need the setting %s', (name, value) => {
   const settings = { ...settingsOf('production'), [name]: value };
   it.each(openings.filter((o) => o.when(settings) && !o.when(settingsOf('production'))).map((o) => [o.what, o]))('notices: %s', (_, { open, rule, sees }) => {
     const t = world(settings);
@@ -34,7 +35,7 @@ describe.each([['floodLimit', 1000], ['fileCopy', true], ['filesInBoth', true], 
 });
 
 describe('every choice of the settings passes too', () => {
-  it.each([['web addresses on', { namesOn: true }], ['a standby database', { standby: true }], ['a NAT gateway', { wayOut: 'NAT gateway' }], ['a way out for the copy', { databaseCopyWayOut: true }], ['a flood limit', { floodLimit: 1000 }], ['the copy of the files', { fileCopy: true }], ['files in both stores', { filesInBoth: true }], ['the look at the database copy', { databaseCopy: true }]])('%s', (_, more) => {
+  it.each([['web addresses on', { namesOn: true }], ['a standby database', { standby: true }], ['a NAT gateway', { wayOut: 'NAT gateway' }], ['a way out for the copy', { databaseCopyWayOut: true }], ['a flood limit', { floodLimit: 1000 }], ['the copy of the files', { fileCopy: true }], ['files in both stores', { filesInBoth: true }], ['the look at the database copy', { databaseCopy: true }], ['the alarm of the way back', { returnFeed: true }]])('%s', (_, more) => {
     const s = { ...settingsOf('production'), ...more };
     expect(said(world(s), s)).toEqual([]);
     expect(said(world(settingsOf('production')), s)).not.toEqual([]);
@@ -51,7 +52,10 @@ describe('the settings files', () => {
     ['a size Fargate has not', (v) => { v.jobs = { cpu: 256, memory: 4096 }; }, /^jobs Fargate has no size/],
     ['an address given twice', (v) => { v.mediaName = 'www.koott.in'; }, 'an address stands in two places'],
     ['an address of the site without one of the API', (v) => { v.apiNames = ['api.koott.in']; }, /one address for each/],
-    ['a copy that may fill the whole storage', (v) => { v.stoppedCopyGb = 20; }, /stoppedCopyGb must be less/],
+    ['a copy that may fill the whole storage', (v) => { Object.assign(v, WAY_BACK, { databaseGb: 64 }); }, 'stoppedCopyGb must leave 15 GB of databaseGb free: a stopped copy would fill the whole storage'],
+    ['a way back that is lost after less than two days', (v) => { Object.assign(v, WAY_BACK, { stoppedCopyGb: 39 }); }, /^returnFeed needs stoppedCopyGb of 40 or more/],
+    ['a way back on the disk that production begins with', (v) => { v.returnFeed = true; }, /^returnFeed needs stoppedCopyGb of 40 or more/],
+    ['a way back whose limit the disk cannot hold', (v) => { Object.assign(v, WAY_BACK, { databaseGb: 20 }); }, /^stoppedCopyGb must leave 15 GB of databaseGb free/],
     ['production behind the beta\'s password', (v) => { v.sitePassword = true; }, /sitePassword must be false/],
     ['production that may sleep', (v) => { v.canSleep = true; }, /canSleep must be false/],
     ['production with few backups', (v) => { v.backupDays = 7; }, /14 or more/],
@@ -59,6 +63,12 @@ describe('the settings files', () => {
     const v = structuredClone(values('production'));
     change(v);
     expect(check('production', v)).toEqual(expect.arrayContaining([typeof why === 'string' ? why : expect.stringMatching(why)]));
+  });
+  it('production keeps what more than two days without the way back\'s sender write', () => {
+    const s = { ...settingsOf('production'), ...WAY_BACK };
+    expect(check('production', { ...values('production'), ...WAY_BACK })).toEqual([]);
+    const perHour = (64 * 60) / 5 / 1024; // GB; an Amazon database that nobody uses
+    expect(s.stoppedCopyGb / perHour).toBeGreaterThan(48 * 1.25);
   });
   it('an environment that sleeps can hold no copy of the live database', () => {
     const v = { ...values('staging'), canSleep: true };
@@ -119,7 +129,12 @@ describe('the cost table', () => {
   it('the page in the folder is the one the settings give', () => expect(fs.readFileSync(path.join(__dirname, '../infra/cost/README.md'), 'utf8')).toBe(`${table()}\n`));
   it('a bigger server and a standby change it', () => {
     expect(total(lines({ ...production, database: 't4g.medium' })) - total(lines(production))).toBeCloseTo(730 * 0.042, 2);
-    expect(choices(production)[0][1]).toBeCloseTo(730 * 0.042 + 20 * 0.131, 2);
+    expect(choices(production)[0][1]).toBeCloseTo(730 * 0.042 + production.databaseGb * 0.131, 2);
+  });
+  it('the way back is one line of production\'s sum: its sender, two alarms, one figure and the larger disk', () => {
+    const more = total(lines({ ...production, ...WAY_BACK })) - total(lines(production));
+    expect(more).toBeCloseTo(730 * (0.25 * 0.02383 + 0.5 * 0.00261 + 0.005) + 60 * 0.131 + 2 * 0.1 + 0.3, 1);
+    expect(table()).toContain(`**$${(total(lines(settingsOf('staging'))) + total(lines(production)) + more).toFixed(0)}** a month`);
   });
   it('an unknown server has no price, and that stops it', () => expect(() => lines({ ...production, database: 't4g.large' })).toThrow('There is no price for t4g.large'));
 });

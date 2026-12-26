@@ -2,12 +2,13 @@
  * Which side leads, and whether the other one has passed a point (story 2.2). The comparison asks
  * only this, so it does not care which way the copy goes: story 2.3 hands in its own.
  *
- *   wayOf({ from, to, leads, name, waits, passMs })
+ *   wayOf({ from, to, leads, name, waits, passMs, there })
  *       from, to   connections: the database that is written to, and the one the copy fills
  *       leads      'old' or 'new': which of the two `from` is
  *       name       of the slot in `from` and of the subscription in `to`
  *       waits      () → { rows: [{ table, id }] } or { unknown: why }: what still waits in a copy that was
  *                  stopped. waiting.js, notArrived, for the copy of story 2.1
+ *       there      () → { on } or null: whether something carries the rows, when that is no subscription in `to`
  *       passMs     how long the copy may need to get past a point before nobody waits any longer
  *
  *   way.leads
@@ -33,12 +34,12 @@ function endOf({ inserted, written }) {
   return [24n, 40n].includes(next % PAGE) && next - disk === next % PAGE ? disk : next;
 }
 
-function wayOf({ from, to, leads = 'old', name = NAME, waits = null, passMs = 120000, stepMs = 100 }) {
+function wayOf({ from, to, leads = 'old', name = NAME, waits = null, passMs = 120000, stepMs = 100, there = null }) {
   const other = leads === 'old' ? 'new' : 'old';
   const look = async () => {
     const { rows: [slot] } = await from.query('select confirmed_flush_lsn::text as confirmed, wal_status, invalidation_reason from pg_replication_slots where slot_name = $1', [name]);
-    const { rows: [copy] } = await to.query(`select s.subenabled as on, (select count(*)::int from pg_subscription_rel r where r.srsubid = s.oid and r.srsubstate <> 'r') as loading
-      from pg_subscription s where s.subname = $1 and s.subdbid = (select oid from pg_database where datname = current_database())`, [name]);
+    const copy = there ? await there() : (await to.query(`select s.subenabled as on, (select count(*)::int from pg_subscription_rel r where r.srsubid = s.oid and r.srsubstate <> 'r') as loading
+      from pg_subscription s where s.subname = $1 and s.subdbid = (select oid from pg_database where datname = current_database())`, [name])).rows[0];
     if (!slot && !copy) return { kind: 'none' };
     if (!slot || slot.wal_status === 'lost' || slot.invalidation_reason) throw new Say('the copy is lost: changes are missing that can never arrive. copy.js status');
     if (!copy) throw new Say('only a part of the copy is there. copy.js status');
