@@ -1,0 +1,11 @@
+{
+  "story": "A therapist is not deleted while clients have something with them (5.3)",
+  "why": "Only sessions ahead stopped the deletion. A client with paid sessions left and none booked lost plan and therapist, and the plans and free times went first, even when the profile then could not be deleted. Now koott-b looks first: sessions or assessments ahead, clients with paid sessions left, clients who have paid and not booked yet (however long ago), or an order of the last 24 hours that is not finished refuse it (409), and so does a look that fails (500). Nothing is deleted then. The deletion itself is one step of the database.",
+  "migrations": [],
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "wayBack": "Nothing in the database changes. The older version deletes a therapist again while clients have paid sessions left.",
+  "after": [
+    "As Admin, delete a test therapist with whom a test client has paid sessions left: refused, and the message says why."
+  ]
+}

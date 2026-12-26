@@ -338,6 +338,13 @@ const RPC = {
     }
     return { saved: true, plans: single().map((p) => ({ id: p.id, name: p.name, price: p.price, ...(p.currency && { currency: p.currency }), changed: moved.includes(p.id), chosen: chosen.includes(p.id) })), removed };
   },
+  // 0063_refund_and_booking_guards.sql
+  purchase_refunded: ({ p_group }) => {
+    const purchase = table('client_packages').find((c) => c.id === p_group);
+    const first = table('sessions').find((x) => x.id === purchase?.first_session_id) || table('sessions').find((x) => x.package_group_id === p_group && x.payment_id);
+    const payment = purchase?.payment_id || first?.payment_id;
+    return table('payments').some((p) => p.status === 'refunded' && (payment ? p.id === payment : Boolean(first) && p.session_id === first.id));
+  },
   // 0097_bought_plans_stay.sql; the functions themselves are tried on Postgres: deploy/local-aws/guardsRemove.js
   plans_with_own_price: (t, to) => {
     const all = table('price_suggestions').filter((s) => s.psychologist_id === t);

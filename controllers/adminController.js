@@ -2682,68 +2682,26 @@ const deletePsychologist = async (req, res) => {
       );
     }
 
-    // Check for upcoming or active bookings before deletion
-    const now = new Date();
-    const { sessionStart } = require('../utils/sessionCancel');
-    const today = require('../utils/istDate').todayIst(); // YYYY-MM-DD
-    
-    const { data: upcomingSessions, error: sessionsError } = await supabaseAdmin
-      .from('sessions')
-      .select('id, client_id, scheduled_date, scheduled_time, status')
-      .eq('psychologist_id', psychologistId)
-      .in('status', ['booked', 'confirmed'])
-      .gte('scheduled_date', today);
-
-    if (sessionsError) {
-      console.error('Error checking upcoming sessions:', sessionsError);
-      return res.status(500).json(
-        errorResponse('Failed to check upcoming sessions')
-      );
+    // What clients still have with this therapist, before anything is deleted.
+    let inUse;
+    try {
+      inUse = await require('../utils/therapistInUse').therapistInUse(psychologistId);
+    } catch (error) {
+      console.error('❌ [ADMIN] Therapist not deleted, what clients have could not be read:', error?.code || error?.message);
+      return fail(res, 500, 'It could not be checked whether clients still have sessions with this therapist, so nothing was deleted. Please try again.', 'THERAPIST_NOT_CHECKED');
+    }
+    const { upcoming, clients, credits, payments } = inUse;
+    if (upcoming.length || clients || credits || payments) {
+      const what = [
+        upcoming.length && `${upcoming.length === 1 ? '1 session is' : `${upcoming.length} sessions are`} still ahead, the first on ${upcoming[0].scheduled_date} at ${String(upcoming[0].scheduled_time).slice(0, 5)}`,
+        clients && (clients === 1 ? '1 client still has paid sessions left' : `${clients} clients still have paid sessions left`),
+        credits && (credits === 1 ? '1 client has paid and not booked yet' : `${credits} clients have paid and not booked yet`),
+        payments && (payments === 1 ? '1 payment of the last 24 hours is not finished' : `${payments} payments of the last 24 hours are not finished`),
+      ].filter(Boolean);
+      return fail(res, 409, `This therapist can’t be deleted. Nothing was deleted: ${what.join('; ')}. You can offboard the therapist on the People page instead.`, 'THERAPIST_IN_USE');
     }
 
-    if (upcomingSessions && upcomingSessions.length > 0) {
-      // Filter to only include sessions that are actually in the future
-      const futureSessions = upcomingSessions.filter(session => {
-        if (!session.scheduled_date || !session.scheduled_time) return false;
-        const sessionDateTime = sessionStart(session);
-        return sessionDateTime >= now;
-      });
-
-      if (futureSessions.length > 0) {
-        const earliestSession = futureSessions.sort((a, b) => {
-          return sessionStart(a) - sessionStart(b);
-        })[0];
-        return res.status(409).json(
-          errorResponse(`Cannot delete psychologist: ${futureSessions.length} upcoming session(s) found. Earliest session: ${earliestSession.scheduled_date} ${earliestSession.scheduled_time}`)
-        );
-      }
-    }
-
-    // Delete availability records first
-    const { error: deleteAvailabilityError } = await supabaseAdmin
-      .from('availability')
-      .delete()
-      .eq('psychologist_id', psychologistId);
-
-    if (deleteAvailabilityError) {
-      console.error('Delete availability error:', deleteAvailabilityError);
-      // Continue with deletion even if availability deletion fails
-    }
-
-    // Delete associated packages before deleting psychologist profile
-    const { error: deletePackagesError } = await supabaseAdmin
-      .from('packages')
-      .delete()
-      .eq('psychologist_id', psychologistId);
-
-    if (deletePackagesError) {
-      console.error('Delete packages error:', deletePackagesError);
-      // Log error but continue with psychologist deletion
-    } else {
-      console.log('✅ Deleted associated packages for psychologist');
-    }
-
-    // Delete psychologist profile
+    // One step: the database takes the plans, free times and holds with the profile, or nothing at all.
     const { error: deleteProfileError } = await supabaseAdmin
       .from('psychologists')
       .delete()
