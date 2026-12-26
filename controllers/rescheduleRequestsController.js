@@ -377,7 +377,7 @@ function declinedMail({ client, session, reason }) {
           <li><strong>Time:</strong> ${escapeHtml(formatTimeForDisplay(String(session.scheduled_time || '')))} IST</li>
         </ul>
         <p>If you would like to talk about it, please contact our operations team via WhatsApp or call.</p>
-        <p>Best regards,<br>Little Care Team</p>
+        <p>Best regards,<br>Koott Team</p>
       </div>`;
   return { subject: 'Reschedule Request Declined', html };
 }
