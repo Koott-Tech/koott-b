@@ -119,7 +119,11 @@ exports.cases = (c) => {
   };
 
   /** Finance works out the shares of the month and pays them: “Mark as paid”. */
-  const payOut = async (w) => good(await http(staff, 'POST', '/finance/payouts/mark-paid', { psychologist_id: w.t, year, month }), 'mark as paid');
+  const payOut = async (w) => {
+    // Without a rate the payout waits (story 5.8), and nothing would be paid.
+    await c.insert('doctor_commissions', { psychologist_id: w.t, doctor_commission_first_session: 900, doctor_commission_followup: 900, effective_from: '2025-01-01', is_active: true });
+    return good(await http(staff, 'POST', '/finance/payouts/mark-paid', { psychologist_id: w.t, year, month }), 'mark as paid');
+  };
   const plain = (make, status, _ = '', how = back) => async () => { const w = await make(); await off(w, status); return end(w, await how(w)); };
   const noShow = async (w, id = w.sid) => { const before = asked; const r = await http(staff, 'PUT', `/admin/sessions/${id}/no-show`, {}); if (asked !== before) throw new Error('Razorpay was asked'); return said(r); };
   const complete = async (w) => said(await http(staff, 'POST', `/admin/sessions/${w.sid}/complete`, { summary: 'A made-up summary.', report: 'A made-up report.' }));
