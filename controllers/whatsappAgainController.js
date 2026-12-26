@@ -87,10 +87,12 @@ async function sendAgain(req, res) {
       await auditLogger.logRequest(req, AUDIT.WHATSAPP_SENT_AGAIN, 'session', sessionId, { to, seen, result });
       if (sent.success) await noteSent(sessionId, to).catch((e) => logger.warn({ event: 'whatsapp.again-note', session: sessionId, code: e?.code }, 'Sent again, but not noted on the session'));
     }
-    if (sent.success) return res.status(200).json({ success: true, message: 'WhatsApp took the message.', data: { to, result, repeated: Boolean(sent.repeated) } });
-    if (sent.repeated) { // a double click: the first of the two is sending it, or it was refused by now
+    const tookIt = () => res.status(200).json({ success: true, message: 'WhatsApp took the message.', data: { to, result: 'sent', repeated: Boolean(sent.repeated) } });
+    if (sent.success) return tookIt();
+    if (sent.repeated) { // a double click: the first of the two is sending it, or it is done by now
       const [line] = must(await supabaseAdmin.from('whatsapp_messages').select('id, state').eq('event', own).limit(1));
       if (line?.state === 'sending') return stillGoing();
+      if (line?.state === 'accepted') return tookIt();
       if (didNotGo(line)) return askFirst(line);
     }
     if (sent.unknown) return fail(res, 502, `WhatsApp gave no clear answer. The message may have arrived, so please ask the ${to} before you send it again.`, 'NOT_KNOWN');

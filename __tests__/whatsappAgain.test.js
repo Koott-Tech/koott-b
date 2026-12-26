@@ -122,6 +122,23 @@ it('a double click: one message', async () => {
   expect(mockAudit).toHaveBeenCalledTimes(1);
 });
 
+it('a double click whose first message is taken just before the second one looks: "sent", not "nobody knows"', async () => {
+  const { supabaseAdmin } = require('../config/supabase');
+  const real = supabaseAdmin.from.bind(supabaseAdmin);
+  const own = `session:${S}/again/client/none`;
+  jest.spyOn(supabaseAdmin, 'from').mockImplementation((name) => {
+    const q = real(name);
+    if (name !== 'whatsapp_messages') return q;
+    const insert = q.insert.bind(q);
+    q.insert = (row) => { line({ event: own, state: 'sending' }); return insert(row); }; // the first click is ahead
+    const select = q.select.bind(q);
+    q.select = (columns) => { if (columns === 'id, state') fake.table('whatsapp_messages')[0].state = 'accepted'; return select(columns); };
+    return q;
+  });
+  const r = await yes('client', 'none');
+  expect([r.status, r.body.data, wire.requests.length]).toEqual([200, { to: 'client', result: 'sent', repeated: true }, 0]);
+});
+
 it('it says the new time when the last message was about a move', async () => {
   await yes();
   line({ event: 'moved', message_type: 'RESCHEDULED', state: 'not_known', created_at: new Date(Date.now() + 1000).toISOString() });

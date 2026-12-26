@@ -404,7 +404,7 @@ async function proveAgain(s, db, inserted) {
   const twice = [];
   for (const id of left.splice(0, ROUNDS)) {
     const both = await Promise.all([0, 1].map((who) => yes(who, id, 'none')));
-    twice.push(`${messages()} message, ${both.filter((x) => x.said === 200).length} sent it, ${both.filter((x) => ['repeated', 'STILL_GOING'].includes(x.said)).length} heard of it`);
+    twice.push(`${messages()} message, ${both.filter((x) => x.said === 200).length} sent it, ${both.filter((x) => ['repeated', 'STILL_GOING'].includes(x.said)).length} heard of it${both.some((x) => x.said === 'NOT_KNOWN') ? ', one heard that nobody knows' : ''}`);
   }
   is(each(twice), { '1 message, 1 sent it, 1 heard of it': ROUNDS }, `two people say yes to the same question at once, ${ROUNDS} rounds: one message each`);
 
