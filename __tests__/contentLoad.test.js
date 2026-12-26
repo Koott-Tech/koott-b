@@ -22,11 +22,13 @@ describe('tell: the API forgets first, then the site reads again', () => {
   const HOOK = { url: 'http://api.test/made-up-path', secret: 'made-up-word' };
   const realFetch = global.fetch;
   afterEach(() => { global.fetch = realFetch; });
-  const go = async ({ rows = [HOOK], api = async () => ({ ok: true, status: 202 }), site = async () => ({ status: 200 }) } = {}) => {
+  const go = async ({ rows = [HOOK], api = async () => ({ ok: true, status: 202 }), site = async () => ({ status: 200 }), front = '' } = {}) => {
+    process.env.API_FRONT = front;
     const order = []; const said = [];
     global.fetch = jest.fn(async (...a) => { order.push('api'); return api(...a); });
     class Client { on() {} async connect() {} async end() {} async query() { if (rows instanceof Error) throw rows; return { rows }; } }
     const code = await run({ argv: ['tell', '--target', 'local'], env: { KOOTT_ENV: 'local', DATABASE_URL: 'postgresql://u:p@127.0.0.1:55998/postgres' }, out: (l) => said.push(l), Client, storage: {}, refresh: () => { order.push('site'); return site(); } });
+    delete process.env.API_FRONT;
     return { code, order, text: said.join('\n') };
   };
   it('both, in this order', async () => {
@@ -39,6 +41,7 @@ describe('tell: the API forgets first, then the site reads again', () => {
     ['the database does not answer', { rows: new Error(HOOK.secret) }, [], /the API was not told/],
     ['the API refuses', { api: async () => ({ ok: false, status: 401 }) }, ['api'], /the API was not told \(status 401\).*run scripts\/setListingWebhook\.js/s],
     ['the API does not answer', { api: async () => { throw new Error(`${HOOK.url} ${HOOK.secret}`); } }, ['api'], /the API was not told \(unreachable\).*start the API again/s],
+    ['nobody knows CloudFront\'s name of the API', { front: 'api.site.example' }, [], /the API was not told \(not sent, .*API_FRONT.*start this as a one-off task with the version that the last release made/s],
     ['the site refuses', { site: async () => ({ status: 401 }) }, ['api', 'site'], /the site was not told \(status 401\)/],
     ['the site is not set', { site: async () => ({ skipped: true, reason: 'unset' }) }, ['api', 'site'], /the site was not told \(unset\)/],
     ['nobody knows CloudFront\'s name', { site: async () => ({ skipped: true, reason: require('../utils/revalidate').NO_FRONT }) }, ['api', 'site'], /the site was not told \(not sent, .*SITE_FRONT.*start this as a one-off task with the version that the last release made/s],

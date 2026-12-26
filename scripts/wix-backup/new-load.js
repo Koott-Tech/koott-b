@@ -389,8 +389,9 @@ function sharedColumns() {
 
 /** The API and then the site; the other way round the site would read the API's old answers again. → the exit code; never throws, the rows are saved by now. */
 async function tell(client, refresh, out) {
-  const { callHook } = require('../../utils/listingChanged');
+  const { callHook, NO_API_FRONT } = require('../../utils/listingChanged');
   const { NO_FRONT } = require('../../utils/revalidate');
+  const LAST = 'start this as a one-off task with the version that the last release made';
   const notTold = (who, why, first) => {
     out(`NOT FINISHED: ${who} was not told (${why}). What was written stays, but the pages show what was there before.`);
     out(`To do: ${first}, then run this command again with the word tell instead of write or undo.`);
@@ -399,10 +400,11 @@ async function tell(client, refresh, out) {
   const hook = await client.query("select url, secret from public.internal_webhooks where name = 'listing_changed'").then((r) => r.rows[0], () => null);
   if (!hook) return notTold('the API', 'the database has no address for it', 'run scripts/setListingWebhook.js');
   const why = await callHook(hook, { table: 'content load', op: '' });
+  if (why === NO_API_FRONT) return notTold('the API', why, LAST);
   if (why) return notTold('the API', why, why === 'status 401' ? 'run scripts/setListingWebhook.js, the secret it saved is not the API\'s' : 'start the API again (if it runs, its address is wrong: scripts/setListingWebhook.js)');
   out('The API forgot the public answers it kept.');
   const told = await Promise.resolve().then(refresh).catch(() => null);
-  if (told?.reason === NO_FRONT) return notTold('the site', NO_FRONT, 'start this as a one-off task with the version that the last release made');
+  if (told?.reason === NO_FRONT) return notTold('the site', NO_FRONT, LAST);
   if (told?.status !== 200) return notTold('the site', told?.status ? `status ${told.status}` : told?.reason || told?.error || 'no answer', 'see that the site runs and that FRONTEND_REVALIDATE_URL and its secret are right');
   out('The site was told to read its pages again.');
   return 0;

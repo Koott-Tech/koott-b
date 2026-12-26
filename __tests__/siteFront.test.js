@@ -110,3 +110,49 @@ describe('revalidateTags and refresh', () => {
     here.close(); there.close();
   });
 });
+
+describe('callHook: the API is told of a changed therapist list', () => {
+  const ROW = { url: 'https://api.koott.test/api/internal/listing-changed', secret: SECRET };
+  const NAMES = ['KOOTT_ENV', 'API_FRONT'];
+  const before = Object.fromEntries(NAMES.map((n) => [n, process.env[n]]));
+  const put = (values) => NAMES.forEach((n) => { if (values[n] === undefined) delete process.env[n]; else process.env[n] = values[n]; });
+  const realFetch = global.fetch;
+  let atFront; let answers; let load;
+  beforeEach(() => {
+    jest.resetModules();
+    atFront = []; answers = async () => ({ status: 202, text: '' });
+    global.fetch = jest.fn(async () => ({ status: 202 }));
+    jest.doMock('../utils/siteFront', () => ({ ...jest.requireActual('../utils/siteFront'), callFront: async (x) => { atFront.push(x); return answers(); } }));
+    load = () => require('../utils/listingChanged');
+  });
+  afterEach(() => { put(before); global.fetch = realFetch; jest.dontMock('../utils/siteFront'); });
+
+  it.each(['production', 'staging'])('%s with the front: there, under the name in the row, and nothing to that name itself', async (KOOTT_ENV) => {
+    put({ KOOTT_ENV, API_FRONT: FRONT });
+    expect(await load().callHook(ROW, { op: 'x' })).toBeNull();
+    expect(atFront).toEqual([{ front: FRONT, address: ROW.url, method: 'POST', headers: { 'content-type': 'application/json', 'x-webhook-secret': SECRET }, body: '{"op":"x"}', timeoutMs: 5000 }]);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it('an answer that is not a yes, a redirect too, and nobody there: the reason, without address or secret', async () => {
+    put({ KOOTT_ENV: 'production', API_FRONT: FRONT });
+    const { callHook } = load();
+    for (const status of [308, 401]) { answers = async () => ({ status, text: '' }); expect(await callHook(ROW, {})).toBe(`status ${status}`); }
+    answers = async () => { throw new Error(`${ROW.url} ${SECRET}`); };
+    expect(await callHook(ROW, {})).toBe('unreachable');
+  });
+  it.each([['production', undefined], ['production', 'api.koott.test'], ['staging', 'api.koott.test'], ['prod', undefined]])('%s with %s as the front: nothing is sent, and the job keeps its rows', async (KOOTT_ENV, API_FRONT) => {
+    put({ KOOTT_ENV, API_FRONT });
+    const { NO_API_FRONT } = load();
+    jest.doMock('../config/supabase', () => require('./support/fakeSupabase.cjs').mockModule());
+    const fake = require('./support/fakeSupabase.cjs');
+    fake.reset({ listing_changes: [{ id: 1, changed_at: new Date().toISOString() }], internal_webhooks: [{ name: 'listing_changed', ...ROW }] });
+    expect(await require('../jobs/listingRefreshJob').runListingRefresh()).toEqual({ success: false, reason: NO_API_FRONT });
+    expect([atFront, fetch.mock.calls, fake.rows('listing_changes').length]).toEqual([[], [], 1]);
+    jest.dontMock('../config/supabase');
+  });
+  it('elsewhere without a front: the address as it stands, and no redirect followed', async () => {
+    put({ KOOTT_ENV: 'local' });
+    expect(await load().callHook(ROW, {})).toBeNull();
+    expect(fetch).toHaveBeenCalledWith(ROW.url, expect.objectContaining({ redirect: 'manual', headers: expect.objectContaining({ 'x-webhook-secret': SECRET }) }));
+  });
+});

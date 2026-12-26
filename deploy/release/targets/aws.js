@@ -209,7 +209,8 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
     const own = new Set(secrets.map((x) => x.name));
     const mine = containerOf(base, app);
     // Where koott-b tells the site to draw its pages again (utils/revalidate.js), also before the web addresses move.
-    const given = app === 'site' ? [] : [{ name: 'SITE_FRONT', value: (await values())['site-front'] }];
+    const v = await values();
+    const given = app === 'site' ? [] : [{ name: 'SITE_FRONT', value: v['site-front'] }, { name: 'API_FRONT', value: v['api-front'] }];
     given.forEach((e) => own.add(e.name));
     const changed = { ...mine, image: `${repositories[0].repositoryUri}@${image.id}`, secrets, environment: [...(mine.environment || []).filter((e) => !own.has(e.name)), ...given], dockerLabels: { ...mine.dockerLabels, [LABEL]: label, [MADE_FROM]: labelOf(base, app, MADE_FROM), [SET_UP]: setUp } };
     const next = Object.fromEntries(DEFINITION.filter((k) => base[k] !== undefined).map((k) => [k, base[k]]));

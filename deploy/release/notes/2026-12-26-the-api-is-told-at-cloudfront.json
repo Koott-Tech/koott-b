@@ -1,0 +1,10 @@
+{
+  "story": "The API is told of a changed therapist list at CloudFront's own name (9.2)",
+  "why": "That call carries a secret, and the API's public name leads nowhere until its DNS line is made. Before the web addresses move and after it the call now goes to CloudFront, and in production nowhere else.",
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "before": [
+    "In production `namesOn` has to be on, and `release/api-front` has to be the output ApiAddress of the stack front (infra/README.md)."
+  ],
+  "after": []
+}

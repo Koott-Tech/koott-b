@@ -10,7 +10,8 @@
  * (sslip.io resolves to the IP in the name); nginx sends /api/internal/ on :80 to koott-b.
  *
  * Without pg_net (plain Postgres, RDS) koott-b's worker makes the call, so the URL is the API as
- * the worker reaches it (jobs/listingRefreshJob.js).
+ * the worker reaches it (jobs/listingRefreshJob.js). In production that is the API's public address: the
+ * call then goes to CloudFront's own name under it (utils/listingChanged.js), also before that name leads there.
  *
  * The secret is LISTING_WEBHOOK_SECRET from .env (the same value koott-b checks).
  */

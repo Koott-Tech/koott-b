@@ -219,16 +219,16 @@ describe('an approved release', () => {
     expect(secrets(w.n.services.api).length).toBeGreaterThan(5);
   });
 
-  it('tells the API, the jobs and the one-off tasks where the site is, once, and not the site', async () => {
+  it('tells the API, the jobs and the one-off tasks where the site and the API are, once, and not the site', async () => {
     const { w, ctx, images: i, planned } = setUp();
     await run(ctx('asha'), await planned(), 'asha');
-    const given = (name) => [...w.definitions.values()].filter((d) => d.family === name).at(-1).containerDefinitions[0].environment.filter((e) => e.name === 'SITE_FRONT');
-    for (const family of [w.n.task, w.n.services.api, w.n.services.jobs]) expect(given(family)).toEqual([{ name: 'SITE_FRONT', value: 'site.cloudfront.net' }]);
+    const given = (name) => [...w.definitions.values()].filter((d) => d.family === name).at(-1).containerDefinitions[0].environment.filter((e) => /_FRONT$/.test(e.name));
+    for (const family of [w.n.task, w.n.services.api, w.n.services.jobs]) expect(given(family)).toEqual([{ name: 'SITE_FRONT', value: 'site.cloudfront.net' }, { name: 'API_FRONT', value: 'api.cloudfront.net' }]);
     expect(given(w.n.services.site)).toEqual([]);
     // Another name later: the new one takes the place of the old one, also in a version made from the one that ran.
-    w.param('release', 'site-front', 'moved.cloudfront.net');
+    w.param('release', 'site-front', 'moved.cloudfront.net'); w.param('release', 'api-front', 'moved2.cloudfront.net');
     await ctx('asha').target.task(i.api, ['node', 'x'], { from: [...w.definitions.keys()].filter((k) => k.includes(`${w.n.task}:`)).at(-1) });
-    expect(given(w.n.task)).toEqual([{ name: 'SITE_FRONT', value: 'moved.cloudfront.net' }]);
+    expect(given(w.n.task)).toEqual([{ name: 'SITE_FRONT', value: 'moved.cloudfront.net' }, { name: 'API_FRONT', value: 'moved2.cloudfront.net' }]);
   });
 
   it('does not wait for the look at the database copy, and a wait for another task is not its own time', async () => {

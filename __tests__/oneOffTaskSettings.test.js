@@ -162,6 +162,19 @@ describe.each(Object.keys(FILES))('with the old files and sign-in stored %s', (f
   });
 });
 
+test('new-load.js tell asks the API at CloudFront\'s own name, and nobody without it', async () => {
+  const { env } = await oneOffTask('as the whole old project');
+  const tells = path.join(dir, 'tells.js');
+  // The database says where the API is; the rest is the command as it stands.
+  fs.writeFileSync(tells, `class Client { on() {} async connect() {} async end() {} async query() { return { rows: [{ url: 'https://api.site.example/api/internal/listing-changed', secret: 'made-up' }] }; } }
+    require(${JSON.stringify(path.join(ROOT, 'scripts/wix-backup/new-load.js'))}).run({ argv: ['tell', ...process.argv.slice(2)], env: process.env, out: console.log, Client, storage: {} }).then((code) => process.exit(code));`);
+  const at = (more) => start(path.relative(ROOT, tells), LOAD, { ...env, ...more });
+  const told = await at({ API_FRONT: 'd222abcdef8.cloudfront.net' });
+  expect([[...new Set(told.asked)], told.code, told.text]).toEqual([['d222abcdef8.cloudfront.net'], 2, expect.stringContaining('the API was not told (unreachable)')]);
+  const without = await at({});
+  expect([without.asked, without.code, without.text]).toEqual([[], 2, expect.stringMatching(/the API was not told \(not sent, .*API_FRONT/)]);
+});
+
 describe.each(Object.keys(FILES))('what a load writes to is still never the old one, with the files stored %s', (files) => {
   const newLoad = require('../scripts/wix-backup/new-load').run;
   const importFiles = require('../scripts/wix-backup/import-files').main;
