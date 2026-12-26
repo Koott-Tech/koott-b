@@ -606,6 +606,46 @@ async function waiting() {
   const t = PEOPLE[7];
   const b = await koottB([['list', pays[0], { body: { psychologist_id: t, sessionIds: [open(t), sure(t)] } }], ['alone', pays[0], { body: { psychologist_id: t, sessionIds: [open(t)] } }]]);
   check('a list with a waiting one: refused whole', [b.list.status, b.list.body.code, b.alone.body.code, (await paidTo()).has(sure(t))], [409, 'NO_RATE_ENTERED', 'NO_RATE_ENTERED', false]);
+
+  // Only Koott's part of a package of three at ₹4,000 is entered: paid in any order, the shares are what was paid.
+  for (const [i, [koott, order]] of [[0, [1, 2, 3]], [900, [3, 1, 2]], [900, [2, 3, 1]]].entries()) {
+    const of = (n) => id(`session thirds ${n}`);
+    await fill([], (rows) => {
+      rows.clients.push({ id: id('client waits'), user_id: null, first_name: 'Nila', last_name: 'Varghese', email: null, phone_number: null, child_name: null, created_at: '2025-01-10T10:00:00+05:30' });
+      const who = { id: PEOPLE[0], first_name: 'W0', last_name: 'Waits', email: 'waits0@therapist.example.test', is_active: true };
+      rows.psychologists.push(who);
+      rows.doctor_commissions.push(seed.rate(who, { doctor_commission_first_session: null, doctor_commission_followup: null, commission_amounts: { package_3: koott } }));
+      [1, 2, 3].forEach((n) => rows.sessions.push(seed.session('x', { id: of(n), psychologist_id: who.id, client_id: id('client waits'), session_type: 'Package Session', package_group_id: id('purchase thirds'), session_count: 3, package_session_number: n, price: n === 1 ? 4000 : 0, ...seed.on(`2026-12-0${n}`) })));
+    });
+    for (const n of order) await koottB([['one', pays[0], { body: { psychologist_id: PEOPLE[0], sessionIds: [of(n)] } }]]);
+    const { rows: [all] } = await db.query("select count(*)::int as n, sum(session_amount)::float as paid, sum(commission_amount)::float as koott, max(session_amount - commission_amount)::float as most from public.commission_history where payment_status = 'paid'");
+    check(`Koott's part ₹${koott} of ₹4,000 for three, paid in the order ${order}: they add up`, all, { n: 3, paid: 4000, koott, most: i ? 1033.34 : 1333.34 });
+  }
+
+  // The same package at ₹4,500 with Koott's part 900, one of it settled by an older koott-b or by the old system: the
+  // therapists' money is 3,600, and 1,200 is each one's own part. [what is stored, what the two others are paid, sums]
+  for (const [what, settled, each, sums] of [
+    ['the whole price, most to Koott', [1, 4500, 3300], [1200, 1200], [4500, 900]], ['more than its share of the price', [1, 2300, 1100], [1200, 1200], [4500, 900]],
+    ['₹0', [2, 0, 0], [1200, 1200], [4500, 2100]], ['most to the therapist', [1, 4500, 1200], [150, 150], [4500, 900]],
+    ['nothing: its price is gone and there is no payment', null, [], [0, 0]],
+  ]) {
+    const of = (n) => id(`session thirds ${n}`);
+    await fill([], (rows) => {
+      rows.clients.push({ id: id('client waits'), user_id: null, first_name: 'Nila', last_name: 'Varghese', email: null, phone_number: null, child_name: null, created_at: '2025-01-10T10:00:00+05:30' });
+      const who = { id: PEOPLE[0], first_name: 'W0', last_name: 'Waits', email: 'waits0@therapist.example.test', is_active: true };
+      rows.psychologists.push(who);
+      rows.doctor_commissions.push(seed.rate(who, { doctor_commission_first_session: null, doctor_commission_followup: null, commission_amounts: { package_3: 900 } }));
+      [1, 2, 3].forEach((n) => rows.sessions.push(seed.session('x', { id: of(n), psychologist_id: who.id, client_id: id('client waits'), session_type: 'Package Session', package_group_id: id('purchase thirds'), session_count: 3, package_session_number: n, price: n === 1 && settled ? 4500 : 0, ...seed.on(`2026-12-0${n}`) })));
+      if (settled) rows.commission_history.push({ id: id('ledger thirds'), session_id: of(settled[0]), psychologist_id: who.id, session_amount: settled[1], commission_amount: settled[2], payment_status: 'paid', created_at: '2026-12-10T09:00:00+05:30' });
+    });
+    const open = [3, 2, 1].filter((n) => n !== settled?.[0]);
+    const answers = [];
+    for (const n of open) answers.push((await koottB([['one', pays[0], { body: { psychologist_id: PEOPLE[0], sessionIds: [of(n)] } }]])).one);
+    const { rows } = await db.query("select session_id as id, session_amount::float as paid, commission_amount::float as koott from public.commission_history where payment_status = 'paid'");
+    const total = (k) => Math.round(rows.reduce((t, r) => t + r[k] * 100, 0)) / 100;
+    check(`beside one settled at ${what}`, [answers.map((x) => x.body.code || x.status), rows.filter((r) => open.some((n) => of(n) === r.id)).map((r) => Math.round((r.paid - r.koott) * 100) / 100), total('paid'), total('koott')],
+      [open.map(() => (settled ? 200 : 'NO_RATE_ENTERED')), each, ...sums]);
+  }
 }
 
 /** amounts-too-high.sql: the list for finance, and its last figure against the API's own answer. */
@@ -679,6 +719,30 @@ async function tooHigh() {
     ['cancelled', 'canceled', 'refunded', 'booked'].forEach((status) => add(status, { status }, { commission_amount: -2850 }));
     add("another therapist's old row", {}, { commission_amount: -2850, psychologist_id: INDU });
     add('an assessment', { session_type: 'free_assessment' }, { commission_amount: -2850 });
+    // Packages of which only Koott's part is entered: each order of the price, one given back or paid, and what an older koott-b wrote.
+    const koottOnly = { id: id('therapist Pia'), first_name: 'Pia', last_name: 'Rows', email: 'pia@therapist.example.test', is_active: true };
+    rows.psychologists.push(koottOnly);
+    rows.doctor_commissions.push({ ...seed.rate(koottOnly, { doctor_commission_first_session: null, doctor_commission_followup: null, commission_amounts: { package_3: 900, couple_package_3: 0 } }), created_at: '2026-12-05T00:00:00+05:30', updated_at: '2026-12-05T00:00:00+05:30' });
+    // The tables are filled in this order, and a session names its payment.
+    const after = ['sessions', 'commission_history'].map((t) => [t, rows[t]]);
+    after.forEach(([t]) => delete rows[t]);
+    Object.assign(rows, { payments: [] }, Object.fromEntries(after));
+    let bought = 0;
+    for (const kind of ['package', 'couple package']) for (const priced of [1, 3]) for (const price of [4500, 4000.01, 0]) for (const odd of ['none', 'cancelled', 'cancelled at ₹0', 'refunded, booked again', 'paid', 'paid whole', 'written', 'on the session', 'by hand', 'another therapist',
+      'paid, most to Koott', 'paid, most to the therapist', 'paid at ₹0 to another', 'paid, given back', 'paid, given back, booked again', 'paid and typed', 'paid, a next one cancelled', 'without its purchase']) {
+      bought += 1;
+      const payment_id = id(`payment thirds ${bought}`);
+      rows.payments.push({ id: payment_id, session_id: null, client_id: id('client noshow'), ...(bought % 4 ? { amount: 4720, tax_amount: bought % 2 ? 720 : 0, tax_mode: bought % 2 ? 'added' : null } : { amount: 0, tax_amount: 0, tax_mode: null }), status: bought % 5 ? (bought % 7 ? 'success' : 'pending') : 'refunded' });
+      const one = (k, over, row) => add(null, { ...KIND[kind], psychologist_id: koottOnly.id, package_group_id: odd === 'without its purchase' ? null : id(`purchase thirds ${bought}`), package_session_number: k, price: k === priced ? price : 0, payment_id: k === priced ? payment_id : null, ...over }, row && { psychologist_id: koottOnly.id, created_at: '2026-12-16T00:00:00+05:30', ...row });
+      const given = { cancelled: { status: 'cancelled' }, 'cancelled at ₹0': { status: 'cancelled', price: 0 }, 'refunded, booked again': { status: 'refunded' }, 'on the session': { therapist_commission: 777 }, 'another therapist': { psychologist_id: INDU }, 'paid, given back': { status: 'refunded' }, 'paid, given back, booked again': { status: 'cancelled' } }[odd] || {};
+      const paidAs = (session_amount, commission_amount, more) => ({ session_amount, commission_amount, payment_status: 'paid', ...more });
+      const row = { paid: { session_amount: 2300, commission_amount: 1100, payment_status: 'paid' }, 'paid whole': { session_amount: 4500, commission_amount: 900, payment_status: 'paid' }, written: { session_amount: 4500, commission_amount: 3300 }, 'paid, most to Koott': paidAs(4500, 3300), 'paid, most to the therapist': paidAs(4500, 1200.01), 'paid at ₹0 to another': paidAs(0, 0, { psychologist_id: INDU }),
+        'paid, given back': paidAs(2300, 1100), 'paid, given back, booked again': paidAs(2300, 1100), 'paid and typed': paidAs(4500, 3300), 'by hand': { session_amount: 2000, commission_amount: 500, ...HAND } }[odd];
+      one(1, given, row);
+      one(2, { 'paid and typed': { therapist_commission: 1777 }, 'paid, a next one cancelled': { status: 'cancelled' } }[odd] || {}, odd === 'written' ? { session_amount: 1100, commission_amount: 1100 } : null);
+      one(3, {});
+      if (odd === 'refunded, booked again' || odd === 'paid, given back, booked again') one(1, { price: 0, payment_id: null });
+    }
     // Every kind of row there could be, to compare the figures.
     let turn = 0;
     for (const kind of Object.values(KIND)) for (const psychologist_id of [GAURI, HEMA, INDU, more[0], more[1]]) for (const price of [0, 500, 4500]) for (const [session_amount, commission_amount] of [[0, 0], [0, -900], [0, 400], [null, 400], [null, null], [500, 600], [1500, 600], [4500, 600.55], [633.33, -100.01], ['no row'], ["another's", 1]]) {
@@ -697,7 +761,7 @@ async function tooHigh() {
   });
   const compare = async (what) => {
     const { rows } = await run(file.replace(limit, 'where true'));
-    const a = await koottB(['Gauri', 'Hema', 'Indu', 'Nora', 'Omana'].flatMap((n) => [[12, 2026], [11, 2025]].map(([month, year]) => [`${n} ${year}`, 'getPendingPayouts', { query: { month, year, psychologistId: id(`therapist ${n}`) } }])));
+    const a = await koottB(['Gauri', 'Hema', 'Indu', 'Nora', 'Omana', 'Pia'].flatMap((n) => [[12, 2026], [11, 2025]].map(([month, year]) => [`${n} ${year}`, 'getPendingPayouts', { query: { month, year, psychologistId: id(`therapist ${n}`) } }])));
     const pays = new Map(Object.values(a).flatMap((x) => data(x).payouts).flatMap((p) => p.session_details).map((d) => [d.session_id, d.doctor_wallet]));
     const other = rows.filter((r) => (r.new_api_pays === null ? null : Number(r.new_api_pays)) !== pays.get(r.session_id));
     check(`${what}: what the API pays, for each of ${rows.length} rows`, [rows.length > 990, other.length, other.slice(0, 4).map((r) => ({ ...r, api: pays.get(r.session_id) }))], [true, 0, []]);

@@ -32,12 +32,13 @@ const type = async (s, amount, wallet) => good(await put(`/api/finance/sessions/
 const tasks = () => fake.rows('tasks').filter((t) => String(t.auto_key).startsWith('no_share:'));
 const task = () => { expect(tasks()).toHaveLength(1); return tasks()[0]; };
 const daily = () => run(FINANCE_TEAM);
-/** A package of 7 of ₹7,000: only Koott's part is entered, so the follow-up without a price gets ₹0. The first two are held. */
+/** A package of 7 of ₹7,000, and Koott's part is entered as all of it, so nothing is left for the therapist. The first two are held; the share of the first is typed. */
 const sevens = async (more = {}) => {
-  await rates({ commission_amounts: { individual: 400, package: 700 }, doctor_commission_first_session: 600, doctor_commission_followup: 600 });
+  await rates({ commission_amounts: { individual: 400, package: 7000 }, doctor_commission_first_session: 600, doctor_commission_followup: 600 });
   const first = await sell('package_7', day(-3), more);
   const second = await next(first, day(-2));
   await held(first, second);
+  await type(first, 1000, 600);
   return [first, second];
 };
 
@@ -46,7 +47,15 @@ afterEach(settle);
 afterAll(() => { delete process.env.SHARE_TASKS_SINCE; });
 
 describe('which sessions', () => {
-  it('a package without a plan: the follow-up at ₹0 is a task for Finance, and the rate closes it', async () => {
+  it("not: a package with Koott's part of it entered: every session has its share, also the ones at ₹0", async () => {
+    await rates({ commission_amounts: { individual: 400, package: 700 }, doctor_commission_first_session: 600 });
+    const first = await sell('package_7', day(-3));
+    await held(first, await next(first, day(-2)));
+    expect(await daily()).toBe(0);
+    expect(tasks()).toEqual([]);
+  });
+
+  it('a package without a plan: the next session at ₹0 is a task for Finance, and the rate closes it', async () => {
     const [, second] = await sevens();
     expect(await daily()).toBe(1);
     const month = row(second).scheduled_date.slice(0, 7);
@@ -58,7 +67,7 @@ describe('which sessions', () => {
     const before = fake.rows('sessions');
     expect(await daily()).toBe(0);
     expect(fake.rows('sessions')).toEqual(before); // nothing is paid or filled in
-    expect(fake.rows('commission_history')).toEqual([]);
+    expect(fake.rows('commission_history')).toHaveLength(1); // the one that was typed
     await rates({ commission_amounts: { individual: 400 }, doctor_commission_packages: { package_7_first_session: 4200, package_7_followup: 4200 } });
     await daily();
     expect(task()).toMatchObject({ status: 'done', completed_at: expect.any(String) });
@@ -66,12 +75,12 @@ describe('which sessions', () => {
 
   it('a package with a plan', async () => {
     fake.table('packages').push({ id: id(1), psychologist_id: IDS.therapist, package_type: 'package_3', name: 'Three', session_count: 3, price: 3000, is_active: true });
-    await rates({ commission_amounts: { individual: 400, package: 300 }, doctor_commission_followup: 600 });
+    await rates({ commission_amounts: { individual: 400, package: 3000 }, doctor_commission_followup: 600 });
     const first = await sell('package_3', day(-3), { package_id: id(1), amount: 3000 });
     const second = await next(first, day(-2));
     await held(first, second);
     await daily();
-    expect(task().title).toBe('1 session held without a share, no rate for a package of 3');
+    expect(task().title).toBe('2 sessions held without a share, no rate for a package of 3');
     expect(task().details).toContain(second);
   });
 
@@ -82,7 +91,9 @@ describe('which sessions', () => {
     expect(task().details).toContain(second);
     fake.table('sessions').push({ ...row(second), id: id(51), client_id: id(52), package_group_id: null });
     await daily();
-    expect(task().title).toMatch(/^2 sessions/);
+    // What was paid for the old one nobody knows: its payout waits, and is told of elsewhere (payoutsWithoutARate).
+    expect(task().title).toMatch(/^1 session /);
+    expect((await require('../services/shareMissingTasks').missing({ waiting: true })).map((s) => s.id).sort()).toEqual([second, id(51)].sort());
   });
 
   it('not: neither a rate nor Koott\'s part, that payout waits and is told of elsewhere (payoutsWithoutARate)', async () => {
@@ -189,7 +200,7 @@ describe('the task', () => {
     like(31, { scheduled_date: '2026-02-01', scheduled_time: '00:30:00' }); // still 31 January in UTC
     like(32, { scheduled_date: '2026-02-28' });
     like(33, { scheduled_date: '2026-02-28', psychologist_id: T2 });
-    fake.table('doctor_commissions').push({ id: id(62), psychologist_id: T2, is_active: true, effective_from: '2026-01-01', commission_amounts: { package: 700 } });
+    fake.table('doctor_commissions').push({ id: id(62), psychologist_id: T2, is_active: true, effective_from: '2026-01-01', commission_amounts: { package: 7000 } });
     expect(await daily()).toBe(3);
     expect(tasks().map((t) => [t.auto_key, parseInt(t.title, 10)]).sort()).toEqual([
       [`no_share:${IDS.therapist}:2026-01`, 1], [`no_share:${IDS.therapist}:2026-02`, 2], [`no_share:${T2}:2026-02`, 1]].sort());

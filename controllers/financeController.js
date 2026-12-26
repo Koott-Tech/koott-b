@@ -21,7 +21,7 @@ const { isUnknownColumn } = require('../utils/optionalColumns');
 const { todayIst, istMonth, lastDayOfMonthYmd, isYmd } = require('../utils/istDate');
 const { early, late } = require('../utils/queryOverlap');
 const {
-  PAYABLE_STATUSES, NOT_DUE_STATUSES, isPayable, loadSessionMoney, loadRates, loadHistory, koottShare, rowCounts, withPaidSessions, rowsFor, waitFields, waitingRows, r2, num,
+  PAYABLE_STATUSES, NOT_DUE_STATUSES, isPayable, loadSessionMoney, loadRates, loadHistory, koottShare, rowCounts, withPaidSessions, rowsFor, waitFields, waitingRows, NO_PRICE, r2, num,
 } = require('../services/financeMoney');
 const { buildDashboard } = require('../services/financeDashboard');
 const { listPending, listSettled, markPaid } = require('../services/payouts');
@@ -2209,6 +2209,8 @@ const getCommissions = async (req, res) => {
     const rateFields = (psych) => {
       const sheet = rates[psych.id] || {};
       const isSet = (value) => value !== null && value !== undefined;
+      /** The first amount somebody entered, 0 too; null when there is none. */
+      const entered = (...parts) => parts.map(parseFloat).find(Number.isFinite) ?? null;
       const packageRates = sheet.doctor_commission_packages || {};
       const amounts = sheet.commission_amounts && typeof sheet.commission_amounts === 'object'
         ? sheet.commission_amounts
@@ -2218,17 +2220,18 @@ const getCommissions = async (req, res) => {
       const individualSessionPrice = num(psych.individual_session_price ?? individualPriceMap[psych.id]);
       const [FIRST, FOLLOWUP] = ['doctor_commission_first_session', 'doctor_commission_followup'];
       // A typed rate as it is typed, because the form saves it again; for an empty one what a payout
-      // pays: ₹0 when nothing is entered, as such a payout waits. Without a price nothing can be worked out: then the other rate.
+      // pays, null when nothing is entered: the form would send back a 0 as typed. Without a price nothing can be worked out: then the other rate.
       const rateShown = (key, other) => {
         if (isSet(sheet[key])) return num(sheet[key]);
-        if (!(individualSessionPrice > 0)) return num(sheet[other]);
-        return sessionShare({ session_type: 'Individual Session', price: individualSessionPrice }, rates[psych.id], null, { isFirstSession: key === FIRST }).amount;
+        if (!(individualSessionPrice > 0)) return isSet(sheet[other]) ? num(sheet[other]) : null;
+        const { amount, waits } = sessionShare({ session_type: 'Individual Session', price: individualSessionPrice }, rates[psych.id], null, { isFirstSession: key === FIRST });
+        return waits ? null : amount;
       };
       const couple = packageRates.couple_session ?? packageRates.cpl_session;
       return {
         commission_amounts: amounts,
-        commission_amount_individual: amounts.individual || 0,
-        commission_amount_package: amounts.package || 0,
+        commission_amount_individual: entered(amounts.individual),
+        commission_amount_package: entered(amounts.package),
         doctor_commission_first_session: rateShown(FIRST, FOLLOWUP),
         doctor_commission_followup: rateShown(FOLLOWUP, FIRST),
         // Which of these two were typed (0 too): the others are worked out here, and must not be saved as typed.
@@ -2244,7 +2247,7 @@ const getCommissions = async (req, res) => {
           const plan = { package_type: pkg.type || 'package', session_count: pkg.session_count, price: pkg.price };
           return {
             ...pkg,
-            commission_amount: num(amounts[pkg.type] || amounts.package),
+            commission_amount: entered(amounts[pkg.type], amounts.package),
             doctor_commission_first_session: packagePays(rates[psych.id], plan, true),
             doctor_commission_followup: packagePays(rates[psych.id], plan, false),
           };
@@ -3336,7 +3339,10 @@ const updateSessionCommission = async (req, res) => {
     // Without a rate nothing says what the therapist gets: only amounts that somebody typed decide it.
     // Koott's ₹0 alone is what an empty box sends, and it would give the therapist the whole price.
     if (money.waits(session) && !byRate && typedWallet === null && !(companyCommission > 0)) {
-      return fail(res, 409, "No rate is entered for this session, so its payout waits. Enter the rate, or type the therapist's amount. Nothing was saved.", 'NO_RATE_ENTERED');
+      const why = money.waitReason(session) === NO_PRICE
+        ? "It is not known what was paid for this session's package, so its payout waits. Enter the therapist's rate, or type the therapist's amount."
+        : "No rate is entered for this session, so its payout waits. Enter the rate, or type the therapist's amount.";
+      return fail(res, 409, `${why} Nothing was saved.`, 'NO_RATE_ENTERED');
     }
     const doctorWallet = r2(sessionAmount - effectiveCompany);
     if (typedWallet !== null && typedWallet !== doctorWallet) {

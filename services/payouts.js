@@ -24,7 +24,7 @@ const { isUnknownColumn } = require('../utils/optionalColumns');
 const { todayIst } = require('../utils/istDate');
 const { getSessionBookingCreatedAtIso } = require('../utils/sessionBookingCreatedAt');
 const { isPackageSessionLike, isPaidCommission, NOT_ASSESSMENT } = require('../utils/sessionCommission');
-const { PAYABLE_STATUSES, NOT_DUE_STATUSES, isPayable, loadSessionMoney, loadHistory, withPaidSessions, rowsFor, waitFields, r2 } = require('./financeMoney');
+const { PAYABLE_STATUSES, NOT_DUE_STATUSES, isPayable, loadSessionMoney, loadHistory, withPaidSessions, rowsFor, waitFields, NO_PRICE, r2 } = require('./financeMoney');
 
 const SESSION_COLUMNS = 'id, psychologist_id, client_id, session_type, package_id, package_session_number, session_count, package_group_id, scheduled_date, original_scheduled_date, completion_date, created_at, updated_at, status, payment_id, price, therapist_commission';
 const THERAPIST_COLUMNS = 'id, first_name, last_name, email, phone, cover_image_url';
@@ -246,6 +246,8 @@ const REFUSED = {
   changed: { status: 409, code: 'PAYOUT_CHANGED', message: 'These sessions have changed since they were read. Nothing was marked. Reload and check the amount.' },
   busy: { status: 409, code: 'PAYOUT_BUSY', message: 'Someone else is changing these sessions right now. Nothing was marked. Please try again.' },
   waits: { status: 409, code: 'NO_RATE_ENTERED', message: "No rate is entered for these sessions, so they wait. Enter the therapist's rate or Koott's part first. Nothing was marked." },
+  // Some of them, or all, for the other reason: only Koott's part of a package is entered, and its price is not known.
+  noPrice: { status: 409, code: 'NO_RATE_ENTERED', message: "No rate is entered for these sessions, or it is not known what was paid for their package, so they wait. Enter the therapist's rate or type the therapist's amount. Nothing was marked." },
   notReady: { status: 503, code: 'DATABASE_UPDATE_NEEDED', message: 'Mark as paid needs the database update first: run supabase/migrations/0061_settle_therapist_payout.sql.' },
 };
 
@@ -274,10 +276,14 @@ async function markPaid({ psychologistId, sessionIds = [], from = null, to = nul
   if (ids.length && open.length !== sessions.length) return { refused: REFUSED.changed };
   const unpaid = open.filter((s) => !money.waits(s));
   const waiting = open.length - unpaid.length;
-  if (!unpaid.length) return { refused: REFUSED.waits };
+  const noPrice = open.some((s) => money.waitReason(s) === NO_PRICE);
+  if (!unpaid.length) return { refused: noPrice ? REFUSED.noPrice : REFUSED.waits };
   if (ids.length && waiting) {
     const some = waiting === 1 ? '1 of these sessions, so it waits' : `${waiting} of these sessions, so they wait`;
-    return { refused: { ...REFUSED.waits, message: `No rate is entered for ${some}. Nothing was marked. Reload to pay the others.` } };
+    const why = noPrice
+      ? `${waiting} of these sessions wait${waiting === 1 ? 's' : ''}: no rate is entered, or it is not known what was paid for the package`
+      : `No rate is entered for ${some}`;
+    return { refused: { ...REFUSED.waits, message: `${why}. Nothing was marked. Reload to pay the others.` } };
   }
 
   const { data, error } = await supabaseAdmin.rpc('settle_therapist_payout', {

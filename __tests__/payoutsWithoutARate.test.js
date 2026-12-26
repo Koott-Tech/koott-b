@@ -49,6 +49,28 @@ test('one notice per therapist, to Finance and Admin, in the app and by email; n
   expect(mails().find((m) => m.to.startsWith('admin') && /Asha/.test(m.subject))).toMatchObject({ subject: 'Koott task: Asha Menon: 2 payouts wait, no rate entered', html: expect.stringContaining('Payouts wait because no rate is entered. Please enter it.') });
 });
 
+test('the price of a package is not known: the task says so, alone and beside the other reason', async () => {
+  rate(BINA, { commission_amounts: { package_3: 900 } });
+  const follow = { session_type: 'Package Session', session_count: 3, package_session_number: 2, price: 0 };
+  seed({ doctor_commissions: fake.rows('doctor_commissions'), sessions: [session(1, BINA, follow)] });
+  await run();
+  expect(task(BINA)).toMatchObject({
+    title: 'Bina Das: 1 payout waits, price of the package not known',
+    details: "For a package of 3 only Koott's part is entered, and it is not known what was paid for the package. So nobody knows what to pay: these sessions are not in the sum that is due, and Mark as paid leaves them out.\nEnter the therapist's rate for the package in Therapist Earnings, or type the therapist's amount on each session. The payouts then go on by themselves and this task closes.",
+  });
+  expect(mails()).toHaveLength(4);
+  expect(mails().some((m) => m.html.includes('Payouts wait because something is not entered. The task says what.'))).toBe(true);
+  fake.table('sessions').push(session(2, BINA));
+  await run('2026-12-21T10:00:00+05:30');
+  expect(task(BINA).title).toBe('Bina Das: 2 payouts wait, no rate entered or price of the package not known');
+  expect(task(BINA).details).toMatch(/^Neither the therapist's rate nor Koott's part is entered for a single session\.[^]*\nFor a package of 3 only Koott's part is entered/);
+  expect(mails().some((m) => m.html.includes('Payouts still wait because something is not entered. The task says what.'))).toBe(true);
+  // The therapist's rate for the package does away with one of the two.
+  Object.assign(fake.table('doctor_commissions')[0], { doctor_commission_packages: { package_3_followup: 2100 } });
+  await run('2026-12-22T10:00:00+05:30');
+  expect(task(BINA).title).toBe('Bina Das: 1 payout waits, no rate entered');
+});
+
 test('the same day: nothing more, also when another one waits; the task says how many', async () => {
   await run();
   fake.table('sessions').push(session(4, BINA));
@@ -91,7 +113,7 @@ test('the rate is entered: the task closes by itself and nobody is reminded; whe
   await run();
   rate(BINA);
   await run('2026-12-21T10:00:00+05:30');
-  expect(task(BINA)).toMatchObject({ status: 'done', title: 'No payout waits for a rate any more', completed_at: expect.any(String) });
+  expect(task(BINA)).toMatchObject({ status: 'done', title: 'No payout waits any more', completed_at: expect.any(String) });
   expect(mails().some((m) => /Bina|any more/.test(m.subject))).toBe(false);
   fake.table('sessions').push(session(5, BINA, { session_type: 'Package Session', session_count: 3 }));
   await run('2026-12-22T10:00:00+05:30');
@@ -109,10 +131,10 @@ test('closed by hand while something waits: quiet that day, open again the next'
   expect(mails().filter((m) => /Asha/.test(m.subject))).toHaveLength(4);
 });
 
-test('not counted: still to come, cancelled, paid, typed by hand, a free assessment, before the day this system opened', async () => {
+test('not counted: still to come, cancelled, paid, typed by hand, a free assessment, older than the month before this system opened', async () => {
   const typed = { session_amount: 1000, commission_amount: 1000, payment_status: 'pending', notes: 'MANUAL_COMMISSION_EDIT', psychologist_id: ASHA };
   seed({
-    sessions: [session(1, ASHA, { status: 'booked' }), session(2, ASHA, { status: 'cancelled' }), session(3, ASHA), session(4, ASHA), session(5, ASHA, { session_type: 'free_assessment' }), session(6, ASHA, { scheduled_date: '2026-11-30' }), session(7, ASHA, { therapist_commission: 500 })],
+    sessions: [session(1, ASHA, { status: 'booked' }), session(2, ASHA, { status: 'cancelled' }), session(3, ASHA), session(4, ASHA), session(5, ASHA, { session_type: 'free_assessment' }), session(6, ASHA, { scheduled_date: '2026-10-31' }), session(7, ASHA, { therapist_commission: 500 })],
     commission_history: [{ ...typed, id: id(301), session_id: id(103) }, { ...typed, id: id(302), session_id: id(104), notes: null, commission_amount: 0, payment_status: 'paid' }],
   });
   expect(await run()).toEqual({ idle: true });
@@ -126,13 +148,23 @@ test('a read that fails says so and closes nothing', async () => {
   expect(fake.rows('tasks').map((t) => t.status)).toEqual(['todo', 'todo']);
 });
 
-test('without TASK_EMAILS only the notice in the app; without SHARE_TASKS_SINCE nothing', async () => {
+test('held in the month before this system opened: told too, and by that day alone; without the day every one is', async () => {
+  const old = { sessions: [session(1, ASHA, { scheduled_date: '2026-11-01' }), session(2, ASHA, { scheduled_date: '2026-10-31' })] };
+  seed(old);
+  process.env.SHARE_TASKS_SINCE = '2026-12-31';
+  expect(await run()).toMatchObject({ waiting: 1 });
+  expect(task(ASHA).title).toBe('Asha Menon: 1 payout waits, no rate entered');
+  seed({ sessions: [session(1, ASHA, { scheduled_date: '2026-12-01' }), session(2, ASHA, { scheduled_date: '2026-11-30' })] });
+  process.env.SHARE_TASKS_SINCE = '2027-01-01';
+  expect(await run()).toMatchObject({ waiting: 1 });
+  seed(old); delete process.env.SHARE_TASKS_SINCE;
+  expect(await run()).toMatchObject({ waiting: 2 });
+});
+
+test('without TASK_EMAILS only the notice in the app', async () => {
   process.env.TASK_EMAILS = 'off';
   await run();
   expect([fake.rows('task_notifications').length, mails().length]).toEqual([8, 0]);
-  seed(); delete process.env.SHARE_TASKS_SINCE;
-  expect(await run()).toEqual({ idle: true });
-  expect(fake.rows('tasks')).toEqual([]);
 });
 
 test('the job: every hour of the day, live, behind AUTO_TASKS and the switch door of the jobs', () => {

@@ -354,7 +354,7 @@ async function prove(which, before = null) {
       const many = await therapist();
       await allKootts(many);
       await q(`insert into sessions (client_id, psychologist_id, session_type, session_count, price, status, scheduled_date, scheduled_time)
-        select $1, $2, 'package', 3, 0, 'completed', $3::date + (i % 50), make_time((i / 50) % 24, 0, 0) from generate_series(0, 1149) i`, [clientId, many, istDay(-55)]);
+        select $1, $2, 'package', 3, 1000, 'completed', $3::date + (i % 50), make_time((i / 50) % 24, 0, 0) from generate_series(0, 1149) i`, [clientId, many, istDay(-55)]);
       const ran = await two.run('shareTasks');
       const rows = await tasksOf(many);
       say(ran.status !== 0 && counted(rows) === 1150 && rows.every((r) => r.details.length < 10000), '1,150 such sessions: every one is counted', [ran, rows.map((r) => r.title)]);

@@ -110,7 +110,7 @@ describe('the last field emptied, and what was not sent (5.8)', () => {
     });
   });
 
-  test.each([['no price: the rate that was typed', { doctor_commission_followup: 700 }, null, [700, 700]], ['no rate sheet: nothing is paid', null, 1000, [0, 0]]])('shown with %s', async (_n, sheet, individual_session_price, want) => {
+  test.each([['no price: the rate that was typed', { doctor_commission_followup: 700 }, null, [700, 700]], ['no rate sheet: null, as a 0 would be sent back as typed', null, 1000, [null, null]]])('shown with %s', async (_n, sheet, individual_session_price, want) => {
     fake.reset();
     fake.table('psychologists').push({ id: THERAPIST, first_name: 'Asha', last_name: 'Test', email: 'asha@example.test', individual_session_price });
     if (sheet) fake.table('doctor_commissions').push({ ...OLD, doctor_commission_first_session: null, ...sheet });

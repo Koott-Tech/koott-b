@@ -21,7 +21,8 @@
  *   without a share    held and paid sessions whose therapist gets ₹0 only because no rate was found, by
  *                      the same code as finance's tasks about them (services/shareMissingTasks.js), those
  *                      whose payout waits for a rate too (services/payoutsWithoutARate.js). These
- *                      tasks leave out sessions from before SHARE_TASKS_SINCE, so these are only here
+ *                      tasks leave out sessions from before SHARE_TASKS_SINCE (the second kind: from before the month
+ *                      before it), so these are only here
  *
  * Exit code: 0 everything was counted, whatever the numbers; 1 something could not be.
  */

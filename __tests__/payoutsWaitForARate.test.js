@@ -52,6 +52,7 @@ describe('what waits', () => {
   const next = { ...three, price: 0, package_session_number: 2 };
   const [NO, NONE] = [{ amount: 0, waits: true }, { waits: false }];
   test.each([
+    ["Koott's part alone, a next session without the others of its purchase", next, { commission_amounts: { package_3: 0 } }, { ...NO, noPrice: true }],
     ['no rate sheet', single, null, NO], ['a couple, no sheet', couple, null, NO], ['a package, no sheet', three, null, NO], ['its next session', next, null, NO],
     ['an empty sheet', single, {}, NO], ['only packages are entered', single, { commission_amounts: { package: 700 } }, NO],
     ['only single sessions are entered, a package', three, { doctor_commission_first_session: 600, commission_amounts: { individual: 400 } }, NO],
@@ -144,9 +145,11 @@ test('a rate is entered, from a later day on than the sessions: all go on by the
   expect(db.rows('commission_history').find((h) => h.session_id === sid('paid'))).toMatchObject({ session_amount: 1000, commission_amount: 0 });
 });
 
-test("a typed 0 for Koott's part: nothing waits, and the therapist gets the whole price", async () => {
+test("a typed 0 for Koott's part: nothing waits, and the therapist gets the whole price, also of a package's later sessions", async () => {
   load([sheet({ commission_amounts: { individual: 0, package: 0 } })]);
-  expect(await pending()).toMatchObject({ waiting_sessions: 0, pending_payout_amount: 1700 + 2000 + 2500 + 1000 + 1000 }); // a next session without a price is ₹0, as before: shareMissingTasks
+  const p = await pending();
+  expect(p).toMatchObject({ waiting_sessions: 0, pending_payout_amount: 1700 + 2000 + 2500 + 1000 + 1000 + 1000 });
+  expect(p.session_details.find((s) => s.session_id === sid('package 3'))).toMatchObject({ doctor_wallet: 1000 }); // still to come
 });
 
 // Below zero: the rate was above the price, which is what such a row pays.

@@ -45,12 +45,12 @@ test.each([
   ['both typed', 'package_3', { [F]: 2600, [L]: 2400 }, {}, [2600, 2400]],
   ['the follow-up rate empty', 'package_3', { [F]: 2600 }, {}, [2600, 2600]],
   ['the first rate empty', 'package_3', { [L]: 2400 }, {}, [2400, 2400]],
-  ['both empty: the price leaves 3,300, a third of it on the session that has the price', 'package_3', {}, {}, [1100, 1100]],
-  ['the follow-up rate 0', 'package_3', { [F]: 2600, [L]: 0 }, {}, [2600, 1100]],
-  ['the first rate 0', 'package_3', { [F]: 0, [L]: 2400 }, {}, [1100, 2400]],
-  ['both 0', 'package_3', { [F]: 0, [L]: 0 }, {}, [1100, 1100]],
+  ['both empty: the price leaves 3,300 for the three of them', 'package_3', {}, {}, [3300, 3300]],
+  ['the follow-up rate 0', 'package_3', { [F]: 2600, [L]: 0 }, {}, [2600, 3300]],
+  ['the first rate 0', 'package_3', { [F]: 0, [L]: 2400 }, {}, [3300, 2400]],
+  ['both 0', 'package_3', { [F]: 0, [L]: 0 }, {}, [3300, 3300]],
   ['the older columns for every package', 'package_3', {}, { doctor_commission_first_session_package: 2700 }, [2700, 2700]],
-  ['no rate sheet at all', 'package_3', null, {}, [0, 0]],
+  ['no rate sheet at all: not known, so never a 0 that the form sends back', 'package_3', null, {}, [null, null]],
   ['a couple package without rates: the couple rate for each', 'couple_package_3', { couple_session: 850, couple_followup: 100 }, {}, [2550, 2550]],
 ])('%s', async (_n, type, rates, more, want) => {
   const { paid, lists } = await both(type, rates, more);
@@ -66,9 +66,9 @@ test.each([
   ['a couple without rates: one person\'s', 'couple', {}, {}, [900, 800]],
   ['a consultation: one person\'s rates', 'psychiatry_15', C, {}, [900, 800]],
   ['neither rate typed: what the price leaves', 'psychiatry_15', {}, { doctor_commission_first_session: null, doctor_commission_followup: null }, [3500, 3500]],
-  ['no rate sheet at all', 'couple', null, {}, [0, 0]],
-])('a plan of one session, %s', async (_n, type, rates, more, want) => {
+  ['no rate sheet at all', 'couple', null, {}, [0, 0], [null, null]],
+])('a plan of one session, %s', async (_n, type, rates, more, want, shown = want) => {
   const { paid, lists } = await both(type, rates, more, 1);
   expect(paid).toEqual(want);
-  lists.forEach((list) => expect(list).toEqual(want));
+  lists.forEach((list) => expect(list).toEqual(shown));
 });

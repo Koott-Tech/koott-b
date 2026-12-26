@@ -94,17 +94,24 @@ const totalOf = (dc, keys) => {
  *                                              undefined → legacy fallback
  * @param {boolean}     [opts.fromOldSystem] - booked before this system opened (utils/oldSystem)
  * @param {boolean}     [opts.writtenWithoutRate] - `ch` was written while no rate was entered (financeMoney)
- * @returns {{ amount: number, noRate: boolean, waits: boolean }}
+ * @param {boolean}     [opts.writtenByKoott] - `ch` was written while only Koott's part of the package was entered
+ * @param {function}    [opts.ofPurchase]    - Koott's part of a whole package → { amount, taken }: what this one of
+ *                                             its sessions leaves the therapist (financeMoney, which knows the others),
+ *                                             or { unknown } when nobody knows what was paid for the package
+ * @returns {{ amount: number, noRate: boolean, waits: boolean, byKoott: boolean, noPrice: boolean }}
  *   amount   doctor_wallet in rupees (≥ 0)
  *   noRate   it is ₹0 only because the rate sheet has no rate for this session. False for a rate
  *            that is 0, an amount set by hand, a settled row and a single session without a price
  *   waits    neither the therapist's rate nor Koott's part is entered for what this session needs: ₹0,
  *            and its payout waits (story 5.8). Before, the therapist got the whole price. A 0 typed for
  *            Koott's part is entered. A therapist's rate of 0 alone is not: it never paid ₹0, but the price
+ *   noPrice  it waits for the other reason: only Koott's part is entered, and what was paid for the package is not known
+ *   byKoott  a package of which only Koott's part is entered. That part is for the whole package, and the
+ *            rest of what was paid for it is shared evenly by its sessions, also by the later ones at ₹0
  */
 function sessionShare(session, dc, ch, opts) {
-  const share = (amount, noRate = false) => ({ amount, noRate, waits: false });
-  const WAITS = { amount: 0, noRate: true, waits: true };
+  const share = (amount, noRate = false) => ({ amount, noRate, waits: false, byKoott: false, noPrice: false });
+  const WAITS = { amount: 0, noRate: true, waits: true, byKoott: false, noPrice: false };
   const isDecided = isPaidCommission(ch) || isManualCommission(ch); // never waits
   const s = session || {};
   const totalSessions = Math.max(1, parseInt(s.session_count, 10) || 1);
@@ -138,7 +145,9 @@ function sessionShare(session, dc, ch, opts) {
     // session without a row, and once a rate is there it is paid by it. A share of Koott below zero came
     // from a rate, so that row stays.
     const undecided = !(parseFloat(s.therapist_commission) > 0) && (amount === 0 || recorded === 0 || (isPackage && Math.round(amount) === Math.round(price / totalSessions)));
-    if (undecided && (rates.waits || opts?.writtenWithoutRate)) return rates;
+    // A row by Koott's part of the package alone gave the first session the most and the later ones ₹0.
+    const uneven = (opts?.writtenByKoott || opts?.writtenWithoutRate) && !(parseFloat(s.therapist_commission) > 0) && (rates.byKoott || (opts.writtenByKoott && amount === 0));
+    if (uneven || (undecided && (rates.waits || opts?.writtenWithoutRate))) return rates;
     if (amount > 0) return share(amount);
     // The system wrote all of it to Koott: without a rate that day, also when there is one by now.
     return share(amount, rates.noRate || rates.amount > 0);
@@ -220,7 +229,16 @@ function sessionShare(session, dc, ch, opts) {
     if (!totalPackageCommission || totalPackageCommission <= 0) {
       const koottsPart = entered(pkgAmts[packageType], pkgAmts[fallbackPackageType], pkgAmts.package, dc.commission_amount_package);
       if (Number.isNaN(koottsPart) && !isDecided) return WAITS; // the follow-ups at ₹0 too
-      if (price > 0) totalPackageCommission = Math.max(0, price - (koottsPart || 0));
+      // One that is settled or typed by hand and lacks its amount stays what it was: an even part of its own price.
+      if (isDecided) {
+        const own = Math.round((price > 0 ? Math.max(0, price - (koottsPart || 0)) : 0) / totalSessions);
+        return share(own, !own && noRate);
+      }
+      // Alone, without the others of its purchase: its even part of its own price.
+      const { amount, taken, unknown } = opts?.ofPurchase?.(koottsPart)
+        || { amount: Math.round((Math.max(0, price - koottsPart) * 100) / totalSessions) / 100, taken: false, unknown: !(price > 0) };
+      if (unknown) return { ...WAITS, byKoott: true, noPrice: true };
+      return { ...share(amount, !amount && noRate && !taken), byKoott: true };
     }
     const amount = Math.max(0, Math.round(totalPackageCommission / totalSessions));
     return share(amount, !amount && noRate);
@@ -268,16 +286,23 @@ function sessionShare(session, dc, ch, opts) {
  * What a payout pays the therapist for all sessions of a package together, a client's first or a later
  * one: for the pages that show the rates. The price stands on its first session, as it is booked. Where
  * the sheet's total differs only because each session pays whole rupees, it is that total. A plan of one
- * session (a couple's, a consultation) is no package, and pays what a single session of it pays.
+ * session (a couple's, a consultation) is no package, and pays what a single session of it pays. Null when nothing
+ * is entered for it: its payouts wait.
  */
 function packagePays(dc, { package_type, session_count, price }, isFirstSession) {
-  if (!dc) return 0; // no rate sheet: nothing is paid until there is one
+  if (!dc) return null;
   const isCouple = saysCouple(package_type);
   const isSingle = session_count === 1 && !/package|grouped/i.test(package_type);
-  if (isSingle) return sessionShare({ session_type: isCouple ? 'Couple Session' : 'Individual Session', price }, dc, null, { isFirstSession }).amount;
+  if (isSingle) {
+    const { amount, waits } = sessionShare({ session_type: isCouple ? 'Couple Session' : 'Individual Session', price }, dc, null, { isFirstSession });
+    return waits ? null : amount;
+  }
   let sum = 0;
   for (let n = 1; n <= session_count; n += 1) {
-    sum += sessionShare({ session_type: isCouple ? 'Couple Package' : 'Package Session', session_count, package_session_number: n, price: n === 1 ? price : 0 }, dc, null, { isFirstSession }).amount;
+    const one = sessionShare({ session_type: isCouple ? 'Couple Package' : 'Package Session', session_count, package_session_number: n, price: n === 1 ? price : 0 }, dc, null, { isFirstSession, ofPurchase: (koott) => ({ amount: Math.max(0, price - koott) }) });
+    if (one.waits) return null;
+    if (one.byKoott) return one.amount; // the whole package's
+    sum += one.amount;
   }
   const { firstKeys, followupKeys } = packageKeys(isCouple, session_count);
   const total = parseFloat(totalOf(dc, isFirstSession ? [...firstKeys, ...followupKeys] : [...followupKeys, ...firstKeys]));

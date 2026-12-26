@@ -14,6 +14,8 @@
  *                             package of three is ₹1,500 / ₹900 / ₹600 each. A package sold for
  *                             less than the therapist gets is Koott's loss, and shows as one:
  *                             three at ₹2,000 with ₹900 a session are −₹700 together.
+ *                             Where only Koott's part of a package is entered, or one of its sessions waits,
+ *                             each session is an even part of what was paid
  *   money.isFirst(s)          paid at the first-session rate (finance's own choice wins)
  *   money.hint(s, first)      what sessionShare() has to know besides: first or not, and old system or not
  *   money.history(s)          its commission_history row, or null. A row not yet paid that is still
@@ -26,6 +28,9 @@
  *   money.noRate(s)           the therapist's share is ₹0 only because no rate was found for it
  *   money.waits(s)            no rate is entered for it, nor Koott's part, so what it pays is not known: its
  *                             payout waits (story 5.8). therapist() and koott() are then ₹0, line() says null
+ *                             It waits too when only Koott's part of a package is entered and nobody knows what was
+ *                             paid for the package
+ *   money.waitReason(s)       which of the two it is, in words for Finance, or null
  *   money.isWaiting(s)        the same for a session that would be due: held, and not paid
  *   money.undecided(s)        what came in with s and cannot be split yet: price − therapist() − koott().
  *                             While one session of a package waits, Koott's share of all of it is not known
@@ -53,14 +58,16 @@ const isPayable = (s) => PAYABLE_STATUSES.includes(String(s?.status || '').toLow
 
 const HISTORY_COLUMNS = 'id, session_id, psychologist_id, payment_id, session_amount, commission_amount, payment_status, notes, created_at';
 const RATE_COLUMNS = 'id, psychologist_id, commission_amounts, commission_amount_individual, commission_amount_package, doctor_commission_first_session, doctor_commission_followup, doctor_commission_individual, doctor_commission_first_session_package, doctor_commission_followup_package, doctor_commission_packages, is_active, effective_from, created_at, updated_at';
-const SIBLING_COLUMNS = 'id, client_id, psychologist_id, status, session_type, session_count, package_id, package_group_id, package_session_number, price, therapist_commission';
+const SIBLING_COLUMNS = 'id, client_id, psychologist_id, status, session_type, session_count, package_id, package_group_id, package_session_number, price, therapist_commission, payment_id';
 /** Why a payout waits, in the words Finance reads. */
 const NO_RATE = 'no rate entered';
+const NO_PRICE = 'price of the package not known';
 const RATE_REASONS = {
   off: 'Couple, paid at the one-person rate: the couple’s rate was off when this was booked.',
   old: 'Couple, paid at the one-person rate, as in the old system.',
   none: 'Couple, paid at the one-person rate: the therapist has no couple’s rate.',
 };
+const PAID = ['success', 'completed', 'captured', 'paid'];
 const MONEY_BACK = ['cancelled', 'canceled', 'refunded', 'deleted'];
 /** From this many ids on, reading the table in pages takes fewer requests than 100 ids at a time. */
 const WHOLE_TABLE_FROM = 1500;
@@ -211,14 +218,32 @@ async function loadSessionMoney(input) {
   };
   alone.forEach((s) => { if (!fromOldSystem(s)) s[COUPLE] = !(follows(s) && onSite(s) && !wasOn(changes, madeAt(s))); });
 
-  const purchases = new Map(); // package_group_id → its sessions that were not given back
+  const everyone = new Map(); // package_group_id → its sessions, also those that were given back
+  const purchases = new Map(); // the same without these
   for (const s of all) {
+    if (s.package_group_id) everyone.set(s.package_group_id, [...(everyone.get(s.package_group_id) || []), s]);
     if (!s.package_group_id || MONEY_BACK.includes(String(s.status || '').toLowerCase())) continue;
     if (!purchases.has(s.package_group_id)) purchases.set(s.package_group_id, []);
     purchases.get(s.package_group_id).push(s);
   }
   purchases.forEach((list) => list.sort((a, b) => (parseInt(a.package_session_number, 10) || 0) - (parseInt(b.package_session_number, 10) || 0)
     || String(a.id).localeCompare(String(b.id))));
+
+  // What was paid for each package, in paise: the price of every place in it, also when the session it stands
+  // on was given back. A place that was booked again counts once.
+  const paidFor = new Map();
+  const places = new Map();
+  for (const s of all) {
+    if (!s.package_group_id) continue;
+    if (!places.has(s.package_group_id)) places.set(s.package_group_id, new Map());
+    const [group, at] = [places.get(s.package_group_id), parseInt(s.package_session_number, 10) || s.id];
+    const held = group.get(at) || { live: 0, back: 0 };
+    group.set(at, live(s) ? { ...held, live: held.live + paise(s.price) } : { ...held, back: Math.max(held.back, paise(s.price)) });
+  }
+  places.forEach((group, id) => paidFor.set(id, [...group.values()].reduce((sum, x) => sum + (x.live || x.back), 0)));
+
+  // Of those without a price, the ones known to have cost nothing (below); of all others that is not known.
+  const knownFree = new Set();
 
   const ledger = (s) => history.get(s.id) || null;
   const historyOf = (s) => (rowCounts(s, ledger(s)) ? ledger(s) : null);
@@ -231,19 +256,88 @@ async function loadSessionMoney(input) {
     const chosen = /\|SEQ:(first|followup)/.exec(String(historyOf(s)?.notes || ''));
     return chosen ? chosen[1] === 'first' : flags.isFirstSession(s);
   };
-  const hint = (s, first) => ({ isFirstSession: first, fromOldSystem: fromOldSystem(s) });
-  /** Was the row written while no rate was entered? By the sheet of that moment; one changed in place since says nothing about it. */
-  const writtenWithoutRate = (s, row, asked) => {
+  const inPurchase = (s) => (s.package_group_id && purchases.get(s.package_group_id)) || [s];
+  // Its place in the purchase, and into how many even parts that is divided.
+  const placeOf = (s) => Math.max(0, inPurchase(s).findIndex((x) => x.id === s.id));
+  const partsOf = (s) => Math.max(1, parseInt(s.session_count, 10) || 1, inPurchase(s).length);
+  const paidOf = (s) => paidFor.get(s.package_group_id) ?? paise(s.price);
+  /** The others of its purchase that are done (also one that was paid and then given back), and what is still open beside
+   *  them: its sessions, how many with the places not booked yet, and where s stands. */
+  const openBeside = (s, isDone) => {
+    const done = (everyone.get(s.package_group_id) || []).filter((x) => x.id !== s.id && isDone(x));
+    const open = inPurchase(s).filter((x) => !done.includes(x));
+    return { done, open, count: Math.max(1, open.length, partsOf(s) - done.length), at: Math.max(0, open.findIndex((x) => x.id === s.id)) };
+  };
+  const isSettled = (x) => isPaidCommission(historyOf(x)) || (live(x) && isManualCommission(historyOf(x)));
+  /** What the row of a session that is not settled says it cost, in paise: an even part of what was paid, less what the
+   *  settled rows say. So all of them add up to it. The paise that are left over go to the first ones, by number. */
+  const evenPart = (s) => {
+    const { done, count, at } = openBeside(s, (x) => isSettled(x) && storedAmount(historyOf(x)) !== null);
+    return part(Math.max(0, paidOf(s) - done.reduce((sum, x) => sum + paise(storedAmount(historyOf(x))), 0)), count, at);
+  };
+  /** What a settled session gave its therapist, or one whose amount was typed, in paise. */
+  const gave = (x) => paise(sessionShare(x, rateOf(x), historyOf(x), { isFirstSession: isFirst(x), fromOldSystem: fromOldSystem(x), ofPurchase: () => ({ amount: 0 }) }).amount);
+  /**
+   * What a session leaves the therapist when only Koott's part of the whole package is entered. The therapists' money is
+   * what was paid less that part, and each session's own part of it is an even one. It gets that, unless the settled ones
+   * took so much of the money that the own parts of all the open ones do not fit any more: then these share what is left.
+   *
+   * Koott's column takes the rest (line() below). What the settled rows say was paid can be the whole price, and more than
+   * their share of it: then the open ones say ₹0 was paid and Koott's share is below zero, and all of them still add up.
+   * Only where the settled rows say more than was paid can they not: then the sum of the amounts gives way, never a
+   * therapist's part.
+   */
+  const ofPurchase = (s) => (koottsPart) => {
+    if (!(paidOf(s) > 0) && !knownFree.has(s.package_group_id || s.id)) return { unknown: true };
+    const pool = Math.max(0, paidOf(s) - paise(koottsPart));
+    const { done, open, count, at } = openBeside(s, (x) => isSettled(x) || (live(x) && num(x.therapist_commission) > 0));
+    const own = (place) => part(pool, partsOf(s), place);
+    const left = Math.max(0, pool - done.reduce((sum, x) => sum + gave(x), 0));
+    let asked = open.reduce((sum, x) => sum + own(placeOf(x)), 0);
+    for (let i = open.length; i < count; i += 1) asked += own(inPurchase(s).length + i - open.length); // not booked yet
+    const amount = asked <= left ? own(placeOf(s)) : part(left, count, at);
+    return { amount: amount / 100, taken: pool > 0 && amount === 0 };
+  };
+  const hint = (s, first) => ({ isFirstSession: first, fromOldSystem: fromOldSystem(s), ofPurchase: ofPurchase(s) });
+  /** What was entered when the row was written: no rate, or only Koott's part of the package? By the sheet of that moment; one changed in place since says nothing about it. */
+  const writtenBy = (s, row, asked) => {
     const at = Date.parse(row?.created_at);
-    if (!Number.isFinite(at)) return false;
+    if (!Number.isFinite(at)) return {};
     const [then] = (sheets[s.psychologist_id] || []).filter((d) => !(Date.parse(d.created_at) > at)).sort((a, b) => (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0));
-    return !then || (then === rateOf(s) && Date.parse(then.updated_at) > at) || sessionShare({ ...s, therapist_commission: null }, then, null, asked).waits;
+    if (!then || (then === rateOf(s) && Date.parse(then.updated_at) > at)) return { writtenWithoutRate: true };
+    const { waits: without, noPrice, byKoott } = sessionShare({ ...s, therapist_commission: null }, then, null, asked);
+    return { writtenWithoutRate: without && !noPrice, writtenByKoott: byKoott };
   };
   const shareOf = (s) => {
     const [row, asked] = [historyOf(s), hint(s, isFirst(s))];
-    return sessionShare(s, rateOf(s), row, { ...asked, writtenWithoutRate: writtenWithoutRate(s, row, asked) });
+    return sessionShare(s, rateOf(s), row, { ...asked, ...writtenBy(s, row, asked) });
   };
+
+  // Without a price nobody knows what was paid: staff can set one to ₹0, and an old session without its purchase has
+  // it on another row. Then the payment says it, and only asked for where the price has to be divided. One of ₹0, or one
+  // that went back, says that there is nothing to divide. No such payment: the session waits. An old one without its
+  // purchase waits also when its own payment says an amount: whether that was for the whole package is not known.
+  const unpriced = all.filter((s) => live(s) && !(paidOf(s) > 0) && isPackageSessionLike(s)
+    && sessionShare({ ...s, therapist_commission: null }, rateOf(s), null, hint(s, isFirst(s))).byKoott);
+  if (unpriced.length) {
+    const { isFee } = require('../utils/noShowRescheduleFee');
+    const { sessionPriceOf } = require('../utils/tax');
+    const alone = await rowsFor('sessions', 'id, payment_id', 'id', unpriced.filter((s) => !s.package_group_id).map((s) => s.id));
+    const wanted = new Set(unpriced.map((s) => s.package_group_id).filter(Boolean));
+    const bought = [...alone, ...siblingRows.filter((s) => wanted.has(s.package_group_id))].filter((s) => s.payment_id);
+    const payments = new Map((await rowsFor('payments', '*', 'id', bought.map((s) => s.payment_id))).map((p) => [p.id, p]));
+    for (const id of [...wanted, ...alone.map((s) => s.id)]) {
+      const own = [...new Set(bought.filter((s) => (s.package_group_id || s.id) === id).map((s) => s.payment_id))].map((p) => payments.get(p)).filter((p) => p && !isFee(p));
+      const paid = own.filter((p) => PAID.includes(p.status));
+      const sum = paid.reduce((total, p) => total + paise(sessionPriceOf(p)), 0);
+      if (wanted.has(id)) paidFor.set(id, sum);
+      if (!(sum > 0) && (paid.length || own.some((p) => p.status === 'refunded'))) knownFree.add(id);
+    }
+  }
+
   const waits = (s) => live(s) && shareOf(s).waits;
+  /** Why it waits, in the words Finance reads, or null. */
+  const waitReason = (s) => (!waits(s) ? null : shareOf(s).noPrice ? NO_PRICE : NO_RATE);
   const isWaiting = (s) => isPayable(s) && !isPaidCommission(historyOf(s)) && waits(s);
   const therapist = (s) => r2(shareOf(s).amount);
   /** What the rates alone give, for a session whose own amounts were replaced by hand. */
@@ -282,6 +376,8 @@ async function loadSessionMoney(input) {
     return r2(price - therapist(s));
   };
 
+  /** One of the package waits, or only Koott's part of it is entered: then each session is an even part of the price. */
+  const isEven = (s) => inPurchase(s).some((x) => { const { waits: held, byKoott } = shareOf(x); return held || byKoott; });
   const isUndecided = (s) => waits(s) || Boolean(s.package_group_id && purchases.get(s.package_group_id)?.some(waits));
   const koott = (s) => (isUndecided(s) ? 0 : left(s));
   const undecided = (s) => (isUndecided(s) ? left(s) : 0);
@@ -297,7 +393,7 @@ async function loadSessionMoney(input) {
   /** Koott's share, in paise, of one session of a package: the package's share spread evenly. */
   const packageShare = (s) => {
     const count = Math.max(1, parseInt(s.session_count, 10) || 1);
-    const purchase = (s.package_group_id && purchases.get(s.package_group_id)) || [s];
+    const purchase = inPurchase(s);
     const own = Math.max(0, purchase.findIndex((x) => x.id === s.id));
     // Corrections by hand used to replace the session's price too, so a price equal to the
     // corrected amount says nothing about what the package cost.
@@ -311,7 +407,10 @@ async function loadSessionMoney(input) {
         && paise(historyOf(x).session_amount) >= price)) return 0;
       const booked = purchase.reduce((sum, x) => sum + paise(isManualCommission(historyOf(x)) ? byRate(x) : therapist(x)), 0);
       const toBook = (parts - purchase.length) * paise(byRate({ ...s, package_session_number: 2 }));
-      return part(price - booked - toBook, parts, own); // below zero: sold at a loss
+      // What the others' rows give Koott stays there, so that all of them add up to the price.
+      const kept = purchase.filter((x) => x.id !== s.id && !isManualCommission(historyOf(x)) && usesRow(x));
+      const theirs = kept.reduce((sum, x) => sum + paise(storedAmount(historyOf(x))) - paise(therapist(x)), 0);
+      return part(price - booked - toBook - theirs, parts - kept.length, Math.max(0, purchase.filter((x) => !kept.includes(x)).findIndex((x) => x.id === s.id))); // below zero: sold at a loss
     }
     if (priced.length > 1 && num(s.price) > 0) return paise(s.price) - paise(therapist(s));
     // No price to go by (an old package without one, or without its purchase): Koott's share as set.
@@ -325,24 +424,33 @@ async function loadSessionMoney(input) {
   /** The amount of a session that waits: its price, or an even part of its package's. */
   const amountOf = (s) => {
     const count = Math.max(1, parseInt(s.session_count, 10) || 1);
-    if (!isPackageSessionLike(s) || count < 2) return r2(s.price);
-    const purchase = (s.package_group_id && purchases.get(s.package_group_id)) || [s];
-    const parts = Math.max(count, purchase.length);
-    return part(purchase.reduce((sum, x) => sum + paise(x.price), 0), parts, Math.max(0, purchase.findIndex((x) => x.id === s.id))) / 100;
+    return (isPackageSessionLike(s) && count > 1 ? evenPart(s) : paise(s.price)) / 100;
+  };
+
+  const spreads = (s) => isPackageSessionLike(s) && (parseInt(s.session_count, 10) || 1) > 1;
+  /** Does its ledger row say what it is worth? Not the system's row for one of a package that has to be spread now. */
+  const usesRow = (s) => {
+    const row = historyOf(s);
+    if (!row) return false;
+    // ₹0 is an amount, nothing stored is not
+    if ((storedAmount(row) !== null && (isPaidCommission(row) || isManualCommission(row))) || !spreads(s)) return true;
+    // A row that already spreads the package (production saves them so) stays as it is, also at a
+    // loss; one with the whole price on one session, or without an amount, is spread now.
+    const purchase = s.package_group_id ? purchases.get(s.package_group_id) || [] : [];
+    const whole = !!s.package_group_id && num(row.session_amount) >= num(s.price) && num(s.price) > 0 && purchase.filter((x) => num(x.price) > 0).length < 2;
+    return !(isEmptyRow(s, row) || whole || num(row.session_amount) <= 0 || (!s.package_group_id && num(row.commission_amount) < 0));
   };
 
   const line = (s) => {
     if (waits(s)) return { amount: amountOf(s), therapist: null, koott: null };
     const row = historyOf(s);
     const share = therapist(s);
-    const stored = storedAmount(row); // ₹0 is an amount, nothing stored is not
+    const stored = storedAmount(row);
     const kept = stored !== null && (isPaidCommission(row) || isManualCommission(row));
-    if (!kept && isPackageSessionLike(s) && (parseInt(s.session_count, 10) || 1) > 1) {
-      // A row that already spreads the package (production saves them so) stays as it is, also at a
-      // loss; one with the whole price on one session, or without an amount, is spread now.
-      const purchase = s.package_group_id ? purchases.get(s.package_group_id) || [] : [];
-      const whole = !!s.package_group_id && num(row?.session_amount) >= num(s.price) && num(s.price) > 0 && purchase.filter((x) => num(x.price) > 0).length < 2;
-      if (!row || isEmptyRow(s, row) || whole || num(row.session_amount) <= 0 || (!s.package_group_id && num(row.commission_amount) < 0)) {
+    if (!kept && spreads(s)) {
+      // The share of one that waits is not known, so it is not in Koott's here.
+      if (isEven(s)) return { amount: evenPart(s) / 100, therapist: share, koott: (evenPart(s) - paise(share)) / 100 };
+      if (!usesRow(s)) {
         const extra = packageShare(s);
         return { amount: (paise(share) + extra) / 100, therapist: share, koott: extra / 100 };
       }
@@ -355,11 +463,11 @@ async function loadSessionMoney(input) {
     return { amount: r2(amount), therapist: share, koott: r2(amount - share) };
   };
 
-  return { history: historyOf, ledger, payee, isCouple: (s) => couplesOwn.has(s.id), rateReason, countsFor, isFirst, hint, isClientFirst: (s) => flags.firstSessionIds.has(s.id), isPackageFirst: (s) => isPackageSessionLike(s) && flags.isFirstSession(s), therapist, noRate: (s) => shareOf(s).noRate, waits, isWaiting, undecided, koott, line, packageType, rate: rateOf };
+  return { history: historyOf, ledger, payee, isCouple: (s) => couplesOwn.has(s.id), rateReason, countsFor, isFirst, hint, isClientFirst: (s) => flags.firstSessionIds.has(s.id), isPackageFirst: (s) => isPackageSessionLike(s) && flags.isFirstSession(s), therapist, noRate: (s) => shareOf(s).noRate, waits, waitReason, isWaiting, undecided, koott, line, packageType, rate: rateOf };
 }
 
 /** What a session row says about waiting, the same on every screen. */
-const waitFields = (money, s) => ({ waits_for_rate: money.isWaiting(s), wait_reason: money.waits(s) ? NO_RATE : null });
+const waitFields = (money, s) => ({ waits_for_rate: money.isWaiting(s), wait_reason: money.waitReason(s) });
 
 /**
  * Of these sessions, the ids of those that wait although the system wrote a ledger row for them: the lists
@@ -378,6 +486,6 @@ async function waitingRows(sessions, history) {
 }
 
 module.exports = {
-  NO_RATE, waitFields, waitingRows,
+  NO_RATE, NO_PRICE, waitFields, waitingRows,
   PAYABLE_STATUSES, NOT_DUE_STATUSES, isPayable, loadSessionMoney, loadRates, loadHistory, rowCounts, koottShare, withPaidSessions, rowsFor, r2, num, paise,
 };

@@ -44,7 +44,7 @@ const bookingsCsv = {
     { header: 'Therapist', value: (s) => fullName(one(s.psychologist)) },
     { header: 'Transferred from', value: (s) => s.original_therapist_name || '' },
     { header: 'Price', value: (s) => num(s.price ?? s.amount) },
-    { header: 'Therapist commission', value: (s) => num(s.commission_amount ?? s.therapist_commission) },
+    { header: 'Therapist commission', value: (s) => num(s.commission_amount ?? (Number(s.therapist_commission) || null)) }, // ₹0 typed there is no amount: empty while no rate is entered,
     { header: 'Payment channel', value: (s) => s.payment_channel || '' },
     { header: 'Payment verified', value: (s) => (s.payment_verified == null ? '' : Boolean(s.payment_verified)) },
     { header: 'Source', value: (s) => s.source || 'website' },
