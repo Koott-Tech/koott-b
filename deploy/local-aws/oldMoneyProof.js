@@ -66,6 +66,16 @@ function rows() {
   add('no price', '2026-10-12', { price: null }, {});
   // July: all of the price stored for Koott. The live site's payouts read the row, its totals do not.
   add('all for Koott', '2026-07-13', { price: 500 }, { commission_amount: 500 });
+  // June, which no question asks for: rows with nothing for Koott. Only the first two are to be counted.
+  const none = (key, day, over, ledger) => add(`none ${key}`, `2026-06-${day}`, { client_id: null, ...over }, { commission_amount: 0, ...ledger });
+  none('zero', '10');
+  none('empty', '11', { price: 800 }, { session_amount: null, commission_amount: null, payment_status: null });
+  none('paid', '12', {}, { payment_status: 'paid' });
+  none('typed', '13', {}, { notes: 'MANUAL_COMMISSION_EDIT' });
+  none('cancelled', '14', { status: 'cancelled' });
+  none('a share', '15', {}, { commission_amount: 400 });
+  none('package without an amount', '16', { price: 4500, session_type: 'package', session_count: 3 }, { session_amount: 0 });
+  none('written by koott-b', '17', {}, { created_at: '2026-12-02T10:00:00+05:30' });
   const refund = (key, amount) => ({ id: id(`payment ${key}`), session_id: id(`session ${key}`), client_id: id('client month 1'), amount, status: 'refunded', provider: 'razorpay', provider_payment_id: `pay_${key.replace(/ /g, '')}`, created_at: '2026-10-05T09:00:00+05:30', completed_at: '2026-10-05T09:00:00+05:30' });
   db.payments = [refund('refunded', 1000), refund('given back with a row', 1500)];
   db.payouts = [{ id: id('payout'), psychologist_id: ASHA.id, payout_date: '2026-10-31', total_commission: 4000, tds_amount: 600, tds_percentage: 10, net_payout: 5400, status: 'completed', created_at: '2026-10-31T10:00:00+05:30' }];
@@ -212,9 +222,10 @@ async function main() {
     const finance = list('finance list');
     check(JSON.stringify(finance) === JSON.stringify([[400, 400, 400], [500, 500, 500], [250, 250, 250], [null, null, null]]), 'finance\'s list shows the same, and nothing where no row says what Koott keeps', finance);
 
+    const both = (...keys) => keys.map((k) => id(`session ${k}`)).sort().join(', ');
     const counted = await child(path.join(ROOT, 'scripts', 'count-old-money.js'), { ...settings(ROOT, p.api), DATABASE_URL: p.env.DATABASE_URL });
     console.log(counted.text.split('\n').filter(Boolean).map((l) => `     | ${l}`).join('\n'));
-    const lines = [/^closed by hand: 1 of 2 .*: 2026-09$/m, /^refund total: 2 of 2 /m, new RegExp(`^share too large: 1 .*: ${id('session too large')}$`, 'm'), new RegExp(`^moved after paid: 1 .*: ${id('session moved')}$`, 'm'), new RegExp(`^typed by hand: 1 .*: ${id('session typed')}$`, 'm'), /2026-09 \(locked\): total_company_commission 0 stored, 480000 worked out/, /^stored and worked out: 2 of 2 /m];
+    const lines = [/^closed by hand: 1 of 2 .*: 2026-09$/m, /^refund total: 2 of 2 /m, new RegExp(`^share too large: 1 .*: ${id('session too large')}$`, 'm'), new RegExp(`^moved after paid: 1 .*: ${id('session moved')}$`, 'm'), new RegExp(`^typed by hand: 2 .*: ${both('typed', 'none typed')}$`, 'm'), new RegExp(`^nothing for Koott: 2 .*: ${both('none zero', 'none empty')}$`, 'm'), /2026-09 \(locked\): total_company_commission 0 stored, 480000 worked out/, /^stored and worked out: 2 of 2 /m];
     check(counted.code === 0 && lines.every((l) => l.test(counted.text)), 'count-old-money.js finds each of them on the copied database, reading only', [counted.text, counted.errors.slice(-800)]);
 
     // Sessions at ₹0 that were paid for (story 5.8, criterion 15): on production's tables and on koott-b's

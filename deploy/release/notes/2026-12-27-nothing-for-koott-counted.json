@@ -1,0 +1,10 @@
+{
+  "story": "Finance gets a list of old sessions that give Koott ₹0 (5.8)",
+  "why": "Where the old system had no rate, it could write a row that gives the therapist the whole amount and Koott nothing. One that is not paid out yet is still due like that, as on the old site, and no script counted them. scripts/count-old-money.js has a line for them now, \"nothing for Koott\", with the ids of the first 100. It only reads.",
+  "migrations": [],
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "after": [
+    "After the copy, and again on switch night: node scripts/count-old-money.js. Finance looks at the sessions on the line \"nothing for Koott\" before Mark as paid. One that was sold for no more than the therapist's rate is right as it is."
+  ]
+}

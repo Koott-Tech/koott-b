@@ -15,6 +15,13 @@
  *                      koott-b counts them for the one who was paid
  *   typed by hand      shares finance typed: koott-b uses them on every page, the old site not in its
  *                      totals by month and by therapist
+ *   nothing for Koott  sessions with an amount whose row in commission_history says 0, or nothing, for
+ *                      Koott's part, not paid out yet. The old system wrote such rows where no rate was
+ *                      entered: the therapist is still due the whole amount, here as on the old site.
+ *                      Finance looks at them before Mark as paid; one sold for no more than the rate is right.
+ *                      Not counted: a share typed by hand, a session cancelled or given back, a row that
+ *                      is another therapist's, one of a package without an amount (its share comes from the
+ *                      rates), and rows from after old_system_handover, where that says when koott-b opened
  *   stored and worked out   past months whose stored figures are not what koott-b works out today. This
  *                      asks the database's API with koott-b's own settings (DATABASE_API_URL and its
  *                      key, else SUPABASE_URL), by the same code as the dashboard. Reading only
@@ -29,10 +36,18 @@
 const { runCommand, start } = require('./production-upgrade/command');
 
 const PAID = "lower(coalesce(h.payment_status, '')) = 'paid'";
+/** As services/financeMoney.js reads such a row: without an amount of its own a single session's is its price. */
+const NOTHING_FOR_KOOTT = `select distinct s.id::text as id from public.commission_history h join public.sessions s on s.id = h.session_id
+  where not ${PAID} and coalesce(h.commission_amount, 0) = 0 and coalesce(h.notes, '') not like '%MANUAL\\_COMMISSION\\_EDIT%'
+    and (h.session_amount > 0 or (coalesce(h.session_amount, 0) = 0 and s.price > 0 and coalesce(s.session_count, 1) <= 1 and coalesce(s.session_type, '') not ilike '%package%'))
+    and lower(coalesce(s.status, '')) not in ('cancelled', 'canceled', 'refunded', 'deleted') and coalesce(h.psychologist_id = s.psychologist_id, true)
+    and not exists (select 1 from public.commission_history p where p.session_id = s.id and lower(coalesce(p.payment_status, '')) = 'paid')
+    and coalesce(h.created_at < (select max(opened_at) from public.old_system_handover), true) order by 1`;
 const COUNTS = [
   ['share too large', 'commission row(s) give Koott more than the session\'s amount', 'select h.session_id::text as id from public.commission_history h where h.session_amount > 0 and h.commission_amount > h.session_amount order by 1'],
   ['moved after paid', 'session(s) were paid to one therapist and stand under another now', `select distinct s.id::text as id from public.commission_history h join public.sessions s on s.id = h.session_id where ${PAID} and h.psychologist_id <> s.psychologist_id order by 1`],
   ['typed by hand', 'session(s) have a share that finance typed', "select distinct h.session_id::text as id from public.commission_history h where h.notes like '%MANUAL\\_COMMISSION\\_EDIT%' order by 1"],
+  ['nothing for Koott', 'session(s) not paid out yet give the therapist the whole amount', NOTHING_FOR_KOOTT],
 ];
 /** The dashboard's name for a figure → the stored column. */
 const FIGURES = { total_revenue: 'total_revenue', total_company_commission: 'total_company_commission', total_doctor_wallet: 'total_doctor_wallet', refund_total: 'refund_total', total_expenses: 'total_expenses', net_profit: 'net_profit', payout: 'payout_received', completed_sessions: 'completed_sessions' };

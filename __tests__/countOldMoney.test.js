@@ -15,6 +15,7 @@ const count = async (api, months = MONTHS) => {
       if (/count\(\*\)/.test(sql)) return { rows: [{ n: 3 }] };
       if (/commission_amount > h.session_amount/.test(sql)) return { rows: [{ id: 'too-large' }] };
       if (/<> s.psychologist_id/.test(sql)) return { rows: [{ id: 'moved-1' }, { id: 'moved-2' }] };
+      if (/coalesce\(h.commission_amount, 0\) = 0/.test(sql)) return { rows: [{ id: 'all-1' }, { id: 'all-2' }] };
       return { rows: [] };
     }
   }
@@ -33,6 +34,7 @@ test('it counts each kind, with ids, and names the months that differ, with both
   expect(text).toMatch(/^share too large: 1 .*: too-large$/m);
   expect(text).toMatch(/^moved after paid: 2 .*: moved-1, moved-2$/m);
   expect(text).toMatch(/^typed by hand: 0 /m);
+  expect(text).toMatch(/^nothing for Koott: 2 session\(s\) not paid out yet give the therapist the whole amount: all-1, all-2$/m);
   expect(text).toMatch(/2026-09 \(locked\): total_company_commission 0 stored, 400 worked out; total_doctor_wallet 0 stored, 600 worked out; net_profit 1000 stored, 400 worked out; payout_received 0 stored, 600 worked out$/m);
   expect(text).toMatch(/^stored and worked out: 1 of 3 past month\(s\) differ/m);
   expect(text).toMatch(/^without a share: 1 held and paid .*: no-share$/m);
