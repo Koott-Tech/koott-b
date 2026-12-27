@@ -14,8 +14,16 @@ const { OURS, allow, arn, deny, doc, given, join } = require('./base');
 const { branch } = require('../../deploy/release/names');
 
 const REPOSITORY = 'Koott-Tech/koott-b';
+/** GitHub's number of Koott-Tech, public: `gh api repos/Koott-Tech/koott-b --jq .owner.id`. It stands in `sub`. */
+const OWNER_ID = '219286692';
 const PUSH = ['ecr:BatchCheckLayerAvailability', 'ecr:InitiateLayerUpload', 'ecr:UploadLayerPart', 'ecr:CompleteLayerUpload', 'ecr:PutImage', 'ecr:BatchGetImage'];
 const CLAIM = 'token.actions.githubusercontent.com';
+
+/** GitHub's form with numbers, `repo:owner@number/repository@number:environment:name`. The older one without them is not let in. */
+const subOf = (stack, environment) => {
+  const [owner, repository] = REPOSITORY.split('/');
+  return join(`repo:${owner}@${OWNER_ID}/${repository}@`, given(stack, 'RepositoryId'), `:environment:${environment}`);
+};
 
 module.exports = function access(stack, { s, names, services, data }) {
   const e = s.environment;
@@ -69,7 +77,7 @@ module.exports = function access(stack, { s, names, services, data }) {
     // refs/pull/…), the workflow as it stands on the branch, and the branch rule of the environment.
     assumeRolePolicyDocument: doc({ Effect: 'Allow', Action: 'sts:AssumeRoleWithWebIdentity', Principal: { Federated: join('arn:', stack.partition, ':iam::', Aws.ACCOUNT_ID, `:oidc-provider/${CLAIM}`) }, Condition: { StringEquals: {
       [`${CLAIM}:aud`]: 'sts.amazonaws.com',
-      [`${CLAIM}:sub`]: `repo:${REPOSITORY}:environment:${known}`,
+      [`${CLAIM}:sub`]: subOf(stack, known),
       [`${CLAIM}:ref`]: `refs/heads/${branch}`,
       [`${CLAIM}:repository_id`]: given(stack, 'RepositoryId'),
       [`${CLAIM}:job_workflow_ref`]: `${REPOSITORY}/.github/workflows/release.yml@refs/heads/${branch}`,

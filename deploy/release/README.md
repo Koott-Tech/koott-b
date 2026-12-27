@@ -120,12 +120,14 @@ What each role itself demands before it lets anybody in (its trust policy; each 
 | Key of `token.actions.githubusercontent.com` | Value |
 |---|---|
 | `aud` | `sts.amazonaws.com` |
-| `sub` | `repo:Koott-Tech/koott-b:environment:<e>`, or `<e>-prepare`. It names the environment, not the branch |
+| `sub` | `repo:Koott-Tech@<owner's number>/koott-b@<koott-b's number>:environment:<e>`, or `<e>-prepare`. It names the environment, not the branch |
 | `ref` | `refs/heads/staging` |
 | `repository_id` | The number of koott-b, so that another repository of the same name does not count |
 | `job_workflow_ref` | `Koott-Tech/koott-b/.github/workflows/release.yml@refs/heads/staging`, so that no other workflow gets in |
 
-Newer repositories send a `sub` with numbers in it. Read the real token of koott-b once before writing these.
+GitHub gives koott-b the `sub` with numbers in it; the older form without them is not let in. What it gives now,
+as `sub_claim_prefix`: `gh api repos/Koott-Tech/koott-b/actions/oidc/customization/sub`. After a rename or a
+transfer of koott-b, look there first: the names stand in `sub` as well, and a release then stops at "Sign in to AWS".
 
 The run asks GitHub about the reviewer and the approval before it signs in to AWS, so without a person
 it never holds a key. A pull request cannot start it: it has no such trigger, a fork gets no sign-in, and

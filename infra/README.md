@@ -59,7 +59,7 @@ Never written into this folder: the repository is public. Given as `--parameters
 | `FrontLimit` | front | the output `LimitArn` of the stack limit; only with `floodLimit` |
 | `SiteFrontId`, `ApiFrontId` | front-log | the outputs `SiteId` and `ApiId` of the stack front |
 | `BudgetDollars` | budget | what this environment may cost a month before the warnings come |
-| `RepositoryId` | access | GitHub's number of koott-b, so that another repository of the same name gets nothing: `https://api.github.com/repos/Koott-Tech/koott-b`, the first `id` |
+| `RepositoryId` | access | GitHub's number of koott-b, so that another repository of the same name gets nothing: `https://api.github.com/repos/Koott-Tech/koott-b`, the first `id`. It also stands in the `sub` that the two roles ask for; the owner's number beside it is fixed in `lib/access.js` |
 
 ## Setting it up, by hand and in this order
 

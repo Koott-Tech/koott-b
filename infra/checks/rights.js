@@ -114,7 +114,7 @@ function lets(s, names) {
   const ourAccount = { 'aws:SourceAccount': '<account>' };
   const github = (environment) => {
     const claims = {
-      aud: 'sts.amazonaws.com', sub: `repo:Koott-Tech/koott-b:environment:${environment}`, ref: `refs/heads/${branch}`,
+      aud: 'sts.amazonaws.com', sub: `repo:Koott-Tech@219286692/koott-b@<given RepositoryId>:environment:${environment}`, ref: `refs/heads/${branch}`,
       repository_id: '<given RepositoryId>', job_workflow_ref: `Koott-Tech/koott-b/.github/workflows/release.yml@refs/heads/${branch}`,
     };
     return role({ Federated: 'arn:<partition>:iam::<account>:oidc-provider/token.actions.githubusercontent.com' }, 'sts:AssumeRoleWithWebIdentity', equals(Object.fromEntries(Object.entries(claims).map(([k, v]) => [`token.actions.githubusercontent.com:${k}`, v]))));
