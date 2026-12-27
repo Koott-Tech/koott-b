@@ -9,7 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
 const jwt = require('jsonwebtoken');
-const { ENDED, AGAIN, signInEnded } = require('./signIn');
+const { ENDED, AGAIN, signInEnded, whyFailed } = require('./signIn');
 
 const DATABASE = 'koott'; // bootstrap-database.js makes this one
 const CHECKED = 'sslmode=verify-full&sslrootcert=/app/certs/rds-global-bundle.pem';
@@ -58,13 +58,13 @@ function cli(region, program = 'aws') {
     child.stdout.setEncoding('utf8').on('data', (d) => { said += d; });
     child.stderr.setEncoding('utf8').on('data', (d) => { wrong += d; });
     child.stdin.on('error', () => {}).end(Value ?? '');
-    const refused = (code) => reject(Object.assign(new Error(`AWS refused ${service} ${call} (${code})`), { code }));
+    const refused = (code, why = code) => reject(Object.assign(new Error(`AWS refused ${service} ${call} (${why})`), { code }));
     const ended = () => { const err = signInEnded(); err.message += `. ${AGAIN}; what is stored stays`; reject(err); };
     child.on('error', (err) => refused(err.code === 'ENOENT' ? 'NotInstalled' : 'Failed'));
     child.on('close', (code) => {
       if (code === 127 && value.length) { refused('NotInstalled'); return; } // bash found no such command
       if (code !== 0 && ENDED.test(wrong)) { ended(); return; }
-      if (code !== 0) { refused(/\((\w+)\) when calling/.exec(wrong)?.[1] || 'Failed'); return; }
+      if (code !== 0) { const word = /\((\w+)\) when calling/.exec(wrong)?.[1]; refused(word || 'Failed', word || whyFailed(code, wrong)); return; }
       try { resolve(said.trim() ? JSON.parse(said) : {}); } catch (_) { refused('NoJson'); }
     });
   });

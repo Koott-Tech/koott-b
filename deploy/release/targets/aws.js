@@ -21,7 +21,7 @@ const names = require('../names');
 const images = require('./images');
 const { storedAt } = require('../settings');
 const { isFront, callFront } = require('../../../utils/siteFront');
-const { ENDED, signInEnded } = require('../../../scripts/settings/signIn');
+const { ENDED, signInEnded, whyFailed } = require('../../../scripts/settings/signIn');
 
 const SECOND = 1000;
 const LABEL = 'koott.release';
@@ -36,16 +36,19 @@ const HIDDEN = 'hidden, version ';
 const DEFINITION = ['family', 'taskRoleArn', 'executionRoleArn', 'networkMode', 'containerDefinitions', 'volumes', 'placementConstraints', 'requiresCompatibilities', 'cpu', 'memory', 'runtimePlatform', 'ephemeralStorage'];
 const sleepFor = (ms) => new Promise((r) => { setTimeout(r, ms); });
 
-/** One call of the `aws` command. Its error has AWS's own word for it in `code`. */
+/**
+ * One call of the `aws` command. Its error has AWS's own word for it in `code`. `input` null: everything stands in
+ * `more`. A call that writes a file (get-object) needs that: the command does not take its names from the JSON.
+ */
 function cli(region) {
   return (service, call, input = {}, more = []) => new Promise((resolve, reject) => {
-    execFile('aws', [service, call, ...more, '--cli-input-json', JSON.stringify(input), '--region', region, '--output', 'json', '--no-cli-pager'], {
+    execFile('aws', [service, call, ...more, ...(input ? ['--cli-input-json', JSON.stringify(input)] : []), '--region', region, '--output', 'json', '--no-cli-pager'], {
       maxBuffer: 1e8, timeout: 60 * SECOND, killSignal: 'SIGKILL', env: { ...process.env, AWS_RETRY_MODE: 'standard', AWS_MAX_ATTEMPTS: '5' },
     }, (err, stdout, stderr) => {
       if (!err) { resolve(stdout.trim() ? JSON.parse(stdout) : {}); return; }
       if (ENDED.test(stderr)) { reject(signInEnded()); return; }
       const code = /\((\w+)\) when calling/.exec(stderr)?.[1] || (err.code === 'ENOENT' ? 'NotInstalled' : 'Failed');
-      reject(Object.assign(new Error(`AWS refused ${service} ${call} (${code})`), { code }));
+      reject(Object.assign(new Error(`AWS refused ${service} ${call} (${code === 'Failed' ? whyFailed(err.code, stderr) : code})`), { code }));
     });
   });
 }
@@ -63,7 +66,7 @@ function bucketStore(call, bucket) {
     return call('s3api', 'put-object', { ...key(name), ContentType: 'application/json', ...more }, ['--body', file]);
   });
   return {
-    get: (name) => withFile(async (file) => ((await call('s3api', 'get-object', key(name), [file]).catch(none('NoSuchKey'))) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null)),
+    get: (name) => withFile(async (file) => ((await call('s3api', 'get-object', null, [file, '--bucket', bucket, '--key', key(name).Key]).catch(none('NoSuchKey'))) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null)),
     async put(name, value) { await write(name, value); },
     create: (name, value) => write(name, value, { IfNoneMatch: '*' }).then(() => true, (err) => { if (['PreconditionFailed', 'ConditionalRequestConflict'].includes(err.code)) return false; throw err; }),
     async list(folder) {

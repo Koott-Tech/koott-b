@@ -118,7 +118,7 @@ function createAws(environment = 'staging', { stopMs = 40000, startMs = 20000, b
     'cloudwatch put-metric-data': (input) => { if (role() !== n.deployRole || w.noAlarm) refuse('AccessDeniedException'); w.figures = [...(w.figures || []), input]; return {}; },
     's3api head-bucket': () => ({}),
     's3api list-objects-v2': ({ Bucket, Prefix }) => ({ Contents: [...w.files.keys()].filter((k) => k.startsWith(`${Bucket}/${Prefix}`)).map((k) => ({ Key: k.slice(Bucket.length + 1) })) }),
-    's3api get-object': ({ Bucket, Key }, [file]) => { const v = w.files.get(`${Bucket}/${Key}`); if (!v) refuse('NoSuchKey'); require('fs').writeFileSync(file, v); return {}; },
+    's3api get-object': (input, [file, ...given]) => { if (input) refuse('Failed'); const [, bucket, , key] = given; const v = w.files.get(`${bucket}/${key}`); if (!v) refuse('NoSuchKey'); require('fs').writeFileSync(file, v); return {}; },
     's3api put-object': ({ Bucket, Key, IfNoneMatch }, [, file]) => { const k = `${Bucket}/${Key}`; if (IfNoneMatch && w.files.has(k)) refuse('PreconditionFailed'); w.files.set(k, require('fs').readFileSync(file, 'utf8')); return {}; },
   });
   /** Each caller has its own sign-in; w.role replaces it (null: none). */
