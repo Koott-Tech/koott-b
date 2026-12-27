@@ -43,7 +43,7 @@
   "versionDays": 30,
   "logDays": 7,
   "wayOut": "public address",
-  "databaseCopyWayOut": false,
+  "databaseCopyWayOut": true,
   "fileCopy": true,
   "filesInBoth": false,
   "databaseCopy": false,
