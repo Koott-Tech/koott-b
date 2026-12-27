@@ -176,6 +176,22 @@ const MOST = 100;
 const some = (all) => `${all.slice(0, MOST).join(', ')}${all.length > MOST ? ` and ${all.length - MOST} more` : ''}`;
 const both = ([a, b]) => (a === b ? `${a} on both sides` : `${a} on the old side, ${b} on the new`);
 
+/** What is not the same, by table, id and column: no value. Also kept in the history, for switch night. */
+function namesOf(r) {
+  const lines = [];
+  const by = new Map();
+  for (const d of r.differences) by.set(d.table, [...(by.get(d.table) || []), d]);
+  for (const [table, rows] of [...by].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    const ids = (which) => rows.filter(which).map((d) => `${d.id}${d.columns.length ? ` (${d.columns.join(', ')})` : ''}`).sort();
+    const [missing, extra, differ] = [ids((d) => d.only === 'old'), ids((d) => d.only === 'new'), ids((d) => !d.only)];
+    if (missing.length) lines.push(`${table}: ${missing.length} row(s) are missing on the new side: ${some(missing)}`);
+    if (extra.length) lines.push(`${table}: ${extra.length} row(s) are only on the new side: ${some(extra)}`);
+    if (differ.length) lines.push(`${table}: ${differ.length} row(s) differ: ${some(differ)}`);
+  }
+  if (r.skipped.length) lines.push(`${r.skipped.length} skipped row(s) were not repaired: ${some(r.skipped.map((w) => `${w.table} ${w.id === '*' ? '(every row)' : w.id}`))}`);
+  return lines;
+}
+
 function linesOf(r) {
   const lines = [];
   for (const t of r.tables) {
@@ -186,15 +202,7 @@ function linesOf(r) {
   if (r.ours.length) lines.push(`expense_categories: the row ${r.ours[0]} is only on the new side, as it should be: rules.js --on added it. It does not count`);
   for (const a of r.accepts) lines.push(`Accepted: ${a.table} ${a.id} ${a.column === '*' ? '(the whole row)' : `(${a.column})`}, by ${a.by} on ${a.day}: ${a.reason}`);
   for (const [a, reason] of r.ends) lines.push(`No longer accepted: ${a.table} ${a.id} ${a.column === '*' ? '(the whole row)' : `(${a.column})`}: ${reason}`);
-  const by = new Map();
-  for (const d of r.differences) by.set(d.table, [...(by.get(d.table) || []), d]);
-  for (const [table, rows] of [...by].sort(([a], [b]) => (a < b ? -1 : 1))) {
-    const ids = (which) => rows.filter(which).map((d) => `${d.id}${d.columns.length ? ` (${d.columns.join(', ')})` : ''}`).sort();
-    const [missing, extra, differ] = [ids((d) => d.only === 'old'), ids((d) => d.only === 'new'), ids((d) => !d.only)];
-    if (missing.length) lines.push(`${table}: ${missing.length} row(s) are missing on the new side: ${some(missing)}`);
-    if (extra.length) lines.push(`${table}: ${extra.length} row(s) are only on the new side: ${some(extra)}`);
-    if (differ.length) lines.push(`${table}: ${differ.length} row(s) differ: ${some(differ)}`);
-  }
+  lines.push(...namesOf({ ...r, skipped: [] }));
   if (r.onWay.length) lines.push(`Still on their way: ${some(r.onWay.map((w) => `${w.table} ${w.id === '*' ? '(every row)' : w.id}`))}`);
   if (r.restless.length) lines.push(`Changed at every look, so nobody can say: ${some(r.restless.map((w) => `${w.table} ${w.id}`))}`);
   if (r.skipped.length) lines.push(`${r.skipped.length} skipped row(s) are not repaired yet, so the two sides do not count as equal: ${some(r.skipped.map((w) => `${w.table} ${w.id === '*' ? '(every row)' : w.id}`))}. copy.js repair`);
@@ -239,7 +247,7 @@ async function compareCommand(ctx) {
   linesOf(r).forEach((line) => out(line));
   if (run) {
     const rows = [0, 1].map((i) => r.tables.reduce((n, t) => n + t.rows[i], 0));
-    await runs.finish(fresh, run, { answer, seconds, ...(r.tables.length && { tables: r.tables.length, rows, differences: r.differences.length + r.skipped.length, accepted: r.accepts.length }), ...(r.reasons.length && { reason: r.reasons.join('; ') }) });
+    await runs.finish(fresh, run, { answer, seconds, ...(r.tables.length && { tables: r.tables.length, rows, differences: r.differences.length + r.skipped.length, accepted: r.accepts.length }), ...(answer === 'differ' && { named: namesOf(r) }), ...(r.reasons.length && { reason: r.reasons.join('; ') }) });
     await notes.note(fresh, 'compared', { equal: answer === 'match', answer }, began);
   }
   out(`It took ${seconds} seconds.`);
@@ -273,4 +281,4 @@ async function acceptCommand(ctx) {
 
 const historyCommand = ({ fresh, out }) => runs.history(fresh, out);
 
-module.exports = { lookAtBoth, answerOf, linesOf, lastLine, sortOut, compareCommand, acceptCommand, historyCommand, EXIT, EMPTY };
+module.exports = { lookAtBoth, answerOf, linesOf, namesOf, lastLine, sortOut, compareCommand, acceptCommand, historyCommand, EXIT, EMPTY };

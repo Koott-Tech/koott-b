@@ -624,6 +624,48 @@ describe('a step goes by the answers of the programs it calls', () => {
       expect(await at([1, 'the slot is still in use'])).toEqual([1, ['copy remove'], undefined]);
       expect((await at(no(2), undefined, '2'))[1]).toEqual(['copy remove --leave=2']);
     });
+    describe('a whole comparison of this night differed', () => {
+      const names = THERE.slice(0, THERE.indexOf('compare'));
+      const run = (n, at = T(8)) => ({ what: `run ${n}`, at, day: '2027-01-11', time: '00:38', seconds: 1, named: [`payments: 1 row(s) differ: p${n} (amount)`] });
+      const word = { 'decided-by': 'ceo-and-founder' };
+      const at = async (differed, { code = 0, words = {}, asked = null } = {}) => {
+        const f = after(names, { differed });
+        if (asked) f.rows.push({ id: 80, step: 'compare', began_at: T(30), ended_at: T(31), code: 1, said: { asked: 'decided-by', lost: asked.length, differed: asked } });
+        const c = context({ 'copy compare': [code] }, { facts: f, words, step: 'compare' });
+        return [await step('compare').run(c), c.lines.join('\n'), c.remembered];
+      };
+      test('the ordinary clean night asks for nothing', async () => { expect(await at([])).toEqual([0, '', {}]); });
+      test('one before the gates belongs to the daily rule', async () => { expect(await at([run(1, T(0))])).toEqual([0, '', {}]); });
+      test('begun before the gates and finished after them it counts', async () => { expect((await at([{ ...run(1, T(0)), seconds: 120 }]))[0]).toBe(1); });
+      test('clean again, without the word: it stops, says loudly what differed, and asks', async () => {
+        const [code, text, remembered] = await at([run(1)]);
+        expect([code, remembered]).toEqual([1, { asked: 'decided-by', lost: 1, differed: ['run 1'] }]);
+        expect(text).toMatch(/ATTENTION: 1 WHOLE COMPARISON.* DIFFERED.*00:38: payments: 1 row\(s\) differ: p1 \(amount\).*night\.js --decided-by=ceo-and-founder.*go-back/s);
+      });
+      test.each([[1, 1], [2, 2]])('the word while the comparison ends with %i opens nothing', async (code, want) => {
+        const [got, , remembered] = await at([run(1)], { code, words: word, asked: ['run 1'] });
+        expect([got, remembered]).toEqual([want, {}]);
+      });
+      test('the word before it was asked, or after another one differed, is asked for anew', async () => {
+        expect((await at([run(1)], { words: word }))[0]).toBe(1);
+        expect((await at([run(1), run(2)], { words: word, asked: ['run 1'] }))[2]).toEqual({ asked: 'decided-by', lost: 2, differed: ['run 1', 'run 2'] });
+        expect((await at([run(2)], { words: word, asked: ['run 1'] }))[0]).toBe(1); // as many, and another one
+      });
+      test('clean, and the word: it goes on, and what was decided is written down', async () => {
+        expect(await at([run(1)], { words: word, asked: ['run 1'] })).toEqual([0, expect.stringMatching(/decided/), { differed: ['run 1'] }]);
+      });
+      test('only the CEO and founder say it', () => { expect(wordsOf(step('compare'), ['--decided-by=stand-in']).wrong).toBeTruthy(); });
+      test('one made by hand after the step takes it back, also when the rows are equal again', () => {
+        const f = after([...names, 'compare'], { differed: [run(1)] });
+        expect(next(f)).toBe('compare');
+        f.rows.at(-1).said = { differed: ['run 1'] };
+        expect(next(f)).toBe('check');
+        expect(next({ ...f, differed: [run(1), run(2, T(40))] })).toBe('compare');
+        const marked = after(THERE.slice(0, THERE.indexOf('counts')), { differed: [run(1, T(40))] });
+        expect(positionOf(marked, STEPS).stuck).toMatch(/compare does not hold/);
+        expect(next(after(THERE.slice(0, THERE.indexOf('open') + 1), { differed: [run(1, T(40))] }))).toBe('jobs');
+      });
+    });
     test('stay: never while the old side is open; what it took is named first', async () => {
       const f = after([...THERE, 'back-pause']);
       const words = { programs: '1' };

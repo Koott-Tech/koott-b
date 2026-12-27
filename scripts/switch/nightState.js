@@ -14,6 +14,7 @@
  */
 const notes = require('../database-copy/notes');
 const { takesWrites } = require('../database-copy/waiting');
+const { differed } = require('../database-copy/history');
 const { gate } = require('../database-copy/writes');
 const { BACK, TABLES } = require('../database-copy/sides');
 const { readNew } = require('../database-copy/state');
@@ -66,7 +67,7 @@ async function read({ old, fresh }) {
   const inside = lastTurn(rows) && lastTurn(rows).step !== 'stay';
   return {
     rows, over: over || (noted.returned && !inside ? 'a way back ended here after the opening, so this database is kept as it is' : null), now,
-    stage: stage || null, doors: doors || null, feed: feed || null, notes: noted, opening: await notes.opening(fresh),
+    stage: stage || null, doors: doors || null, feed: feed || null, notes: noted, differed: await differed(fresh), opening: await notes.opening(fresh),
     rulesOn: (await rules.state(fresh)).every((r) => r.on), copy: await readNew(fresh), gate: await gate(fresh), loaded: await notes.loaded(fresh, TABLES),
     // null: closed. Without the old database nobody knows, and no step that needs it runs then.
     oldWrites: old ? await takesWrites(old, undefined, fresh) : 'it could not be reached',
@@ -74,6 +75,16 @@ async function read({ old, fresh }) {
 }
 
 const last = (rows, step) => rows.findLast((r) => r.step === step && r.code === 0) || null;
+
+/**
+ * The whole comparisons that said differ since the gates of this night began, whoever made them and whatever came after:
+ * the step compare asks for a decision about each. Those before belong to the daily rule (history.js), which the gates ask
+ * again after a go-back.
+ */
+function differedTonight(f) {
+  const gates = last(f.rows, 'gates');
+  return gates ? (f.differed || []).filter((r) => new Date(r.at).getTime() + (r.seconds || 0) * 1000 >= new Date(gates.began_at).getTime()) : [];
+}
 
 /**
  * Did anybody but us get a chance to book, or did a job work? Then the simple way back is over, and back-pause begins the
@@ -148,4 +159,4 @@ function positionOf(f, steps, as = null) {
   return { way, steps: list, next: way === 'over' || way === 'going back' || stuck ? null : next, stuck, rows };
 }
 
-module.exports = { MAKE, read, positionOf, wayOf, openedToAll, wasOpened, openedByStep, last, begin, finish, setStage };
+module.exports = { MAKE, read, positionOf, wayOf, differedTonight, openedToAll, wasOpened, openedByStep, last, begin, finish, setStage };

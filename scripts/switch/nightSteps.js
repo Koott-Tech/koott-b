@@ -19,7 +19,7 @@
  */
 const { TABLES } = require('../database-copy/sides');
 const waiting = require('../database-copy/waiting');
-const { openedToAll, wasOpened, openedByStep, last, setStage } = require('./nightState');
+const { openedToAll, wasOpened, openedByStep, differedTonight, last, setStage } = require('./nightState');
 
 const { takesWrites, listed } = waiting;
 
@@ -542,12 +542,13 @@ const THERE = [
   },
   {
     name: 'compare', what: 'Compare every row and every value of both databases', hand: [],
-    holds: (f) => Boolean(f.notes.compared?.equal && f.notes.stopped && f.notes.compared.at >= f.notes.stopped.at),
+    may: { 'decided-by': decided('go on', false) },
+    holds: (f, row) => differedTonight(f).every((r) => row.said?.differed?.includes(r.what)) && Boolean(f.notes.compared?.equal && f.notes.stopped && f.notes.compared.at >= f.notes.stopped.at),
     async run(c) {
       const r = await c.call('copy', ['compare']);
-      // OPEN, the user decides: a differ here, repaired and then clean, lets the night go on. The other answer goes here: `return cleanSinceStart(c)`, strict or with --decided-by=.
       if (r.code === 1) c.out('Nothing is on its way any more, so this is real. ANSWERS.md, 13. If it takes longer than 15 minutes: night.js go-back');
-      return answer(r);
+      if (r.code === 1) c.out('It is written down that a comparison of this night differed. After the repair type this step again: the new comparison must be clean, and then the CEO and founder decide whether the night goes on.');
+      return r.code ? answer(r) : afterADifference(c);
     },
   },
   { name: 'check', what: 'The structure of the new database, as the migrations make it', hand: [], run: (c) => structure(c) },
@@ -709,6 +710,23 @@ async function healthy(c) {
   if (!well) { c.out('The API does not say that it is healthy.'); return NOT; }
   c.out('The API says that it is healthy.');
   return DONE;
+}
+
+/** The comparison is clean now. When another of this night differed, the night goes on only when the CEO and founder say so, about just those. */
+async function afterADifference(c) {
+  const runs = differedTonight(c.facts);
+  if (!runs.length) return DONE;
+  const ids = runs.map((r) => r.what);
+  const shown = c.position.rows.findLast((r) => r.step === c.step && r.said?.asked === 'decided-by')?.said.differed || [];
+  c.out('');
+  c.out(`ATTENTION: ${runs.length} WHOLE COMPARISON(S) OF THIS NIGHT DIFFERED. The one of just now is clean. What was not the same:`);
+  runs.forEach((r) => (r.named || ['(not written down)']).forEach((l) => c.out(`  ${r.time}: ${l}`)));
+  if (givesUp(c, 'decided-by', ids.every((x) => shown.includes(x)) ? ids.length : Infinity)) { c.out('The CEO and founder have decided that the night goes on.'); await c.remember({ differed: ids }); return DONE; }
+  await c.remember({ asked: 'decided-by', lost: ids.length, differed: ids });
+  c.out('The night does not go on by itself after that. Say to the CEO and founder what stands above, and whether it is known why it differed. Only when they say "go on" aloud; nobody says it for them:');
+  c.out(`  ${c.line({ 'decided-by': 'ceo-and-founder' })}`);
+  c.out('It compares once more. Else back to the old system: night.js go-back');
+  return NOT;
 }
 
 /** The rule of the clean comparisons, asked by the step gates. */

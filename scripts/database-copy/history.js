@@ -4,6 +4,7 @@
  *   begin(fresh)                 one row for this run. Until it is done it says that it was interrupted
  *   finish(fresh, run, { … })    its answer, counts and time
  *   history(fresh, out)          what copy.js history says
+ *   differed(fresh)              the whole comparisons that said differ, each with what it named
  *   streakOf(days, today)        how many clean days in a row
  *   sinceStart(runs, from, today)   the gate of switch night: { clean, days, differ, none }
  *
@@ -25,6 +26,8 @@ async function begin(fresh, at) {
   return run;
 }
 const finish = (fresh, run, details) => note(fresh, run.what, details, run.at);
+
+const differed = async (fresh) => (await beginning(fresh, WORD)).filter((r) => r.answer === 'differ');
 
 const isClean = (runs) => runs.some((r) => r.answer === 'match') && !runs.some((r) => r.answer === 'differ');
 const dayBefore = (day) => new Date(Date.parse(`${day}T00:00:00Z`) - 86400000).toISOString().slice(0, 10);
@@ -79,4 +82,4 @@ async function history(fresh, out) {
   return 0;
 }
 
-module.exports = { begin, finish, history, streakOf, sinceStart, forTheSwitch, clock };
+module.exports = { begin, finish, history, differed, streakOf, sinceStart, forTheSwitch, clock };

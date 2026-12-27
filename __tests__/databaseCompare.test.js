@@ -296,6 +296,14 @@ describe('clean for the switch: since the copy started, however few days', () =>
   ])('%s', (_, runs, today, want) => { expect(says(runs, today)).toMatch(want); });
 });
 
+test('a whole comparison that differs leaves the tables, ids and columns in its note, and no value', () => {
+  const { namesOf } = require('../scripts/database-copy/report');
+  const row = (id, only, columns) => ({ table: 'payments', id, only, columns, pair: ['secret', 'other'], pairs: { amount: ['5000', '4000'] } });
+  const names = namesOf({ differences: [row('a', null, ['amount']), row('b', 'old', []), row('c', 'new', [])], skipped: [{ table: 'users', id: 'u' }] });
+  expect(names).toEqual(['payments: 1 row(s) are missing on the new side: b', 'payments: 1 row(s) are only on the new side: c', 'payments: 1 row(s) differ: a (amount)', expect.stringMatching(/users u/)]);
+  expect(names.join()).not.toMatch(/secret|5000/);
+});
+
 test('a copy whose start was not written down: history says that it counts from the first comparison', async () => {
   const { history } = require('../scripts/database-copy/history');
   const at = async (notes) => {

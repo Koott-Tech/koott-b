@@ -886,9 +886,24 @@ const PARTS = {
       await w.fresh.query("set session_replication_role = replica"); // past the gate, as damage would come
       await w.fresh.query("update public.clients set first_name = 'Changed' where id = (select id from public.clients order by id limit 1)");
       await no('compare, one value differs', ['compare'], 1, /differ/);
+      await no('  the word alone opens nothing while it differs', ['compare', CEO], 1, /clients: 1 row\(s\) differ: .*\(first_name\)/);
       await w.fresh.query("update public.clients c set first_name = $1 where id = (select id from public.clients order by id limit 1)", [(await w.old.query('select first_name from public.clients order by id limit 1')).rows[0].first_name]);
       await w.fresh.query('set session_replication_role = origin');
-      await through(w, ['compare', 'check']);
+      await no('compare, clean after the repair: it names what differed, and asks for the decision', ['compare'], 1, /match: .*ATTENTION: 2 WHOLE COMPARISON.*clients: 1 row\(s\) differ: .*\(first_name\).*--decided-by=ceo-and-founder/s);
+      const hand = await w.copy(['compare'], w.nightEnv);
+      check(hand.code === 0 && await nextIs(w, 'compare'), '  a clean comparison made by hand does not lead round that', hand.text);
+      await step(w, 'compare', { argv: ['compare', CEO] });
+      check(await nextIs(w, 'check'), '  with the word of the CEO and founder it goes on');
+      // Another one by hand after the step, and repaired before anybody looks.
+      const name = async (to) => { await w.fresh.query('set session_replication_role = replica'); await w.fresh.query('update public.clients set first_name = $1 where id = (select id from public.clients order by id limit 1)', [to]); await w.fresh.query('set session_replication_role = origin'); };
+      await name('Changed');
+      const byHand = [(await w.copy(['compare'], w.nightEnv)).code];
+      await name((await w.old.query('select first_name from public.clients order by id limit 1')).rows[0].first_name);
+      byHand.push((await w.copy(['compare'], w.nightEnv)).code);
+      check(same(byHand, [1, 0]) && await nextIs(w, 'compare'), 'one made by hand after the step differed, and was repaired: the step is the next one again', byHand);
+      await no('  the word of before does not count for it', ['compare', CEO], 1, /ATTENTION: 3 WHOLE COMPARISON.*counts only for what this step has said before/s);
+      await step(w, 'compare', { argv: ['compare', CEO] });
+      await through(w, ['check']);
       for (const [what, more] of [['not clean', { clean: false }], ['begun before the pause', { startedAt: '2026-01-01T00:00:00Z' }], ['the wrong way', { from: 's3', to: 'supabase' }]]) await no(`files, a report that is ${what}`, ['files', `--file-report=${w.fileReport(more)}`], 1, /does not count/);
       await no('files, no such report', ['files', `--file-report=${folder}/report-none.json`], 1, /There is no report/);
       await through(w, ['files', 'mark']);
