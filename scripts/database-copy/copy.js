@@ -29,7 +29,8 @@
  *                noted down on the new side, for open and for history
  *   accept t i c --reason="…" --by=<initials>   takes one difference as it is, until either side changes.
  *                c is the column, or '*' for a row only one side has or of a skipped transaction
- *   history      every whole comparison with its answer, and how many clean days in a row
+ *   history      every whole comparison with its answer, how many clean days in a row, and whether all since the
+ *                copy started are clean, which the switch asks for
  *   stop         holds the copy; the old side keeps every change
  *   resume       goes on from where it stopped
  *   skip         passes over the one transaction it stopped at

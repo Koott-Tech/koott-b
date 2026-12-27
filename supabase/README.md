@@ -75,7 +75,7 @@ five rules off. Postgres copies the rows of 37 tables, and every later change:
 | `start` | Checks all that comes before, closes the copied tables here to every other write, and begins. |
 | `fill-in` | Gives copied rows the values only the new system has. After the first load, again whenever rows came, and with `--last` once the old system has stopped. |
 | `compare` | Every value of every row, both sides, also while people book: `match` (exit 0), `differ` (1) or `could not compare` (2), with table, id and column, the counts and the totals of every amount. What it said, and when, is kept here for `open` and `history`. |
-| `accept`, `history` | Takes one difference as it is, by name, until a value changes. Every comparison so far, and how many clean days in a row. |
+| `accept`, `history` | Takes one difference as it is, by name, until a value changes. Every comparison so far, how many clean days in a row, and whether all since the copy started are clean. |
 | `stop`, then `fill-in --last`, `compare`, `rules.js --on`, `open`, `remove` | The order at the switch. `open` refuses, and names why, while a table is not fully loaded, a skipped row is not repaired, the last `compare` did not say `match` or was before the `stop`, or a rule is off. |
 
 While the copied tables are closed, a delete in a new-only table that a copied one links to (such as

@@ -1,6 +1,6 @@
 {
   "story": "Switch night in checked steps, and the way back (2.3)",
-  "why": "One command, scripts/switch/night.js, says where the night stands and what is next, runs one step at a time and refuses any other. The API and the jobs run as before: the image only holds one more command.",
+  "why": "One command, scripts/switch/night.js, says where the night stands and what is next, runs one step at a time and refuses any other. Its gate asks for no number of clean days: every whole comparison since the copy started is clean, no day in between is without one, and a fresh one on the night is clean. The API and the jobs run as before: the image only holds one more command.",
   "swap": "may run side by side",
   "backIsSafe": true,
   "before": [],

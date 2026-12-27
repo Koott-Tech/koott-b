@@ -12,6 +12,7 @@
  *   production_upgrade.skipped_rows   the rows of a transaction that was passed over, and when each
  *                                     was repaired
  *
+ *                                     `copy_started`: since when this copy runs (start, again): history.js counts from there
  *                                     `returned`: { old_was, missing }: back.js end --going-back ran here after the site was opened, and what the old side
  *                                     was then. It stands until copy.js open lets the site in again (mayOpen.js):
  *                                     copy.js start, resume and again refuse from then on
@@ -48,12 +49,12 @@ const note = (fresh, what, details = {}, at = null) => fresh.query(`insert into 
 /** What the old side may be after a way back ended: two only while put-back was cut off at its commit there. */
 const oldWas = (returned) => [returned.old_was, returned.or].filter(Boolean);
 const forget = (fresh, ...what) => fresh.query('delete from production_upgrade.copy_notes where what = any($1)', [what]);
-/** The notes whose name begins so, oldest first, with their day and time in India: [{ what, day, time, …details }]. */
+/** The notes whose name begins so, oldest first, with their day and time in India: [{ what, at, day, time, …details }]. */
 async function beginning(fresh, word) {
   if (!(await there(fresh, 'copy_notes'))) return [];
-  const { rows } = await fresh.query(`select what, details, to_char(at at time zone 'Asia/Kolkata', 'YYYY-MM-DD') as day, to_char(at at time zone 'Asia/Kolkata', 'HH24:MI') as time
+  const { rows } = await fresh.query(`select what, details, at, to_char(at at time zone 'Asia/Kolkata', 'YYYY-MM-DD') as day, to_char(at at time zone 'Asia/Kolkata', 'HH24:MI') as time
     from production_upgrade.copy_notes where starts_with(what, $1) order by at, what`, [`${word} `]);
-  return rows.map((r) => ({ ...r.details, what: r.what, day: r.day, time: r.time }));
+  return rows.map((r) => ({ ...r.details, what: r.what, at: r.at, day: r.day, time: r.time }));
 }
 const clock = async (fresh) => (await fresh.query('select clock_timestamp()::text as now')).rows[0].now;
 

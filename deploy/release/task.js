@@ -10,7 +10,7 @@
  *   copy start                  starts the copy *
  *   copy fill-in                gives the copied rows the values only the new system has *
  *   copy compare                are both databases the same? Notes its answer in the new one, and changes nothing else
- *   copy history                every comparison, and how many clean days in a row. Reads only
+ *   copy history                every comparison, on how many days, and whether all since the copy started are clean. Reads only
  *   copy remove [--leave=<n>|--leave=all]   takes the copy away on both sides *
  *   opened                      was the site ever opened to clients on this database? Reads only
  *   shown                       does the site show therapists and posts? Only once the web addresses have moved. Reads only
@@ -90,7 +90,7 @@ const LIST = {
     needs: BOTH, limit: 180 * MINUTE, good: '"match: N rows in N table(s), every value."',
     codes: { 0: 'Both databases are the same.', 1: 'THEY DIFFER. The lines above name the table, the row and the column.', 2: 'IT COULD NOT COMPARE. That is no answer, neither good nor bad.' },
   }),
-  'copy history': copy('history', { needs: ['DATABASE_URL'], good: '"Clean days in a row until now: N."', codes: { ...COPY, 0: 'It was read. The number of clean days stands above.' } }),
+  'copy history': copy('history', { needs: ['DATABASE_URL'], good: '"For the switch: CLEAN. … on N day(s) …"', codes: { ...COPY, 0: 'It was read. Whether it is clean for the switch, and on how many days, stands above.' } }),
   'copy remove': copy('remove', {
     needs: BOTH, limit: 30 * MINUTE, good: '"Removed, and looked at again"',
     form: (words) => (!words.length || (words.length === 1 && /^--leave=(\d{1,9}|all)$/.test(words[0])) ? words : null), takes: '--leave=<how many> or --leave=all',

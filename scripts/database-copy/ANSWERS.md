@@ -343,6 +343,10 @@ Run `compare` once a day, without a table's name. `node scripts/database-copy/co
 
 A clean day has a comparison that said `match`, and none that said `differ`. A day with only `could not compare`, or without a run, is not clean and the count begins again. Days are India's.
 
+**What the switch asks for** stands in the last line: `For the switch: CLEAN` or `NOT CLEAN`. No number of days is needed. Every whole comparison since the copy started must have said `match`, and no day in between may be without one that was finished. The day of the start may be without one. The line says on how many days it was so; whoever decides about the switch sees whether that is enough. On the night itself `node scripts/switch/night.js gates` compares once more, and that one must say `match` too.
+
+**NOT CLEAN stays,** also when the difference was repaired or the day is long over. First answer 13, and the builder finds out why. Only `node scripts/database-copy/copy.js again` begins anew: it copies everything again, and only what is compared after that counts.
+
 ### 21. The return feed (`back.js`)
 
 After the switch every change of the new database also goes to the old one, so that going back loses no booking. Between hosted databases a program of our own carries it, **the sender**: the task that runs `node scripts/database-copy/sender.js` inside the new database's network. It must run from `back.js start` until `back.js end`. On a Mac Postgres does that itself, and there is no sender. It signs in to the old database with a login of its own, `koott_sender`, which `node scripts/database-copy/senderLogin.js` makes before `back.js start` and `back.js end` takes away. The commands of `back.js` stand in the head of `scripts/database-copy/back.js`; each ends with 0 done, 1 not, 2 it could not run.

@@ -656,7 +656,7 @@ describe('a step goes by the answers of the programs it calls', () => {
       const { Say } = require('../scripts/database-copy/sides');
       const gate = async (asBack) => {
         const x = jest.spyOn(slots, 'asBack').mockImplementation(asBack); spies.push(x);
-        const c = context({ 'back status': [1, 'NO FEED. Neither side has anything of it.'], 'doors status --programs=0': [0, '{}'] }, { words: { 'old-api': 'http://x', 'clean-days': '0' }, fetch: answers });
+        const c = context({ 'back status': [1, 'NO FEED. Neither side has anything of it.'], 'doors status --programs=0': [0, '{}'] }, { words: { 'old-api': 'http://x' }, fetch: answers });
         await step('gates').run(c);
         return c.lines.find((l) => /: 9\. /.test(l));
       };
@@ -664,6 +664,22 @@ describe('a step goes by the answers of the programs it calls', () => {
       expect(await gate(async () => ({ rows: [{ streams: false }] }))).toMatch(/^RED: 9/);
       expect(await gate(async () => { throw new Error('away'); })).toMatch(/^RED, it could not be looked at: 9/);
       expect(await gate(async () => ({ rows: [{ streams: true }] }))).toMatch(/^green: 9/);
+    });
+    test('gate 3: clean since the copy started, on however few days; a red one of 2 or 3 stops the night', async () => {
+      spy(require('../scripts/database-copy/backSlot'), 'asBack', { rows: [{ streams: true }] });
+      spy(require('../scripts/production-upgrade/check'), 'run', 0);
+      const { sinceStart, forTheSwitch } = require('../scripts/database-copy/history');
+      const said = (runs, today) => forTheSwitch(sinceStart(runs.map(([day, answer]) => ({ day, answer })), '2026-12-30', today), 'x');
+      const gates = async (history, more = {}) => {
+        const c = context({ 'copy history': [0, history], 'back status': [1, 'NO FEED. x'], 'doors status --programs=0': [0, '{}'], ...more }, { words: { 'old-api': 'http://x' }, env: { STORAGE_MODE: 'both', FRESH_DATABASE_URL: 'x' }, fetch: answers });
+        return [await step('gates').run(c), c.lines.find((l) => /: 3\. /.test(l)).split(':')[0], c.said.cleanDays, c.lines.at(-1)];
+      };
+      expect(await gates(said([['2026-12-31', 'match'], ['2027-01-01', 'match']], '2027-01-01'))).toEqual([0, 'green', 2, expect.stringMatching(/green/)]);
+      expect((await gates(said([['2026-12-31', 'match'], ['2027-01-01', 'differ']], '2027-01-01'))).slice(0, 3)).toEqual([1, 'RED', undefined]);
+      expect((await gates('Clean days in a row until now: 9.')).slice(0, 2)).toEqual([1, 'RED']);
+      // the fresh one of the night: gate 2
+      expect((await gates(said([['2026-12-31', 'match']], '2027-01-01'), { 'copy compare': [1, 'differ'] }))[0]).toBe(1);
+      expect(wordsOf(step('gates'), ['--old-api=https://x', '--clean-days=0']).wrong).toBeTruthy();
     });
     test('gate 8 is red when a job worked behind the shut door', async () => {
       const c = context({ 'doors status --programs=0': [0, '{"firstJobAt":"2027","firstJob":"x"}'] }, { words: { 'old-api': 'http://x' }, fetch: answers });

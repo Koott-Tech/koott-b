@@ -225,6 +225,7 @@ async function start(ctx) {
     await old.query('select pg_drop_replication_slot($1)', [NAME]);
     throw err.code === '08006' || err.code === '08001' ? new Say('the new database\'s server could not reach the old one at COPY_LOGIN_URL. The slot was taken away again; the publication and the login are left: correct the address and start again, or copy.js remove') : err;
   }
+  await note(fresh, 'copy_started'); // history.js: which comparisons count for the switch
   await begun(ctx);
   out(`The copy has started: ${TABLES.length} tables. The old side now has the publication, the slot and the login ${NAME}, and keeps every change until the new side has it.`);
   return 0;

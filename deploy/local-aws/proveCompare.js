@@ -250,7 +250,7 @@ async function notCompared(w) {
     await holds.end();
     said.push(text);
     const says = await go(['history']);
-    check((signal === 'SIGKILL' ? code === null : code === 2 && /^could not compare: it was interrupted$/m.test(text)) && !/\bmatch\b/.test(text) && says.text.split('\n').at(-2).endsWith('could not compare; it was interrupted') && (await count(fresh, 'production_upgrade.copy_notes', "what = 'compared'")) === 0, `4: a run stopped by ${signal} never says that they are the same, neither here, nor in the history, nor to open`, [code, text, says.text]);
+    check((signal === 'SIGKILL' ? code === null : code === 2 && /^could not compare: it was interrupted$/m.test(text)) && !/\bmatch\b/.test(text) && says.text.split('\n').at(-3).endsWith('could not compare; it was interrupted') && (await count(fresh, 'production_upgrade.copy_notes', "what = 'compared'")) === 0, `4: a run stopped by ${signal} never says that they are the same, neither here, nor in the history, nor to open`, [code, text, says.text]);
   }
 
   // The copy stands still.
@@ -375,8 +375,8 @@ async function days(w) {
   const { fresh, run, go } = w;
   await fresh.query("delete from production_upgrade.copy_notes where what like 'run %'");
   for (let day = 1; day <= 8; day += 1) {
-    // Every run before was a day earlier.
-    await fresh.query("update production_upgrade.copy_notes set at = at - interval '1 day' where what like 'run %'");
+    // Every run before was a day earlier, and so was the start of the copy.
+    await fresh.query("update production_upgrade.copy_notes set at = at - interval '1 day' where what like 'run %' or what = 'copy_started'");
     if (day === 3) await w.behind("update public.clients set location = 'x' where id = $1", [idOf('clients', 12)]);
     const r = await run(['compare']);
     if (r.code !== (day === 3 ? 1 : 0)) throw new Error(`day ${day}: ${r.text}`);
@@ -384,14 +384,19 @@ async function days(w) {
   }
   const eight = await go(['history']);
   show('history:', eight.text);
-  const lines = eight.text.split('\n').slice(0, -1);
-  check(lines.length === 8 && lines.every((l, i) => new RegExp(`^\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d; ${i === 2 ? 'differ' : 'match'}; \\d+ rows on the old side, \\d+ on the new; ${i === 2 ? 1 : 0} difference\\(s\\); [\\d.]+ s$`).test(l)) && /Clean days in a row until now: 5\./.test(eight.text), '8: eight days with a difference on day three: each answer, counts and time, and five clean days', eight.text);
+  const lines = eight.text.split('\n').slice(0, -2);
+  check(lines.length === 8 && lines.every((l, i) => new RegExp(`^\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d; ${i === 2 ? 'differ' : 'match'}; \\d+ rows on the old side, \\d+ on the new; ${i === 2 ? 1 : 0} difference\\(s\\); [\\d.]+ s$`).test(l)) && /Clean days in a row until now: 5\./.test(eight.text) && /For the switch: NOT CLEAN since .* differ on \d{4}-\d\d-\d\d\. /.test(eight.text), '8: eight days with a difference on day three: each answer, counts and time, and five clean days', eight.text);
   await go(['stop']);
   await go(['again', '--yes'], { slotMs: 60000 });
   await w.healthy();
-  check((await go(['history'])).text === eight.text, '8: the history survives a copy that starts again', said.at(-1));
+  const anew = (await go(['history'])).text;
+  const most = (t) => t.split('\n').slice(0, -1).join('\n');
+  check(most(anew) === most(eight.text), '8: the history survives a copy that starts again', anew);
+  check(/For the switch: NOT CLEAN since the copy started .*No whole comparison was finished yet/.test(anew), '8:   but for the switch only what is compared after that counts', anew);
   await fresh.query("delete from production_upgrade.copy_notes where what = (select what from production_upgrade.copy_notes where what like 'run %' order by at offset 5 limit 1)");
   check(/Clean days in a row until now: 2\./.test((await go(['history'])).text), '8: a day without a run breaks the streak', said.at(-1));
+  await run(['compare']);
+  check(/For the switch: CLEAN\. Every whole comparison since the copy started .* on 1 day\(s\)/.test((await go(['history'])).text), '8: compared after the start, it is clean for the switch, and says on how many days', said.at(-1));
 }
 
 async function ending(w) {

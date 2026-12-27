@@ -175,7 +175,7 @@ The database can only be reached from inside. `node deploy/release/task.js <word
 | `copy start` | `The copy has started: 37 tables.` | **the live database**: a list of tables, a mark, a login | 18 |
 | `copy fill-in` | `Filled in …` or `Nothing was missing.` | the new database | 19 |
 | `copy compare` | `match: N rows in 37 table(s), every value.` | only notes its answer in the new database | 19 |
-| `copy history` | `Clean days in a row until now: 7.` | no | 22 |
+| `copy history` | `For the switch: CLEAN. …`, with the number of days. The switch asks for no number: every whole comparison since the copy started is clean, no day in between is without one, and a fresh one on the night is clean | no | 22 |
 | `copy remove`, also `--leave=<n>` or `--leave=all` | `Removed, and looked at again` | **the live database**: takes the three away | "How to undo it" |
 | `shown` | `The site shows therapists and posts.` Before the web addresses have moved it cannot look (2) | no | switch night |
 | `knows <table.column>`, `knows function:<name>` (or `knows 'name()'`, with the quotes) | `The database API knows …` | no | |

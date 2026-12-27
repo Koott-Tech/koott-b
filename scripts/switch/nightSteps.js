@@ -30,7 +30,6 @@ const NOT = 1;
 const UNKNOWN = 2;
 /** Gates are looked at in the evening. The next evening they are looked at again. */
 const GATES_HOLD = 12 * 60 * MINUTE;
-const CLEAN_DAYS = 7;
 const NIGHT = 12 * 60 * MINUTE;
 
 const by = { form: /^[A-Za-z]{2,4}$/, show: 'AB' };
@@ -381,20 +380,24 @@ const THERE = [
     hand: (c) => ['Tonight\'s version is released and quiet. API and jobs: 0 tasks at AWS, also on no Mac.',
       ...(c.isHosted ? ['All addresses of tonight were stored before that release: a one-off task has only what was there then.', `The sender of the way back waits already, and says "No feed is set up yet". ${SENDER}`] : [])],
     needs: { 'old-api': { ...address, why: 'later steps ask there whether the old program is stopped, so it must answer now' } },
-    may: { 'clean-days': { form: /^\d$/ } },
     holds: (f, row) => new Date(f.now) - new Date(row.ended_at) < GATES_HOLD || f.oldWrites === null,
     async run(c) {
-      const production = c.production;
-      const days = c.words['clean-days'] === undefined ? CLEAN_DAYS : Number(c.words['clean-days']);
-      if (production && days < CLEAN_DAYS) { c.out(`On production ${CLEAN_DAYS} clean days are needed. Nothing was looked at.`); return NOT; }
       c.said.oldApi = c.words['old-api'];
       let red = 0;
       let blind = 0;
       const gate = async (what, look) => { c.out(''); c.out(`GATE ${what}`); const code = await look(); if (code === UNKNOWN) blind += 1; if (code) red += 1; c.out(`${code === 0 ? 'green' : code === 2 ? 'RED, it could not be looked at' : 'RED'}: ${what}`); };
       const piece = (name, argv, more) => async () => answer(await c.call(name, argv, more));
       await gate('1. the copy is healthy', piece('copy', ['status']));
-      await gate('2. both databases are the same', piece('copy', ['compare']));
-      await gate(`3. ${days} clean days in a row`, async () => { const r = await c.call('copy', ['history']); return r.code || (Number(/in a row until now: (\d+)/.exec(r.text)?.[1] || 0) >= days ? DONE : NOT); });
+      await gate('2. both databases are the same, compared just now', piece('copy', ['compare']));
+      await gate('3. every whole comparison since the copy started is clean, and no day is without one', async () => {
+        const r = await c.call('copy', ['history']);
+        if (r.code) return answer(r);
+        const days = /^For the switch: CLEAN\..* on (\d+) day\(s\)/m.exec(r.text)?.[1];
+        if (!days) return NOT;
+        c.said.cleanDays = Number(days);
+        c.out(`Clean on ${days} day(s), with the comparison of just now. No number of days is asked for: whoever decides about the switch knows this one.`);
+        return DONE;
+      });
       await gate('4. no row breaks one of the five rules', piece('rules', []));
       await gate('5. the structure is the known one', () => structure(c));
       await gate('6. the old times are whole', piece('times', ['--old-side']));

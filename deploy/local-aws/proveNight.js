@@ -336,7 +336,7 @@ const clock = (minutes = 0) => new Date(Date.now() - minutes * 60e3).toLocaleTim
 const words = (w) => ({
   'old-lines': [`--keep=${w.keep}`],
   'login-code': ['--template-approved-seen-by=AB', `--code-came-at=${clock()}`, '--code-seen-by=AB', '--phone-ends=47'],
-  gates: [`--old-api=${w.oldApp.url}`, '--clean-days=0'], payments: ['--wait=1m'], files: () => [`--file-report=${w.fileReport()}`],
+  gates: [`--old-api=${w.oldApp.url}`], payments: ['--wait=1m'], files: () => [`--file-report=${w.fileReport()}`],
   tables: ['--razorpay-holds=5000', '--by=AB', '--yes=the-first-copy-ends-here'], programs: ['--programs=1'], open: [CEO, '--passwords-closed-by=AB', '--yes=open-for-everybody'],
   'again-look': ['--yes=the-old-system-did-not-start'], 'again-code': ['--template-approved-seen-by=AB', `--code-came-at=${clock()}`, '--code-seen-by=AB'], 'again-programs': ['--programs=1'], 'again-open': [CEO, '--yes=open-for-everybody'],
   'back-pause': ['--programs=1'], 'back-end': [CEO, '--render-looked-at-by=AB', '--yes=no-way-forward'],
@@ -808,9 +808,22 @@ const PARTS = {
       await w.fresh.query('alter role koott_back login');
       await no('gates without the old address', ['gates'], 1, /--old-api= is missing/);
       await no('gates, STORAGE_MODE not both', lineOf(w, 'gates'), 1, /RED: 7\./, { env: { STORAGE_MODE: 's3' } });
-      await no('gates, too few clean days', ['gates', `--old-api=${w.oldApp.url}`], 1, /RED: 3\. 7 clean days/);
+      // The copy of three days ago, with a comparison each day: [days ago, answer].
+      const history = async (runs) => {
+        await w.fresh.query("delete from production_upgrade.copy_notes where what like 'run %'");
+        await w.fresh.query("update production_upgrade.copy_notes set at = clock_timestamp() - interval '3 days' where what = 'copy_started'");
+        for (const [ago, answer] of runs) await w.fresh.query("insert into production_upgrade.copy_notes (what, at, details) values ('run ' || gen_random_uuid(), clock_timestamp() - $1::int * interval '1 day', $2)", [ago, JSON.stringify({ answer })]);
+      };
+      await history([[2, 'match'], [1, 'differ'], [1, 'match']]);
+      await no('gates, a comparison since the start said differ, and was put right', lineOf(w, 'gates'), 1, /green: 2\..*NOT CLEAN since the copy started .* differ on .*RED: 3\./s);
+      await history([[2, 'match']]);
+      await no('gates, a day without a comparison', lineOf(w, 'gates'), 1, /green: 2\..*NOT CLEAN since the copy started .*No whole comparison that was finished on .*RED: 3\./s);
+      await history([[2, 'match'], [1, 'could not compare']]);
+      await no('gates, a day on which it only could not compare', lineOf(w, 'gates'), 1, /RED: 3\./);
+      await history([[3, 'match'], [2, 'match'], [1, 'match']]);
       await no('gates, no fresh database beside', lineOf(w, 'gates'), 2, /RED, it could not be looked at: 5\./, { env: { FRESH_DATABASE_URL: '' } });
-      await step(w, 'gates');
+      const four = await step(w, 'gates');
+      check(/green: 3\./.test(four.text) && /Clean on 4 day\(s\)/.test(four.text), 'gates: four clean days with that of tonight are said, and no number is asked for', four.text);
       await no('payments, before a login code came', lineOf(w, 'payments'), 1, /First: login-code/);
       await no('login-code, of 13 hours ago', ['login-code', '--template-approved-seen-by=AB', `--code-came-at=${clock(13 * 60)}`, '--code-seen-by=AB'], 1, /is not tonight/);
       await no('login-code, nobody saw the approval', ['login-code', `--code-came-at=${clock()}`, '--code-seen-by=AB'], 1, /--template-approved-seen-by= is missing/);

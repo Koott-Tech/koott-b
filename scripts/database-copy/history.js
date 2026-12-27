@@ -5,14 +5,18 @@
  *   finish(fresh, run, { … })    its answer, counts and time
  *   history(fresh, out)          what copy.js history says
  *   streakOf(days, today)        how many clean days in a row
+ *   sinceStart(runs, from, today)   the gate of switch night: { clean, days, differ, none }
  *
  * Days are India's. A clean day has a whole comparison that said "match", and none that said
  * "differ": one that could not compare is made good by another the same day, a difference is not. A
  * day without a run ends the streak; today does so only when it is over.
  *
+ * The switch asks for no number of days (decided on 26 December 2026): every whole comparison since the copy started must
+ * be clean, and no day in between without one. How many days that were is said. The fresh one of the night is the caller's.
+ *
  * The rows are notes on the new side (notes.js), with counts only. They stay when the copy starts again.
  */
-const { note, beginning, clock } = require('./notes');
+const { note, noted, beginning, clock } = require('./notes');
 
 const WORD = 'run';
 async function begin(fresh, at) {
@@ -32,8 +36,31 @@ function streakOf(days, today) {
   return n;
 }
 
+const dayAfter = (day) => new Date(Date.parse(`${day}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
+/**
+ * @param {object[]} runs  those since the copy started, each with its day
+ * @param {string} from    the day it started. That one may be without a comparison, because the first load came first
+ * @returns {{ clean: boolean, days: number, differ: string[], none: string[], today: boolean }} days: how many had a clean one
+ */
+function sinceStart(runs, from, today) {
+  const of = (day, answer) => runs.some((r) => r.day === day && r.answer === answer);
+  const is = { clean: false, days: 0, differ: [], none: [], today: of(today, 'match') };
+  for (let day = from; day <= today; day = dayAfter(day)) {
+    if (of(day, 'differ')) is.differ.push(day);
+    else if (of(day, 'match')) is.days += 1;
+    else if (day !== from && day !== today) is.none.push(day);
+  }
+  return { ...is, clean: is.days > 0 && !is.differ.length && !is.none.length };
+}
+function forTheSwitch(is, from) {
+  if (is.clean) return `For the switch: CLEAN. Every whole comparison since ${from} said match, on ${is.days} day(s), and no day in between is without one.${is.today ? '' : ' There is none of today yet.'}`;
+  return `For the switch: NOT CLEAN since ${from}.${is.differ.length ? ` A comparison said differ on ${is.differ.join(', ')}.` : ''}${is.none.length ? ` No whole comparison that was finished on ${is.none.join(', ')}.` : ''}${is.differ.length || is.none.length ? '' : ' No whole comparison was finished yet: copy.js compare.'} ANSWERS.md, 20`;
+}
+
 const lineOf = (r) => [`${r.day} ${r.time}`, r.answer, r.rows && `${r.rows[0]} rows on the old side, ${r.rows[1]} on the new`, r.differences !== undefined && `${r.differences} difference(s)`,
   r.accepted ? `${r.accepted} accepted` : null, r.seconds !== undefined && `${r.seconds} s`, r.reason].filter(Boolean).join('; ');
+
+const dayOf = async (fresh, at) => (await fresh.query("select to_char($1::timestamptz at time zone 'Asia/Kolkata', 'YYYY-MM-DD') as day", [at])).rows[0].day;
 
 async function history(fresh, out) {
   const runs = await beginning(fresh, WORD);
@@ -43,7 +70,12 @@ async function history(fresh, out) {
   for (const r of runs) days.set(r.day, [...(days.get(r.day) || []), r]);
   const { rows: [{ today }] } = await fresh.query("select to_char(clock_timestamp() at time zone 'Asia/Kolkata', 'YYYY-MM-DD') as today");
   out(`Clean days in a row until now: ${streakOf(days, today)}. A clean day has a comparison without a difference and none with one; a day without a run ends the row. Days in India.`);
+  // A copy that was started before this was noted: from the first comparison there is.
+  const { copy_started: began } = await noted(fresh);
+  const since = runs.filter((r) => !began || r.at >= began.at);
+  const from = began ? await dayOf(fresh, began.at) : runs[0].day;
+  out(forTheSwitch(sinceStart(since, from, today), began ? `the copy started (${from})` : `the first comparison (${from})`));
   return 0;
 }
 
-module.exports = { begin, finish, history, streakOf, clock };
+module.exports = { begin, finish, history, streakOf, sinceStart, forTheSwitch, clock };

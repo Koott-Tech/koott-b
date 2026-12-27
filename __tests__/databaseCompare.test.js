@@ -276,6 +276,24 @@ describe('clean days in a row', () => {
   it('over the end of a month', () => expect(streakOf(new Map([['2027-02-28', [{ answer: M }]], ['2027-03-01', [{ answer: M }]]]), '2027-03-01')).toBe(2));
 });
 
+describe('clean for the switch: since the copy started, however few days', () => {
+  const { sinceStart, forTheSwitch } = require('../scripts/database-copy/history');
+  const says = (runs, today, from = '2026-12-28') => forTheSwitch(sinceStart(runs.map(([d, answer]) => ({ day: `2026-12-${d}`, answer })), from, `2026-12-${today}`), 'the copy started');
+  const M = 'match';
+  it.each([
+    ['every day, the day of the start too', [[28, M], [29, M], [30, M]], 30, /: CLEAN\..* on 3 day\(s\), .*without one\.$/],
+    ['none on the day of the start', [[29, M], [30, M]], 30, /: CLEAN\..* on 2 day\(s\)/],
+    ['one day only', [[28, M]], 28, /: CLEAN\..* on 1 day\(s\)/],
+    ['none of today yet', [[28, M], [29, M]], 30, /: CLEAN\..* on 2 day\(s\).*none of today yet/],
+    ['differ, put right the same day', [[28, M], [29, 'differ'], [29, M], [30, M]], 30, /NOT CLEAN.*differ on 2026-12-29\. ANSWERS/],
+    ['differ on the day of the start', [[28, 'differ'], [29, M]], 29, /NOT CLEAN.*differ on 2026-12-28/],
+    ['a day without one', [[28, M], [30, M]], 30, /NOT CLEAN.*finished on 2026-12-29\. ANSWERS/],
+    ['a day on which it could not compare', [[28, M], [29, 'could not compare'], [30, M]], 30, /NOT CLEAN.*finished on 2026-12-29/],
+    ['could not compare, made good the same day', [[28, M], [29, 'could not compare'], [29, M]], 29, /: CLEAN\..* on 2 day/],
+    ['none at all', [], 28, /NOT CLEAN.*No whole comparison was finished yet/],
+  ])('%s', (_, runs, today, want) => { expect(says(runs, today)).toMatch(want); });
+});
+
 describe('the health line', () => {
   const { health, limitsOf } = require('../scripts/database-copy/health');
   const s = (state, more) => ({ state, held: 0, keep: 4 * 1024 ** 3, loading: [], ...more });
