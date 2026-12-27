@@ -35,8 +35,13 @@ const NIGHT = 12 * 60 * MINUTE;
 
 const by = { form: /^[A-Za-z]{2,4}$/, show: 'AB' };
 /** Who decides, as guide 3.02 says: a role, never a name. */
-const decided = (what, standIn = true) => ({ form: standIn ? /^(ceo-and-founder|stand-in)$/ : /^ceo-and-founder$/, show: 'ceo-and-founder', why: `the CEO and founder have said "${what}" aloud${standIn ? '. stand-in: only when they could not be reached for 15 minutes' : '. If both cannot be reached, nothing is opened, and nobody says it for them'}` });
+const decided = (what, standIn = true) => ({ form: standIn ? /^(ceo-and-founder|stand-in)$/ : /^ceo-and-founder$/, show: 'ceo-and-founder', why: `the CEO and founder have said "${what}" aloud${standIn ? '. stand-in: only when they could not be reached for 15 minutes' : '. If either of them cannot be reached, nothing is opened, and nobody says it for them'}` });
 const CLOSED_BY = { ...by, why: 'nobody may open a site whose guessable passwords still work' };
+/** Where a command of tonight is typed, and by whom. */
+const at = (c) => (c.isHosted ? 'as a one-off task at AWS (the clicks: guide, 1.06), by whoever runs tonight\'s commands' : 'on this Mac, by whoever runs tonight\'s commands');
+const TO_ZERO = 'at AWS the jobs and the API of the new system to 0 tasks';
+/** Each program asks for the doors every 2 seconds (utils/switchDoors.js), so a refusal right after the opening ends by itself. */
+const A_MOMENT = 'For some seconds a booking may still be refused; that is normal. Try again after 10 seconds.';
 const address = { form: /^https?:\/\/[^\s/]+\/?$/, show: '<address of the old API, https://…>' };
 const tasks = { form: /^[1-9]\d?$/, show: '<how many API tasks run>' };
 /** On the way back the new system may be the thing that is broken, so none of its programs is a number too. */
@@ -45,16 +50,16 @@ const NEW_NUMBER = 'If AWS shows another number of API tasks by now, type this a
 
 // ── What several steps share ─────────────────────────────────────────────────────────────────
 /** Asks a program again until it ends with 0. `again(code, text)`: may waiting help? */
-async function until(c, ms, ask, again, what) {
+async function until(c, ms, ask, again, what, note = '') {
   const began = c.now();
   let said = 0;
   for (const end = began + ms; ;) {
     const r = await ask();
     if (r.code === 0 || !again(r.code, r.text)) { c.show(r); return r; }
-    if (c.now() > end) { c.show(r); c.out(`Waited ${Math.round(ms / MINUTE)} minute(s) for ${what}.`); return r; }
+    if (c.now() > end) { c.show(r); c.out(`Waited ${minutes(ms)} for ${what}.`); return r; }
     // So that nobody takes a wait for a standstill, and stops it.
     const s = Math.round((c.now() - began) / 1000);
-    if (!said || s >= said + 10) { said = s || 1; c.out(`  Waiting for ${what}: ${s} s, at most ${Math.round(ms / 1000)} s. This is as it should be. Leave it running.`); }
+    if (!said || s >= said + 10) { said = s || 1; c.out(`  Waiting for ${what}: ${s} s, at most ${Math.round(ms / 1000)} s. ${note || 'This is as it should be.'} Leave it running.`); }
     await c.sleep(c.times.again);
   }
 }
@@ -68,7 +73,7 @@ async function siteShows(c, back) {
   c.out(`${r.code === 1 ? 'The site lacks what stands above, so nobody could book there.' : 'Nobody knows what the site shows. That is not good enough to open it.'} Nothing was opened.`);
   c.out(r.code === 1 ? 'To repair: is the content loaded (the step content), and is a therapist marked as shown (node scripts/shown-therapists.js)? Then, at AWS as a one-off task: node scripts/release-task.js refresh. And type this again.'
     : 'To repair: do the web addresses lead to the new site by now, and are the API and the site healthy? A moved address can take some minutes. Then type this again.');
-  c.out(`When it cannot be put right tonight, back to the old system: night.js ${back}`);
+  c.out(`When it cannot be put right tonight, back to the old system: ${back === 'go-back' ? `first ${TO_ZERO}, then ` : ''}night.js ${back}`);
   return r.code === 1 ? NOT : UNKNOWN;
 }
 /**
@@ -94,7 +99,7 @@ const quiet = (c, n, what, more = null) => until(c, c.times.quiet, async () => {
   // A booking whose links and messages wait is finished by a job, while the jobs door is open.
   if (r.code === 0 && more?.(JSON.parse(r.lines.at(-1)))) return { ...r, code: 1, only: true };
   return r;
-}, (code) => code === 1, what);
+}, (code) => code === 1, what, n === 0 ? 'A program that was stopped counts for up to 2 minutes more. If AWS still shows a task of the jobs or the API, set it to 0 now.' : '');
 /** 0 only for ARRIVED, and that needs somebody who carries the changes: Postgres here, the sender's service between hosted databases. */
 async function arrived(c) {
   const r = await until(c, c.times.arrive, () => c.ask('back', ['status']), (code, text) => code === 1 && /^(BEHIND|NOT CONNECTED)/m.test(text) && !/NO SENDER RUNS/.test(text), 'the return feed');
@@ -348,7 +353,14 @@ async function show(c, block) {
 }
 
 async function closedByHand(c) {
-  const r = await c.call('oldSide', ['look']);
+  const r = await c.ask('oldSide', ['look']);
+  // Before anybody has pasted its lines, what is missing is no news and no alarm.
+  const before = r.code === 1 && !c.facts.rows.slice(c.facts.rows.findLastIndex((x) => x.step === 'back-pause') + 1).some((x) => x.step === c.step && x.said?.toPaste);
+  if (before) {
+    c.out('Not closed yet, as expected. Paste this.');
+    r.lines.filter((l) => l.startsWith('WILL STAND IN THE WAY')).forEach((l) => c.out(l));
+    await c.remember({ toPaste: true });
+  } else c.show(r);
   if (r.code === 1) await show(c, 'close');
   return answer(r);
 }
@@ -372,6 +384,8 @@ async function openedByHand(c) {
  * nobody may: once both databases are closed an open one cannot be settled any more, and the step counts would stop there.
  */
 async function openPayments(c, argv) {
+  const wait = argv.includes('--wait') ? parseInt(argv[argv.indexOf('--wait') + 1], 10) : 0;
+  if (wait) c.out(`This waits for payments that somebody is making right now. It ends as soon as none is under way, at the latest after ${wait} minute(s). Until then this screen may stand still.`);
   const r = await c.call('payments', ['open', ...argv]);
   if (r.code !== 1) return answer(r);
   if (argv.includes('--old')) { c.out('Payments are still open. Nobody can settle them once the old database is closed. So settle each in the old system now, by what Razorpay says, or wait: the old system closes its own after 10 minutes. Then type this again.'); return NOT; }
@@ -427,7 +441,7 @@ async function paymentList(c, argv) {
   const r = await c.call('payments', ['check', ...argv]);
   if (r.code !== 1) return answer(r);
   if (c.words['staff-has-the-list']) { c.out(`The list is with staff (${c.words['staff-has-the-list']}). Run it once more tomorrow: this step may be repeated.`); return DONE; }
-  c.out('Staff finish each payment above by its number. When somebody has taken the list, with their initials for AB: --staff-has-the-list=AB');
+  c.out('Staff finish each payment above by its number. Tonight somebody has to take the list. When somebody has taken the list, with their initials for AB: --staff-has-the-list=AB');
   return NOT;
 }
 const beganAt = (rows, step) => rows.find((r) => r.step === step)?.began_at;
@@ -500,7 +514,10 @@ const THERE = [
       const place = `--keep=${c.words.keep}`;
       await c.remember({ keep: c.words.keep });
       // New files must still arrive at Supabase while its tables are closed (STORAGE_MODE=both).
-      const r = await c.call('oldSide', ['lines', '--files-go-on', place]);
+      const r = await c.ask('oldSide', ['lines', '--files-go-on', place]);
+      // What it says for a night without these steps would be done too early here, or stands under NEXT.
+      const i = r.lines.findIndex((l) => l.startsWith('To close, paste everything below'));
+      c.show({ ...r, lines: r.lines.flatMap((l, n) => [...(n === i ? ['Do not paste this now; the step close-old asks for it.'] : []), l.replace(/ Before you close: .*$/, '')]) });
       if (r.code !== 1 || !/there is a file already/.test(r.text)) return answer(r);
       // Cut off before, or a second try of the same night: good as long as the rights are still the ones in it.
       return answer(await c.call('oldSide', ['same', place]));
@@ -508,7 +525,8 @@ const THERE = [
   },
   {
     name: 'payments', what: 'Wait for payments somebody is making right now, 15 minutes at most',
-    hand: ['Wix: online booking off for every service, plans off sale. Write the last order down, and see that it arrived in the old system.'],
+    hand: (c) => [...(keepOf(c) ? [`Print the block that opens the old side again, and keep it in Supabase's SQL window as a snippet of its own: ${require('../database-copy/oldSide').command('show open', { keep: keepOf(c), production: c.production })}`] : []),
+      'Wix: online booking off for every service, plans off sale. Write the last order down, and see that it arrived in the old system.'],
     may: { wait: { form: /^\d{1,2}m$/ } },
     run: (c) => openPayments(c, ['--old', '--wait', c.words.wait || '15m']),
   },
@@ -558,7 +576,8 @@ const THERE = [
   { name: 'check', what: 'The structure of the new database, as the migrations make it', hand: [], run: (c) => structure(c) },
   {
     name: 'files', what: 'The last files are copied and compared',
-    hand: (c) => ['Count the files at Supabase; that is <n>. Then copy them (at AWS a one-off task, with STORAGE_MODE=both for this task alone), and take the name of the report from its last line:',
+    hand: (c) => ['Supabase\'s page, the old project, SQL editor, by whoever is signed in there: select bucket_id, count(*) from storage.objects group by bucket_id order by bucket_id;   The sum is <n> (guide, 2.15).',
+      `Then copy them, ${at(c)}, with STORAGE_MODE=both for this command alone. The name of the report stands in its last line:`,
       `  STORAGE_MODE=both node scripts/file-copy/run.js copy --from supabase --to s3 --expect total=<n> --reports ${c.isHosted ? 's3:file-copy-reports/switch' : '<folder>'}${c.production ? ' --allow-production --read-production-files <short name of the live project>' : ''}`],
     needs: { 'file-report': { form: /^\S+\.json$/, show: '<report it named, …/report-….json>', why: 'it must be clean, and begun after the old database was closed' } },
     run: fileReport,
@@ -570,7 +589,7 @@ const THERE = [
   },
   {
     name: 'content', what: 'The pages, posts and therapists of koott.in are loaded: is everything there?',
-    hand: (c) => ['Load them, each line as a one-off task at AWS, one after the other:',
+    hand: (c) => [`Load them (guide, 2.17). Each line ${at(c)}, one after the other:`,
       '  node scripts/setListingWebhook.js', `  node scripts/wix-backup/new-load.js report ${c.target}`, `  node scripts/wix-backup/new-load.js write --code <code of the report> ${c.target}`,
       '  Exit code 2 of the write is right: no API runs yet that could be told.'],
     may: { therapist: { form: /^[^=\s]+=\S+$/, many: true } },
@@ -618,7 +637,7 @@ const THERE = [
   {
     name: 'tables', what: 'Give the tables to the new system. After this a second try needs a freshly made database', yes: 'the-first-copy-ends-here',
     hand: ['Finance reads at Razorpay what is collected and not paid out yet, before fees; a second person looks along (guide, 2.19).',
-      'It cannot be found tonight: --razorpay-not-known in place of the two words. Never a guess.'],
+      'It cannot be found tonight: --razorpay-not-known in place of --razorpay-holds= and --by=. Never a guess.'],
     may: { 'razorpay-holds': { form: /^\d{1,9}(\.\d{1,2})?$/, show: '<rupees>' }, by, 'razorpay-not-known': {}, 'looked-at': LOOKED['looked-at'] },
     typed: ['razorpay-holds', 'by'],
     holds: (f) => Boolean(f.opening) && !f.gate.on.length,
@@ -633,8 +652,8 @@ const THERE = [
   },
   {
     name: 'programs', what: 'The new system runs, with both doors shut: is it healthy?', repeat: true,
-    hand: (c) => [`node scripts/closeKnownPasswords.js --apply${c.production ? ' --allow-production' : ''}   (at AWS a one-off task. No way back undoes it; the next step asks who did it)`,
-      'AWS: the service of the API back to its number of tasks. When they are healthy, the jobs too.'],
+    hand: (c) => [`node scripts/closeKnownPasswords.js --apply${c.production ? ' --allow-production' : ''}   This one ${at(c)} (guide, 2.22). No way back undoes it; the step open asks who did it.`,
+      'AWS\'s page, ECS, by whoever is signed in there: the service of the API back to its number of tasks. When they are healthy, the jobs too (guide, 2.24).'],
     needs: { programs: { ...tasks, why: 'another number means that one runs which does not know of the doors' } },
     async run(c) {
       const code = await healthy(c);
@@ -672,13 +691,14 @@ const THERE = [
       // Closed is only the setting of new sessions: whoever wrote there all the same is found here.
       const late = await waiting.notArrived({ old: c.old, fresh: c.fresh });
       if (late.unknown) { c.out(`CANNOT TELL whether something came late on the old side: ${late.unknown}.`); return UNKNOWN; }
-      if (late.rows.length) { c.out(`${late.rows.length} row(s) changed on the old side after the comparison and are not here: ${listed(late.rows)}. Nothing was opened. Only the old system has them, so back to it: night.js go-back. The builder looks tomorrow who wrote there.`); return NOT; }
+      if (late.rows.length) { c.out(`${late.rows.length} row(s) changed on the old side after the comparison and are not here: ${listed(late.rows)}. Nothing was opened. Only the old system has them, so back to it: first ${TO_ZERO}, then night.js go-back. The builder looks tomorrow who wrote there.`); return NOT; }
       const n = await c.call('payments', ['counts']);
       if (n.code) return answer(n);
       const r = await c.call('doors', ['bookings', 'open']);
       if (r.code) return answer(r);
       const began = beganAt(f.rows, 'close-old');
       c.out(`Nobody could book for ${minutes(c.now() - new Date(began))}, from the moment the step close-old began.`);
+      c.out(A_MOMENT);
       return DONE;
     },
   },
@@ -689,7 +709,7 @@ const THERE = [
   },
   {
     name: 'list', what: 'Every payment around the pause, asked of Razorpay', repeat: true,
-    hand: ['Wait until 10 minutes after the step jobs, so that the jobs have booked what they can. Book one real session meanwhile (guide, 2.32).'],
+    hand: ['It can be typed at once, and again later: what the jobs have not booked yet stands in it too. 10 minutes after the step jobs they have booked what they can, and the list is shorter.', 'Book one real session meanwhile (guide, 2.32).'],
     may: { 'staff-has-the-list': by },
     run: (c) => paymentList(c, ['--from', dayBefore(beganAt(c.facts.rows, 'payments'))]),
   },
@@ -706,6 +726,13 @@ const JOB_WORKED = 'AWS: the jobs to 0 tasks. What it did is in the new system a
 /** The API runs in the number that was said, knows of the shut doors and says that it is healthy; and no job has worked behind them. */
 async function healthy(c) {
   c.said.programs = c.words.programs;
+  const n = Number(c.words.programs);
+  // Each writes every 2 seconds, so more than n in the last 6 are more than n now. Twice: one may just have ended.
+  const heard = async () => (await c.fresh.query("select count(*)::int as n from public.switch_door_programs where turn is not null and seen_at > clock_timestamp() - interval '6 seconds'")).rows[0]?.n ?? n;
+  let now = await heard();
+  if (now > n) { await c.sleep(8000); now = await heard(); }
+  if (now > n) { c.out(`${now} API programs are at work at this moment, and you said ${n}. Look at AWS how many tasks of the API run, and type this again with that number.`); return NOT; }
+  if (now < n) c.out(`${now} API program(s) are heard of so far, and you said ${n}. One that is just starting is waited for, at most ${minutes(c.times.quiet)}. If AWS shows another number of tasks than ${n}, waiting does not help: type this again with that number.`);
   const q = await quiet(c, c.words.programs, 'every API program to say that it knows of the shut door');
   if (q.code) { if (q.code === 1) c.out(`${NEW_NUMBER}.`); return answer(q); }
   if (c.position.way === 'there' && c.facts.doors?.bookings === 'shut' && JSON.parse(q.lines.at(-1)).firstJobAt) { c.out(`A job HAS WORKED although its door is shut. ${JOB_WORKED}`); return NOT; }
@@ -972,7 +999,7 @@ const BACK = [
   },
   {
     name: 'back-open-old', what: 'The old side is open again, and the old program runs',
-    hand: ['Nothing of the new system runs at AWS but the site.', ...HOW_TO_OPEN, 'After that Render, the old service: "Resume".',
+    hand: ['Of the new system only the site still serves anybody at AWS: the API and the jobs stand at 0 tasks.', ...HOW_TO_OPEN, 'After that Render, the old service: "Resume".',
       'The first thing in the old system: staff shut out the therapists that the kept list names as switched off.'],
     may: { 'old-runs-seen-by': by, 'rights-seen-by': by, 'old-api': address },
     holds: (f) => f.oldWrites !== null,
@@ -982,12 +1009,13 @@ const BACK = [
       if (code) return code;
       await stageIs(c, 'gone_back');
       const runs = await mustAnswer(c);
-      if (!runs) c.out(`Nobody could book for ${minutes(c.now() - new Date(beganAt(c.position.rows, 'back-pause')))}. Now the web addresses and Razorpay's webhook (guide, 3.07), then Wix (3.08).`);
+      if (!runs) c.out(`It took ${minutes(c.now() - new Date(beganAt(c.position.rows, 'back-pause')))} from the step back-pause to here. NOT FINISHED YET FOR CLIENTS: they reach the old system only when what stands under NEXT is done.`);
       return runs;
     },
   },
   {
-    name: 'back-list', what: 'Every payment around this pause, asked of Razorpay and looked up in the old database', repeat: true, hand: [],
+    name: 'back-list', what: 'Every payment around this pause, asked of Razorpay and looked up in the old database', repeat: true,
+    hand: ['Route 53: the web addresses lead to the old site again (guide, 3.07).', 'Razorpay: the old webhook "Enabled", the new one "Disabled" (guide, 3.07).', 'Wix: online booking and plans on again (guide, 3.08). From here on clients can book.'],
     may: { 'staff-has-the-list': by },
     run: (c) => paymentList(c, ['--old', '--from', dayBefore(beganAt(c.position.rows, 'back-pause'))]),
   },
@@ -1070,6 +1098,7 @@ const AGAIN = [
       // The old side was open between the two systems. A booking it took then is in no other place.
       if (await oldRows(c)) { c.out('Or back to the old system, which has them: night.js back-pause'); return NOT; }
       for (const door of ['bookings', 'jobs']) { const r = await c.call('doors', [door, 'open']); if (r.code) return answer(r); }
+      c.out(A_MOMENT);
       return DONE;
     },
   },
@@ -1106,7 +1135,9 @@ const GO_BACK = {
     const known = Object.assign({}, ...f.rows.filter((r) => r.step === 'go-back').map((r) => r.said));
     const remember = async (what) => { Object.assign(known, what); await c.remember(what); };
     if (last(f.rows, 'prepare')) {
+      c.out(`This goes on only when no program of the new system runs: ${TO_ZERO}.`);
       const q = await quiet(c, 0, 'the last program of the new system to be gone');
+      if (q.code === 1) c.out(`THE CAUSE: a program of the new system still runs, or was stopped less than 2 minutes ago (the lines above). First ${TO_ZERO}. When AWS shows none any more, type this again.`);
       if (q.code) return answer(q);
     }
     if (f.notes.back_started || f.opening) await remember({ carried: true });
@@ -1202,9 +1233,10 @@ const STAY = {
     if (code) { c.out('Nothing was opened. Or go on with the return.'); return code; }
     if (!c.facts.gate.on.length) await stageIs(c, 'switched');
     for (const door of ['bookings', 'jobs']) { const r = await c.call('doors', [door, 'open']); if (r.code) return answer(r); }
+    c.out(A_MOMENT);
     if (c.facts.rows.some((r) => r.step === 'back-close')) c.out(`koott.in's texts were taken back. Load them again now: node scripts/wix-backup/new-load.js report ${c.target}, then write.`);
     return DONE;
   },
 };
 
-module.exports = { STEPS: [...THERE, ...BACK, ...AGAIN], ASIDE: [GO_BACK, STAY], closedByHand, openedByHand, oldProgram };
+module.exports = { STEPS: [...THERE, ...BACK, ...AGAIN], ASIDE: [GO_BACK, STAY], TO_ZERO, closedByHand, openedByHand, oldProgram };

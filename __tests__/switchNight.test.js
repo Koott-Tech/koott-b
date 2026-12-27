@@ -362,7 +362,7 @@ describe('the login code of the night', () => {
 test('who decides is asked by role where the way is chosen; no step offers a word that leaves a side out', () => {
   const at = [...STEPS, ...ASIDE].filter((s) => s.needs?.['decided-by']).map((s) => s.name);
   expect(at).toEqual(['open', 'back-end', 'again-open', 'go-back', 'stay']);
-  expect(step('open').needs['decided-by'].why).toMatch(/both cannot be reached, nothing is opened/);
+  expect(step('open').needs['decided-by'].why).toMatch(/either of them cannot be reached, nothing is opened/);
   expect(wordsOf(step('open'), ['--decided-by=stand-in', '--passwords-closed-by=AB', '--yes=open-for-everybody']).wrong).toMatch(/decided-by/);
   expect(['nightSteps.js', 'nightState.js'].map((x) => require('fs').readFileSync(require('path').join(__dirname, '../scripts/switch', x), 'utf8')).join()).not.toMatch(/old-side-gone|new-side-only|old-side-destroyed|never-going-back/);
 });
@@ -848,6 +848,55 @@ describe('a step goes by the answers of the programs it calls', () => {
         const d = context({ 'back status': status, 'back compare': [1, 'differ: 2 row(s)'] }, { facts: after(RETURN), step: 'back-close' });
         expect([await step('back-close').run(d), d.lines.join('\n')]).toEqual([1, expect.stringMatching(says)]);
       }
+    });
+    describe('what the reader of the night asked for', () => {
+      const facts = (names, said = {}) => { const f = after(names); Object.entries(said).forEach(([n, s]) => { f.rows.find((r) => r.step === n).said = s; }); return f; };
+      const LOCKS = ['TRIED as anon', 'ONLY ONE OF THE TWO LOCKS IS ON: call the builder'];
+      test('close-old before anything was pasted raises no alarm; after it the alarm stays', async () => {
+        const f = facts(THERE.slice(0, 5), { 'old-lines': { keep: '/place' } });
+        const { closedByHand } = require('../scripts/switch/nightSteps');
+        const c = context({ 'oldSide look': [1, LOCKS.join('\n')] }, { facts: f, step: 'close-old', show: (r) => c.lines.push(...r.lines) });
+        expect(await closedByHand(c)).toBe(1);
+        expect(c.lines.join('\n')).toMatch(/^Not closed yet, as expected\. Paste this\./);
+        expect(c.lines.join('\n')).not.toMatch(/ONLY ONE/);
+        expect(c.remembered).toEqual({ toPaste: true });
+        f.rows.push({ id: 90, step: 'close-old', began_at: T(50), ended_at: T(51), code: 1, said: { ...c.remembered } });
+        c.lines.length = 0;
+        await closedByHand(c);
+        expect(c.lines.join('\n')).toMatch(/ONLY ONE OF THE TWO LOCKS/);
+      });
+      test('old-lines: the closing block is not for now, and the opening one stands under the next step', async () => {
+        const shown = [];
+        const c = context({ 'oldSide lines --files-go-on --keep=/p': [0, 'Saved: x. 3 rights in 1 tables. Before you close: show open\nTo close, paste everything below this line, all of it\nrevoke x;'] }, { words: { keep: '/p' }, remember: async () => {}, show: (r) => shown.push(...r.lines) });
+        expect(await step('old-lines').run(c)).toBe(0);
+        expect(shown).toEqual(['Saved: x. 3 rights in 1 tables.', 'Do not paste this now; the step close-old asks for it.', 'To close, paste everything below this line, all of it', 'revoke x;']);
+        expect(step('payments').hand({ facts: facts(THERE.slice(0, 4), { 'old-lines': { keep: '/p' } }) })[0]).toMatch(/snippet of its own.*show open --keep=\/p/);
+      });
+      test('more programs at work than said: refused at once; fewer are waited for', async () => {
+        const go = async (n) => { const c = context({ 'doors status --programs=1': [1, 'x'] }, { words: { programs: '1' }, fresh: { query: jest.fn(async () => ({ rows: [{ n }] })) } }); return [await step('programs').run(c), c.called.length, c.lines.join('\n')]; };
+        expect(await go(2)).toEqual([1, 0, expect.stringMatching(/^2 API programs are at work at this moment, and you said 1/)]);
+        expect(await go(0)).toEqual([1, 1, expect.stringMatching(/0 API program\(s\) are heard of so far/)]);
+      });
+      test('go-back after the programs ran: the 0 tasks stand in the line, before the wait and in the failure', async () => {
+        const f = after(THERE.slice(0, THERE.indexOf('programs') + 1));
+        const say = (x) => { const lines = []; const c = { facts: x, position: positionOf(x, STEPS), old: {}, out: (l) => lines.push(l) }; showPosition(c, { short: true }); return lines.join('\n'); };
+        expect(say(f)).toMatch(/cannot be put right: first at AWS the jobs and the API of the new system to 0 tasks\. Then: .*go-back/);
+        expect(say(after(THERE.slice(0, 9)))).toMatch(/cannot be put right: node .*go-back/);
+        const c = context({ 'doors status --programs=0': [1, '1 heard of'] }, { step: 'go-back', facts: f });
+        await step('go-back').run(c);
+        expect([c.lines[0], c.lines.at(-1)]).toEqual([expect.stringMatching(/0 tasks/), expect.stringMatching(/^THE CAUSE: .*0 tasks/)]);
+      });
+      test.each([['files', /SQL editor, by whoever.*2\.15.*one-off task at AWS \(the clicks: guide, 1\.06\)/s], ['content', /2\.17.*one-off task at AWS/s], ['programs', /one-off task at AWS.*2\.22.*ECS, by whoever.*2\.24/s]])('%s: where each line is typed, and by whom', (name, says) => {
+        expect(step(name).hand({ isHosted: true, target: '', facts: { rows: [] } }).join('\n')).toMatch(says);
+        expect(step(name).hand({ target: '', facts: { rows: [] } }).join('\n')).toMatch(name === 'programs' ? /on this Mac/ : /on this Mac, by whoever/);
+      });
+      test('back-list asks first for the three things that lead clients to the old system', () => { expect(step('back-list').hand.join()).toMatch(/Route 53.*Razorpay.*Wix/); });
+      test('a step without an end: cut off, or still running when the lock is held', () => {
+        const f = after(THERE.slice(0, 5));
+        f.rows.push({ id: 80, step: 'close-old', began_at: T(9), ended_at: null, code: null, said: {} });
+        const look = (running) => { const lines = []; showPosition({ facts: f, position: positionOf(f, STEPS), old: {}, running, out: (l) => lines.push(l) }); return lines.find((l) => /close-old {2}/.test(l)); };
+        expect([look(true), look(false)]).toEqual([expect.stringMatching(/STILL RUNNING/), expect.stringMatching(/CUT OFF, type it again/)]);
+      });
     });
     test('go-back takes nothing away while a program of the new system still runs', async () => {
       const c = context({ 'doors status --programs=0': [1, '1 heard of'] }, { step: 'go-back' });

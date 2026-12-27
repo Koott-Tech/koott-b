@@ -354,7 +354,7 @@ async function hands(w, step) {
   if (step === 'close-old') {
     await w.oldApp.suspend();
     const first = await w.typed(['close-old']);
-    check(first.code === 1 && /NOT CLOSED: .*revoke .*SQL editor/s.test(first.text), 'close-old before the block was pasted: not passed, and it says what to paste', first.text);
+    check(first.code === 1 && /Not closed yet, as expected\. Paste this\..*revoke .*SQL editor/s.test(first.text) && !/ONLY ONE|call the builder/.test(first.text), 'close-old before the block was pasted: not passed, and it says what to paste', first.text);
     await w.shut();
   }
   if (['content', 'again-content'].includes(step)) await w.load();
@@ -457,6 +457,9 @@ async function round(w, n, { kill = null, more = null } = {}) {
   await through(w, ['open'], k);
   const pause = await lengths(w, 'close-old', 'open');
   if (!kill) check(pause.whole < 600, say(`nobody could book for ${pause.whole.toFixed(0)} s: ${pause.text}`));
+  const opened = Date.now();
+  await until('the first booking', () => w.newSystem.book().then(() => true), 20000);
+  check(Date.now() - opened < 10000, say(`a booking is refused for ${Math.round((Date.now() - opened) / 1000)} s after the opening, and then no more: by itself`));
   come = w.arriving(() => w.newSystem.book());
   await until('bookings on the new system', () => { if (come.got.taken > 2) return true; throw new Error([...new Set(come.got.failed)].join(' | ')); });
   await step(w, 'jobs', k);

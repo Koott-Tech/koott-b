@@ -520,7 +520,7 @@ async function end(ctx) {
   const left = [(old || ctx.way.onNewSide) && await ctx.way.state(ctx) && ctx.way.called, ...await slots.readNew(fresh).then((s) => [s.slot && 'the slot', s.publication && 'the publication'])].filter(Boolean);
   if (left.length) throw new Say(`NOT removed: ${left.join(', ')}`);
   out(`Removed, and looked at again: ${old && !ctx.stays ? 'the old side has nothing of the feed, and ' : ''}the new side has no slot and no publication of it, and refuses nothing for it any more.${!opened && await sides.hasKept(fresh) ? ' The kept values stay for back.js put-back, until the next mark.' : ''}`);
-  if (back) out('The site was opened here, so this database is kept as it is: copy.js start, resume and again refuse from now on. Next, when the old system is in use again: copy.js remove, before it takes its first booking. ANSWERS.md, 18');
+  if (back) out('The tables were given to the new system here, so this database is kept as it is: copy.js start, resume and again refuse from now on. Next, when the old system is in use again: copy.js remove, before it takes its first booking. ANSWERS.md, 18');
   if (returned && !back) out('This database did not open again since the way back that ended here, so that still stands: copy.js open asks for the old database, closed and untouched.');
   else if (marked && !back) out('The way back is given up: Koott stays with the new system. From now on nothing the site takes reaches the old one.');
   if (ctx.stays) { out(`One thing is left on the old side: ${ctx.stays}`); return 1; }

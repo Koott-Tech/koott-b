@@ -29,9 +29,12 @@ const { problems, connect, leave, safeError, hosted, Say } = require('../databas
 const { describeTarget } = require('../migrate');
 const { koottEnv } = require('../../config/env');
 const { MAKE, read, positionOf, openedToAll, wasOpened, openedByStep, last, begin, finish } = require('./nightState');
-const { STEPS, ASIDE } = require('./nightSteps');
+const { STEPS, ASIDE, TO_ZERO } = require('./nightSteps');
 
 const ME = 'node scripts/switch/night.js';
+/** People who type these steps do not know this word, so its first mention on each screen says what it is. */
+const SENDER = /(?<![-\w])((?:the|no) sender)\b(?!['’])/i;
+const WHAT_IT_IS = ' (a small program at Amazon that brings what the new system writes to the old database)';
 const LOCK = "hashtextextended('koott switch night', 0)";
 const TIMES = { again: 3000, quiet: 3 * 60e3, arrive: 10 * 60e3 };
 /** The programs with the checks. Loaded when they are needed: some read their settings while they load. */
@@ -82,8 +85,9 @@ function showNext(c, step) {
   if (hand.length) { out('By hand first:'); hand.forEach((l) => out(`  - ${l}`)); }
   Object.entries(needed(step, c.facts)).forEach(([n, w]) => out(`--${n}: ${w.why}.`));
   if (step.yes) out('It cannot simply be taken back. So it has a word of its own, and needs the yes of the person who decides.');
-  out('Then type:');
-  out(`  ${typed(step, c.production, c.facts)}`);
+  const line = typed(step, c.production, c.facts);
+  out(`Then type${/=AB\b/.test(line) ? ', with your own initials for AB' : ''}:`);
+  out(`  ${line}`);
 }
 
 function showPosition(c, { short = false } = {}) {
@@ -98,7 +102,7 @@ function showPosition(c, { short = false } = {}) {
       const lastTry = tried.at(-1);
       const state = done ? `done   ${india(row.ended_at)}  ${long(seconds)}${tried.length > 1 ? `, in ${tried.length} tries` : ''}`
         : stale ? 'AGAIN  it was done, and something before it or in the databases has changed since'
-          : lastTry ? `${lastTry.ended_at ? 'NOT DONE' : 'CUT OFF or still running'}, begun ${india(lastTry.began_at)}` : '-';
+          : lastTry ? `${lastTry.ended_at ? 'NOT DONE' : c.running === undefined ? 'CUT OFF or still running' : c.running && p.rows.findLast((r) => !r.ended_at) === lastTry ? 'STILL RUNNING' : 'CUT OFF, type it again'}, begun ${india(lastTry.began_at)}` : '-';
       out(`  ${step.name.padEnd(14)} ${state}`);
     }
   }
@@ -164,7 +168,7 @@ function otherWays(c) {
   if (c.old && p.way === 'back' && AFTER_END.includes(p.next?.name) && mayLook(f)) out(`Only when the old program does not start, and nothing was booked there: ${line(LOOK)}`);
   if (c.old && p.way === 'back' && p.next && !STAY.refuse(c)) out(`Not back after all: ${line(STAY)}`);
   if (p.way === 'there' && openedToAll(f)) out(`Something is wrong with the new system: ${line(PAUSE)}`);
-  else if (p.way === 'there' && p.rows.length) out(`Something is wrong and cannot be put right: ${line(GO_BACK)}`);
+  else if (p.way === 'there' && p.rows.length) out(`Something is wrong and cannot be put right: ${f.opening || p.rows.some((r) => r.step === 'programs') ? `first ${TO_ZERO}. Then: ` : ''}${line(GO_BACK)}`);
   if (p.way === 'again') out(`To the old system after all: ${line(newFeed(f) ? PAUSE : asReturn(c).next || PAUSE)}`);
 }
 
@@ -204,7 +208,12 @@ function mayRun(c, step) {
 /** `pieces`, `times`, `fetch`, `now`, `sleep`, `at`: for the proofs. `at(moment)` is told of every moment a kill could hit. */
 async function run({ argv, env, out: print, Client, pieces = {}, times = {}, fetch = globalThis.fetch, now = Date.now, sleep = (ms) => new Promise((r) => { setTimeout(r, ms); }), readReport, at = () => {} }) {
   const production = argv.includes('--allow-production');
-  const out = (line) => print(line);
+  let told = false;
+  const out = (line) => {
+    const first = !told && !line.startsWith('    ') && SENDER.test(line); // four spaces: the words of another program, or lines to paste
+    told ||= first;
+    print(first ? line.replace(SENDER, `$1${WHAT_IT_IS}`) : line);
+  };
   const rest = argv.filter((a) => a !== '--allow-production');
   const name = rest[0] || '';
   const step = [...STEPS, ...ASIDE].find((s) => s.name === name);
@@ -246,7 +255,13 @@ async function run({ argv, env, out: print, Client, pieces = {}, times = {}, fet
     c.fresh = await connect(env.DATABASE_URL, { Client });
     if (!(await require('../production-upgrade/command').isUpgraded(c.fresh))) throw new Say('DATABASE_URL is not the new database of the switch: it did not start as production\'s structure');
     const look = async () => { c.facts = await read(c); c.position = positionOf(c.facts, STEPS); };
-    if (!step) { await look(); showPosition(c); return c.old ? 0 : 2; }
+    if (!step) {
+      await look();
+      c.running = (await c.fresh.query(`select 1 from pg_locks where locktype = 'advisory' and granted and objsubid = 1 and database = (select oid from pg_database where datname = current_database())
+        and ((classid::bigint << 32) | objid::bigint) = ${LOCK}`)).rows.length > 0;
+      showPosition(c);
+      return c.old ? 0 : 2;
+    }
 
     // A task whose machine is gone gives the lock free within a minute.
     await c.fresh.query("select set_config('tcp_keepalives_idle', '20', false), set_config('tcp_keepalives_interval', '5', false), set_config('tcp_keepalives_count', '4', false)");
