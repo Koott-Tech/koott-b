@@ -73,6 +73,7 @@ const RUNS = {
   'scripts/switch/payments.js': [[['open', YES], DB], [['open', '--old', YES], OLD_DB], [['check', ...PAUSE, YES], DB]],
   'scripts/make-emails.js': [[['send', '--to-ourselves', YES], /^smtp\./]],
   'scripts/count-old-money.js': [[[YES], DB]],
+  'scripts/ask-database.js': [['staff-list', '0'.repeat(16), `T-001:${'0'.repeat(16)}`], ['reports-waiting'], ['tied-logins']].map((words) => [[...words, YES], DB]),
 };
 /** What a load must refuse although it runs with everything above: [what, settings, words]. */
 const LIVE = `postgresql://postgres.${REF}:pw@pooler.new.example:5432/postgres`;

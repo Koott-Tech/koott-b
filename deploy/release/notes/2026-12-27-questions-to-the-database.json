@@ -1,0 +1,10 @@
+{
+  "story": "Three questions to the database are commands now (2.1, 5.10, 5.11)",
+  "why": "At Amazon the database is reached only from inside. Whether everybody of the old staff list is there, which assessment reports wait and how many therapists are tied to another login needed a typed SQL question, or a Mac with the database's address. Now deploy/release/task.js staff-list, reports-waiting and tied-logins ask them. They only read, and show no name and no address.",
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "before": [],
+  "after": [
+    "Nothing to run with this release. The three words of task.js work from this release on: they need its image."
+  ]
+}

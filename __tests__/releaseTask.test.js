@@ -54,6 +54,8 @@ const PRODUCTION = [
   [['shown'], ['node', 'scripts/release-task.js', 'shown']],
   [['knows', 'payments.plan_id'], ['node', 'scripts/release-task.js', 'knows', 'payments.plan_id']],
   [['knows', 'redeem_coupon()'], ['node', 'scripts/release-task.js', 'knows', 'redeem_coupon()']],
+  [['reports-waiting'], ['node', 'scripts/ask-database.js', 'reports-waiting', '--allow-production']],
+  [['tied-logins'], ['node', 'scripts/ask-database.js', 'tied-logins', '--allow-production']],
 ].map(([words, command, must = null]) => [words, command, must]);
 
 describe('each word starts exactly its command, in the definition of the last release', () => {
@@ -108,6 +110,7 @@ describe('everything else is refused before AWS is asked', () => {
     [[]], [['dance']], [['copy']], [['copy', 'open']], [['copy', 'skip']], [['copy', 'repair', 'clients', '*']], [['copy', 'again']], [['copy', 'migrate']], [['copy', 'migrate', '--next', 'x']], [['refresh']], [['constructor']], [['copy', 'toString']], [['node', '-e', '1']],
     [['times', '--x']], [['copy', 'status', '; ls']], [['copy', 'start', '--yes']], [['copy', 'start', '--old-system-leads-again']], [['copy', 'compare', 'clients']], [['copy', 'remove', '--leave=']], [['copy', 'remove', '--leave=1;x']], [['copy', 'remove', '--leave=1', '--leave=2']], [['copy', 'remove', '--old-side-only']],
     [['knows']], [['knows', 'a b']], [['knows', '$(x)']], [['knows', 'payments.plan_id', 'x']], [['last', 'x']], [['last', '--next']], [['times', '--next']], [['opened', '--next']],
+    [['staff-list', 'x']], [['staff-list', '--next']], [['reports-waiting', '--empty']], [['tied-logins', 'admin']],
   ])('%j', async (words) => {
     for (const target of ['staging', 'production']) {
       const { w, go, inputs } = setUp(target);
@@ -123,7 +126,7 @@ describe('everything else is refused before AWS is asked', () => {
   it('production without its word, and --next there', async () => {
     const said = []; const call = () => { throw new Error('called'); };
     const plain = (argv) => run({ argv: [...argv, '--target', 'production'], call, say: (l) => said.push(l) });
-    for (const [words] of [...PRODUCTION, [['last']]]) expect(await plain(words)).toBe(8);
+    for (const [words] of [...PRODUCTION, [['staff-list']], [['last']]]) expect(await plain(words)).toBe(8);
     expect(said.every((l) => /needs --allow-production/.test(l))).toBe(true);
     for (const word of ['status', 'start', 'again', 'migrate']) expect(await plain(['copy', word, '--next', '--allow-production'])).toBe(8);
     expect(said.slice(-4).every((l) => /never for production/.test(l))).toBe(true);
@@ -234,7 +237,7 @@ it('on the beta without an old side copy status still runs and says why it will 
 });
 
 describe('the end', () => {
-  it.each([['times', 1, /DO NOT COPY YET/], ['copy status', 0, /All is well/], ['copy status', 1, /MUST LOOK/], ['copy status', 2, /COULD NOT LOOK/], ['copy status', 3, /On its way/], ['copy status', 4, /ACT NOW/], ['copy compare', 1, /THEY DIFFER/], ['copy compare', 2, /no answer/], ['opened', 1, /right answer on the beta/], ['shown', 2, /COULD NOT LOOK/], ['copy history', 137, /stopped or broke off/]])('%s ends with %s, in words', async (word, code, says) => {
+  it.each([['times', 1, /DO NOT COPY YET/], ['copy status', 0, /All is well/], ['copy status', 1, /MUST LOOK/], ['copy status', 2, /COULD NOT LOOK/], ['copy status', 3, /On its way/], ['copy status', 4, /ACT NOW/], ['copy compare', 1, /THEY DIFFER/], ['copy compare', 2, /no answer/], ['opened', 1, /right answer on the beta/], ['shown', 2, /COULD NOT LOOK/], ['reports-waiting', 1, /REPORTS WAIT.*Cannot find module/], ['tied-logins', 2, /nothing is known/], ['copy history', 137, /stopped or broke off/]])('%s ends with %s, in words', async (word, code, says) => {
     const { w, go } = setUp();
     w.oneOff = () => ({ code, out: 'x' });
     expect(await go(word.split(' '))).toBe(code);

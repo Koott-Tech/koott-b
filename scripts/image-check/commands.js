@@ -49,6 +49,7 @@ const COMMANDS = {
   'scripts/switch/old-side.js': 'switch night and a return: is the old database closed for writing, and the lines a person pastes to close it and to open it again (2.3)',
   'scripts/switch/payments.js': 'switch night and a return: payments still open, the two counts, and after the opening every payment of the pause (2.3)',
   'scripts/make-emails.js': 'before the switch: every kind of email with made-up people, on one page, or one of each to our own mailbox (guide, page 1.22)',
+  'scripts/ask-database.js': 'after the copy, and before the jobs start: is the old staff list there, which assessment reports wait, how many therapists are tied to another login (2.1, 5.10, 5.11)',
   'scripts/count-old-money.js': 'after the copy, and again on switch night: old amounts finance should look at (2.1)',
 };
 /** What those commands read. */
@@ -57,6 +58,7 @@ const PARTS = [
   ...['answers.js', 'command.js', 'facts.js', 'production.json', 'structure.js', 'upgrade.sql'].map((f) => `scripts/production-upgrade/${f}`),
   'scripts/production-upgrade/newColumns.js',
   ...['accepted.js', 'agreed.js', 'backFeed.js', 'backRules.js', 'backSend.js', 'backSides.js', 'backSlot.js', 'backWay.js', 'changes.js', 'clash.js', 'compare.js', 'fillIn.js', 'health.js', 'history.js', 'look.js', 'notes.js', 'oldSide.js', 'repair.js', 'report.js', 'settle.js', 'sides.js', 'start.js', 'state.js', 'stuck.js', 'waiting.js', 'way.js', 'words.js', 'writes.js'].map((f) => `scripts/database-copy/${f}`),
+  'scripts/known-passwords/tied-logins.sql', // of ask-database.js
   'scripts/emails/catalogue.js', // of make-emails.js
   'scripts/live-therapists/match.js',
   'data/live-therapists-2026-12-09.json',
@@ -91,7 +93,7 @@ const LEFT_OUT = {
   'asks a hosted test database one question, from a Mac, before the switch (2.3, 10.1)': ['scripts/database-copy/tryRights.js'],
   'fills the old side of the copy trial, made up, from a Mac (10.1)': ['address.js', 'look.js', 'old-side.js', 'rows.js'].map((f) => `scripts/copy-trial/${f}`),
   'proofs with containers and made-up rows': ['scripts/finance-check/'],
-  'SQL for the database\'s own window, read only': ['scripts/google-accounts-count.sql', 'scripts/known-passwords/'],
+  'SQL for the database\'s own window, read only': ['scripts/google-accounts-count.sql'],
   'fills the beta, in an image of its own (FILL_IMAGE)': FILL_IMAGE.filter((f) => f.startsWith('scripts/')),
   'made-up or first rows for a local or demo database': [
     'scripts/createMarketingUser.js', 'scripts/demo-therapist-data/', 'scripts/footer/exportFooterDefault.js', 'scripts/footer/__tests__/', 'scripts/insert_events.js', 'scripts/seed-initial-data.js',

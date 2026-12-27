@@ -97,6 +97,7 @@ it('only the save on the Receipts page writes to the table, and no migration or 
     'controllers/financeController.js',
     'deploy/local-aws/compare/schema.json', // its columns
     'deploy/local-aws/proveUpgrade.js', // two made-up people, rolled back: 0075 stops at one id twice
+    'scripts/ask-database.js', // reads (5.11)
     'scripts/check-staff-list-saved.js', // reads
     'scripts/finance-check/seed.js', // the made-up people
     'scripts/list-couple-rates.js', // reads the employee ids, prints no name (5.8)

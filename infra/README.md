@@ -179,6 +179,9 @@ The database can only be reached from inside. `node deploy/release/task.js <word
 | `copy remove`, also `--leave=<n>` or `--leave=all` | `Removed, and looked at again` | **the live database**: takes the three away | "How to undo it" |
 | `shown` | `The site shows therapists and posts.` Before the web addresses have moved it cannot look (2) | no | switch night |
 | `knows <table.column>`, `knows function:<name>` (or `knows 'name()'`, with the quotes) | `The database API knows …` | no | |
+| `staff-list` | `present` with the number of all people of the old staff list, 0 in the three lines below it. On the beta 1: its staff are made up. It needs koott-b with its whole git history on this Mac; the task gets employee ids and short digests, no name and no address | no | after `copy fill-in` |
+| `reports-waiting` | `0 with a due date.` Otherwise (1) each waiting report by its number, 100 at most: they go to staff once the jobs run | no | before the jobs start |
+| `tied-logins` | `Therapists tied to a login of another role: N`, any N | no | after `copy fill-in` |
 | `last` | how the last one goes on, or ended | no | after any of them |
 
 - In production each needs `--allow-production`, and `copy start`, `copy fill-in` and `copy remove` ask for a word that a person types in the Terminal. A script or a pipe cannot answer.

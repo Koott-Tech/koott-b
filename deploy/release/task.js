@@ -16,6 +16,10 @@
  *   shown                       does the site show therapists and posts? Only once the web addresses have moved. Reads only
  *   knows <table.column | table | function:name>   does the database API know it? Reads only. A function also as
  *                               'name()', in quotes: without them the Terminal stops at the brackets
+ *   staff-list                  is everybody of the old staff list in the new database? The list is read out of this repo's
+ *                               git history here; the task gets employee ids and short digests, no name, no address. Reads only
+ *   reports-waiting             which assessment reports go to staff once the jobs run? Reads only
+ *   tied-logins                 how many therapists are tied to a login of another role? Reads only
  *   last                        how the one that was started last from here goes on, or ended
  *
  *   * In production it says what will happen and asks a person for a word, in the Terminal. Nothing else can answer.
@@ -35,6 +39,7 @@
  * Exit code: the one of the command. Else 8: nothing ran. 9: it still runs, or how it ended is not known.
  * 130: stopped watching.
  */
+const path = require('path');
 const names = require('./names');
 const { mask, records } = require('./record');
 const { storedAt } = require('./settings');
@@ -49,6 +54,11 @@ const none = (words) => (words.length ? null : []);
 const COPY = { 0: 'It is done.', 1: 'It did not finish. The lines above say why.', 2: 'It refused: a setting is missing or wrong. Nothing was changed.' };
 const copy = (name, more) => ({ command: ['node', 'scripts/database-copy/copy.js', name], next: ['node', 'scripts/copy-trial/on-next.js', name], allow: true, form: none, limit: 10 * MINUTE, codes: COPY, ...more });
 const ask = (what, more) => ({ command: ['node', 'scripts/release-task.js', what], form: none, limit: 10 * MINUTE, ...more });
+/** One of the questions of ask-database.js. */
+const asking = (word, more) => ({ command: ['node', 'scripts/ask-database.js', word], allow: true, form: none, needs: ['DATABASE_URL'], limit: 10 * MINUTE, ...more });
+const NO_ANSWER = 'IT COULD NOT LOOK, so nothing is known.';
+/** An image without the command ends with 1 too. */
+const OLDER = 'If they say "Cannot find module", the last release is older than this command: release once more.';
 const TAKEN_AWAY = 'This takes the copy away: its list of tables, its mark and its login leave the old database, and what changes there no longer reaches the new one. Before the opening that means: new bookings no longer arrive there.';
 const BOTH = [OLD, 'DATABASE_URL'];
 const TO_START = [...BOTH, 'COPY_LOGIN_URL', 'FRESH_DATABASE_URL'];
@@ -56,7 +66,8 @@ const TO_START = [...BOTH, 'COPY_LOGIN_URL', 'FRESH_DATABASE_URL'];
 /**
  * `form`: the words after it → what the command gets, or null: refused. `allow`: it takes --allow-production.
  * `needs`: secrets without which it cannot work. `asks`: what a person in production reads and types; it is there for
- * all that changes something. `next`: the command with --next.
+ * all that changes something. `next`: the command with --next. `brings`: more words for the command, made on this Mac;
+ * they are not shown and not noted.
  */
 const LIST = {
   times: {
@@ -103,7 +114,29 @@ const LIST = {
     form: (words) => (words.length === 1 && /^(function:[a-z_][a-z0-9_]{0,62}|[a-z_][a-z0-9_]{0,62}(\.[a-z_][a-z0-9_]{0,62}|\(\))?)$/.test(words[0]) ? [words[0].replace(/^function:(.*)$/, '$1()')] : null), takes: "one name: table.column, table, function:name or 'name()'",
     good: '"The database API knows …"', codes: { 0: 'It knows it.', 1: 'It does not know it, or does not answer.' },
   }),
+  'staff-list': asking('staff-list', {
+    brings: oldStaffList, good: '"present" with the number of all people, and 0 in the three lines below it',
+    codes: { 0: 'Everybody of the old staff list is there.', 1: `SOMEBODY IS NOT THERE, or differs: the lines above, by employee id. Finance staff add or correct a person on the Receipts page. ${OLDER}`, 2: NO_ANSWER },
+    staging: { 1: 'On the beta that is expected: its staff are made up.' },
+  }),
+  'reports-waiting': asking('reports-waiting', {
+    good: '"0 with a due date."', codes: { 0: 'No report waits.', 1: `REPORTS WAIT, and go to staff once the jobs run. Are they tests? The lines above name each one. ${OLDER}`, 2: NO_ANSWER },
+  }),
+  'tied-logins': asking('tied-logins', {
+    good: '"Therapists tied to a login of another role: N", any N', codes: { 0: 'It was counted: the lines above.', 1: `It was not counted. ${OLDER}`, 2: NO_ANSWER },
+  }),
 };
+
+/** The old staff list as words without a readable name or address. An error of readList names the folder and a commit only. */
+function oldStaffList({ repo, say }) {
+  const { readList, KOOTT_B_FILE } = require('../../scripts/staff-list/oldList');
+  let list;
+  try { list = readList({ repo, file: KOOTT_B_FILE }); } catch (err) { return refuse(`The old staff list could not be read on this Mac: ${err.message}. It needs koott-b with its whole git history.`); }
+  say(`The old staff list, from git at ${list.commit.slice(0, 7)}: ${list.people.length} people. The task gets their employee ids and short digests, no name and no address.`);
+  return require('../../scripts/ask-database').wordsFor(list.people);
+}
+/** AWS takes 8192 characters for all that a task is told differently, brackets and quotes too. Some are left for how it writes them. */
+const MOST_TOLD = 8000;
 
 /** With these the start was refused, or never reached AWS. After every other error, and after silence, the task may run. */
 const REFUSALS = ['SignInEnded', 'NotInstalled', 'AccessDenied', 'AccessDeniedException', 'ClientException', 'InvalidParameterException', 'ClusterNotFoundException', 'UnsupportedFeatureException',
@@ -170,7 +203,7 @@ const called = ({ word, next }) => `${word}${next ? ' --next' : ''}`;
 const stoppedSays = ({ started, target }) => (started === 'no' ? 'Stopped. Nothing was started.'
   : `Stopped watching. ${started === 'maybe' ? 'Whether the task began is not known yet' : 'The task itself goes on'}. To see it: ${again(target)}`);
 
-function desk({ target, call, say, sleep, now, at }) {
+function desk({ target, call, say, sleep, now, at, repo }) {
   const n = names.aws(target);
   const store = aws.bucketStore(call, n.records);
   const book = records(store, { now });
@@ -285,6 +318,9 @@ function desk({ target, call, say, sleep, now, at }) {
   async function start({ word, words, next, command, question }) {
     const entry = LIST[word];
     if (next) say(INTO_NEXT);
+    const overrides = { containerOverrides: [{ name: n.containers.task, command: [...command, ...(entry.brings ? entry.brings({ repo, say }) : [])] }] };
+    const told = JSON.stringify(overrides).length;
+    if (told > MOST_TOLD) refuse(`What the task has to be told is ${told} characters long, and AWS takes about ${MOST_TOLD}.`);
     await nobodyElse();
     const { release, commit, d, c, older } = await ofLastRelease();
     say(`${called({ word, next })}, on ${target}, in the release ${release.id}: koott-b ${commit}.`);
@@ -319,7 +355,7 @@ function desk({ target, call, say, sleep, now, at }) {
       said = await call('ecs', 'run-task', {
         cluster: n.cluster, taskDefinition: d.taskDefinitionArn, count: 1, launchType: 'FARGATE', startedBy,
         networkConfiguration: { awsvpcConfiguration: { subnets: [subnet], securityGroups: [group], assignPublicIp } },
-        overrides: { containerOverrides: [{ name: c.name, command }] },
+        overrides,
       });
     } catch (err) {
       if (!REFUSALS.includes(err.code)) return unanswered(hidden(err.message));
@@ -356,12 +392,12 @@ function desk({ target, call, say, sleep, now, at }) {
 }
 
 /** → the exit code. Everything it touches can be given by the tests. `at`: for whoever stops it. */
-async function run({ argv, say, call, question = askPerson, sleep = (ms) => new Promise((r) => { setTimeout(r, ms); }), now = Date.now, at = {} }) {
+async function run({ argv, say, call, question = askPerson, sleep = (ms) => new Promise((r) => { setTimeout(r, ms); }), now = Date.now, at = {}, repo = path.join(__dirname, '..', '..') }) {
   at.started = 'no';
   try {
     const v = wordsOf(argv);
     at.target = v.target;
-    const d = desk({ target: v.target, call: call || aws.cli(names.aws(v.target).region), say, sleep, now, at });
+    const d = desk({ target: v.target, call: call || aws.cli(names.aws(v.target).region), say, sleep, now, at, repo });
     return await (v.word === 'last' ? d.last() : d.start({ ...v, question }));
   } catch (err) {
     if (err instanceof Refused) { say(`Refused: ${err.message}${argv[0] === 'last' ? '' : ' Nothing was started.'}`); return NOTHING_RAN; }
@@ -371,7 +407,7 @@ async function run({ argv, say, call, question = askPerson, sleep = (ms) => new 
   }
 }
 
-module.exports = { run, LIST, hidden, stoppedSays, askPerson };
+module.exports = { run, LIST, MOST_TOLD, hidden, stoppedSays, askPerson };
 
 if (require.main === module) {
   const at = { started: 'no' };

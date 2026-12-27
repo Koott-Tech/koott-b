@@ -28,6 +28,8 @@
 
 # The one-off tasks and the health check; no other script runs in a container.
 # What each is for: scripts/image-check/commands.js
+!scripts/ask-database.js
+!scripts/known-passwords/tied-logins.sql
 !scripts/bootstrap-database.js
 !scripts/migrate.js
 !scripts/list-missing-prices.js
