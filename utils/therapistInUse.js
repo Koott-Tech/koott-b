@@ -1,8 +1,8 @@
 /**
- * What clients still have with a therapist: asked before the therapist is deleted (story 5.3).
+ * What clients still have with a therapist, and what the therapist is still owed: asked before the therapist is deleted (story 5.3).
  *
- *   therapistInUse(id)   → { upcoming, clients, credits, payments }. Throws when anything cannot be read, so that nobody
- *                          takes an unread table for an empty one
+ *   therapistInUse(id)   → { upcoming, clients, credits, payments, owed, open }. Throws when anything cannot be read, so
+ *                          that nobody takes an unread table for an empty one
  *     upcoming   sessions and assessments booked from now on, the earliest first
  *     clients    how many clients have paid sessions left: a package with places that no session uses, or a
  *                session that was taken off the calendar with the money kept (on_hold). Not a package whose payment
@@ -12,6 +12,10 @@
  *     payments   how many orders may still become a booking: started, or paid and not booked yet, in the last 24
  *                hours. That is as far back as koott-b asks Razorpay for late payments (services/latePayments.js);
  *                what is paid later leads to no booking by itself, so an older order holds nobody up. Not a credit
+ *     owed       how many held sessions are not paid out to the therapist yet, as the payout pages count them
+ *                (services/payouts.js, notPaidOut)
+ *     open       how many sessions have begun or passed and nobody closed: the payout pages do not count them yet, and
+ *                after the deletion nobody would know whose they were
  */
 const { supabaseAdmin } = require('../config/supabase');
 const { fetchAll, fetchAllByIds } = require('./fetchAll');
@@ -109,9 +113,11 @@ async function therapistInUse(id) {
   const now = new Date();
   const upcoming = [...sessions.filter((s) => AHEAD.includes(s.status)), ...assessments]
     .filter((s) => s.scheduled_date && s.scheduled_time && sessionStart(s) >= now).sort((a, b) => sessionStart(a) - sessionStart(b));
+  const begun = (s) => s.scheduled_date && (s.scheduled_time ? sessionStart(s) < now : s.scheduled_date < todayIst());
+  const open = sessions.filter((s) => AHEAD.includes(s.status) && s.session_type !== 'free_assessment' && begun(s)).length;
   const clients = await clientsWithPlaces(id, sessions);
   sessions.filter((s) => s.status === 'on_hold').forEach((s) => clients.add(s.client_id));
-  return { upcoming, clients: clients.size, credits: (await clientsWithCredit(id)).size, payments: await paymentsUnderWay(id) };
+  return { upcoming, clients: clients.size, credits: (await clientsWithCredit(id)).size, payments: await paymentsUnderWay(id), owed: await require('../services/payouts').notPaidOut(id), open };
 }
 
 module.exports = { therapistInUse };

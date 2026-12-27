@@ -4,6 +4,7 @@
  *   listPending({ from, to, psychologistId, listOnly, includeDetails })
  *   listSettled({ from, to, psychologistId, listOnly, status })
  *   markPaid({ psychologistId, sessionIds, from, to, ... })
+ *   notPaidOut(psychologistId)   how many held sessions, of any day, the therapist is still owed for
  *
  * Due: work done in the period and not yet paid, that is a completed session or one the client
  * did not show up for. Not yet due: booked in the period and still to be held. A session is in
@@ -317,4 +318,16 @@ async function markPaid({ psychologistId, sessionIds = [], from = null, to = nul
   return { payout: data.payout, sessionCount: data.sessions, therapistTotal: Number(data.therapist_total), waiting };
 }
 
-module.exports = { listPending, listSettled, markPaid };
+/**
+ * Asked before a therapist is deleted. Owed: due with a share above ₹0, waiting for a rate, or at ₹0 only because no
+ * rate was found (shareMissingTasks.js). A share that really is ₹0 is not. Throws when anything cannot be read.
+ */
+async function notPaidOut(psychologistId) {
+  const sessions = await readSessions((q) => q.in('status', PAYABLE_STATUSES), { psychologistId });
+  const money = await loadSessionMoney(sessions);
+  const open = sessions.filter((s) => !isPaidCommission(money.history(s)));
+  const noShare = new Set((await require('./shareMissingTasks').missingOf(open)).map((s) => s.id));
+  return open.filter((s) => money.isWaiting(s) || money.line(s).therapist > 0 || noShare.has(s.id)).length;
+}
+
+module.exports = { listPending, listSettled, markPaid, notPaidOut };

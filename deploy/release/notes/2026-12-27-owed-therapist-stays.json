@@ -1,0 +1,7 @@
+{
+  "story": "A therapist who is still owed money is not deleted (5.8)",
+  "why": "A therapist whose sessions were held and not paid out could be deleted. Now that is a fifth reason why nothing is deleted, counted as the payout pages count, over all days: \"3 sessions are not paid out to the therapist yet\". A session whose payout waits because no rate is entered counts too, one whose share really is ₹0 does not. A sixth reason is a session that has begun or passed and that nobody closed: \"1 session has begun or passed and is not closed yet\". Offboarding on the People page works as before.",
+  "migrations": [],
+  "swap": "may run side by side",
+  "backIsSafe": true
+}

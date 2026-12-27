@@ -2691,13 +2691,15 @@ const deletePsychologist = async (req, res) => {
       console.error('❌ [ADMIN] Therapist not deleted, what clients have could not be read:', error?.code || error?.message);
       return fail(res, 500, 'It could not be checked whether clients still have sessions with this therapist, so nothing was deleted. Please try again.', 'THERAPIST_NOT_CHECKED');
     }
-    const { upcoming, clients, credits, payments } = inUse;
-    if (upcoming.length || clients || credits || payments) {
+    const { upcoming, clients, credits, payments, owed, open } = inUse;
+    if (upcoming.length || clients || credits || payments || owed || open) {
       const what = [
         upcoming.length && `${upcoming.length === 1 ? '1 session is' : `${upcoming.length} sessions are`} still ahead, the first on ${upcoming[0].scheduled_date} at ${String(upcoming[0].scheduled_time).slice(0, 5)}`,
         clients && (clients === 1 ? '1 client still has paid sessions left' : `${clients} clients still have paid sessions left`),
         credits && (credits === 1 ? '1 client has paid and not booked yet' : `${credits} clients have paid and not booked yet`),
         payments && (payments === 1 ? '1 payment of the last 24 hours is not finished' : `${payments} payments of the last 24 hours are not finished`),
+        owed && (owed === 1 ? '1 session is not paid out to the therapist yet' : `${owed} sessions are not paid out to the therapist yet`),
+        open && (open === 1 ? '1 session has begun or passed and is not closed yet' : `${open} sessions have begun or passed and are not closed yet`),
       ].filter(Boolean);
       return fail(res, 409, `This therapist can’t be deleted. Nothing was deleted: ${what.join('; ')}. You can offboard the therapist on the People page instead.`, 'THERAPIST_IN_USE');
     }
