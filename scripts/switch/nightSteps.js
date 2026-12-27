@@ -6,6 +6,7 @@
  *   hand         what somebody does by hand BEFORE typing it: lines, or a function of the context
  *   needs        words the command must have: { name: { form, show, why } }; `may`: those it may have
  *   yes          the step cannot simply be taken back: the word it needs behind --yes=
+ *   also         (facts): which of `may` it must have as things stand
  *   repeat       may be typed again when it is done
  *   withoutOld   it needs nothing of the old database, so it runs also when that cannot be reached
  *   holds        (facts, row, rows): do the databases still show that it is done?
@@ -35,6 +36,7 @@ const NIGHT = 12 * 60 * MINUTE;
 const by = { form: /^[A-Za-z]{2,4}$/, show: 'AB' };
 /** Who decides, as guide 3.02 says: a role, never a name. */
 const decided = (what, standIn = true) => ({ form: standIn ? /^(ceo-and-founder|stand-in)$/ : /^ceo-and-founder$/, show: 'ceo-and-founder', why: `the CEO and founder have said "${what}" aloud${standIn ? '. stand-in: only when they could not be reached for 15 minutes' : '. If both cannot be reached, nothing is opened, and nobody says it for them'}` });
+const CLOSED_BY = { ...by, why: 'nobody may open a site whose guessable passwords still work' };
 const address = { form: /^https?:\/\/[^\s/]+\/?$/, show: '<address of the old API, https://…>' };
 const tasks = { form: /^[1-9]\d?$/, show: '<how many API tasks run>' };
 /** On the way back the new system may be the thing that is broken, so none of its programs is a number too. */
@@ -434,7 +436,9 @@ const beganAt = (rows, step) => rows.find((r) => r.step === step)?.began_at;
 const THERE = [
   {
     name: 'prepare', what: 'Shut both doors of the new system, before its first program starts', repeat: true,
-    hand: ['Tonight\'s version is not released yet, or its tasks (API and jobs) stand at 0.'],
+    hand: (c) => ['Tonight\'s version is not released yet, or its tasks (API and jobs) stand at 0.',
+      // Nothing here can see that setting.
+      ...(c.isHosted ? [`AWS must not compare by itself tonight: "databaseCopy": false in infra/settings/${c.env.KOOTT_ENV}.json, and koott-${c.env.KOOTT_ENV}-watch deployed (infra/README.md). Else it does so at 03:30 in India. From then on no alarm watches the copy: look at copy.js status yourself. After a go-back: on again, and deployed.`] : [])],
     // A job that worked although its door is shut: again, because a program is running that should not.
     holds: (f) => f.doors?.bookings === 'shut' && f.doors.jobs === 'shut' && (Boolean(f.opening) || !f.doors.first_job_at),
     async run(c) {
@@ -647,11 +651,12 @@ const THERE = [
   {
     name: 'open', what: 'OPEN TO EVERYBODY. The simple way back ends here', yes: 'open-for-everybody',
     hand: ['The team has tested, without booking (guide, 2.26 and 2.27).', 'Razorpay: the new webhook "Enabled", the old one "Disabled".', 'The CEO and founder say "open", after the first table of guide 3.02.'],
-    needs: { 'decided-by': decided('open', false), 'passwords-closed-by': { ...by, why: 'nobody may open a site whose guessable passwords still work' } },
+    needs: { 'decided-by': decided('open', false), 'passwords-closed-by': CLOSED_BY },
     holds: (f) => f.doors?.bookings === 'open',
     async run(c) {
       const { facts: f } = c;
       // Cut off after the door was opened: people book by now, and their open payments must not hold anything up.
+      if (f.doors?.bookings === 'open' && !openedByStep(f) && !wasOpened(f)) { c.out(`Bookings were opened by hand, so nobody has asked what this step asks. First: node scripts/switch/doors.js bookings shut${c.production ? ' --allow-production' : ''}   Then type this again.`); return NOT; }
       if (f.doors?.bookings === 'open') { c.out('Bookings are open already.'); return DONE; }
       if (f.doors?.first_job_at) { c.out(`A job has worked before the opening (${f.doors.first_job}). ${JOB_WORKED}`); return NOT; }
       if (!f.rulesOn) { c.out('The five rules are not all on, so two people could get one place. Nothing was opened.'); return NOT; }
@@ -1045,7 +1050,8 @@ const AGAIN = [
     name: 'again-open', what: 'OPEN TO EVERYBODY, on the new system', yes: 'open-for-everybody',
     hand: ['Web addresses and Razorpay\'s webhook lead to the new system.', 'The CEO and founder say "open".'],
     needs: { 'decided-by': decided('open', false) },
-    may: LOOKED,
+    may: { ...LOOKED, 'passwords-closed-by': CLOSED_BY },
+    also: (f) => (last(f.rows, 'open') ? [] : ['passwords-closed-by']), // the step open has not asked for it here
     holds: (f) => f.doors?.bookings === 'open' && f.doors.jobs === 'open',
     async run(c) {
       if (c.facts.doors?.bookings === 'open') { c.out('Bookings are open already.'); return answer(await c.call('doors', ['jobs', 'open'])); } // cut off between the two

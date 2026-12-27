@@ -211,7 +211,20 @@ function linesOf(r) {
   return lines;
 }
 
-function lastLine(r, answer, open) {
+/**
+ * After back.js mark both sides stand still, and the step compare of switch night has said match. Then the content load
+ * writes on the new side, and a comparison (AWS makes one each night by itself) finds just that. keep: it says nothing against
+ * that match, so the note for open stays: only the load's tables differ, or it could not finish and names no other table.
+ * ofLoad: those tables, when they are all that differs.
+ */
+function newsOf(r, { marked, before, loaded }) {
+  const other = r.skipped.length > 0 || r.differences.some((d) => !loaded.includes(d.table));
+  const answer = answerOf(r);
+  if (!marked || other || answer === 'match') return { keep: false, ofLoad: null };
+  return { keep: Boolean(before?.equal), ofLoad: answer === 'differ' ? [...new Set(r.differences.map((d) => d.table))].sort() : null };
+}
+
+function lastLine(r, answer, open, ofLoad = null) {
   if (answer === 'could not compare') return `could not compare: ${r.reasons.join('; ')}`;
   const rows = r.tables.reduce((n, t) => n + t.rows[r.leads === 'new' ? 1 : 0], 0);
   if (answer === 'match') {
@@ -219,6 +232,7 @@ function lastLine(r, answer, open) {
     return `match: ${rows} rows in ${r.tables.length} table(s), every value${r.accepts.length ? `, but for ${r.accepts.length} accepted difference(s)` : ''}.${moved ? ' A count or total that is not the same was read while a change was on its way.' : ''}`;
   }
   if (open) return `differ. The site was opened on ${open.moment} (India), so what is only here, or not the same, can be its own bookings and payments. Do not repair. What came late on the old side: ANSWERS.md, 15.`;
+  if (ofLoad) return `differ, and only in the tables that the content load of switch night wrote: ${ofLoad.join(', ')}. That is as it should be while the load stands. Do not repair. The match before it stays, and this one counts neither for nor against a clean day.`;
   return 'differ. None of this is only a change on its way. For each row: copy.js repair <table> <id>, or copy.js accept. ANSWERS.md, 13.';
 }
 
@@ -232,7 +246,9 @@ async function compareCommand(ctx) {
   const began = fresh && await notes.clock(fresh);
   // Until this one is done there is none, for open; and the history says that it was interrupted.
   let run = null;
-  if (fresh && !table) { await notes.forget(fresh, 'compared'); run = await runs.begin(fresh, began); }
+  const was = fresh ? await notes.noted(fresh) : {};
+  const marked = Boolean(was.back_marked);
+  if (fresh && !table) { if (!(marked && was.compared?.equal)) await notes.forget(fresh, 'compared'); run = await runs.begin(fresh, began); }
   let r;
   try {
     const away = [!old && 'old', !fresh && 'new'].filter(Boolean);
@@ -245,13 +261,14 @@ async function compareCommand(ctx) {
   const answer = answerOf(r);
   const seconds = Math.round((performance.now() - since) / 100) / 10;
   linesOf(r).forEach((line) => out(line));
+  const { keep, ofLoad } = newsOf(r, { marked, before: was.compared, loaded: marked ? await notes.loaded(fresh, TABLES) : [] });
   if (run) {
     const rows = [0, 1].map((i) => r.tables.reduce((n, t) => n + t.rows[i], 0));
-    await runs.finish(fresh, run, { answer, seconds, ...(r.tables.length && { tables: r.tables.length, rows, differences: r.differences.length + r.skipped.length, accepted: r.accepts.length }), ...(answer === 'differ' && { named: namesOf(r) }), ...(r.reasons.length && { reason: r.reasons.join('; ') }) });
-    await notes.note(fresh, 'compared', { equal: answer === 'match', answer }, began);
+    await runs.finish(fresh, run, { answer, seconds, ...(r.tables.length && { tables: r.tables.length, rows, differences: r.differences.length + r.skipped.length, accepted: r.accepts.length }), ...(answer === 'differ' && { named: namesOf(r) }), ...(ofLoad && { ofLoad }), ...(r.reasons.length && { reason: r.reasons.join('; ') }) });
+    if (!keep) await notes.note(fresh, 'compared', { equal: answer === 'match', answer }, began);
   }
   out(`It took ${seconds} seconds.`);
-  out(lastLine(r, answer, fresh && await notes.opening(fresh)));
+  out(lastLine(r, answer, fresh && await notes.opening(fresh), ofLoad));
   return EXIT[answer];
 }
 
@@ -281,4 +298,4 @@ async function acceptCommand(ctx) {
 
 const historyCommand = ({ fresh, out }) => runs.history(fresh, out);
 
-module.exports = { lookAtBoth, answerOf, linesOf, namesOf, lastLine, sortOut, compareCommand, acceptCommand, historyCommand, EXIT, EMPTY };
+module.exports = { lookAtBoth, answerOf, linesOf, namesOf, newsOf, lastLine, sortOut, compareCommand, acceptCommand, historyCommand, EXIT, EMPTY };

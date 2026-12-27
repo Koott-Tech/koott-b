@@ -37,7 +37,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
-const { fork } = require('child_process');
+const { fork, spawn } = require('child_process');
 const { Pool } = require('pg');
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -658,6 +658,11 @@ const PARTS = {
       const lines = [];
       const door = await require('../../scripts/switch/doors').run({ argv: ['bookings', 'open'], env: w.nightEnv, out: (l) => lines.push(l) });
       check(door === 0, 'the bookings are opened by hand, before the step open', lines.join('\n'));
+      const says = await w.typed([]);
+      const doors = require('../../scripts/switch/doors');
+      await doors.run({ argv: ['bookings', 'shut'], env: w.nightEnv, out: () => {} });
+      check(/not by the step open.*doors\.js bookings shut/.test(says.text) && await nextIs(w, 'open'), '  the look says how to come back to the step open, and it is next then', says.text);
+      await doors.run({ argv: ['bookings', 'open'], env: w.nightEnv, out: () => {} });
       const back = await w.typed(['go-back', CEO, '--yes=back-to-the-old-system']);
       check(back.code === 1 && /night\.js back-pause/.test(back.text), '  go-back refuses and names back-pause', back.text);
       await until('the API to know', () => w.newSystem.book().then(() => true), 15000);
@@ -762,6 +767,7 @@ const PARTS = {
         await w.oldApp.resume();
         await through(w, THERE.slice(0, THERE.indexOf(to) + 1));
         const last = to === 'programs';
+        if (to === 'content') check((await w.copy(['compare'], w.nightEnv)).code === 1, 'a comparison after the load differs. The gates of the next night are green all the same');
         if (last) await w.newSystem.stop();
         const seen = [];
         let r;
@@ -914,6 +920,10 @@ const PARTS = {
       await no('  and content is refused', ['content'], 1, /Nothing leads forward/);
       await w.shut();
       await hands(w, 'content');
+      // AWS compares by itself at 03:30: after the load both sides differ, and only by that.
+      const byItself = await w.copy(['compare'], w.nightEnv);
+      check(byItself.code === 1 && /only in the tables that the content load of switch night wrote: event_pages, psychologists\./.test(byItself.text), 'a comparison after the content load differs only by the load, and says so', byItself.text);
+      check(await nextIs(w, 'content'), '  and the night goes on');
       await step(w, 'content');
       await step(w, 'rules');
       await no('feed is next, tables is refused', lineOf(w, 'tables'), 1, /First: feed/);
@@ -935,6 +945,15 @@ const PARTS = {
       await until('the feed', async () => { const r = await w.typed([]); return /NEXT: (tables|feed)\./.test(r.text) && (await w.fresh.query("select active from pg_replication_slots where slot_name = 'koott_back'")).rows[0]?.active; }, 60000, 1000);
       const stage = (await w.fresh.query('select stage from production_upgrade.switch_stage order by since desc limit 1')).rows[0].stage;
       check(stage === 'paused', '  and the stage says that the switch has not happened', stage);
+      // Another one is in the middle of its work from here until after the opening.
+      const slow = spawn(process.execPath, ['-r', path.join(ROOT, '__tests__/support/noDotenv.cjs'), path.join(ROOT, 'scripts/database-copy/copy.js'), 'compare'], { cwd: ROOT, env: w.nightEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+      proof.atEnd(() => slow.kill('SIGKILL'));
+      const ended = new Promise((r) => { slow.on('close', r); });
+      const isInside = async () => (await w.fresh.query("select 1 from production_upgrade.copy_notes where details->>'reason' = 'it was interrupted'")).rowCount;
+      check(!(await isInside()), 'no comparison was cut off before');
+      await until('the comparison to begin', isInside, 20000, 5);
+      slow.kill('SIGSTOP');
+      check(Boolean(await isInside()) && await nextIs(w, 'tables'), 'a comparison runs: the look goes on');
       await through(w, ['tables', 'programs']);
       await no('shown, a list is missing on the site', ['shown'], 1, /MISSING: played.*refresh.*go-back/s, { env: { SITE_SHOWS: '1' } });
       await no('  and open waits for it', lineOf(w, 'open'), 1, /First: shown/);
@@ -959,6 +978,9 @@ const PARTS = {
       for (const [t, id] of [['sessions', wrote.id], ['payments', wrote.payment], ['clients', wrote.client], ['users', wrote.user]]) await w.old.query(`delete from public.${t} where id = $1`, [id]);
       await w.old.query('commit');
       await step(w, 'open');
+      const inside = await isInside();
+      slow.kill('SIGCONT');
+      check(Boolean(inside) && [0, 1, 2].includes(await ended) && await nextIs(w, 'jobs'), '  copy.js open and the step open were done while it ran, and its end changes nothing');
       await no('go-back, after the opening', ['go-back', CEO, '--yes=back-to-the-old-system'], 1, /bookings were open to everybody.*back-pause/s);
       await no('open once more: done already', lineOf(w, 'open'), 0, /was done at .* still holds/);
       await through(w, ['jobs', 'back-pause']);

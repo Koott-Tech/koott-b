@@ -27,7 +27,7 @@ async function begin(fresh, at) {
 }
 const finish = (fresh, run, details) => note(fresh, run.what, details, run.at);
 
-const differed = async (fresh) => (await beginning(fresh, WORD)).filter((r) => r.answer === 'differ');
+const differed = async (fresh) => (await beginning(fresh, WORD)).filter((r) => r.answer === 'differ' && !r.ofLoad);
 
 const isClean = (runs) => runs.some((r) => r.answer === 'match') && !runs.some((r) => r.answer === 'differ');
 const dayBefore = (day) => new Date(Date.parse(`${day}T00:00:00Z`) - 86400000).toISOString().slice(0, 10);
@@ -60,15 +60,18 @@ function forTheSwitch(is, from) {
   return `For the switch: NOT CLEAN since ${from}.${is.differ.length ? ` A comparison said differ on ${is.differ.join(', ')}.` : ''}${is.none.length ? ` No whole comparison that was finished on ${is.none.join(', ')}.` : ''}${is.differ.length || is.none.length ? `\nThat stays so for this copy, also when the rows were repaired. First find out why: ANSWERS.md, 13 and 20. The way on is a new copy: copy.js again --yes\nIt empties the copied tables of the new side and copies everything again. When copy.js status ends with 0: copy.js fill-in   then copy.js compare   After that one clean day is enough.` : ' No whole comparison was finished yet: copy.js compare'}`;
 }
 
-const lineOf = (r) => [`${r.day} ${r.time}`, r.answer, r.rows && `${r.rows[0]} rows on the old side, ${r.rows[1]} on the new`, r.differences !== undefined && `${r.differences} difference(s)`,
+const lineOf = (r) => [`${r.day} ${r.time}`, r.answer, r.ofLoad && `only in the tables of the content load (${r.ofLoad.join(', ')})`, r.rows && `${r.rows[0]} rows on the old side, ${r.rows[1]} on the new`, r.differences !== undefined && `${r.differences} difference(s)`,
   r.accepted ? `${r.accepted} accepted` : null, r.seconds !== undefined && `${r.seconds} s`, r.reason].filter(Boolean).join('; ');
 
 const dayOf = async (fresh, at) => (await fresh.query("select to_char($1::timestamptz at time zone 'Asia/Kolkata', 'YYYY-MM-DD') as day", [at])).rows[0].day;
 
 async function history(fresh, out) {
-  const runs = await beginning(fresh, WORD);
-  if (!runs.length) { out('No whole comparison was made yet: copy.js compare'); return 0; }
-  runs.forEach((r) => out(lineOf(r)));
+  const all = await beginning(fresh, WORD);
+  if (!all.length) { out('No whole comparison was made yet: copy.js compare'); return 0; }
+  all.forEach((r) => out(lineOf(r)));
+  // Neither match nor differ: the switch itself had written there (report.js, newsOf).
+  const runs = all.map((r) => (r.ofLoad ? { ...r, answer: 'the content load' } : r));
+  if (all.some((r) => r.ofLoad)) out('One that differs only in the tables of the content load was made in the middle of a switch night. It counts neither for nor against its day, so that day needs another one.');
   const days = new Map();
   for (const r of runs) days.set(r.day, [...(days.get(r.day) || []), r]);
   const { rows: [{ today }] } = await fresh.query("select to_char(clock_timestamp() at time zone 'Asia/Kolkata', 'YYYY-MM-DD') as today");

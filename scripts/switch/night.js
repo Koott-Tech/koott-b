@@ -28,7 +28,7 @@ const path = require('path');
 const { problems, connect, leave, safeError, hosted, Say } = require('../database-copy/sides');
 const { describeTarget } = require('../migrate');
 const { koottEnv } = require('../../config/env');
-const { MAKE, read, positionOf, openedToAll, wasOpened, last, begin, finish } = require('./nightState');
+const { MAKE, read, positionOf, openedToAll, wasOpened, openedByStep, last, begin, finish } = require('./nightState');
 const { STEPS, ASIDE } = require('./nightSteps');
 
 const ME = 'node scripts/switch/night.js';
@@ -66,10 +66,12 @@ function wordsOf(step, argv) {
   }
   return { words };
 }
+/** The words it needs here: always, and as things stand (`also`). */
+const needed = (step, f) => ({ ...step.needs, ...Object.fromEntries(((f && step.also?.(f)) || []).map((n) => [n, step.may[n]])) });
 /** The whole line a person types. */
-function typed(step, production) {
+function typed(step, production, f = null) {
   const word = (name, w) => ` --${name}=${w.show}`;
-  return `${ME} ${step.name}${Object.entries(step.needs || {}).map(([n, w]) => word(n, w)).join('')}${(step.typed || []).map((n) => word(n, step.may[n])).join('')}${step.yes ? ` --yes=${step.yes}` : ''}${production ? ' --allow-production' : ''}`;
+  return `${ME} ${step.name}${Object.entries(needed(step, f)).map(([n, w]) => word(n, w)).join('')}${(step.typed || []).map((n) => word(n, step.may[n])).join('')}${step.yes ? ` --yes=${step.yes}` : ''}${production ? ' --allow-production' : ''}`;
 }
 
 function showNext(c, step) {
@@ -78,10 +80,10 @@ function showNext(c, step) {
   out('');
   out(`NEXT: ${step.name}. ${step.what}`);
   if (hand.length) { out('By hand first:'); hand.forEach((l) => out(`  - ${l}`)); }
-  Object.entries(step.needs || {}).forEach(([n, w]) => out(`--${n}: ${w.why}.`));
+  Object.entries(needed(step, c.facts)).forEach(([n, w]) => out(`--${n}: ${w.why}.`));
   if (step.yes) out('It cannot simply be taken back. So it has a word of its own, and needs the yes of the person who decides.');
   out('Then type:');
-  out(`  ${typed(step, c.production)}`);
+  out(`  ${typed(step, c.production, c.facts)}`);
 }
 
 function showPosition(c, { short = false } = {}) {
@@ -114,6 +116,10 @@ function showPosition(c, { short = false } = {}) {
     oldIsAway(c);
     if (openedToAll(f) && p.way !== 'back') out(`When something is wrong with the new system, this works without it: ${typed(PAUSE, c.production)}`);
     return;
+  }
+  if (p.way === 'there' && f.doors?.bookings === 'open' && p.rows.some((r) => r.step === 'prepare' && r.code === 0) && !wasOpened(f) && !openedByStep(f)) {
+    out('');
+    out(`Bookings are open, and not by the step open, so nobody has asked what that step asks. The way back to it: node scripts/switch/doors.js bookings shut${c.production ? ' --allow-production' : ''}   Then type this again.`);
   }
   if (p.stuck) { const back = openedToAll(f) ? PAUSE : GO_BACK; out(''); out(`STOP: ${p.stuck}.${back === GO_BACK ? ' Another try begins after:' : ' The way to the old system:'}`); showNext(c, back); return; }
   if (p.way === 'going back') { showNext(c, GO_BACK); return; }
@@ -254,7 +260,7 @@ async function run({ argv, env, out: print, Client, pieces = {}, times = {}, fet
     const no = mayRun(c, step);
     if (no?.already) { out(`${step.name} was done at ${india(no.already.ended_at)} (India), and still holds. Nothing was changed.`); showPosition(c, { short: true }); return 0; }
     if (no) { out(`Nothing was done: ${no.why}.`); showPosition(c, { short: true }); return no.code || 1; }
-    const lacks = [...Object.keys(step.needs || {}).filter((n) => !(n in words)), ...(step.yes && !words.yes ? ['yes'] : [])];
+    const lacks = [...Object.keys(needed(step, c.facts)).filter((n) => !(n in words)), ...(step.yes && !words.yes ? ['yes'] : [])];
     if (lacks.length) { out(`Nothing was done: ${lacks.map((n) => `--${n}=`).join(' and ')} is missing.`); showNext(c, step); return 1; }
 
     await c.fresh.query(MAKE);

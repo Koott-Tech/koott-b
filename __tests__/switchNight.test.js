@@ -262,6 +262,35 @@ describe('the second review', () => {
       expect(text).not.toMatch(/night\.js stay|doors\.js bookings open, then/);
     });
   });
+  describe('bookings were opened by hand before the step open', () => {
+    const opened = (names) => { const f = after(names); f.doors = { ...f.doors, bookings: 'open', bookings_since: T(41) }; return f; };
+    test('the look names the door as the way back to open, and that leads there', () => {
+      const f = opened(THERE.slice(0, THERE.indexOf('open')));
+      expect(seen(f)).toMatch(/not by the step open.*node scripts\/switch\/doors\.js bookings shut/s);
+      expect(next({ ...f, doors: { ...f.doors, bookings: 'shut' } })).toBe('open');
+      expect(seen(after(THERE))).not.toMatch(/not by the step open/);
+    });
+    test('open, refused before that, does not take the open door for its own work', async () => {
+      const f = cut(opened(THERE.slice(0, THERE.indexOf('open'))), 'open', { ended_at: T(40.5), code: 1 });
+      const lines = [];
+      expect(seen(f)).toMatch(/doors\.js bookings shut/);
+      expect(await step('open').run({ facts: f, out: (l) => lines.push(l) })).toBe(1);
+      expect(lines.join()).toMatch(/doors\.js bookings shut/);
+    });
+  });
+  test('again-open asks for the passwords where the step open never ended with 0, and names the word', () => {
+    const names = (there) => [...there, ...BACK.slice(0, 8), ...AGAIN.slice(0, 5)];
+    const never = after(names(THERE.slice(0, 19)));
+    expect(step('again-open').also(never)).toEqual(['passwords-closed-by']);
+    expect(step('again-open').also(after(names(THERE)))).toEqual([]);
+    expect(typed(step('again-open'), true, never)).toMatch(/--passwords-closed-by=AB.*--yes=open-for-everybody --allow-production$/);
+    expect(typed(step('again-open'), false, after(names(THERE)))).not.toMatch(/passwords/);
+    expect(wordsOf(step('again-open'), ['--passwords-closed-by=AB']).words).toEqual({ 'passwords-closed-by': 'AB' });
+  });
+  test('prepare names the comparison that AWS makes by itself, where it can', () => {
+    expect(step('prepare').hand({ isHosted: true, env: { KOOTT_ENV: 'production' } }).join()).toMatch(/"databaseCopy": false in infra\/settings\/production\.json.*koott-production-watch.*03:30/);
+    expect(step('prepare').hand({ env: {} }).join()).not.toMatch(/databaseCopy/);
+  });
   test('a way back that was begun and not finished blocks every other step', () => {
     const f = cut(after(THERE.slice(0, 5)), 'go-back', {});
     for (const n of ['close-old', 'gates', 'back-pause', 'again-look']) expect(why(f, n)).toMatch(/begun and is not finished. First: night\.js go-back/);

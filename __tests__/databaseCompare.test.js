@@ -304,6 +304,45 @@ test('a whole comparison that differs leaves the tables, ids and columns in its 
   expect(names.join()).not.toMatch(/secret|5000/);
 });
 
+describe('a comparison after the way back was marked, while the content load stands (AWS makes one by itself at 03:30)', () => {
+  const { newsOf } = require('../scripts/database-copy/report');
+  const d = (table) => ({ table, id: 'a', only: null, columns: ['x'], pair: [], pairs: {} });
+  const at = (r, more = {}) => newsOf({ differences: [], skipped: [], reasons: [], ...r }, { marked: true, before: { equal: true }, loaded: ['event_pages', 'psychologists'], ...more });
+  const RUNNING = { keep: true, ofLoad: null };
+  test('only the tables of the load: the match before it stays, and the tables are named', () => {
+    expect(at({ differences: [d('psychologists'), d('event_pages')] })).toEqual({ keep: true, ofLoad: ['event_pages', 'psychologists'] });
+  });
+  test.each([
+    ['one more table', { differences: [d('psychologists'), d('payments')] }, {}],
+    ['a skipped row', { differences: [d('psychologists')], skipped: [d('users')] }, {}],
+    ['no load stands', { differences: [d('psychologists')] }, { loaded: [] }],
+    ['nothing was marked: a quiet day', { differences: [d('psychologists')] }, { marked: false }],
+    ['could not compare, and one more table', { reasons: ['x'], differences: [d('payments')] }, {}],
+    ['match', {}, {}],
+  ])('%s: it is news', (_, r, more) => { expect(at(r, more)).toEqual({ keep: false, ofLoad: null }); });
+  test('one that could not finish says nothing against the match before it; without such a match it does', () => {
+    expect(at({ reasons: ['x'] })).toEqual(RUNNING);
+    for (const before of [undefined, { equal: false }]) expect(at({ reasons: ['x'] }, { before }).keep).toBe(false);
+    expect(at({ reasons: ['x'] }, { marked: false }).keep).toBe(false);
+  });
+  test('the last line says that nothing is to be repaired', () => {
+    const { lastLine, EMPTY } = require('../scripts/database-copy/report');
+    expect(lastLine(EMPTY, 'differ', null, ['psychologists'])).toMatch(/content load.*Do not repair/);
+    expect(lastLine(EMPTY, 'differ', null, null)).toMatch(/copy\.js repair/);
+  });
+  test('it counts for no night and against no day, and history says why', async () => {
+    const { history, differed } = require('../scripts/database-copy/history');
+    const lines = [];
+    const run = (day, details) => ({ what: `run ${day} ${details.answer}`, details, at: new Date(`${day}T05:00:00Z`), day, time: '10:30' });
+    const runs = [run('2026-12-28', { answer: 'match' }), run('2026-12-28', { answer: 'differ', ofLoad: ['psychologists'] })];
+    const query = async (sql) => ({ rowCount: 1, rows: /starts_with/.test(sql) ? runs : /from production_upgrade.copy_notes/.test(sql) ? [] : /as today/.test(sql) ? [{ today: '2026-12-28' }] : [{ yes: true }] });
+    await history({ query }, (l) => lines.push(l));
+    expect(lines[1]).toMatch(/differ; only in the tables of the content load \(psychologists\)/);
+    expect(lines.join('\n')).toMatch(/counts neither for nor against.*: CLEAN\. .* on 1 day/s);
+    expect(await differed({ query })).toEqual([]);
+  });
+});
+
 test('a copy whose start was not written down: history says that it counts from the first comparison', async () => {
   const { history } = require('../scripts/database-copy/history');
   const at = async (notes) => {
