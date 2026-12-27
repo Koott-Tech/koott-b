@@ -710,6 +710,64 @@ describe('a step goes by the answers of the programs it calls', () => {
       const d = context({}, { facts: { ...f, opening: { at: T(0) } } });
       expect([await step('prepare').run(d), d.called, d.fresh.query.mock.calls]).toEqual([1, [], []]);
     });
+    describe('the login of the sender', () => {
+      const mine = require('../scripts/database-copy/senderLogin');
+      const ends = { 'back end': [1, 'One thing is left'] };
+      beforeEach(() => {
+        spy(mine, 'wrongWith', []); spy(mine, 'holds', null);
+        spy(require('../scripts/database-copy/sides'), 'connect', {});
+        spy(require('../scripts/database-copy/sides'), 'leave');
+        spy(require('../scripts/database-copy/backSend'), 'ready');
+        spy(require('../scripts/database-copy/notes'), 'noted', { returned: {} });
+      });
+      const env = { SENDER_LOGIN_URL: 'postgresql://made-up' };
+      const f = after([...RETURN, 'back-close']);
+      const end = async (answers, slot, words = {}) => { spy(require('../scripts/database-copy/backSlot'), 'readNew', { slot, publication: 0 }); const c = context(answers, { facts: f, env, words: { 'old-api': 'http://x', ...words }, fetch: silent, step: 'back-end' }); return [await step('back-end').run(c), c.lines.join('\n')]; };
+      test('is asked before the feed begins: without it, with too much, or not set, nothing is started', async () => {
+        for (const name of ['feed', 'again-feed']) {
+          mine.wrongWith.mockResolvedValueOnce(['there is no login koott_sender']);
+          const c = context({}, { env });
+          expect([await step(name).run(c), c.called, c.lines.join()]).toEqual([1, [], expect.stringMatching(/there is no login.*senderLogin\.js/)]);
+          const d = context({}, { isHosted: true });
+          expect([await step(name).run(d), d.called]).toEqual([1, []]);
+          const e = context({}, { env });
+          expect([await step(name).run(e), e.called]).toEqual([0, expect.arrayContaining(['back start'])]);
+          expect(await step(name).run(context({}))).toBe(0); // on this Mac Postgres carries the changes
+        }
+      });
+      test('is looked up after the end: gone or shut out is good, still open is not', async () => {
+        expect(await end({}, null)).toEqual([0, expect.stringMatching(/is gone from the old side/)]);
+        mine.holds.mockResolvedValue({ login: false });
+        expect(await end(ends, null)).toEqual([0, expect.stringMatching(/can no longer sign in/)]); // back.js end said 1, and only that is left
+        mine.holds.mockResolvedValue({ login: true });
+        expect(await end(ends, null)).toEqual([1, expect.stringMatching(/MAY STILL SIGN IN.*--away --also-open/)]);
+        expect((await end(ends, null, { 'sender-login-seen-by': 'AB' }))[0]).toBe(0);
+      });
+      test('signed in while a way back runs it does not count as an open old side: that is asked with the new side', () => {
+        const { readFileSync } = require('fs');
+        for (const f of ['nightState', 'nightSteps']) {
+          const calls = readFileSync(require.resolve(`../scripts/switch/${f}`), 'utf8').match(/takesWrites\([^)]*\)/g);
+          expect(calls.length && calls.every((x) => /fresh\)$/.test(x))).toBe(true);
+        }
+      });
+      test('a refused end stays refused, also where no feed was ever marked', async () => {
+        spy(sides, 'notSame', lost);
+        spy(require('../scripts/database-copy/notes'), 'noted', {});
+        const refused = { 'back end': [1, 'no way back was marked here, and 2 row(s) are not the same'] };
+        expect(await end(refused, null)).toEqual([1, expect.stringMatching(/--leave-the-feed=AB/)]);
+        spy(require('../scripts/database-copy/notes'), 'noted', { returned: {} });
+        expect((await end(refused, { active: true }))[0]).toBe(1);
+      });
+      test('go-back asks for it again when it is typed again after the feed was ended', async () => {
+        mine.holds.mockResolvedValue({ login: true });
+        const g = after(THERE.slice(0, THERE.indexOf('counts')), { feed: null });
+        g.notes = {};
+        g.rows.push({ id: 80, step: 'go-back', began_at: T(60), ended_at: T(61), code: 1, said: { carried: true, ending: 'whole' } });
+        const c = context(doors, { facts: g, env, step: 'go-back' });
+        expect([await step('go-back').run(c), c.lines.join('\n')]).toEqual([1, expect.stringMatching(/MAY STILL SIGN IN/)]);
+        expect(c.called.filter((x) => /rules|resume/.test(x))).toEqual([]);
+      });
+    });
     test('hosted: the sender is a service, and no line tells anybody to start one', () => {
       const c = { isHosted: true, production: true, target: '', facts: {} };
       const lines = ['gates', 'feed', 'again-feed'].map((n) => step(n).hand(c).join('\n'));

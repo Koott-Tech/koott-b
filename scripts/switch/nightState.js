@@ -69,7 +69,7 @@ async function read({ old, fresh }) {
     stage: stage || null, doors: doors || null, feed: feed || null, notes: noted, opening: await notes.opening(fresh),
     rulesOn: (await rules.state(fresh)).every((r) => r.on), copy: await readNew(fresh), gate: await gate(fresh), loaded: await notes.loaded(fresh, TABLES),
     // null: closed. Without the old database nobody knows, and no step that needs it runs then.
-    oldWrites: old ? await takesWrites(old) : 'it could not be reached',
+    oldWrites: old ? await takesWrites(old, undefined, fresh) : 'it could not be reached',
   };
 }
 

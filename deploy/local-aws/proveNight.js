@@ -104,6 +104,7 @@ async function world({ size = SMALL } = {}) {
   const { old } = w;
   const backWord = secret();
   const appWord = secret();
+  const senderWord = secret();
   // The old program's own login. It may write every table, as the service key may.
   await old.query(`create role old_app login bypassrls password '${appWord}'`);
   await old.query('grant usage on schema public to old_app; grant all on all tables in schema public to old_app; grant usage on all sequences in schema public to old_app; grant pg_signal_backend, pg_create_subscription to postgres_like; grant set on parameter session_replication_role to postgres_like');
@@ -122,6 +123,7 @@ async function world({ size = SMALL } = {}) {
   const koott = processes({ settings, ports: guardPorts, dir: folder, guardLog, name: 'night' });
   const nightEnv = {
     ...settings, ...w.env, LOCAL_SERVICE_HOSTS: `${NAME}-old-link,${NAME}-new-link`, BACK_LOGIN_URL: `postgresql://koott_back:${backWord}@${NAME}-new-link:5432/koott`, FLOW_LOG: guardLog,
+    ...(PART === 'sender' && { SENDER_LOGIN_URL: w.env.OLD_DATABASE_URL.replace(/\/\/[^@]+@/, `//koott_sender:${senderWord}@`) }),
     STORAGE_MODE: 'both', AWS_ACCESS_KEY_ID: 'made-up', AWS_SECRET_ACCESS_KEY: 'made-up', AWS_SESSION_TOKEN: '', AWS_PROFILE: '', AWS_CONFIG_FILE: '/dev/null', AWS_SHARED_CREDENTIALS_FILE: '/dev/null', AWS_EC2_METADATA_DISABLED: 'true',
   };
 
@@ -359,6 +361,13 @@ async function hands(w, step) {
   if (['programs', 'again-programs'].includes(step)) await w.newSystem.start();
   if (step === 'back-stopped') await w.newSystem.stop();
   if (PART !== 'sender') return;
+  if (step === 'gates') {
+    const none = await w.typed(lineOf(w, 'gates'));
+    check(none.code === 1 && /there is no login koott_sender.*RED: 11\./s.test(none.text) && !/RED[^\n]*: ([1-9]|10)\./.test(none.text), 'gates: without the login of the sender the eleventh is red, and only that', none.text);
+    const lines = [];
+    const code = await require('../../scripts/database-copy/senderLogin').run({ argv: [], env: w.nightEnv, out: (l) => lines.push(l) });
+    check(code === 0, 'senderLogin.js makes it', lines.join('\n'));
+  }
   const run = async () => { w.sender = startSender({ env: w.nightEnv }); await sleep(2500); };
   if (step === 'feed') {
     const none = await w.typed(['feed']);
@@ -419,6 +428,7 @@ async function goingBack(w, say, come, k) {
   await w.expect(w.fresh, say('D, the new side'));
   check(!(await w.old.query("select 1 from public.psychologists where description = 'Loaded text' union all select 1 from public.event_pages where slug = 'loaded-page'")).rows.length, say('D, no text of the content load is left on the old side'));
   await through(w, ['back-end'], k);
+  if (PART === 'sender') check(!(await w.old.query("select 1 from pg_roles where rolname = 'koott_sender'")).rowCount && /Looked up: the login koott_sender is gone/.test(said.join('\n')), say('D, the login of the sender is gone from the old side'));
 }
 /** `kill`: 'there' or 'back', the half whose steps are killed at every moment. `more`: another end, after back-end. */
 async function round(w, n, { kill = null, more = null } = {}) {

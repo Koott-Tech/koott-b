@@ -85,6 +85,51 @@ async function arrived(c) {
 /** It is a service since infra/README.md, returnFeed: a second one beside it would only end by itself. */
 const SENDER = 'ECS, the service koott-<environment>-sender: 1 task is running. If the service is not there: in infra, the setting returnFeed true and the value SenderImage, then deploy services (infra/README.md, "returnFeed"). If its task stopped: "Events" there says why; then Update, "Force new deployment".';
 
+/** Between hosted databases the sender writes into the old side with a login of its own (senderLogin.js). */
+const sends = (c) => Boolean(c.isHosted || c.env.SENDER_LOGIN_URL);
+const SENDER_LOGIN = 'node scripts/database-copy/senderLogin.js';
+/** Is the login koott_sender there, with what it needs and no more, and does it sign in? As the sender will do it. */
+async function senderCanSignIn(c) {
+  if (!sends(c)) return DONE;
+  const { connect, leave, Say, safeError } = require('../database-copy/sides');
+  const how = `Make it, at AWS as a one-off task: ${SENDER_LOGIN}. Then type this again. SENDER_LOGIN_URL has to be stored before the last release.`;
+  if (!c.env.SENDER_LOGIN_URL) { c.out(`SENDER_LOGIN_URL is not set, so the sender has no login. ${how}`); return NOT; }
+  let own = null;
+  try {
+    const wrong = await require('../database-copy/senderLogin').wrongWith(c.old);
+    if (wrong.length) { c.out(`${wrong.join('; ')}. ${how}`); return NOT; }
+    own = await connect(c.env.SENDER_LOGIN_URL, { Client: c.Client });
+    await require('../database-copy/backSend').ready(own);
+    c.out('The login koott_sender is there, and signs in.');
+    return DONE;
+  } catch (err) {
+    const no = err instanceof Say || ['28P01', '28000'].includes(err.code);
+    c.out(`The login koott_sender ${no ? 'cannot be used' : 'could not be tried'}: ${safeError(err)}. ${how}`);
+    return no ? NOT : UNKNOWN;
+  } finally { if (own) await leave(own); }
+}
+/** After the end of the feed: that login may write on the old side also while it is closed, so it must be gone. */
+async function senderIsGone(c) {
+  if (!sends(c)) return DONE;
+  const is = await require('../database-copy/senderLogin').holds(c.old);
+  if (!is) { c.out('Looked up: the login koott_sender is gone from the old side.'); return DONE; }
+  if (!is.login) { c.out('The login koott_sender still stands on the old side, and can no longer sign in. That holds nothing up. The builder takes it away tomorrow, with the lines above.'); return DONE; }
+  if (c.words['sender-login-seen-by']) { c.out(`The login koott_sender may still sign in on the old side, and ${c.words['sender-login-seen-by']} knows it. Take it away tomorrow: ${SENDER_LOGIN} --away --also-open`); return DONE; }
+  c.out(`THE LOGIN koott_sender MAY STILL SIGN IN on the old side, and write there. The feed itself is ended. Take the login away, at AWS as a one-off task: ${SENDER_LOGIN} --away --also-open. Then type this again.`);
+  c.out('When that fails: whoever has its password can change bookings in the old system until it is gone. To go on all the same, with your initials for AB: --sender-login-seen-by=AB');
+  return NOT;
+}
+/** back.js end. Its 1 can also mean that only that login is left; the feed is gone then, and senderIsGone() says the rest. */
+async function endFeed(c, leave) {
+  const r = await c.call('back', ['end', '--going-back', ...(leave ? ['--leave'] : [])]);
+  if (r.code !== 1 || !sends(c)) return r;
+  const now = await require('../database-copy/backSlot').readNew(c.fresh);
+  const noted = await require('../database-copy/notes').noted(c.fresh);
+  // After the opening the end is noted before anything is taken away, so without that note it was refused.
+  const ended = !now.slot && !now.publication && !noted.back_marked && Boolean(noted.returned || !c.facts.opening);
+  return ended ? { ...r, code: 0 } : r;
+}
+
 /**
  * A word that gives something up. It counts only when an earlier try of this step has said what is lost, and only for as
  * much as it said then. true: go on.
@@ -290,7 +335,7 @@ async function closedByHand(c) {
 }
 async function openedByHand(c) {
   const keep = keepOf(c);
-  const writes = await takesWrites(c.old);
+  const writes = await takesWrites(c.old, undefined, c.fresh);
   // Not one attempt was made to close it, so there is nothing to give back.
   if (writes && !c.facts.rows.some((r) => ['close-old', 'again-look'].includes(r.step))) { c.out('The old side was not closed tonight.'); return DONE; }
   const r = keep ? await c.call('oldSide', ['same', `--keep=${keep}`]) : { code: 2 };
@@ -391,7 +436,7 @@ const THERE = [
   {
     name: 'gates', what: 'Everything that must be right before the pause. Reads only; the old system goes on',
     hand: (c) => ['Tonight\'s version is released and quiet. API and jobs: 0 tasks at AWS, also on no Mac.',
-      ...(c.isHosted ? ['All addresses of tonight were stored before that release: a one-off task has only what was there then.', `The sender of the way back waits already, and says "No feed is set up yet". ${SENDER}`] : [])],
+      ...(c.isHosted ? ['All addresses of tonight were stored before that release: a one-off task has only what was there then.', `The login of the sender was made, on any day before: ${SENDER_LOGIN}`, `The sender of the way back waits already, and says "No feed is set up yet". ${SENDER}`] : [])],
     needs: { 'old-api': { ...address, why: 'later steps ask there whether the old program is stopped, so it must answer now' } },
     holds: (f, row) => new Date(f.now) - new Date(row.ended_at) < GATES_HOLD || f.oldWrites === null,
     async run(c) {
@@ -428,8 +473,9 @@ const THERE = [
         return feedCanSignIn(c); // without a feed back.js status never tries it
       });
       await gate('10. the old program answers at the address you gave', async () => ((await oldProgram(c, c.words['old-api'])) === 'answers' ? DONE : NOT));
+      if (sends(c)) await gate('11. the login of the sender is there on the old side, and signs in', () => senderCanSignIn(c));
       c.out('');
-      c.out(red ? `${red} gate(s) are red. The pause does not begin. The old system works on, nobody notices.` : 'All ten are green.');
+      c.out(red ? `${red} gate(s) are red. The pause does not begin. The old system works on, nobody notices.` : 'All of them are green.');
       return !red ? DONE : blind === red ? UNKNOWN : NOT;
     },
   },
@@ -537,6 +583,8 @@ const THERE = [
     hand: (c) => (c.isHosted ? [SENDER, 'Leave that service alone for the 14 days, and never start a sender by hand.'] : []),
     holds: (f) => Boolean(f.notes.back_started) && Boolean(f.feed?.active),
     async run(c) {
+      const login = await senderCanSignIn(c);
+      if (login) return login;
       const s = await c.call('back', ['start']);
       if (s.code) return answer(s);
       const a = await arrived(c);
@@ -828,7 +876,7 @@ const BACK = [
     name: 'back-end', what: 'End the return feed. AFTER THIS ONLY THE OLD SYSTEM CAN GO ON', yes: 'no-way-forward',
     hand: ['The list of the step before is saved.', 'Render, the old service: it says "Suspended", its last deploy is green, and nothing was changed there since the night. The old program is NOT started for a try: it would take bookings.', 'Say aloud: everything has arrived, or its list is with staff, and we go back. Until now the step stay leads forward again.'],
     needs: { 'decided-by': decided('back'), 'render-looked-at-by': { ...by, why: 'when the old program does not start after this step, both systems are down' } },
-    may: { 'old-stopped-seen-by': by, 'old-api': address, 'leave-the-feed': by, 'leave-it-open': by },
+    may: { 'old-stopped-seen-by': by, 'old-api': address, 'leave-the-feed': by, 'leave-it-open': by, 'sender-login-seen-by': by },
     async run(c) {
       const stop = await mustBeSilent(c);
       if (stop !== null) return stop;
@@ -839,15 +887,14 @@ const BACK = [
         c.out('Only when it cannot be closed: that way forward is then lost, and this database never opens again. With your initials for AB: --leave-it-open=AB');
         return NOT;
       }
-      const end = (leave) => c.call('back', ['end', '--going-back', ...(leave ? ['--leave'] : [])]);
       const left = last(c.position.rows, 'back-close')?.said.left !== undefined;
-      let r = await end(left);
+      let r = await endFeed(c, left);
       if (r.code === 1 && !left) {
         const no = await leftBehind(c, /everything has arrived/.test(r.text));
         if (no !== null) return no;
-        r = await end(true);
+        r = await endFeed(c, true);
       }
-      return answer(r);
+      return r.code ? answer(r) : senderIsGone(c);
     },
   },
   {
@@ -910,10 +957,13 @@ const AGAIN = [
   },
   {
     name: 'again-feed', what: 'A new way back begins here, where both sides are equal',
-    hand: (c) => ['Only when the login koott_back was taken away since: the admin of the new server runs node scripts/database-copy/backRights.js', ...(c.isHosted ? [SENDER] : [])],
+    hand: (c) => ['Only when the login koott_back was taken away since: the admin of the new server runs node scripts/database-copy/backRights.js', ...(c.isHosted ? [`The login of the sender was taken away by the return. Make it again, as a one-off task: ${SENDER_LOGIN}`, SENDER] : [])],
     may: { 'no-way-back-any-more': by },
     holds: (f, row) => Boolean(row.said.unfed) || (Boolean(f.notes.back_started) && Boolean(f.feed?.active)),
     async run(c) {
+      // The end of the return took it away. Without a new way back nobody needs it.
+      const login = c.words['no-way-back-any-more'] ? DONE : await senderCanSignIn(c);
+      if (login) return login;
       if (!c.facts.notes.back_marked) {
         const m = await c.call('back', ['mark']);
         // It begins only where both sides are equal. copy.js open also goes on without it.
@@ -987,7 +1037,7 @@ const GO_BACK = {
   name: 'go-back', what: 'Back to the old system, as long as nobody could book on the new one', yes: 'back-to-the-old-system',
   hand: ['AWS: the jobs and the API of the new system to 0 tasks.'],
   needs: { 'decided-by': decided('back') },
-  may: { 'old-runs-seen-by': by, 'rights-seen-by': by, 'old-api': address, 'staff-has-the-list': by, 'leave-the-feed': by, 'give-the-copy-up': by },
+  may: { 'old-runs-seen-by': by, 'rights-seen-by': by, 'old-api': address, 'staff-has-the-list': by, 'leave-the-feed': by, 'give-the-copy-up': by, 'sender-login-seen-by': by },
   refuse(c) {
     if (['back', 'again'].includes(c.position.way)) return 'a return after the opening has begun; it goes on step by step';
     const why = openedToAll(c.facts);
@@ -1019,9 +1069,10 @@ const GO_BACK = {
         await remember({ ending: leave ? '--leave' : 'whole' });
       }
       if (known.ending === 'whole' && c.words['leave-the-feed'] && givesUp(c, 'leave-the-feed')) await remember({ ending: '--leave', texts: true });
-      const r = await c.call('back', ['end', '--going-back', ...(known.ending === '--leave' ? ['--leave'] : [])]);
+      const r = await endFeed(c, known.ending === '--leave');
       if (r.code) { if (known.ending === 'whole') await asks(c, 'leave-the-feed'); c.out(`Type this again.${known.ending === 'whole' ? ` ${WITHOUT_FEED}` : ''}`); return answer(r); }
     }
+    if (known.ending) { const login = await senderIsGone(c); if (login) return login; } // also when it is typed again after that
     if (known.texts && known.carried && !known.put) {
       if (f.oldWrites !== null) { c.out(`The old side was opened too early: ${f.oldWrites}. It may still hold texts of koott.in, and they are put back only while it is closed.`); HOW_TO_CLOSE.forEach((l) => c.out(l)); return NOT; }
       const r = await c.call('back', ['put-back']);
