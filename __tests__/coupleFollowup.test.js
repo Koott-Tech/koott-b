@@ -146,6 +146,30 @@ describe('the couple rate for sessions booked on the site, turned off and on: ev
     expect(s.sessions.map((x) => s.db.rows('commission_history').find((h) => h.session_id === x.id)).map((h) => h.session_amount - h.commission_amount)).toEqual([900, 500]);
   });
 
+  // Staff change a plan after somebody bought it: the order says how many sessions there were (utils/orderedPlan.js).
+  test.each([
+    ['ordered as one session, the plan has 3 now: still one person\'s rates', 1, 3, [600, 500]],
+    ['ordered as 3, the plan has one now: still no single session', 3, 1, [900, 700]],
+    ['an order without a note: the plan as it is now', null, 3, [900, 700]],
+    ['the same with one session', null, 1, [600, 500]],
+  ])('%s', async (_n, then, now, want) => {
+    const bought = () => {
+      const s = server([{ ...WEB, payment_id: id('order 1') }, { ...WEB, payment_id: id('order 2') }], { changes: OFF_FROM(1) });
+      s.db.table('packages').find((p) => p.id === id('plan couple')).session_count = now;
+      s.db.table('payments').push(...[1, 2].map((n) => ({ id: id(`order ${n}`), status: 'success', amount: 2500, razorpay_params: { notes: {}, ...(then && { ordered_plan: { id: id('plan couple'), session_count: then } }) } })));
+      return s;
+    };
+    const s = bought();
+    expect(await s.pending()).toEqual(want);
+    expect(await s.profile()).toEqual(want);
+    expect(await s.dashboard()).toBe(sum(want));
+    expect(await s.paid()).toEqual(want);
+    expect(await bought().recorded()).toEqual(want);
+    const unread = bought();
+    unread.db.fail({ table: 'payments', on: 1 });
+    expect((await call(unread.finance.getPendingPayouts, { query: { ...DEC, psychologistId: HEMA.id } })).status).toBe(500); // never a guessed amount
+  });
+
   test('chosen as Follow-up by finance: the rate of the kind it pays', async () => {
     const s = server([WEB], { changes: OFF_FROM(1) });
     const r = await call(s.finance.updateSessionCommission, { params: { sessionId: s.sessions[0].id }, body: { commission_amount: 0, session_amount: 2500, session_sequence: 'followup' } });

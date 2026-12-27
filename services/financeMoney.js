@@ -45,6 +45,7 @@ const { supabaseAdmin } = require('../config/supabase');
 const { fetchAll, fetchAllByIds } = require('../utils/fetchAll');
 const { handover, isOld } = require('../utils/oldSystem');
 const { coupleRateChanges, wasOn } = require('../utils/coupleRate');
+const { orderedOf } = require('../utils/orderedPlan');
 const {
   computeSessionDoctorWallet, sessionShare, resolveFirstSessionFlags, isPackageSessionLike, isCoupleSession, saysCouple,
   markCoupleSessions, isManualCommission, isPaidCommission, isEmptyRow, storedAmount, COUPLE, coupleRateOf, coupleFollowupOf,
@@ -205,18 +206,22 @@ async function loadSessionMoney(input) {
   const ofCouplePlan = (s) => /couple|cpl/i.test(String(planById.get(s.package_id)?.package_type || ''));
   const couplesOwn = new Set(all.filter((s) => isCoupleSession(s) || ofCouplePlan(s)).map((s) => s.id));
   const alone = all.filter((s) => !isPackageSessionLike(s) && couplesOwn.has(s.id));
-  // Only a single session follows the setting: not one that belongs to a purchase, or whose plan has more.
-  const follows = (s) => !s.package_group_id && !(planById.get(s.package_id)?.session_count > 1);
+  // Only a single session follows the setting: not one that belongs to a purchase, or whose plan had more when it was
+  // ordered. Staff may have changed the plan since; an order that kept no note of it is read by the plan as it is now.
+  const mayFollow = (s) => !s.package_group_id;
   // What was set when it was booked says whether one booked on the site pays the couple's rate at all.
-  const changes = alone.some(follows) ? await coupleRateChanges() : [];
-  const lacks = (s) => ((opening || changes.length) && s.created_at === undefined) || (changes.length && s.booked_by === undefined);
-  await readBooking(`created_at${changes.length ? ', booked_by' : ''}`, alone.filter(lacks));
+  const changes = alone.some(mayFollow) ? await coupleRateChanges() : [];
+  const lacks = (s) => ((opening || changes.length) && s.created_at === undefined) || (changes.length && (s.booked_by === undefined || s.payment_id === undefined));
+  await readBooking(`created_at${changes.length ? ', booked_by, payment_id' : ''}`, alone.filter(lacks));
   // Nobody is named on a row from before 0071: one that only its plan calls a couple's is the site's.
   const onSite = (s) => {
     const by = s.booked_by ?? booking.get(s.id)?.booked_by;
     return by ? by === 'website' : !(s[COUPLE] || saysCouple(s.session_type));
   };
-  alone.forEach((s) => { if (!fromOldSystem(s)) s[COUPLE] = !(follows(s) && onSite(s) && !wasOn(changes, madeAt(s))); });
+  const whileOff = alone.filter((s) => mayFollow(s) && !fromOldSystem(s) && onSite(s) && !wasOn(changes, madeAt(s)));
+  const ordered = await orderedOf(whileOff.map((s) => ({ id: s.id, payment_id: s.payment_id ?? booking.get(s.id)?.payment_id })));
+  const asOnePerson = new Set(whileOff.filter((s) => !((ordered.get(s.id) || planById.get(s.package_id))?.session_count > 1)).map((s) => s.id));
+  alone.forEach((s) => { if (!fromOldSystem(s)) s[COUPLE] = !asOnePerson.has(s.id); });
 
   const everyone = new Map(); // package_group_id → its sessions, also those that were given back
   const purchases = new Map(); // the same without these

@@ -1,0 +1,10 @@
+{
+  "story": "The couple's rate turned off: a plan counts as it was ordered (5.8)",
+  "why": "A couple's single session booked on the site while the couple's rate was off pays one person's rates, a package does not. Which of the two it was, was read from the plan as it stands today, so staff who changed the number of sessions of a plan changed the therapist's money for sessions already bought. Now the order says it. An order from before orders kept this is still read by the plan as it is now.",
+  "migrations": [],
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "after": [
+    "For Finance: only where the couple's rate was turned off, and the number of sessions of a couple plan was changed after somebody bought it, can the share of a session that is not paid out yet be another one than before. What is paid out or typed by hand stays."
+  ]
+}
