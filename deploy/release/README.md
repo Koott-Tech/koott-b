@@ -34,7 +34,9 @@ pages are drawn again and looked at, the new jobs start, and all three are watch
 Bookings are paused between the old and the new API: under a minute on a Mac, more than two minutes on AWS, where the old
 API needed 80 seconds to end and the new one 45 to 60 to start (27 December). The site stays open, but for about as long while it changes itself.
 
-- A new API or jobs process starts only when nothing of the old one is left.
+- A new API or jobs process starts only when nothing of the old one is left. On AWS the service first gets the new version with
+  0 wanted tasks, and 1 only once AWS no longer lists the older version (23 to 53 s). Whoever says both in one call gets a task of
+  the older version first. After 3 minutes nothing is started, and the release goes back.
 - When something fails, the old three are put back: within 5 minutes on a Mac, in about 10 on AWS. A database change is never taken back.
 - After 30 minutes on AWS a release that has not ended goes back, because the sign-in ends after an hour. One that is cut off all the same says so in the run, and `finish` or `undo` ends it.
 - `finish` and `back` only say it when the database API is ill, because they also stop things.
@@ -161,7 +163,6 @@ and the calls are tried on the real `aws` command (`__tests__/awsCommand.test.js
 - The words and forms of AWS's answers, and that the two roles are enough and no more.
 - Whether AWS still shows a definition that is inactive: its guide and its API page contradict each other. Going
   back reads the one that ran before.
-- That one call with version and number starts the new version alone. It was measured with the same version twice.
 - The limits in `targets/aws.js`, but for the end of the API (80 s), and how long going back takes in all.
 - That GitHub waits for the reviewer, and that `github.js` reads who it was.
 - That the image store gives one image and not a list of them (Docker is told so; the push was never tried).

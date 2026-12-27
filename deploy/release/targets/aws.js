@@ -26,6 +26,8 @@ const { ENDED, signInEnded, whyFailed } = require('../../../scripts/settings/sig
 const SECOND = 1000;
 /** A one-off task: until its command begins, and from its end until AWS says STOPPED. */
 const [TO_BEGIN, TO_CLEAR] = [240 * SECOND, 180 * SECOND];
+/** How long the older version of a service may stay listed at AWS before a start is given up. Measured: 23 to 53 s. */
+const ALONE = 180 * SECOND;
 const LABEL = 'koott.release';
 /**
  * Two more labels on each version a release makes of a task definition. The set-up (story 9.1) adds its
@@ -396,9 +398,19 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
       const taskDefinition = await register(nameOf[app], app, image, release, from);
       // Before the service gets it: the set-up reads this, and so never puts an old version back.
       await call('ssm', 'put-parameter', { Name: storedAt(environment, n.running, app), Value: taskDefinition, Type: 'String', Overwrite: true });
-      // The version and the number in ONE call. In two, AWS still counts the older version for about a minute after the
-      // first, and starts a task of that one at the second (measured on the beta, 27 December).
-      await wanted(app, { taskDefinition, desiredCount: 1, forceNewDeployment: true });
+      // First the version, with none wanted. AWS lists the older version's deployment for 23 to 53 s more, and whoever wants
+      // one in that time gets a task of the OLDER version first, also when both are said in one call (measured on the beta,
+      // 28 December). So one is wanted only once the new version's deployment is alone.
+      await wanted(app, { taskDefinition, desiredCount: 0 });
+      const end = now() + ALONE;
+      for (;;) {
+        const { deployments = [], taskDefinition: is } = await service(app);
+        if (is !== taskDefinition) throw new Error(`${app} was not started: somebody gave ${nameOf[app]} another version meanwhile`);
+        if (deployments.length === 1 && deployments[0].taskDefinition === taskDefinition) break;
+        if (now() >= end) throw new Error(`${app} was not started: after ${ALONE / SECOND} s AWS still lists the older version of ${nameOf[app]}, and would start that one`);
+        await sleep(3 * SECOND);
+      }
+      await wanted(app, { desiredCount: 1 });
     },
     /** The look first, so that a task on its way out is remembered. It is told to stop also when that look fails. */
     async stop(app) { try { await tasksOf(app); } finally { await wanted(app, { desiredCount: 0 }); } },

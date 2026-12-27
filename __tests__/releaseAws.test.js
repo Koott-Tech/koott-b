@@ -181,7 +181,7 @@ describe('an approved release', () => {
     const r = await run(ctx('asha'), await planned(), 'asha');
     expect([r.state, r.reason]).toEqual(['good', undefined]);
     expect(w.broken).toEqual([]);
-    expect(w.log.filter((l) => !l.includes('--status'))).toEqual(['task scripts/migrate.js', 'task scripts/release-task.js knows t_0002_b', 'jobs wants 0', 'api wants 0', 'api wants 1', 'site wants 0', 'site wants 1', 'task scripts/release-task.js refresh', 'jobs wants 1']);
+    expect(w.log.filter((l) => !l.includes('--status'))).toEqual(['task scripts/migrate.js', 'task scripts/release-task.js knows t_0002_b', 'jobs wants 0', 'api wants 0', 'api wants 0', 'api wants 1', 'site wants 0', 'site wants 0', 'site wants 1', 'task scripts/release-task.js refresh', 'jobs wants 0', 'jobs wants 1']);
     for (const app of ['api', 'jobs', 'site']) expect((await ctx('asha').target.running(app)).id).toBe(app === 'site' ? images.site.id : images.api.id);
     // The new version gets every setting that is stored, by name; no value stands in it.
     const made = w.definitions.get(w.services[w.n.services.api].taskDefinition).containerDefinitions[0];
@@ -439,7 +439,7 @@ describe('ECS as it was measured on the beta', () => {
     return s;
   };
 
-  it('a start says the version and the number in one call, so no older version is started, at the first release and at a later one', async () => {
+  it('a start gives the version first and wants one only when it is alone, so no older version is started, at the first release and at a later one', async () => {
     for (const make of [first, setUp]) {
       const { w, ctx, planned } = make();
       const p = await planned();
@@ -451,6 +451,22 @@ describe('ECS as it was measured on the beta', () => {
     }
   });
 
+  it.each([
+    ['AWS goes on listing the older version', (s) => { s.deployments.at(-1).until = Infinity; }, /after 180 s AWS still lists the older version of koott-staging-api/],
+    ['somebody gives it another version', (s) => { s.taskDefinition = 'x:9'; }, /somebody gave koott-staging-api another version meanwhile/],
+  ])('nothing is started when %s', async (_, spoil, words) => {
+    const { w, ctx, images: i } = setUp();
+    const { target } = ctx('asha');
+    await target.stop('api'); await w.sleep(120000);
+    const s = w.services[w.n.services.api]; let done = false;
+    const { sleep } = w;
+    const slow = w.target('asha', { sleep: async (ms) => { if (!done) { done = true; spoil(s); } return sleep(ms); } });
+    const from = w.time;
+    await expect(slow.start('api', i.api, 'r1')).rejects.toThrow(words);
+    expect((w.time - from) / 1000).toBeLessThan(190);
+    expect([s.desiredCount, w.present('api').length, w.log.includes('api wants 1')]).toEqual([0, 0, false]);
+  });
+
   it('should AWS start an older one all the same, that is waited for: it is not "the API stopped by itself"', async () => {
     const { w, ctx, planned } = setUp();
     const p = await planned(); // after the approval nobody is left who could look
@@ -460,7 +476,7 @@ describe('ECS as it was measured on the beta', () => {
     expect(w.tasks.filter((t) => t.stray).length).toBe(3);
   });
 
-  it.each([['at once', 0, 130], ['while the three are watched', 260000, 500]])('a process of ours that ends %s is noticed, with the words of AWS', async (_, dies, limit) => {
+  it.each([['at once', 0, 190], ['while the three are watched', 370000, 700]])('a process of ours that ends %s is noticed, with the words of AWS', async (_, dies, limit) => {
     const { w, ctx, planned } = setUp({ behave: { 'sha256:api-new': { dies } } });
     const p = await planned();
     const r = await run(ctx('asha'), p, 'asha');

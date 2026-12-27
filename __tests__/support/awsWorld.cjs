@@ -2,9 +2,9 @@
  * AWS as its guide describes it, for story 9.2: services, tasks that pass through every state while they
  * stop, settings with versions, image stores and a bucket. No answer here was recorded from a real
  * account, but the times and the ways of ECS are as measured on the beta on 27 December 2026:
- *   - A new version of a service is a new deployment. The older one stays ACTIVE for about 53 s, also with no task.
- *   - Whoever raises the number of tasks in that time, without a new version in the SAME call, gets a task of the OLDER
- *     version first. ECS ends it after 9 s, still pending, and the newer one starts when the older deployment is gone.
+ *   - A new version of a service is a new deployment. The older one stays ACTIVE for 23 to 53 s, also with no task.
+ *   - Whoever raises the number of tasks in that time, also together with the new version in ONE call, gets a task of the
+ *     OLDER version first. ECS ends it after 9 s, still pending, and the newer one starts when the older deployment is gone.
  *   - A task that is told to stop needs up to 80 s; the next one comes 7 s after it is gone.
  *   - A one-off task begins after 17 s, and is STOPPED 23 s after its command has ended.
  *   - A task that ended is in the list for an hour. `w.givenUp`: services whose circuit breaker starts none any more.
@@ -69,9 +69,9 @@ function createAws(environment = 'staging', { stopMs = 80000, startMs = 20000, b
     mine().slice(s.desiredCount).forEach((t) => end(t, w.time, scaled));
     if (mine().length >= s.desiredCount) return;
     // The older deployment still counts: it gets the task that was asked for.
-    const older = s.confused && s.deployments.find((d) => d.status === 'ACTIVE');
-    if (older && s.confused !== 'had one') { s.confused = 'had one'; w.broken.push(`an old ${app} started at ${iso(w.time)}`); begin(s.serviceName, older.taskDefinition, { stray: true, startedBy: older.id }); return; }
-    if (older || w.present(app).length) { s.freeAt = w.time + 7000; return; }
+    const older = s.deployments.find((d) => d.status === 'ACTIVE') || (w.alwaysOld && s.before);
+    if (older && s.confused) { s.confused = false; w.broken.push(`an old ${app} started at ${iso(w.time)}`); begin(s.serviceName, older.taskDefinition, { stray: true, startedBy: older.id }); return; }
+    if (s.deployments.length > 1 || w.present(app).length) { s.freeAt = w.time + 7000; return; }
     if (w.time < (s.freeAt || 0)) return;
     begin(s.serviceName, s.taskDefinition, { startedBy: s.deployments.find((d) => d.status === 'PRIMARY').id });
   });
@@ -85,7 +85,7 @@ function createAws(environment = 'staging', { stopMs = 80000, startMs = 20000, b
   const answersTo = (role) => ({
     'sts get-caller-identity': () => ({ Account: ACCOUNT, Arn: role() ? `arn:aws:sts::${ACCOUNT}:assumed-role/${role()}/run` : refuse('ExpiredToken') }),
     'ecs describe-clusters': ({ clusters }) => ({ clusters: clusters.includes(n.cluster) && !w.noCluster ? [{ clusterName: n.cluster, status: 'ACTIVE' }] : [], failures: [] }),
-    'ecs describe-services': ({ services }) => ({ services: services.map((s) => w.services[s]).filter(Boolean).map((s) => { const is = w.tasks.filter((t) => t.service === s.serviceName && t.stopAt === null).map(stateOf); const { confused, freeAt, ...said } = s; return structuredClone({ runningCount: is.filter((x) => x === 'RUNNING').length, pendingCount: is.filter((x) => x === 'PENDING').length, ...said }); }), failures: [] }),
+    'ecs describe-services': ({ services }) => ({ services: services.map((s) => w.services[s]).filter(Boolean).map((s) => { const is = w.tasks.filter((t) => t.service === s.serviceName && t.stopAt === null).map(stateOf); const { confused, freeAt, before, ...said } = s; return structuredClone({ runningCount: is.filter((x) => x === 'RUNNING').length, pendingCount: is.filter((x) => x === 'PENDING').length, ...said }); }), failures: [] }),
     'ecs describe-task-definition': ({ taskDefinition }) => ({ taskDefinition: structuredClone(definitionOf(taskDefinition)) }),
     'ecs register-task-definition': (d) => {
       const extra = Object.keys(d).filter((k) => ['taskDefinitionArn', 'revision', 'status', 'compatibilities'].includes(k));
@@ -106,8 +106,9 @@ function createAws(environment = 'staging', { stopMs = 80000, startMs = 20000, b
     'ecs update-service': ({ service, taskDefinition, desiredCount, forceNewDeployment }) => {
       const s = w.services[service];
       const newOne = forceNewDeployment || (taskDefinition && taskDefinition !== s.taskDefinition);
+      if (newOne) s.before = s.deployments[0];
       if (newOne) s.deployments = [deploymentOf(taskDefinition || s.taskDefinition), ...s.deployments.map((d) => ({ ...d, status: 'ACTIVE', until: d.until || w.time + 53000 }))];
-      s.confused = (!newOne || w.alwaysOld) && desiredCount > s.desiredCount && s.deployments.length > 1;
+      s.confused = desiredCount > s.desiredCount && (s.deployments.length > 1 || Boolean(w.alwaysOld && s.before));
       if (desiredCount > 0 && w.present(service.split('-').at(-1)).length) w.broken.push(`two of ${service.split('-').at(-1)} at ${iso(w.time)}`);
       if (taskDefinition) { s.taskDefinition = taskDefinition; w.toldBefore = w.toldBefore !== false && w.params.get(`/koott/${environment}/running/${service.split('-').at(-1)}`)?.at(-1).Value === taskDefinition; }
       if (desiredCount !== undefined) s.desiredCount = desiredCount;
