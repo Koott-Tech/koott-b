@@ -2,8 +2,8 @@
  * Releases into ECS on AWS (story 9.2). Its names are proposals until story 9.1 is built (names.js).
  * It uses the `aws` command, with the sign-in GitHub gives for one run. No key is stored anywhere.
  *
- * NOT PROVEN: nothing here has ever spoken to AWS. The tests answer in its place, in the form of
- * AWS's guide. README.md lists what the first run on staging has to show.
+ * The tests answer in the place of AWS, with the times and ways of ECS that were measured on the beta
+ * (__tests__/support/awsWorld.cjs). README.md lists what is not proven yet.
  *
  * - It runs on GitHub only, where a person is asked. On a laptop it stops before the first call.
  * - Before the approval it has another role: that one sees which secrets are stored but not what is in
@@ -24,6 +24,8 @@ const { isFront, callFront } = require('../../../utils/siteFront');
 const { ENDED, signInEnded, whyFailed } = require('../../../scripts/settings/signIn');
 
 const SECOND = 1000;
+/** A one-off task: until its command begins, and from its end until AWS says STOPPED. */
+const [TO_BEGIN, TO_CLEAR] = [240 * SECOND, 180 * SECOND];
 const LABEL = 'koott.release';
 /**
  * Two more labels on each version a release makes of a task definition. The set-up (story 9.1) adds its
@@ -52,6 +54,17 @@ function cli(region) {
     });
   });
 }
+/** A question that got no answer at all, as when the network fails, is asked again. AWS's own no, and every
+ * change, stands. A record that is written over is no change in that sense: twice the same does no harm. */
+const patient = (call, sleep) => async (service, name, input, ...more) => {
+  const again = /^(describe|list|get|filter)-/.test(name) || (name === 'put-object' && !input.IfNoneMatch);
+  for (let i = 1; ; i += 1) {
+    try { return await call(service, name, input, ...more); } catch (err) {
+      if (i === 3 || err.code !== 'Failed' || !again) throw err;
+      await sleep(3 * SECOND);
+    }
+  }
+};
 const none = (...codes) => (err) => { if (codes.includes(err.code)) return null; throw err; };
 
 /** JSON files in a bucket, for record.js. create() is one step for everybody: S3 refuses the second. */
@@ -111,7 +124,7 @@ async function pushTo(call, ref) {
 
 module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call: given, github = require('../github'), sleep = sleepFor, now = Date.now, front = askFront } = {}) {
   const n = names.aws(environment);
-  const call = given || cli(n.region);
+  const call = patient(given || cli(n.region), sleep);
   const approved = Boolean(approvedBy);
   const nameOf = { api: n.services.api, jobs: n.services.jobs, site: n.services.site };
   const settingsApp = (app) => (app === 'site' ? 'site' : 'api');
@@ -167,7 +180,7 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
   }
   /** Tasks of a kind that were there once and have not been seen to end. */
   const open = { api: new Set(), jobs: new Set(), site: new Set() };
-  async function tasksLeft(app) {
+  async function tasksOf(app) {
     const lists = await Promise.all(['RUNNING', 'STOPPED'].map((desiredStatus) => call('ecs', 'list-tasks', { cluster: n.cluster, serviceName: nameOf[app], desiredStatus })));
     const must = new Set([...open[app], ...lists[0].taskArns]);
     const arns = [...new Set([...must, ...lists[1].taskArns])];
@@ -179,21 +192,32 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
       found.push(...tasks);
     }
     found.forEach((t) => (t.lastStatus === 'STOPPED' || t.lastStatus === 'DELETED' ? open[app].delete(t.taskArn) : open[app].add(t.taskArn)));
-    return found.filter((t) => open[app].has(t.taskArn));
+    return { seen: found, left: found.filter((t) => open[app].has(t.taskArn)) };
+  }
+  /** The tasks of the version that the service is to have, and that nobody told to stop. Others can be there: see start(). */
+  async function current(app) {
+    const { taskDefinition } = await service(app);
+    return (await tasksOf(app)).left.filter((t) => t.taskDefinitionArn === taskDefinition && t.desiredStatus === 'RUNNING');
   }
 
   async function running(app) {
     const s = await service(app);
-    const left = await tasksLeft(app);
-    if (!left.length && s.desiredCount === 0) return null;
-    // One of another version is the one that matters: nothing may start beside it.
-    const task = left.find((t) => t.taskDefinitionArn !== s.taskDefinition) || left.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))[0];
-    const d = await definition(task ? task.taskDefinitionArn : s.taskDefinition);
+    const { seen, left } = await tasksOf(app);
+    const wants = s.desiredCount > 0;
+    // Its own count too: a task that has only just been made can be missing in the list.
+    if (!wants && !left.length && !s.runningCount && !s.pendingCount) return null;
+    // While one is wanted, the service's own version is what counts. A task of another one is on its way out, and AWS ends it.
+    const own = seen.filter((t) => t.taskDefinitionArn === s.taskDefinition);
+    const fell = wants && !own.some((t) => t.desiredStatus === 'RUNNING' && t.healthStatus === 'HEALTHY') && own.find((t) => t.desiredStatus === 'STOPPED');
+    const d = await definition(wants || !left.length ? s.taskDefinition : left[0].taskDefinitionArn);
     const c = containerOf(d, app);
     return {
       definition: shortOf(d),
       id: c.image.split('@')[1] || c.image, release: c.dockerLabels?.[LABEL] || null,
-      alive: s.desiredCount > 0 && (!task || task.desiredStatus === 'RUNNING'), said: s.desiredCount > 0 ? task?.stoppedReason || '' : 'told to stop',
+      alive: wants && !fell, said: wants ? fell?.stoppedReason || '' : 'told to stop',
+      falls: own.filter((t) => t.stopCode === 'EssentialContainerExited' || /health checks/.test(t.stoppedReason || '')).length,
+      none: wants && !own.some((t) => t.desiredStatus === 'RUNNING'),
+      others: left.some((t) => t.taskDefinitionArn !== s.taskDefinition),
     };
   }
 
@@ -226,7 +250,7 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
   async function logOf(app, task) {
     const { options } = containerOf(await definition(task.taskDefinitionArn), app).logConfiguration || {};
     if (!options?.['awslogs-group']) throw new Error(`The log of ${app} is not in CloudWatch`);
-    const { events } = await call('logs', 'filter-log-events', { logGroupName: options['awslogs-group'], logStreamNames: [`${options['awslogs-stream-prefix']}/${n.containers[app]}/${last(task.taskArn)}`] }).catch(none('ResourceNotFoundException')) || {};
+    const { events } = await call('logs', 'filter-log-events', { logGroupName: options['awslogs-group'], logStreamNames: [`${options['awslogs-stream-prefix']}/${n.containers[app]}/${last(task.taskArn)}`], startTime: new Date(task.createdAt).getTime() - 60 * SECOND }).catch(none('ResourceNotFoundException')) || {};
     return (events || []).map((e) => e.message).join('\n');
   }
 
@@ -269,6 +293,16 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
     return out;
   }
 
+  /** PostgREST's own check of its health asks the database too (infra/lib/parts.js, REST). So this says that both are there. */
+  async function databaseApi() {
+    try {
+      const { taskArns } = await call('ecs', 'list-tasks', { cluster: n.cluster, serviceName: n.rest, desiredStatus: 'RUNNING' });
+      const { tasks } = taskArns.length ? await call('ecs', 'describe-tasks', { cluster: n.cluster, tasks: taskArns }) : { tasks: [] };
+      if (tasks.some((t) => t.lastStatus === 'RUNNING' && t.healthStatus === 'HEALTHY')) return null;
+      return `The database API (${n.rest}) ${tasks.length ? 'runs, but is not healthy. It says that also when it does not reach the database: look whether that is available' : `does not run. Start the database, then this one service alone${environment === 'staging' ? ' ("Sleeping (the beta only, by hand)" in infra/README.md, but leave api, site and jobs)' : ''}: started by hand, the API would open bookings`}. Without it no release can end good.`;
+    } catch (err) { return `The database API cannot be read: ${err.message}.`; }
+  }
+
   /**
    * The site's build settings, all public: variables of the `prepare` environment on GitHub, handed on one
    * by one by release.yml. Only the plan has them.
@@ -286,9 +320,9 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
     hides: (value) => String(value).startsWith(HIDDEN),
     store: bucketStore(call, n.records),
     stagingStore: environment === 'production' ? bucketStore(call, names.aws('staging').records) : undefined,
-    /** Not measured: a container on AWS needs longer to start and to be taken out of the load balancer than one here. */
-    limits: { stop: 150 * SECOND, healthy: 240 * SECOND, backHealthy: 150 * SECOND, poll: 3 * SECOND },
-    imageId, running, buildSettings,
+    /** Measured on the beta: the API needed 80 s to end (44 until it was told, 11 until AWS saw it end, 23 to clear), the next one came 7 s later and needed 45 to 60. A line of a log needs some seconds to be found. */
+    limits: { stop: 240 * SECOND, healthy: 300 * SECOND, backHealthy: 300 * SECOND, forward: 30 * 60 * SECOND, logs: 15 * SECOND, poll: 3 * SECOND },
+    imageId, running, buildSettings, databaseApi,
 
     async ready() {
       if (process.env.GITHUB_ACTIONS !== 'true') return [`A release to ${environment} runs on GitHub only, where a person is asked before it goes out. There is no sign-in to AWS for it here.`];
@@ -320,7 +354,7 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
 
     /** As they were when the task that runs now was started: it read them then, and only then. */
     async runningSettings(app) {
-      const [task] = (await tasksLeft(app)).filter((t) => t.desiredStatus === 'RUNNING');
+      const [task] = await current(app);
       if (!task) return null;
       const from = new Date(task.startedAt || task.createdAt);
       const had = (containerOf(await definition(task.taskDefinitionArn), app).secrets || []).map((x) => x.name);
@@ -362,30 +396,42 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
       const taskDefinition = await register(nameOf[app], app, image, release, from);
       // Before the service gets it: the set-up reads this, and so never puts an old version back.
       await call('ssm', 'put-parameter', { Name: storedAt(environment, n.running, app), Value: taskDefinition, Type: 'String', Overwrite: true });
-      // First the new version while none is wanted, then one. So AWS never has an old one to start.
-      await wanted(app, { taskDefinition, desiredCount: 0 });
-      await wanted(app, { desiredCount: 1 });
+      // The version and the number in ONE call. In two, AWS still counts the older version for about a minute after the
+      // first, and starts a task of that one at the second (measured on the beta, 27 December).
+      await wanted(app, { taskDefinition, desiredCount: 1, forceNewDeployment: true });
     },
-    async stop(app) { await tasksLeft(app); await wanted(app, { desiredCount: 0 }); },
+    /** The look first, so that a task on its way out is remembered. It is told to stop also when that look fails. */
+    async stop(app) { try { await tasksOf(app); } finally { await wanted(app, { desiredCount: 0 }); } },
 
     async healthy(app) {
-      try { return (await tasksLeft(app)).some((t) => t.desiredStatus === 'RUNNING' && t.lastStatus === 'RUNNING' && t.healthStatus === 'HEALTHY'); } catch (_) { return false; }
+      try { return (await current(app)).some((t) => t.lastStatus === 'RUNNING' && t.healthStatus === 'HEALTHY'); } catch (_) { return false; }
     },
     async ask(app, where) {
       try { const v = await values(); return await front({ front: v[`${app}-front`], address: v[`${app}-address`], where, password: await passwordOf(app) }); } catch (_) { return { status: 0, text: '' }; }
     },
 
     async task(image, args, { ms = 120 * SECOND, from } = {}) {
-      let end = now() + ms;
+      const end = now() + ms + TO_CLEAR;
       const look = async (arns) => (await call('ecs', 'describe-tasks', { cluster: n.cluster, tasks: arns })).tasks;
       const allEnded = async (arns) => { for (;;) { const tasks = await look(arns); if (tasks.length === arns.length && tasks.every((t) => t.lastStatus === 'STOPPED')) return tasks; if (now() >= end) return null; await sleep(3 * SECOND); } };
+      /** `ms` is the time of the command alone: AWS needs about 17 s before it begins and 23 s after it (measured on the beta). */
+      const itsEnd = async (arn) => {
+        const asked = now(); let [began, over] = [null, null];
+        for (;;) {
+          const [t] = await look([arn]);
+          if (t?.lastStatus === 'STOPPED') return { ended: t, began };
+          if (t?.startedAt || t?.lastStatus === 'RUNNING') began ??= now();
+          if (t?.executionStoppedAt || t?.desiredStatus === 'STOPPED') over ??= now();
+          if (now() >= (over !== null ? over + TO_CLEAR : began !== null ? began + ms : asked + TO_BEGIN)) return { ended: null, began };
+          await sleep(3 * SECOND);
+        }
+      };
       // One that a stopped release left behind may still be changing the database: it ends first.
       // The same for one that a person started (once.js): it may be filling the database.
       const taskArns = (await Promise.all([n.task, n.once].map((family) => call('ecs', 'list-tasks', { cluster: n.cluster, family, desiredStatus: 'RUNNING' })))).flatMap((x) => x.taskArns);
       const theirs = taskArns.length ? (await look(taskArns)).filter((t) => t.group !== n.copyLook).map((t) => t.taskArn) : [];
       if (theirs.length && !(await allEnded(theirs))) return { code: null, out: '', why: 'an earlier one-off task still runs' };
 
-      end = now() + ms; // the wait was not its own time
       const taskDefinition = await register(n.task, 'task', image, 'one-off', from);
       const networkConfiguration = taskNetwork(await values());
       if (!networkConfiguration) return { code: null, out: '', why: 'the set-up has not written the network of a one-off task' };
@@ -394,24 +440,24 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
         overrides: { containerOverrides: [{ name: n.containers.task, command: args }] },
       });
       if (!tasks?.length) return { code: null, out: '', why: `AWS did not start it (${failures?.[0]?.reason || 'no reason given'})` };
-      const ended = await allEnded([tasks[0].taskArn]);
+      const { ended, began } = await itsEnd(tasks[0].taskArn);
       if (!ended) {
         // Until it is gone: nothing else may change the database beside it.
         await call('ecs', 'stop-task', { cluster: n.cluster, task: tasks[0].taskArn, reason: 'over its time' });
         for (let i = 0; i < 30 && (await look([tasks[0].taskArn]))[0]?.lastStatus !== 'STOPPED'; i += 1) await sleep(3 * SECOND);
-        return { code: null, out: '', why: `it took longer than ${ms / SECOND} s` };
+        return { code: null, out: '', why: began ? `it took longer than ${ms / SECOND} s` : `it did not begin within ${TO_BEGIN / SECOND} s` };
       }
       // The log arrives a little after the end: taken when it is there and no longer grows.
       let out = '';
-      for (let i = 0; i < 10; i += 1) { const seen = await logOf('task', ended[0]); if (seen && seen === out) break; out = seen; await sleep(2 * SECOND); }
-      return { code: ended[0].containers.find((c) => c.name === n.containers.task)?.exitCode ?? null, out: out || ended[0].stoppedReason || '', where: `CloudWatch, the log of ${n.task}, task ${last(ended[0].taskArn)}` };
+      for (let i = 0; i < 10; i += 1) { const seen = await logOf('task', ended); if (seen && seen === out) break; out = seen; await sleep(2 * SECOND); }
+      return { code: ended.containers.find((c) => c.name === n.containers.task)?.exitCode ?? null, out: out || ended.stoppedReason || '', where: `CloudWatch, the log of ${n.task}, task ${last(ended.taskArn)}` };
     },
     /** The alarm "a release went back" counts this. The release has ended: that nobody could be told changes nothing about it. */
     async wentWrong() {
       await call('cloudwatch', 'put-metric-data', { Namespace: `Koott/${environment}`, MetricData: [{ MetricName: 'ReleaseWentBack', Value: 1, Unit: 'Count' }] });
     },
     async logs(app) {
-      const [task] = (await tasksLeft(app)).filter((t) => t.desiredStatus === 'RUNNING');
+      const [task] = await current(app);
       return task ? logOf(app, task) : '';
     },
   };

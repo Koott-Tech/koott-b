@@ -77,19 +77,35 @@ function programCommit() {
 async function whatRuns(target, records) {
   const history = (await records.history()).filter((r) => FINISHED.includes(r.state));
   const last = history[0];
-  if (!last || last.state === 'nothing runs') return { previous: null, history };
-  if (last.state === 'waiting for a decision') return { previous: last.previous, stopped: last, history };
+  if (!last || ['nothing runs', 'waiting for a decision'].includes(last.state)) {
+    // The record says what was true at its end. Somebody can have started one since.
+    const runs = [];
+    for (const app of ['api', 'jobs', 'site']) if (await target.running(app)) runs.push(app);
+    return last?.state === 'waiting for a decision' ? { previous: last.previous, stopped: last, history, runs } : { previous: null, history, runs };
+  }
+  const ill = [];
   const problems = [];
   const definitions = {};
   for (const app of ['api', 'site', 'jobs']) {
     const found = await target.running(app);
     if (found?.definition) definitions[app] = found.definition;
     const wanted = app === 'site' ? last.runningNow.site : last.runningNow.api;
-    if (!found || !found.alive) problems.push(`Now, before the release, nothing runs as ${app}. Going back would not lead to a working version. Somebody has to look first.`);
+    if (!found || !found.alive || found.none) problems.push(`Now, before the release, nothing runs as ${app}. Going back would not lead to a working version. Somebody has to look first.`);
     else if (found.id !== wanted.id) problems.push(`What runs as ${app} is not what the last release started. Somebody changed it by hand.`);
+    // No reason to refuse: what goes out can be the repair.
+    else if (!(await target.healthy(app))) ill.push(`ATTENTION: ${SET_UP_OF[app]} that runs now is NOT HEALTHY. If this release fails, going back leads to that again`);
   }
-  return { previous: { release: last.id, images: last.runningNow, definitions }, history, problems };
+  return { previous: { release: last.id, images: last.runningNow, definitions }, history, problems, ill };
 }
+
+/** Something runs, though the records say that nothing does. */
+const unknownRuns = (runs) => (runs?.length ? `ATTENTION: ${runs.map((a) => SET_UP_OF[a]).join(', ')} ${runs.length > 1 ? 'run' : 'runs'} now, and no release says so. Somebody started that by hand. This release stops it` : null);
+/** After a stop: whether the API or the jobs are there all the same. In words, or null. */
+const openAgain = (runs) => { const on = (runs || []).filter((a) => a !== 'site'); return on.length ? `ATTENTION: BOOKINGS MAY BE OPEN. The last release ended with bookings paused, but ${on.map((a) => SET_UP_OF[a]).join(' and ')} ${on.length > 1 ? 'are' : 'is'} there now. This release stops ${on.length > 1 ? 'them' : 'it'} first. To pause bookings at once: set the service to 0 tasks` : null; };
+
+/** What the plan and a release ask for, and `back` and `finish` do not: those also stop things, for which no database is needed. */
+const withDatabase = async (target) => { const missing = await target.ready(); const why = missing.length ? null : await target.databaseApi?.(); return why ? [why] : missing; };
+const sayDatabase = async ({ target, say }) => { const why = await target.databaseApi?.(); if (why) say(`ATTENTION: ${why}`); };
 
 async function nobodyElse(records) {
   const open = await records.unfinished();
@@ -166,7 +182,7 @@ const waitingOf = (git, commit, applied) => git.files(commit, MIGRATIONS).filter
 /** Steps 1 and 2. Reads everything, changes nothing, and names all that is missing at once. */
 async function plan({ target, records, apiRepo, siteRepo, api, site, notOnStaging, freshMayWait, oldSystemLeads }) {
   await nobodyElse(records);
-  const missing = await target.ready();
+  const missing = await withDatabase(target);
   if (missing.length) return { problems: missing }; // nothing more can be asked
   const problems = [];
   const git = { api: gitOf(apiRepo), site: gitOf(siteRepo) };
@@ -183,7 +199,7 @@ async function plan({ target, records, apiRepo, siteRepo, api, site, notOnStagin
     said[app] = checks.said;
     if (checks.ok === false) problems.push(`The checks of ${commit.slice(0, 7)} in ${repo} are not green: ${checks.said}.`);
   }
-  const { previous, stopped, history, problems: hand = [] } = await whatRuns(target, records);
+  const { previous, stopped, history, runs, ill = [], problems: hand = [] } = await whatRuns(target, records);
   problems.push(...hand);
   const settings = await settingProblems(target, siteRepo, onBranch.site ? commits.site : null);
   problems.push(...settings.problems);
@@ -215,7 +231,7 @@ async function plan({ target, records, apiRepo, siteRepo, api, site, notOnStagin
   const ran = stopped ? stopped.images : previous?.images;
   for (const [app, repo] of ran ? [['api', 'koott-b'], ['site', 'koott-f']] : []) {
     const [is, short] = [git[app].commit(ran[app].commit), ran[app].commit.slice(0, 7)];
-    if (!is || (app === 'api' && !from)) problems.push(`The commit of ${repo} that runs now (${short}) is not in this copy, so nobody can say what changed since. Fetch the whole history.`);
+    if (!is || (app === 'api' && previous && !from)) problems.push(`The commit of ${repo} that runs now (${short}) is not in this copy, so nobody can say what changed since. Fetch the whole history.`);
     else if (!git[app].holds(is, commits[app])) problems.push(`The commit ${commits[app].slice(0, 7)} of ${repo} does not hold ${short}, which ${stopped ? 'the stopped release brought' : 'runs now'}. That would be going back: use \`back\`, which knows what is not safe.`);
   }
   const added = from ? git.api.changed(from, commits.api, '--diff-filter=AM', '--', notesOf.FOLDER) : files;
@@ -285,12 +301,13 @@ async function plan({ target, records, apiRepo, siteRepo, api, site, notOnStagin
     back: meaning.back.safe && stopped ? stopped.back : meaning.back,
     // Bookings are paused since a release whose new API had started. This one takes that over with it.
     newStarted: Boolean(stopped),
+    runs: runs || null,
     notes: inForce.map((n) => n.note),
     differ,
     siteBuild: settings.siteBuild || null,
     setUp: (await target.setUp?.()) || null,
     stored: settings.stored,
-    notices: settings.notices,
+    notices: [...[stopped ? openAgain(runs) : unknownRuns(runs)].filter(Boolean), ...ill, ...settings.notices],
   };
 }
 
@@ -311,7 +328,9 @@ function page(p) {
   if (p.problems.length) return ['# This release cannot go out', '', 'Nothing was changed. What is missing:', '', ...p.problems.map((x) => `- ${x}`), ''].join('\n');
   const list = (title, items) => (items.length ? ['', `## ${title}`, '', ...items.map((x) => `- ${x}`)] : []);
   const paused = p.newStarted;
-  const was = (app) => (paused ? (app === 'api' ? 'nothing, bookings are paused' : 'open for reading only') : p.previous ? p.previous.images[app].commit.slice(0, 7) : 'nothing');
+  const there = (app) => !p.runs || p.runs.includes(app);
+  const open = paused && openAgain(p.runs);
+  const was = (app) => (paused ? (app === 'api' ? (open ? 'NOT PAUSED, see below' : 'nothing, bookings are paused') : there('site') ? 'open for reading only' : 'nothing') : p.previous ? p.previous.images[app].commit.slice(0, 7) : p.runs?.some((x) => (x === 'site') === (app === 'site')) ? 'unknown, see below' : 'nothing');
   return [
     `# Release to ${p.environment}`, '',
     '| | Runs now | Will run | Last change |', '|---|---|---|---|',
@@ -322,11 +341,11 @@ function page(p) {
       ...(p.stopOldFirst ? ['No refunds by hand from the approval until the release has ended.'] : []),
     ])]),
     ...list('What happens after your approval', [
-      `Nothing more is asked. ${paused ? 'Bookings are paused already, and open again when this release is good.' : 'Bookings are paused for a short time, most often under a minute.'} The site stays open for reading, but for a few seconds while it changes itself.`,
+      `Nothing more is asked. ${paused ? `${open ? 'Bookings may be open now, and are paused from the approval.' : 'Bookings are paused already.'} They are open again when this release is good.` : p.environment === 'local' ? 'Bookings are paused for a short time, most often under a minute.' : 'Bookings are paused for more than two minutes: AWS needs that to end the old API and start the new one.'} ${there('site') ? `The site stays open for reading, but for ${p.environment === 'local' ? 'a few seconds' : 'some minutes'} while it changes itself.` : 'The site opens with it.'}`,
       p.stopOldFirst ? 'The old API and the old jobs stop completely before the new ones start. For this release that is a must: old and new together could sell one time twice.' : 'The old API and the old jobs stop before the new ones start.',
       ...(p.pause ? ['The old API stops already before the database is changed, so the pause is longer than usual.'] : []),
       p.order === 'site first' ? 'The site changes first, then the API.' : 'The API changes first, then the site.',
-      p.back.safe ? (p.previous ? 'If something is wrong, the versions that run now are put back without anybody acting, within 5 minutes.' : 'There is no version before this one. If something is wrong, everything is stopped.')
+      p.back.safe ? (p.previous ? `If something is wrong, the versions that run now are put back without anybody acting. That takes ${p.environment === 'local' ? 'up to 5 minutes' : 'about 10 minutes on AWS'}.` : 'There is no version before this one. If something is wrong, everything is stopped.')
         : `If something is wrong${paused ? '' : ' after the new API has started'}, it does NOT go back by itself. Bookings stay paused, and ${p.back.decides} decides. Why: ${p.back.why}`,
       'A change to the database is never taken back.',
     ]),
@@ -361,7 +380,7 @@ function newRelease(p, { kind, approvedBy, now }) {
   return {
     id: `${at.slice(0, 19).replace(/[-:]/g, '').replace('T', '-')}-${p.images.api.commit.slice(0, 7)}-${p.images.site.commit.slice(0, 7)}`,
     kind, environment: p.environment, approvedBy, startedAt: at, state: 'running', images: p.images, previous: p.previous, migrations: p.migrations || [], ask: p.ask || null,
-    order: p.order || 'api first', pause: Boolean(p.pause), back: p.back, said: p.said, siteBuild: p.siteBuild || null, newStarted: Boolean(p.newStarted), madeFrom: p.madeFrom || nextOf(p.setUp), steps: [],
+    order: p.order || 'api first', pause: Boolean(p.pause), back: p.back, said: p.said, siteBuild: p.siteBuild || null, newStarted: Boolean(p.newStarted), pausedBefore: Boolean(p.newStarted), madeFrom: p.madeFrom || nextOf(p.setUp), steps: [],
   };
 }
 
@@ -386,7 +405,7 @@ async function run(ctx, p, approvedBy, { oldSystemLeads = false } = {}) {
   const { target, records, now, apiRepo, siteRepo } = ctx;
   if (p.environment !== target.environment) throw new Refused(`This plan is for ${p.environment}, not for ${target.environment}.`);
   if (p.problems.length || !p.images) throw new Refused('This plan is not ready to run: it has problems, or its images were not built.');
-  const missing = await target.ready();
+  const missing = await withDatabase(target);
   if (missing.length) throw new Refused(missing.join('\n'));
   await nobodyElse(records);
   if ((await records.lastTurn()).n !== p.turn) throw new Refused('There was another release after this plan was made. Make a new plan, so that what you approve is what happens.');
@@ -397,10 +416,11 @@ async function run(ctx, p, approvedBy, { oldSystemLeads = false } = {}) {
   const wrong = [...((await whatRuns(target, records)).problems || []), ...changedSince(p.stored || [], settings.stored), ...setUpChanged(nextOf(p.setUp), nextOf(await target.setUp?.())), ...settings.problems];
   if (wrong.length) throw new Refused(`Something changed since the plan. Make a new one:\n${wrong.map((w) => `- ${w}`).join('\n')}`);
   // What was approved is what goes in: the database itself is asked, now that it may be.
-  if (target.databaseFromRecords && p.previous) {
-    const applied = await appliedNow(target, p.previous.images.api, p.setUp?.task.next);
-    if (!applied) throw new Refused('The database did not say which changes it has.');
-    const more = waitingOf(gitOf(apiRepo), p.commits.api, applied).map((f) => path.basename(f, '.sql')).filter((m) => !p.migrations.includes(m));
+  // Also at the first release: a database that does not answer has to be found out before anything is stopped.
+  if (target.databaseFromRecords) {
+    const applied = await appliedNow(target, (p.previous || p).images.api, p.setUp?.task.next);
+    if (!applied) throw new Refused('The database did not say which changes it has. Is it available, and is its address right (DATABASE_URL)?');
+    const more = p.unknownDatabase ? [] : waitingOf(gitOf(apiRepo), p.commits.api, applied).map((f) => path.basename(f, '.sql')).filter((m) => !p.migrations.includes(m));
     if (more.length) throw new Refused(`The database lacks changes that were not on the page: ${more.join(', ')}. Make a new plan.`);
   }
   const r = newRelease({ ...p, said: { ...p.said, ...(oldSystemLeads && { oldSystemLeads }) } }, { kind: 'release', approvedBy, now });
@@ -420,7 +440,9 @@ async function back(ctx, { to, approvedBy, decidedBy, oldSystemLeads }) {
   await nobodyElse(records);
   const missing = await target.ready();
   if (missing.length) throw new Refused(missing.join('\n'));
-  const { previous: current, stopped, history, problems = [] } = await whatRuns(target, records);
+  await sayDatabase(ctx);
+  const { previous: current, stopped, history, runs, problems = [] } = await whatRuns(target, records);
+  if (stopped && openAgain(runs)) say(`${openAgain(runs)}.`);
   if (problems.length) throw new Refused(problems.join('\n'));
   const allGood = history.filter((r) => r.kind === 'release' && r.state === 'good');
   const good = allGood.filter((r, i, all) => all.findIndex((x) => samePair(x.images, r.images)) === i).slice(0, KEEP);
@@ -454,6 +476,7 @@ async function finish(ctx, { approvedBy, undo }) {
   const { target, records, say, now, sleep } = ctx;
   const missing = await target.ready();
   if (missing.length) throw new Refused(missing.join('\n'));
+  await sayDatabase(ctx);
   const open = await records.unfinished();
   if (!open) { say('Every release here has ended. There is nothing to finish.'); return null; }
   if (open.alive) throw new Refused(`The release ${open.id} may still be running: it gave a sign of life less than two minutes ago.`);
@@ -477,16 +500,26 @@ function ending(r) {
   const { code, lines } = endOf(r);
   return { code, lines: [...lines, ...(r?.warnings || [])] };
 }
+/** What a person does when a stop could not be seen. */
+function handStop(environment, site) {
+  if (environment === 'local') return 'look with `docker ps`, and stop what runs';
+  const { cluster, services } = names.aws(environment);
+  return `in Amazon's console, ECS, cluster ${cluster}, set ${services.api} and ${services.jobs} to 0 desired tasks${site ? `, and ${services.site} too` : ''}, and wait until none of them has a task left`;
+}
 function endOf(r) {
   if (!r) return { code: 0, lines: [] };
-  const pause = r.pauseSeconds === undefined ? '' : ` Bookings were paused for ${r.pauseSeconds} s.`;
+  const pause = r.pausedBefore ? ' Bookings are open again. They were paused by an earlier release.' : r.pauseSeconds === undefined ? '' : ` Bookings were paused for ${r.pauseSeconds} s.`;
   switch (r.state) {
     case 'good': return { code: 0, lines: [`Good. koott-b ${r.images.api.commit.slice(0, 7)} and koott-f ${r.images.site.commit.slice(0, 7)} run.${pause}`] };
     case 'not changed': return { code: 2, lines: [`Not released: ${r.reason}. The old version ran all the time.`] };
     case 'went back': return { code: 2, lines: [`Went back: ${r.reason}. The previous three run again, ${r.backSeconds} s after it was noticed.`] };
-    case 'waiting for a decision': return { code: 3, lines: [`Stopped: ${r.reason}.`, `BOOKINGS ARE PAUSED. Going back is not safe: ${r.back.why}`, `${r.back.decides} decides: either a corrected release (plan, build, run), or back with --decided-by.`] };
+    case 'waiting for a decision': return { code: 3, lines: [`Stopped: ${r.reason}.`, `BOOKINGS ARE PAUSED. Going back is not safe: ${r.back.why}`, `${r.back.decides} decides: ${r.previous ? 'either a corrected release (plan, build, run), or back with --decided-by' : 'what is corrected, and then a new release (plan, build, run). There is no earlier version to go back to'}.`] };
     case 'nothing runs': return { code: 3, lines: [`Stopped: ${r.reason}. There was no version before this one, so nothing runs.`] };
-    default: return { code: 3, lines: [`KOOTT MAY BE CLOSED. ${r.reason}. Going back failed too: ${r.backFailed}.`, 'Look at it, then: release.js finish.'] };
+    default:
+      // Nobody may believe that it is closed when nobody could see that it is.
+      if (r.newStarted && !r.back.safe) return { code: 3, lines: [`${r.reason}.`, `BOOKINGS MAY BE OPEN. Going back is not safe, so the API and the jobs had to stop, and nobody could see that they did: ${r.backFailed}.`, `By hand, at once: ${handStop(r.environment)}. Then: release.js finish.`] };
+      if (!r.previous) return { code: 3, lines: [`${r.reason}.`, `THE NEW VERSION MAY STILL RUN. There was none before it, so everything had to stop, and nobody could see that it did: ${r.backFailed}.`, `By hand: ${handStop(r.environment, true)}. Then: release.js finish.`] };
+      return { code: 3, lines: [`KOOTT MAY BE CLOSED. ${r.reason}. Going back failed too: ${r.backFailed}.`, 'Look at it, then: release.js finish.'] };
   }
 }
 
@@ -550,9 +583,14 @@ async function main(argv, { say = (line) => console.log(mask(line)), open = open
     return await close(ctx, what === 'back' ? await back(ctx, { to: v.to, approvedBy, decidedBy, oldSystemLeads }) : await finish(ctx, { approvedBy, undo: v.undo }));
   } catch (err) {
     if (err instanceof Lost) { say(err.message); return 3; }
+    if (err instanceof BrokeOff && err.cause?.isGood) {
+      say(`THE NEW VERSION RUNS AND IS GOOD, but that could not be written down: ${err.message}.`);
+      say('Nothing was taken back. Before the next release: release.js finish.');
+      return 3;
+    }
     if (err instanceof BrokeOff) {
-      say(`KOOTT MAY BE CLOSED. The release broke off half way: ${err.message}.`);
-      say('Look at it, then: release.js finish, or finish --undo.');
+      say(`KOOTT MAY BE CLOSED, or bookings may be open on a version that failed: nobody knows what runs. The release broke off half way: ${err.message}.`);
+      say(`To be sure that nobody books: ${handStop(target.environment)}. To end the release: release.js finish, or finish --undo.`);
       await callSomebody(target, say);
       return 3;
     }

@@ -31,11 +31,17 @@ for 5 minutes" of the set-up rings.
 
 The database changes, the old jobs stop, the old API stops and the new one starts, the site changes, the
 pages are drawn again and looked at, the new jobs start, and all three are watched for 90 seconds.
-Bookings are paused between the old and the new API. The site stays open, but for a few seconds while it
-changes itself.
+Bookings are paused between the old and the new API: under a minute on a Mac, more than two minutes on AWS, where the old
+API needed 80 seconds to end and the new one 45 to 60 to start (27 December). The site stays open, but for about as long while it changes itself.
 
 - A new API or jobs process starts only when nothing of the old one is left.
-- When something fails, the old three are put back, within 5 minutes. A database change is never taken back.
+- When something fails, the old three are put back: within 5 minutes on a Mac, in about 10 on AWS. A database change is never taken back.
+- After 30 minutes on AWS a release that has not ended goes back, because the sign-in ends after an hour. One that is cut off all the same says so in the run, and `finish` or `undo` ends it.
+- `finish` and `back` only say it when the database API is ill, because they also stop things.
+- The plan refuses while the database API is not healthy. Its own check asks the database too, so that is seen as well. After the
+  approval the database is asked which changes it has, also at the first release, before anything is stopped.
+- "Bookings are paused" and "nothing runs" are said only after every one of them was told to stop, and was then seen to be
+  wanted no more and gone. When that cannot be seen, the end says that bookings may be open, and what to do by hand.
 - As long as `task/FRESH_DATABASE_URL` is stored, the database changes go into `koott_fresh` too. Until the site was opened on the new system it comes first, and a fault there stops the release. After that, or with `--fresh-may-wait <role>` (in the workflow `fresh_may_wait`), it comes last, and a fault is only said: in the run, at its end and in the record (`warnings`). What to do then: `infra/README.md`, "When `koott_fresh` is broken".
 - The home page has to list a therapist and the sitemap a post. Only in production, and only until the site was opened to clients for the first time, both may be missing: the first release comes before the database copy, and posts come on switch night. The API must then answer 200 with an empty list, the database itself must hold nothing for that list, and the home page, the sitemap and the blog page must answer 200. The run, its end and the record say so (`warnings`). The database itself says that it was never opened (`scripts/release-task.js opened`); what is not known counts as opened, and so does a site that any earlier release found opened (`wasOpened` in its record). On switch night, before the opening, `node scripts/release-task.js shown` makes the strict check: 0 both are there, 1 something is missing, 2 it could not look.
 - **`--old-system-leads`**, for `plan`, `run` and `back` (in the workflow the tick `old_system_leads`): a release while Koott has gone back to the old system, or while another try begins in a new database. Then both lists may be empty too, with the same warning. Whoever starts the release says it; it stands on the page and in the record (`said`). It counts only when the database agrees: never opened, or opened and then closed again by a return. Otherwise the release is refused before anything changes. Never while clients use the new site.
@@ -149,13 +155,14 @@ Going back starts the definition that ran before, with today's settings, role an
 
 ### What the first run on staging has to show
 
-Nothing here ever spoke to AWS or ran on GitHub. The tests answer in their place.
+The run of 27 December came as far as starting the API. How ECS behaved there is in `__tests__/support/awsWorld.cjs`,
+and the calls are tried on the real `aws` command (`__tests__/awsCommand.test.js`). Not seen yet:
 
 - The words and forms of AWS's answers, and that the two roles are enough and no more.
 - Whether AWS still shows a definition that is inactive: its guide and its API page contradict each other. Going
   back reads the one that ran before.
-- The limits in `targets/aws.js`: how long a container needs to stop and to become healthy. Until that
-  is measured, "back within 5 minutes" holds for the Mac only.
+- That one call with version and number starts the new version alone. It was measured with the same version twice.
+- The limits in `targets/aws.js`, but for the end of the API (80 s), and how long going back takes in all.
 - That GitHub waits for the reviewer, and that `github.js` reads who it was.
 - That the image store gives one image and not a list of them (Docker is told so; the push was never tried).
 - That a page can be asked through CloudFront's own name before the web address moves there.

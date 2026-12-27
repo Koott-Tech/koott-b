@@ -1,15 +1,24 @@
 /**
  * AWS as its guide describes it, for story 9.2: services, tasks that pass through every state while they
  * stop, settings with versions, image stores and a bucket. No answer here was recorded from a real
- * account. An unknown call is an error. `w.broken` collects each moment with two tasks of one kind.
+ * account, but the times and the ways of ECS are as measured on the beta on 27 December 2026:
+ *   - A new version of a service is a new deployment. The older one stays ACTIVE for about 53 s, also with no task.
+ *   - Whoever raises the number of tasks in that time, without a new version in the SAME call, gets a task of the OLDER
+ *     version first. ECS ends it after 9 s, still pending, and the newer one starts when the older deployment is gone.
+ *   - A task that is told to stop needs up to 80 s; the next one comes 7 s after it is gone.
+ *   - A one-off task begins after 17 s, and is STOPPED 23 s after its command has ended.
+ *   - A task that ended is in the list for an hour. `w.givenUp`: services whose circuit breaker starts none any more.
+ * An unknown call is an error. `w.broken` collects each moment with two tasks of one kind, or one of a version nobody asked for.
  */
 const names = require('../../deploy/release/names');
 const awsTarget = require('../../deploy/release/targets/aws');
 
 const ACCOUNT = '000000000000';
+/** From run-task until the command of a one-off task begins. */
+const ONE_OFF_BEGINS = 17000;
 const refuse = (code) => { throw Object.assign(new Error(`refused (${code})`), { code }); };
 
-function createAws(environment = 'staging', { stopMs = 40000, startMs = 20000, behave = {} } = {}) {
+function createAws(environment = 'staging', { stopMs = 80000, startMs = 20000, behave = {} } = {}) {
   const n = names.aws(environment);
   const w = {
     n, time: Date.parse('2026-12-24T12:00:00Z'), log: [], broken: [], tasks: [], definitions: new Map(), services: {}, params: new Map(), images: new Map(), files: new Map(), behave, oneOff: () => ({ code: 0, out: 'ok' }), 
@@ -38,10 +47,10 @@ function createAws(environment = 'staging', { stopMs = 40000, startMs = 20000, b
   /** RUNNING, then DEACTIVATING, STOPPING, DEPROVISIONING, STOPPED, as the guide's page on a task's life says. */
   const stateOf = (t) => {
     if (t.stopAt !== null) {
-      const part = (w.time - t.stopAt) / (t.oneOff ? 1000 : stopMs);
+      const part = (w.time - t.stopAt) / (t.oneOff ? 23000 : t.stray || t.fell ? 10000 : stopMs);
       return part >= 1 ? 'STOPPED' : part >= 0.8 ? 'DEPROVISIONING' : part >= 0.3 ? 'STOPPING' : 'DEACTIVATING';
     }
-    return w.time < t.from + startMs ? 'PENDING' : 'RUNNING';
+    return w.time < t.from + startMs || t.oneOff?.neverBegan ? 'PENDING' : 'RUNNING';
   };
   w.present = (app) => w.tasks.filter((t) => t.service === n.services[app] && stateOf(t) !== 'STOPPED');
   const does = (t) => w.behave[digestOf(t)] || {};
@@ -49,25 +58,34 @@ function createAws(environment = 'staging', { stopMs = 40000, startMs = 20000, b
   const begin = (service, taskDefinitionArn, more = {}) => { const t = { taskArn: arn('task', `${n.cluster}/${String(w.tasks.length + 1).padStart(32, '0')}`), service, taskDefinitionArn, from: w.time, stopAt: null, ...more }; w.tasks.push(t); return t; };
   w.begin = begin;
   /** What ECS does by itself: it brings the number of tasks to the wanted one, counting only running and pending ones. */
-  w.scheduler = () => Object.values(w.services).forEach((s) => {
+  w.scheduler = () => Object.values(w.services).filter((s) => !w.givenUp?.includes(s.serviceName)).forEach((s) => {
     const app = Object.keys(n.services).find((k) => n.services[k] === s.serviceName);
-    const mine = w.tasks.filter((t) => t.service === s.serviceName && t.stopAt === null);
-    mine.filter((t, i) => i >= s.desiredCount || t.taskDefinitionArn !== s.taskDefinition).forEach((t) => { t.stopAt = w.time; });
-    if (mine.filter((t) => t.stopAt === null).length < s.desiredCount) {
-      if (w.present(app).length) w.broken.push(`two of ${app} at ${iso(w.time)}`);
-      begin(s.serviceName, s.taskDefinition);
-    }
+    const mine = () => w.tasks.filter((t) => t.service === s.serviceName && t.stopAt === null);
+    const end = (t, at, why) => { t.stopAt = at; t.why = why; };
+    s.deployments = (s.deployments || [deploymentOf(s.taskDefinition)]).filter((d) => d.status === 'PRIMARY' || w.time < d.until);
+    mine().filter((t) => does(t).dies !== undefined && w.time >= t.from + startMs + does(t).dies).forEach((t) => { t.fell = true; end(t, w.time, 'Essential container in task exited'); });
+    const scaled = `Scaling activity initiated by (deployment ${s.deployments.find((d) => d.status === 'PRIMARY').id})`;
+    mine().filter((t) => (t.stray ? w.time >= t.from + 9000 : t.taskDefinitionArn !== s.taskDefinition)).forEach((t) => end(t, w.time, scaled));
+    mine().slice(s.desiredCount).forEach((t) => end(t, w.time, scaled));
+    if (mine().length >= s.desiredCount) return;
+    // The older deployment still counts: it gets the task that was asked for.
+    const older = s.confused && s.deployments.find((d) => d.status === 'ACTIVE');
+    if (older && s.confused !== 'had one') { s.confused = 'had one'; w.broken.push(`an old ${app} started at ${iso(w.time)}`); begin(s.serviceName, older.taskDefinition, { stray: true, startedBy: older.id }); return; }
+    if (older || w.present(app).length) { s.freeAt = w.time + 7000; return; }
+    if (w.time < (s.freeAt || 0)) return;
+    begin(s.serviceName, s.taskDefinition, { startedBy: s.deployments.find((d) => d.status === 'PRIMARY').id });
   });
+  const deploymentOf = (taskDefinition) => ({ id: `ecs-svc/${String(w.deployed = (w.deployed || 0) + 1).padStart(19, '0')}`, status: 'PRIMARY', taskDefinition });
   const shown = (t) => ({
-    taskArn: t.taskArn, group: t.group || `family:${definitionOf(t.taskDefinitionArn).family}`, taskDefinitionArn: t.taskDefinitionArn, createdAt: iso(t.from), ...(t.oneOff?.neverBegan ? {} : { startedAt: iso(t.from + startMs) }), ...(t.oneOff?.stoppedReason && stateOf(t) === 'STOPPED' ? { stoppedReason: t.oneOff.stoppedReason } : {}), lastStatus: stateOf(t), desiredStatus: t.stopAt === null ? 'RUNNING' : 'STOPPED',
-    healthStatus: t.service && w.serving(Object.keys(n.services).find((k) => n.services[k] === t.service)).includes(t) ? 'HEALTHY' : 'UNKNOWN',
+    taskArn: t.taskArn, group: t.group || `family:${definitionOf(t.taskDefinitionArn).family}`, taskDefinitionArn: t.taskDefinitionArn, createdAt: iso(t.madeAt || t.from), ...(t.oneOff?.neverBegan || w.time < t.from + startMs ? {} : { startedAt: iso(t.from + startMs) }), ...(t.oneOff && t.stopAt !== null && w.time >= t.stopAt ? { executionStoppedAt: iso(t.stopAt) } : {}), ...(t.startedBy && { startedBy: t.startedBy }), ...(t.why ? { stoppedReason: t.why, stopCode: t.fell ? 'EssentialContainerExited' : 'ServiceSchedulerInitiated' } : {}), ...(t.oneOff?.stoppedReason && stateOf(t) === 'STOPPED' ? { stoppedReason: t.oneOff.stoppedReason } : {}), lastStatus: stateOf(t), desiredStatus: t.stopAt === null ? 'RUNNING' : 'STOPPED',
+    healthStatus: t.service === n.rest ? (w.restIll ? 'UNHEALTHY' : 'HEALTHY') : t.service && w.serving(Object.keys(n.services).find((k) => n.services[k] === t.service)).includes(t) ? 'HEALTHY' : 'UNKNOWN',
     containers: [{ name: definitionOf(t.taskDefinitionArn).containerDefinitions[0].name, ...(t.oneOff && stateOf(t) === 'STOPPED' ? { exitCode: t.oneOff.code } : {}) }],
   });
 
   const answersTo = (role) => ({
     'sts get-caller-identity': () => ({ Account: ACCOUNT, Arn: role() ? `arn:aws:sts::${ACCOUNT}:assumed-role/${role()}/run` : refuse('ExpiredToken') }),
     'ecs describe-clusters': ({ clusters }) => ({ clusters: clusters.includes(n.cluster) && !w.noCluster ? [{ clusterName: n.cluster, status: 'ACTIVE' }] : [], failures: [] }),
-    'ecs describe-services': ({ services }) => ({ services: services.map((s) => w.services[s]).filter(Boolean), failures: [] }),
+    'ecs describe-services': ({ services }) => ({ services: services.map((s) => w.services[s]).filter(Boolean).map((s) => { const is = w.tasks.filter((t) => t.service === s.serviceName && t.stopAt === null).map(stateOf); const { confused, freeAt, ...said } = s; return structuredClone({ runningCount: is.filter((x) => x === 'RUNNING').length, pendingCount: is.filter((x) => x === 'PENDING').length, ...said }); }), failures: [] }),
     'ecs describe-task-definition': ({ taskDefinition }) => ({ taskDefinition: structuredClone(definitionOf(taskDefinition)) }),
     'ecs register-task-definition': (d) => {
       const extra = Object.keys(d).filter((k) => ['taskDefinitionArn', 'revision', 'status', 'compatibilities'].includes(k));
@@ -81,12 +99,16 @@ function createAws(environment = 'staging', { stopMs = 40000, startMs = 20000, b
     'ecs deregister-task-definition': ({ taskDefinition }) => { w.log.push(`definition gone ${taskDefinition.split('/').at(-1)}`); return {}; },
     'cloudformation describe-stacks': ({ StackName }) => ({ Stacks: [{ StackName, Outputs: w.outputs || [] }] }),
     'ecs list-tasks': ({ serviceName, family, startedBy, desiredStatus }) => ({
-      taskArns: w.tasks.filter((t) => (serviceName ? t.service === serviceName : startedBy ? t.startedBy === startedBy : definitionOf(t.taskDefinitionArn).family === family) && (t.stopAt === null || (t.oneOff && w.time < t.stopAt) ? 'RUNNING' : 'STOPPED') === desiredStatus && !(t.hidden && desiredStatus === 'STOPPED')).map((t) => t.taskArn),
+      taskArns: w.tasks.filter((t) => (serviceName ? t.service === serviceName : startedBy ? t.startedBy === startedBy : definitionOf(t.taskDefinitionArn).family === family) && (t.stopAt === null || (t.oneOff && w.time < t.stopAt) ? 'RUNNING' : 'STOPPED') === desiredStatus && !(t.hidden && desiredStatus === 'STOPPED') && !(t.stopAt !== null && !t.oneOff && w.time > t.stopAt + 3600000)).map((t) => t.taskArn),
     }),
     // By its whole name or, with the cluster given, by its number alone.
     'ecs describe-tasks': ({ tasks }) => ({ tasks: w.tasks.filter((t) => tasks.some((a) => t.taskArn === a || t.taskArn.endsWith(`/${a}`))).map(shown), failures: tasks.filter((a) => !w.tasks.some((t) => t.taskArn === a || t.taskArn.endsWith(`/${a}`))).map((a) => ({ arn: a, reason: 'MISSING' })) }),
-    'ecs update-service': ({ service, taskDefinition, desiredCount }) => {
+    'ecs update-service': ({ service, taskDefinition, desiredCount, forceNewDeployment }) => {
       const s = w.services[service];
+      const newOne = forceNewDeployment || (taskDefinition && taskDefinition !== s.taskDefinition);
+      if (newOne) s.deployments = [deploymentOf(taskDefinition || s.taskDefinition), ...s.deployments.map((d) => ({ ...d, status: 'ACTIVE', until: d.until || w.time + 53000 }))];
+      s.confused = (!newOne || w.alwaysOld) && desiredCount > s.desiredCount && s.deployments.length > 1;
+      if (desiredCount > 0 && w.present(service.split('-').at(-1)).length) w.broken.push(`two of ${service.split('-').at(-1)} at ${iso(w.time)}`);
       if (taskDefinition) { s.taskDefinition = taskDefinition; w.toldBefore = w.toldBefore !== false && w.params.get(`/koott/${environment}/running/${service.split('-').at(-1)}`)?.at(-1).Value === taskDefinition; }
       if (desiredCount !== undefined) s.desiredCount = desiredCount;
       w.log.push(`${service.split('-').at(-1)} wants ${s.desiredCount}`);
@@ -99,7 +121,7 @@ function createAws(environment = 'staging', { stopMs = 40000, startMs = 20000, b
       const args = overrides ? overrides.containerOverrides[0].command : definitionOf(taskDefinition).containerDefinitions[0].command;
       w.log.push(`task ${args.slice(1).join(' ')}`);
       const oneOff = w.oneOff(args, definitionOf(taskDefinition));
-      const t = begin(null, taskDefinition, { oneOff, startedBy, from: w.time - startMs, stopAt: oneOff.never ? null : w.time + 5000 });
+      const t = begin(null, taskDefinition, { oneOff, startedBy, madeAt: w.time, from: w.time + ONE_OFF_BEGINS - startMs, stopAt: oneOff.never ? null : w.time + ONE_OFF_BEGINS + 1000 });
       return { tasks: [shown(t)], failures: [] };
     },
     'ecs stop-task': ({ task }) => { const t = w.tasks.find((x) => x.taskArn === task); t.stopAt = w.time; w.log.push('task stopped'); return { task: shown(t) }; },
@@ -114,7 +136,7 @@ function createAws(environment = 'staging', { stopMs = 40000, startMs = 20000, b
     'ssm get-parameter-history': ({ Name }) => ({ Parameters: w.params.get(Name).map((p) => (p.Type === 'SecureString' ? { ...p, Value: 'AQICAH-sealed' } : p)) }),
     'ecr describe-repositories': ({ repositoryNames }) => ({ repositories: repositoryNames.map((r) => ({ repositoryName: r, repositoryUri: `${ACCOUNT}.dkr.ecr.ap-south-1.amazonaws.com/${r}` })) }),
     'ecr describe-images': ({ repositoryName, imageIds }) => { const d = w.images.get(`${repositoryName}:${imageIds[0].imageTag}`); return d ? { imageDetails: [{ imageDigest: d, imageManifestMediaType: w.listed ? 'application/vnd.oci.image.index.v1+json' : 'application/vnd.oci.image.manifest.v1+json' }] } : refuse('ImageNotFoundException'); },
-    'logs filter-log-events': ({ logStreamNames }) => { const t = w.tasks.find((x) => logStreamNames[0].endsWith(x.taskArn.split('/').at(-1))); return { events: t.oneOff ? t.oneOff.out.split('\n').map((message) => ({ message })) : [{ message: w.logged || '' }] }; },
+    'logs filter-log-events': ({ logStreamNames }) => { const t = w.tasks.find((x) => logStreamNames[0].endsWith(x.taskArn.split('/').at(-1))); return { events: t.oneOff ? t.oneOff.out.split('\n').map((message) => ({ message })) : [{ message: w.logged ?? 'started' }] }; },
     'cloudwatch put-metric-data': (input) => { if (role() !== n.deployRole || w.noAlarm) refuse('AccessDeniedException'); w.figures = [...(w.figures || []), input]; return {}; },
     's3api head-bucket': () => ({}),
     's3api list-objects-v2': ({ Bucket, Prefix }) => ({ Contents: [...w.files.keys()].filter((k) => k.startsWith(`${Bucket}/${Prefix}`)).map((k) => ({ Key: k.slice(Bucket.length + 1) })) }),
@@ -141,9 +163,11 @@ function createAws(environment = 'staging', { stopMs = 40000, startMs = 20000, b
   w.old = start;
   for (const app of ['api', 'jobs', 'site']) {
     const td = w.define(n.services[app], app, `${ACCOUNT}.dkr.ecr.ap-south-1.amazonaws.com/x@${app === 'site' ? start.site : start.api}`, { dockerLabels: { 'koott.release': '20261201-000000-old' }, secrets: [{ name: 'GOOGLE_SIGN_IN', valueFrom: 'x' }, { name: 'JWT_SECRET', valueFrom: 'x' }] });
-    w.services[n.services[app]] = { serviceName: n.services[app], status: 'ACTIVE', desiredCount: 1, taskDefinition: td, availabilityZoneRebalancing: 'DISABLED', deploymentConfiguration: { minimumHealthyPercent: 0, maximumPercent: 100, deploymentCircuitBreaker: { enable: true, rollback: false } }, networkConfiguration: { awsvpcConfiguration: { subnets: [`subnet-${app}`] } } };
+    w.services[n.services[app]] = { serviceName: n.services[app], status: 'ACTIVE', desiredCount: 1, taskDefinition: td, availabilityZoneRebalancing: 'DISABLED', deployments: [deploymentOf(td)], deploymentConfiguration: { minimumHealthyPercent: 0, maximumPercent: 100, deploymentCircuitBreaker: { enable: true, rollback: false } }, networkConfiguration: { awsvpcConfiguration: { subnets: [`subnet-${app}`] } } };
     begin(n.services[app], td, { from: w.time - 3600000 });
   }
+  // The database API: always there, in every way healthy, and never touched by a release.
+  w.rest = w.begin(n.rest, w.define(n.rest, 'rest', 'x@sha256:rest'), { from: w.time - 3600000 });
   w.define(n.task, 'task', 'x@sha256:none');
   Object.entries({ 'site-address': 'https://staging.example', 'api-address': 'https://api.staging.example', 'site-front': 'site.cloudfront.net', 'api-front': 'api.cloudfront.net', 'database-copy': 'off', 'task-network': 'subnet-1a sg-2b ENABLED' }).forEach(([k, v]) => w.param('release', k, v));
 

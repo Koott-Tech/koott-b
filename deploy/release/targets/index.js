@@ -17,7 +17,9 @@
  *   imageId(ref)            the fingerprint, or null when there is no such image
  *   running(app)            null only when nothing of it is left, also nothing that is still stopping.
  *                           Else { id, release, alive, said, definition }: the image's fingerprint, the release given
- *                           to start(), and alive: false once it ended by itself or was told to stop
+ *                           to start(), and alive: false once it ended by itself or was told to stop.
+ *                           others: true while something of another version is still on its way out: not up yet.
+ *                           none: true while one is wanted and none is there. falls: how many of this version ended by themselves
  *                           definition: on AWS, which version of the task definition it is
  *   start(app, image, release, from)   only when running(app) is null. Must itself fail when one is there.
  *                           from: the definition it is made of. Not given: the newest one of the set-up
@@ -30,6 +32,7 @@
  *                           a time. out can hold what the database holds, so it is never shown as it is.
  *                           why: the target's own words when it did not run to its end. where: its full text
  *   logs(app)               its log since it started
+ *   databaseApi()           may be missing: why no release can end good, when the database API or the database is not there, or null
  *   wentWrong()             may be missing: tells whoever watches that a release did not end good
  *
  *   environment, branch     which, and the git name of the release branch (origin/… on GitHub)

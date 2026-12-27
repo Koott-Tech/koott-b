@@ -304,7 +304,7 @@ aws rds describe-db-instances --query 'DBInstances[].[DBInstanceIdentifier,DBIns
 aws rds stop-db-instance --db-instance-identifier <the beta's> --query DBInstance.DBInstanceStatus
 ```
 
-(`${=…}` is for zsh, the shell of a Mac: it makes one word of each name.) To wake it, the other way round, each once the one before is healthy: `aws rds start-db-instance`, which takes some minutes; then `--desired-count 1` for rest, api, site, jobs; the alarms last, with `enable-alarm-actions`.
+(`${=…}` is for zsh, the shell of a Mac: it makes one word of each name.) To wake it, the other way round, each once the one before is healthy: `aws rds start-db-instance`, which takes some minutes; then `--desired-count 1` for rest, api, site, jobs (only rest when the last release ended with bookings paused, or none ever ended good: api would open bookings on a version that failed, and the next release starts the others itself); the alarms last, with `enable-alarm-actions`.
 
 - **AWS starts a stopped database again after 7 days, by itself and without a word to us.** Forgotten, it costs about $0.50 a day, $15 a month. So somebody looks every week and stops it again. With everything left awake it is about $2 a day.
 - The alarms are muted, so none of them tells of this. The budget does, hours late.

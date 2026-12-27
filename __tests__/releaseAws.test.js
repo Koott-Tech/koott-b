@@ -9,7 +9,7 @@ const https = require('https');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { close, run, back, finish, plan, page, main } = require('../deploy/release/release');
+const { close, run, back, finish, plan, page, main, ending } = require('../deploy/release/release');
 const { records, masked } = require('../deploy/release/record');
 const { METHODS, openTarget } = require('../deploy/release/targets');
 const awsTarget = require('../deploy/release/targets/aws');
@@ -70,7 +70,9 @@ function setUp(options) {
   const ended = { id: '20261201-000000-old', kind: 'release', state: 'good', images: before, runningNow: before, back: { safe: true }, steps: [{ step: 'The database changes', seconds: 3 }] };
   w.files.set(`${w.n.records}/releases/20261201-000000-old.json`, JSON.stringify(ended));
   w.lines = [];
-  const ctx = (approvedBy) => { const target = w.target(approvedBy); return { target, records: records(target.store, { now: () => w.time, every: () => () => {} }), say: (l) => w.lines.push(l), now: () => w.time, sleep: w.sleep, apiRepo: dir, siteRepo: dir }; };
+  const ctx = (approvedBy, { spoil } = {}) => {
+    const real = w.callAs(approvedBy ? w.n.deployRole : w.n.prepareRole);
+    const target = w.target(approvedBy, spoil && { call: async (...args) => { spoil(...args); return real(...args); } }); return { target, records: records(target.store, { now: () => w.time, every: () => () => {} }), say: (l) => w.lines.push(l), now: () => w.time, sleep: w.sleep, apiRepo: dir, siteRepo: dir }; };
   const planned = async (site = repo.second) => ({ ...(await plan({ ...ctx(''), api: repo.second, site })), images: { ...images, site: { ...images.site, commit: site } } });
   return { w, repo, ctx, planned, images, before };
 }
@@ -179,7 +181,7 @@ describe('an approved release', () => {
     const r = await run(ctx('asha'), await planned(), 'asha');
     expect([r.state, r.reason]).toEqual(['good', undefined]);
     expect(w.broken).toEqual([]);
-    expect(w.log.filter((l) => !l.includes('--status'))).toEqual(['task scripts/migrate.js', 'task scripts/release-task.js knows t_0002_b', 'jobs wants 0', 'api wants 0', 'api wants 0', 'api wants 1', 'site wants 0', 'site wants 0', 'site wants 1', 'task scripts/release-task.js refresh', 'jobs wants 0', 'jobs wants 1']);
+    expect(w.log.filter((l) => !l.includes('--status'))).toEqual(['task scripts/migrate.js', 'task scripts/release-task.js knows t_0002_b', 'jobs wants 0', 'api wants 0', 'api wants 1', 'site wants 0', 'site wants 1', 'task scripts/release-task.js refresh', 'jobs wants 1']);
     for (const app of ['api', 'jobs', 'site']) expect((await ctx('asha').target.running(app)).id).toBe(app === 'site' ? images.site.id : images.api.id);
     // The new version gets every setting that is stored, by name; no value stands in it.
     const made = w.definitions.get(w.services[w.n.services.api].taskDefinition).containerDefinitions[0];
@@ -350,7 +352,7 @@ describe('an approved release', () => {
   it('starts no second one beside a process that does not end: the release stops', async () => {
     const { w, ctx, planned } = setUp({ stopMs: 3600000 });
     const r = await run(ctx('asha'), await planned(), 'asha');
-    expect(r.reason).toContain('the jobs process did not end within 150 s');
+    expect(r.reason).toContain('the jobs process did not end within 240 s');
     expect(w.broken).toEqual([]);
     expect(w.present('api')).toHaveLength(1);
   });
@@ -421,6 +423,321 @@ describe('an approved release', () => {
     expect([r.state, w.broken]).toEqual([state, []]);
     const pair = undo ? before : images;
     for (const app of ['api', 'jobs', 'site']) expect((await ctx('asha').target.running(app)).id).toBe(app === 'site' ? pair.site.id : pair.api.id);
+  });
+});
+
+describe('ECS as it was measured on the beta', () => {
+  const UNSAFE = { safe: false, why: 'It could refund twice.', decides: 'the founder' };
+  const wants = (w) => ['api', 'jobs', 'site'].map((app) => [w.services[w.n.services[app]].desiredCount, w.present(app).length]);
+  /** The very first release of an environment: nothing ran, and nothing is known. */
+  const first = (options) => {
+    const s = setUp(options);
+    s.w.files.clear();
+    s.w.tasks.filter((t) => t !== s.w.rest).forEach((t) => { t.stopAt = s.w.time - 3600000; });
+    for (const app of ['api', 'jobs', 'site']) s.w.services[s.w.n.services[app]].desiredCount = 0;
+    s.w.oneOff = (args) => (args.includes('--status') ? { code: 0, out: '0 recorded, 2 pending.' } : { code: 0, out: 'ok' });
+    return s;
+  };
+
+  it('a start says the version and the number in one call, so no older version is started, at the first release and at a later one', async () => {
+    for (const make of [first, setUp]) {
+      const { w, ctx, planned } = make();
+      const p = await planned();
+      expect(p.problems).toEqual([]);
+      expect((await run(ctx('asha'), p, 'asha')).state).toBe('good');
+      expect(w.broken).toEqual([]);
+      expect(w.tasks.filter((t) => t.stray)).toEqual([]);
+      fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir);
+    }
+  });
+
+  it('should AWS start an older one all the same, that is waited for: it is not "the API stopped by itself"', async () => {
+    const { w, ctx, planned } = setUp();
+    const p = await planned(); // after the approval nobody is left who could look
+    w.alwaysOld = true;
+    const r = await run(ctx('asha'), p, 'asha');
+    expect([r.state, r.reason]).toEqual(['good', undefined]);
+    expect(w.tasks.filter((t) => t.stray).length).toBe(3);
+  });
+
+  it.each([['at once', 0, 130], ['while the three are watched', 260000, 500]])('a process of ours that ends %s is noticed, with the words of AWS', async (_, dies, limit) => {
+    const { w, ctx, planned } = setUp({ behave: { 'sha256:api-new': { dies } } });
+    const p = await planned();
+    const r = await run(ctx('asha'), p, 'asha');
+    expect([r.state, r.reason]).toEqual(['went back', 'the API stopped by itself (Essential container in task exited)']);
+    const died = w.tasks.find((t) => t.fell).stopAt;
+    expect((Date.parse(r.steps.find((s) => s.step === 'The new version stops').at) - died) / 1000).toBeLessThan(20);
+    expect((died - Date.parse(r.steps.find((s) => s.step.startsWith('The old API stops')).at)) / 1000).toBeLessThan(limit);
+    expect(w.broken).toEqual([]);
+  });
+
+  describe('where going back is not safe, "paused" is said only of what was seen', () => {
+    const stopped = async ({ options, before = () => {}, make = setUp } = {}) => {
+      const s = make({ behave: { 'sha256:api-new': { unhealthy: true } }, ...options });
+      const p = { ...(await s.planned()), back: UNSAFE };
+      before(s.w);
+      const r = await run(s.ctx('asha'), p, 'asha');
+      return { ...s, r, text: ending(r).lines.join(' ') };
+    };
+    it.each([['an older one was started beside it', (w) => { w.alwaysOld = true; }], ['only the new one is there', () => {}]])('%s: both are told to stop, and none is wanted or left', async (_, before) => {
+      for (const make of [setUp, first]) {
+        const { w, r, text } = await stopped({ before, make });
+        expect([r.state, text]).toEqual(['waiting for a decision', expect.stringContaining('BOOKINGS ARE PAUSED')]);
+        expect(wants(w).slice(0, 2)).toEqual([[0, 0], [0, 0]]);
+        expect(w.log.slice(-2).sort()).toEqual(['api wants 0', 'jobs wants 0']);
+        await w.sleep(120000);
+        expect(wants(w).slice(0, 2)).toEqual([[0, 0], [0, 0]]); // and nothing comes later
+        expect(w.lines.join()).toContain('none is wanted any more, and none is left');
+        fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir);
+      }
+    });
+    it('the new API is started after the look: it is stopped all the same', async () => {
+      const { w, ctx, planned } = setUp();
+      const c = ctx('asha');
+      const { running } = c.target;
+      // As in the run of 27 December: what is looked at is another one, of no release.
+      c.target.running = async (app) => { const is = await running(app); return is && is.alive && w.log.includes('api wants 1') && app === 'api' ? { ...is, release: null, alive: false, said: 'x' } : is; };
+      const r = await run(c, { ...(await planned()), back: UNSAFE }, 'asha');
+      expect([r.state, wants(w).slice(0, 2)]).toEqual(['waiting for a decision', [[0, 0], [0, 0]]]);
+    });
+    it.each([['it does not end', (c, w) => { w.tasks.at(-1).stopAt = null; c.target.stop = async () => {}; }], ['AWS does not answer', (c) => { c.target.running = async () => { throw new Error('AWS refused ecs describe-services (Failed)'); }; }]])('%s: a person is called, and nobody reads that bookings are paused', async (_, spoil) => {
+      const { w, ctx, planned } = setUp({ behave: { 'sha256:api-new': { unhealthy: true } } });
+      const c = ctx('asha');
+      const { start } = c.target;
+      c.target.start = async (app, ...more) => { await start(app, ...more); if (app === 'api') spoil(c, w); };
+      const r = await run(c, { ...(await planned()), back: UNSAFE }, 'asha');
+      const { code, lines } = ending(r);
+      expect([r.state, code]).toEqual(['needs a person', 3]);
+      expect(lines.join(' ')).toMatch(/BOOKINGS MAY BE OPEN.*nobody could see.*cluster koott-staging, set koott-staging-api and koott-staging-jobs to 0 desired tasks.*release\.js finish/);
+      expect([...lines, ...w.lines].join(' ')).not.toMatch(/BOOKINGS ARE PAUSED|none is left/);
+    });
+    it('a next release goes out from there, and its page says what is there and not what the record says', async () => {
+      const { w, ctx, planned, images } = await stopped();
+      w.behave = {}; w.time += 60000;
+      expect(page(await planned())).toMatch(/nothing, bookings are paused[^]*Bookings are paused already/);
+      // Somebody started the API in the meantime.
+      Object.assign(w.services[w.n.services.api], { desiredCount: 1 }); w.scheduler(); await w.sleep(30000);
+      const p = await planned();
+      expect(page(p)).toMatch(/NOT PAUSED, see below/);
+      expect(page(p)).toMatch(/ATTENTION: BOOKINGS MAY BE OPEN.*the API is there now/);
+      expect(page(p)).not.toContain('Bookings are paused already');
+      w.oneOff = () => ({ code: 0, out: 'applied  0001_a.sql  (x)\napplied  0002_b.sql  (x)\n2 recorded, 0 pending.' });
+      const r = await run(ctx('asha'), p, 'asha');
+      expect([r.state, r.images.api.id, w.broken]).toEqual(['good', images.api.id, []]);
+      expect(ending(r).lines.join()).toMatch(/Bookings are open again/);
+      expect(ending(r).lines.join()).not.toMatch(/paused for \d+ s/);
+    });
+    it('after the first release of all: the page does not say that a site is open, and the next one goes out', async () => {
+      const { w, ctx, planned } = await stopped({ make: first });
+      w.time += 60000;
+      w.behave = {};
+      const p = await planned();
+      const text = page(p);
+      expect(text).toContain('| koott-f (site) | nothing |');
+      expect(text).not.toMatch(/site stays open|open for reading/);
+      const r = await run(ctx('asha'), p, 'asha');
+      expect([r.state, w.broken, p.unknownDatabase]).toEqual(['good', [], true]);
+    });
+  });
+
+  it('the first release of all that fails: everything is stopped, and seen to be', async () => {
+    const { w, ctx, planned } = first({ behave: { 'sha256:site-new': { unhealthy: true } } });
+    const r = await run(ctx('asha'), await planned(), 'asha');
+    expect([r.state, wants(w)]).toEqual(['nothing runs', [[0, 0], [0, 0], [0, 0]]]);
+  });
+
+  it.each([
+    ['does not run', (w) => { w.rest.stopAt = w.time - 3600000; }, /The database API \(koott-staging-rest\) does not run\. Start the database, then this one service alone.*the API would open bookings/],
+    ['does not reach the database', (w) => { w.restIll = true; }, /runs, but is not healthy.*does not reach the database/],
+  ])('a database API that %s stops the plan, and the release after its approval', async (_, spoil, words) => {
+    const { w, ctx, planned } = setUp();
+    const p = await planned();
+    spoil(w);
+    expect((await planned()).problems.join()).toMatch(words);
+    await expect(run(ctx('asha'), p, 'asha')).rejects.toThrow(words);
+    expect(w.log).toEqual([]);
+  });
+
+  it('the first release asks the database before it stops or starts anything', async () => {
+    const { w, ctx, planned } = first();
+    const p = await planned();
+    w.oneOff = () => ({ code: 1, out: 'could not connect' });
+    await expect(run(ctx('asha'), p, 'asha')).rejects.toThrow('The database did not say which changes it has. Is it available');
+    expect(w.log.filter((l) => l.includes('wants'))).toEqual([]);
+  });
+
+  it('one question that AWS does not answer takes no release back', async () => {
+    const { w, ctx, planned } = setUp();
+    const c = ctx('asha');
+    const { running } = c.target; let n = 0;
+    const p = await planned();
+    c.target.running = async (app) => { n += 1; if (n > 0 && n % 7 === 0) throw new Error('AWS refused ecs list-tasks (Failed)'); return running(app); };
+    n = -3; // whatRuns asks before
+    expect([(await run(c, p, 'asha')).state, w.broken]).toEqual(['good', []]);
+  });
+
+  it('a question that the network lost is asked again, everywhere; a no of AWS and a change are not', async () => {
+    const { w, ctx, planned } = setUp();
+    const p = await planned();
+    let [n, lost] = [0, 0]; const twice = [];
+    const c = ctx('asha', { spoil: (service, name) => {
+      n += 1;
+      if (n % 5 === 0 && /^(describe|list|get|filter)-/.test(name)) { lost += 1; throw Object.assign(new Error(`AWS refused ${service} ${name} (Failed)`), { code: 'Failed' }); }
+    } });
+    expect([(await run(c, p, 'asha')).state, w.broken]).toEqual(['good', []]);
+    expect(lost).toBeGreaterThan(20);
+    for (const [name, code] of [['list-tasks', 'AccessDeniedException'], ['update-service', 'Failed']]) {
+      const { target } = ctx('asha', { spoil: (_, is) => { if (is === name) { twice.push(name); throw Object.assign(new Error('no'), { code }); } } });
+      await expect(target.stop('api')).rejects.toThrow('no');
+      // Told to stop all the same, though nobody could look.
+      if (name === 'list-tasks') expect(w.services[w.n.services.api].desiredCount).toBe(0);
+    }
+    expect(twice).toEqual(['list-tasks', 'list-tasks', 'update-service']);
+  });
+
+  it('a look at the database API that AWS refuses stops the plan', async () => {
+    const { ctx, repo } = setUp();
+    const spoiled = ctx('', { spoil: (_, name, input) => { if (name === 'list-tasks' && /-rest$/.test(input.serviceName)) throw Object.assign(new Error('AWS refused ecs list-tasks (AccessDeniedException)'), { code: 'AccessDeniedException' }); } });
+    const p = await plan({ ...spoiled, api: repo.second, site: repo.second });
+    expect(p.problems.join()).toContain('The database API cannot be read: AWS refused ecs list-tasks (AccessDeniedException).');
+  });
+
+  describe('what the second reviewer found', () => {
+    const lost = (name) => Object.assign(new Error(`AWS refused ${name} (Failed)`), { code: 'Failed' });
+
+    it('`finish` stops what must stop also while the database API is ill', async () => {
+      const { w, ctx, planned } = setUp({ behave: { 'sha256:api-new': { unhealthy: true } } });
+      let off = true;
+      const c = ctx('asha', { spoil: (_, name, input) => { if (off && name === 'update-service' && input.desiredCount === 0 && w.log.includes('api wants 1')) throw lost(name); } });
+      expect((await run(c, { ...(await planned()), back: UNSAFE }, 'asha')).state).toBe('needs a person');
+      expect(wants(w)[0]).toEqual([1, 1]);
+      off = false; w.restIll = true; w.time += 200000;
+      const r = await finish(c, { approvedBy: 'asha' });
+      expect([r.state, wants(w)[0]]).toEqual(['waiting for a decision', [0, 0]]);
+      expect(w.lines.join()).toMatch(/ATTENTION: The database API .* is not healthy/);
+    });
+
+    it('a record that cannot be written does not hold up the stop, and the last words do not say that it is closed', async () => {
+      const { w, ctx, planned } = setUp({ behave: { 'sha256:api-new': { unhealthy: true } } });
+      const c = ctx('asha', { spoil: (_, name) => { if (name === 'put-object' && w.log.includes('api wants 1') && w.time > w.until) throw lost(name); } });
+      const p = { ...(await planned()), back: UNSAFE };
+      w.until = Infinity;
+      const { start } = c.target; c.target.start = async (app, ...more) => { await start(app, ...more); if (app === 'api') w.until = w.time; };
+      await expect(run(c, p, 'asha')).rejects.toThrow('put-object');
+      await w.sleep(120000);
+      expect(wants(w).slice(0, 2)).toEqual([[0, 0], [0, 0]]);
+    });
+
+    it.each([['once', 1, true], ['for good', Infinity, false]])('a good release stays when S3 does not take its record %s, and `finish` ends it', async (_, times, ends) => {
+      const { w, ctx, planned, images: i } = setUp();
+      const over = () => w.lines.some((l) => /^All three are watched.*done/.test(l));
+      let [left, seen] = [times, 0];
+      const spoil = (_s, name, input) => { if (name === 'put-object' && !input.IfNoneMatch && over() && left > 0) { left -= 1; seen += 1; throw lost(name); } };
+      const going = run(ctx('asha', { spoil }), { ...(await planned()), back: UNSAFE }, 'asha');
+      if (ends) expect((await going).state).toBe('good');
+      else await expect(going).rejects.toMatchObject({ cause: { isGood: true } });
+      expect(seen).toBeGreaterThan(0);
+      await w.sleep(120000);
+      expect(wants(w)).toEqual([[1, 1], [1, 1], [1, 1]]);
+      if (ends) return;
+      left = 0; w.time += 200000;
+      expect((await finish(ctx('asha'), { approvedBy: 'asha' })).state).toBe('good');
+      expect([(await ctx('').target.running('api')).id, w.log.filter((l) => l === 'api wants 1').length]).toEqual([i.api.id, 1]);
+    });
+
+    it('an old API that was never touched and is ill holds up neither the site nor the jobs', async () => {
+      const { w, ctx, planned } = setUp({ behave: { 'sha256:site-new': { unhealthy: true } } });
+      const p = { ...(await planned()), order: 'site first' };
+      const c = ctx('asha');
+      // Ill from soon after the new site was started until some time after the jobs are back.
+      const { healthy, start } = c.target; let [ill, jobs, until] = [false, false, 0];
+      c.target.start = async (app, ...more) => { await start(app, ...more); if (app === 'site') ill = true; if (app === 'jobs') { jobs = ill; until = w.time + 60000; } };
+      c.target.healthy = async (app) => (app === 'api' && ill && !(until && w.time > until) ? false : healthy(app));
+      const r = await run(c, p, 'asha');
+      expect([r.state, jobs, w.broken]).toEqual(['went back', true, []]);
+      expect(w.log.filter((l) => l.startsWith('api'))).toEqual([]);
+    });
+
+    it('after 30 minutes it goes back, whatever each wait would still allow', async () => {
+      const { w, ctx, planned, images: i } = setUp({ stopMs: 200000, startMs: 200000, behave: { 'sha256:api-new': {} } });
+      const c = ctx('asha');
+      const { task } = c.target;
+      c.target.task = async (image, args, more) => { if (args[1] === 'scripts/migrate.js' && !args.includes('--status')) await w.sleep(18 * 60000); return task(image, args, more); };
+      const p = await planned(); const from = w.time;
+      const r = await run(c, p, 'asha');
+      expect([r.state, r.reason]).toEqual(['went back', 'the release took longer than 30 minutes in all']);
+      expect((w.time - from) / 60000).toBeLessThan(52);
+      expect((await c.target.running('api')).id).not.toBe(i.api.id);
+    });
+
+    it('a stop without an earlier version names only what is possible', async () => {
+      const { r, text } = await stopped2();
+      expect([r.state, text]).toEqual(['waiting for a decision', expect.stringContaining('There is no earlier version to go back to')]);
+      expect(text).not.toContain('--decided-by');
+    });
+    const stopped2 = async () => {
+      const s = first({ behave: { 'sha256:api-new': { unhealthy: true } } });
+      const r = await run(s.ctx('asha'), { ...(await s.planned()), back: UNSAFE }, 'asha');
+      return { r, text: ending(r).lines.join(' ') };
+    };
+
+    it('the page names what runs though no release says so', async () => {
+      const { w, planned } = first();
+      w.services[w.n.services.api].desiredCount = 1; w.scheduler(); await w.sleep(30000);
+      const text = page(await planned());
+      expect(text).toContain('| koott-b (API and jobs) | unknown, see below |');
+      expect(text).toMatch(/ATTENTION: the API runs now, and no release says so/);
+    });
+
+    it('a service that wants one and has none is not "what runs", and one that is ill is said on the page', async () => {
+      const { w, planned, ctx } = setUp();
+      const api = w.n.services.api;
+      const old = w.tasks.find((t) => t.service === api);
+      w.behave[(await ctx('').target.running('api')).id] = { unhealthy: true };
+      const p = await planned();
+      expect(p.problems).toEqual([]); // what goes out can be the repair
+      expect(page(p)).toMatch(/ATTENTION: the API that runs now is NOT HEALTHY/);
+      w.givenUp = [api]; old.stopAt = w.time - 2 * 3600000;
+      expect((await planned()).problems.join()).toMatch(/nothing runs as api/);
+    });
+
+    it('an API that fell over once while the site changed is not good, though AWS has started another', async () => {
+      const { w, ctx, planned } = setUp();
+      const c = ctx('asha');
+      const { start } = c.target;
+      c.target.start = async (app, ...more) => {
+        await start(app, ...more);
+        if (app === 'site' && !w.fellOnce) { w.fellOnce = true; const t = w.tasks.find((x) => x.service === w.n.services.api && x.stopAt === null); Object.assign(t, { fell: true, stopAt: w.time, why: 'Essential container in task exited' }); }
+      };
+      const r = await run(c, await planned(), 'asha');
+      expect([r.state, r.reason]).toEqual(['went back', 'the API stopped by itself and was started again']);
+    });
+  });
+
+  it('a one-off task gets its time from when it begins, and one that never begins is said to be that', async () => {
+    const { w, ctx, images: i } = setUp();
+    expect(await ctx('asha').target.task(i.api, ['node', 'x'], { ms: 10000 })).toMatchObject({ code: 0 }); // AWS alone needs longer than that
+    const { target } = ctx('asha');
+    w.oneOff = () => ({ code: 0, out: '', never: true, neverBegan: true });
+    expect(await target.task(i.api, ['node', 'x'], { ms: 10000 })).toMatchObject({ code: null, why: 'it did not begin within 240 s' });
+  });
+
+  it('a log that is empty was not looked at, and the end says so', async () => {
+    const { ctx, planned } = setUp();
+    const c = ctx('asha');
+    c.target.logs = async (app) => (app === 'site' ? '' : 'started');
+    const r = await run(c, await planned(), 'asha');
+    expect(ending(r)).toMatchObject({ code: 0, lines: [expect.stringMatching(/^Good/), expect.stringMatching(/^NOT LOOKED AT: the log of the site was empty/)] });
+  });
+
+  it('a sign of life that is still on its way does not open the turn again', async () => {
+    const files = new Map(); let beat; let slow = false;
+    const store = { get: async (k) => files.get(k) || null, list: async () => [...files.keys()].map((k) => k.slice(6)), create: async (k, v) => { files.set(k, structuredClone(v)); return true; }, put: async (k, v) => { const is = structuredClone(v); if (slow) { slow = false; await new Promise((ok) => { setTimeout(ok, 30); }); } files.set(k, is); } };
+    const turn = await records(store, { now: () => 1, every: (_, fn) => { beat = fn; return () => {}; } }).take('r', 0);
+    slow = true; beat();
+    await turn.end();
+    await new Promise((ok) => { setTimeout(ok, 60); });
+    expect(files.get('turns/000001').over).toBe(true);
   });
 });
 

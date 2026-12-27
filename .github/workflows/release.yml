@@ -208,6 +208,8 @@ jobs:
           aws-region: ap-south-1
           mask-aws-account-id: true
       - name: Release
+        id: release
+        timeout-minutes: 52 # so that the step after it can still say something
         working-directory: koott-b
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -217,12 +219,21 @@ jobs:
           release() { node deploy/release/release.js "$@" "--target=$ENVIRONMENT" --site-repo=../koott-f "--approved-by=$APPROVER" | tee -a "$GITHUB_STEP_SUMMARY"; }
           words=()
           if [ "$OLD_SYSTEM_LEADS" = true ]; then words+=(--old-system-leads); fi
+          code=0
           case "$WHAT" in
             release)
               base64 -d <<< "$PLAN" > "$RUNNER_TEMP/plan.json"
-              release run "--plan=$RUNNER_TEMP/plan.json"
+              release run "--plan=$RUNNER_TEMP/plan.json" || code=$?
               ;;
-            back) release back "--to=$TO" "--decided-by=$DECIDED_BY" "${words[@]}" ;;
-            finish) release finish ;;
-            undo) release finish --undo ;;
+            back) release back "--to=$TO" "--decided-by=$DECIDED_BY" "${words[@]}" || code=$? ;;
+            finish) release finish || code=$? ;;
+            undo) release finish --undo || code=$? ;;
           esac
+          # These four are its own, with last lines that say who acts. Any other means that it was cut off.
+          if [ "$code" -le 3 ]; then echo "ended=yes" >> "$GITHUB_OUTPUT"; fi
+          exit "$code"
+      - name: Cut off half way
+        if: (failure() || cancelled()) && steps.release.outcome != 'skipped' && steps.release.outputs.ended != 'yes'
+        run: |
+          echo "THE RELEASE WAS CUT OFF HALF WAY. Koott may be closed, or bookings may be open on a version that failed. Wait two minutes, then start this workflow again with \"finish\" (it goes on) or \"undo\" (it goes back)." | tee -a "$GITHUB_STEP_SUMMARY"
+          exit 1

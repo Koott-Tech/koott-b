@@ -82,16 +82,17 @@ function records(store, { now = Date.now, every = (ms, fn) => { const t = setInt
     const n = after + 1;
     const mine = { release: id, seen: now(), over: false };
     if (!(await store.create(nameOf(n), mine))) throw new Refused('Another release began at the same moment. Nothing was changed by this one.');
-    const stopBeat = every(BEAT_MS, () => { mine.seen = now(); if (!mine.over) store.put(nameOf(n), mine).catch(() => {}); });
+    let beat; // the last one: one that is still on its way must not write over what end() says
+    const stopBeat = every(BEAT_MS, () => { mine.seen = now(); if (!mine.over) beat = store.put(nameOf(n), mine).catch(() => {}); });
     return {
       n,
       /** Before every change. */
       async check() {
         if ((await lastTurn()).n !== n) { stopBeat(); throw new Lost('Another run has taken over this release. This one stops here and changes nothing more.'); }
       },
-      async end() { stopBeat(); mine.over = true; await store.put(nameOf(n), mine); },
+      async end() { stopBeat(); await beat; mine.over = true; await store.put(nameOf(n), mine); },
       /** Not over, and nobody is at it: `finish` may take it up at once. */
-      async leave() { stopBeat(); mine.seen = 0; await store.put(nameOf(n), mine); },
+      async leave() { stopBeat(); await beat; mine.seen = 0; await store.put(nameOf(n), mine); },
     };
   }
   const save = (r) => store.put(`releases/${r.id}`, masked(r));

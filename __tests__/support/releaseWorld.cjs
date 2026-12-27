@@ -76,7 +76,7 @@ function createWorld({ behave = {}, first = false, stopMs = 4000 } = {}) {
       if (args.includes('opened')) return { code: 0, out: w.opened };
       return { code: 0, out: 'ok' };
     }),
-    logs: effect(null, async () => ''),
+    logs: effect(null, async () => 'started'),
   };
   w.sleep = async (ms) => { w.time += ms; };
   w.revive = () => { w.dead = false; w.killAt = null; w.time += 5 * 60000; };
