@@ -13,7 +13,7 @@
   ],
   "leadNames": {},
   "mediaName": "media.beta.koott.in",
-  "namesOn": false,
+  "namesOn": true,
   "site": {
     "cpu": 512,
     "memory": 1024
