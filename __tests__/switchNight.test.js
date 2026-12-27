@@ -26,7 +26,7 @@ const next = (f) => positionOf(f, STEPS).next?.name || null;
 
 describe('the order', () => {
   test('of the switch and of the return, as it was settled', () => {
-    expect(THERE).toEqual(['prepare', 'gates', 'login-code', 'old-lines', 'payments', 'close-old', 'times', 'stop-copy', 'compare', 'check', 'files', 'mark', 'content', 'rules', 'feed', 'counts', 'tables', 'programs', 'open', 'jobs', 'list', 'remove-copy']);
+    expect(THERE).toEqual(['prepare', 'gates', 'login-code', 'old-lines', 'payments', 'close-old', 'times', 'stop-copy', 'compare', 'check', 'files', 'mark', 'content', 'rules', 'feed', 'counts', 'tables', 'programs', 'shown', 'open', 'jobs', 'list', 'remove-copy']);
     expect(BACK).toEqual(['back-pause', 'back-payments', 'back-work', 'back-files', 'back-stop', 'back-stopped', 'back-close', 'back-end', 'back-remove', 'back-open-old', 'back-list']);
   });
   test('after each step the next one is its follower', () => {
@@ -424,11 +424,11 @@ describe('a step goes by the answers of the programs it calls', () => {
   });
   test('open looks once more at the rules, the feed and the open payments before the door', async () => {
     const f = after(THERE.slice(0, THERE.indexOf('open')));
-    f.rows.at(-1).said = { programs: '2' };
+    f.rows.find((r) => r.step === 'programs').said = { programs: '2' };
     const off = context({}, { facts: { ...f, rulesOn: false }, now: () => T(20).getTime() });
     expect([await step('open').run(off), off.called]).toEqual([1, []]);
     const feed = context({ 'doors status': [0], 'back status': [1, 'GONE'] }, { facts: f, now: () => T(20).getTime() });
-    expect([await step('open').run(feed), feed.called]).toEqual([1, ['doors status --programs=2', 'back status']]);
+    expect([await step('open').run(feed), feed.called]).toEqual([1, ['shown', 'doors status --programs=2', 'back status']]);
   });
   test('payments: at the switch nobody can go on with an open one; on the way back only with the number printed', async () => {
     const open = { 'payments open': [1, '01:00  Open payments: 2 (2 under 5 minutes)'] };
@@ -476,7 +476,7 @@ describe('a step goes by the answers of the programs it calls', () => {
 
     test('open: rows that came late on the old side, or nobody knowing, open nothing and name the way back', async () => {
       const f = after(THERE.slice(0, THERE.indexOf('open')));
-      f.rows.at(-1).said = { programs: '1' };
+      f.rows.find((r) => r.step === 'programs').said = { programs: '1' };
       const waiting = require('../scripts/database-copy/waiting');
       const look = async (is) => {
         spy(waiting, 'notArrived', is);
@@ -486,6 +486,20 @@ describe('a step goes by the answers of the programs it calls', () => {
       expect(await look({ rows: [{ table: 'sessions', id: 's1' }] })).toEqual([1, expect.not.arrayContaining(['doors bookings open']), expect.stringMatching(/sessions s1.*night\.js go-back/)]);
       expect(await look({ unknown: 'why' })).toEqual([2, expect.not.arrayContaining(['doors bookings open']), expect.stringMatching(/CANNOT TELL/)]);
       expect((await look({ rows: [] })).slice(0, 2)).toEqual([0, expect.arrayContaining(['payments counts', 'doors bookings open'])]);
+    });
+    test('the site is looked at anew before each opening; only 0 is good, and what to do is named', async () => {
+      const f = after(THERE.slice(0, THERE.indexOf('open'))); // the step shown was done a moment ago
+      const g = after([...RETURN, 'back-close', 'back-end', ...AGAIN.slice(0, 5)]);
+      g.rows.find((x) => x.step === 'again-code').said = { codeCame: T(0).toISOString() };
+      for (const [name, facts, back] of [['shown', f, 'go-back'], ['open', f, 'go-back'], ['again-open', g, 'back-pause']]) {
+        for (const [code, says] of [[1, /release-task\.js refresh/], [2, /web addresses lead to the new site/]]) {
+          const c = context({ shown: [code, 'x'] }, { facts, now: () => T(20).getTime() });
+          expect([name, await step(name).run(c), c.called]).toEqual([name, code, ['shown']]);
+          expect(c.lines.join('\n')).toMatch(says);
+          expect(c.lines.at(-1)).toMatch(new RegExp(`night\\.js ${back}$`));
+        }
+      }
+      expect(await step('shown').run(context({ shown: [0] }))).toBe(0);
     });
     test('stay: never while the old side is open; what it took is named first', async () => {
       const f = after([...THERE, 'back-pause']);

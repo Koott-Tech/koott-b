@@ -27,7 +27,8 @@
  *
  * night.js runs as a program of its own for each step, as a person types it, with the real programs behind it. The
  * new system is the real API and the real worker. Played here: the old program (it answers /health and writes
- * bookings as production's columns stand), Razorpay (flowStandIns.js), and the content load's write; its undo is the real one.
+ * bookings as production's columns stand), Razorpay (flowStandIns.js), what a visitor sees
+ * (release-task.js shown), and the content load's write; its undo is the real one.
  *
  * Counts and money are worked out here from what was booked, never read from the scripts. SHOW=1 prints all of their
  * output. Exit 0 when all pass; nothing is left on this Mac.
@@ -64,7 +65,7 @@ if (process.argv[2] === '--night') {
   };
   // The way between hosted databases, which these servers on this Mac would not choose by themselves.
   const back = (o) => require('../../scripts/database-copy/back').run({ ...o, way: require('../../scripts/database-copy/backSend') });
-  require('../../scripts/switch/night').run({ argv, env: process.env, out: (l) => process.send({ line: String(l) }), pieces: { newLoad: load, ...(sender && { back }) }, times, at })
+  require('../../scripts/switch/night').run({ argv, env: process.env, out: (l) => process.send({ line: String(l) }), pieces: { newLoad: load, shown: async ({ out }) => { out(process.env.SITE_SHOWS === '1' ? 'MISSING: played' : 'The site shows therapists and posts.'); return Number(process.env.SITE_SHOWS || 0); }, ...(sender && { back }) }, times, at })
     .then((code) => { process.send({ code }, () => process.exit(code)); }, (err) => { process.send({ line: err.stack }, () => process.exit(9)); });
   return;
 }
@@ -341,7 +342,7 @@ const words = (w) => ({
   'again-look': ['--yes=the-old-system-did-not-start'], 'again-code': ['--template-approved-seen-by=AB', `--code-came-at=${clock()}`, '--code-seen-by=AB'], 'again-programs': ['--programs=1'], 'again-open': [CEO, '--yes=open-for-everybody'],
   'back-pause': ['--programs=1'], 'back-end': [CEO, '--render-looked-at-by=AB', '--yes=no-way-forward'],
 });
-const THERE = ['prepare', 'gates', 'login-code', 'old-lines', 'payments', 'close-old', 'times', 'stop-copy', 'compare', 'check', 'files', 'mark', 'content', 'rules', 'feed', 'counts', 'tables', 'programs', 'open', 'jobs', 'list', 'remove-copy'];
+const THERE = ['prepare', 'gates', 'login-code', 'old-lines', 'payments', 'close-old', 'times', 'stop-copy', 'compare', 'check', 'files', 'mark', 'content', 'rules', 'feed', 'counts', 'tables', 'programs', 'shown', 'open', 'jobs', 'list', 'remove-copy'];
 const BACK = ['back-pause', 'back-payments', 'back-work', 'back-files', 'back-stop', 'back-stopped', 'back-close', 'back-end', 'back-remove', 'back-open-old', 'back-list'];
 const AGAIN = ['again-look', 'again-feed', 'again-tables', 'again-code', 'again-programs', 'again-open', 'again-content'];
 const lineOf = (w, step) => { const x = words(w)[step]; return [step, ...((typeof x === 'function' ? x() : x) || [])]; };
@@ -440,7 +441,7 @@ async function round(w, n, { kill = null, more = null } = {}) {
   await w.expect(w.fresh, say('B, the new side'));
   await through(w, ['check', 'files', 'mark', 'content', 'rules', 'feed', 'counts'], k);
   w.pay.pay(late.order);
-  await through(w, ['tables', 'programs'], k);
+  await through(w, ['tables', 'programs', 'shown'], k);
   const shut = await w.newSystem.order().then(() => null, (err) => err.message);
   check(/503/.test(shut || ''), say('while bookings are shut the new system refuses one'), shut);
   await through(w, ['open'], k);
@@ -890,6 +891,10 @@ const PARTS = {
       const stage = (await w.fresh.query('select stage from production_upgrade.switch_stage order by since desc limit 1')).rows[0].stage;
       check(stage === 'paused', '  and the stage says that the switch has not happened', stage);
       await through(w, ['tables', 'programs']);
+      await no('shown, a list is missing on the site', ['shown'], 1, /MISSING: played.*refresh.*go-back/s, { env: { SITE_SHOWS: '1' } });
+      await no('  and open waits for it', lineOf(w, 'open'), 1, /First: shown/);
+      await step(w, 'shown');
+      await no('open looks at the site itself', lineOf(w, 'open'), 2, /Nobody knows what the site shows/, { env: { SITE_SHOWS: '2' } });
       await no('open without the word for the passwords', ['open', CEO, '--yes=open-for-everybody'], 1, /--passwords-closed-by= is missing/);
       await w.fresh.query("update public.payments set status = 'pending' where id = $1", [pending]);
       await no('open, a payment is open again', lineOf(w, 'open'), 1, /STOP: the first number must be 0/);

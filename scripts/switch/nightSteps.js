@@ -56,6 +56,19 @@ async function until(c, ms, ask, again, what) {
     await c.sleep(c.times.again);
   }
 }
+/**
+ * Does the site show therapists and posts, asked as a visitor asks (release-task.js shown)? Never remembered: the steps
+ * that open ask it anew, and only its 0 is good. `back`: how it goes to the old system from here.
+ */
+async function siteShows(c, back) {
+  const r = await c.call('shown', []);
+  if (r.code === 0) return DONE;
+  c.out(`${r.code === 1 ? 'The site lacks what stands above, so nobody could book there.' : 'Nobody knows what the site shows. That is not good enough to open it.'} Nothing was opened.`);
+  c.out(r.code === 1 ? 'To repair: is the content loaded (the step content), and is a therapist marked as shown (node scripts/shown-therapists.js)? Then, at AWS as a one-off task: node scripts/release-task.js refresh. And type this again.'
+    : 'To repair: do the web addresses lead to the new site by now, and are the API and the site healthy? A moved address can take some minutes. Then type this again.');
+  c.out(`When it cannot be put right tonight, back to the old system: night.js ${back}`);
+  return r.code === 1 ? NOT : UNKNOWN;
+}
 /** Doors: nothing is under way behind them, and exactly `n` API programs are heard of. */
 const quiet = (c, n, what, more = null) => until(c, c.times.quiet, async () => {
   const r = await c.ask('doors', ['status', `--programs=${n}`]);
@@ -568,8 +581,13 @@ const THERE = [
     },
   },
   {
+    name: 'shown', what: 'The site as a visitor sees it: does it show therapists and posts?', repeat: true,
+    hand: ['Route 53: the four names lead to the new site (guide, 2.29 and 2.30). Bookings are still shut there.'],
+    run: (c) => siteShows(c, 'go-back'),
+  },
+  {
     name: 'open', what: 'OPEN TO EVERYBODY. The simple way back ends here', yes: 'open-for-everybody',
-    hand: ['The team has tested, without booking (guide, 2.26 and 2.27).', 'Razorpay: the new webhook "Enabled", the old one "Disabled".', 'Route 53: the four names lead to the new site (guide, 2.29 and 2.30).', 'The CEO and founder say "open", after the first table of guide 3.02.'],
+    hand: ['The team has tested, without booking (guide, 2.26 and 2.27).', 'Razorpay: the new webhook "Enabled", the old one "Disabled".', 'The CEO and founder say "open", after the first table of guide 3.02.'],
     needs: { 'decided-by': decided('open', false), 'passwords-closed-by': { ...by, why: 'nobody may open a site whose guessable passwords still work' } },
     holds: (f) => f.doors?.bookings === 'open',
     async run(c) {
@@ -580,6 +598,8 @@ const THERE = [
       if (!f.rulesOn) { c.out('The five rules are not all on, so two people could get one place. Nothing was opened.'); return NOT; }
       const code = noCode(c);
       if (code) { c.out(code); return NOT; }
+      const site = await siteShows(c, 'go-back');
+      if (site) return site;
       const programs = last(f.rows, 'programs').said.programs;
       const q = await quiet(c, programs, `the ${programs} API program(s)`);
       if (q.code) { if (q.code === 1) c.out(`If AWS shows another number of API tasks by now, first the step ${c.position.way === 'again' ? 'again-' : ''}programs again, with that number.`); return answer(q); }
@@ -933,6 +953,8 @@ const AGAIN = [
       if (c.facts.oldWrites !== null) { c.out(`The old database is not closed: ${c.facts.oldWrites}. Two systems would take bookings. Nothing was opened.`); return NOT; }
       const code = noCode(c);
       if (code) { c.out(code); return NOT; }
+      const site = await siteShows(c, 'back-pause');
+      if (site) return site;
       const { programs } = last(c.position.rows, 'again-programs').said;
       const q = await quiet(c, programs, `the ${programs} API program(s)`);
       if (q.code) { if (q.code === 1) c.out(`If AWS shows another number of API tasks by now, first the step ${c.position.way === 'again' ? 'again-' : ''}programs again, with that number.`); return answer(q); }

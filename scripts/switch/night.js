@@ -40,12 +40,13 @@ const PIECES = {
   doors: () => require('./doors').run, payments: () => require('./payments').run,
   rules: () => require('../production-upgrade/rules').run, check: () => require('../production-upgrade/check').run, times: () => require('../production-upgrade/times').run,
   newLoad: () => require('../wix-backup/new-load').run, repair: () => require('../repair-bookings').run, oldSide: () => require('./old-side').run,
+  shown: () => async ({ out }) => { const { code, said } = await require('../release-task').shown(); said.split('\n').forEach((l) => out(l)); return code; },
 };
 /** Between the end of the feed and the old system at work both are down: here the way forward again is named. */
 const AFTER_END = ['back-remove', 'back-open-old'];
 const [LOOK, PAUSE] = ['again-look', 'back-pause'].map((n) => STEPS.find((s) => s.name === n));
 const [GO_BACK, STAY] = ASIDE;
-const NAMES = { oldSide: 'switch/old-side.js', copy: 'database-copy/copy.js', back: 'database-copy/back.js', doors: 'switch/doors.js', payments: 'switch/payments.js', rules: 'production-upgrade/rules.js', check: 'production-upgrade/check.js', times: 'production-upgrade/times.js', newLoad: 'wix-backup/new-load.js', repair: 'repair-bookings.js' };
+const NAMES = { oldSide: 'switch/old-side.js', copy: 'database-copy/copy.js', back: 'database-copy/back.js', doors: 'switch/doors.js', payments: 'switch/payments.js', rules: 'production-upgrade/rules.js', check: 'production-upgrade/check.js', times: 'production-upgrade/times.js', newLoad: 'wix-backup/new-load.js', repair: 'repair-bookings.js', shown: 'release-task.js shown' };
 
 const india = (at) => new Date(at).toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour12: false });
 const long = (s) => (s < 90 ? `${s < 10 ? s.toFixed(1) : Math.round(s)} s` : `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`);
