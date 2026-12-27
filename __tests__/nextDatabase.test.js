@@ -88,6 +88,11 @@ it('a step that fails ends it, and it says that koott was not touched', async ()
   expect(r.text).toMatch(/NOT ready: migrate did not end well\. koott was not touched\./);
 });
 
+it('with rows there, it names the way for a new migration on the beta', async () => {
+  const r = await go({ made: true, upgraded: true, tables: ['sessions'], rows: ['sessions'] });
+  expect(r.text).toMatch(/copy migrate --next --target staging\. Else call the builder/);
+});
+
 it.each([
   ['a word it does not know', { argv: ['--database=x', '--allow-production'] }, /unknown argument/],
   ['production without the word of the user', { argv: [] }, /Refusing: /],

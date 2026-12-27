@@ -1,0 +1,10 @@
+{
+  "story": "The trial's database koott_next gets the migrations of a release too (2.3)",
+  "why": "A release brings a new migration into koott and koott_fresh, not into koott_next, and then neither copy again --next nor make-next took koott_next any more. task.js copy migrate --next now applies the missing files there. A person starts it, on the beta only.",
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "before": [],
+  "after": [
+    "Nothing to run with this release. Only for another round of the copy trial on the beta, after a release with a new migration: scripts/copy-trial/TRIAL.md, step 12."
+  ]
+}

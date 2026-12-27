@@ -64,7 +64,7 @@ async function lookAt(client) {
   if (db !== NEXT) throw new Say(`the address of ${NEXT} leads to ${db}`);
   const { rows } = await client.query("select relname::text as t from pg_class where relnamespace = 'public'::regnamespace and relkind in ('r', 'p')");
   for (const { t } of rows.filter((r) => TABLES.includes(r.t))) {
-    if ((await client.query(`select 1 from public.${q(t)} ${OURS[t] || ''} limit 1`)).rowCount) throw new Say(`${NEXT} already holds rows, such as in ${t}. It is left as it is. Call the builder`);
+    if ((await client.query(`select 1 from public.${q(t)} ${OURS[t] || ''} limit 1`)).rowCount) throw new Say(`${NEXT} already holds rows, such as in ${t}. It is left as it is. On the beta, when only a new migration is missing: node deploy/release/task.js copy migrate --next --target staging. Else call the builder`);
   }
   return { upgraded: await isUpgraded(client), tables: rows.length };
 }

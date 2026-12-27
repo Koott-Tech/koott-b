@@ -63,7 +63,7 @@ async function newSideReady({ fresh, env, argv, out }) {
     const lines = [];
     const code = await migrate.run({ argv: ['--status', ...pass], connectionString: env.DATABASE_URL, out: (l) => { lines.push(l); say(l); } });
     return code || (/\b0 pending/.test(lines.join('\n')) ? 0 : 1);
-  }, 'the new database does not have every migration. Run scripts/migrate.js', out);
+  }, 'the new database does not have every migration. Run scripts/migrate.js (koott_next on the beta: node deploy/release/task.js copy migrate --next --target staging)', out);
   const on = (await rules.state(fresh)).filter((r) => r.on || r.other);
   if (on.length) throw new Say(`${on.length} rule(s) that a production row may break are on, such as ${on[0].rule.name}. First: scripts/production-upgrade/rules.js --off`);
   if (!env.FRESH_DATABASE_URL) throw new Say('FRESH_DATABASE_URL is not set. scripts/production-upgrade/check.js needs a database made by the migrations alone');

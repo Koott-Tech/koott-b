@@ -42,7 +42,13 @@ Each command: `node deploy/release/task.js copy <word> --next --target staging`.
 11. `copy remove --next`. Good: `Removed, and looked at again`. If the way back was tried too: first `back.js end` and `senderLogin.js --away`.
 12. `… old-side.js empty` shows what it would take away; `… old-side.js empty --yes` does it. Good: `Emptied, and looked at again`. It refuses while something of the copy still stands there.
     - Another round, before the release of "The end": `fill full`, then `copy again --next` in place of `copy start --next`, and on from step 8.
+    - **A release brought a new migration in the meantime.** Then `copy again --next` says `does not have every migration`, because a release brings it into `koott` and `koott_fresh`, not into `koott_next`. The copy is taken away by then (step 11). Type these two, one after the other:
+
+          node deploy/release/task.js copy migrate --next --target staging
+          node deploy/release/task.js copy again --next --target staging
+
+      Good: `koott_next has every migration of this release`, exit code 0, then `The copy has started: 37 tables.` Exit code 1 of the first: a migration did not go in, and its lines name the file. The beta is not touched. Call the builder.
     - The end: the user deletes the project in Supabase (project settings, General, Delete project), and `OLD_DATABASE_URL` and `COPY_LOGIN_URL` under `/koott/staging/task/`, and makes a release right after: the one-off task names them and does not start without them. Then `databaseCopyWayOut` back to `false`, deployed.
-    - What stays: `FRESH_DATABASE_URL`, because each release then brings `koott_fresh` along, and the second part of the trial needs it. And `koott_next` with its rows. `copy again --next` empties it only as long as no release has brought a new migration: a release brings it into `koott` and `koott_fresh`, not into `koott_next`, and then `copy again --next` and `make-next` both refuse and the builder has to be called. So every round that is wanted comes before that release.
+    - What stays: `FRESH_DATABASE_URL`, because each release then brings `koott_fresh` along, and the second part of the trial needs it. And `koott_next` with its rows. `make-next` refuses it as long as it holds rows. Every round that is wanted comes before the release of "The end", because without the two addresses no copy starts.
 
 The project's own data is made up, but its address opens it: it goes into no chat, no ticket and no commit.

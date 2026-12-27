@@ -4,11 +4,15 @@
  * whose site stays on koott. The made-up AWS of __tests__/support/awsWorld.cjs, whose one-off tasks really run here,
  * on a Postgres of this proof's own.
  *
- *   node deploy/local-aws/onNextProof.js      each task as a process of this Mac; about 3 minutes
+ *   node deploy/local-aws/onNextProof.js             each task as a process of this Mac; about 3 minutes
+ *   node deploy/local-aws/onNextProof.js migration   the same start, then a release with a made-up new migration: what
+ *                                                    refuses after it, copy migrate --next, and another round. That release
+ *                                                    is a copy of this folder in the run's own, so no file is added here
  *
  * Shown: `koott` stays value by value; a copy command without --next can neither touch nor remove the trial, also while it
  * stands still; after copy remove --next, copy again --next begins anew. Not shown: Amazon and Supabase themselves.
  */
+const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { Client } = require('pg');
@@ -65,13 +69,13 @@ async function prove(s, clients) {
   secret('bootstrap/DB_OWNER_PASSWORD', s.DB_OWNER_PASSWORD);
   secret('bootstrap/DB_AUTHENTICATOR_PASSWORD', s.DB_AUTHENTICATOR_PASSWORD);
   secret('task/FRESH_DATABASE_URL', owner('koott_fresh'));
-  let ran = [];
+  let ran = []; let folder = ROOT; // the folder that stands for the image of the last release
   w.oneOff = (command, d) => {
     ran.push(command.slice(1).join(' '));
     const [c] = d.containerDefinitions;
     const env = Object.fromEntries(c.environment.filter((e) => e.value !== undefined).map((e) => [e.name, e.value]));
     for (const { name, valueFrom } of c.secrets) env[name] = w.params.get(valueFrom).at(-1).Value;
-    const r = spawnSync(process.execPath, ['--require', path.join(ROOT, '__tests__/support/noDotenv.cjs'), ...command.slice(1)], { cwd: ROOT, encoding: 'utf8', timeout: 5 * 60000, killSignal: 'SIGKILL', maxBuffer: 1 << 26, env: { PATH: process.env.PATH, NODE_ENV: 'production', ...env } });
+    const r = spawnSync(process.execPath, ['--require', path.join(ROOT, '__tests__/support/noDotenv.cjs'), ...command.slice(1)], { cwd: folder, encoding: 'utf8', timeout: 5 * 60000, killSignal: 'SIGKILL', maxBuffer: 1 << 26, env: { PATH: process.env.PATH, NODE_ENV: 'production', ...env } });
     return { code: r.status, out: `${r.stdout}${r.stderr}`.trim() };
   };
   const everything = [];
@@ -125,6 +129,48 @@ async function prove(s, clients) {
   await is('both are the same', ['copy', 'compare', '--next'], 0, /match: \d+ rows in 37 table/);
   await is('has that comparison', ['copy', 'history', '--next'], 0, /Clean days in a row/);
   await same('while the copy runs into koott_next');
+
+  if (process.argv[2] === 'migration') {
+    // ── A release with a new migration ──────────────────────────────────────────────────────
+    folder = path.join(own.folder, 'next-release');
+    const LEFT_OUT = ['.git', 'node_modules', 'infra'];
+    fs.cpSync(ROOT, folder, { recursive: true, filter: (from) => !LEFT_OUT.includes(path.relative(ROOT, from)) });
+    fs.symlinkSync(fs.realpathSync(path.join(ROOT, 'node_modules')), path.join(folder, 'node_modules'));
+    const FILE = '9999_made_up.sql';
+    fs.writeFileSync(path.join(folder, 'supabase', 'migrations', FILE), 'create table public.made_up_later (id bigint primary key);\nalter table public.made_up_later enable row level security;\ncreate index made_up_later_idx on public.clients (id);\n');
+    await release();
+    const nextDb = await open('koott_next');
+    const ledger = async (c) => (await c.query(`select count(*)::int as n, md5(string_agg(file_name || checksum, ' ' order by file_name)) as is, bool_or(file_name = $1) as has,
+      md5(string_agg(s::text, ' ' order by file_name) filter (where file_name <> $1)) as earlier from public.schema_migrations s`, [FILE])).rows[0];
+    const rows = async () => (await nextDb.query('select count(*)::int as n from public.clients')).rows[0].n;
+    check((await ledger(koott)).has && !(await ledger(nextDb)).has, 'the release brought it into koott, not into koott_next');
+    const after = await whole();
+    await is('waits for the copy to be taken away', ['copy', 'migrate', '--next'], 2, /the copy into koott_next still stands[^]*Nothing was changed/);
+    await is('taken away', ['copy', 'remove', '--next', '--leave=all'], 0, /Removed, and looked at again/);
+    await is('refuses, and names the way on', ['copy', 'again', '--next'], 1, /does not have every migration[^]*copy migrate --next --target staging/);
+    const refused = await go(once, ['make-next', '--target', 'staging', '--commit', COMMIT]);
+    check(refused.code === 1 && /already holds rows[^]*copy migrate --next/.test(refused.text), 'make-next refuses too, and names the way on', refused.text);
+    const [had, was] = [await rows(), await ledger(nextDb)];
+    await nextDb.query('create table public.made_up_later (x int)'); // in the way of the new file
+    await is('a file that fails there', ['copy', 'migrate', '--next'], 1, /9999_made_up\.sql[^]*does NOT have every migration\. koott was not touched/);
+    check(!(await ledger(nextDb)).has, 'the file that failed is not in its ledger');
+    await nextDb.query('drop table public.made_up_later');
+    await is('brings it in', ['copy', 'migrate', '--next'], 0, /Applied 1 migration[^]*koott_next has every migration of this release/);
+    const [here, there] = [await ledger(koott), await ledger(nextDb)];
+    check(there.has && here.n === there.n && here.is === there.is, 'the ledgers of koott and koott_next name the same files, with the same checksums', JSON.stringify([here, there]));
+    check(there.n === was.n + 1 && there.earlier === was.earlier, 'every earlier line of its ledger is as it was', JSON.stringify([was, there]));
+    check(had > 0 && await rows() === had, 'the copied rows were left as they were', String(had));
+    await is('has nothing more to do', ['copy', 'migrate', '--next'], 0, /koott_next has every migration/);
+    await is('works again', ['copy', 'again', '--next'], 0, /Emptied: [1-9]\d* rows[^]*The copy has started: 37 tables/);
+    await healthy('after the migration');
+    await is('the values only the new system has, again', ['copy', 'fill-in', '--next'], 0, /Filled in \d+|Nothing was missing/);
+    await is('every row is there', ['copy', 'compare', '--next'], 0, /match: [1-9]\d* rows in 37 table/);
+    check(await rows() === had, 'as many clients as before', String(had));
+    check(await whole() === after, 'koott is as the release left it, every value of every table');
+    const lines = everything.join('\n');
+    check(!passwords.some((p) => lines.includes(p)) && !/postgresql:\/\//.test(lines), 'no password and no address was printed');
+    return;
+  }
 
   // ── A command without --next ─────────────────────────────────────────────────────────────
   const trial = async () => {

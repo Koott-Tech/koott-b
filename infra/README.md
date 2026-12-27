@@ -193,11 +193,11 @@ The database can only be reached from inside. `node deploy/release/task.js <word
 2. Once: `koott_fresh` is there. Store `bootstrap/ADMIN_DATABASE_URL` (the table under "What is stored, by whom, and when it goes"), run `once.js bootstrap-fresh`, delete the address and have the admin's password changed. Then store `task/FRESH_DATABASE_URL` (`api/DATABASE_URL` with the name `koott_fresh`) and run `once.js migrate-fresh`.
 3. Under `/koott/staging/task/`: `OLD_DATABASE_URL` and `COPY_LOGIN_URL` of the trial project. Then a release, because only a release gives these three to the task. After it, with `release/database-copy` off, store `bootstrap/ADMIN_DATABASE_URL` once more with the admin's password of today, run `once.js make-next --target staging --commit <commit>`, delete the address and have the password changed.
 4. `task.js copy start --next --target staging`, then `copy status`, `copy fill-in`, `copy compare`, `copy history`, each with `--next`.
-5. `copy remove --next`. For another round `copy again --next`: it empties `koott_next` and copies everything anew. That works until a release brings a new migration, also after `copy remove --next` (below). `copy start --next` refuses a `koott_next` with rows.
+5. `copy remove --next`. For another round `copy again --next`: it empties `koott_next` and copies everything anew. When a release brought a new migration in between, first `copy migrate --next` (below). `copy start --next` refuses a `koott_next` with rows.
 
 While it stands, every copy command without `--next` refuses, and changes nothing. Two things nobody checks, so a person keeps to them:
 
-- **No release of the beta between `make-next` and `copy remove --next`.** A new migration would go into `koott` alone. After it a filled `koott_next` is accepted by neither `copy again --next` (a migration is missing) nor `make-next` (it holds rows): the builder has to be called.
+- **No release of the beta between `make-next` and `copy remove --next`.** A new migration goes into `koott` and `koott_fresh` alone, and then `copy again --next` refuses (a migration is missing) and so does `make-next` (rows are there). The way on: `copy remove --next`, `copy migrate --next`, `copy again --next`. The second applies the missing files in `koott_next`, needs no admin's address, and refuses while the copy stands. When it fails, `koott` and the releases are not touched.
 - **The beta is not put to sleep in that time** ("Sleeping", `canSleep`). Its database would stand still, and the old side keeps every change for it until its disk is full or it gives the copy up. First `copy remove --next`.
 
 ## Another try after a return

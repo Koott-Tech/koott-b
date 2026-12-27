@@ -76,7 +76,7 @@ describe('each word starts exactly its command, in the definition of the last re
     }
   });
   it('--next: the same words by on-next.js, and says so first', async () => {
-    for (const [word, more] of [['status', []], ['start', []], ['fill-in', []], ['compare', []], ['history', []], ['remove', []], ['remove', ['--leave=all']], ['again', []]]) {
+    for (const [word, more] of [['status', []], ['start', []], ['fill-in', []], ['compare', []], ['history', []], ['remove', []], ['remove', ['--leave=all']], ['again', []], ['migrate', []]]) {
       const { w, go, started } = setUp();
       w.param('release', 'database-copy', 'off'); // the beta's own database is not the one that is filled
       expect(await go(['copy', word, ...more, '--next'])).toBe(0);
@@ -105,7 +105,7 @@ it('a function has a form without brackets, which zsh takes unquoted; with them 
 
 describe('everything else is refused before AWS is asked', () => {
   it.each([
-    [[]], [['dance']], [['copy']], [['copy', 'open']], [['copy', 'skip']], [['copy', 'repair', 'clients', '*']], [['copy', 'again']], [['refresh']], [['constructor']], [['copy', 'toString']], [['node', '-e', '1']],
+    [[]], [['dance']], [['copy']], [['copy', 'open']], [['copy', 'skip']], [['copy', 'repair', 'clients', '*']], [['copy', 'again']], [['copy', 'migrate']], [['copy', 'migrate', '--next', 'x']], [['refresh']], [['constructor']], [['copy', 'toString']], [['node', '-e', '1']],
     [['times', '--x']], [['copy', 'status', '; ls']], [['copy', 'start', '--yes']], [['copy', 'start', '--old-system-leads-again']], [['copy', 'compare', 'clients']], [['copy', 'remove', '--leave=']], [['copy', 'remove', '--leave=1;x']], [['copy', 'remove', '--leave=1', '--leave=2']], [['copy', 'remove', '--old-side-only']],
     [['knows']], [['knows', 'a b']], [['knows', '$(x)']], [['knows', 'payments.plan_id', 'x']], [['last', 'x']], [['last', '--next']], [['times', '--next']], [['opened', '--next']],
   ])('%j', async (words) => {
@@ -125,8 +125,8 @@ describe('everything else is refused before AWS is asked', () => {
     const plain = (argv) => run({ argv: [...argv, '--target', 'production'], call, say: (l) => said.push(l) });
     for (const [words] of [...PRODUCTION, [['last']]]) expect(await plain(words)).toBe(8);
     expect(said.every((l) => /needs --allow-production/.test(l))).toBe(true);
-    for (const word of ['status', 'start', 'again']) expect(await plain(['copy', word, '--next', '--allow-production'])).toBe(8);
-    expect(said.slice(-3).every((l) => /never for production/.test(l))).toBe(true);
+    for (const word of ['status', 'start', 'again', 'migrate']) expect(await plain(['copy', word, '--next', '--allow-production'])).toBe(8);
+    expect(said.slice(-4).every((l) => /never for production/.test(l))).toBe(true);
     expect(await run({ argv: ['times', '--target', 'elsewhere'], call, say: () => {} })).toBe(8);
   });
 });
@@ -453,12 +453,26 @@ describe('on-next.js, inside the container', () => {
   const [REF] = KNOWN_PRODUCTION_SUPABASE_REFS;
   const LOCAL = '@db.new.example:5432';
   const ENV = { KOOTT_ENV: 'staging', NODE_ENV: 'production', DATABASE_URL: `postgresql://koott_owner:pw${LOCAL}/koott?sslmode=require`, DATABASE_API_URL: 'http://rest.new.example:3000', DATABASE_API_KEY: 'k', OLD_DATABASE_URL: 'postgresql://postgres.trial:pw@pooler.example:5432/postgres?sslmode=require' };
-  const at = async (env, { argv = ['status'], db = 'koott', made = true } = {}) => {
-    const lines = []; const given = []; const connected = [];
-    class Client { constructor(o) { connected.push(new URL(o.connectionString).pathname); } on() {} async connect() {} async end() {} async query(q) { return { rows: /pg_database/.test(q) ? [{ db, made }] : [] }; } }
-    const code = await onNext({ argv, env: { ...ENV, ...env }, out: (l) => lines.push(l), Client, copy: async (o) => { given.push(o); return 3; } });
-    return { code, lines, given, connected };
+  const at = async (env, { argv = ['status'], db = 'koott', made = true, stands = false, ends = 0 } = {}) => {
+    const lines = []; const given = []; const connected = []; const migrated = [];
+    class Client { constructor(o) { connected.push(new URL(o.connectionString).pathname); } on() {} async connect() {} async end() {} async query(q) { return { rows: /pg_database/.test(q) ? [{ db, made, copy: stands }] : [] }; } }
+    const code = await onNext({ argv, env: { ...ENV, ...env }, out: (l) => lines.push(l), Client, copy: async (o) => { given.push(o); return 3; }, migrate: async (o) => { migrated.push(o); return ends; } });
+    return { code, lines, given, connected, migrated };
   };
+  it('migrate gives migrate.js the address of koott_next, and only a database made as production\'s', async () => {
+    const { code, lines, given, migrated, connected } = await at({}, { argv: ['migrate'] });
+    expect([code, given, connected, migrated.length]).toEqual([0, [], ['/koott'], 1]);
+    expect(migrated[0].argv).toEqual(['--after-upgrade', '--only', 'koott_next']);
+    expect(migrated[0].env.DATABASE_URL).toBe(ENV.DATABASE_URL.replace('/koott?', '/koott_next?'));
+    expect(lines.at(-1)).toMatch(/^koott_next has every migration of this release\. Now: .*copy again --next/);
+  });
+  it('migrate that fails says so, and that koott was not touched', async () => {
+    const { code, lines } = await at({}, { argv: ['migrate'], ends: 1 });
+    expect([code, lines.at(-1)]).toEqual([1, expect.stringMatching(/does NOT have every migration\. koott was not touched/)]);
+  });
+  it('a copy that stands is in the way of migrate alone', async () => {
+    expect((await at({}, { argv: ['status'], stands: true })).given).toHaveLength(1);
+  });
   it('gives copy.js the address of koott_next, and no database API to ask', async () => {
     const { code, lines, given, connected } = await at({}, { argv: ['remove', '--leave=2'] });
     expect([code, lines, connected]).toEqual([3, ['INTO koott_next, the beta stays on koott.'], ['/koott']]);
@@ -474,9 +488,12 @@ describe('on-next.js, inside the container', () => {
     ['another command', {}, { argv: ['open'] }, /say one of/],
     ['another database in use', {}, { db: 'koott_next' }, /says that it is koott_next, not koott/],
     ['no koott_next', {}, { made: false }, /there is no koott_next yet/],
+    ['migrate without koott_next', {}, { argv: ['migrate'], made: false }, /there is no koott_next yet/],
+    ['migrate while the copy stands', {}, { argv: ['migrate'], stands: true }, /the copy into koott_next still stands\. First: .*copy remove --next/],
+    ['migrate with another word', {}, { argv: ['migrate', '--baseline'] }, /migrate takes no other word/],
   ])('refused: %s', async (_, env, more, why) => {
-    const { code, lines, given } = await at(env, more);
-    expect([code, given, lines]).toEqual([2, [], ['INTO koott_next, the beta stays on koott.', expect.stringMatching(why)]]);
+    const { code, lines, given, migrated } = await at(env, more);
+    expect([code, given, migrated, lines]).toEqual([2, [], [], ['INTO koott_next, the beta stays on koott.', expect.stringMatching(why)]]);
   });
 
   it('every command without --next keeps the question to the database API: DATABASE_API_URL reaches it, and nothing here leaves it out', async () => {

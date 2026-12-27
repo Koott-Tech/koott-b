@@ -23,6 +23,7 @@
  * On the beta only, each copy command also with --next: INTO koott_next, while the beta stays on koott
  * (scripts/copy-trial/on-next.js). And with it alone:
  *   copy again --next           empties koott_next and copies everything again, also after copy remove --next
+ *   copy migrate --next         after a release with a new migration, and after copy remove --next: brings it into koott_next too
  *
  * It runs in the task definition of the last good release, with its image, settings and rights, and makes no
  * definition. Never beside a release, once.js or another one-off task. The look every five minutes does not count.
@@ -89,6 +90,9 @@ const LIST = {
   'copy again': copy('again', {
     command: null, next: ['node', 'scripts/copy-trial/on-next.js', 'again', '--yes'], needs: TO_START, limit: 30 * MINUTE,
     good: '"Emptied: N rows of the new side." and "The copy has started: N tables."', asks: () => [],
+  }),
+  'copy migrate': copy('migrate', {
+    command: null, needs: ['DATABASE_URL'], limit: 30 * MINUTE, good: '"koott_next has every migration of this release."', asks: () => [],
   }),
   opened: ask('opened', {
     good: 'in production before the opening "NEVER OPENED."; on the beta "NOT KNOWN", exit code 1',
