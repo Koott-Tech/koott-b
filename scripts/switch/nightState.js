@@ -90,6 +90,18 @@ function openedToAll(f) {
 }
 
 /**
+ * Did a step ever open the new system to everybody, one that asked everything first? After a return too: then the tables
+ * are closed, and copy.js open has the last word on what the old side took. `wasOpen`: back-pause wrote down that open had been cut off after it opened (openedByStep). Without it nothing
+ * leads forward from a return by the step stay, which asks for none of that.
+ */
+const OPENINGS = ['open', 'again-open'];
+const sinceLook = (rows) => rows.slice(rows.findLastIndex((r) => r.step === 'again-look' && r.code === 0) + 1);
+const wasOpened = (f) => f.rows.some((r) => ([...OPENINGS, 'stay'].includes(r.step) && r.code === 0) || (r.step === 'back-pause' && r.said?.wasOpen));
+/** The door was opened while such a step ran, whatever became of the step. */
+const openedByStep = (f) => f.doors?.bookings === 'open' && sinceLook(f.rows).some((r) => OPENINGS.includes(r.step)
+  && new Date(f.doors.bookings_since) >= new Date(r.began_at) && (!r.ended_at || new Date(f.doors.bookings_since) <= new Date(r.ended_at)));
+
+/**
  * 'there', 'going back' (go-back was begun and not finished), 'back' (a return after the opening), 'again' (the new
  * system opens again, because the old one did not start after a return), or 'over'.
  */
@@ -136,4 +148,4 @@ function positionOf(f, steps, as = null) {
   return { way, steps: list, next: way === 'over' || way === 'going back' || stuck ? null : next, stuck, rows };
 }
 
-module.exports = { MAKE, read, positionOf, wayOf, openedToAll, last, begin, finish, setStage };
+module.exports = { MAKE, read, positionOf, wayOf, openedToAll, wasOpened, openedByStep, last, begin, finish, setStage };

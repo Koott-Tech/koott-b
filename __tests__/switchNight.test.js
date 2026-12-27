@@ -204,6 +204,76 @@ describe('at every moment there is a next command and a way to the old system', 
   });
 });
 
+describe('the second review', () => {
+  const at = (f, more = {}) => { const lines = []; return { facts: f, position: positionOf(f, STEPS), old: {}, production: false, out: (l) => lines.push(l), lines, ...more }; };
+  const why = (f, name, more) => mayRun(at(f, more), step(name))?.why;
+  const seen = (f, more) => { const c = at(f, more); showPosition(c, { short: true }); return c.lines.join('\n'); };
+  const cut = (f, name, more) => { f.rows.push({ id: 80, step: name, began_at: T(40), ended_at: null, code: null, said: {}, ...more }); return f; };
+  describe('stay only where the step open has opened', () => {
+    const worked = () => { const f = after([...THERE.slice(0, THERE.indexOf('shown') + 1), 'back-pause']); f.doors = { ...f.doors, first_job_at: T(19), first_job: 'x' }; return f; };
+    test('a job worked behind the shut door, and open refused: not offered, refused, and the return that leads on is named', () => {
+      const f = worked();
+      cut(f, 'open', { id: 18.5, ended_at: T(41), code: 1 });
+      expect(seen(f)).toMatch(/NEXT: back-payments/);
+      expect(seen(f)).not.toMatch(/night\.js stay|step stay/);
+      expect(why(f, 'stay')).toMatch(/never opened.*login code.*night\.js back-payments/);
+      expect(why(f, 'back-payments')).toBeUndefined();
+      expect(why(f, 'list')).not.toMatch(/stay/);
+      expect(step('back-pause').hand(at(f)).join()).toMatch(/not lead on/);
+    });
+    test('open done, or cut off after it had opened: allowed', () => {
+      expect(why(after([...THERE, 'back-pause']), 'stay')).toBeUndefined();
+      expect(seen(after([...THERE, 'back-pause']))).toMatch(/night\.js stay --/);
+      const f = worked();
+      f.rows.at(-1).said = { wasOpen: true };
+      expect(why(f, 'stay')).toBeUndefined();
+    });
+    test.each([['cut off after it opened', T(41), {}, true], ['cut off before it opened', T(10), {}, false], ['ended, and opened by hand later', T(50), { ended_at: T(45), code: 2 }, false]])('back-pause writes down whether the door was opened by open: %s', async (_, since, row, want) => {
+      const f = cut(after(THERE.slice(0, THERE.indexOf('open'))), 'open', row);
+      f.doors = { ...f.doors, bookings: 'open', bookings_since: since };
+      const said = [];
+      const c = { ...at(f), words: { programs: '0' }, said: {}, times: { again: 1, quiet: 0 }, now: () => 0, remember: async (x) => { said.push(x); }, moment: async () => {}, show: () => {}, fresh: { query: async () => ({ rows: [] }) } };
+      c.call = c.ask = async (p, argv) => { said.push(argv.join(' ')); return { code: 0, text: '{}', lines: ['{}'] }; };
+      expect(await step('back-pause').run(c)).toBe(0);
+      expect(said.slice(0, 2)).toEqual(want ? [{ wasOpen: true }, 'bookings shut'] : ['bookings shut', expect.anything()]);
+    });
+    test('after a return and again-look: as it was before it', () => {
+      const names = (there) => [...there, ...BACK.slice(0, BACK.indexOf('back-remove')), ...AGAIN.slice(0, 4), 'back-pause'];
+      expect(why(after(names(THERE), { notes: {} }), 'stay')).toBeUndefined();
+      expect(why(after(names(THERE.slice(0, THERE.indexOf('open'))), { notes: {} }), 'stay')).toMatch(/never opened/);
+    });
+  });
+  describe('the old database is away during a return', () => {
+    const away = { oldWrites: 'it could not be reached' };
+    test('until back-stopped: no stay; wait, who decides, and how it is opened by hand', () => {
+      const text = seen(after([...THERE, 'back-pause'], away), { old: null });
+      expect(text).toMatch(/NEXT: back-payments.*does not answer. Wait.*stays paused.*CEO and founder.*doors\.js bookings open.*doors\.js jobs open/s);
+      expect(text).not.toMatch(/Not back after all/);
+      expect(seen(after([...THERE, 'back-pause'], away), { old: null, production: true })).toMatch(/doors\.js jobs open --allow-production/);
+    });
+    test('opened by hand meanwhile it is not called paused', () => {
+      const f = after([...THERE, 'back-pause'], away); f.doors = { ...f.doors, bookings: 'open' };
+      expect(seen(f, { old: null })).not.toMatch(/stays paused/);
+    });
+    test.each([['back-close', [...THERE, ...BACK.slice(0, 7)], /its tables are closed/], ['never opened', [...THERE.slice(0, 19), 'back-pause'], /never opened/]])('not by hand: %s', (_, names, says) => {
+      const text = seen(after(names, { ...away, ...(names.includes('back-close') && { gate: { on: ['x'], off: [] } }) }), { old: null });
+      expect(text).toMatch(says);
+      expect(text).toMatch(/NOT open the new system by hand/);
+      expect(text).not.toMatch(/night\.js stay|doors\.js bookings open, then/);
+    });
+  });
+  test('a way back that was begun and not finished blocks every other step', () => {
+    const f = cut(after(THERE.slice(0, 5)), 'go-back', {});
+    for (const n of ['close-old', 'gates', 'back-pause', 'again-look']) expect(why(f, n)).toMatch(/begun and is not finished. First: night\.js go-back/);
+    expect(why(f, 'go-back')).toBeUndefined();
+  });
+  test('back-close is done again when a table of the new system is open once more', () => {
+    const f = after([...THERE, ...BACK.slice(0, 7)]);
+    expect(next(f)).toBe('back-end');
+    expect(next({ ...f, gate: { on: ['x'], off: ['sessions'] } })).toBe('back-close');
+  });
+});
+
 describe('the old program does not start after a return', () => {
   const upTo = (n) => [...THERE, ...BACK.slice(0, BACK.indexOf('back-remove')), ...AGAIN.slice(0, n)];
   const facts = (names) => after(names, { oldWrites: null, doors: { bookings: names.includes('again-open') ? 'open' : 'shut', jobs: names.includes('again-open') ? 'open' : 'shut', bookings_since: T(0) }, feed: names.includes('again-feed') ? { active: true } : null, gate: names.includes('again-tables') ? { on: [], off: ['x'] } : { on: ['x'], off: [] } });
@@ -522,6 +592,38 @@ describe('a step goes by the answers of the programs it calls', () => {
         for (const more of [{}, { SITE_ADDRESSES: '' }]) expect((await at({ KOOTT_ENV, ...more })).slice(0, 2)).toEqual([2, ['shown']]);
       });
     });
+    test('back-payments: the word counts only for a list that this step has shown', async () => {
+      const names = [...THERE, 'back-pause'];
+      const at = async (told, refunds, words = { 'finance-has-the-list': 'AB' }) => {
+        const f = after(names);
+        if (told) f.rows.push({ id: 99, step: 'back-payments', began_at: T(50), ended_at: T(51), code: 1, said: { asked: 'finance-has-the-list', lost: told.length, seen: told } });
+        const c = context({}, { facts: f, words, step: 'back-payments' });
+        c.fresh.query = async (sql) => ({ rows: /refund_requests/.test(sql) ? refunds.map((id) => ({ id })) : [] });
+        return [await step('back-payments').run(c), c.remembered.asked];
+      };
+      expect(await at(null, ['r1'])).toEqual([1, 'finance-has-the-list']);
+      expect(await at(['r1'], ['r1'])).toEqual([0, undefined]);
+      expect(await at(['r1'], ['r1', 'r2'])).toEqual([1, 'finance-has-the-list']);
+      expect(await at(['r1'], ['r2'])).toEqual([1, 'finance-has-the-list']); // as many, and another one
+      expect(await at(['r1'], ['r1'], {})).toEqual([1, 'finance-has-the-list']);
+      expect((await at(null, []))[0]).toBe(0);
+    });
+    test.each(['remove-copy', 'back-remove'])('%s --leave=all only after it was said what is lost', async (name) => {
+      const names = name === 'remove-copy' ? THERE.slice(0, -1) : RETURN;
+      const no = (n) => [1, `${n} row(s) changed on the old side and never reached the new one: x. Only if they may be lost: copy.js remove --leave=${n}`];
+      const at = async (first, told, leave = 'all') => {
+        const c = context({ 'copy remove': first, 'copy remove --leave=all': [0], 'copy remove --leave=2': [0], 'copy remove ': first }, { facts: told === undefined ? after(names) : told_(names, name, told), words: { leave }, step: name });
+        c.fresh.query = async () => ({ rows: [] });
+        return [await step(name).run(c), c.called.filter((x) => /remove/.test(x)), c.remembered.lost];
+      };
+      const told_ = (n, s, lost) => told(n, s, 'leave', lost);
+      expect(await at(no(2))).toEqual([1, ['copy remove'], 2]);
+      expect(await at(no(2), 2)).toEqual([0, ['copy remove', 'copy remove --leave=all'], undefined]);
+      expect(await at(no(3), 2)).toEqual([1, ['copy remove'], 3]);
+      expect(await at([1, 'which ones is not known: copy.js remove --leave=all'], 2)).toEqual([1, ['copy remove'], 1e9]);
+      expect(await at([1, 'the slot is still in use'])).toEqual([1, ['copy remove'], undefined]);
+      expect((await at(no(2), undefined, '2'))[1]).toEqual(['copy remove --leave=2']);
+    });
     test('stay: never while the old side is open; what it took is named first', async () => {
       const f = after([...THERE, 'back-pause']);
       const words = { programs: '1' };
@@ -711,6 +813,9 @@ describe('a step goes by the answers of the programs it calls', () => {
       };
       expect(await gates(said([['2026-12-31', 'match'], ['2027-01-01', 'match']], '2027-01-01'))).toEqual([0, 'green', 2, expect.stringMatching(/green/)]);
       expect((await gates(said([['2026-12-31', 'match'], ['2027-01-01', 'differ']], '2027-01-01'))).slice(0, 3)).toEqual([1, 'RED', undefined]);
+      const unknown = context({ 'copy history': [0, `The day on which the copy started is not known here.\n${said([['2026-12-31', 'match'], ['2027-01-01', 'match']], '2027-01-01')}`] });
+      await step('gates').run(Object.assign(unknown, { words: { 'old-api': 'http://x' }, fetch: answers }));
+      expect(unknown.lines.join()).toMatch(/NOT KNOWN: counted from the first/);
       expect((await gates('Clean days in a row until now: 9.')).slice(0, 2)).toEqual([1, 'RED']);
       // the fresh one of the night: gate 2
       expect((await gates(said([['2026-12-31', 'match']], '2027-01-01'), { 'copy compare': [1, 'differ'] }))[0]).toBe(1);

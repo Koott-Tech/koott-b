@@ -296,6 +296,19 @@ describe('clean for the switch: since the copy started, however few days', () =>
   ])('%s', (_, runs, today, want) => { expect(says(runs, today)).toMatch(want); });
 });
 
+test('a copy whose start was not written down: history says that it counts from the first comparison', async () => {
+  const { history } = require('../scripts/database-copy/history');
+  const at = async (notes) => {
+    const lines = [];
+    const run = { what: 'run 1', details: { answer: 'match' }, at: new Date('2026-12-29T05:00:00Z'), day: '2026-12-29', time: '10:30' };
+    const query = async (sql) => ({ rowCount: 1, rows: /starts_with/.test(sql) ? [run] : /from production_upgrade.copy_notes/.test(sql) ? notes : /as today/.test(sql) ? [{ today: '2026-12-29' }] : /as day/.test(sql) ? [{ day: '2026-12-29' }] : [{ yes: true, there: true }] });
+    await history({ query }, (l) => lines.push(l));
+    return lines;
+  };
+  expect((await at([])).slice(-2)).toEqual([expect.stringMatching(/not known here.*first comparison/), expect.stringMatching(/: CLEAN\. .*the first comparison/)]);
+  expect((await at([{ what: 'copy_started', at: new Date('2026-12-29T04:00:00Z'), details: {} }])).join()).not.toMatch(/not known/);
+});
+
 describe('the health line', () => {
   const { health, limitsOf } = require('../scripts/database-copy/health');
   const s = (state, more) => ({ state, held: 0, keep: 4 * 1024 ** 3, loading: [], ...more });

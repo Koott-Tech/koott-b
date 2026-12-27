@@ -28,7 +28,7 @@ const path = require('path');
 const { problems, connect, leave, safeError, hosted, Say } = require('../database-copy/sides');
 const { describeTarget } = require('../migrate');
 const { koottEnv } = require('../../config/env');
-const { MAKE, read, positionOf, openedToAll, last, begin, finish } = require('./nightState');
+const { MAKE, read, positionOf, openedToAll, wasOpened, last, begin, finish } = require('./nightState');
 const { STEPS, ASIDE } = require('./nightSteps');
 
 const ME = 'node scripts/switch/night.js';
@@ -111,6 +111,7 @@ function showPosition(c, { short = false } = {}) {
     out('');
     out('CANNOT TELL what is next: the old database could not be reached. Look at its page at Supabase, and at OLD_DATABASE_URL. Then type this again. Until then nothing is changed.');
     if (openedToAll(f) && f.gate.on.length) out('Only when its page says that the old database is gone for good, and Koott stays with the new system: no step here goes on without it. The person who decides reads ANSWERS.md, 14: copy.js open --old-side-gone --by=<initials> --seen="<what you saw>" (after a return --old-side-destroyed), then node scripts/switch/doors.js bookings open, and jobs open.');
+    oldIsAway(c);
     if (openedToAll(f) && p.way !== 'back') out(`When something is wrong with the new system, this works without it: ${typed(PAUSE, c.production)}`);
     return;
   }
@@ -134,12 +135,28 @@ const asReturn = (c) => positionOf(c.facts, STEPS, 'back');
 /** Rows there may be the old system's, or it was open already: then the new system never opens again here (mayOpen.js). */
 const mayLook = (f) => !['open', 'unsure'].includes(f.notes.returned?.old_was);
 
+/**
+ * A return without the old database: until back-stopped the steps go on, and stay cannot look whether the old side is
+ * closed and what it took. By hand the new system may be opened only where its tables are its own and `open` had asked everything.
+ */
+function oldIsAway(c) {
+  const { out, facts: f, position: p } = c;
+  if (c.old || p.way !== 'back' || !p.next) return;
+  const door = (name) => `node scripts/switch/doors.js ${name} open${c.production ? ' --allow-production' : ''}`;
+  out(`The old database does not answer. Wait until it does, then type the same again.${p.next.withoutOld ? ` The step ${p.next.name} works without it, and so do the others until back-stopped.` : ''}`);
+  out(f.doors?.bookings === 'open' ? `Bookings are open on the new system, by hand. When the old database answers again: ${typed(STAY, c.production)}` : 'Until then the new system stays paused: nobody can book, and nothing that was booked is lost. If it lasts, the CEO and founder decide.');
+  const no = !wasOpened(f) ? 'it was never opened by the step open, so nobody has asked what that step asks' : f.notes.returned || f.gate.on.length ? 'its tables are closed, so nobody could book there, and it may hold the old texts' : null;
+  if (no) out(`Do NOT open the new system by hand: ${no}.`);
+  else if (f.doors?.bookings !== 'open') out(`They may open the new system by hand, and only when nobody has opened the old database or started the old program since the pause. The API runs at AWS, then: ${door('bookings')}   and with the jobs running: ${door('jobs')}   When the old database answers again, the step stay looks at what nobody can look at now.`);
+}
+
 /** Every other way that is open from here. Also said after a step that failed. */
 function otherWays(c) {
   const { out, facts: f, position: p } = c;
   const line = (step) => typed(step, c.production);
-  if (p.way === 'back' && AFTER_END.includes(p.next?.name) && mayLook(f)) out(`Only when the old program does not start, and nothing was booked there: ${line(LOOK)}`);
-  if (p.way === 'back' && p.next && !STAY.refuse(c)) out(`Not back after all: ${line(STAY)}`);
+  oldIsAway(c);
+  if (c.old && p.way === 'back' && AFTER_END.includes(p.next?.name) && mayLook(f)) out(`Only when the old program does not start, and nothing was booked there: ${line(LOOK)}`);
+  if (c.old && p.way === 'back' && p.next && !STAY.refuse(c)) out(`Not back after all: ${line(STAY)}`);
   if (p.way === 'there' && openedToAll(f)) out(`Something is wrong with the new system: ${line(PAUSE)}`);
   else if (p.way === 'there' && p.rows.length) out(`Something is wrong and cannot be put right: ${line(GO_BACK)}`);
   if (p.way === 'again') out(`To the old system after all: ${line(newFeed(f) ? PAUSE : asReturn(c).next || PAUSE)}`);
@@ -154,11 +171,12 @@ function mayRun(c, step) {
     const why = step.refuse(c);
     return why ? { why } : null;
   }
+  const forward = STAY.refuse(c) ? `It goes on step by step: night.js ${p.next?.name}` : 'Forward again: night.js stay';
   if (p.way === 'over') return step === PAUSE && f.notes.returned ? null : { why: f.over };
   if (p.way === 'going back') return { why: 'the way back was begun and is not finished. First: night.js go-back' };
   if (step === LOOK) {
     if (p.way === 'back' && last(p.rows, 'back-end')) return null;
-    if (p.way !== 'again') return { why: 'no return has ended here. Until its step back-end the way forward is: night.js stay' };
+    if (p.way !== 'again') return { why: `no return has ended here.${p.way === 'back' ? ` ${forward}` : ''}` };
   }
   if (step.way === 'back' && p.way === 'again') {
     if (newFeed(f)) return step === PAUSE ? null : { why: 'a new way back has begun here. To the old system it goes from its beginning: night.js back-pause' };
@@ -169,7 +187,7 @@ function mayRun(c, step) {
   }
   if (p.way === 'back' && !p.next && step.way !== 'back') return { why: 'a way back ended here after the opening, so this database is kept as it is and not used any more. Another switch begins with a freshly made one' };
   if (step === PAUSE && p.way === 'there') return openedToAll(f) ? null : { why: 'the new system was not opened yet. Before the opening the way back is: night.js go-back' };
-  if (step.way !== p.way) return { why: p.way === 'again' ? 'the new system opens again after a return: only the steps that begin with again- lead on' : p.way === 'back' ? 'a return has begun. Forward again: night.js stay' : 'no return has begun. It begins with: night.js back-pause' };
+  if (step.way !== p.way) return { why: p.way === 'again' ? 'the new system opens again after a return: only the steps that begin with again- lead on' : p.way === 'back' ? `a return has begun. ${forward}` : 'no return has begun. It begins with: night.js back-pause' };
   if (p.stuck) return { why: p.stuck };
   const at = p.steps.find((s) => s.step === step);
   if (at.done && !step.repeat) return { already: at.row };

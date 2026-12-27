@@ -74,6 +74,7 @@ async function history(fresh, out) {
   const { copy_started: began } = await noted(fresh);
   const since = runs.filter((r) => !began || r.at >= began.at);
   const from = began ? await dayOf(fresh, began.at) : runs[0].day;
+  if (!began) out('The day on which the copy started is not known here. It is counted from the first comparison, so a day before that without one is not seen.');
   forTheSwitch(sinceStart(since, from, today), began ? `the copy started (${from})` : `the first comparison (${from})`).split('\n').forEach((l) => out(l));
   return 0;
 }

@@ -19,7 +19,7 @@
  */
 const { TABLES } = require('../database-copy/sides');
 const waiting = require('../database-copy/waiting');
-const { openedToAll, last, setStage } = require('./nightState');
+const { openedToAll, wasOpened, openedByStep, last, setStage } = require('./nightState');
 
 const { takesWrites, listed } = waiting;
 
@@ -464,15 +464,7 @@ const THERE = [
       const piece = (name, argv, more) => async () => answer(await c.call(name, argv, more));
       await gate('1. the copy is healthy', piece('copy', ['status']));
       await gate('2. both databases are the same, compared just now', piece('copy', ['compare']));
-      await gate('3. every whole comparison since the copy started is clean, and no day is without one', async () => {
-        const r = await c.call('copy', ['history']);
-        if (r.code) return answer(r);
-        const days = /^For the switch: CLEAN\..* on (\d+) day\(s\)/m.exec(r.text)?.[1];
-        if (!days) return NOT;
-        c.said.cleanDays = Number(days);
-        c.out(`Clean on ${days} day(s), with the comparison of just now. No number of days is asked for: whoever decides about the switch knows this one.`);
-        return DONE;
-      });
+      await gate('3. every whole comparison since the copy started is clean, and no day is without one', () => cleanSinceStart(c));
       await gate('4. no row breaks one of the five rules', piece('rules', []));
       await gate('5. the structure is the known one', () => structure(c));
       await gate('6. the old times are whole', piece('times', ['--old-side']));
@@ -553,6 +545,7 @@ const THERE = [
     holds: (f) => Boolean(f.notes.compared?.equal && f.notes.stopped && f.notes.compared.at >= f.notes.stopped.at),
     async run(c) {
       const r = await c.call('copy', ['compare']);
+      // OPEN, the user decides: a differ here, repaired and then clean, lets the night go on. The other answer goes here: `return cleanSinceStart(c)`, strict or with --decided-by=.
       if (r.code === 1) c.out('Nothing is on its way any more, so this is real. ANSWERS.md, 13. If it takes longer than 15 minutes: night.js go-back');
       return answer(r);
     },
@@ -718,6 +711,17 @@ async function healthy(c) {
   return DONE;
 }
 
+/** The rule of the clean comparisons, asked by the step gates. */
+async function cleanSinceStart(c) {
+  const r = await c.call('copy', ['history']);
+  if (r.code) return answer(r);
+  const days = /^For the switch: CLEAN\..* on (\d+) day\(s\)/m.exec(r.text)?.[1];
+  if (!days) return NOT;
+  c.said.cleanDays = Number(days);
+  c.out(`Clean on ${days} day(s), with the comparison of just now. No number of days is asked for: whoever decides about the switch knows this one.${/is not known here/.test(r.text) ? ' The day the copy started is NOT KNOWN: counted from the first comparison.' : ''}`);
+  return DONE;
+}
+
 async function structure(c) {
   if (!c.env.FRESH_DATABASE_URL) { c.out('FRESH_DATABASE_URL is not set. Without the database made by the migrations alone a lost trigger or right is not seen.'); return UNKNOWN; }
   return answer(await c.call('check', []));
@@ -727,7 +731,14 @@ async function structure(c) {
 async function stageIs(c, stage) { await setStage(c.fresh, stage); await c.moment(`stage ${stage}`); }
 
 async function removeCopy(c) {
-  const r = await c.call('copy', ['remove', ...(c.words.leave ? [`--leave=${c.words.leave}`] : [])]);
+  const { leave } = c.words;
+  const remove = (word) => c.call('copy', ['remove', ...(word ? [`--leave=${word}`] : [])]);
+  // `all` is no number that somebody read. So copy.js says first what would be lost, now too.
+  let r = await remove(leave === 'all' ? null : leave);
+  if (r.code !== 1 || !/--leave=/.test(r.text)) return answer(r);
+  const lost = Number(/(\d+) row\(s\) changed on the old side/.exec(r.text)?.[1] || 1e9); // it cannot say which: more than any number
+  if (leave === 'all' && givesUp(c, 'leave', lost)) r = await remove('all');
+  else await asks(c, 'leave', lost);
   if (r.code === 1) c.out('When each row it names is dealt with, type this again with the --leave= it said.');
   return answer(r);
 }
@@ -793,12 +804,14 @@ async function leftByJobs(c) {
 const BACK = [
   {
     name: 'back-pause', what: 'Bookings are paused on the new system. People can still read', first: true, withoutOld: true,
-    hand: ['Pausing needs no decision: anybody who may type this pauses when something is wrong. Then the CEO and founder say "back" or "go on" (guide, 3.02). "Go on" is the step stay.'],
+    hand: ({ facts: f }) => ['Pausing needs no decision: anybody who may type this pauses when something is wrong.', wasOpened(f) || openedByStep(f) ? 'Then the CEO and founder say "back" or "go on" (guide, 3.02). "Go on" is the step stay.'
+      : 'The new system was never opened by the step open. So the step stay does not lead on after this, only the return to the old system does. It loses nothing.'],
     needs: { programs: anyTasks },
     holds: (f) => f.doors?.bookings === 'shut',
     async run(c) {
       const n = Number(c.words.programs);
       c.said.programs = c.words.programs;
+      if (openedByStep(c.facts)) await c.remember({ wasOpen: true }); // before the door says otherwise
       const r = await c.call('doors', ['bookings', 'shut']);
       if (r.code) return answer(r);
       await stageIs(c, 'paused_back');
@@ -817,11 +830,14 @@ const BACK = [
       const open = await openPayments(c, ['--wait', c.words.wait || '15m']);
       if (open) return open;
       const all = await unsettled(c);
+      const shown = c.position.rows.findLast((r) => r.step === c.step && r.said?.seen)?.said.seen || [];
       c.said.seen = all.map((x) => x.id); // ids: what is new after the jobs have stopped is found by them
       const rest = all.filter((x) => x.what !== STILL_OPEN);
       if (!rest.length) { c.out('No payment without a place, no refund without its end.'); return DONE; }
       byKind(rest).forEach((l) => c.out(l));
-      if (c.words['finance-has-the-list']) { c.out(`Finance has the list (${c.words['finance-has-the-list']}).`); return DONE; }
+      // One that this step has not shown before is on nobody's list, also when there are as many as then.
+      if (givesUp(c, 'finance-has-the-list', rest.every((x) => shown.includes(x.id)) ? rest.length : Infinity)) { c.out(`Finance has the list (${c.words['finance-has-the-list']}).`); return DONE; }
+      await asks(c, 'finance-has-the-list', rest.length);
       c.out('Finance looks each one up at Razorpay now: the old system knows nothing of them. When somebody has the list, with their initials for AB: --finance-has-the-list=AB');
       return NOT;
     },
@@ -891,7 +907,7 @@ const BACK = [
   },
   {
     name: 'back-end', what: 'End the return feed. AFTER THIS ONLY THE OLD SYSTEM CAN GO ON', yes: 'no-way-forward',
-    hand: ['The list of the step before is saved.', 'Render, the old service: it says "Suspended", its last deploy is green, and nothing was changed there since the night. The old program is NOT started for a try: it would take bookings.', 'Say aloud: everything has arrived, or its list is with staff, and we go back. Until now the step stay leads forward again.'],
+    hand: ({ facts: f }) => ['The list of the step before is saved.', 'Render, the old service: it says "Suspended", its last deploy is green, and nothing was changed there since the night. The old program is NOT started for a try: it would take bookings.', 'Say aloud: everything has arrived, or its list is with staff, and we go back.', ...(wasOpened(f) ? ['Until now the step stay leads forward again.'] : [])],
     needs: { 'decided-by': decided('back'), 'render-looked-at-by': { ...by, why: 'when the old program does not start after this step, both systems are down' } },
     may: { 'old-stopped-seen-by': by, 'old-api': address, 'leave-the-feed': by, 'leave-it-open': by, 'sender-login-seen-by': by },
     async run(c) {
@@ -1139,6 +1155,7 @@ const STAY = {
     if (c.position.way !== 'back') return 'no return has begun';
     // back.js end writes this before it takes anything away, and copy.js open takes it out again.
     if (c.facts.over || c.facts.notes.returned) return 'the return feed was ended, so nothing would reach the old side any more. Only the old system can go on. When its program does not start after the step back-end: night.js again-look';
+    if (!wasOpened(c.facts)) return `the new system was never opened by the step open, so nobody has looked at the login code, the passwords, what the site shows and the open payments, and stay asks for none of them. Nothing was opened. The return leads on, and loses nothing that was taken here: night.js ${c.position.next?.name || 'back-pause'}`;
     return null;
   },
   async run(c) {

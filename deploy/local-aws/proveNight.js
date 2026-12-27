@@ -670,6 +670,10 @@ const PARTS = {
       check(none.code === 0, '  with 0 it is, even while the old database cannot be reached', none.text);
       const where = await w.typed([], { env: away });
       check(where.code === 2 && /NEXT: back-payments/.test(where.text), '  and the look names the next step', where.text);
+      const look = await w.typed([]);
+      const stay = await w.typed(['stay', CEO, '--programs=1', '--yes=open-for-everybody']);
+      check(!/night\.js stay|step stay/.test(look.text) && stay.code === 1 && /never opened by the step open.*night\.js back-payments/.test(stay.text), 'the step open never opened it: stay is not offered, refuses, and names the return', `${look.text}\n${stay.text}`);
+      check(/Do NOT open the new system by hand/.test(where.text), '  and without the old database nobody is told to open it by hand', where.text);
       await payAll(w);
       await through(w, ['back-work', 'back-files']);
       await w.fresh.query("insert into public.unknown_payments (razorpay_payment_id, razorpay_order_id) values ('pay_madeup0late1', 'order_madeup0late1')");
@@ -830,7 +834,23 @@ const PARTS = {
       await history([[2, 'match']]);
       await no('gates, a day without a comparison', lineOf(w, 'gates'), 1, /green: 2\..*NOT CLEAN since the copy started .*No whole comparison that was finished on .*RED: 3\./s);
       await history([[2, 'match'], [1, 'could not compare']]);
-      await no('gates, a day on which it only could not compare', lineOf(w, 'gates'), 1, /RED: 3\./);
+      const red = await w.typed(lineOf(w, 'gates'));
+      check(red.code === 1 && /RED: 3\./.test(red.text), 'gates, a day on which it only could not compare', red.text);
+      // The way on that the refusal names, as it is typed.
+      const lines = ['again --yes', 'fill-in', 'compare'].map((l) => l.split(' '));
+      check(lines.every((l) => red.text.includes(`node scripts/database-copy/copy.js ${l.join(' ')}`)), '  and the refusal names the new copy and what comes after it, whole', red.text);
+      const ran = [];
+      for (const l of lines) {
+        ran.push((await w.copy(l, w.nightEnv)).code);
+        if (l[0] === 'again') await until('the new copy', async () => (await w.copy(['status'], w.nightEnv)).code === 0, 90000, 500);
+      }
+      const anew = await w.typed(lineOf(w, 'gates'));
+      check(same(ran, [0, 0, 0]) && anew.code === 0 && /green: 3\./.test(anew.text) && /Clean on 1 day\(s\)/.test(anew.text), '  typed after prepare it works, and one clean day is enough', [ran, anew.text]);
+      await w.fresh.query("delete from production_upgrade.copy_notes where what = 'copy_started'");
+      const unknown = await w.copy(['history'], w.nightEnv);
+      check(unknown.code === 0 && /is not known here.*first comparison/.test(unknown.text) && /NOT CLEAN since the first comparison/.test(unknown.text), '  without the note of the start history says so, and counts the days before the new copy too', unknown.text);
+      await w.fresh.query("insert into production_upgrade.copy_notes (what, at, details) values ('copy_started', clock_timestamp(), '{}')");
+      await w.fresh.query("update production_upgrade.switch_steps set ended_at = ended_at - interval '13 hours' where step = 'gates'"); // they are of another evening
       await history([[3, 'match'], [2, 'match'], [1, 'match']]);
       await no('gates, no fresh database beside', lineOf(w, 'gates'), 2, /RED, it could not be looked at: 5\./, { env: { FRESH_DATABASE_URL: '' } });
       const four = await step(w, 'gates');
@@ -933,6 +953,16 @@ const PARTS = {
       check(stay.code === 0, `stay, killed at each of its ${stay.killed} moments: the new system goes on`, stay.text);
       await until('the API to know', () => w.newSystem.book().then(() => true), 15000); // it asks every 2 seconds
       check(await nextIs(w, 'list'), '  a booking is taken, and the switch goes on where it was');
+      // The old database is away during a return.
+      await through(w, ['back-pause']);
+      const away = { OLD_DATABASE_URL: w.nightEnv.OLD_DATABASE_URL.replace(/(@[^/?]+)\/[^/?]+/, '$1/not_there') };
+      const goOn = ['stay', CEO, '--programs=1', '--yes=open-for-everybody'];
+      const gone = await w.typed(goOn, { env: away });
+      check(gone.code === 2 && !/Not back after all/.test(gone.text) && /stays paused/.test(gone.text) && /doors\.js bookings open .*doors\.js jobs open/.test(gone.text), 'stay while the old database is away: refused, not offered again, and how it is opened by hand', gone.text);
+      for (const door of ['bookings', 'jobs']) await require('../../scripts/switch/doors').run({ argv: [door, 'open'], env: w.nightEnv, out: () => {} });
+      await until('the API to know', () => w.newSystem.book().then(() => true), 15000);
+      const known = await w.typed(goOn);
+      check(known.code === 0 && await nextIs(w, 'list'), '  opened by hand it takes a booking, and stay looks at the rest once the old database answers', known.text);
       await end(w);
     } finally { await w.end(); }
   },
