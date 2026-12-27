@@ -93,8 +93,9 @@ async function putBack({ old, fresh }) {
  * The same after the opening, when staff may have changed the two tables since: only what new-load.js wrote
  * itself goes back, column by column, from its own list of that (content_load.kept). A value somebody changed
  * since stays, and is named; so does an added row that is not the load's alone any more.
+ * `before`: called with all of it done and not committed yet, so that a cut leaves no write nobody noted.
  */
-async function putBackLoad({ old, fresh }) {
+async function putBackLoad({ old, fresh, before = async () => {} }) {
   const done = { changed: 0, added: 0, removed: 0, stay: [] };
   if (!(await hasTable(fresh, 'content_load.kept'))) return done;
   const { rows } = await fresh.query('select table_name as t, row_id::text as id, how, was::text as was, is_now::text as now, array(select jsonb_object_keys(is_now)) as columns from content_load.kept where table_name = any($1) order by id desc', [KEPT]);
@@ -121,6 +122,7 @@ async function putBackLoad({ old, fresh }) {
       const theirs = columns.filter((c) => c !== 'updated_at' && !is.load.includes(c) && !is.before.includes(c));
       if (theirs.length) done.stay.push(`${k.t} ${k.id} (somebody changed ${theirs.join(', ')} since the load)`);
     }
+    await before();
     return done;
   });
 }

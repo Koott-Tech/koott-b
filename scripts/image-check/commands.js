@@ -57,7 +57,7 @@ const PARTS = [
   ...['addresses.js', 'checking.js', 'command.js', 'copying.js', 'papers.js', 'pool.js', 'stage.js'].map((f) => `scripts/file-copy/${f}`),
   ...['answers.js', 'command.js', 'facts.js', 'production.json', 'structure.js', 'upgrade.sql'].map((f) => `scripts/production-upgrade/${f}`),
   'scripts/production-upgrade/newColumns.js',
-  ...['accepted.js', 'agreed.js', 'backFeed.js', 'backRules.js', 'backSend.js', 'backSides.js', 'backSlot.js', 'backWay.js', 'changes.js', 'clash.js', 'compare.js', 'fillIn.js', 'health.js', 'history.js', 'look.js', 'notes.js', 'oldSide.js', 'repair.js', 'report.js', 'settle.js', 'sides.js', 'start.js', 'state.js', 'stuck.js', 'waiting.js', 'way.js', 'words.js', 'writes.js'].map((f) => `scripts/database-copy/${f}`),
+  ...['accepted.js', 'agreed.js', 'backFeed.js', 'backRules.js', 'backSend.js', 'backSides.js', 'backSlot.js', 'backWay.js', 'changes.js', 'clash.js', 'compare.js', 'fillIn.js', 'health.js', 'history.js', 'look.js', 'mayOpen.js', 'notes.js', 'oldSide.js', 'onlyThere.js', 'repair.js', 'report.js', 'settle.js', 'sides.js', 'start.js', 'state.js', 'stuck.js', 'waiting.js', 'way.js', 'words.js', 'writes.js'].map((f) => `scripts/database-copy/${f}`),
   'scripts/known-passwords/tied-logins.sql', // of ask-database.js
   'scripts/emails/catalogue.js', // of make-emails.js
   'scripts/live-therapists/match.js',

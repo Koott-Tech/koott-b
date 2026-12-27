@@ -267,7 +267,7 @@ async function prove(proof) {
 
     // ── The return ────────────────────────────────────────────────────────────────────────────
     await must(copy('close'));
-    await must(feed('end'));
+    await must(feed('end', '--going-back'));
     check((await side('same', keep)).code === 1 && /MISSING \d+: /.test(said.at(-1)), 'same says that the rights are not back yet', said.at(-1).slice(0, 600));
     check(await paste(await block('open')) === null, 'opened again with the lines of the same file');
     const now = await catalog(root);

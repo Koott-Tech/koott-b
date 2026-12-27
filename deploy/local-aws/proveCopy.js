@@ -409,7 +409,7 @@ async function main() {
     const reopened = await go(['open', '--razorpay-holds=41250.50', '--by=AB']);
     const moment = await handover();
     check(moment.opened_at > first1.opened_at && Number(moment.razorpay_held) === 41250.5 && /Razorpay held 41250\.50 rupees at/.test(reopened.text), '5: opened again, there is a new one, with the amount given at once', [moment, reopened.text]);
-    check((await run(['open'])).code === 0 && /open already/.test(said.at(-1)) && same(await handover(), moment), '8: one command opens the writes again; a second run does no harm, nor moves the moment', said.at(-1));
+    check((await run(['open'])).code === 0 && /open already.*The old side was not looked at.*back\.js compare/.test(said.at(-1)) && same(await handover(), moment), '8: one command opens the writes again; a second run does no harm, nor moves the moment, and names the command that looks at the old side', said.at(-1));
     await go(['razorpay-holds', '41000', '--by=CD']);
     const { rows: [who] } = await fresh.query('select razorpay_held::text as held, razorpay_held_by as by, razorpay_held_at > opened_at as later from public.old_system_handover');
     check(/before, 41250\.50 was written down/.test(said.at(-1)) && same(who, { held: '41000.00', by: 'CD', later: true }) && (await handover()).opened_at === moment.opened_at, '5: the amount can be corrected; who and when are kept, the moment stays', [who, said.at(-1)]);
@@ -465,8 +465,11 @@ async function main() {
     check(/GIVEN UP\. The site was opened, so these can be bookings and payments that nobody has entered in the new system: 2 row\(s\): /.test(said.at(-1)) && said.at(-1).includes(idOf('sessions', 1022)) && /its tables stay closed to other writes/.test(said.at(-1)), '8: given up after the switch with --leave=all, they are named, and what they can be', said.at(-1));
     check((await run(['remove'])).code === 0, '9: a second remove does no harm', said.at(-1));
     // Closed for a while after the switch: the site gets its tables back with what it wrote, whatever the old side has.
-    const reback = await run(['open']);
-    check(reback.code === 0 && /Open: 37 tables/.test(reback.text) && /It was open before, since .* What the site wrote since then stays/.test(reback.text) && same((await handover()).opened_at, moment.opened_at) && (await count(fresh, 'public.client_packages', `id = '${its.id}'`)) === 1 && (await count(fresh, 'public.sessions', `id = '${site[0]}'`)) === 1, '8: a site closed for a while gets its tables back, and the first moment stays', reback.text);
+    const [late, theirSession] = [await run(['open']), idOf('sessions', 1022)];
+    check(late.code === 1 && late.text.includes(`sessions ${theirSession}`) && late.text.includes(`payments ${idOf('payments', 1022)}`) && /this database is not opened again: the old side is not what it was/.test(late.text) && (await run(['open', '--looked-at=1', '--by=AB'])).code === 1, '8: closed for a while, it does not open over a booking only the old side has, and names it, with its payment', late.text);
+    const lookedAt = (r) => /--looked-at=\d+/.exec(r.text)?.[0] || '';
+    const reback = await run(['open', lookedAt(late), '--by=AB']);
+    check(reback.code === 0 && /Open: 37 tables/.test(reback.text) && /It was open before, since .* What the site wrote since then stays/.test(reback.text) && /because a person looked at them/.test(reback.text) && same((await handover()).opened_at, moment.opened_at) && (await count(fresh, 'public.client_packages', `id = '${its.id}'`)) === 1 && (await count(fresh, 'public.sessions', `id = '${site[0]}'`)) === 1, '8: a site closed for a while gets its tables back, and the first moment stays', reback.text);
     check((await run(['remove'])).code === 0 && /its tables are open to other writes, as before/.test(said.at(-1)) && !/stay closed/.test(said.at(-1)), '8: when the site has the tables, remove does not call them closed', said.at(-1));
     check(same(await added(old), before.added), '2: removed, nothing of the copy is left on the old side: no publication, no slot, no login');
     check(same(await readStructure(old), before.structure), '2: its tables, columns, rules, triggers and rights are what they were');
@@ -481,7 +484,9 @@ async function main() {
     await fresh.query('drop schema production_upgrade cascade');
     const kept81 = await handover();
     await go(['close']);
-    check(kept81.opened_at === moment.opened_at && Number(kept81.razorpay_held) === 41000 && (await run(['open'])).code === 0, '5: with the schema production_upgrade dropped, koott-b still reads both, and close and open still work', said.at(-1));
+    const blind = await run(['open']);
+    check(blind.code === 1 && blind.text.includes(theirSession), '8: without the notes too the rows tell: the old system\'s booking is named', blind.text);
+    check(kept81.opened_at === moment.opened_at && Number(kept81.razorpay_held) === 41000 && (await run(['open', lookedAt(blind), '--by=AB'])).code === 0, '5: with the schema production_upgrade dropped, koott-b still reads both, and close and open still work', said.at(-1));
     await boss.query(`alter database ${oldDb} reset default_transaction_read_only`);
     const none = await run(['status']);
     check(none.code === 0 && /NO COPY/.test(none.text), '9: status says there is no copy', none.text);

@@ -12,10 +12,15 @@
  *   production_upgrade.skipped_rows   the rows of a transaction that was passed over, and when each
  *                                     was repaired
  *
- *                                     `returned`: back.js end took a marked feed away here after the site was opened. It stays for
- *                                     good: copy.js start, resume and again refuse from then on
+ *                                     `returned`: { old_was, missing }: back.js end --going-back ran here after the site was opened, and what the old side
+ *                                     was then. It stands until copy.js open lets the site in again (mayOpen.js):
+ *                                     copy.js start, resume and again refuse from then on
+ *                                     `old_side`: { was, left }: what the old side was when nothing of the new one went there any more
+ *                                     (copy.js open without a feed, back.js end --never-going-back), and which rows may be the old
+ *                                     system's; { unseen }: the end could not look or was cut off, the old side took writes, or
+ *                                     not everything had arrived: onlyThere.js
  *                                     `was_opened`: the site was opened here and Koott went back without a marked
- *                                     feed (start.js, oldLeads). It stays for good too: scripts/release-task.js, opened
+ *                                     feed (start.js, oldLeads). It stays for good: scripts/release-task.js, opened
  *                                     `back_sent`: since when the return feed's own sender may have written on the
  *                                     old side: copy.js resume then looks for that (start.js, passFeed)
  *   production_upgrade.back_refused   and back_kept: the return feed's (backSides.js); back_sender: its sender's
@@ -30,6 +35,7 @@
  */
 const there = async (fresh, table) => (await fresh.query('select to_regclass($1) is not null as yes', [`production_upgrade.${table}`])).rows[0].yes;
 
+const hasNotes = (fresh) => there(fresh, 'copy_notes');
 /** { stopped: { at, … }, compared: { at, equal, … } }: what is noted. */
 async function noted(fresh) {
   if (!(await there(fresh, 'copy_notes'))) return {};
@@ -39,6 +45,8 @@ async function noted(fresh) {
 /** `at`: as this database's own clock gave it, or now. */
 const note = (fresh, what, details = {}, at = null) => fresh.query(`insert into production_upgrade.copy_notes (what, at, details) values ($1, coalesce($2::timestamptz, clock_timestamp()), $3)
   on conflict (what) do update set at = excluded.at, details = excluded.details`, [what, at, JSON.stringify(details)]);
+/** What the old side may be after a way back ended: two only while put-back was cut off at its commit there. */
+const oldWas = (returned) => [returned.old_was, returned.or].filter(Boolean);
 const forget = (fresh, ...what) => fresh.query('delete from production_upgrade.copy_notes where what = any($1)', [what]);
 /** The notes whose name begins so, oldest first, with their day and time in India: [{ what, day, time, …details }]. */
 async function beginning(fresh, word) {
@@ -59,8 +67,8 @@ async function skipped(fresh) {
 /** Those a person has not accepted as they are either (accepted.js): they still count as a difference. */
 const unrepaired = async (fresh) => (await skipped(fresh)).filter((r) => !r.accepted).map(({ accepted, ...r }) => r);
 
-const OPENING = "select to_char(opened_at at time zone 'Asia/Kolkata', 'YYYY-MM-DD HH24:MI') as moment, ((opened_at + interval '12 hours') at time zone 'Asia/Kolkata')::date::text as from_day, razorpay_held::text as held, razorpay_held_by as by from public.old_system_handover";
-/** { moment, from_day, held, by } of the first open, in India's time, or null. from_day: utils/oldSystem.js, firstPayoutDay. */
+const OPENING = "select opened_at::text as at, to_char(opened_at at time zone 'Asia/Kolkata', 'YYYY-MM-DD HH24:MI') as moment, ((opened_at + interval '12 hours') at time zone 'Asia/Kolkata')::date::text as from_day, razorpay_held::text as held, razorpay_held_by as by from public.old_system_handover";
+/** { at, moment, from_day, held, by } of the first open, in India's time, or null. from_day: utils/oldSystem.js, firstPayoutDay. */
 const opening = async (fresh) => ((await fresh.query("select to_regclass('public.old_system_handover') is not null as yes")).rows[0].yes ? (await fresh.query(OPENING)).rows[0] || null : null);
 const noteOpening = (fresh) => fresh.query('insert into public.old_system_handover (opened_at) values (clock_timestamp()) on conflict do nothing');
 const forgetOpening = async (fresh) => ((await opening(fresh)) ? (await fresh.query('delete from public.old_system_handover')).rowCount : 0);
@@ -79,4 +87,4 @@ async function loaded(fresh, tables) {
   return (await fresh.query('select distinct table_name as t from content_load.kept where table_name = any($1) order by 1', [tables])).rows.map((r) => r.t);
 }
 
-module.exports = { keptAside, loaded, opening, noteOpening, forgetOpening, noteHeld, noted, note, forget, beginning, clock, skipped, unrepaired };
+module.exports = { hasNotes, keptAside, loaded, opening, noteOpening, forgetOpening, noteHeld, noted, note, oldWas, forget, beginning, clock, skipped, unrepaired };

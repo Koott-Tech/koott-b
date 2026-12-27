@@ -1,0 +1,10 @@
+{
+  "story": "After a return the old database decides (2.3)",
+  "why": "After back.js end --going-back the old system may be in use, so copy.js open needs the old database, closed and untouched since; --old-side-gone is not enough, and a destroyed one has its own word, --old-side-destroyed --by=<initials> --seen=\"<what you saw>\". --old-side-gone needs --by and --seen too. Neither word is taken when a server answered; Supabase's pooler that does not find the tenant counts as no answer. When the site was open before, copy.js open also looks at every row of the old side, whatever the notes say, names those that may be the old system's, and refuses until a person says --looked-at=<number> --by=<initials>. One file decides all of it: scripts/database-copy/mayOpen.js. After the opening back.js end must be told --going-back or --never-going-back. back.js mark can begin a second way back when the old program did not start after all.",
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "before": [],
+  "after": [
+    "Nothing to run. The order on the night: scripts/database-copy/ANSWERS.md, 18."
+  ]
+}

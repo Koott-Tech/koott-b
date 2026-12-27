@@ -78,9 +78,9 @@ async function openedIn(client) {
   if (!is.upgraded) return row ? 'opened' : 'unknown';
   const notes = await require('./database-copy/notes').noted(client);
   const { off } = await require('./database-copy/writes').gate(client);
-  // A return leaves one of these notes (database-copy/back.js and start.js). back.js writes its own also when Koott
-  // stays on the new system and only ends the feed. But each return begins with copy.js close, and nobody can work on
-  // the new system while its tables are closed. Both together, and no opening since: the old system leads.
+  // A return leaves one of these notes: back.js end --going-back, or start.js. The other end, --never-going-back, leaves
+  // neither. Each return begins with copy.js close, and nobody can work on the new system while its tables are closed.
+  // Both together, and no opening since: the old system leads.
   const ends = [notes.was_opened, notes.returned].filter(Boolean);
   if (ends.length && !off.length && (!row || ends.some((n) => n.at > row.at))) return 'returned';
   if (row || ends.length) return 'opened';

@@ -47,10 +47,10 @@ async function mayBegin(client) {
   if (is.db === NEXT) throw new Say(`${NEXT} is the database in use, so it is not made again. A third try needs a third name, which no command here has. Call the builder`);
   if (is.db !== FIRST) throw new Say(`the database in use says that it is ${is.db}, not ${FIRST}`);
   const [notes, opened] = [await noted(client), await opening(client)];
-  if (opened && !notes.returned) throw new Say(`the site was opened on ${FIRST}, and no way back ended there (back.js end). What it took is in there, and a release would put an empty database in its place. ANSWERS.md, 18`);
-  // `back.js end --leave` gives the way back up while the site goes on here: then this one leads.
+  if (opened && !notes.returned) throw new Say(`the site was opened on ${FIRST}, and no way back to the old system ended there since (node scripts/database-copy/back.js end --going-back). What it took is in there, and a release would put an empty database in its place. ANSWERS.md, 18`);
+  // The note goes when copy.js open lets the site in again. Open all the same: then this one is in use, whatever is noted.
   if (opened && (await gate(client)).off.length) throw new Say(`the site is open on ${FIRST}: its tables take writes. After a return copy.js close has ended there. ANSWERS.md, 18`);
-  if (is.feed || notes.back_marked) throw new Say('the way back of the earlier try still stands. First: node scripts/database-copy/back.js end. ANSWERS.md, 18');
+  if (is.feed || notes.back_marked) throw new Say(`the way back of the earlier try still stands. First: node scripts/database-copy/back.js end${opened ? ' --going-back' : ''}. ANSWERS.md, 18`);
   if (is.copy) throw new Say('the earlier copy still stands, and once another database is in use no command takes it away. First: node scripts/database-copy/copy.js remove. ANSWERS.md, 18');
   return is.made;
 }

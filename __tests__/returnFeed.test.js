@@ -279,18 +279,18 @@ describe('what refuses, and what is said, around a way back', () => {
   const { gate } = require('../scripts/database-copy/writes');
   const { remove } = require('../scripts/database-copy/start');
   /** One database for both sides. is: { notes, opened, loaded, slot, closed, shut }; `did` gets what it was told to change. */
-  const answer = ({ notes = [], opened = false, loaded = [], closed = true, shut = true, slot = null, only = {}, whole = '0:0', was }, did) => async (sql) => {
+  const answer = ({ notes = [], opened = false, loaded = [], closed = true, shut = true, slot = null, only = {}, whole = '0:0', was, or, details = {} }, did, told = []) => async (sql, values) => {
     const text = sql.text || sql;
     const rows = (list) => ({ rows: list, rowCount: list.length });
-    if (/^\s*(insert|update|delete|create|drop|alter|do)\b/i.test(text)) { did.push(text.replace(/\s+/g, ' ')); return rows([]); }
-    if (/from production_upgrade\.copy_notes/.test(text)) return rows(notes.map((what) => ({ what, at: new Date(0), moment: 'x', details: what === 'returned' && was ? { old_was: was } : {} })));
+    if (/^\s*(insert|update|delete|create|drop|alter|do)\b/i.test(text)) { did.push(text.replace(/\s+/g, ' ')); if (/copy_notes \(what/.test(text)) told.push(values[0]); if (/copy_notes \(what/.test(text)) told.values = { ...told.values, [values[0]]: JSON.stringify(values.slice(1)) }; return rows([]); }
+    if (/from production_upgrade\.copy_notes/.test(text)) return rows(notes.map((what) => ({ what, at: new Date(0), moment: 'x', details: what === 'returned' && was ? { old_was: was, or } : details })));
     if (/to_regclass\('public\.old_system_handover'\)/.test(text)) return rows([{ yes: opened }]);
     if (/from public\.old_system_handover/.test(text)) return rows(opened ? [{ moment: 'x' }] : []);
     if (/to_regclass\('content_load/.test(text)) return rows([{ there: loaded.length > 0 }]);
     if (/from content_load\.kept/.test(text)) return rows(loaded.map((t) => ({ t })));
     if (/to_regclass\(\$1\)/.test(text)) return rows([{ yes: true }]);
     if (/pg_trigger t join pg_class/.test(text)) return rows(TABLES.map((t) => ({ t, on: closed })));
-    if (/hashtextextended/.test(text)) return rows([{ is: whole }]);
+    if (/hashtextextended/.test(text)) return rows([{ is: typeof whole === 'function' ? whole() : whole }]);
     if (/as inserted/.test(text)) return rows([{ slot, publication: 0, keep: '-1', inserted: '0/1', written: '0/1' }]);
     if (/default_transaction_read_only/.test(text) && /as closed/.test(text)) return rows([{ closed: shut, logins: false, still: [], api: null }]);
     if (/pg_current_wal_lsn\(\)::text as now/.test(text)) return rows([{ now: '0/1' }]);
@@ -298,9 +298,9 @@ describe('what refuses, and what is said, around a way back', () => {
     return rows(only[at] || []);
   };
   const ran = async (argv, is) => {
-    const [lines, did] = [[], []];
-    const Client = class { on() {} async connect() {} async end() {} constructor() { this.query = answer(is, did); } };
-    return { code: await back.run({ argv, env: HERE, out: (l) => lines.push(l), Client, waitMs: 0 }), text: lines.join('\n'), did };
+    const [lines, did, told] = [[], [], []];
+    const Client = class { on() {} async connect() {} async end() {} constructor() { this.query = answer(is, did, told); } };
+    return { code: await back.run({ argv, env: HERE, out: (l) => lines.push(l), Client, waitMs: 0 }), text: lines.join('\n'), did, told };
   };
 
   it('mark refuses while the content load stands here, and changes nothing', async () => {
@@ -314,38 +314,242 @@ describe('what refuses, and what is said, around a way back', () => {
     const kept = (r) => r.did.some((t) => /^insert into production_upgrade\.copy_notes/.test(t));
     const none = await ran(['end'], { opened: true });
     expect([none.code, kept(none), /kept as it is/.test(none.text)]).toEqual([0, false, false]);
-    const real = await ran(['end', '--leave'], { opened: true, notes: ['back_marked', 'back_started'] });
+    const FED = { opened: true, notes: ['back_marked', 'back_started'] };
+    const real = await ran(['end', '--leave', '--going-back'], FED);
     expect([real.code, kept(real), /kept as it is/.test(real.text)]).toEqual([0, true, true]);
+    expect(real.told).toContain('returned');
+    // Koott stays: no return, and it says so in its own words.
+    for (const argv of [['end', '--never-going-back'], ['end', '--never-going-back', '--new-side-only']]) {
+      const stays = await ran(argv, FED);
+      expect(stays.told.values.old_side).toContain('"unseen\\":true'); // not everything had arrived, so the next opening asks
+      expect([stays.code, stays.told.includes('returned'), stays.told.includes('way_back_given_up'), /The way back is given up: Koott stays with the new system/.test(stays.text)]).toEqual([0, false, true, true]);
+    }
+  });
+
+  it('after the opening end must be told which end it is, and a return needs the old side', async () => {
+    const FED = { opened: true, notes: ['back_marked', 'back_started'] };
+    for (const argv of [['end'], ['end', '--leave'], ['end', '--new-side-only'], ['end', '--going-back', '--never-going-back']]) {
+      const no = await ran(argv, FED);
+      expect([no.code, no.did, /say which end this is.*--going-back the old system is the one in use again.*--never-going-back Koott stays/.test(no.text)]).toEqual([1, [], true]);
+    }
+    const blind = await ran(['end', '--going-back', '--new-side-only'], FED);
+    expect([blind.code, blind.did, /going back needs the old database/.test(blind.text)]).toEqual([1, [], true]);
+  });
+
+  it('a return waits until the site cannot write here any more, also with --leave', async () => {
+    const FED = { opened: true, closed: false, notes: ['back_marked', 'back_started'] };
+    for (const argv of [['end', '--going-back'], ['end', '--going-back', '--leave']]) {
+      for (const is of [FED, { opened: true, closed: false }]) {
+        const no = await ran(argv, is);
+        expect([no.code, no.did, /still take writes, so the site could go on here while the old system is in use.*First: .*copy\.js close/.test(no.text)]).toEqual([1, [], true]);
+      }
+    }
+    expect((await ran(['end', '--never-going-back'], FED)).code).toBe(0); // the site may go on
+  });
+  it('says before it leaves a row behind that the database then never opens again, only when it is so', async () => {
+    const FED = { opened: true, notes: ['back_marked', 'back_started'] };
+    // answer() gives both sides the same rows, so the look itself is set here.
+    const look = jest.spyOn(require('../scripts/database-copy/backSides'), 'notSame');
+    try {
+      look.mockResolvedValue([{ table: 'payments', id: 'p1', how: 'only on the old side' }]);
+      const before = await ran(['end', '--going-back'], FED);
+      expect([before.code, before.did, /never opens again after that\. For another try: a freshly made one/.test(before.text)]).toEqual([1, [], true]);
+      const left = await ran(['end', '--going-back', '--leave'], FED);
+      expect([left.code, /payments, only on the old side: p1\nRows are .*this database never opens again/.test(left.text)]).toEqual([0, true]);
+      look.mockResolvedValue([{ table: 'payments', id: 'p1', how: 'missing on the old side' }]);
+      expect((await ran(['end', '--going-back', '--leave'], FED)).text).not.toMatch(/never opens again/);
+    } finally { look.mockRestore(); }
+  });
+
+  it('before the opening it needs no such word', async () => {
+    const kept = (r) => r.did.some((t) => /^insert into production_upgrade\.copy_notes/.test(t));
     expect(kept(await ran(['end', '--leave'], { notes: ['back_marked'] }))).toBe(false);
   });
 
   it('end --leave compares every row also when the slot is lost', async () => {
-    expect((await ran(['end', '--leave'], { opened: true, notes: ['back_marked', 'back_started'], slot: { wal_status: 'lost' } })).text).toMatch(/Both sides are the same in everything the feed sends/);
+    expect((await ran(['end', '--leave', '--going-back'], { opened: true, notes: ['back_marked', 'back_started'], slot: { wal_status: 'lost' } })).text).toMatch(/Both sides are the same in everything the feed sends/);
   });
   it('a cut end is run again plainly: with the tables closed, every row tells', async () => {
-    expect((await ran(['end'], { opened: true, notes: ['back_marked', 'back_started'] })).code).toBe(0);
-    const open2 = await ran(['end'], { opened: true, closed: false, notes: ['back_marked', 'back_started'] });
+    expect((await ran(['end', '--going-back'], { opened: true, notes: ['back_marked', 'back_started'] })).code).toBe(0);
+    const open2 = await ran(['end', '--going-back'], { opened: true, closed: false, notes: ['back_marked', 'back_started'] });
     expect([open2.code, open2.did]).toEqual([1, []]);
     expect(open2.text).toMatch(/still take writes/);
   });
 
-  it('after a way back the site opens again only while the old system is closed', async () => {
-    const did = [];
-    const side = (is) => ({ query: answer(is, did) });
-    const is = { opened: true, notes: ['returned'] };
-    expect((await gate(side(is))).on.length).toBe(TABLES.length);
-    await expect(open({ old: side({ shut: false }), fresh: side(is), feedMs: 0 })).rejects.toThrow(/A way back ended here, so that system may lead now/);
-    // With the old side closed, or gone for good, that is no reason any more.
-    for (const old of [side({ shut: true }), null]) await expect(open({ old, fresh: side(is), feedMs: 0 })).rejects.not.toThrow(/may lead now/);
-    await expect(open({ old: side({ shut: false }), fresh: side({ opened: true }), feedMs: 0 })).rejects.not.toThrow(/may lead now/);
-  });
-
-  it('and never again when the old system took writes since, also once it is closed', async () => {
+  describe('after a way back', () => {
     const side = (is) => ({ query: answer(is, []) });
-    const was = await require('../scripts/database-copy/look').wholeOf(side({ whole: '3:1' }));
-    const opens = (whole) => open({ old: side({ whole }), fresh: side({ opened: true, notes: ['returned'], was }), feedMs: 0 });
-    await expect(opens('4:2')).rejects.toThrow(/the old system took writes since/);
-    await expect(opens('3:1')).rejects.not.toThrow(/took writes since/);
+    const LEFT = { opened: true, notes: ['returned'] };
+    let was;
+    let on;
+    beforeEach(() => { on = jest.spyOn(require('../scripts/production-upgrade/rules'), 'state').mockResolvedValue([]); });
+    afterEach(() => on.mockRestore());
+    beforeAll(async () => { was = await require('../scripts/database-copy/look').wholeOf(side({ whole: '3:1' })); });
+    const opens = (old, is = {}, more = {}) => open({ old: old && side({ whole: '3:1', ...old }), fresh: side({ ...LEFT, was, ...is }), feedMs: 0, ...more }).then(() => '', (e) => e.message);
+
+    it('the site opens again only while the old system is closed and took nothing', async () => {
+      expect(await opens({})).not.toMatch(/way back to the old system ended here/);
+      expect(await opens({ shut: false })).toMatch(/ended here, and this database is not opened: the old side still takes writes/);
+      expect(await opens({ whole: '4:2' })).toMatch(/the old system took writes since\. So the old system is the one in use/);
+      expect(await opens({ shut: false }, { notes: [] })).not.toMatch(/ended here/);
+    });
+    it('not without the old side, whatever word is given but its own', async () => {
+      expect(await opens(null)).toMatch(/could not be reached, and only it can say .* Only when it was destroyed for good, and a person decided so: copy\.js open --old-side-destroyed --by=<initials> --seen=/);
+      const gone = { word: 'destroyed', by: 'AB', seen: 'the page says deleted' };
+      expect(await opens(null, {}, gone)).toBe('');
+      expect(await opens({}, {}, gone)).toMatch(/the old database answers, so it is not destroyed/);
+      expect(await opens(null, { notes: [] }, gone)).toMatch(/no way back ended here/);
+    });
+    it('once it opened, the question is answered: a later return asks anew', async () => {
+      const [did, told] = [[], []];
+      const r = await open({ old: side({ whole: '3:1' }), fresh: { query: answer({ ...LEFT, was }, did, told) }, feedMs: 0 });
+      expect(told.values.old_side).toContain(was); // no feed: from here on nothing goes there
+      expect([r.opened, r.noWayBack]).toEqual([TABLES.length, true]);
+      expect(did.join()).toMatch(/delete from production_upgrade\.copy_notes/);
+    });
+    it('a site closed for a while opens again also when production_upgrade was dropped', async () => {
+      const [did, usual] = [[], answer({ ...LEFT, notes: [] }, [])];
+      const query = async (sql, values) => {
+        const text = sql.text || sql;
+        if (/^production_upgrade\./.test(values?.[0])) return { rows: [{ yes: false }] };
+        if (/(from|into) production_upgrade\./.test(text)) throw Object.assign(new Error('relation does not exist'), { code: '42P01' });
+        did.push(text);
+        return usual(sql, values);
+      };
+      expect((await open({ old: side({ whole: '3:1' }), fresh: { query }, feedMs: 0 })).opened).toBe(TABLES.length);
+      expect(did).toContain('commit');
+    });
+    it('not when nobody noted what the old side held at the end', async () => {
+      expect(await opens({}, { was: undefined })).toMatch(/nobody looked at the old side/);
+    });
+    it('the command itself: --old-side-gone is not enough; the other word needs a name and what was seen, and no server that answers', async () => {
+      const copy = require('../scripts/database-copy/copy');
+      const says = async (argv, fault = { code: 'ECONNREFUSED' }) => {
+        const [lines, told] = [[], []];
+        const Client = class { on() {} async end() {} constructor({ connectionString }) { this.old = /5501/.test(connectionString); this.query = answer({ ...LEFT, was }, [], told); } async connect() { if (this.old) throw Object.assign(new Error('x'), fault); } };
+        const code = await copy.run({ argv: ['open', ...argv], env: HERE, out: (l) => lines.push(l), Client });
+        return { code, text: lines.join('\n'), told };
+      };
+      const plain = await says(['--old-side-gone']);
+      expect([plain.code, /way back to the old system ended here, and this database is not opened/.test(plain.text)]).toEqual([1, true]);
+      const whole = ['--old-side-destroyed', '--by=AB', '--seen=The page of the project says it is deleted'];
+      for (const less of [whole.slice(0, 1), whole.slice(0, 2), [whole[0], whole[2]], [...whole.slice(0, 2), '--seen= ']]) {
+        const no = await says(less);
+        expect([no.code, no.told.slice(), /needs --by=<initials>, and --seen=/.test(no.text)]).toEqual([1, [], true]);
+      }
+      const yes = await says(whole);
+      expect([yes.code, yes.told.values.old_side_destroyed]).toEqual([0, expect.stringMatching(/AB.*says it is deleted/)]);
+      expect(yes.text).toMatch(/NO WAY BACK/);
+      // A wrong password, a wrong name, no room, a broken certificate: a server is there.
+      for (const fault of [{ code: '28P01' }, { code: '3D000' }, { code: '53300' }, { code: 'XX000' }, { code: 'SELF_SIGNED_CERT_IN_CHAIN' }, { message: 'Connection terminated unexpectedly' }, {}]) {
+        for (const argv of [whole, ['--old-side-gone']]) {
+          const no = await says(argv, fault);
+          expect([no.code, no.told.slice(), /server of the old database answered/.test(no.text)]).toEqual([1, [], true]);
+        }
+      }
+    });
+    it('the command itself: when it was open already it says that nobody looked at the old side, and what looks', async () => {
+      const copy = require('../scripts/database-copy/copy');
+      const lines = [];
+      const Client = class { on() {} async connect() {} async end() {} constructor() { this.query = answer({ ...LEFT, was, closed: false }, []); } };
+      const code = await copy.run({ argv: ['open'], env: HERE, out: (l) => lines.push(l), Client });
+      expect([code, lines.join('\n')]).toEqual([0, expect.stringMatching(/It was open already\. Nothing was changed\. The old side was not looked at\. .*: node scripts\/database-copy\/back\.js compare$/m)]);
+    });
+    it('the opening asks for the sender\'s login too: only this side knows whether a way back runs', async () => {
+      const looks = jest.spyOn(require('../scripts/database-copy/waiting'), 'takesWrites');
+      const fresh = side({ ...LEFT, was });
+      await open({ old: side({ whole: '3:1' }), fresh, feedMs: 0 });
+      const asked = looks.mock.calls.map((c) => c[2] === fresh);
+      looks.mockRestore();
+      expect(asked).toEqual([true]);
+    });
+    it('end says what stays on the old side, and is not done with it', async () => {
+      const way = require('../scripts/database-copy/backFeed');
+      const stays = jest.spyOn(way, 'remove').mockImplementation(async (ctx) => { ctx.stays = 'the login koott_sender, made up'; });
+      const r = await ran(['end', '--going-back'], { opened: true, notes: ['back_marked', 'back_started'], whole: '3:1' });
+      stays.mockRestore();
+      expect([r.code, r.told.includes('returned'), /One thing is left on the old side: the login koott_sender/.test(r.text), /the old side has nothing of the feed/.test(r.text)]).toEqual([1, true, true, false]);
+    });
+    it('put-back notes the old side anew, but not when somebody else wrote there', async () => {
+      const mine = await ran(['put-back'], { ...LEFT, was, whole: '3:1' });
+      expect([mine.code, mine.told.includes('returned')]).toEqual([0, true]);
+      const other = await ran(['put-back'], { ...LEFT, was, whole: '4:2' });
+      expect([other.told.includes('returned'), /stays refused here/.test(other.text)]).toEqual([false, true]);
+    });
+    it('put-back cut off at its commit on the old side: both states are its own, and nothing else is', async () => {
+      const { wholeOf } = require('../scripts/database-copy/look');
+      const backSides = require('../scripts/database-copy/backSides');
+      let whole = '3:1';
+      const cut = jest.spyOn(backSides, 'putBackLoad').mockImplementation(async ({ before }) => { whole = '3:7'; await before(); throw new Error('cut off here'); });
+      const r = await ran(['put-back'], { ...LEFT, was, whole: () => whole });
+      cut.mockRestore();
+      expect([r.code, r.told.slice()]).toEqual([1, ['returned']]);
+      const or = await wholeOf(side({ whole: '3:7' }));
+      expect([was, or].map((x) => r.told.values.returned.includes(x))).toEqual([true, true]); // the first, when the commit never came
+      for (const state of ['3:1', '3:7']) expect(await opens({ whole: state }, { or })).not.toMatch(/took writes since/);
+      expect(await opens({ whole: '4:2' }, { or })).toMatch(/the old system took writes since/);
+      const again = await ran(['put-back'], { ...LEFT, was, or, whole: '3:7' });
+      expect([again.code, again.told.values.returned.includes(or), again.told.values.returned.includes(was)]).toEqual([0, true, false]);
+      expect((await ran(['put-back'], { ...LEFT, was, or, whole: '4:2' })).told).not.toContain('returned');
+    });
+    it('mark begins a second way back from there, and only from there', async () => {
+      const now = { ...LEFT, was, whole: '3:1' };
+      expect((await ran(['mark'], now)).text).not.toMatch(/opened already|Missing:/);
+      expect((await ran(['mark'], { ...now, whole: '4:2' })).text).toMatch(/Missing: \(1\) the old system took writes since/);
+      expect((await ran(['mark'], { ...now, shut: false })).text).toMatch(/Missing: \(1\) the old side still takes writes/);
+      const again = await ran(['mark'], now);
+      expect(again.did.join()).not.toMatch(/delete from production_upgrade\.copy_notes/); // the first return still stands
+      expect((await ran(['mark'], { ...now, closed: false })).text).toMatch(/are open to other writes/);
+      expect((await ran(['mark'], { opened: true, notes: [] })).text).toMatch(/opened already/);
+    });
+    describe('with a second way back marked, and not opened yet', () => {
+      const AGAIN = { ...LEFT, notes: ['returned', 'back_marked', 'back_started'] };
+      it('a booking between the mark and the opening is seen', async () => {
+        expect(await opens({ whole: '4:2' }, AGAIN)).toMatch(/the old system took writes since\. So the old system is the one in use.*Only if the content load ran here since the second mark/);
+      });
+      it('the feed must run and the old side be there and closed', async () => {
+        expect(await opens({}, AGAIN)).toMatch(/Missing: \(1\) the return feed is marked and does not run/);
+        expect(await opens({ shut: false }, AGAIN)).toMatch(/still takes writes/);
+        expect(await opens(null, AGAIN)).toMatch(/could not be reached/);
+      });
+      it('ending it keeps what the old side was at the first return, whichever end it is', async () => {
+        for (const argv of [['--going-back'], ['--going-back', '--leave'], ['--never-going-back'], ['--never-going-back', '--new-side-only']]) {
+          const r = await ran(['end', ...argv], { ...AGAIN, was, whole: '4:2' });
+          expect([r.code, r.told.slice()]).toEqual([0, []]); // neither noted anew nor given up
+          expect(r.did.join()).not.toMatch(/returned/);
+        }
+        expect((await ran(['end', '--never-going-back'], { ...AGAIN, was })).text).toMatch(/still stands: .*copy\.js open asks for the old database/);
+      });
+    });
+    it('what the old side was is noted before anything of the feed is taken away', async () => {
+      const way = require('../scripts/database-copy/backFeed');
+      const order = [];
+      const cut = jest.spyOn(way, 'remove').mockImplementation(async () => { order.push('removed'); throw new Error('cut off here'); });
+      const r = await ran(['end', '--going-back'], { opened: true, notes: ['back_marked', 'back_started'], whole: '3:1' });
+      cut.mockRestore();
+      expect([r.code, order, r.told.slice(), r.told.values.returned]).toEqual([1, ['removed'], ['returned'], expect.stringContaining(was)]);
+    });
+    it('rows of the old side that are left behind, or an old side that is open, let nothing open here again', async () => {
+      const FED = { opened: true, notes: ['back_marked', 'back_started'] };
+      expect((await ran(['end', '--going-back', '--leave'], { ...FED, shut: false })).told.values.returned).toContain('open');
+      const theirs = jest.spyOn(require('../scripts/database-copy/backSides'), 'notSame').mockResolvedValue([{ table: 'payments', id: ID, how: 'only on the old side' }]);
+      const left = await ran(['end', '--going-back', '--leave'], FED);
+      theirs.mockResolvedValue([{ table: 'payments', id: ID, how: 'missing on the old side' }]);
+      const ours = await ran(['end', '--going-back', '--leave'], { ...FED, whole: '3:1' });
+      theirs.mockRestore();
+      expect([left.told.values.returned, ours.told.values.returned]).toEqual([expect.stringContaining('unsure'), expect.stringContaining(was)]);
+    });
+    it('where no way back was marked, going back compares first, and is a return all the same', async () => {
+      const OPEN = { opened: true, notes: [], whole: '3:1' };
+      const theirs = jest.spyOn(require('../scripts/database-copy/backSides'), 'notSame').mockResolvedValue([{ table: 'payments', id: ID, how: 'missing on the old side' }]);
+      const no = await ran(['end', '--going-back'], OPEN);
+      expect([no.code, no.did, /no way back was marked here, and 1 row\(s\) are not the same.*payments/.test(no.text)]).toEqual([1, [], true]);
+      theirs.mockResolvedValue([]);
+      const yes = await ran(['end', '--going-back'], OPEN);
+      const open3 = await ran(['end', '--going-back'], { ...OPEN, closed: false });
+      theirs.mockRestore();
+      expect([yes.code, yes.told.values.returned]).toEqual([0, expect.stringContaining(was)]);
+      expect([open3.code, open3.did]).toEqual([1, []]);
+    });
   });
 
   it('remove asks for a word while the way back is short, and only then', async () => {

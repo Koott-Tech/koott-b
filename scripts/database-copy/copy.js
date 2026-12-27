@@ -47,8 +47,14 @@
  *                is stopped, everything is loaded and repaired, `compare` said match since, and the
  *                five rules are on (scripts/production-upgrade/rules.js --on). It names what is
  *                missing, and looks itself whether the old side is closed and whether anything came on the old side since the comparison
- *                (--old-side-gone when that database cannot be reached any more). When back.js mark ran, the
+ *                (--old-side-gone --by=<initials> --seen="<what you saw>" when that database is gone: nobody then checks it). When back.js mark ran, the
  *                return feed must run by then (back.js start); without a mark it says that there is no way back
+ *                After a way back ended here it needs the old database, closed and as it was then: the old system
+ *                may have taken a booking. Only when that database was destroyed for good, and a person decided so:
+ *                --old-side-destroyed --by=<initials> --seen="<what you saw>". Neither word is taken when a server
+ *                answered: a wrong password or name is no lost database. mayOpen.js decides all of it
+ *                Open before: the rows of the old side have the last word. --looked-at=<number> --by=<initials>: so
+ *                many that are not the same there were looked at by a person. 0 when it names none and still refuses
  *                --razorpay-holds=<rupees> --by=<initials>: as the next one, at once
  *   razorpay-holds <rupees> --by=<initials>
  *                what Razorpay had collected and not paid out at the moment of open, looked up there.
@@ -91,14 +97,19 @@ const COMMANDS = {
   accept: { needs: BOTH, flags: /^--(reason=.+|by=\S+)$/, words: 3, unnamed: true, run: (c) => require('./report').acceptCommand(c) },
   history: { needs: ['DATABASE_URL'], unnamed: true, run: (c) => require('./report').historyCommand(c) },
   'fill-in': { after: 'never', needs: ['DATABASE_URL'], flags: /^--(last|file)$/, words: 1, run: (c) => require('./fillIn').fillIn(c) },
-  open: { needs: BOTH, flags: /^--(old-side-gone|razorpay-holds=\S*|by=\S+)$/, run: async (ctx) => {
+  open: { needs: BOTH, flags: /^--(old-side-gone|old-side-destroyed|looked-at=\d+|razorpay-holds=\S*|by=\S+|seen=.+)$/, run: async (ctx) => {
     const { old, fresh, argv, out } = ctx;
     const given = argv.find((a) => a.startsWith('--razorpay-holds='))?.slice(17);
     const held = given === undefined ? null : heldBy(argv, given); // refused before anything is opened
     if (!old) out('The old side cannot be reached, so whatever came there after the comparison is not known and not here.');
-    const { opened, counted, moved, before, back } = await require('./writes').open({ old, fresh, tell: (how) => out(`Is the old side closed? ${how}`) });
-    out(opened ? `Open: ${opened} tables of the new side take writes again. ${counted} number counters looked at, ${moved.length} moved on${moved.length ? ` (${moved.join(', ')})` : ''}.` : 'It was open already. Nothing was changed.');
-    if (opened && !before && back === 'none') out('NO WAY BACK: no return feed was marked, so what the site takes from now on does not reach the old system. ANSWERS.md, 21');
+    const [by, seen] = ['--by=', '--seen='].map((w) => argv.find((a) => a.startsWith(w))?.slice(w.length).trim());
+    const word = ['destroyed', 'gone'].find((w) => argv.includes(`--old-side-${w}`)) || null;
+    const looked = argv.find((a) => a.startsWith('--looked-at='))?.slice(12);
+    if (looked) require('./repair').whoOf(argv); // a name, or a refusal
+    const { opened, counted, moved, before, says, noWayBack } = await require('./writes').open({ old, fresh, fault: ctx.oldFault, word, by, seen, lookedAt: looked ? Number(looked) : null, tell: (how) => out(`Is the old side closed? ${how}`) });
+    out(opened ? `Open: ${opened} tables of the new side take writes again. ${counted} number counters looked at, ${moved.length} moved on${moved.length ? ` (${moved.join(', ')})` : ''}.` : `It was open already. Nothing was changed. The old side was not looked at. This looks whether it has rows of its own: node scripts/database-copy/back.js compare${argv.includes('--allow-production') ? ' --allow-production' : ''}`);
+    if (noWayBack) out('NO WAY BACK: no return feed was marked, so what the site takes from now on does not reach the old system. ANSWERS.md, 21');
+    says.forEach((line) => out(line));
     if (before) out(`It was open before, since ${before.moment} (India). What the site wrote since then stays, and that moment still counts.`);
     await razorpayHeld(ctx, held);
     return 0;
@@ -192,8 +203,8 @@ async function goesElsewhere(fresh) {
 }
 
 /** Every command a line names, whole, so that it runs when it is pasted in the koott-b folder. */
-const NAMED = new RegExp(`(?<![\\w/.])copy\\.js (${Object.keys(COMMANDS).join('|')})(?![\\w-])`, 'g');
-const pasted = (line, production) => String(line).replace(NAMED, `node scripts/database-copy/copy.js $1${production ? ' --allow-production' : ''}`);
+const NAMED = new RegExp(`(?<![\\w/.])(copy|back)\\.js (${Object.keys(COMMANDS).join('|')}|mark|held|put-back|end)(?![\\w-])`, 'g');
+const pasted = (line, production) => String(line).replace(NAMED, `node scripts/database-copy/$1.js $2${production ? ' --allow-production' : ''}`);
 
 /** `way`: another direction for compare and accept than the copy of story 2.1 (way.js). `passMs`: how long the copy may need. */
 async function run({ argv, env, out: print, Client, waitMs, slotMs, limit, way, passMs }) {
@@ -214,7 +225,8 @@ async function run({ argv, env, out: print, Client, waitMs, slotMs, limit, way, 
       if (!command.needs.includes(setting) || (side === 'fresh' && rest.includes('--old-side-only'))) continue;
       if (!command.unnamed) out(`${called} side: ${describeTarget(env[setting])}`);
       try { ctx[side] = await connect(env[setting], { Client }); } catch (err) {
-        if (!command.mayMiss && !(side === 'old' && rest.includes('--old-side-gone'))) throw err;
+        if (!command.mayMiss && !(side === 'old' && name === 'open')) throw err;
+        if (side === 'old') ctx.oldFault = err; // whether a server answered decides what the word is worth: mayOpen.js
         out(`${command.unnamed ? `${called} side:` : ' '} ${safeError(err)}`);
       }
     }

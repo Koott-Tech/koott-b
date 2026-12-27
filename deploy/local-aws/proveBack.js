@@ -349,7 +349,8 @@ async function prove() {
     check(!/NO WAY BACK/.test(opened.text), 'with the feed\'s own exception alone the site opens', opened.text);
     await chief.query('drop role koott_back');
     await refused('put-back is refused while the feed runs, also after the opening', ['put-back'], /still there/);
-    await refused('end is refused while the site can write', ['end'], /still take writes/);
+    await refused('after the opening end must be told which end it is', ['end'], /say which end this is/);
+    await refused('end is refused while the site can write', ['end', '--going-back'], /still take writes/);
     const tooEarly = await forward('resume', '--old-system-leads-again', '--yes');
     check(tooEarly.code === 1 && /return feed .* is still set up/.test(tooEarly.text), 'the first copy may not be resumed while the feed is there', tooEarly.text);
 
@@ -521,7 +522,13 @@ async function prove() {
     const stuck = await run('status');
     show('a change the old side refuses:', stuck.text);
     check(stuck.code === 1 && /STOPPED AT A CHANGE/.test(stuck.text) && stuck.text.includes(`Row: ${mine}`) && stuck.text.includes(other) && !stuck.text.includes('twice@'), 'status names the table, both rows and the rule, and not what they say', stuck.text);
-    await refused('end is refused then', ['end'], /not everything has arrived/);
+    await mustForward('close');
+    await refused('end is refused then', ['end', '--going-back'], /not everything has arrived/);
+    // While the feed stands a row that is different may be the old system's: a person says that they looked.
+    const stands = await forward('open');
+    const looked = /--looked-at=\d+/.exec(stands.text)?.[0] || '';
+    check(stands.code === 1 && /has not brought everything/.test(stands.text) && looked && stands.text.includes(other) && stands.text.includes(mine), 'open names the rows of which nobody knows yet who wrote or deleted them', stands.text);
+    await mustForward('open', looked, '--by=AB');
     const would = await run('skip');
     show('skip, without a yes:', would.text);
     const line = /back\.js skip (--yes=\S+) --by=AB/.exec(would.text);
@@ -558,9 +565,10 @@ async function prove() {
     await arrived();
     const marker = await things(fresh);
     check(marker.identities.includes('usersi'), 'until the end the account table is known by id and role', marker.identities);
-    show('end:', (await must('end')).text);
+    await refused('a return needs the old side', ['end', '--going-back', '--new-side-only'], /going back needs the old database/);
+    show('end:', (await must('end', '--going-back')).text);
     const whole = async () => (await q(`select ${TABLES.map((t, i) => `(select md5(coalesce(string_agg(md5(x::text), '' order by md5(x::text)), '')) from public."${t}" x) as t${i}`).join(', ')}`))[0];
-    const keptWhole = await whole();
+    let keptWhole = await whole();
     for (const argv of ['start', 'resume', 'again'].flatMap((c) => [[c], [c, '--old-system-leads-again', '--yes']])) {
       const no = await forward(...argv);
       if (argv.length > 1) said.push(no.text);
@@ -585,11 +593,69 @@ async function prove() {
       check(same(now, was), what, Object.keys(now).filter((k) => !same(now[k], was[k])).map((k) => [k, ...apart(...[now[k], was[k]].map((x) => Object.entries(x).map((e) => JSON.stringify(Array.isArray(x) ? e[1] : e))))]));
     };
     await asBefore('the old side\'s whole structure is then the one from before the first copy, but for the rights that closing took', (name) => !/^rights (new r|table|column|function) /.test(name));
+    // ── The old program does not start after all: the new side leads again, with a second way back ───
+    const nowhere = await w.copy(['open', '--old-side-gone'], { ...env, OLD_DATABASE_URL: env.OLD_DATABASE_URL.replace(/:\d+\//, ':1/') });
+    said.push(nowhere.text);
+    check(nowhere.code === 1 && /this database is not opened: the old database could not be reached/.test(nowhere.text), 'open --old-side-gone does not open it after a return', nowhere.text);
+    show('open --old-side-gone, after a return:', nowhere.text);
+    await refused('mark refuses while the content load stands there', ['mark'], /content load already stands/);
+    const superFresh = await w.open(w.superuser.fresh);
+    await superFresh.query('alter table content_load.kept rename to kept_aside'); // as after an undo that went through
+    check((await rights()).code === 0, 'the feed\'s login is made again');
+    const marked2 = await must('mark');
+    check((await forward('open')).code === 1 && /the return feed is marked and does not run/.test(said.at(-1)), 'copy.js open waits for the second feed', [marked2.text, said.at(-1)]);
+    await must('start');
+    await arrived();
+    await more(old, 'users', 900100, 900100);
+    const between = await forward('open');
+    check(between.code === 1 && /is not opened: the old system took writes since\. So the old system is the one in use/.test(between.text), 'copy.js open refuses then', between.text);
+    show('open, a booking between the second mark and the opening:', between.text.split('\n').slice(-1)[0]);
+    await old.query('delete from public.users where id = $1', [idOf('users', 900100)]);
+    for (const [word, more2] of [['destroyed', ['--by=AB', '--seen=made up']], ['gone', []]]) {
+      const wrong = await w.copy(['open', `--old-side-${word}`, ...more2], { ...env, OLD_DATABASE_URL: env.OLD_DATABASE_URL.replace(/(\/\/[^:]+:)[^@]+@/, '$1wrong@') });
+      said.push(wrong.text);
+      check(wrong.code === 1 && /the server of the old database answered, so it is there/.test(wrong.text), `open --old-side-${word} does not pass for a wrong password`, wrong.text);
+    }
+    await mustForward('open');
+    await fresh.query('update public.clients set location = $2 where id = $1', [idOf('clients', 11), 'Second way']);
+    await arrived();
+    check((await oq('select location as l from public.clients where id = $1', [idOf('clients', 11)]))[0].l === 'Second way', 'from the same old side a second way back begins, the new side opens, and what it takes arrives there');
+    for (const more2 of [[], ['--leave']]) await refused(`end --going-back ${more2} refuses while the site can write here`, ['end', '--going-back', ...more2], /still take writes, so the site could go on here/);
+    await mustForward('close');
+    // Somebody goes back without back.js end: the old system takes a client, and is closed again.
+    const began = Date.now();
+    await mustForward('open');
+    console.log(`     opened again after a look at every row, in ${Date.now() - began} ms`);
+    await mustForward('close');
+    await more(old, 'users', 900101, 900101);
+    const without = await forward('open');
+    check(without.code === 1 && without.text.includes(`written or deleted by the old system, or may have been, and are not the same on both sides: users ${idOf('users', 900101)}`), 'gone back without an end: copy.js open names what only the old side has, and refuses', without.text);
+    show('open, gone back without back.js end:', without.text.split('\n').slice(-1)[0]);
+    // The same, and the way back is given up in between: what was left behind is not forgotten.
+    const givenUp = await must('end', '--never-going-back');
+    const still = await forward('open');
+    check(/LEFT BEHIND: 1 row/.test(givenUp.text) && still.code === 1 && still.text.includes(`1 row(s) were not the same when the way back was given up, are not the same now, and may be the old system's: users ${idOf('users', 900101)}. Nothing`), 'the way back given up after that: copy.js open still names it, and refuses', still.text);
+    show('open, a row left behind when the way back was given up:', still.text.split('\n').slice(-1)[0]);
+    await old.query('delete from public.users where id = $1', [idOf('users', 900101)]);
+    // And it deletes a row both sides have.
+    const [{ row }] = await oq('select to_jsonb(x)::text as row from public.users x where id = $1', [mine]);
+    await old.query('delete from public.users where id = $1', [mine]);
+    const deleted = await forward('open');
+    check(deleted.code === 1 && /the old side is not what it was.*A row it deleted or a password it changed is not in this list; look for those too\..*--looked-at=0 /.test(deleted.text), 'a row deleted there after that: no row says it, and copy.js open does', deleted.text);
+    await old.query('insert into public.users select * from jsonb_populate_record(null::public.users, $1::jsonb)', [row]);
+    await must('end', '--going-back');
+    await superFresh.query('alter table content_load.kept_aside rename to kept');
+    check((await rights('--away')).code === 0 && (await equalNow(w, q, own)).length === 0, 'and it ends as the first did, with both sides the same');
+    keptWhole = await whole();
+    const { wholeOf } = require('../../scripts/database-copy/look');
+    const wasNoted = async () => (await q("select details->>'old_was' as was from production_upgrade.copy_notes where what = 'returned'"))[0].was;
+    const first = await wasNoted();
     const texts = async () => (await oq('select id::text, description, experience_years::text as y, phone from public.psychologists where id = any($1) order by array_position($1, id)', [[1, 2, 3].map((n) => idOf('psychologists', n))]));
     const loaded = await texts();
     const putAfter = await run('put-back');
     show('put-back, after the opening:', putAfter.text);
     const back3 = await texts();
+    check(first !== await wasNoted() && await wasNoted() === await wholeOf(old), 'put-back notes the old side anew, so its own writes are not taken for the old system\'s');
     const early = JSON.parse(wereThere);
     check(putAfter.code === 1 && loaded.every((r) => r.y === '9') && back3[0].description === early[0].description && back3[2].description === early[2].description && back3.every((r, i) => r.y === early[i].y), 'after the opening put-back takes back what the load wrote', [back3, early]);
     check(back3[1].description === 'Staff text' && back3[2].phone === '+12025550188' && putAfter.text.includes(`${idOf('psychologists', 2)} (somebody changed description since the load)`), 'and what staff changed since stays, and is named', [back3, putAfter.text]);
@@ -598,8 +664,13 @@ async function prove() {
     await asBefore('and opened again it is the same, with every right', () => true);
     await more(old, 'users', 900002, 900002);
     const twice = await forward('open');
-    check(twice.code === 1 && /way back ended here, and the old system took writes since/.test(twice.text), 'and copy.js open is refused there for good once the old system took a write', twice.text);
+    check(twice.code === 1 && /is not opened: the old system took writes since/.test(twice.text), 'and copy.js open is refused there for good once the old system took a write', twice.text);
     check(same(await whole(), keptWhole) && (await forward('again', '--old-system-leads-again', '--yes')).code === 1, 'the old system writes again, and the new database stays as it is, also without the first copy');
+    await superFresh.query('drop schema production_upgrade cascade');
+    const noNotes = await forward('open');
+    check(noNotes.code === 1 && noNotes.text.includes(`users ${idOf('users', 900002)}`), 'and with the notes of the return dropped: the rows still tell', noNotes.text);
+    const noWord = await w.copy(['open', '--old-side-gone'], { ...env, OLD_DATABASE_URL: env.OLD_DATABASE_URL.replace(/:\d+\//, ':1/') });
+    check(noWord.code === 1 && /notes here were dropped/.test(noWord.text), 'then --old-side-gone is not enough either', noWord.text);
 
     // ── What was printed and logged ───────────────────────────────────────────────────────────
     const text = [...said, ...senders.flatMap((s) => s.lines)].join('\n');

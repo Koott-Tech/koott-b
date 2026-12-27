@@ -3,8 +3,8 @@
  *
  *   gate(fresh)           { on, off }: tables that refuse writes, and tables that do not
  *   close(fresh)          only the copy writes. start does this before the first row
- *   open({ old, fresh })  everyone may again: at the switch, when nothing of notReady() is left. `old`
- *                         is null only when that side is gone for good
+ *   open({ old, fresh })  everyone may again, when mayOpen.js lets them. `old` is null only when that side
+ *                         cannot be reached
  *   quietly(fresh, table, work)   the copy's own commands write here (repair.js, fillIn.js)
  *
  * The trigger is migration 0077's. All of them are turned in one transaction, which first waits
@@ -12,7 +12,8 @@
  */
 const { BACK, TABLES, Say, q, pause } = require('./sides');
 const rules = require('../production-upgrade/rules');
-const { noted, opening, noteOpening, unrepaired } = require('./notes');
+const { mayOpen, sinceReturn, isSilent } = require('./mayOpen');
+const { noted, note, oldWas, forget, hasNotes, opening, noteOpening, unrepaired } = require('./notes');
 
 const GATE = 'copy_refuses_writes';
 
@@ -96,14 +97,12 @@ async function rulesOff(fresh) {
 }
 
 /**
- * Whether the old side is closed, and then whether anything came there since it was compared, such as
- * a payment reported late: it would be missing here for good. [] when not. Looked at last, right
- * before the tables are opened.
+ * Whether anything came on the old side since it was compared, such as a payment reported late: it would be missing
+ * here for good. [] when not. Looked at last, when it is known whether that side is closed, right before the opening.
  */
-async function cameSince({ old, fresh }, tell) {
-  const { notArrived, takesWrites, listed } = require('./waiting');
-  const writes = await takesWrites(old, tell, fresh);
-  const out = writes ? [`${writes}. Close it with the lines of scripts/switch/old-side.js`] : [];
+async function cameSince({ old, fresh }) {
+  const { notArrived, listed } = require('./waiting');
+  const out = [];
   const { rows, unknown } = await notArrived({ old, fresh });
   if (rows?.length) out.push(`${rows.length} row(s) of the old side changed after the copy was stopped and are not here: ${listed(rows)}. When the old side is closed: copy.js resume, wait for HEALTHY, stop, compare`);
   if (rows) return out;
@@ -125,35 +124,65 @@ async function wayBack(fresh, ms = 15000) {
   }
 }
 
-async function open({ old, fresh, feedMs, tell = () => {} }) {
+/** What mayOpen.js needs to know of the old side: closed first, then compared with what it was, so that nothing comes between. */
+async function ofOldSide({ old, fresh, returned, tell }) {
+  if (!old) return { writes: null, whole: null, same: null };
+  const writes = await require('./waiting').takesWrites(old, tell, fresh);
+  const whole = await require('./look').wholeOf(old);
+  const same = returned?.old_was ? oldWas(returned).includes(whole) : null;
+  const rows = same === false ? (await require('./backSides').notSame({ old, fresh })).filter((r) => r.how !== 'missing on the old side') : [];
+  return { writes, whole, same, ...(same === false && { there: { rows, why: 'took' } }) };
+}
+
+/**
+ * After a way back ended here (back.js end --going-back): did the old system take a write since? null: nothing, and it is
+ * closed. Else why this database may not go on, in words, or { unknown: why } when nothing can tell.
+ */
+async function tookSinceEnd({ old, fresh }, tell) {
+  const { returned } = await noted(fresh);
+  if (!returned) return { unknown: 'no way back ended here' };
+  const stop = sinceReturn({ returned, old: old ? 'here' : 'silent', ...await ofOldSide({ old, fresh, returned, tell }) });
+  if (!stop) return null;
+  return stop.kind === 'unknown' ? { unknown: stop.why } : `${stop.why}${stop.kind === 'writes' ? `. ${stop.next}` : ''}`;
+}
+
+/**
+ * Gives the tables to the site when mayOpen.js lets it. `word`: 'gone' or 'destroyed' when the old side is not there,
+ * with `by` and `seen`; `fault`: how the connection to it failed. `lookedAt`: so many rows that may be the old
+ * system's were looked at by a person.
+ */
+async function open({ old, fresh, fault = null, word = null, by, seen, lookedAt = null, feedMs, tell = () => {} }) {
   return inOne(fresh, async () => {
     const { rows: [copy] } = await fresh.query("select subenabled as on from pg_subscription where subname = 'koott_copy' and subdbid = (select oid from pg_database where datname = current_database())");
     if (copy?.on) throw new Say('the copy is running. Two would then write in the same tables. Stop it first: copy.js stop');
     const { on } = await gate(fresh);
-    if (!on.length) return { opened: 0 };
+    if (!on.length) return { opened: 0, says: [] };
     // Closed for a while after the switch: the site has written here since, so neither the comparison
     // nor the old side says anything about these rows any more. They go back to it as they are.
     const before = await opening(fresh);
-    let missing = before ? await rulesOff(fresh) : await notReady(fresh);
-    // After a way back the old system may lead, and then two systems would take bookings.
-    const { returned } = before && old ? await noted(fresh) : {};
-    // Closed first, then compared with what it was: so nothing can come between the two.
-    const writes = returned ? await require('./waiting').takesWrites(old, tell, fresh) : null;
-    if (returned?.old_was && returned.old_was !== await require('./look').wholeOf(old)) {
-      throw new Say('a way back ended here, and the old system took writes since. So it leads, what it took is not here, and this database is not opened any more. Nothing was changed. For another try: a freshly made database. ANSWERS.md, 18');
-    }
-    if (returned) {
-      if (writes) missing.push(`${writes}. A way back ended here, so that system may lead now, and what it took since is not here. ANSWERS.md, 18`);
-    }
-    if (!before && !missing.length && old) missing = await cameSince({ old, fresh }, tell);
-    // No booking before the way back carries it. Later the feed may stand still for a while: its slot keeps all.
-    const back = await wayBack(fresh, before ? 0 : feedMs);
-    if (!before && old && back === 'waiting') missing.push('the return feed is marked and does not run, so what the site takes would not reach the old side: back.js start, then back.js status until it says ARRIVED');
-    if (missing.length) throw new Say(`the site cannot have these tables yet. Missing: ${missing.map((m, i) => `(${i + 1}) ${m}`).join('; ')}. ANSWERS.md, 14`);
+    const { returned = null, old_side: left } = await noted(fresh);
+    const missing = before ? await rulesOff(fresh) : await notReady(fresh);
+    const { whole, ...side } = await ofOldSide({ old, fresh, returned, tell });
+    if (!before && !missing.length && old) missing.push(...await cameSince({ old, fresh }));
+    const feed = await wayBack(fresh, before && !returned ? 0 : feedMs);
+    // The last word: the rows themselves, whatever the notes say.
+    if (before && !returned && old) side.there = await require('./onlyThere').lookAtRows({ old, fresh, feed, was: left?.was, left: left?.left, unseen: left?.unseen, openedAt: before.at, ms: feedMs });
+    const notes = await hasNotes(fresh);
+    const { refuse, says, noWayBack } = mayOpen({ first: !before, notes, lookedAt, returned, old: old ? 'here' : fault && !isSilent(fault) ? 'answers' : 'silent', ...side, feed, word, by, seen, missing });
+    if (refuse) throw new Say(refuse);
     const numbers = await counters(fresh);
     await turn(fresh, on, 'disable');
+    if (notes) { // production_upgrade may be gone
+      if (word && !old) await note(fresh, `old_side_${word}`, { by, seen });
+      if (side.there?.why) await note(fresh, 'old_side_looked_at', { by, rows: side.there.rows.length });
+      await forget(fresh, 'returned'); // answered. The next way back asks anew
+      // With a feed the rows themselves are compared. Without one an earlier note stays until there is a better one.
+      if (feed !== 'none') await forget(fresh, 'old_side');
+      // Without a feed nothing goes there from here on. So when it is another one later, the old system wrote.
+      if (feed === 'none' && old && !side.writes) await note(fresh, 'old_side', { was: whole });
+    }
     await noteOpening(fresh); // from here on the rows are koott-b's own (0081)
-    return { opened: on.length, before, back, ...numbers };
+    return { opened: on.length, before, feed, says, noWayBack, ...numbers };
   });
 }
 
@@ -193,4 +222,4 @@ async function withoutTriggers(fresh, tables, work) {
   return answer;
 }
 
-module.exports = { GATE, gate, close, open, inOne, quietly, withoutTriggers, notEqual, wayBack };
+module.exports = { GATE, gate, close, open, tookSinceEnd, inOne, quietly, withoutTriggers, notEqual, wayBack };

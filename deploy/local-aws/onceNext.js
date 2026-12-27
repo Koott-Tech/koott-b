@@ -112,14 +112,16 @@ module.exports = async function another({ s, run, ROOT, COMMIT, w, is, go, check
   // ── The return ───────────────────────────────────────────────────────────────────────────
   await copy('', ['close'], 0, /Closed: 37/);
   await copy('', ['remove', '--leave=all'], 0, /Removed, and looked at again/);
-  await is('refused while the site was opened and no way back ended', ['make-next'], 1, /the site was opened on koott, and no way back ended there/);
+  await is('refused while the site was opened and no way back ended', ['make-next'], 1, /the site was opened on koott, and no way back to the old system ended there since/);
   await until('the site\'s row has arrived', 'scripts/database-copy/back.js', /ARRIVED/);
-  await back('the way back ends', ['end'], 0, /Removed, and looked at again/);
+  await back('the way back ends', ['end', '--going-back'], 0, /Removed, and looked at again/);
   check(await Promise.race([senderEnded, wait(20000).then(() => 'still runs')]) === 0, 'the sender ended by itself, exit code 0');
   check((await old.query('select 1 from public.users where id = $1', [SITE_ROW])).rowCount === 1, 'the old side has the row the site wrote');
   await copy('Koott stays here after all', ['open'], 0, /Open: 37 tables/);
-  await is('refused while the site is open on koott, though a way back ended', ['make-next'], 1, /the site is open on koott: its tables take writes/);
+  await is('refused once the site is open on koott again, though a way back had ended', ['make-next'], 1, /no way back to the old system ended there since/);
   await copy('', ['close'], 0, /Closed: 37/);
+  await is('closed alone is no return', ['make-next'], 1, /no way back to the old system ended there since/);
+  await back('back once more, with nothing to carry', ['end', '--going-back'], 0, /Removed, and looked at again/);
   await closeOld(false);
   await old.query("insert into public.users (id, email, role) values ($1, 'late@example.invalid', 'client')", [LATE_ROW]);
   await copy('for good', ['start', '--old-system-leads-again', '--yes'], 1, /kept as it is: neither emptied nor filled again/);
