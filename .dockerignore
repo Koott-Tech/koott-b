@@ -125,6 +125,9 @@
 !scripts/live-therapists/parse.js
 !scripts/seedLiveVoiceIntros.js
 !scripts/switch/doors.js
+!scripts/switch/night.js
+!scripts/switch/nightState.js
+!scripts/switch/nightSteps.js
 !scripts/switch/old-side.js
 !scripts/switch/payments.js
 !scripts/wix-backup/addresses.js

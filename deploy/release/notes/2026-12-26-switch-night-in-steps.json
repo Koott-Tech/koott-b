@@ -1,0 +1,10 @@
+{
+  "story": "Switch night in checked steps, and the way back (2.3)",
+  "why": "One command, scripts/switch/night.js, says where the night stands and what is next, runs one step at a time and refuses any other. The API and the jobs run as before: the image only holds one more command.",
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "before": [],
+  "after": [
+    "Nothing to run. On switch night: node scripts/switch/night.js"
+  ]
+}

@@ -116,6 +116,7 @@ function openPapers({ dir, stores, inImage }) {
 
   return {
     ready: store.ready,
+    named: (name) => read(name, null), // one report, for scripts/switch/night.js
     state: async () => ({ files: {}, counts: {}, ...await read(stateFile, {}) }),
     saveState: (state) => write(stateFile, state),
     accepted,

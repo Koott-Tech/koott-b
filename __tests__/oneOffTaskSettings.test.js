@@ -69,6 +69,7 @@ const RUNS = {
   'scripts/database-copy/senderLogin.js': [[[YES], OLD_DB]],
   'scripts/database-copy/sender.js': [[[YES], new RegExp(`^(${DB}|${OLD_DB})$`)]],
   'scripts/switch/doors.js': [[['status', YES], DB], [['bookings', 'shut', YES], DB]],
+  'scripts/switch/night.js': [[[YES], OLD_DB], [['prepare', YES], OLD_DB]],
   'scripts/switch/old-side.js': [[['look', YES], OLD_DB]],
   'scripts/switch/payments.js': [[['open', YES], DB], [['open', '--old', YES], OLD_DB], [['check', ...PAUSE, YES], DB]],
   'scripts/make-emails.js': [[['send', '--to-ourselves', YES], /^smtp\./]],
@@ -96,7 +97,7 @@ const STILL = [
 ];
 
 /** What may ask the old side: the copy, the feed, the files, and what looks there by its own word. */
-const ASKS_THE_OLD = /check-upload-limits|file-copy|database-copy|old-side|payments\.js.* --old/;
+const ASKS_THE_OLD = /check-upload-limits|file-copy|database-copy|old-side|switch\/night|payments\.js.* --old/;
 
 let dir;
 beforeAll(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'koott-one-off-')); });

@@ -46,6 +46,7 @@ const COMMANDS = {
   'scripts/copy-trial/on-next.js': 'on the beta only: the trial of the copy into koott_next, while the beta stays on koott (10.1)',
   'scripts/database-copy/sender.js': 'from `back.js start` on, for as long as Koott can go back: the task that carries the return feed (2.3)',
   'scripts/switch/doors.js': 'switch night and a return: may koott-b take changes, may the jobs run, and is anything still under way (2.3)',
+  'scripts/switch/night.js': 'switch night and a return: where we are, what is next, and each step in its order (2.3)',
   'scripts/switch/old-side.js': 'switch night and a return: is the old database closed for writing, and the lines a person pastes to close it and to open it again (2.3)',
   'scripts/switch/payments.js': 'switch night and a return: payments still open, the two counts, and after the opening every payment of the pause (2.3)',
   'scripts/make-emails.js': 'before the switch: every kind of email with made-up people, on one page, or one of each to our own mailbox (guide, page 1.22)',
@@ -59,6 +60,7 @@ const PARTS = [
   'scripts/production-upgrade/newColumns.js',
   ...['accepted.js', 'agreed.js', 'backFeed.js', 'backRules.js', 'backSend.js', 'backSides.js', 'backSlot.js', 'backWay.js', 'changes.js', 'clash.js', 'compare.js', 'fillIn.js', 'health.js', 'history.js', 'look.js', 'mayOpen.js', 'notes.js', 'oldSide.js', 'onlyThere.js', 'repair.js', 'report.js', 'settle.js', 'sides.js', 'start.js', 'state.js', 'stuck.js', 'waiting.js', 'way.js', 'words.js', 'writes.js'].map((f) => `scripts/database-copy/${f}`),
   'scripts/known-passwords/tied-logins.sql', // of ask-database.js
+  'scripts/switch/nightState.js', 'scripts/switch/nightSteps.js', // of night.js
   'scripts/emails/catalogue.js', // of make-emails.js
   'scripts/live-therapists/match.js',
   'data/live-therapists-2026-12-09.json',
