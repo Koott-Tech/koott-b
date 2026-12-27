@@ -48,13 +48,24 @@ changes itself.
 
 ## On AWS
 
-GitHub → koott-b → Actions → Release → Run workflow. `prepare` makes the plan, builds the images and
+**The branch.** Everything goes out from the branch `staging`, in both repositories: the beta and production alike
+(`branch` in `names.js`, the user's decision of 27 December 2026). `hari-dev` stays the branch the user works on. First
+push to `hari-dev` and wait until its checks are green; then bring the same commit to `staging`:
+
+```
+git push origin <commit>:refs/heads/staging
+```
+
+Take the last commit of a push, because GitHub checks only that one. Only forward, and never by the merge button: that makes a new commit, and a release refuses a commit that GitHub never
+checked. The checks run on `hari-dev` alone; a release looks for them by the commit, whichever branch it is on.
+
+GitHub → koott-b → Actions → Release → Run workflow, "Use workflow from" the branch `staging`. `prepare` makes the plan, builds the images and
 writes the page. Then the run waits, and GitHub asks the reviewer. After the approval `release` does it.
 Finishing, undoing and going back are the same button with another choice.
 
 Code of koott-f (its list of settings, its build script) runs from the commit that goes out, taken out of
 git, as a program of its own without the sign-in. The release itself is koott-b's newest commit of
-`hari-dev`; the page names it. An image that is stored already is taken only when a plan or a release
+`staging`; the page names it. An image that is stored already is taken only when a plan or a release
 of ours wrote down its fingerprint. When a run dies between storing an image and writing that down, the
 next plan refuses it: look at it, then remove it from the store or take another commit. Production refuses
 in the same way an image of koott-b that staging stored and never released well.
@@ -83,19 +94,19 @@ Story 9.1 makes all of this. A release creates none of it, and names what is mis
 | S3 | The bucket for the records: private, versioned |
 | Role `koott-<e>-prepare` | Signs in only from koott-b's GitHub environment `<e>-prepare`. Reads the above (`ssm:GetParametersByPath` without the right to use the key), pushes images, writes `images/…` in the bucket for the records and nothing else there. For production also reads staging's records |
 | Role `koott-<e>-release` | Signs in only from the environment `<e>`. Reads and decrypts the settings, changes these three services, registers task definitions, writes `/koott/<e>/running/<api, jobs, site>` (`ssm:PutParameter`, on these three only), runs and stops the one-off task in its own network, writes the records, sends the figure `ReleaseWentBack`, passes the tasks' own roles and no others |
-| GitHub environment `<e>` | A required reviewer, "Prevent self-review" off as long as one person starts and approves (see below), "Allow administrators to bypass" off; selected branches: the branch `hari-dev` and nothing else; the secret `AWS_ROLE`. |
-| GitHub environment `<e>-prepare` | No reviewer; selected branches: the branch `hari-dev` and nothing else; the secret `AWS_ROLE`; the site's build settings as variables |
-| GitHub repository | `release.yml` on the default branch, or GitHub shows no button (today that is `main`, not `hari-dev`). The variable `RELEASES_SET_UP`: `staging`, later `staging production`. Last of all: until then each run ends with "Not set up yet" |
+| GitHub environment `<e>` | A required reviewer, "Prevent self-review" off as long as one person starts and approves (see below), "Allow administrators to bypass" off; selected branches: the branch `staging` and nothing else; the secret `AWS_ROLE`. |
+| GitHub environment `<e>-prepare` | No reviewer; selected branches: the branch `staging` and nothing else; the secret `AWS_ROLE`; the site's build settings as variables |
+| GitHub repository | `release.yml` on the default branch, or GitHub shows no button (today that is `main`, which does not have it: make `staging` the default branch, Settings, General). The variable `RELEASES_SET_UP`: `staging`, later `staging production`. Last of all: until then each run ends with "Not set up yet" |
 
 **One person or two.** For the time being one person starts a release and approves it (`selfApproval` in
 `names.js`, decided on 25 December 2026). **With one person, a stolen GitHub sign-in is enough to bring a
 change live.** What stays: the run stops and waits for the approval, as a step of its own, and the page
 names every commit that is new in koott-b and koott-f, so there is something to look at before saying yes.
-The branch `hari-dev` is guarded as in `infra/README.md`, step 10.
+The branch `staging` is guarded as in `infra/README.md`, step 10.
 
 When there is a second person, all of this at once, in this order:
 
-1. In koott-b and in koott-f, the ruleset "hari-dev: who may change it": add "Require a pull request before
+1. In koott-b and in koott-f, the ruleset "staging: who may change it": add "Require a pull request before
    merging" with 1 required approval and "Require approval of the most recent reviewable push", and take
    everybody off its bypass list; take "Restrict updates" out. From then on nobody changes the branch alone.
 2. In koott-b, the environments `staging` and `production`: the second person as a required reviewer, and
@@ -110,15 +121,15 @@ What each role itself demands before it lets anybody in (its trust policy; each 
 |---|---|
 | `aud` | `sts.amazonaws.com` |
 | `sub` | `repo:Koott-Tech/koott-b:environment:<e>`, or `<e>-prepare`. It names the environment, not the branch |
-| `ref` | `refs/heads/hari-dev` |
+| `ref` | `refs/heads/staging` |
 | `repository_id` | The number of koott-b, so that another repository of the same name does not count |
-| `job_workflow_ref` | `Koott-Tech/koott-b/.github/workflows/release.yml@refs/heads/hari-dev`, so that no other workflow gets in |
+| `job_workflow_ref` | `Koott-Tech/koott-b/.github/workflows/release.yml@refs/heads/staging`, so that no other workflow gets in |
 
 Newer repositories send a `sub` with numbers in it. Read the real token of koott-b once before writing these.
 
 The run asks GitHub about the reviewer and the approval before it signs in to AWS, so without a person
 it never holds a key. A pull request cannot start it: it has no such trigger, a fork gets no sign-in, and
-the environments take only `hari-dev`. Whoever may push to `hari-dev` can change the release itself, but
+the environments take only `staging`. Whoever may push to `staging` can change the release itself, but
 still needs the reviewer for the second role.
 
 GitHub offers required reviewers on the smaller plans only while the repository is public. If koott-b

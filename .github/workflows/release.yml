@@ -83,8 +83,8 @@ jobs:
             echo "::error::Not set up yet: releases to $ENVIRONMENT wait for story 9.1. Nothing was done."
             exit 1
           fi
-          if [[ "$REF" != refs/heads/hari-dev ]]; then
-            echo "::error::Start it from the branch hari-dev. Nothing was done."
+          if [[ "$REF" != refs/heads/staging ]]; then
+            echo "::error::Start it from the branch staging. Nothing was done."
             exit 1
           fi
 
@@ -108,7 +108,7 @@ jobs:
       - &koott-f
         name: Check out koott-f
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with: { repository: '${{ github.repository_owner }}/koott-f', ref: hari-dev, path: koott-f, fetch-depth: 0, persist-credentials: false }
+        with: { repository: '${{ github.repository_owner }}/koott-f', ref: staging, path: koott-f, fetch-depth: 0, persist-credentials: false }
       - &node
         name: Set up Node 26
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7

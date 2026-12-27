@@ -109,10 +109,11 @@ let t = ''; process.stdin.on('data', (c) => { t += c; }).on('end', () => process
   it.each([
     [{ READY: '' }, 1, 'Not set up yet: releases to staging wait for story 9.1'],
     [{ READY: 'production' }, 1, 'Not set up yet'],
-    [{ READY: 'staging production', REF: 'refs/heads/other' }, 1, 'from the branch hari-dev'],
+    [{ READY: 'staging production', REF: 'refs/heads/other' }, 1, 'from the branch staging'],
+    [{ READY: 'staging production', REF: 'refs/heads/hari-dev' }, 1, 'from the branch staging'],
     [{ READY: 'staging production' }, 0, ''],
   ])('set-up with %j ends with %s', (env, code, words) => {
-    const r = shell('set-up', 'Look', { REF: 'refs/heads/hari-dev', ...env });
+    const r = shell('set-up', 'Look', { REF: 'refs/heads/staging', ...env });
     expect([r.code, r.said.includes(words), r.calls]).toEqual([code, true, []]);
   });
 

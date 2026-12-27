@@ -43,10 +43,10 @@ function repository() {
   /** Another list of settings for the site, in a commit of its own, on the release branch. */
   const site = (text) => {
     fs.writeFileSync(path.join(dir, 'deploy/release/settings.mjs'), text);
-    git('add', '-A'); git('commit', '-q', '-m', 'site'); git('update-ref', 'refs/remotes/origin/hari-dev', 'HEAD');
+    git('add', '-A'); git('commit', '-q', '-m', 'site'); git('update-ref', 'refs/remotes/origin/staging', 'HEAD');
     return git('rev-parse', 'HEAD');
   };
-  git('update-ref', 'refs/remotes/origin/hari-dev', second);
+  git('update-ref', 'refs/remotes/origin/staging', second);
   return { first, second, site, git };
 }
 
@@ -459,7 +459,7 @@ describe('code of koott-f', () => {
   it('does not run at all when the commit is not on the release branch', async () => {
     const { repo, planned } = setUp();
     const stray = repo.site(tells());
-    repo.git('update-ref', 'refs/remotes/origin/hari-dev', repo.second);
+    repo.git('update-ref', 'refs/remotes/origin/staging', repo.second);
     expect((await planned(stray)).problems.join()).toMatch(/is not on the release branch/);
     expect(seen()).toBeNull();
   });

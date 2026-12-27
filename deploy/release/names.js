@@ -2,12 +2,16 @@
  * Every name the release uses that somebody else decides (parallel AWS story 9.2).
  *
  * PROPOSALS: nothing on AWS exists yet. Story 9.1 fills in or corrects what stands under `aws`,
- * the user decides `branch`. Nothing else in deploy/release writes one of these names.
+ * the user decided `branch`. Nothing else in deploy/release writes one of these names.
  * Where a setting is stored is in settings.js (storedAt).
  */
 module.exports = {
-  /** PROPOSAL, the user's decision: a commit goes out only when it is on this branch, in both repositories. */
-  branch: 'hari-dev',
+  /**
+   * A commit goes out only when it is on this branch, in both repositories, to staging and to production alike.
+   * The user's decision of 27 December 2026: releases have a branch of their own, and `hari-dev` stays the one the user
+   * works on. Each commit is on hari-dev first, where `checks` runs, and the same commit then goes to this branch.
+   */
+  branch: 'staging',
 
   /**
    * May the person who starts a release also approve it? 'allowed', or empty: no.

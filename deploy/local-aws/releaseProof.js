@@ -252,7 +252,7 @@ async function prepare() {
     PHONE_OTP_TEST_NUMBERS: PHONES.join(','), PHONE_OTP_TEST_CODE: '482915',
     GOOGLE_CLIENT_ID: 'proof.apps.example.invalid', GOOGLE_CLIENT_SECRET: secret(), GOOGLE_REFRESH_TOKEN: secret(), GOOGLE_OAUTH_REDIRECT_URI: `${site}/oauth`, NODE_EXTRA_CA_CERTS: '/stand-ins/cert.pem',
   };
-  fs.writeFileSync(stackFile, JSON.stringify({ name, network, folder: path.join(folder, 'records'), ports: { api: ports.api, site: ports.site }, volumes: [`${world.certFile}:/stand-ins/cert.pem:ro`],
+  fs.writeFileSync(stackFile, JSON.stringify({ name, network, branch: 'hari-dev', folder: path.join(folder, 'records'), ports: { api: ports.api, site: ports.site }, volumes: [`${world.certFile}:/stand-ins/cert.pem:ro`],
     env: { api: settings, jobs: {}, site: { API_INTERNAL_URL: 'http://api:5001/api', SESSION_COOKIE_NAME: 'koott_session', CONTACT_RELAY_SECRET: relay, REVALIDATE_SECRET: revalidate } } }), { mode: 0o600 });
 
   // The commits: this one, with a made-up answer in each note that waits for a commit of koott-f or for
