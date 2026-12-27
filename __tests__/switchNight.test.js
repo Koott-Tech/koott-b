@@ -501,6 +501,27 @@ describe('a step goes by the answers of the programs it calls', () => {
       }
       expect(await step('shown').run(context({ shown: [0] }))).toBe(0);
     });
+    describe('the rehearsal: on the beta, without SITE_ADDRESSES, the pages cannot be looked at', () => {
+      const lists = (none) => async (url) => new Response(JSON.stringify({ data: { psychologists: [{ slug: 'a' }], blogs: none ? [] : [{ slug: 'b' }] } }), { status: String(url).startsWith('http://api.invalid/api/') ? 200 : 404 });
+      const at = async (env, fetch = lists(), name = 'shown') => {
+        const c = context({ shown: [2, 'COULD NOT LOOK'] }, { env, fetch, fresh: { query: async () => ({ rows: [{ url: 'http://api.invalid/hook' }] }) } });
+        return [await step(name).run(c), c.called, c.lines.join('\n')];
+      };
+      test('it says so loudly, asks the API alone, and goes on', async () => {
+        for (const env of [{ KOOTT_ENV: 'staging' }, { KOOTT_ENV: 'staging', SITE_ADDRESSES: '' }]) expect(await at(env)).toEqual([0, [], expect.stringMatching(/NOT CHECKED.*The API gives therapists and posts/s)]);
+      });
+      test('the API lacks one, or does not answer: not good enough', async () => {
+        const env = { KOOTT_ENV: 'staging' };
+        expect(await at(env, lists(true))).toEqual([1, [], expect.stringMatching(/MISSING: the API lists no post/)]);
+        expect((await at(env, async () => { throw new Error('x'); }))[0]).toBe(2);
+      });
+      test('a setting that is there is looked at, also when it is wrong', async () => {
+        expect((await at({ KOOTT_ENV: 'staging', SITE_ADDRESSES: 'nonsense' })).slice(0, 2)).toEqual([2, ['shown']]);
+      });
+      test.each([['production'], [undefined], [''], ['Staging'], ['staging '], ['STAGING'], ['prod'], ['demo'], ['local']])('KOOTT_ENV %j never takes this way', async (KOOTT_ENV) => {
+        for (const more of [{}, { SITE_ADDRESSES: '' }]) expect((await at({ KOOTT_ENV, ...more })).slice(0, 2)).toEqual([2, ['shown']]);
+      });
+    });
     test('stay: never while the old side is open; what it took is named first', async () => {
       const f = after([...THERE, 'back-pause']);
       const words = { programs: '1' };

@@ -285,11 +285,13 @@ describe('clean for the switch: since the copy started, however few days', () =>
     ['none on the day of the start', [[29, M], [30, M]], 30, /: CLEAN\..* on 2 day\(s\)/],
     ['one day only', [[28, M]], 28, /: CLEAN\..* on 1 day\(s\)/],
     ['none of today yet', [[28, M], [29, M]], 30, /: CLEAN\..* on 2 day\(s\).*none of today yet/],
-    ['differ, put right the same day', [[28, M], [29, 'differ'], [29, M], [30, M]], 30, /NOT CLEAN.*differ on 2026-12-29\. ANSWERS/],
+    ['differ, put right the same day', [[28, M], [29, 'differ'], [29, M], [30, M]], 30, /NOT CLEAN.*differ on 2026-12-29\..*The way on.*copy\.js again --yes/s],
     ['differ on the day of the start', [[28, 'differ'], [29, M]], 29, /NOT CLEAN.*differ on 2026-12-28/],
-    ['a day without one', [[28, M], [30, M]], 30, /NOT CLEAN.*finished on 2026-12-29\. ANSWERS/],
+    ['a day without one', [[28, M], [30, M]], 30, /NOT CLEAN.*finished on 2026-12-29\..*copy\.js again --yes.*one clean day is enough/s],
     ['a day on which it could not compare', [[28, M], [29, 'could not compare'], [30, M]], 30, /NOT CLEAN.*finished on 2026-12-29/],
     ['could not compare, made good the same day', [[28, M], [29, 'could not compare'], [29, M]], 29, /: CLEAN\..* on 2 day/],
+    ['each day is named', [[28, 'differ'], [29, 'differ'], [31, M]], 31, /differ on 2026-12-28, 2026-12-29\. .*finished on 2026-12-30\./],
+    ['none at all needs no new copy', [], 28, /^(?!.*copy\.js again)/s],
     ['none at all', [], 28, /NOT CLEAN.*No whole comparison was finished yet/],
   ])('%s', (_, runs, today, want) => { expect(says(runs, today)).toMatch(want); });
 });

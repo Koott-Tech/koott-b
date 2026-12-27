@@ -54,7 +54,7 @@ function sinceStart(runs, from, today) {
 }
 function forTheSwitch(is, from) {
   if (is.clean) return `For the switch: CLEAN. Every whole comparison since ${from} said match, on ${is.days} day(s), and no day in between is without one.${is.today ? '' : ' There is none of today yet.'}`;
-  return `For the switch: NOT CLEAN since ${from}.${is.differ.length ? ` A comparison said differ on ${is.differ.join(', ')}.` : ''}${is.none.length ? ` No whole comparison that was finished on ${is.none.join(', ')}.` : ''}${is.differ.length || is.none.length ? '' : ' No whole comparison was finished yet: copy.js compare.'} ANSWERS.md, 20`;
+  return `For the switch: NOT CLEAN since ${from}.${is.differ.length ? ` A comparison said differ on ${is.differ.join(', ')}.` : ''}${is.none.length ? ` No whole comparison that was finished on ${is.none.join(', ')}.` : ''}${is.differ.length || is.none.length ? `\nThat stays so for this copy, also when the rows were repaired. First find out why: ANSWERS.md, 13 and 20. The way on is a new copy: copy.js again --yes\nIt empties the copied tables of the new side and copies everything again. When copy.js status ends with 0: copy.js fill-in   then copy.js compare   After that one clean day is enough.` : ' No whole comparison was finished yet: copy.js compare'}`;
 }
 
 const lineOf = (r) => [`${r.day} ${r.time}`, r.answer, r.rows && `${r.rows[0]} rows on the old side, ${r.rows[1]} on the new`, r.differences !== undefined && `${r.differences} difference(s)`,
@@ -74,7 +74,7 @@ async function history(fresh, out) {
   const { copy_started: began } = await noted(fresh);
   const since = runs.filter((r) => !began || r.at >= began.at);
   const from = began ? await dayOf(fresh, began.at) : runs[0].day;
-  out(forTheSwitch(sinceStart(since, from, today), began ? `the copy started (${from})` : `the first comparison (${from})`));
+  forTheSwitch(sinceStart(since, from, today), began ? `the copy started (${from})` : `the first comparison (${from})`).split('\n').forEach((l) => out(l));
   return 0;
 }
 

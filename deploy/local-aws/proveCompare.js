@@ -250,7 +250,7 @@ async function notCompared(w) {
     await holds.end();
     said.push(text);
     const says = await go(['history']);
-    check((signal === 'SIGKILL' ? code === null : code === 2 && /^could not compare: it was interrupted$/m.test(text)) && !/\bmatch\b/.test(text) && says.text.split('\n').at(-3).endsWith('could not compare; it was interrupted') && (await count(fresh, 'production_upgrade.copy_notes', "what = 'compared'")) === 0, `4: a run stopped by ${signal} never says that they are the same, neither here, nor in the history, nor to open`, [code, text, says.text]);
+    check((signal === 'SIGKILL' ? code === null : code === 2 && /^could not compare: it was interrupted$/m.test(text)) && !/\bmatch\b/.test(text) && says.text.split('\n').findLast((l) => /^\d{4}-/.test(l)).endsWith('could not compare; it was interrupted') && (await count(fresh, 'production_upgrade.copy_notes', "what = 'compared'")) === 0, `4: a run stopped by ${signal} never says that they are the same, neither here, nor in the history, nor to open`, [code, text, says.text]);
   }
 
   // The copy stands still.
@@ -384,14 +384,14 @@ async function days(w) {
   }
   const eight = await go(['history']);
   show('history:', eight.text);
-  const lines = eight.text.split('\n').slice(0, -2);
-  check(lines.length === 8 && lines.every((l, i) => new RegExp(`^\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d; ${i === 2 ? 'differ' : 'match'}; \\d+ rows on the old side, \\d+ on the new; ${i === 2 ? 1 : 0} difference\\(s\\); [\\d.]+ s$`).test(l)) && /Clean days in a row until now: 5\./.test(eight.text) && /For the switch: NOT CLEAN since .* differ on \d{4}-\d\d-\d\d\. /.test(eight.text), '8: eight days with a difference on day three: each answer, counts and time, and five clean days', eight.text);
+  const runsOf = (t) => t.split('\n').slice(0, t.split('\n').findIndex((l) => /^Clean days/.test(l)));
+  const lines = runsOf(eight.text);
+  check(lines.length === 8 && lines.every((l, i) => new RegExp(`^\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d; ${i === 2 ? 'differ' : 'match'}; \\d+ rows on the old side, \\d+ on the new; ${i === 2 ? 1 : 0} difference\\(s\\); [\\d.]+ s$`).test(l)) && /Clean days in a row until now: 5\./.test(eight.text) && /For the switch: NOT CLEAN since .* differ on \d{4}-\d\d-\d\d\.\s/.test(eight.text), '8: eight days with a difference on day three: each answer, counts and time, and five clean days', eight.text);
   await go(['stop']);
   await go(['again', '--yes'], { slotMs: 60000 });
   await w.healthy();
   const anew = (await go(['history'])).text;
-  const most = (t) => t.split('\n').slice(0, -1).join('\n');
-  check(most(anew) === most(eight.text), '8: the history survives a copy that starts again', anew);
+  check(runsOf(anew).join() === lines.join(), '8: the history survives a copy that starts again', anew);
   check(/For the switch: NOT CLEAN since the copy started .*No whole comparison was finished yet/.test(anew), '8:   but for the switch only what is compared after that counts', anew);
   await fresh.query("delete from production_upgrade.copy_notes where what = (select what from production_upgrade.copy_notes where what like 'run %' order by at offset 5 limit 1)");
   check(/Clean days in a row until now: 2\./.test((await go(['history'])).text), '8: a day without a run breaks the streak', said.at(-1));

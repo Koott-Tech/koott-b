@@ -61,13 +61,30 @@ async function until(c, ms, ask, again, what) {
  * that open ask it anew, and only its 0 is good. `back`: how it goes to the old system from here.
  */
 async function siteShows(c, back) {
-  const r = await c.call('shown', []);
+  const r = isBeta(c.env) ? await apiLists(c) : await c.call('shown', []);
   if (r.code === 0) return DONE;
   c.out(`${r.code === 1 ? 'The site lacks what stands above, so nobody could book there.' : 'Nobody knows what the site shows. That is not good enough to open it.'} Nothing was opened.`);
   c.out(r.code === 1 ? 'To repair: is the content loaded (the step content), and is a therapist marked as shown (node scripts/shown-therapists.js)? Then, at AWS as a one-off task: node scripts/release-task.js refresh. And type this again.'
     : 'To repair: do the web addresses lead to the new site by now, and are the API and the site healthy? A moved address can take some minutes. Then type this again.');
   c.out(`When it cannot be put right tonight, back to the old system: night.js ${back}`);
   return r.code === 1 ? NOT : UNKNOWN;
+}
+/**
+ * The rehearsal: the beta has one address for the site, so SITE_ADDRESSES stays empty there and release-task.js cannot look.
+ * Exactly this word: elsewhere (c.target) an unset KOOTT_ENV counts as local, and production must never come here.
+ */
+const isBeta = (env) => env.KOOTT_ENV === 'staging' && !String(env.SITE_ADDRESSES ?? '').trim();
+async function apiLists(c) {
+  c.out('ATTENTION, ONLY ON THE BETA: WHAT VISITORS SEE WAS NOT CHECKED, because SITE_ADDRESSES is empty there. Open the site yourself: does it show therapists and posts? In production this step looks itself, and refuses without that setting.');
+  const { LISTS, rowsIn, slugsIn } = require('../../utils/siteLists');
+  const { rows: [hook] } = await c.fresh.query("select url from public.internal_webhooks where name = 'listing_changed'");
+  let code = DONE;
+  for (const l of Object.values(LISTS)) {
+    const text = hook ? await c.fetch(new URL(l.api, hook.url), { redirect: 'manual', signal: AbortSignal.timeout(15000) }).then((r) => (r.status === 200 ? r.text() : ''), () => '') : '';
+    if (!rowsIn(text, l.key)) { c.out(`COULD NOT LOOK: the API's list of ${l.one}s could not be read.`); code = UNKNOWN; } else if (!slugsIn(text, l.key).length) { c.out(`MISSING: the API lists no ${l.one}.`); code ||= NOT; }
+  }
+  if (!code) c.out('The API gives therapists and posts. Only that was looked at.');
+  return { code };
 }
 /** Doors: nothing is under way behind them, and exactly `n` API programs are heard of. */
 const quiet = (c, n, what, more = null) => until(c, c.times.quiet, async () => {

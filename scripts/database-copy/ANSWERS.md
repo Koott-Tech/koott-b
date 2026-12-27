@@ -345,7 +345,7 @@ A clean day has a comparison that said `match`, and none that said `differ`. A d
 
 **What the switch asks for** stands in the last line: `For the switch: CLEAN` or `NOT CLEAN`. No number of days is needed. Every whole comparison since the copy started must have said `match`, and no day in between may be without one that was finished. The day of the start may be without one. The line says on how many days it was so; whoever decides about the switch sees whether that is enough. On the night itself `node scripts/switch/night.js gates` compares once more, and that one must say `match` too.
 
-**NOT CLEAN stays,** also when the difference was repaired or the day is long over. First answer 13, and the builder finds out why. Only `node scripts/database-copy/copy.js again` begins anew: it copies everything again, and only what is compared after that counts.
+**NOT CLEAN stays,** also when the difference was repaired or the day is long over. First answer 13, and the builder finds out why. Only `node scripts/database-copy/copy.js again --yes` (production: also `--allow-production`) begins anew, until the step `mark` of the night. It empties the copied tables of the new side and copies everything again, and only what is compared after that counts. When `status` ends with 0: `node scripts/database-copy/copy.js fill-in`, then `node scripts/database-copy/copy.js compare`. After that one clean day is enough. At Amazon it is typed where `night.js` is typed, in the release's one-off task: `deploy/release/task.js copy again` takes only `--next`.
 
 ### 21. The return feed (`back.js`)
 
