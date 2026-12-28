@@ -174,7 +174,7 @@ describe('what GitHub is asked', () => {
   const old = { fetch: global.fetch, env: process.env };
   let answers;
   beforeEach(() => {
-    process.env = { ...old.env, GITHUB_REPOSITORY: 'someone/koott-b', GITHUB_RUN_ID: '7', GITHUB_API_URL: 'https://github.example' };
+    process.env = { ...old.env, GITHUB_REPOSITORY: 'someone/koott-b', GITHUB_RUN_ID: '7', GITHUB_RUN_ATTEMPT: '1', GITHUB_API_URL: 'https://github.example' };
     delete process.env.GITHUB_TOKEN;
     const branches = { branch_policies: [{ name: names.branch, type: 'branch' }] };
     const own = { deployment_branch_policy: { protected_branches: false, custom_branch_policies: true } };
