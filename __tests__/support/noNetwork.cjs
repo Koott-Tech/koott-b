@@ -20,3 +20,5 @@ net.Socket.prototype.connect = function connect(...args) {
 const noName = (host, ...rest) => { note(host); process.nextTick(rest.at(-1), nobody()); };
 const noNames = async (host) => { note(host); throw nobody(); };
 ['lookup', 'resolve', 'resolve4', 'resolve6'].forEach((name) => { dns[name] = noName; dns.promises[name] = noNames; });
+// nodemailer asks through a resolver of its own.
+['resolve', 'resolve4', 'resolve6'].forEach((name) => { dns.Resolver.prototype[name] = noName; dns.promises.Resolver.prototype[name] = noNames; });

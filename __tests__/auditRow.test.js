@@ -86,11 +86,11 @@ describe('a row of security_logs: no limit, check or screen reads its address ba
   it.each([['refused', async () => ({ error: { code: '23502', message: 'Failing row: meera-scan.pdf' } })], ['no answer', async () => { throw new Error('meera-scan.pdf'); }]])('the row cannot be written (%s): the lines name the folder of a file, not the file (parallel AWS story 3.1)', async (_, insert) => {
     const { supabaseAdmin } = require('../config/supabase');
     const said = []; const spies = [jest.spyOn(console, 'error').mockImplementation((...a) => { said.push(require('util').format(...a)); }), jest.spyOn(supabaseAdmin, 'from').mockImplementation(() => ({ insert }))];
-    securityMonitor.trackBlockedRequest({ ...req, url: '/api/files/payment-proof/2027/meera-scan.pdf?download=1' }, 'x');
+    securityMonitor.trackBlockedRequest({ ...req, url: '/api/files/payment-proof/some-year/meera-scan.pdf?download=1' }, 'x');
     for (let i = 0; i < 20 && said.length < 2; i += 1) await new Promise((done) => { setImmediate(done); });
     spies.forEach((s) => s.mockRestore());
     expect(said.join('\n')).toContain('/api/files/payment-proof/[file]');
-    expect(said.join('\n')).not.toMatch(/meera|2027/);
+    expect(said.join('\n')).not.toMatch(/meera|some-year/);
   });
 
   it.each(['/api/files/payment-proof%2Fmeera-scan.pdf', '/api//files/payment-proof/meera-scan.pdf', '/api/files//payment-proof//meera-scan.pdf', '/api/x?search=Meera'])('%s: no file and no search word in the line of a row that cannot be written', async (url) => {

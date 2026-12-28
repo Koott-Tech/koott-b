@@ -6,12 +6,10 @@
  */
 jest.setTimeout(60000);
 
-const { spawn } = require('child_process');
 const http = require('http');
-const path = require('path');
 const { REQUIRED_OK } = require('./support/envTestKit.cjs');
+const { freePort, startProgram, startServer } = require('./support/ownServer.cjs');
 
-const ROOT = path.join(__dirname, '..');
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 let child;
 let database;
@@ -26,25 +24,16 @@ it.each([
   ['server.js', 'running on port'],
   ['worker.js', 'Worker started'],
 ])('node %s exits 0 within 5 seconds of SIGTERM', async (file, startedLine) => {
-  let out = '';
-  child = spawn(process.execPath, ['-r', path.join(__dirname, 'support', 'noDotenv.cjs'), file], {
-    cwd: ROOT,
-    env: {
-      ...REQUIRED_OK,
-      PATH: process.env.PATH,
-      PORT: String(20000 + Math.floor(Math.random() * 20000)),
-      SUPABASE_URL: `http://127.0.0.1:${database.address().port}`,
-      DATABASE_URL: 'postgresql://fake:fake@127.0.0.1:9/fake',
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  const exit = new Promise((r) => child.once('exit', (code, signal) => r({ code, signal })));
-  child.stdout.on('data', (c) => { out += c; });
-  child.stderr.on('data', (c) => { out += c; });
-  while (!out.includes(startedLine) && child.exitCode === null) await wait(50);
+  const env = { ...REQUIRED_OK, SUPABASE_URL: `http://127.0.0.1:${database.address().port}`, DATABASE_URL: 'postgresql://fake:fake@127.0.0.1:9/fake' };
+  const run = file === 'server.js' ? await startServer({ env }) : startProgram(file, { env, port: await freePort() });
+  child = run.child;
+  while (!run.out.includes(startedLine) && child.exitCode === null) await wait(50);
+  if (child.exitCode !== null) { await run.exit; throw new Error(`${file} ended with ${child.exitCode} before it was up. It said:\n${run.out}`); }
   const at = Date.now();
   child.kill('SIGTERM');
-  expect(await exit).toEqual({ code: 0, signal: null });
-  expect(Date.now() - at).toBeLessThan(5000);
-  expect(out).toContain('shutdown.done');
+  const ended = await run.exit;
+  const took = Date.now() - at;
+  expect({ ...ended, said: ended.code === 0 ? '' : run.out }).toEqual({ code: 0, signal: null, said: '' });
+  expect(took).toBeLessThan(5000);
+  expect(run.out).toContain('shutdown.done');
 });

@@ -382,10 +382,10 @@ describe('an approved release', () => {
   it('a failing database change leaves the old version running', async () => {
     const { w, ctx, planned } = setUp();
     const status = w.oneOff;
-    w.oneOff = (args) => (args.length === 2 && args[1] === 'scripts/migrate.js' ? { code: 1, out: 'FAILED 0002_b.sql: employee number 4711' } : status(args));
+    w.oneOff = (args) => (args.length === 2 && args[1] === 'scripts/migrate.js' ? { code: 1, out: 'FAILED 0002_b.sql: employee number No-4711' } : status(args));
     const r = await run(ctx('asha'), await planned(), 'asha');
     expect([r.state, r.reason]).toEqual(['not changed', expect.stringMatching(/0002_b failed. The full text is in CloudWatch, the log of koott-staging-task, task \d+$/)]);
-    expect(JSON.stringify([w.lines, r])).not.toContain('4711');
+    expect(JSON.stringify([w.lines, r])).not.toContain('No-4711'); // the digits alone also stand in a commit's name now and then
     expect(w.log.filter((l) => l.includes('wants'))).toEqual([]);
   });
 

@@ -11,6 +11,7 @@
  * exits before it listens). The debug routes' removal is in debugRoutesGone.test.js.
  */
 const { REQUIRED_OK } = require('./support/envTestKit.cjs');
+const { freePort } = require('./support/ownServer.cjs');
 
 const loadEnv = () => require('../config/env');
 
@@ -63,7 +64,7 @@ describe('requirement 6: no way around it', () => {
     const path = require('path');
     const { spawn } = require('child_process');
     const env = {
-      PATH: process.env.PATH, HOME: process.env.HOME, PORT: String(20000 + Math.floor(Math.random() * 20000)),
+      PATH: process.env.PATH, HOME: process.env.HOME, PORT: String(await freePort()),
       LIVE_JOBS: 'off', AUTO_TASKS: 'off', BOOKING_SWEEPER: 'off',
       ...REQUIRED_OK, NODE_ENV: 'development', SUPABASE_URL: 'https://remote-project-fake.supabase.co',
     };

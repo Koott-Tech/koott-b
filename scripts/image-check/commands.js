@@ -90,7 +90,7 @@ const IN_IMAGE = [...Object.keys(COMMANDS), ...PARTS, ...Object.keys(MADE).filte
 const LEFT_OUT = {
   'needs the repository, so it runs on a Mac or in CI': [
     'scripts/check-migrations.js', 'scripts/check-production-commits.js', 'scripts/check-staff-list-gone.js', 'scripts/check-staff-list-saved.js',
-    'scripts/env-example.js', 'scripts/test-as-github.js', 'scripts/image-check/', 'scripts/staff-list/', 'scripts/beta/settings.js', 'scripts/beta/mark.js', 'scripts/production/', 'scripts/settings/',
+    'scripts/env-example.js', 'scripts/money-coverage.js', 'scripts/test-as-github.js', 'scripts/image-check/', 'scripts/staff-list/', 'scripts/beta/settings.js', 'scripts/beta/mark.js', 'scripts/production/', 'scripts/settings/',
   ],
   'asks a hosted test database one question, from a Mac, before the switch (2.3, 10.1)': ['scripts/database-copy/tryRights.js'],
   'fills the old side of the copy trial, made up, from a Mac (10.1)': ['address.js', 'look.js', 'old-side.js', 'rows.js'].map((f) => `scripts/copy-trial/${f}`),

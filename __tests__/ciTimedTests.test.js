@@ -26,12 +26,12 @@ it('they run one at a time and without coverage, and a plain npm test still runs
   expect(scripts['test:untimed']).toBe(`${scripts.test} --testPathIgnorePatterns /node_modules/ ${timed.join(' ')}`);
 });
 
-it('GitHub leaves out of the steps with coverage exactly what the step for time runs, and a red one stops the run', () => {
+it('GitHub runs every test once: with coverage, then those for time; a red one stops the run', () => {
   const steps = yml.slice(yml.indexOf('- name: Backend tests with coverage (npm test)'), yml.indexOf('- name: Zone tests'));
   expect(steps).toContain('run: npm run test:untimed -- --ci\n');
-  const money = yml.slice(yml.indexOf('- name: Money coverage'));
-  expect(money).toContain('require("./package.json").scripts["test:timing"].match(/__tests__\\S+/g).join(" ")');
-  expect(money).toContain('npm run test:money -- --ci --coverageReporters=json-summary --testPathIgnorePatterns /node_modules/ $timed\n');
+  expect(yml.split('\n').map((l) => l.trim()).filter((l) => /\bjest\b|npm (run (-s )?)?test/.test(l) && !/^(#|- name:)/.test(l)))
+    .toEqual(['run: npm run test:untimed -- --ci', 'run: npm run test:timing -- --ci', 'npm run -s test:zones -- --ci']);
   expect(steps).toMatch(/- name: Tests that measure time \(npm run test:timing\)\n +run: npm run test:timing -- --ci\n/);
-  expect(steps).not.toMatch(/continue-on-error|\|\| true|\bif:/);
+  expect(yml).not.toMatch(/continue-on-error|\bif:/);
+  expect(steps).not.toContain('|| true');
 });

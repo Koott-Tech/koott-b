@@ -92,8 +92,11 @@ describe('session-reminders', () => {
 });
 
 describe('auto-tasks', () => {
-  const at = new Date(Date.now() - 3 * 3600e3).toISOString();
-  const lead = (n) => ({ id: id(n), name: `Lead ${n}`, source: 'website', stage: 'new', contacted_at: null, created_at: at });
+  // A day in the middle of a month, at noon: on the 1st there is one task more (the payouts), and before nine no daily one.
+  const only = { doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask', 'setTimeout', 'clearTimeout'] };
+  beforeAll(() => jest.useFakeTimers({ now: new Date('2026-12-15T06:30:00Z'), ...only }));
+  afterAll(() => jest.useRealTimers());
+  const lead = (n) => ({ id: id(n), name: `Lead ${n}`, source: 'website', stage: 'new', contacted_at: null, created_at: '2026-12-15T03:30:00Z' });
   const seed = (more) => fake.reset({ teams: TEAMS, leads: [lead(1), lead(2)], ...more });
   const keys = () => fake.rows('tasks').map((t) => t.auto_key).sort();
 
@@ -167,7 +170,7 @@ describe('auto-tasks', () => {
   });
 
   it('a daily rule that failed is tried again by the next run, not tomorrow', async () => {
-    jest.useFakeTimers({ now: new Date(`${addDaysYmd(todayIst(), 1)}T06:00:00Z`), doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask', 'setTimeout', 'clearTimeout'] });
+    jest.setSystemTime(new Date('2026-12-16T06:30:00Z'));
     try {
       seed({ leads: [], blogs: [{ id: id(40), title: 'Post', status: 'published', updated_at: '2026-01-01T00:00:00Z' }] });
       fake.failNext('blogs', 'select', DOWN);
@@ -178,7 +181,7 @@ describe('auto-tasks', () => {
       fake.table('tasks').length = 0;
       await run('auto-tasks'); // done for today
       expect(keys()).toEqual([]);
-    } finally { jest.useRealTimers(); }
+    } finally { jest.setSystemTime(new Date('2026-12-15T06:30:00Z')); }
   });
 });
 

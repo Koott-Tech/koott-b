@@ -70,7 +70,7 @@
   },
   "jest": {
     "testEnvironment": "node",
-    "workerIdleMemoryLimit": "1GB",
+    "workerIdleMemoryLimit": "700MB",
     "setupFilesAfterEnv": ["<rootDir>/__tests__/support/workAtRest.cjs"],
     "coveragePathIgnorePatterns": [
       "/node_modules/",

@@ -14,11 +14,11 @@
  */
 jest.setTimeout(60000);
 
-const http = require('http');
 const path = require('path');
-const { spawn, spawnSync } = require('child_process');
+const { spawnSync } = require('child_process');
 const { domainToASCII } = require('url');
 const { ROOT, REQUIRED_OK, STAGING_OK } = require('./support/envTestKit.cjs');
+const { freePort, startProgram, startServer } = require('./support/ownServer.cjs');
 const env = require('../config/env');
 
 const [REF, OLD_REF] = env.KNOWN_PRODUCTION_SUPABASE_REFS;
@@ -395,18 +395,7 @@ describe('node server.js and node worker.js, started for real', () => {
   const children = new Set();
   afterAll(() => children.forEach((c) => c.kill('SIGKILL')));
 
-  function start(file, vars) {
-    const port = 20000 + Math.floor(Math.random() * 20000);
-    const child = spawn(process.execPath, ['-r', path.join(__dirname, 'support', 'noDotenv.cjs'), file], {
-      cwd: ROOT, env: { ...BASE, PORT: String(port), ...vars }, stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    children.add(child);
-    const run = { child, port, out: '' };
-    child.stdout.on('data', (c) => { run.out += c; });
-    child.stderr.on('data', (c) => { run.out += c; });
-    run.exit = new Promise((resolve) => { child.on('close', (code) => { children.delete(child); resolve(code); }); });
-    return run;
-  }
+  const start = async (file, vars) => { const run = startProgram(file, { env: { ...BASE, ...vars }, port: await freePort() }); children.add(run.child); return run; };
 
   const BAD = [
     ['a bypass on a production of plain Postgres', { KOOTT_ENV: 'production', PHONE_OTP_ANY_NUMBER: 'on' }, /PHONE_OTP_ANY_NUMBER \(a phone code bypass must not run in production/],
@@ -419,9 +408,9 @@ describe('node server.js and node worker.js, started for real', () => {
     ['a storage address without its key', { KOOTT_ENV: 'demo', STORAGE_URL: 'https://files.madeup-plain.example.invalid' }, /STORAGE_KEY \(required with STORAGE_URL/],
   ];
   it.each(BAD.flatMap((row) => [['server.js', ...row], ['worker.js', ...row]]))('%s: %s exits 1, names the setting, prints no value', async (file, _, vars, expected) => {
-    const run = start(file, vars);
+    const run = await start(file, vars);
     const timer = setTimeout(() => run.child.kill('SIGKILL'), 15000);
-    expect(await run.exit).toBe(1);
+    expect((await run.exit).code).toBe(1);
     clearTimeout(timer);
     expect(run.out).toMatch(expected);
     expect(run.out).not.toMatch(/running on port|Worker started/);
@@ -429,21 +418,12 @@ describe('node server.js and node worker.js, started for real', () => {
   });
 
   it('server.js starts and answers with KOOTT_ENV=local and a listed container name', async () => {
-    const run = start('server.js', {
+    const run = await startServer({ env: { ...BASE,
       KOOTT_ENV: 'local', LOCAL_SERVICE_HOSTS: 'postgres', DATABASE_URL: pg('postgres'), SUPABASE_URL: 'http://127.0.0.1:9', PHONE_OTP_ANY_NUMBER: 'on',
-    });
-    const health = () => new Promise((resolve) => {
-      http.get({ host: '127.0.0.1', port: run.port, path: '/health' }, (res) => { res.resume(); resolve(res.statusCode); }).on('error', () => resolve(null));
-    });
-    let status = null;
-    for (let i = 0; i < 60 && status !== 200 && run.child.exitCode === null; i += 1) {
-      // eslint-disable-next-line no-await-in-loop
-      status = await health();
-      // eslint-disable-next-line no-await-in-loop
-      if (status !== 200) await new Promise((r) => { setTimeout(r, 250); });
-    }
+    } }); // /health answered 200
+    children.add(run.child);
     run.child.kill('SIGTERM');
     await run.exit;
-    expect([status, run.out.includes(SECRET)]).toEqual([200, false]);
+    expect(run.out).not.toContain(SECRET);
   });
 });

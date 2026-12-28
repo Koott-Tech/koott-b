@@ -21,6 +21,7 @@ const ROOT = path.join(__dirname, '..');
 const loadEnv = () => require('../config/env');
 
 const { runtimeFiles, read, REQUIRED_OK } = require('./support/envTestKit.cjs');
+const { freePort } = require('./support/ownServer.cjs');
 
 describe('requirement 1: process.env is read in config/env.js only', () => {
   it('no runtime file but config/env.js reads process.env', () => {
@@ -136,7 +137,7 @@ describe('requirement 2: a missing or wrong setting is named, never its value', 
   });
 
   it('`node server.js` without JWT_SECRET exits non-zero before it listens, naming it and printing no value', async () => {
-    const port = 20000 + Math.floor(Math.random() * 20000);
+    const port = await freePort();
     const { JWT_SECRET, ...rest } = REQUIRED_OK;
     const env = { PATH: process.env.PATH, HOME: process.env.HOME, PORT: String(port), LIVE_JOBS: 'off', AUTO_TASKS: 'off', BOOKING_SWEEPER: 'off', ...rest };
     const child = spawn(process.execPath, ['-r', path.join(__dirname, 'support', 'noDotenv.cjs'), 'server.js'], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });

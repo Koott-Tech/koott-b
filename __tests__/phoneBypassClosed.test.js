@@ -32,6 +32,7 @@ const request = require('supertest');
 const journey = require('./support/journeyApp.cjs');
 const fake = require('./support/fakeSupabase.cjs');
 const { REQUIRED_OK } = require('./support/envTestKit.cjs');
+const { freePort } = require('./support/ownServer.cjs');
 
 journey.setTestEnv();
 
@@ -215,7 +216,7 @@ describe('requirement 2: no phone bypass against production', () => {
   });
 
   test('`node server.js` with the bypass against a listed project exits before it listens, naming the setting', async () => {
-    const port = 20000 + Math.floor(Math.random() * 20000);
+    const port = await freePort();
     const env = {
       PATH: process.env.PATH, HOME: process.env.HOME, PORT: String(port), LIVE_JOBS: 'off', AUTO_TASKS: 'off', BOOKING_SWEEPER: 'off',
       ...prod, PRODUCTION_SUPABASE_REFS: MADE_UP_PROD, PHONE_OTP_ANY_NUMBER: 'on',

@@ -143,15 +143,16 @@ test('what is stored is a production that may go out, and the task gets the old 
 test('nothing gets out of a command that is started here', async () => {
   const tries = path.join(dir, 'tries.js');
   fs.writeFileSync(tries, `const net = require('net'); const tls = require('tls');
-    const said = []; const over = (n) => { said.push(n); if (said.length === 5) console.log(said.sort().join(' ')); };
+    const said = []; const over = (n) => { said.push(n); if (said.length === 6) console.log(said.sort().join(' ')); };
     net.connect(1, 'one.example.invalid').on('error', () => over('net'));
     net.connect({ host: 'two.example.invalid', port: 1 }).on('error', () => over('object'));
     tls.connect({ host: 'three.example.invalid', port: 1 }).on('error', () => over('tls'));
     fetch('https://four.example.invalid').catch(() => over('fetch'));
-    require('dns').lookup('five.example.invalid', () => over('dns'));`);
+    require('dns').lookup('five.example.invalid', () => over('dns'));
+    new (require('dns').Resolver)().resolve4('six.example.invalid', () => over('resolver'));`);
   const r = await start(path.relative(ROOT, tries), [], {});
-  expect(r.asked.sort()).toEqual(['five', 'four', 'one', 'three', 'two'].map((n) => `${n}.example.invalid`));
-  expect(r.text.trim()).toBe('dns fetch net object tls');
+  expect(r.asked.sort()).toEqual(['five', 'four', 'one', 'six', 'three', 'two'].map((n) => `${n}.example.invalid`));
+  expect(r.text.trim()).toBe('dns fetch net object resolver tls');
 });
 
 test('every command of the image is started here', () => {

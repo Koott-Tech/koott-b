@@ -41,7 +41,7 @@ jobs:
   checks:
     name: Backend checks (Node 26)
     runs-on: ubuntu-latest
-    # The whole suite runs twice (npm test, and test:money for its own figures): about 12 minutes each.
+    # The whole suite runs once: 8 to 12 minutes.
     timeout-minutes: 40
     defaults:
       run:
@@ -94,30 +94,9 @@ jobs:
           npm run -s test:zones -- --ci
           echo "- Zone tests: IST clock reads pass under TZ=UTC and TZ=Asia/Kolkata" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Money coverage (npm run test:money)
-        run: |
-          timed=$(node -p 'require("./package.json").scripts["test:timing"].match(/__tests__\S+/g).join(" ")')
-          npm run test:money -- --ci --coverageReporters=json-summary --testPathIgnorePatterns /node_modules/ $timed
-          node -e '
-            const s = require("./coverage/money/coverage-summary.json");
-            const pct = (m) => `${m.pct}% (${m.covered}/${m.total})`;
-            const rows = Object.entries(s)
-              .filter(([k]) => k !== "total")
-              .map(([file, m]) => `| ${file.replace(process.cwd() + "/", "")} | ${m.lines.pct}% |`);
-            const out = [
-              "",
-              "### Money coverage (payment, booking, refund)",
-              "",
-              `**Lines: ${pct(s.total.lines)}** (start in 13.1: 32.95%; good band 60%)`,
-              "",
-              "| File | Lines |",
-              "|---|---|",
-              ...rows,
-              "",
-            ].join("\n");
-            require("fs").appendFileSync(process.env.GITHUB_STEP_SUMMARY, out + "\n");
-            console.log(out);
-          '
+      # From the report of the step with all tests, so no test runs twice. By hand: npm run test:money.
+      - name: Money coverage, from the tests above
+        run: node scripts/money-coverage.js
 
       - name: Server starts and answers /health
         env:

@@ -13,23 +13,20 @@
  */
 jest.setTimeout(240000);
 
-const { spawn } = require('child_process');
 const http = require('http');
-const path = require('path');
 const { REQUIRED_OK } = require('./support/envTestKit.cjs');
+const { startServer } = require('./support/ownServer.cjs');
 
 const MAX_WAIT_MS = 100;
 const TRIES = 3;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-let child;
+let run;
 let database;
-let port;
-let out = '';
 
 function ask(method, url, { body, from = '198.51.100.9' } = {}) {
   return new Promise((resolve, reject) => {
     const headers = { 'User-Agent': 'long-text-test', 'X-Forwarded-For': from, ...(body ? { 'Content-Type': 'application/json' } : {}) };
-    const req = http.request({ host: '127.0.0.1', port, method, path: url, headers }, (res) => {
+    const req = http.request({ host: '127.0.0.1', port: run.port, method, path: url, headers }, (res) => {
       let text = '';
       res.on('data', (c) => { text += c; });
       res.on('end', () => resolve({ status: res.statusCode, text }));
@@ -61,7 +58,7 @@ async function longestWait(attack, check, prepare = async () => {}) {
   let best = Infinity;
   for (let i = 0; i < TRIES && best >= MAX_WAIT_MS; i += 1) {
     await prepare();
-    out = '';
+    run.out = '';
     const { answers, asked, longest } = await during(attack);
     best = Math.min(best, longest);
     if (longest < MAX_WAIT_MS) {
@@ -70,42 +67,6 @@ async function longestWait(attack, check, prepare = async () => {}) {
     }
   }
   return best;
-}
-
-/** Starts server.js on a port; false when another program has it. */
-async function start() {
-  port = 20000 + Math.floor(Math.random() * 20000);
-  const commit = Math.random().toString(16).slice(2, 9).padEnd(7, '0');
-  out = '';
-  child = spawn(process.execPath, ['-r', path.join(__dirname, 'support', 'noDotenv.cjs'), 'server.js'], {
-    cwd: path.join(__dirname, '..'),
-    env: {
-      ...REQUIRED_OK,
-      PATH: process.env.PATH,
-      PORT: String(port),
-      GIT_COMMIT: commit,
-      SUPABASE_URL: `http://127.0.0.1:${database.address().port}`,
-      SMTP_HOST: '127.0.0.1', // the security alert's email goes nowhere
-      SMTP_PORT: '9',
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  child.stdout.on('data', (c) => { out += c; });
-  child.stderr.on('data', (c) => { out += c; });
-  while (!out.includes('running on port') && child.exitCode === null) await wait(50);
-  // On a Mac two programs can share a port: /health says which one answers.
-  const answer = child.exitCode === null ? await ask('GET', '/health').catch(() => null) : null;
-  if (answer && answer.text.includes(commit)) return true;
-  const inUse = child.exitCode === null || out.includes('EADDRINUSE');
-  await stop();
-  if (!inUse) throw new Error(`server.js did not start: ${out.slice(-2000)}`);
-  return false;
-}
-async function stop() {
-  if (!child || child.exitCode !== null) return;
-  const gone = new Promise((r) => { child.once('exit', r); });
-  child.kill('SIGKILL');
-  await gone;
 }
 
 beforeAll(async () => {
@@ -122,12 +83,10 @@ beforeAll(async () => {
     return res.end(JSON.stringify(refused ? { code: 'XX000', message: 'refused (test)' } : one ? { code: 'PGRST116', message: 'no rows' } : []));
   });
   await new Promise((r) => { database.listen(0, '127.0.0.1', r); });
-  let up = false;
-  for (let i = 0; i < 5 && !up; i += 1) up = await start();
-  expect(up).toBe(true);
+  run = await startServer({ env: { ...REQUIRED_OK, SUPABASE_URL: `http://127.0.0.1:${database.address().port}`, SMTP_HOST: '127.0.0.1', SMTP_PORT: '9' } }); // the security alert's email goes nowhere
 });
 afterAll(async () => {
-  await stop();
+  if (run) { run.child.kill('SIGKILL'); await run.exit; }
   database.closeAllConnections();
   database.close();
 });
@@ -149,7 +108,7 @@ it('ten refused requests at once with 15 KB of letters in the address', async ()
   expect(await longestWait(attack, (answers) => {
     expect(answers.map((a) => a.status)).toEqual(Array(10).fill(429));
     // The addresses did reach the log: cut, with the mark.
-    expect(out.split('\n').filter((l) => l.includes('Security log (console only)') && l.includes('[cut: '))).toHaveLength(10);
+    expect(run.out.split('\n').filter((l) => l.includes('Security log (console only)') && l.includes('[cut: '))).toHaveLength(10);
   }, prepare)).toBeLessThan(MAX_WAIT_MS);
 });
 
@@ -162,7 +121,7 @@ it('payment/success with an order id of 40,000 letters, or that is not a text', 
   const attack = async () => [await pay('a'.repeat(40000)), await pay({ list: ['a'] })];
   expect(await longestWait(attack, (answers) => {
     expect(answers.map((a) => a.status)).toEqual([404, 404]);
-    const lines = out.split('\n').filter((l) => l.includes('Looking up payment record'));
+    const lines = run.out.split('\n').filter((l) => l.includes('Looking up payment record'));
     expect(lines[0]).toContain('[cut: ');
     expect(lines[1]).toContain('[not a text]');
   })).toBeLessThan(MAX_WAIT_MS);
