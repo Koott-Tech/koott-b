@@ -49,7 +49,8 @@ API needed 80 seconds to end and the new one 45 to 60 to start (27 December). Th
 - **`--old-system-leads`**, for `plan`, `run` and `back` (in the workflow the tick `old_system_leads`): a release while Koott has gone back to the old system, or while another try begins in a new database. Then both lists may be empty too, with the same warning. Whoever starts the release says it; it stands on the page and in the record (`said`). It counts only when the database agrees: never opened, or opened and then closed again by a return. Otherwise the release is refused before anything changes. Never while clients use the new site.
 - The site is told to draw its pages again at CloudFront's own name (`site-front`), under its own name, so a release works before the web addresses move and nothing goes to the old site (`utils/revalidate.js`). The API is told of a changed therapist list in the same way, at `api-front` (`utils/listingChanged.js`).
 - Where a note says that going back is not safe, that holds from the moment the new API has started: API
-  and jobs stay stopped, and the last lines say who decides. A release after such a stop keeps to it: when it
+  and jobs stay stopped, and the last lines say who decides. A healthy site stays, for reading. One that is not healthy
+  is replaced by the previous one, or stopped when there is none or that is ill too; the last lines say which. A release after such a stop keeps to it: when it
   fails too, bookings stay paused.
 - Only one release runs at a time. One that gave no sign of life for 90 seconds counts as dead, and must
   be ended with `finish` before the next one.

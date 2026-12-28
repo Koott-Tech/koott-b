@@ -72,7 +72,7 @@ function containers(s) {
   const listens = (ContainerPort) => ({ PortMappings: [{ ContainerPort, Protocol: 'tcp' }] });
   const koottB = [['KOOTT_ENV', e(s)], ['TRUST_PROXY_HOPS', '2']]; // two: CloudFront and the load balancer
   return {
-    site: container('site', 'Site', store('koott-f'), [['API_INTERNAL_URL', `http://api.${prefix(s)}.internal:5001/api`]], 30, {
+    site: container('site', 'Site', store('koott-f'), [['API_INTERNAL_URL', `http://api.${prefix(s)}.internal:5001/api`], ['HOSTNAME', '0.0.0.0']], 30, {
       ...looks('node', '-e', 'fetch(`http://127.0.0.1:3000/health`).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))'), ...listens(3000),
       MountPoints: [{ ContainerPath: '/app/.next/cache', ReadOnly: false, SourceVolume: 'pictures' }],
     }),

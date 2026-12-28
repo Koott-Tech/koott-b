@@ -54,7 +54,9 @@ function createAws(environment = 'staging', { stopMs = 80000, startMs = 20000, b
   };
   w.present = (app) => w.tasks.filter((t) => t.service === n.services[app] && stateOf(t) !== 'STOPPED');
   const does = (t) => w.behave[digestOf(t)] || {};
-  w.serving = (app) => w.present(app).filter((t) => t.stopAt === null && w.time >= t.from + startMs + 5000 && !does(t).unhealthy);
+  // AWS sets HOSTNAME to the task's own name, and Next listens only on what it names: not where the health check asks.
+  const listens = (t) => { const c = definitionOf(t.taskDefinitionArn).containerDefinitions[0]; return c.name !== 'site' || c.environment.some((e) => e.name === 'HOSTNAME' && e.value === '0.0.0.0'); };
+  w.serving = (app) => w.present(app).filter((t) => t.stopAt === null && w.time >= t.from + startMs + 5000 && !does(t).unhealthy && listens(t));
   const begin = (service, taskDefinitionArn, more = {}) => { const t = { taskArn: arn('task', `${n.cluster}/${String(w.tasks.length + 1).padStart(32, '0')}`), service, taskDefinitionArn, from: w.time, stopAt: null, ...more }; w.tasks.push(t); return t; };
   w.begin = begin;
   /** What ECS does by itself: it brings the number of tasks to the wanted one, counting only running and pending ones. */
@@ -163,7 +165,7 @@ function createAws(environment = 'staging', { stopMs = 80000, startMs = 20000, b
   const start = { api: `sha256:api-old-${environment}`, site: `sha256:site-old-${environment}` };
   w.old = start;
   for (const app of ['api', 'jobs', 'site']) {
-    const td = w.define(n.services[app], app, `${ACCOUNT}.dkr.ecr.ap-south-1.amazonaws.com/x@${app === 'site' ? start.site : start.api}`, { dockerLabels: { 'koott.release': '20261201-000000-old' }, secrets: [{ name: 'GOOGLE_SIGN_IN', valueFrom: 'x' }, { name: 'JWT_SECRET', valueFrom: 'x' }] });
+    const td = w.define(n.services[app], app, `${ACCOUNT}.dkr.ecr.ap-south-1.amazonaws.com/x@${app === 'site' ? start.site : start.api}`, { ...(app === 'site' && { environment: [{ name: 'PORT', value: '1' }, { name: 'HOSTNAME', value: '0.0.0.0' }] }), dockerLabels: { 'koott.release': '20261201-000000-old' }, secrets: [{ name: 'GOOGLE_SIGN_IN', valueFrom: 'x' }, { name: 'JWT_SECRET', valueFrom: 'x' }] });
     w.services[n.services[app]] = { serviceName: n.services[app], status: 'ACTIVE', desiredCount: 1, taskDefinition: td, availabilityZoneRebalancing: 'DISABLED', deployments: [deploymentOf(td)], deploymentConfiguration: { minimumHealthyPercent: 0, maximumPercent: 100, deploymentCircuitBreaker: { enable: true, rollback: false } }, networkConfiguration: { awsvpcConfiguration: { subnets: [`subnet-${app}`] } } };
     begin(n.services[app], td, { from: w.time - 3600000 });
   }

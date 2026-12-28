@@ -135,7 +135,7 @@ describe('where going back is not safe', () => {
     const r = await next(w.plan({ commits: { api: LATER.api.commit, site: LATER.site.commit }, images: LATER, back: UNSAFE, newStarted: true, turn: 1 }));
     expect(r.state).toBe('waiting for a decision');
     expect([w.present('api'), w.present('jobs')]).toEqual([[], []]);
-    expect(ending(r)).toMatchObject({ code: 3, lines: [expect.stringMatching(/^Stopped: /), expect.stringMatching(/^BOOKINGS ARE PAUSED/), expect.stringMatching(/^the founder decides/)] });
+    expect(ending(r)).toMatchObject({ code: 3, lines: [expect.stringMatching(/^Stopped: /), expect.stringMatching(/^BOOKINGS ARE PAUSED/), expect.stringMatching(/^The site was not changed and stays/), expect.stringMatching(/^the founder decides/)] });
     expect(ending(r).lines.join()).not.toMatch(/old version ran/);
     // And the next one still knows it.
     w.time += 60000;

@@ -257,6 +257,7 @@ module.exports = [
   ['the alarms go to a stranger when nobody gives an address', 'kinds', /AlarmEmail asks for something/, (t) => { stackOf(t, 'AWS::SNS::Topic').Parameters.AlarmEmail.Default = 'stranger'; }],
   ['another list of addresses when nobody gives one', 'kinds', /CloudFrontList asks for something/, (t) => { stackOf(t, 'AWS::EC2::SecurityGroup').Parameters.CloudFrontList.Default = 'pl-other'; }],
   ['the API starts with another command', 'tasks', /ApiDefinition .*Command is not the expected/, (t) => { container(t, 'api').Command = ['node', '-e', 'x']; }],
+  ['the site listens on one address only, so its health check is refused', 'tasks', /SiteDefinition .*Environment is not the expected/, (t) => plain(t, 'site', 'HOSTNAME', 'ip-10-20-0-1.example')],
   ['the site asks a stranger instead of the API', 'tasks', /SiteDefinition .*Environment is not the expected/, (t) => plain(t, 'site', 'API_INTERNAL_URL', 'http://stranger.example/api')],
   ['koott-b believes ten proxies', 'tasks', /ApiDefinition .*Environment is not the expected/, (t) => plain(t, 'api', 'TRUST_PROXY_HOPS', '10')],
   ['whoever is not signed in may do everything in the database', 'tasks', /RestDefinition .*Environment is not the expected/, (t) => plain(t, 'rest', 'PGRST_DB_ANON_ROLE', 'service_role')],

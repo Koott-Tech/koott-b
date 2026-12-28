@@ -527,6 +527,58 @@ describe('ECS as it was measured on the beta', () => {
       expect(lines.join(' ')).toMatch(/BOOKINGS MAY BE OPEN.*nobody could see.*cluster koott-staging, set koott-staging-api and koott-staging-jobs to 0 desired tasks.*release\.js finish/);
       expect([...lines, ...w.lines].join(' ')).not.toMatch(/BOOKINGS ARE PAUSED|none is left/);
     });
+    it.each([
+      ['no earlier site: it is stopped, and AWS does not start it again', first, {}, 'stopped', 0, /THE SITE IS STOPPED TOO/],
+      ['an earlier site: that one runs again, without the API', setUp, {}, 'previous', 1, /The previous one runs again, for reading only/],
+      ['an earlier site that is ill too: none', setUp, { 'sha256:site-old': { unhealthy: true } }, 'stopped', 0, /THE SITE IS STOPPED TOO/],
+    ])('a new site that is never healthy, with %s', async (_, make, more, is, count, words) => {
+      const { w, ctx, planned, images: i } = make({ behave: { 'sha256:site-new': { unhealthy: true } } });
+      const p = { ...(await planned()), back: UNSAFE };
+      if (p.previous) for (const b of Object.values(more)) w.behave[p.previous.images.site.id] = b;
+      const r = await run(ctx('asha'), p, 'asha');
+      expect([r.state, r.site]).toEqual(['waiting for a decision', is]);
+      expect(ending(r).lines.join(' ')).toMatch(words);
+      expect(ending(r).lines.join(' ')).toMatch(/BOOKINGS ARE PAUSED/);
+      const before = w.tasks.length;
+      await w.sleep(3600000);
+      expect([wants(w), w.tasks.length, w.broken]).toEqual([[[0, 0], [0, 0], [count, count]], before, []]);
+      if (count) expect((await ctx('').target.running('site')).id).not.toBe(i.site.id);
+      w.behave = {};
+      expect(page(await planned())).toContain(`| koott-f (site) | ${count ? 'open for reading only' : 'nothing'} |`);
+    });
+    it.each([['API first: the site was not touched', 'API first', 'as before'], ['site first: the new one is healthy', 'site first', 'new']])('an API that is ill, %s and stays', async (_, order, is) => {
+      const { w, ctx, planned } = setUp({ behave: { 'sha256:api-new': { unhealthy: true } } });
+      const r = await run(ctx('asha'), { ...(await planned()), back: UNSAFE, order }, 'asha');
+      expect([r.state, r.site, wants(w)[2]]).toEqual(['waiting for a decision', is, [1, 1]]);
+      expect(ending(r).lines.join(' ')).toMatch(/stays, for reading only/);
+    });
+    it('a site that an earlier release left ill is stopped too, when the next one fails before it comes to the site', async () => {
+      const { w, ctx, planned } = await stopped({ make: first });
+      const s = w.services[w.n.services.site];
+      s.desiredCount = 1; w.behave['sha256:site-old'] = { unhealthy: true }; w.scheduler(); await w.sleep(60000);
+      w.behave[w.definitions.get(s.taskDefinition).containerDefinitions[0].image.split('@')[1]] = { unhealthy: true };
+      const r = await run(ctx('asha'), { ...(await planned()), order: 'API first' }, 'asha');
+      expect([r.state, r.site, wants(w)]).toEqual(['waiting for a decision', 'stopped', [[0, 0], [0, 0], [0, 0]]]);
+    });
+    it('a site that AWS restarts all night is not "open for reading" on the next page', async () => {
+      const { w, planned } = await stopped();
+      w.behave[(await w.target('').running('site')).id] = { unhealthy: true };
+      const text = page(await planned());
+      expect(text).toContain('| koott-f (site) | not healthy, see below |');
+      expect(text).toMatch(/ATTENTION: the site that is there now is NOT HEALTHY/);
+      expect(text).not.toMatch(/site stays open|open for reading/);
+    });
+    it('HOSTNAME of the set-up is in the version that a release registers; without it no site is healthy', async () => {
+      const { w, ctx, planned } = setUp();
+      expect((await run(ctx('asha'), await planned(), 'asha')).state).toBe('good');
+      const of = () => w.definitions.get(w.services[w.n.services.site].taskDefinition).containerDefinitions[0];
+      expect(of().environment).toContainEqual({ name: 'HOSTNAME', value: '0.0.0.0' });
+      fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir);
+      const other = setUp();
+      for (const d of other.w.definitions.values()) if (d.containerDefinitions[0].name === 'site') d.containerDefinitions[0].environment = [];
+      const r = await run(other.ctx('asha'), { ...(await other.planned()), order: 'API first' }, 'asha');
+      expect(r.reason).toMatch(/site did not become healthy/);
+    });
     it('a next release goes out from there, and its page says what is there and not what the record says', async () => {
       const { w, ctx, planned, images } = await stopped();
       w.behave = {}; w.time += 60000;

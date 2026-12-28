@@ -81,7 +81,9 @@ async function whatRuns(target, records) {
     // The record says what was true at its end. Somebody can have started one since.
     const runs = [];
     for (const app of ['api', 'jobs', 'site']) if (await target.running(app)) runs.push(app);
-    return last?.state === 'waiting for a decision' ? { previous: last.previous, stopped: last, history, runs } : { previous: null, history, runs };
+    const siteIll = runs.includes('site') && !(await target.healthy('site'));
+    const ill = siteIll ? ['ATTENTION: the site that is there now is NOT HEALTHY, so visitors may see an error page'] : [];
+    return { ...(last?.state === 'waiting for a decision' ? { previous: last.previous, stopped: last } : { previous: null }), history, runs, siteIll, ill };
   }
   const ill = [];
   const problems = [];
@@ -199,7 +201,7 @@ async function plan({ target, records, apiRepo, siteRepo, api, site, notOnStagin
     said[app] = checks.said;
     if (checks.ok === false) problems.push(`The checks of ${commit.slice(0, 7)} in ${repo} are not green: ${checks.said}.`);
   }
-  const { previous, stopped, history, runs, ill = [], problems: hand = [] } = await whatRuns(target, records);
+  const { previous, stopped, history, runs, siteIll = false, ill = [], problems: hand = [] } = await whatRuns(target, records);
   problems.push(...hand);
   const settings = await settingProblems(target, siteRepo, onBranch.site ? commits.site : null);
   problems.push(...settings.problems);
@@ -302,6 +304,7 @@ async function plan({ target, records, apiRepo, siteRepo, api, site, notOnStagin
     // Bookings are paused since a release whose new API had started. This one takes that over with it.
     newStarted: Boolean(stopped),
     runs: runs || null,
+    siteIll,
     notes: inForce.map((n) => n.note),
     differ,
     siteBuild: settings.siteBuild || null,
@@ -328,9 +331,9 @@ function page(p) {
   if (p.problems.length) return ['# This release cannot go out', '', 'Nothing was changed. What is missing:', '', ...p.problems.map((x) => `- ${x}`), ''].join('\n');
   const list = (title, items) => (items.length ? ['', `## ${title}`, '', ...items.map((x) => `- ${x}`)] : []);
   const paused = p.newStarted;
-  const there = (app) => !p.runs || p.runs.includes(app);
+  const there = (app) => !p.runs || (p.runs.includes(app) && !(app === 'site' && p.siteIll));
   const open = paused && openAgain(p.runs);
-  const was = (app) => (paused ? (app === 'api' ? (open ? 'NOT PAUSED, see below' : 'nothing, bookings are paused') : there('site') ? 'open for reading only' : 'nothing') : p.previous ? p.previous.images[app].commit.slice(0, 7) : p.runs?.some((x) => (x === 'site') === (app === 'site')) ? 'unknown, see below' : 'nothing');
+  const was = (app) => (paused ? (app === 'api' ? (open ? 'NOT PAUSED, see below' : 'nothing, bookings are paused') : there('site') ? 'open for reading only' : p.siteIll ? 'not healthy, see below' : 'nothing') : p.previous ? p.previous.images[app].commit.slice(0, 7) : p.runs?.some((x) => (x === 'site') === (app === 'site')) ? 'unknown, see below' : 'nothing');
   return [
     `# Release to ${p.environment}`, '',
     '| | Runs now | Will run | Last change |', '|---|---|---|---|',
@@ -506,6 +509,14 @@ function handStop(environment, site) {
   const { cluster, services } = names.aws(environment);
   return `in Amazon's console, ECS, cluster ${cluster}, set ${services.api} and ${services.jobs} to 0 desired tasks${site ? `, and ${services.site} too` : ''}, and wait until none of them has a task left`;
 }
+/** After a stop: what the site does (steps.js, afterStop). An older record does not say it. */
+const SITE_NOW = {
+  new: 'The new site is healthy and stays, for reading only.',
+  'as before': 'The site was not changed and stays, for reading only.',
+  previous: 'The site was not healthy. The previous one runs again, for reading only; what it asks the API for is missing.',
+  stopped: 'THE SITE IS STOPPED TOO: visitors see an error page until the next release.',
+  unknown: 'NOBODY KNOWS WHAT THE SITE DOES. Look at it, in ECS and with a browser.',
+};
 function endOf(r) {
   if (!r) return { code: 0, lines: [] };
   const pause = r.pausedBefore ? ' Bookings are open again. They were paused by an earlier release.' : r.pauseSeconds === undefined ? '' : ` Bookings were paused for ${r.pauseSeconds} s.`;
@@ -513,7 +524,7 @@ function endOf(r) {
     case 'good': return { code: 0, lines: [`Good. koott-b ${r.images.api.commit.slice(0, 7)} and koott-f ${r.images.site.commit.slice(0, 7)} run.${pause}`] };
     case 'not changed': return { code: 2, lines: [`Not released: ${r.reason}. The old version ran all the time.`] };
     case 'went back': return { code: 2, lines: [`Went back: ${r.reason}. The previous three run again, ${r.backSeconds} s after it was noticed.`] };
-    case 'waiting for a decision': return { code: 3, lines: [`Stopped: ${r.reason}.`, `BOOKINGS ARE PAUSED. Going back is not safe: ${r.back.why}`, `${r.back.decides} decides: ${r.previous ? 'either a corrected release (plan, build, run), or back with --decided-by' : 'what is corrected, and then a new release (plan, build, run). There is no earlier version to go back to'}.`] };
+    case 'waiting for a decision': return { code: 3, lines: [`Stopped: ${r.reason}.`, `BOOKINGS ARE PAUSED. Going back is not safe: ${r.back.why}`, ...(SITE_NOW[r.site] ? [SITE_NOW[r.site]] : []), `${r.back.decides} decides: ${r.previous ? 'either a corrected release (plan, build, run), or back with --decided-by' : 'what is corrected, and then a new release (plan, build, run). There is no earlier version to go back to'}.`] };
     case 'nothing runs': return { code: 3, lines: [`Stopped: ${r.reason}. There was no version before this one, so nothing runs.`] };
     default:
       // Nobody may believe that it is closed when nobody could see that it is.

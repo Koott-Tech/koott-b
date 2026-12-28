@@ -137,7 +137,9 @@ function definition(stack, app, x, shared) {
   const { start, role } = roles(stack, app, x, log);
   const environment = {
     // What the set-up itself knows. Everything else is stored in Parameter Store, and a stored one wins.
-    site: { API_INTERNAL_URL: `http://api.${names.inside}:${PORTS.api}/api` },
+    // HOSTNAME: AWS sets it to the task's own name, over the image's 0.0.0.0, and Next listens only on what it names. Then
+    // the container's own health check, at 127.0.0.1, is refused and the site never becomes healthy (seen on 28 December).
+    site: { API_INTERNAL_URL: `http://api.${names.inside}:${PORTS.api}/api`, HOSTNAME: '0.0.0.0' },
     rest: REST.settings,
     sender: { KOOTT_ENV: s.environment },
   }[app] || { KOOTT_ENV: s.environment, TRUST_PROXY_HOPS: '2' };

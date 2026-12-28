@@ -18,7 +18,8 @@
  *   good                      all is new
  *   not changed               it failed while the old version was still serving; that one goes on
  *   went back                 the previous three run again
- *   waiting for a decision    a note says going back is not safe: API and jobs stay stopped. The next
+ *   waiting for a decision    a note says going back is not safe: API and jobs stay stopped, and r.site says
+ *                             what the site does (afterStop). The next
  *                             release begins with r.newStarted, so when it fails too this holds again
  *   nothing runs              it failed, and there was nothing before it
  *   needs a person            going back failed too. `finish` tries it again
@@ -161,7 +162,7 @@ function createSteps({ target, records, turn, say, now = Date.now, sleep = sleep
     if (!isFrom(await look(app), label)) {
       await halt(app); // also what is left of a start that was cut off
       // A site that starts while no API answers shows errors on its price and therapist pages.
-      if (app === 'site') await until(() => target.healthy('api'), goingBack ? limits.pages : healthyMs, 'the site was not started: the API did not answer')
+      if (app === 'site' && goingBack !== 'alone') await until(() => target.healthy('api'), goingBack ? limits.pages : healthyMs, 'the site was not started: the API did not answer')
         // The site that was put in is broken: the old one is better also beside an API that is ill.
         .catch((err) => { if (!goingBack) throw err; say('The API does not answer. The previous site starts all the same.'); });
       await change(() => target.start(app, imageOf(images, app), label, from?.[app]));
@@ -340,6 +341,7 @@ function createSteps({ target, records, turn, say, now = Date.now, sleep = sleep
 
     if (r.newStarted && !r.back.safe) {
       await step(r, 'The API and the jobs stop, so that nobody can book', () => haltForSure(['jobs', 'api']));
+      await step(r, 'The site, while bookings are paused', () => afterStop(r));
       return end(r, 'waiting for a decision', null);
     }
     if (!r.previous) {
@@ -377,6 +379,36 @@ function createSteps({ target, records, turn, say, now = Date.now, sleep = sleep
         await turn.leave();
         return r;
       }
+    }
+  }
+
+  /**
+   * Bookings are paused, and the API stays away until somebody has decided. What the site does meanwhile, for reading:
+   * one that is healthy stays, because its pages are drawn already. One that is ill makes room for the previous
+   * one; without that, or when that is ill too, it is stopped, or AWS would start it again and again.
+   * Nothing here can undo that bookings are paused, so a fault is written down and calls nobody back.
+   */
+  async function afterStop(r) {
+    const label = `${r.id}-back`;
+    const well = (is) => until(is, 30 * SECOND, 'the site is not healthy').then(() => true, (err) => { if (err instanceof Lost) throw err; return false; });
+    const siteNow = async () => {
+      const found = await look('site');
+      if (!found) return 'stopped';
+      if (found.release === r.id) { if (await well(() => isUp('site', r.images, r.id))) return 'new'; }
+      else if (found.release !== label && await well(() => target.healthy('site'))) return 'as before'; // also one of an earlier release
+      if (r.previous) {
+        try { await launch(r, 'site', r.previous.images, label, r.previous.definitions, limits.backHealthy, 'alone'); return 'previous'; } catch (err) {
+          if (err instanceof Lost) throw err;
+          say(`The previous site did not come back: ${err.message}.`);
+        }
+      }
+      await haltForSure(['site']);
+      return 'stopped';
+    };
+    try { r.site = await siteNow(); } catch (err) {
+      if (err instanceof Lost) throw err;
+      say(`What the site does is not known: ${err.message}.`);
+      r.site = 'unknown';
     }
   }
 
