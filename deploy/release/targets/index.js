@@ -20,9 +20,11 @@
  *                           to start(), and alive: false once it ended by itself or was told to stop.
  *                           others: true while something of another version is still on its way out: not up yet.
  *                           none: true while one is wanted and none is there. falls: how many of this version ended by themselves
+ *                           made: false while one is wanted and AWS has not created any of this version yet. Only then may again() be called
  *                           definition: on AWS, which version of the task definition it is
  *   start(app, image, release, from)   only when running(app) is null. Must itself fail when one is there.
  *                           from: the definition it is made of. Not given: the newest one of the set-up
+ *   again(app)              only on AWS: asks once more for what start() asked for, when nothing at all is there. Else false
  *   setUp()                 may be missing: { api, jobs, site, task }, each { next, now }: the set-up's version that
  *                           the next one is made of, and the one that what runs now was made of
  *   stop(app)               tells it to stop, with 30 seconds to finish. May be called again
@@ -52,7 +54,7 @@ const { Refused } = require('../record');
 /** Without an approval in this very call, a target can only be looked at. */
 function lookOnly(target) {
   const no = async () => { throw new Refused('Nobody has approved this, so nothing may be changed.'); };
-  return { ...target, start: no, stop: no, task: (image, args, more) => (args.includes('--status') ? target.task(image, args, more) : no()) };
+  return { ...target, start: no, again: no, stop: no, task: (image, args, more) => (args.includes('--status') ? target.task(image, args, more) : no()) };
 }
 
 function openTarget(environment, { approvedBy, ...options } = {}) {

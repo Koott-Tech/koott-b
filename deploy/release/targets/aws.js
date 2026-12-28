@@ -26,7 +26,10 @@ const { ENDED, signInEnded, whyFailed } = require('../../../scripts/settings/sig
 const SECOND = 1000;
 /** A one-off task: until its command begins, and from its end until AWS says STOPPED. */
 const [TO_BEGIN, TO_CLEAR] = [240 * SECOND, 180 * SECOND];
-/** How long the older version of a service may stay listed at AWS before a start is given up. Measured: 23 to 53 s. */
+/**
+ * How long the older version of a service may stay listed at AWS before a start is given up. Measured: 23 to 53 s. As long
+ * may AWS take to call the new version's deployment COMPLETED; after that one is wanted all the same.
+ */
 const ALONE = 180 * SECOND;
 const LABEL = 'koott.release';
 /**
@@ -202,6 +205,11 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
     return (await tasksOf(app)).left.filter((t) => t.taskDefinitionArn === taskDefinition && t.desiredStatus === 'RUNNING');
   }
 
+  /** Whether AWS has ever created a task of the version that the service is to have. Its counts too: a task that was only just made, or failed at once, can be missing in the list. */
+  const wasMade = (s, own) => own.length > 0 || (s.deployments || []).some((d) => d.taskDefinition === s.taskDefinition && (d.runningCount || d.pendingCount || d.failedTasks));
+  /** It ended by itself, or AWS ended it because it was ill. */
+  const byItself = (t) => t.stopCode === 'EssentialContainerExited' || /health checks/.test(t.stoppedReason || '');
+
   async function running(app) {
     const s = await service(app);
     const { seen, left } = await tasksOf(app);
@@ -210,16 +218,20 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
     if (!wants && !left.length && !s.runningCount && !s.pendingCount) return null;
     // While one is wanted, the service's own version is what counts. A task of another one is on its way out, and AWS ends it.
     const own = seen.filter((t) => t.taskDefinitionArn === s.taskDefinition);
-    const fell = wants && !own.some((t) => t.desiredStatus === 'RUNNING' && t.healthStatus === 'HEALTHY') && own.find((t) => t.desiredStatus === 'STOPPED');
+    // Asked again (again()), the same version has two deployments for a while. AWS replaces a task of the older one, and that is no fault of the task.
+    const newest = (s.deployments || []).find((x) => x.status === 'PRIMARY')?.id;
+    const replaced = (t) => Boolean(newest && /^ecs-svc\//.test(t.startedBy || '') && t.startedBy !== newest);
+    const fell = wants && !own.some((t) => t.desiredStatus === 'RUNNING' && t.healthStatus === 'HEALTHY') && own.find((t) => t.desiredStatus === 'STOPPED' && (byItself(t) || !replaced(t)));
     const d = await definition(wants || !left.length ? s.taskDefinition : left[0].taskDefinitionArn);
     const c = containerOf(d, app);
     return {
       definition: shortOf(d),
       id: c.image.split('@')[1] || c.image, release: c.dockerLabels?.[LABEL] || null,
       alive: wants && !fell, said: wants ? fell?.stoppedReason || '' : 'told to stop',
-      falls: own.filter((t) => t.stopCode === 'EssentialContainerExited' || /health checks/.test(t.stoppedReason || '')).length,
+      falls: own.filter(byItself).length,
+      made: wasMade(s, own),
       none: wants && !own.some((t) => t.desiredStatus === 'RUNNING'),
-      others: left.some((t) => t.taskDefinitionArn !== s.taskDefinition),
+      others: left.some((t) => t.taskDefinitionArn !== s.taskDefinition || replaced(t)),
     };
   }
 
@@ -323,7 +335,7 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
     store: bucketStore(call, n.records),
     stagingStore: environment === 'production' ? bucketStore(call, names.aws('staging').records) : undefined,
     /** Measured on the beta: the API needed 80 s to end (44 until it was told, 11 until AWS saw it end, 23 to clear), the next one came 7 s later and needed 45 to 60. A line of a log needs some seconds to be found. */
-    limits: { stop: 240 * SECOND, healthy: 300 * SECOND, backHealthy: 300 * SECOND, forward: 30 * 60 * SECOND, logs: 15 * SECOND, poll: 3 * SECOND },
+    limits: { stop: 240 * SECOND, healthy: 300 * SECOND, backHealthy: 300 * SECOND, forward: 30 * 60 * SECOND, whole: 46 * 60 * SECOND, logs: 15 * SECOND, poll: 3 * SECOND },
     imageId, running, buildSettings, databaseApi,
 
     async ready() {
@@ -400,17 +412,27 @@ module.exports = function aws(environment, { approvedBy, apiRepo, siteRepo, call
       await call('ssm', 'put-parameter', { Name: storedAt(environment, n.running, app), Value: taskDefinition, Type: 'String', Overwrite: true });
       // First the version, with none wanted. AWS lists the older version's deployment for 23 to 53 s more, and whoever wants
       // one in that time gets a task of the OLDER version first, also when both are said in one call (measured on the beta,
-      // 28 December). So one is wanted only once the new version's deployment is alone.
+      // 28 December). So one is wanted only once the new version's deployment is alone. And once AWS calls it COMPLETED: during a
+      // deployment it may leave the wanted number aside for a time (its page on UpdateService, minimumHealthyPercent below 100).
       await wanted(app, { taskDefinition, desiredCount: 0 });
       const end = now() + ALONE;
       for (;;) {
         const { deployments = [], taskDefinition: is } = await service(app);
         if (is !== taskDefinition) throw new Error(`${app} was not started: somebody gave ${nameOf[app]} another version meanwhile`);
-        if (deployments.length === 1 && deployments[0].taskDefinition === taskDefinition) break;
+        const alone = deployments.length === 1 && deployments[0].taskDefinition === taskDefinition;
+        if (alone && (deployments[0].rolloutState === 'COMPLETED' || now() >= end)) break;
         if (now() >= end) throw new Error(`${app} was not started: after ${ALONE / SECOND} s AWS still lists the older version of ${nameOf[app]}, and would start that one`);
         await sleep(3 * SECOND);
       }
       await wanted(app, { desiredCount: 1 });
+    },
+    /** Only while nothing at all is there and one is wanted: else false, and nothing was asked. */
+    async again(app) {
+      const s = await service(app);
+      const { seen, left } = await tasksOf(app);
+      if (s.desiredCount !== 1 || left.length || s.runningCount || s.pendingCount || wasMade(s, seen.filter((t) => t.taskDefinitionArn === s.taskDefinition))) return false;
+      await wanted(app, { desiredCount: 1, forceNewDeployment: true });
+      return true;
     },
     /** The look first, so that a task on its way out is remembered. It is told to stop also when that look fails. */
     async stop(app) { try { await tasksOf(app); } finally { await wanted(app, { desiredCount: 0 }); } },

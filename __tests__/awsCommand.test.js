@@ -84,7 +84,10 @@ afterEach(async () => { if (THERE) await aws.close(); fs.rmSync(folder, { recurs
     w.param('api', 'JWT_SECRET', 'changed since', 'SecureString', w.time + 1);
     await after.runningSettings('api'); await after.logs('api');
     await after.stop('jobs'); await w.sleep(120000);
+    w.lazy = (_, { again }) => !again;
     await after.start('jobs', { id: 'sha256:new' }, 'r1');
+    expect(await after.again('jobs')).toBe(true);
+    await w.sleep(120000);
     expect((await after.task({ id: 'sha256:new' }, ['node', 'x'])).code).toBe(0);
     w.oneOff = () => ({ never: true, code: 1, out: '' });
     expect((await after.task({ id: 'sha256:new' }, ['node', 'x'])).why).toContain('longer');

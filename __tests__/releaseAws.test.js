@@ -467,6 +467,107 @@ describe('ECS as it was measured on the beta', () => {
     expect([s.desiredCount, w.present('api').length, w.log.includes('api wants 1')]).toEqual([0, 0, false]);
   });
 
+  describe('AWS is slow to create a task (28 December: 352 s, without a word)', () => {
+    const NEW = /-new$/;
+    /** How many tasks of the new version each service ever had. */
+    const made = (w) => ['api', 'site', 'jobs'].map((app) => w.tasks.filter((t) => t.service === w.n.services[app] && NEW.test(w.definitions.get(t.taskDefinitionArn).containerDefinitions[0].image)).length);
+    const asks = (w) => w.log.filter((l) => l.endsWith('asked again'));
+    const go = async (lazy, { options, before = () => {}, more = {} } = {}) => {
+      const s = setUp(options);
+      const p = { ...(await s.planned()), ...more };
+      s.w.lazy = lazy; before(s.w);
+      const from = s.w.time;
+      const c = s.ctx('asha');
+      const r = await run(c, p, 'asha');
+      return { ...s, c, r, minutes: (s.w.time - from) / 60000, text: ending(r).lines.join(' ') };
+    };
+
+    it.each(['api', 'site', 'jobs'])('%s: after 350 s it comes, and the release is good', async (slow) => {
+      const { w, r } = await go((app, { waited }) => app === slow && waited < 350000);
+      expect([r.state, r.reason, w.broken, made(w)]).toEqual(['good', undefined, [], [1, 1, 1]]);
+    });
+
+    it.each(['api', 'site', 'jobs'])('%s: left aside until it is asked again, once: good, with exactly one task', async (slow) => {
+      const { w, r } = await go((app, { again }) => app === slow && !again);
+      expect([r.state, r.reason, w.broken, made(w), asks(w)]).toEqual(['good', undefined, [], [1, 1, 1], [`${slow} asked again`]]);
+      expect(w.lines.join('\n')).toMatch(/AWS has created no container for the (API|site|jobs process) after 6\d s\. It was asked again \(1 of 2\)\./);
+    });
+
+    it('never: asked again twice and no more, its own sentence after 480 s, and everything is closed', async () => {
+      const { w, r, text } = await go((app) => app === 'api', { more: { back: UNSAFE } });
+      expect([r.state, r.reason]).toEqual(['waiting for a decision', 'AWS created no container for the API within 480 s']);
+      expect([asks(w).length, made(w), wants(w).slice(0, 2), w.broken]).toEqual([2, [0, 0, 0], [[0, 0], [0, 0]], []]);
+      expect(text).toContain('BOOKINGS ARE PAUSED');
+      w.lazy = null; await w.sleep(3600000);
+      expect(wants(w).slice(0, 2)).toEqual([[0, 0], [0, 0]]);
+    });
+
+    it('on the way back the same: the previous API comes late, or only when asked again', async () => {
+      for (const late of [({ waited }) => waited < 350000, ({ again }) => !again]) {
+        const { w, r, before, c } = await go((app, how) => app === 'api' && w0.old && late(how), { options: { behave: { 'sha256:api-new': { unhealthy: true } } }, before: (w) => { w0 = { get old() { return !NEW.test(w.definitions.get(w.services[w.n.services.api].taskDefinition).containerDefinitions[0].image); } }; } });
+        expect([r.state, r.reason, w.broken]).toEqual(['went back', 'the API did not become healthy within 300 s', []]);
+        expect((await c.target.running('api')).id).toBe(before.api.id);
+        fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir);
+      }
+    });
+    let w0;
+
+    it('no second asking once a task was seen, though it never becomes healthy', async () => {
+      const { w, r } = await go(null, { options: { behave: { 'sha256:api-new': { unhealthy: true } } } });
+      expect([r.state, r.reason, asks(w)]).toEqual(['went back', 'the API did not become healthy within 300 s', []]);
+    });
+
+    it('nor when a stop was asked for, a task is there, or the turn is lost', async () => {
+      const { w, ctx, images: i } = setUp();
+      const { target } = ctx('asha');
+      expect(await target.again('api')).toBe(false); // one runs
+      await target.stop('api'); await w.sleep(120000);
+      w.lazy = () => true;
+      await target.start('api', i.api, 'r1');
+      await target.stop('api');
+      expect(await target.again('api')).toBe(false);
+      expect([asks(w), w.services[w.n.services.api].desiredCount]).toEqual([[], 0]);
+
+      fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir);
+      const s = setUp(); const p = await s.planned();
+      s.w.lazy = (app, { waited }) => { if (app === 'api' && waited > 40000) s.w.files.set(`${s.w.n.records}/turns/000099.json`, JSON.stringify({ release: 'x', seen: s.w.time, over: false })); return app === 'api'; };
+      await expect(run(s.ctx('asha'), p, 'asha')).rejects.toThrow('Another run has taken over');
+      expect(asks(s.w)).toEqual([]);
+    });
+
+    it('a task that comes in the moment of the asking is replaced by AWS: never two, and not "stopped by itself"', async () => {
+      const { w, ctx, planned } = setUp();
+      const p = await planned();
+      w.lazy = (app, { waited, again }) => app === 'api' && !again && waited < 1e9;
+      // Made after the last look and before AWS hears the asking.
+      const c = ctx('asha', { spoil: (_, name, input) => {
+        if (!input?.forceNewDeployment) return;
+        const s = w.services[input.service];
+        w.begin(s.serviceName, s.taskDefinition, { startedBy: s.deployments[0].id });
+      } });
+      const r = await run(c, p, 'asha');
+      expect([r.state, r.reason, asks(w), made(w)]).toEqual(['good', undefined, ['api asked again'], [2, 1, 1]]);
+      const [one, two] = w.tasks.filter((t) => t.service === w.n.services.api).slice(-2);
+      expect(two.from).toBeGreaterThanOrEqual(one.stopAt + 10000);
+    });
+
+    it('one is wanted only once AWS calls the deployment COMPLETED; when it never does, after 180 s all the same', async () => {
+      const usual = await go(null);
+      expect([usual.r.state, ...['api', 'site', 'jobs'].map((app) => usual.w.services[usual.w.n.services[app]].wantedWhile)]).toEqual(['good', 'COMPLETED', 'COMPLETED', 'COMPLETED']);
+      fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir);
+      const stuck = await go(null, { before: (w) => { w.completes = Infinity; } });
+      expect([stuck.r.state, stuck.w.broken, stuck.w.services[stuck.w.n.services.api].wantedWhile]).toEqual(['good', [], 'IN_PROGRESS']);
+    });
+
+    it.each([['going back is safe', {}], ['going back is not safe', { back: UNSAFE }]])('nothing is ever created, after 25 minutes of database changes, and %s: it ends by itself within the 52 minutes of the workflow', async (_, more) => {
+      const { w, r, minutes } = await go(() => true, { more, before: (x) => { x.completes = Infinity; const { oneOff } = x; x.oneOff = (args, d) => { if (args[1] === 'scripts/migrate.js' && !args.includes('--status')) x.time += 25 * 60000; return oneOff(args, d); }; } });
+      expect(FINISHED_OR_PERSON).toContain(r.state);
+      expect(minutes).toBeLessThan(50);
+      expect(w.broken).toEqual([]);
+    });
+    const FINISHED_OR_PERSON = ['needs a person', 'waiting for a decision'];
+  });
+
   it('should AWS start an older one all the same, that is waited for: it is not "the API stopped by itself"', async () => {
     const { w, ctx, planned } = setUp();
     const p = await planned(); // after the approval nobody is left who could look

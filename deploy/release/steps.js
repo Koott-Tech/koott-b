@@ -40,9 +40,12 @@ const LIMITS = {
   pages: 90 * SECOND,
   logs: 2 * SECOND, // until a line that was just written can be read
   watch: 90 * SECOND, // longer than the minute after which a bad version may fall over
+  made: 8 * 60 * SECOND, // AWS only: until it has created the container at all. `healthy` counts from there
+  again: [60 * SECOND, 90 * SECOND], // so long without one, and it is asked once more; so long after that, for the last time
   poll: SECOND,
   watchPoll: 5 * SECOND,
   forward: Infinity, // all of it, before it goes back. On AWS the sign-in ends after an hour, and going back needs its part of that
+  whole: Infinity, // forward and back together: after that nothing is started any more, and a person is called
 };
 const NAMES = { api: 'the API', site: 'the site', jobs: 'the jobs process' };
 const FINISHED = ['good', 'not changed', 'went back', 'waiting for a decision', 'nothing runs'];
@@ -88,8 +91,12 @@ function createSteps({ target, records, turn, say, now = Date.now, sleep = sleep
   const save = (r) => change(() => records.save(r));
   const seconds = (from) => Math.round((now() - from) / SECOND);
 
-  let last = Infinity; // while it goes forward: the moment after which it goes back
-  const inTime = () => { if (now() >= last) throw new Error(`the release took longer than ${limits.forward / SECOND / 60} minutes in all`); };
+  const NO_END = { at: Infinity };
+  let last = NO_END; // while it goes forward: the moment after which it goes back. On the way back: after which a person is called
+  const inTime = () => { if (now() >= last.at) throw new Error(last.why); };
+  const born = now();
+  /** `spare`: what still has to fit in after it. */
+  const lastForBack = (spare = 0) => ({ at: born + limits.whole - spare, why: `no time was left to go back: this run began ${limits.whole / SECOND / 60} minutes ago or nearly so. Start it again with finish` });
 
   async function step(r, name, fn) {
     await turn.check();
@@ -157,6 +164,32 @@ function createSteps({ target, records, turn, say, now = Date.now, sleep = sleep
   const runsAs = (r, app, found) => { if (found.definition) r.definitions = { ...r.definitions, [app]: found.definition }; };
   const isFrom = (found, label) => Boolean(found && found.alive && found.release === label);
 
+  /**
+   * On AWS it can take minutes until a container is created at all (352 s on 28 December, without a word why). That is no
+   * fault of the program, so it has its own limit and its own words. While none was ever seen, AWS is asked again, at most twice.
+   */
+  const askedAgain = {};
+  async function made(app, images, label) {
+    const which = `${label} ${app}`;
+    const began = now();
+    let since = began;
+    await until(async () => {
+      if ((await itsOwn(app, images, label)).made !== false) return true;
+      const times = askedAgain[which] || 0;
+      if (times >= limits.again.length || now() - since < limits.again[times]) return false;
+      try {
+        if (!(await change(() => target.again(app)))) return false; // something is there after all: the next look sees it
+        say(`AWS has created no container for ${NAMES[app]} after ${seconds(began)} s. It was asked again (${times + 1} of ${limits.again.length}).`);
+      } catch (err) {
+        if (err instanceof Lost) throw err;
+        say(`AWS has created no container for ${NAMES[app]} after ${seconds(began)} s, and could not be asked again: ${err.message}.`);
+      }
+      askedAgain[which] = times + 1;
+      since = now();
+      return false;
+    }, limits.made, `AWS created no container for ${NAMES[app]}`);
+  }
+
   /** `from`: { api, jobs, site }, the definitions they are made of. On AWS only. */
   async function launch(r, app, images, label, from, healthyMs = limits.healthy, goingBack = false) {
     if (!isFrom(await look(app), label)) {
@@ -165,20 +198,29 @@ function createSteps({ target, records, turn, say, now = Date.now, sleep = sleep
       if (app === 'site' && goingBack !== 'alone') await until(() => target.healthy('api'), goingBack ? limits.pages : healthyMs, 'the site was not started: the API did not answer')
         // The site that was put in is broken: the old one is better also beside an API that is ill.
         .catch((err) => { if (!goingBack) throw err; say('The API does not answer. The previous site starts all the same.'); });
+      inTime();
       await change(() => target.start(app, imageOf(images, app), label, from?.[app]));
     }
+    await made(app, images, label);
     const found = await until(() => isUp(app, images, label), healthyMs, `${NAMES[app]} did not become healthy`);
     fallen[app] = found.falls;
     runsAs(r, app, found);
   }
 
-  /** What runs, when it is healthy, the image that was built, and names its commit; else false. A process that ended is not waited for. */
-  async function isUp(app, images, label) {
+  /** What is there of this image and this release. Anything else is an error, also a process that ended: that is not waited for. */
+  async function itsOwn(app, images, label) {
     const found = await look(app);
     const image = imageOf(images, app);
     if (!found) throw new Error(`${NAMES[app]} is gone`);
     if (!found.alive) throw new Error(`${NAMES[app]} stopped by itself${found.said ? ` (${found.said})` : ''}`);
     if (found.id !== image.id || found.release !== label) throw new Error(`${NAMES[app]} is not the image of this release`);
+    return found;
+  }
+
+  /** What runs, when it is healthy, the image that was built, and names its commit; else false. */
+  async function isUp(app, images, label) {
+    const found = await itsOwn(app, images, label);
+    const image = imageOf(images, app);
     if (found.others || !(await target.healthy(app))) return false;
     if (app === 'jobs') return found;
     const { status, text } = await target.ask(app, '/health');
@@ -348,6 +390,7 @@ function createSteps({ target, records, turn, say, now = Date.now, sleep = sleep
       await step(r, 'Everything stops: there was no version before this one', () => haltForSure(['jobs', 'api', 'site']));
       return end(r, 'nothing runs', null);
     }
+    last = lastForBack();
     await step(r, 'The new version stops', () => stopNew(['jobs', 'api']));
     await step(r, 'The previous API', () => old('api'));
     await step(r, 'The previous site', () => old('site'));
@@ -359,7 +402,7 @@ function createSteps({ target, records, turn, say, now = Date.now, sleep = sleep
   }
 
   async function goBack(r, reason) {
-    last = Infinity;
+    last = NO_END;
     await stopFirst(r);
     if (r.state !== 'going back') {
       r.touched = r.steps.some((s) => s.step === 'The old jobs stop');
@@ -397,10 +440,11 @@ function createSteps({ target, records, turn, say, now = Date.now, sleep = sleep
       if (found.release === r.id) { if (await well(() => isUp('site', r.images, r.id))) return 'new'; }
       else if (found.release !== label && await well(() => target.healthy('site'))) return 'as before'; // also one of an earlier release
       if (r.previous) {
+        last = lastForBack(limits.stop); // stopping it again comes after this, and must always be possible
         try { await launch(r, 'site', r.previous.images, label, r.previous.definitions, limits.backHealthy, 'alone'); return 'previous'; } catch (err) {
           if (err instanceof Lost) throw err;
           say(`The previous site did not come back: ${err.message}.`);
-        }
+        } finally { last = NO_END; }
       }
       await haltForSure(['site']);
       return 'stopped';
@@ -417,7 +461,7 @@ function createSteps({ target, records, turn, say, now = Date.now, sleep = sleep
     if (r.state === 'needs a person') r.state = 'going back';
     if (r.state === 'going back') return goBack(r);
     if (undo) return goBack(r, undo);
-    last = now() + limits.forward;
+    last = { at: now() + limits.forward, why: `the release took longer than ${limits.forward / SECOND / 60} minutes in all` };
     try { await forward(r); return r; } catch (err) {
       if (err instanceof Lost) throw err;
       // Everything passed; only the record of it, or the end of its turn, could not be written. No reason to stop what is good.

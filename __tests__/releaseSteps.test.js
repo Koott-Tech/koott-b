@@ -112,6 +112,32 @@ describe('a bad release goes back by itself', () => {
   });
 });
 
+describe('a place that says whether a container was made at all', () => {
+  /** The made-up place knows no such thing, as the local target: here it says so for `ms` after each start of the API. */
+  const slow = (ms) => {
+    world();
+    const { running, start } = w.target; let at;
+    w.target.start = async (app, ...more) => { await start(app, ...more); if (app === 'api') at = w.time; };
+    w.target.running = async (app) => { const is = await running(app); return is && app === 'api' && at !== undefined && w.time < at + ms ? { ...is, made: false } : is && { ...is, made: true }; };
+    w.target.again = async (app) => { w.log.push(`again ${app}`); return true; };
+  };
+  it('the time to become healthy counts from the container, and it is asked for twice at most', async () => {
+    slow(400000);
+    expect((await run(w.ctx(), w.plan(), 'Maya')).state).toBe('good');
+    expect(w.log.filter((l) => l.startsWith('again'))).toEqual(['again api', 'again api']);
+  });
+  it('an asking that is refused ends nothing: the container may still come', async () => {
+    slow(100000);
+    w.target.again = async () => { throw new Error('AWS refused ecs update-service (ThrottlingException)'); };
+    expect((await run(w.ctx(), w.plan(), 'Maya')).state).toBe('good');
+    expect(w.lines.join()).toMatch(/could not be asked again: AWS refused/);
+  });
+  it('none within 480 s: its own words', async () => {
+    slow(1e9);
+    expect((await run(w.ctx(), w.plan(), 'Maya')).reason).toBe('AWS created no container for the API within 480 s');
+  });
+});
+
 describe('where going back is not safe', () => {
   it('bookings stay paused once the new API has started, and it says who decides', async () => {
     world({ behave: { 'sha256:api-new': { unhealthy: true } } });

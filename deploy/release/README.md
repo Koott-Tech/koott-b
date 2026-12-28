@@ -36,9 +36,14 @@ API needed 80 seconds to end and the new one 45 to 60 to start (27 December). Th
 
 - A new API or jobs process starts only when nothing of the old one is left. On AWS the service first gets the new version with
   0 wanted tasks, and 1 only once AWS no longer lists the older version (23 to 53 s). Whoever says both in one call gets a task of
-  the older version first. After 3 minutes nothing is started, and the release goes back.
+  the older version first. After 3 minutes nothing is started, and the release goes back. It also waits, in the same 3 minutes, until
+  AWS calls that deployment COMPLETED; when only that is missing, it goes on.
+- AWS can take minutes to create a container at all (352 s on 28 December). While none was ever there it is asked again after 60 s and
+  after 90 s more, and never a third time. After 8 minutes the release ends with "AWS created no container for the API within 480 s":
+  that is no fault of the program. The 5 minutes to become healthy count from the container.
 - When something fails, the old three are put back: within 5 minutes on a Mac, in about 10 on AWS. A database change is never taken back.
 - After 30 minutes on AWS a release that has not ended goes back, because the sign-in ends after an hour. One that is cut off all the same says so in the run, and `finish` or `undo` ends it.
+- After 46 minutes on AWS, forward and back together, no version is started any more: a person is called, and `finish` goes on with the way back. So the last lines are said before the workflow ends the step at 52.
 - `finish` and `back` only say it when the database API is ill, because they also stop things.
 - The plan refuses while the database API is not healthy. Its own check asks the database too, so that is seen as well. After the
   approval the database is asked which changes it has, also at the first release, before anything is stopped.
