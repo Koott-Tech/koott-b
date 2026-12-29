@@ -1,0 +1,21 @@
+# Production with one start and one approval, and nothing to fill in: the pair that runs on the beta now goes out.
+# Run workflow, read the page, then "Review deployments". The work is done by release.yml, which AWS knows by name.
+# Everything rare (back, finish, undo, another commit, a role's decision, old_system_leads) is in the workflow Release.
+name: Release to production
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  production:
+    name: Production
+    uses: ./.github/workflows/release.yml
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    with:
+      environment: production
+    secrets: inherit # GitHub gives the environment's own AWS_ROLE to a called workflow only with this

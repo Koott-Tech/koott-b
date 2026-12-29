@@ -1,14 +1,26 @@
 # Releases one commit of koott-b and one of koott-f together, to staging or production (story 9.2).
-# Started by hand only. Two jobs, two sign-ins to AWS:
+# Three ways to start it:
+#   staging      by itself: beta.yml looks for a new pair and starts this one. Nobody is asked
+#   production   by a person, in the workflow "Release to production" (production.yml), which has nothing to fill in
+#   by hand      here, for everything else: finish, undo, back, another commit
+# Production always waits for a person, and nothing that started by itself gets there. Two jobs, two sign-ins to AWS:
 #   prepare   looks, builds the images and writes the page to approve. It can read no secret and can
 #             start or change nothing.
-#   release   waits for a person (the environment's required reviewer on GitHub), then does it.
+#   release   does it. For production a person approves first (the environment's required reviewer on GitHub).
 # There is no key anywhere: GitHub signs in to AWS for one run at a time. What GitHub and AWS need
 # first is in deploy/release/README.md, "Setting it up". Until then a run ends in its first job.
 # The repository is public, so every line of a log is public.
 name: Release
+# beta.yml knows a pair that was tried by this name (deploy/release/look.js). An empty commit: the job's name says which.
+run-name: "${{ inputs.what || 'release' }} to ${{ inputs.environment }}: koott-b ${{ inputs.api || '(not given)' }}, koott-f ${{ inputs.site || '(not given)' }}"
 
 on:
+  # Only production.yml calls it. What it does not give is empty, and that is the safe answer everywhere.
+  workflow_call:
+    inputs:
+      environment:
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       environment:
@@ -20,10 +32,10 @@ on:
         type: choice
         options: [release, back, finish, undo]
       api:
-        description: 'release: the commit of koott-b'
+        description: 'release: the commit of koott-b. Both empty: for staging the newest ones, for production the pair on the beta'
         type: string
       site:
-        description: 'release: the commit of koott-f'
+        description: 'release: the commit of koott-f. Give both or none'
         type: string
       not_on_staging:
         description: 'release to production of a pair that never passed on staging: which role decided. A role, because everybody can read this run'
@@ -44,6 +56,10 @@ on:
         description: 'back over a release that is not safe to go back over: which role decided. A role, because everybody can read this run'
         type: choice
         options: [nobody, founder, tech lead, operations lead, finance lead]
+      by_itself:
+        description: 'Leave this empty. The beta ticks it when it releases itself'
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -58,7 +74,7 @@ defaults:
 
 env:
   ENVIRONMENT: ${{ inputs.environment }}
-  WHAT: ${{ inputs.what }}
+  WHAT: ${{ inputs.what || 'release' }}
   API: ${{ inputs.api }}
   SITE: ${{ inputs.site }}
   NOT_ON_STAGING: ${{ inputs.not_on_staging }}
@@ -66,6 +82,7 @@ env:
   OLD_SYSTEM_LEADS: ${{ inputs.old_system_leads }}
   TO: ${{ inputs.to }}
   DECIDED_BY: ${{ inputs.decided_by }}
+  BY_ITSELF: ${{ inputs.by_itself }}
 
 jobs:
   # Names no environment: GitHub would make a missing one by itself, without anybody to ask.
@@ -79,6 +96,15 @@ jobs:
           READY: ${{ vars.RELEASES_SET_UP }}
           REF: ${{ github.ref }}
         run: |
+          if [[ "$ENVIRONMENT" != staging && "$ENVIRONMENT" != production ]]; then
+            echo "::error::There is no such environment. Nothing was done."
+            exit 1
+          fi
+          # A person starts production, and a person approves it. GitHub sets these three, no field can.
+          if [[ "$ENVIRONMENT" != staging && ( "$BY_ITSELF" = true || "$GITHUB_EVENT_NAME" != workflow_dispatch || "$GITHUB_ACTOR" = *"[bot]" || "$GITHUB_TRIGGERING_ACTOR" = *"[bot]" ) ]]; then
+            echo "::error::Production is started by a person only. Nothing was done."
+            exit 1
+          fi
           if [[ " $READY " != *" $ENVIRONMENT "* ]]; then
             echo "::error::Not set up yet: releases to $ENVIRONMENT wait for story 9.1. Nothing was done."
             exit 1
@@ -100,6 +126,7 @@ jobs:
       id-token: write
     outputs:
       plan: ${{ steps.plan.outputs.plan }}
+      pair: ${{ steps.plan.outputs.pair }}
     steps:
       - &koott-b
         name: Check out koott-b
@@ -118,7 +145,7 @@ jobs:
         name: Install the packages
         working-directory: koott-b
         run: npm ci --omit=dev --ignore-scripts
-      - name: Would a person be asked?
+      - name: Is the approval as it must be?
         working-directory: koott-b
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -168,6 +195,7 @@ jobs:
               release plan "--api=$API" "--site=$SITE" "--not-on-staging=$NOT_ON_STAGING" "--fresh-may-wait=$FRESH_MAY_WAIT" "${words[@]}" "--out=$out" || { cat "$out/page.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null; exit 1; }
               release build "--plan=$out/plan.json"
               cat "$out/page.md" >> "$GITHUB_STEP_SUMMARY"
+              echo "pair=$(node deploy/release/release.js pair "--plan=$out/plan.json")" >> "$GITHUB_OUTPUT"
               echo "plan=$(base64 -w0 < "$out/plan.json")" >> "$GITHUB_OUTPUT"
               ;;
             back) release back "--to=$TO" "--decided-by=$DECIDED_BY" "${words[@]}" | tee -a "$GITHUB_STEP_SUMMARY" ;;
@@ -176,7 +204,7 @@ jobs:
           esac
 
   release:
-    name: The release
+    name: "The release${{ needs.prepare.outputs.pair && format(' of {0}', needs.prepare.outputs.pair) }}"
     needs: prepare
     runs-on: ubuntu-24.04
     timeout-minutes: 58 # the sign-in lasts an hour
@@ -190,7 +218,8 @@ jobs:
       - *koott-f
       - *node
       - *packages
-      # Before the sign-in: without a person's approval this job must not get a key to production at all.
+      # Before the sign-in: without a person's approval this job must not get a key to production at all. For staging it
+      # only says who started it, or that it went out by itself.
       - name: Who approved?
         id: approval
         working-directory: koott-b
@@ -231,9 +260,17 @@ jobs:
           esac
           # These four are its own, with last lines that say who acts. Any other means that it was cut off.
           if [ "$code" -le 3 ]; then echo "ended=yes" >> "$GITHUB_OUTPUT"; fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
           exit "$code"
+      # Two steps that only have a name: by them beta.yml knows that nothing is left open (deploy/release/look.js).
+      - name: Refused, nothing was changed
+        if: failure() && steps.release.outputs.code == '1'
+        run: 'true'
+      - name: The previous version runs
+        if: failure() && steps.release.outputs.code == '2'
+        run: 'true'
       - name: Cut off half way
         if: (failure() || cancelled()) && steps.release.outcome != 'skipped' && steps.release.outputs.ended != 'yes'
         run: |
-          echo "THE RELEASE WAS CUT OFF HALF WAY. Koott may be closed, or bookings may be open on a version that failed. Wait two minutes, then start this workflow again with \"finish\" (it goes on) or \"undo\" (it goes back)." | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "THE RELEASE WAS CUT OFF HALF WAY. Koott may be closed, or bookings may be open on a version that failed. Wait two minutes, then start the workflow Release with \"finish\" (it goes on) or \"undo\" (it goes back)." | tee -a "$GITHUB_STEP_SUMMARY"
           exit 1

@@ -1,0 +1,43 @@
+# The beta releases itself. This only looks, for some seconds: is there a new pair on the branch `staging` of koott-b and
+# koott-f, with green checks, and does nothing speak against it? Then it starts the workflow Release for staging
+# (deploy/release/look.js). It has no sign-in to AWS and names no environment. Production is never started from here.
+# To switch it off for a time: Actions, "Beta by itself", the three dots, "Disable workflow".
+name: Beta by itself
+
+on:
+  # Sees koott-f too, which cannot start anything here. GitHub may be late with it, or leave one out.
+  schedule:
+    - cron: '3-59/10 * * * *'
+  push:
+    branches: [staging]
+  # The moment koott-b's checks end, so that nobody waits for the next look.
+  workflow_run:
+    workflows: [hari-dev CI]
+    types: [completed]
+    branches: [hari-dev]
+  workflow_dispatch:
+
+permissions: {}
+
+# Two looks at one moment could start the same pair twice.
+concurrency:
+  group: beta-look
+  cancel-in-progress: false
+
+jobs:
+  look:
+    name: Is there something new?
+    if: github.ref == 'refs/heads/staging' && contains(vars.RELEASES_SET_UP, 'staging')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write # to start Release, and nothing else
+    steps:
+      - name: Check out koott-b
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { ref: staging, sparse-checkout: deploy/release, persist-credentials: false }
+      - name: Look
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node deploy/release/look.js

@@ -4,6 +4,9 @@
  *
  *   node deploy/release/release.js plan   --target local|staging|production --api <commit> --site <commit>
  *                                         [--not-on-staging <role>] [--fresh-may-wait <role>] [--old-system-leads]
+ *                                         Without --api and --site: for staging the newest commits of the release
+ *                                         branch, for production the pair that runs on the beta now
+ *   node deploy/release/release.js pair   --plan <file>   only names the two commits of a plan
  *   node deploy/release/release.js build  --target … --plan <file>
  *   node deploy/release/release.js run    --target … --plan <file> --approved-by <name> [--old-system-leads]
  *   node deploy/release/release.js back   --target … [--to <release>] --approved-by <name> [--decided-by <role>]
@@ -38,9 +41,11 @@ const notesOf = require('./notes');
 const settingsOf = require('./settings');
 const env = require('../../config/env');
 const { records: openRecords, mask, Refused, Lost } = require('./record');
-const { createSteps, wordRefused, FINISHED } = require('./steps');
+const { createSteps, wordRefused, wordMissing, FINISHED } = require('./steps');
 const { openTarget } = require('./targets');
 const { askSite } = require('./siteCode');
+
+const { LISTS, saysNone } = require('../../utils/siteLists');
 
 const ROOT = path.resolve(__dirname, '../..');
 const KEEP = 5;
@@ -56,6 +61,8 @@ function gitOf(repo) {
   return {
     /** The whole name, or null. Never a branch or a tag: those can move between the plan and the build. */
     commit(name) { if (!/^[0-9a-f]{7,40}$/.test(name || '')) return null; try { return git('rev-parse', '--verify', '--quiet', `${name}^{commit}`).trim(); } catch (_) { return null; } },
+    /** The newest commit of the release branch. */
+    newest(branch) { try { return git('rev-parse', '--verify', '--quiet', `refs/remotes/${branch}^{commit}`).trim(); } catch (_) { return null; } },
     subject: (commit) => git('log', '-1', '--format=%s', commit).trim(),
     /** Every commit that `newer` has and `older` has not, the newest first: ['abc1234 its first line']. */
     between: (older, newer) => lines('log', '--format=%H %s', `${older}..${newer}`).map((l) => `${l.slice(0, 7)} ${l.slice(41)}`),
@@ -180,16 +187,31 @@ function appliedByRecords(history, git) {
 }
 const waitingOf = (git, commit, applied) => git.files(commit, MIGRATIONS).filter((f) => f.endsWith('.sql') && !(applied && applied.has(path.basename(f))));
 
+/** Nobody named commits: which pair is meant. → { api, site, said } or { problem } */
+async function pairOf(target, git, now) {
+  if (target.environment === 'staging') return { api: git.api.newest(target.branch), site: git.site.newest(target.branch), said: `The pair: the newest commits of ${target.branch}` };
+  if (target.environment !== 'production') return {};
+  const beta = openRecords(target.stagingStore, { now });
+  const open = await beta.unfinished();
+  if (open) return { problem: `Which pair runs on the beta is not sure now: its release ${open.id} ${open.alive ? 'is still running. Start this again when it has ended' : 'stopped half way. End that one first (Release, staging, finish or undo)'}.` };
+  const last = (await beta.history()).find((r) => FINISHED.includes(r.state));
+  if (!last?.runningNow) return { problem: 'No good pair runs on the beta now, so there is nothing to bring to production. Release to staging first.' };
+  return { api: last.runningNow.api.commit, site: last.runningNow.site.commit, said: `The pair: what runs on the beta now, since ${last.id}`, ofBeta: true };
+}
+
 // ── plan ─────────────────────────────────────────────────────────────────────────
 /** Steps 1 and 2. Reads everything, changes nothing, and names all that is missing at once. */
-async function plan({ target, records, apiRepo, siteRepo, api, site, notOnStaging, freshMayWait, oldSystemLeads }) {
+async function plan({ target, records, apiRepo, siteRepo, api, site, notOnStaging, freshMayWait, oldSystemLeads, now }) {
   await nobodyElse(records);
   const missing = await withDatabase(target);
   if (missing.length) return { problems: missing }; // nothing more can be asked
   const problems = [];
   const git = { api: gitOf(apiRepo), site: gitOf(siteRepo) };
+  const meant = api || site ? {} : await pairOf(target, git, now);
+  if (meant.problem) return { problems: [meant.problem] };
+  if (meant.api) ({ api, site } = meant);
   const commits = {};
-  const said = {};
+  const said = meant.said ? { pair: meant.said } : {};
   const onBranch = {};
   for (const [app, given, repo] of [['api', api, 'koott-b'], ['site', site, 'koott-f']]) {
     const commit = git[app].commit(given);
@@ -203,6 +225,7 @@ async function plan({ target, records, apiRepo, siteRepo, api, site, notOnStagin
   }
   const { previous, stopped, history, runs, siteIll = false, ill = [], problems: hand = [] } = await whatRuns(target, records);
   problems.push(...hand);
+  if (meant.ofBeta && previous && !stopped && ['api', 'site'].every((app) => previous.images[app].commit === commits[app])) problems.push('The pair of the beta runs in production already, so there is nothing to release. To bring the same pair out again, for a changed setting: the workflow Release, with both commits.');
   const settings = await settingProblems(target, siteRepo, onBranch.site ? commits.site : null);
   problems.push(...settings.problems);
   if (!commits.api || !commits.site) return { problems };
@@ -216,6 +239,10 @@ async function plan({ target, records, apiRepo, siteRepo, api, site, notOnStagin
 
   if (freshMayWait) said.freshMayWait = `koott_fresh may stay behind in this release: when it cannot be brought up, the release goes on and says so. Decided by: the ${freshMayWait}`;
   if (oldSystemLeads) said.oldSystemLeads = true;
+
+  // Whether the old system leads only the database knows, and nobody can ask it yet: run() does, before the first change.
+  const bare = [];
+  if (target.environment === 'production' && previous && !oldSystemLeads && history.some((r) => r.wasOpened)) for (const list of Object.values(LISTS)) if (saysNone(await target.ask('api', list.api), list.key)) bare.push(`no ${list.one}`);
 
   // The database changes. Without a koott-b that ran here before, nothing can be asked inside the network.
   let applied = null;
@@ -310,7 +337,7 @@ async function plan({ target, records, apiRepo, siteRepo, api, site, notOnStagin
     siteBuild: settings.siteBuild || null,
     setUp: (await target.setUp?.()) || null,
     stored: settings.stored,
-    notices: [...[stopped ? openAgain(runs) : unknownRuns(runs)].filter(Boolean), ...ill, ...settings.notices],
+    notices: [...(bare.length ? [`ATTENTION: the site lists ${bare.join(' and ')} now, though it was opened to clients before. If the old system leads, do not approve this: it would be refused. Start the workflow Release with old_system_leads ticked`] : []), ...[stopped ? openAgain(runs) : unknownRuns(runs)].filter(Boolean), ...ill, ...settings.notices],
   };
 }
 
@@ -358,7 +385,7 @@ function page(p) {
     ...list('The set-up on AWS changes too', Object.entries(p.setUp || {}).filter(([, v]) => p.previous && v.now !== v.next).map(([app, v]) => `${SET_UP_OF[app]}: from version ${versionOf(v.now)} to version ${versionOf(v.next)}`)),
     ...list('What the changes need', p.notes.map((n) => `${n.story}: ${n.why}`)),
     ...list('Afterwards, by a person', [...new Set(p.notes.flatMap((n) => n.after || []))]),
-    ...list('Checked', [`The release program itself is from koott-b ${p.program}`, `koott-b: ${p.said.api}`, `koott-f: ${p.said.site}`, ...(p.said.staging ? [p.said.staging] : []), ...(p.setUp ? [`The set-up on AWS: ${Object.entries(p.setUp).map(([app, v]) => `${SET_UP_OF[app]} version ${versionOf(v.next)}`).join(', ')}`] : [])]), '',
+    ...list('Checked', [...(p.said.pair ? [p.said.pair] : []), `The release program itself is from koott-b ${p.program}`, `koott-b: ${p.said.api}`, `koott-f: ${p.said.site}`, ...(p.said.staging ? [p.said.staging] : []), ...(p.setUp ? [`The set-up on AWS: ${Object.entries(p.setUp).map(([app, v]) => `${SET_UP_OF[app]} version ${versionOf(v.next)}`).join(', ')}`] : [])]), '',
   ].join('\n');
 }
 
@@ -428,6 +455,8 @@ async function run(ctx, p, approvedBy, { oldSystemLeads = false } = {}) {
   }
   const r = newRelease({ ...p, said: { ...p.said, ...(oldSystemLeads && { oldSystemLeads }) } }, { kind: 'release', approvedBy, now });
   await wordCounts(target, r);
+  const missingWord = await wordMissing(target, records, r);
+  if (missingWord) throw new Refused(missingWord);
   return begin(ctx, r, p.turn);
 }
 
@@ -551,6 +580,11 @@ async function main(argv, { say = (line) => console.log(mask(line)), open = open
     const { values: v, positionals: [what, ...more] } = parseArgs({ args: argv, allowPositionals: true, options: {
       target: text, api: text, site: text, plan: text, to: text, out: text, stack: text, 'approved-by': text, 'decided-by': text, 'not-on-staging': text, 'fresh-may-wait': text, 'api-repo': text, 'site-repo': text, undo: { type: 'boolean' }, 'old-system-leads': { type: 'boolean' },
     } });
+    if (what === 'pair') {
+      const { commits } = JSON.parse(fs.readFileSync(v.plan, 'utf8'));
+      say(`koott-b ${commits.api}, koott-f ${commits.site}`); // look.js reads this in the name of the job
+      return 0;
+    }
     if (!['plan', 'build', 'run', 'back', 'finish'].includes(what) || more.length) throw new Refused('Say what to do: plan, build, run, back or finish.');
     const approvedBy = (v['approved-by'] || '').trim();
     if (what === 'run' && !approvedBy) throw new Refused('Say who approved it: --approved-by <name>.');

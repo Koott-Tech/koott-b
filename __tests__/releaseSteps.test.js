@@ -517,6 +517,30 @@ describe('no therapist and no post yet: the releases in production before the op
     expect([r.state, r.reason, r.warnings]).toEqual(['nothing runs', expect.stringMatching(/^the sitemap lists no post within/), [warned[0]]]);
   });
 
+  describe('the word that is missing is asked for before anything changes', () => {
+    /** As on AWS: production from the moment the settings were looked at. */
+    const go = async ({ opened, holdsNo = NOTHING, wasOpened = true, said = {} }) => {
+      world();
+      let is = 'local';
+      Object.defineProperty(w.target, 'environment', { get: () => is });
+      w.target.setUp = async () => { is = 'production'; return null; };
+      Object.assign(w, { opened: [opened, ...holdsNo].join('\n'), answers: { [THERAPISTS]: none('psychologists'), [POSTS]: none('blogs') } });
+      w.files.set('releases/20261202-000000-old', JSON.stringify({ id: '20261202-000000-old', kind: 'release', state: 'good', wasOpened, images: OLD, runningNow: OLD, back: { safe: true }, steps: [] }));
+      return run(w.ctx(), w.plan({ said }), 'Maya');
+    };
+    it.each([['Koott went back', { opened: OPENED_SAYS.returned }, 'no therapist and no post'], ['a new database after an opening', { opened: OPENED_SAYS.never, holdsNo: [HOLDS_NO.posts] }, 'no post']])('%s: refused, with what to do', async (_, how, what) => {
+      await expect(go(how)).rejects.toThrow(`The database holds ${what} to list, though the site was opened to clients before. Nothing was changed. If the old system leads now, that has to be said: start the workflow Release for production with old_system_leads ticked`);
+      expect([w.log, w.files.size, runs()]).toEqual([['task scripts/release-task.js opened'], 1, PAIR(OLD)]);
+    });
+    it.each([
+      ['never opened', { opened: OPENED_SAYS.never, wasOpened: false }, 'good'],
+      ['the word was said', { opened: OPENED_SAYS.returned, said: { oldSystemLeads: true } }, 'good'],
+      // Not the word is missing there: as strict as before, and it goes back.
+      ['the site is open', { opened: OPENED_SAYS.opened }, 'went back'],
+      ['an image that does not know the question', { opened: '', holdsNo: [] }, 'went back'],
+    ])('not when %s', async (_, how, state) => { expect((await go(how)).state).toBe(state); });
+  });
+
   describe('--old-system-leads', () => {
     const word = { oldSystemLeads: true };
     const passed = [expect.stringMatching(/^NO THERAPIST .*the database holds none\. That passes only because the old system leads: whoever started this said so/), expect.stringMatching(/^NO POST /)];

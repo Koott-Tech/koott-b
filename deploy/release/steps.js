@@ -68,6 +68,20 @@ async function wordRefused(target, r) {
 }
 const THE_WORD = 'The database holds none either. Only while the old system leads this may pass: start it again with --old-system-leads (on GitHub: old_system_leads). It counts as long as the database says that the site was never opened, or that Koott went back';
 
+/**
+ * Before anything is changed: null, or that this release needs --old-system-leads and was started without it. Before the
+ * approval nobody can know, because only the database says it. Else the release would stop the old version, and then go back.
+ */
+async function wordMissing(target, records, r) {
+  if (target.environment !== 'production' || r.said?.oldSystemLeads) return null;
+  const { out } = await askOpened(target, r);
+  const none = Object.keys(LISTS).filter((list) => saysLine(out, HOLDS_NO[list])).map((list) => `no ${LISTS[list].one}`);
+  const state = stateIn(out);
+  if (!none.length || !LED_BY_OLD.includes(state)) return null;
+  if (state === 'never' && !(await records.history()).some((x) => x.wasOpened)) return null;
+  return `The database holds ${none.join(' and ')} to list, though the site was opened to clients before. Nothing was changed. If the old system leads now, that has to be said: start the workflow Release for production with old_system_leads ticked (here: --old-system-leads). If it does not, the data is missing and somebody has to look.`;
+}
+
 /** For everybody who reads the run and its record. It names the command, and no address. */
 const freshBehind = ({ environment, commit, where }) => `KOOTT_FRESH IS BEHIND. koott has every database change and the release went on, but koott_fresh (the parameter task/FRESH_DATABASE_URL) did not get them all, and until it has, the database copy cannot be started. This brings it up: node deploy/release/once.js migrate-fresh --target ${environment} --commit ${commit}${environment === 'production' ? ' --allow-production' : ''}.${where ? ` Why: ${where}` : ''}`;
 
@@ -472,4 +486,4 @@ function createSteps({ target, records, turn, say, now = Date.now, sleep = sleep
   return { run };
 }
 
-module.exports = { createSteps, wordRefused, LIMITS, FINISHED, slugsIn };
+module.exports = { createSteps, wordRefused, wordMissing, LIMITS, FINISHED, slugsIn };

@@ -73,9 +73,34 @@ git push origin <commit>:refs/heads/staging
 Take the last commit of a push, because GitHub checks only that one. Only forward, and never by the merge button: that makes a new commit, and a release refuses a commit that GitHub never
 checked. The checks run on `hari-dev` alone; a release looks for them by the commit, whichever branch it is on.
 
-GitHub → koott-b → Actions → Release → Run workflow, "Use workflow from" the branch `staging`. `prepare` makes the plan, builds the images and
-writes the page. Then the run waits, and GitHub asks the reviewer. After the approval `release` does it.
-Finishing, undoing and going back are the same button with another choice.
+Both branches of a repository can be sent in one command. While the checks still run, nothing goes out; a later look sees that they are green:
+
+```
+git push origin hari-dev hari-dev:staging
+```
+
+**The beta releases itself** (the user's decision of 29 December 2026). The workflow "Beta by itself" (`beta.yml`, `look.js`)
+looks every ten minutes or so, after each push to koott-b's `staging`, and when koott-b's checks end. The newest commits of `staging`
+in both repositories go out when both have green checks and this pair was never tried on the beta. Nobody is asked, and the record says
+"nobody (released automatically)". Otherwise the look ends in seconds, and its summary says why nothing was done:
+
+- A pair whose release failed is not tried again by itself. A new commit goes out by itself; the same pair again: "Release" by hand.
+- While another release to the beta runs or waits, and after one that was cut off or where somebody has to decide, nothing starts.
+  A person ends that one first: "Release" with `finish`, `undo` or `back`.
+- GitHub promises no time for a schedule: a look can come late or be left out. In a public repository it switches the schedule off after
+  60 days without activity; Actions, "Beta by itself", "Enable workflow" brings it back. The same menu has "Disable workflow", for a time
+  in which the beta must stay as it is. To look at once: "Run workflow" there.
+
+**Production: one start, one approval.** Actions, "Release to production", "Run workflow" (`production.yml`; nothing to fill in). It takes
+the pair that runs on the beta now and passed there. When the page is there, the run waits: read it, then "Review deployments",
+`production`, "Approve and deploy". It stops with a sentence when the beta is in the middle of a release, or that pair runs in
+production already. Whether the old system leads only the database knows, so that is asked right after the approval: when
+`old_system_leads` is needed, the release ends there with a sentence and nothing was changed. Nothing that started by itself gets to production:
+`release.yml` and `github.js` refuse it before the sign-in.
+
+**Everything rare** is in the workflow "Release", "Use workflow from" the branch `staging`: `finish`, `undo`, `back`, another commit, a role's
+decision, `old_system_leads`. Every field may stay as it is; without commits it takes the newest ones for staging, and the beta's pair for production.
+In both, `prepare` makes the plan, builds the images and writes the page, and `release` does it.
 
 Code of koott-f (its list of settings, its build script) runs from the commit that goes out, taken out of
 git, as a program of its own without the sign-in. The release itself is koott-b's newest commit of
@@ -84,7 +109,7 @@ of ours wrote down its fingerprint. When a run dies between storing an image and
 next plan refuses it: look at it, then remove it from the store or take another commit. Production refuses
 in the same way an image of koott-b that staging stored and never released well.
 
-Before the approval the run has a role that can read no secret and start nothing. So the page is made
+Before the approval (on the beta: before the second job) the run has a role that can read no secret and start nothing. So the page is made
 without some things. These are checked right after the approval, before the first change:
 
 - the values of secrets (the page only knows that they are stored). A setting that was added, removed or
@@ -108,11 +133,11 @@ Story 9.1 makes all of this. A release creates none of it, and names what is mis
 | S3 | The bucket for the records: private, versioned |
 | Role `koott-<e>-prepare` | Signs in only from koott-b's GitHub environment `<e>-prepare`. Reads the above (`ssm:GetParametersByPath` without the right to use the key), pushes images, writes `images/…` in the bucket for the records and nothing else there. For production also reads staging's records |
 | Role `koott-<e>-release` | Signs in only from the environment `<e>`. Reads and decrypts the settings, changes these three services, registers task definitions, writes `/koott/<e>/running/<api, jobs, site>` (`ssm:PutParameter`, on these three only), runs and stops the one-off task in its own network, writes the records, sends the figure `ReleaseWentBack`, passes the tasks' own roles and no others |
-| GitHub environment `<e>` | A required reviewer, "Prevent self-review" off as long as one person starts and approves (see below), "Allow administrators to bypass" off; selected branches: the branch `staging` and nothing else; the secret `AWS_ROLE`. |
+| GitHub environment `<e>` | For production a required reviewer (staging needs none, and works with one: then each release waits for it), "Prevent self-review" off as long as one person starts and approves (see below), "Allow administrators to bypass" off; selected branches: the branch `staging` and nothing else; the secret `AWS_ROLE`. |
 | GitHub environment `<e>-prepare` | No reviewer; selected branches: the branch `staging` and nothing else; the secret `AWS_ROLE`; the site's build settings as variables |
-| GitHub repository | `release.yml` on the default branch, or GitHub shows no button (today that is `main`, which does not have it: make `staging` the default branch, Settings, General). The variable `RELEASES_SET_UP`: `staging`, later `staging production`. Last of all: until then each run ends with "Not set up yet" |
+| GitHub repository | `staging` as the default branch, because GitHub shows the buttons and runs the schedule of that one only. The variable `RELEASES_SET_UP`: `staging`, later `staging production`. Last of all: until then each run ends with "Not set up yet" |
 
-**One person or two.** For the time being one person starts a release and approves it (`selfApproval` in
+**One person or two.** For the time being one person starts a release to production and approves it (`selfApproval` in
 `names.js`, decided on 25 December 2026). **With one person, a stolen GitHub sign-in is enough to bring a
 change live.** What stays: the run stops and waits for the approval, as a step of its own, and the page
 names every commit that is new in koott-b and koott-f, so there is something to look at before saying yes.
@@ -123,7 +148,7 @@ When there is a second person, all of this at once, in this order:
 1. In koott-b and in koott-f, the ruleset "staging: who may change it": add "Require a pull request before
    merging" with 1 required approval and "Require approval of the most recent reviewable push", and take
    everybody off its bypass list; take "Restrict updates" out. From then on nobody changes the branch alone.
-2. In koott-b, the environments `staging` and `production`: the second person as a required reviewer, and
+2. In koott-b, the environment `production`: the second person as a required reviewer, and
    "Prevent self-review" on.
 3. `selfApproval` empty in `names.js`, by a pull request that the other person approves. From then on a
    release refuses to run when "Prevent self-review" is off.
@@ -143,10 +168,12 @@ GitHub gives koott-b the `sub` with numbers in it; the older form without them i
 as `sub_claim_prefix`: `gh api repos/Koott-Tech/koott-b/actions/oidc/customization/sub`. After a rename or a
 transfer of koott-b, look there first: the names stand in `sub` as well, and a release then stops at "Sign in to AWS".
 
-The run asks GitHub about the reviewer and the approval before it signs in to AWS, so without a person
+For production the run asks GitHub about the reviewer and the approval before it signs in to AWS, so without a person
 it never holds a key. A pull request cannot start it: it has no such trigger, a fork gets no sign-in, and
-the environments take only `staging`. Whoever may push to `staging` can change the release itself, but
-still needs the reviewer for the second role.
+the environments take only `staging`. Whoever may push to `staging` can change the release itself: that is enough
+to change the beta, and for production they still need the reviewer.
+
+`production.yml` calls `release.yml` and does nothing itself, because the roles take a sign-in from `release.yml` alone.
 
 GitHub offers required reviewers on the smaller plans only while the repository is public. If koott-b
 becomes private, the next run notices that nobody is asked, and stops.
@@ -170,6 +197,8 @@ and the calls are tried on the real `aws` command (`__tests__/awsCommand.test.js
 - Whether AWS still shows a definition that is inactive: its guide and its API page contradict each other. Going
   back reads the one that ran before.
 - The limits in `targets/aws.js`, but for the end of the API (80 s), and how long going back takes in all.
+- That "Release to production" signs in: GitHub's guide says that `job_workflow_ref` names the workflow that is called, here `release.yml`.
+  If the sign-in is refused, the workflow "Release" with `production` and nothing else chosen does the same.
 - That GitHub waits for the reviewer, and that `github.js` reads who it was.
 - That the image store gives one image and not a list of them (Docker is told so; the push was never tried).
 - That a page can be asked through CloudFront's own name before the web address moves there.

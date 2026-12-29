@@ -17,8 +17,11 @@ const flow = yaml.load(source);
 const step = (job, name) => flow.jobs[job].steps.find((s) => s.name === name);
 
 describe('release.yml', () => {
-  it('is started by hand only, one at a time, and a running one is never cancelled', () => {
-    expect(Object.keys(flow.on)).toEqual(['workflow_dispatch']);
+  it('is started by a person, by beta.yml or by production.yml, one at a time, and a running one is never cancelled', () => {
+    expect(Object.keys(flow.on)).toEqual(['workflow_call', 'workflow_dispatch']);
+    expect(flow.on.workflow_call).toEqual({ inputs: { environment: { type: 'string', required: true } } });
+    // Nothing has to be filled in, and what is chosen first is the harmless one.
+    for (const [name, i] of Object.entries(flow.on.workflow_dispatch.inputs)) expect([name, i.required, i.type === 'choice' ? i.options[0] : i.default]).toEqual([name, undefined, { environment: 'staging', what: 'release' }[name] || { choice: 'nobody', boolean: false }[i.type]]);
     expect(flow.concurrency).toEqual({ group: 'release-${{ inputs.environment }}', 'cancel-in-progress': false });
   });
 
@@ -34,7 +37,7 @@ describe('release.yml', () => {
   });
 
   it('asks GitHub about the person before each sign-in to AWS', () => {
-    for (const [job, name] of [['prepare', 'Would a person be asked?'], ['release', 'Who approved?']]) {
+    for (const [job, name] of [['prepare', 'Is the approval as it must be?'], ['release', 'Who approved?']]) {
       const { steps } = flow.jobs[job];
       const at = steps.findIndex((s) => s.name === name);
       expect(at).toBeGreaterThan(0);
@@ -97,10 +100,10 @@ fs.appendFileSync(${JSON.stringify(path.join(dir, 'calls'))}, JSON.stringify(a) 
 const out = a.find((x) => x.startsWith('--out='));
 if (out) { fs.mkdirSync(out.slice(6), { recursive: true }); fs.writeFileSync(out.slice(6) + '/page.md', 'THE PAGE'); fs.writeFileSync(out.slice(6) + '/plan.json', '{"a":"plan"}'); }
 const said = ${JSON.stringify(answers)}[a[1]] || { code: 0, out: 'said ' + a[1] };
-console.log(said.out); process.exitCode = said.code;`, { mode: 0o755 });
+console.log(a[1] === 'pair' ? 'said pair' : said.out); process.exitCode = said.code;`, { mode: 0o755 });
     fs.writeFileSync(path.join(bin, 'base64'), `#!${process.execPath}
 let t = ''; process.stdin.on('data', (c) => { t += c; }).on('end', () => process.stdout.write(process.argv[2] === '-d' ? Buffer.from(t, 'base64') : Buffer.from(t).toString('base64')));`, { mode: 0o755 });
-    const base = { ENVIRONMENT: 'staging', WHAT: 'release', API: '', SITE: '', NOT_ON_STAGING: '', FRESH_MAY_WAIT: '', TO: '', DECIDED_BY: '', PATH: `${bin}:/usr/bin:/bin`, RUNNER_TEMP: dir, GITHUB_STEP_SUMMARY: path.join(dir, 'summary'), GITHUB_OUTPUT: path.join(dir, 'output') };
+    const base = { GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_ACTOR: 'asha', GITHUB_TRIGGERING_ACTOR: 'asha', BY_ITSELF: 'false', ENVIRONMENT: 'staging', WHAT: 'release', API: '', SITE: '', NOT_ON_STAGING: '', FRESH_MAY_WAIT: '', TO: '', DECIDED_BY: '', PATH: `${bin}:/usr/bin:/bin`, RUNNER_TEMP: dir, GITHUB_STEP_SUMMARY: path.join(dir, 'summary'), GITHUB_OUTPUT: path.join(dir, 'output') };
     const r = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step(job, name).run], { cwd: dir, env: { ...base, ...env }, encoding: 'utf8' });
     const read = (f) => { try { return fs.readFileSync(path.join(dir, f), 'utf8'); } catch (_) { return ''; } };
     return { code: r.status, said: r.stdout + r.stderr, calls: read('calls').split('\n').filter(Boolean).map((l) => JSON.parse(l)), summary: read('summary'), output: read('output') };
@@ -117,13 +120,30 @@ let t = ''; process.stdin.on('data', (c) => { t += c; }).on('end', () => process
     expect([r.code, r.said.includes(words), r.calls]).toEqual([code, true, []]);
   });
 
+  it.each([
+    ['a person', {}, 0, ''],
+    ['a schedule', { GITHUB_EVENT_NAME: 'schedule' }, 1, 'by a person only'],
+    ['a push', { GITHUB_EVENT_NAME: 'push' }, 1, 'by a person only'],
+    ['a workflow with its own token', { GITHUB_ACTOR: 'github-actions[bot]' }, 1, 'by a person only'],
+    ['a run repeated by one', { GITHUB_TRIGGERING_ACTOR: 'github-actions[bot]' }, 1, 'by a person only'],
+    ['the look of the beta', { BY_ITSELF: 'true' }, 1, 'by a person only'],
+  ])('the first job lets production in only from a person: %s', (_, env, code, words) => {
+    const r = shell('set-up', 'Look', { READY: 'staging production', REF: 'refs/heads/staging', ENVIRONMENT: 'production', ...env });
+    expect([r.code, r.said.includes(words)]).toEqual([code, true]);
+    fs.rmSync(path.join(dir, 'calls'), { force: true });
+    expect(shell('set-up', 'Look', { READY: 'staging production', REF: 'refs/heads/staging', ...env }).code).toBe(0);
+  });
+  it('two names at once are no environment', () => {
+    for (const ENVIRONMENT of ['staging production', 'Production', '']) expect(shell('set-up', 'Look', { READY: 'staging production', REF: 'refs/heads/staging', ENVIRONMENT }).code).toBe(1);
+  });
+
   it('plans, builds and hands the plan on; nobody is named as approving', () => {
     const r = shell('prepare', 'Plan', { API: 'abc1234', SITE: 'def5678', FRESH_MAY_WAIT: 'founder' });
     expect(r.code).toBe(0);
-    expect(r.calls.map((c) => c[1])).toEqual(['plan', 'build']);
+    expect(r.calls.map((c) => c[1])).toEqual(['plan', 'build', 'pair']);
     expect(r.calls[0]).toEqual(expect.arrayContaining(['--api=abc1234', '--site=def5678', '--fresh-may-wait=founder', '--target=staging', '--site-repo=../koott-f']));
     expect(JSON.stringify(r.calls)).not.toMatch(/approved|old-system-leads/);
-    expect([r.summary, r.output]).toEqual(['THE PAGE', `plan=${Buffer.from('{"a":"plan"}').toString('base64')}\n`]);
+    expect([r.summary, r.output]).toEqual(['THE PAGE', `pair=said pair\nplan=${Buffer.from('{"a":"plan"}').toString('base64')}\n`]);
   });
 
   it('--old-system-leads goes to the plan and to back, and only when it was chosen', () => {
@@ -159,6 +179,7 @@ let t = ''; process.stdin.on('data', (c) => { t += c; }).on('end', () => process
     expect(r.code).toBe(3);
     words.forEach((w) => expect(r.calls[0].some((a) => a.startsWith(w))).toBe(true));
     expect(r.calls[0]).toContain('--approved-by=asha');
+    expect(r.output).toBe('ended=yes\ncode=3\n');
     expect(r.summary).toContain('somebody has to look');
     if (WHAT === 'release') expect(fs.readFileSync(path.join(dir, 'plan.json'), 'utf8')).toBe('{"a":"plan"}');
   });
@@ -174,15 +195,15 @@ describe('what GitHub is asked', () => {
   const old = { fetch: global.fetch, env: process.env };
   let answers;
   beforeEach(() => {
-    process.env = { ...old.env, GITHUB_REPOSITORY: 'someone/koott-b', GITHUB_RUN_ID: '7', GITHUB_RUN_ATTEMPT: '1', GITHUB_API_URL: 'https://github.example' };
+    process.env = { ...old.env, GITHUB_REPOSITORY: 'someone/koott-b', GITHUB_RUN_ID: '7', GITHUB_RUN_ATTEMPT: '1', GITHUB_API_URL: 'https://github.example', GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_ACTOR: 'asha', GITHUB_TRIGGERING_ACTOR: 'asha', BY_ITSELF: 'false' };
     delete process.env.GITHUB_TOKEN;
     const branches = { branch_policies: [{ name: names.branch, type: 'branch' }] };
     const own = { deployment_branch_policy: { protected_branches: false, custom_branch_policies: true } };
     answers = {
-      '/repos/someone/koott-b/environments/staging': { ...own, can_admins_bypass: false, protection_rules: [{ type: 'required_reviewers', prevent_self_review: true, reviewers: [{ type: 'User' }] }] },
-      '/repos/someone/koott-b/environments/staging-prepare': own,
-      '/repos/someone/koott-b/environments/staging/deployment-branch-policies': branches,
-      '/repos/someone/koott-b/environments/staging-prepare/deployment-branch-policies': branches,
+      '/repos/someone/koott-b/environments/production': { ...own, can_admins_bypass: false, protection_rules: [{ type: 'required_reviewers', prevent_self_review: true, reviewers: [{ type: 'User' }] }] },
+      '/repos/someone/koott-b/environments/production-prepare': own,
+      '/repos/someone/koott-b/environments/production/deployment-branch-policies': branches,
+      '/repos/someone/koott-b/environments/production-prepare/deployment-branch-policies': branches,
     };
     global.fetch = jest.fn(async (url) => {
       const a = answers[url.replace('https://github.example', '')]; if (a instanceof Error) throw a;
@@ -193,38 +214,38 @@ describe('what GitHub is asked', () => {
   const at = (p) => `/repos/someone/koott-b/environments/${p}`;
 
   it('is content with a reviewer and the one branch', async () => {
-    expect(await github.guard('staging')).toEqual([]);
+    expect(await github.guard('production')).toEqual([]);
   });
   it('one person may start and approve, as the user decided; somebody is still asked', async () => {
     expect(names.selfApproval).toBe('allowed');
-    answers[at('staging')].protection_rules[0].prevent_self_review = false;
-    expect(await github.guard('staging')).toEqual([]);
-    answers[at('staging')].protection_rules = [];
-    expect((await github.guard('staging')).join()).toContain('GitHub asks nobody');
+    answers[at('production')].protection_rules[0].prevent_self_review = false;
+    expect(await github.guard('production')).toEqual([]);
+    answers[at('production')].protection_rules = [];
+    expect((await github.guard('production')).join()).toContain('GitHub asks nobody');
   });
   it.each([['off', false], ['not named by GitHub', undefined]])('with two people, selfApproval empty again: a switch that is %s stops the release', async (_, value) => {
-    answers[at('staging')].protection_rules[0].prevent_self_review = value;
+    answers[at('production')].protection_rules[0].prevent_self_review = value;
     names.selfApproval = '';
-    try { expect((await github.guard('staging')).join()).toContain('could approve it alone'); } finally { names.selfApproval = 'allowed'; }
+    try { expect((await github.guard('production')).join()).toContain('could approve it alone'); } finally { names.selfApproval = 'allowed'; }
   });
 
   it.each([
     ['no environment', () => { answers = {}; }, 'is not set up on GitHub'],
-    ['no reviewer', () => { answers[at('staging')].protection_rules = [{ type: 'wait_timer' }]; }, 'GitHub asks nobody'],
-    ['a reviewer rule without a person', () => { answers[at('staging')].protection_rules[0].reviewers = []; }, 'GitHub asks nobody'],
-    ['every branch', () => { delete answers[at('staging/deployment-branch-policies')]; }, 'The environment staging on GitHub must take the branch'],
-    ['a pattern beside the branch', () => { answers[at('staging-prepare/deployment-branch-policies')] = { branch_policies: [{ name: names.branch, type: 'branch' }, { name: '*', type: 'branch' }] }; }, 'The environment staging-prepare on GitHub must take the branch'],
-    ['a tag of that name', () => { answers[at('staging/deployment-branch-policies')] = { branch_policies: [{ name: names.branch, type: 'tag' }] }; }, 'The environment staging on GitHub must take the branch'],
-    ['every branch, with the old list still there', () => { answers[at('staging')].deployment_branch_policy = null; }, 'The environment staging on GitHub must take the branch'],
-    ['the same before the approval', () => { answers[at('staging-prepare')] = { deployment_branch_policy: null }; }, 'The environment staging-prepare on GitHub must take the branch'],
-    ['protected branches instead of the one', () => { answers[at('staging')].deployment_branch_policy = { protected_branches: true, custom_branch_policies: false }; }, 'must take the branch'],
-    ['no word about administrators', () => { delete answers[at('staging')].can_admins_bypass; }, 'GitHub does not say whether administrators can go past'],
-    ['administrators who can go past it', () => { answers[at('staging')].can_admins_bypass = true; }, 'Administrators can go past'],
-  ])('stops at %s', async (_, change, words) => { change(); expect((await github.guard('staging')).join()).toContain(words); });
+    ['no reviewer', () => { answers[at('production')].protection_rules = [{ type: 'wait_timer' }]; }, 'GitHub asks nobody'],
+    ['a reviewer rule without a person', () => { answers[at('production')].protection_rules[0].reviewers = []; }, 'GitHub asks nobody'],
+    ['every branch', () => { delete answers[at('production/deployment-branch-policies')]; }, 'The environment production on GitHub must take the branch'],
+    ['a pattern beside the branch', () => { answers[at('production-prepare/deployment-branch-policies')] = { branch_policies: [{ name: names.branch, type: 'branch' }, { name: '*', type: 'branch' }] }; }, 'The environment production-prepare on GitHub must take the branch'],
+    ['a tag of that name', () => { answers[at('production/deployment-branch-policies')] = { branch_policies: [{ name: names.branch, type: 'tag' }] }; }, 'The environment production on GitHub must take the branch'],
+    ['every branch, with the old list still there', () => { answers[at('production')].deployment_branch_policy = null; }, 'The environment production on GitHub must take the branch'],
+    ['the same before the approval', () => { answers[at('production-prepare')] = { deployment_branch_policy: null }; }, 'The environment production-prepare on GitHub must take the branch'],
+    ['protected branches instead of the one', () => { answers[at('production')].deployment_branch_policy = { protected_branches: true, custom_branch_policies: false }; }, 'must take the branch'],
+    ['no word about administrators', () => { delete answers[at('production')].can_admins_bypass; }, 'GitHub does not say whether administrators can go past'],
+    ['administrators who can go past it', () => { answers[at('production')].can_admins_bypass = true; }, 'Administrators can go past'],
+  ])('stops at %s', async (_, change, words) => { change(); expect((await github.guard('production')).join()).toContain(words); });
 
   // Every way in which GitHub can fail to name a person: the answer is no, before any sign-in to AWS.
-  const env = at('staging'); const rules = at('staging/deployment-branch-policies'); const own = '/repos/someone/koott-b/actions/runs/7/approvals';
-  const approved = [{ state: 'approved', user: { login: 'asha' }, environments: [{ name: 'staging' }] }];
+  const env = at('production'); const rules = at('production/deployment-branch-policies'); const own = '/repos/someone/koott-b/actions/runs/7/approvals';
+  const approved = [{ state: 'approved', user: { login: 'asha' }, environments: [{ name: 'production' }] }];
   it.each([
     ['guard', 'a private repository on a small plan (no rules in the answer)', { [env]: { deployment_branch_policy: { custom_branch_policies: true } } }],
     ['guard', 'the list of rules is empty', { [env]: { protection_rules: [] } }],
@@ -242,14 +263,14 @@ describe('what GitHub is asked', () => {
     ['approver', 'approved first, then refused', { [own]: [...approved, { ...approved[0], state: 'rejected' }] }],
   ])('%s says no: %s', async (what, _, more) => {
     Object.assign(answers, more);
-    await expect(github.main([what, 'staging'])).rejects.toThrow();
+    await expect(github.main([what, 'production'])).rejects.toThrow();
   });
   it('and says yes when all is there', async () => {
     const log = jest.spyOn(console, 'log').mockImplementation(() => {});
     answers[own] = approved;
-    await github.main(['guard', 'staging']);
+    await github.main(['guard', 'production']);
     expect(log).not.toHaveBeenCalled();
-    await github.main(['approver', 'staging']);
+    await github.main(['approver', 'production']);
     expect(log.mock.calls).toEqual([['asha']]);
     log.mockRestore();
   });
@@ -257,12 +278,12 @@ describe('what GitHub is asked', () => {
   it('names who approved this run for this environment, and nobody after a refusal', async () => {
     const said = (state, name) => ({ state, user: { login: 'asha' }, environments: [{ name }] });
     const approvals = '/repos/someone/koott-b/actions/runs/7/approvals';
-    for (const [list, who] of [[[], null], [[said('approved', 'production')], null], [[said('rejected', 'staging')], null], [[said('approved', 'staging')], 'asha']]) {
+    for (const [list, who] of [[[], null], [[said('approved', 'other')], null], [[said('rejected', 'production')], null], [[said('approved', 'production')], 'asha']]) {
       answers[approvals] = list;
-      expect(await github.approver('staging')).toBe(who);
+      expect(await github.approver('production')).toBe(who);
     }
     process.env.GITHUB_RUN_ATTEMPT = '2'; // an old approval does not count for a second try
-    expect(await github.approver('staging')).toBeNull();
+    expect(await github.approver('production')).toBeNull();
   });
 
   it('believes only the newest checks of that very commit', async () => {
@@ -272,5 +293,65 @@ describe('what GitHub is asked', () => {
       answers[`/repos/someone/koott-f/actions/workflows/${names.checks}/runs?head_sha=${c}&per_page=100`] = { workflow_runs: runs };
       expect((await github.checks('koott-f', c)).ok).toBe(ok);
     }
+  });
+
+  // Whoever or whatever starts it: production is a person's, before the sign-in and again in the release itself (targets/aws.js, ready).
+  it.each([
+    ['a schedule', { GITHUB_EVENT_NAME: 'schedule' }], ['a push', { GITHUB_EVENT_NAME: 'push' }], ['another workflow', { GITHUB_EVENT_NAME: 'workflow_run' }],
+    ['a workflow with its own token', { GITHUB_ACTOR: 'github-actions[bot]', GITHUB_TRIGGERING_ACTOR: 'github-actions[bot]' }], ['a run repeated by one', { GITHUB_TRIGGERING_ACTOR: 'github-actions[bot]' }],
+    ['the look of the beta, under any name', { BY_ITSELF: 'true' }], ['nobody that GitHub names', { GITHUB_ACTOR: '', GITHUB_TRIGGERING_ACTOR: '' }],
+  ])('production is refused when it was started by %s, also with a reviewer', async (_, more) => {
+    Object.assign(process.env, more);
+    expect((await github.guard('production')).join()).toContain('was not started by a person');
+    await expect(github.main(['guard', 'production'])).rejects.toThrow('was not started by a person');
+  });
+  it('only staging is free of the approval; a name that nobody knows is not', async () => {
+    expect(names.free).toEqual(['staging']);
+    answers[at('other')] = answers[at('production')]; answers[at('other-prepare')] = answers[at('production-prepare')];
+    answers[at('other')].protection_rules = [];
+    expect((await github.guard('other')).join()).toContain('GitHub asks nobody');
+  });
+
+  describe('staging, before and after the reviewer is taken out', () => {
+    const of = '/repos/someone/koott-b/actions/runs/7/approvals';
+    const yes = (state) => [{ state, user: { login: 'maya' }, environments: [{ name: 'staging' }] }];
+    beforeEach(() => {
+      for (const e of ['', '-prepare']) {
+        answers[at(`staging${e}`)] = structuredClone(answers[at(`production${e}`)]);
+        answers[at(`staging${e}/deployment-branch-policies`)] = answers[at(`production${e}/deployment-branch-policies`)];
+      }
+    });
+    const auto = { GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_ACTOR: 'github-actions[bot]', GITHUB_TRIGGERING_ACTOR: 'github-actions[bot]', BY_ITSELF: 'true' };
+    it.each([['with the reviewer', (a) => a], ['without', (a) => { a.protection_rules = []; a.can_admins_bypass = true; }], ['without any rule in the answer', (a) => { delete a.protection_rules; delete a.can_admins_bypass; }]])('%s: it may go, by itself and by hand', async (_, change) => {
+      change(answers[at('staging')]);
+      expect(await github.guard('staging')).toEqual([]);
+      Object.assign(process.env, auto);
+      expect(await github.guard('staging')).toEqual([]);
+    });
+    it('the branch still counts, and the environment has to be there', async () => {
+      delete answers[at('staging-prepare/deployment-branch-policies')];
+      expect((await github.guard('staging')).join()).toContain('The environment staging-prepare on GitHub must take the branch');
+      delete answers[at('staging')];
+      expect(await github.guard('staging')).toEqual(['The environment staging is not set up on GitHub.']);
+    });
+    it('the record says who approved, who started it, or that nobody did', async () => {
+      answers[of] = [];
+      expect(await github.approver('staging')).toBe('asha (started it by hand)');
+      answers[of] = yes('approved');
+      expect(await github.approver('staging')).toBe('maya');
+      Object.assign(process.env, auto);
+      expect(await github.approver('staging')).toBe('maya');
+      answers[of] = [];
+      expect(await github.approver('staging')).toBe('nobody (released automatically)');
+      answers[of] = yes('rejected');
+      expect(await github.approver('staging')).toBeNull();
+      expect(await github.approver('production')).toBeNull();
+    });
+    it('a run is not repeated there either, and an error of GitHub is no yes', async () => {
+      answers[of] = 500;
+      await expect(github.approver('staging')).rejects.toThrow('GitHub answered 500');
+      answers[of] = []; process.env.GITHUB_RUN_ATTEMPT = '2';
+      expect(await github.approver('staging')).toBeNull();
+    });
   });
 });

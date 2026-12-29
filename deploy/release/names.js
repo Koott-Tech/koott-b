@@ -23,6 +23,12 @@ module.exports = {
    */
   selfApproval: 'allowed',
 
+  /**
+   * Where a person has to approve each release. The user's decision of 29 December 2026: the beta releases itself, production
+   * never does. Everything that is not named in `free` asks a person, so a new environment does too.
+   */
+  free: ['staging'],
+
   /** Who can decide about a release, as roles: the run and its record are public while the repository is. */
   roles: ['founder', 'tech lead', 'operations lead', 'finance lead'],
   /** What GitHub's list shows for "not needed". */

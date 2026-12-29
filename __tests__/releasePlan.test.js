@@ -236,6 +236,84 @@ describe('the plan', () => {
     expect(await about()).toBe(0);
   });
 
+  describe('without commits', () => {
+    const none = { api: '', site: '' };
+    const LIST = { 'deploy/release/settings.mjs': 'export const SETTINGS = [];\nexport const problems = () => [];\n' };
+    const pairOf = (api, site) => ({ api: { commit: api, ref: 'x', id: `sha256:${api}` }, site: { commit: site, ref: 'y', id: `sha256:${site}` } });
+    /** Production, with one more commit in each repository on the beta, and a still newer one on the branch only. */
+    const production = () => {
+      const s = setUp();
+      s.w.target.environment = 'production';
+      const beta = [s.api.commit({ 'README.md': 'beta' }), s.site.commit(LIST)];
+      s.api.commit({ 'README.md': 'newer' }); s.site.commit({ x: 'newer' });
+      const staging = new Map();
+      s.w.target.stagingStore = { list: async (f) => [...staging.keys()].filter((k) => k.startsWith(`${f}/`)).map((k) => k.slice(f.length + 1)).sort(), get: async (n) => staging.get(n) ?? null };
+      const put = (id, more) => staging.set(`releases/${id}`, { id, kind: 'release', state: 'good', images: pairOf(...beta), runningNow: pairOf(...beta), back: { safe: true }, ...more });
+      return { ...s, beta, staging, put, of: (p) => [p.commits.api, p.commits.site] };
+    };
+    const ours = (p) => p.problems.filter((x) => /beta|staging/.test(x));
+
+    it('production takes the pair that runs on the beta and passed there, not the newest one, and says so', async () => {
+      const s = production(); s.put('s1');
+      const p = await s.ask(none);
+      expect([s.of(p), ours(p), p.said.staging, p.said.pair]).toEqual([s.beta, [], 'both passed together on staging', 'The pair: what runs on the beta now, since s1']);
+      expect(page({ ...p, problems: [] })).toContain('- The pair: what runs on the beta now, since s1\n');
+    });
+    it('after a newer one failed on the beta, it is the one that went on running', async () => {
+      const s = production(); s.put('s1');
+      s.put('s2', { state: 'went back', images: pairOf('c'.repeat(40), 'd'.repeat(40)) });
+      expect(s.of(await s.ask(none))).toEqual(s.beta);
+    });
+    it.each([
+      ['no release ever', () => {}, /^No good pair runs on the beta now/],
+      ['it is stopped there', (s) => { s.put('s1'); s.put('s2', { state: 'waiting for a decision', runningNow: null }); }, /^No good pair runs on the beta now/],
+      ['a release runs there', (s) => { s.put('s1'); s.staging.set('turns/000002', { release: 's2', seen: s.w.time, over: false }); }, /release s2 is still running/],
+      ['one stopped half way there', (s) => { s.put('s1'); s.staging.set('turns/000002', { release: 's2', seen: 0, over: false }); }, /release s2 stopped half way\. End that one first/],
+    ])('production stops when %s', async (_, spoil, words) => {
+      const s = production(); spoil(s);
+      expect((await s.ask(none)).problems).toEqual([expect.stringMatching(words)]);
+    });
+    it('production stops when that pair runs there already, or never passed on the beta', async () => {
+      const s = production();
+      s.put('s1', { images: pairOf('c'.repeat(40), 'd'.repeat(40)) });
+      expect(ours(await s.ask(none))).toEqual([expect.stringMatching(/never passed together on staging/)]);
+      const t = setUp({}, 'second-'); t.w.target.environment = 'production';
+      const now = pairOf(t.from.api, t.from.site);
+      t.w.target.stagingStore = { list: async (f) => (f === 'releases' ? ['s1'] : []), get: async () => ({ id: 's1', kind: 'release', state: 'good', images: now, runningNow: now }) };
+      // The made-up site has no list of settings: that commit is not read here.
+      t.w.target.branch = 'nowhere';
+      expect((await t.ask(none)).problems.join('\n')).toContain('The pair of the beta runs in production already');
+    });
+    it('one commit alone is no pair', async () => {
+      const s = production(); s.put('s1');
+      expect((await s.ask({ api: '' })).problems.join()).toContain('There is no commit (none given) in koott-b');
+    });
+    it('staging takes the newest of the release branch in both', async () => {
+      const s = production();
+      s.w.target.environment = 'staging'; s.w.target.branch = 'origin/staging';
+      s.api.git('update-ref', 'refs/remotes/origin/staging', s.beta[0]); s.site.git('update-ref', 'refs/remotes/origin/staging', s.beta[1]);
+      const p = await s.ask(none);
+      expect([s.of(p), p.said.pair]).toEqual([s.beta, 'The pair: the newest commits of origin/staging']);
+    });
+    it('a Mac chooses nothing by itself', async () => {
+      expect((await setUp().ask(none)).problems.join()).toContain('There is no commit (none given)');
+    });
+    it('a production that was opened and lists nothing now: the page says it before the approval', async () => {
+      const s = production(); s.put('s1');
+      const r0 = JSON.parse(s.w.files.get('releases/r0'));
+      s.w.files.set('releases/r0', JSON.stringify({ ...r0, wasOpened: true }));
+      expect((await s.ask(none)).notices.join()).not.toContain('old_system_leads');
+      s.w.answers['/api/blogs?limit=50'] = { status: 200, text: '{"data":{"blogs":[]}}' };
+      expect((await s.ask(none)).notices[0]).toMatch(/lists no post now.*it would be refused.*old_system_leads ticked/);
+      expect((await s.ask({ ...none, oldSystemLeads: true })).notices.join()).not.toContain('ATTENTION: the site lists');
+    });
+    it('`pair` says the two commits of a plan, as the name of the job wants them', async () => {
+      const lines = []; const file = path.join(dir, 'plan.json');
+      fs.writeFileSync(file, JSON.stringify({ commits: { api: 'a'.repeat(40), site: 'b'.repeat(40) } }));
+      expect([await main(['pair', '--plan', file], { say: (l) => lines.push(l) }), lines]).toEqual([0, [`koott-b ${'a'.repeat(40)}, koott-f ${'b'.repeat(40)}`]]);
+    });
+  });
+
   it('that koott_fresh may stay behind stands on the page with the role that decided it, and else nowhere', async () => {
     const s = setUp();
     expect([(await s.ask()).said.freshMayWait, page(await s.ask())]).toEqual([undefined, expect.not.stringContaining('koott_fresh')]);
