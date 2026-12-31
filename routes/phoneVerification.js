@@ -15,10 +15,10 @@
  *           { attached: true }           signed-in client (cookie or Bearer): number saved to them
  *           { found: false }             new visitor: kept as a lead
  *   POST /api/phone-verification/create-account
- *        { phoneToken, name, email, yearOfBirth | age, emergency?, gender?, psychologistId? }
+ *        { phoneToken, name, email, yearOfBirth? | age?, emergency?, gender?, psychologistId? }
  *        -> { auth, created }  (auth: { user }; session in the cookie) client account from the About form (booking flow and
  *                              login sheet), signed in; a number that already has an
- *                              account just signs in. Age 16–120 is required.
+ *                              account just signs in. The age is optional; when sent it is 16–120.
  *
  * Per-IP limits here; per-number limits (resend gap, sends per hour, tries per
  * code) live in the service.
@@ -31,7 +31,7 @@ const { siteAddress } = require('../utils/sites');
 const rateLimit = require('express-rate-limit');
 const { answeredBusy } = require('../utils/passwordHash');
 const { sendCode, verifyCode, phoneFromToken, isDummyToken } = require('../utils/phoneVerification');
-const { afterVerified, createAccount, resolveAge, MIN_AGE, MAX_AGE } = require('../utils/bookingAccounts');
+const { afterVerified, createAccount, resolveAge, noAgeSent, MIN_AGE, MAX_AGE } = require('../utils/bookingAccounts');
 const { recordLeadAttribution } = require('../analytics/analytics.service');
 const { isValidEmail } = require('../utils/emailAddress');
 
@@ -120,7 +120,8 @@ router.post('/create-account', limiter(10), async (req, res) => {
       return res.status(400).json({ success: false, message: 'Please enter a valid email address.' });
     }
     const ageMessage = `Please choose your year of birth (you must be ${MIN_AGE}–${MAX_AGE}).`;
-    if (!resolveAge({ age: req.body?.age, yearOfBirth: req.body?.yearOfBirth })) {
+    const sent = { age: req.body?.age, yearOfBirth: req.body?.yearOfBirth };
+    if (!noAgeSent(sent) && !resolveAge(sent)) {
       return res.status(400).json({ success: false, code: 'AGE_REQUIRED', message: ageMessage });
     }
 

@@ -6,7 +6,7 @@
  *   - a verified number that already has an account signs straight in with a real code;
  *     the testing-phase code opens no existing account (story 10.3: 409
  *     PHONE_NEEDS_REAL_CODE, no session; phoneBypassClosed.test.js has the HTTP cases).
- *   - the About form's age (year of birth) is required, 16–120.
+ *   - the age (year of birth) is optional; when sent it is 16–120.
  */
 
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-secret';
@@ -128,7 +128,7 @@ describe('auto-login for existing numbers', () => {
   });
 });
 
-describe('required age', () => {
+describe('the age', () => {
   const year = new Date().getFullYear();
   it('derives age from year of birth, 16–120', () => {
     expect(resolveAge({ yearOfBirth: year - 30 })).toEqual({ age: 30, birthYear: year - 30 });
@@ -140,12 +140,23 @@ describe('required age', () => {
     expect(resolveAge({ yearOfBirth: '' })).toBeNull();
   });
 
-  it('createAccount refuses a missing age', async () => {
+  it('createAccount refuses an age that was sent and is not one', async () => {
     tables.clients = [];
-    const result = await createAccount({ phone: '+919876543211', name: 'Ravi', email: 'ravi@example.com' });
-    expect(result).toEqual({ invalid: 'age' });
+    for (const sent of [{ yearOfBirth: year - 10 }, { yearOfBirth: '' }, { age: 130 }, { age: 'x' }]) {
+      expect(await createAccount({ phone: '+919876543211', name: 'Ravi', email: 'ravi@example.com', ...sent })).toEqual({ invalid: 'age' });
+    }
     expect(inserts).toHaveLength(0);
   });
+
+  it('createAccount without an age: the account is made, age and year of birth stay empty', async () => {
+    tables.clients = [];
+    tables.users = null;
+    const result = await createAccount({ phone: '+919876543211', name: 'Ravi', email: 'ravi@example.com' });
+    expect(result.created).toBe(true);
+    expect(inserts.find((i) => i.table === 'clients').row).toMatchObject({ first_name: 'Ravi', age: null, year_of_birth: null });
+    const lead = inserts.find((i) => i.table === 'booking_leads');
+    if (lead) expect(lead.row).not.toHaveProperty('age'); // what the lead has stays
+  }, 30_000);
 
   // CreateAccount stores a password through utils/helpers.hashPassword at the production
   // cost 12 (bcryptjs, pure JS): fine idle, but it can pass Jest's 5 s default under a loaded coverage
@@ -195,16 +206,18 @@ describe('routes', () => {
     expect(v.headers['set-cookie'].join(';')).not.toMatch(/koott_session=/);
   });
 
-  it('create-account without an age is 400 AGE_REQUIRED', async () => {
+  it('create-account needs no age; one that is sent is still checked', async () => {
     process.env.PHONE_OTP_ANY_NUMBER = 'true';
     tables.clients = [];
     const v = await post('/verify', { phone: '9876543212', code: '123456' });
-    const c = await post('/create-account', { phoneToken: v.body.data.token, name: 'Ravi', email: 'ravi@example.com' });
-    expect(c.status).toBe(400);
-    expect(c.body.code).toBe('AGE_REQUIRED');
+    const c = await post('/create-account', { phoneToken: v.body.data.token, name: 'Ravi', email: 'ravi@example.com', psychologistId: '0e2e0000-0000-4000-8000-000000000003' });
+    expect(c.status).toBe(200);
+    expect(c.body).toMatchObject({ success: true, data: { created: true, auth: { user: { role: 'client' } } } });
+    expect(c.body.data.auth.token).toBeUndefined();
     const young = await post('/create-account', {
       phoneToken: v.body.data.token, name: 'Ravi', email: 'ravi@example.com', yearOfBirth: new Date().getFullYear() - 10,
     });
     expect(young.status).toBe(400);
-  });
+    expect(young.body.code).toBe('AGE_REQUIRED');
+  }, 30_000);
 });

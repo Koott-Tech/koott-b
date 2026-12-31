@@ -175,6 +175,9 @@ async function afterVerified(phone, { signedInUserId = null, psychologistId = nu
 const MIN_AGE = 16;
 const MAX_AGE = 120;
 
+/** Neither an age nor a year of birth was sent: booking asks for the name and email only (31 Dec 2026). */
+const noAgeSent = ({ age, yearOfBirth } = {}) => age == null && yearOfBirth == null;
+
 /**
  * Age from the About form: a year of birth (preferred) or an age. Returns
  * { age, birthYear } with age in MIN_AGE..MAX_AGE, or null when missing or out of range.
@@ -200,14 +203,14 @@ async function createAccount({
 }) {
   const cleanEmail = String(email).trim().toLowerCase();
   const cleanName = String(name).trim().slice(0, 120);
-  // Age is required (16–120), from a year of birth (migration 0032) or an age.
-  const resolved = resolveAge({ age, yearOfBirth });
+  // Optional; when sent, 16–120, from a year of birth (migration 0032) or an age.
+  const resolved = noAgeSent({ age, yearOfBirth }) ? { age: null, birthYear: null } : resolveAge({ age, yearOfBirth });
   if (!resolved) return { invalid: 'age' };
   const { age: ageNum, birthYear } = resolved;
   const cleanGender = String(gender || '').trim().slice(0, 40) || null;
   const emergencyContact = String(emergency || '').trim().slice(0, 40) || null;
   const leadDetails = {
-    name: cleanName, email: cleanEmail, age: ageNum, emergency_contact: emergencyContact,
+    name: cleanName, email: cleanEmail, age: ageNum ?? undefined, emergency_contact: emergencyContact ?? undefined, // not given: what the lead has stays
     psychologist_id: psychologistId
   };
 
@@ -295,4 +298,4 @@ async function createAccount({
   return { auth: signIn({ ...client, user }, site), created: true };
 }
 
-module.exports = { findClientByPhone, afterVerified, createAccount, saveLead, markLeadBooked, resolveAge, MIN_AGE, MAX_AGE, NEEDS_REAL_CODE };
+module.exports = { findClientByPhone, afterVerified, createAccount, saveLead, markLeadBooked, resolveAge, noAgeSent, MIN_AGE, MAX_AGE, NEEDS_REAL_CODE };
