@@ -19,8 +19,8 @@
 const { matchPhrase } = require('../../utils/concernMatcher');
 const { imagesFor } = require('./mediaImages');
 
-/** The demo's first places, in order (the user's list, 19 Dec). "Irene" twice: see priorityPlan. */
-const DEMO_ORDER = ['Dr. Aswathi Raman', 'Irene', 'Sampath', 'Prijitha', 'Balan', 'Irene', 'Shuhaima', 'Jalita', 'Dr. Sangeetha'];
+/** The demo's first places, in order (the user's list, 19 Dec; again on 31 Dec, with Madhuri back in her place). "Irene" twice: see priorityPlan. */
+const DEMO_ORDER = ['Dr. Aswathi Raman', 'Irene', 'Sampath', 'Prijitha', 'Balan', 'Irene', 'Madhuri', 'Shuhaima', 'Jalita', 'Dr. Sangeetha'];
 
 const MIN_CONCERNS = 5;
 const MAX_CONCERNS = 10;

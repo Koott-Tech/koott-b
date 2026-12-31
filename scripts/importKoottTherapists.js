@@ -81,10 +81,11 @@ async function savePackages(id, t) {
 
 /**
  * What of `want` is not in the row yet. A column that the saved list has nothing for stays as it is: the
- * content load (new-load.js) may have filled it since.
+ * content load (new-load.js) may have filled it since. So do the ways to meet, which the list does not
+ * know: `online` is only for a row without any (seedDemoProfileExtras.js, or staff, say the rest).
  */
 const isNothing = (v) => v === null || v === undefined || v === '' || (Array.isArray(v) && !v.length);
-const newIn = (row, want) => Object.fromEntries(Object.entries(want).filter(([k, v]) => !isNothing(v) && JSON.stringify(row[k]) !== JSON.stringify(v) && !(typeof v === 'number' && row[k] !== null && Number(row[k]) === v)));
+const newIn = (row, want) => Object.fromEntries(Object.entries(want).filter(([k, v]) => !isNothing(v) && !(k === 'session_modes' && !isNothing(row[k])) && JSON.stringify(row[k]) !== JSON.stringify(v) && !(typeof v === 'number' && row[k] !== null && Number(row[k]) === v)));
 
 const rowOf = (t) => ({
   first_name: t.first_name,

@@ -19,8 +19,13 @@
  * Exit code 0: filled, and nobody real is in it. 1: a step failed, or somebody real is. 2: filled, but
  * the API or the site could not be told, as before the first release; then new-load.js tell, later.
  *
- * Not used, on purpose: seedDemoTherapistData.js and seedDemoProfileExtras.js invent registration
- * numbers, answers and reviews for real people, and seedDemoTherapists.js invents people.
+ * The therapists are real people, and since 31 December 2026 their profiles here are filled with demo content
+ * too (the user's decision, which turned the earlier one round): registration numbers, answers, stories and
+ * reviews (demo_reviews, each marked demo) that nobody said. That is for this machine and the beta alone,
+ * which is behind a password and kept out of search engines. Production refuses this command, each script of
+ * it by itself, and gets no image that has them. After the content, so that what koott.in says comes first.
+ *
+ * Not used, on purpose: seedDemoTherapists.js invents people.
  */
 const path = require('path');
 const { spawn } = require('child_process');
@@ -29,17 +34,24 @@ const { productionRefusal } = require('../footer/footerData');
 const { throughPg, whyNot } = require('../../utils/databaseMark');
 
 const ROOT = path.join(__dirname, '..', '..');
+/** Fully booked, so that this can be seen: listed, none of the demo's first places, and without a login. */
+const FULLY_BOOKED = 'athulya-o';
 const NEEDED = Object.freeze(['DATABASE_URL', 'DEMO_USERS_PASSWORD', 'LISTING_WEBHOOK_URL', 'LISTING_WEBHOOK_SECRET']);
 
 /** Every step, in order. `then`: what its output and exit code are taken for. */
 const stepsFor = (target) => [
   { what: 'made-up staff and clients', run: ['scripts/seedDemoUsers.js'] },
   { what: 'the therapists of koott.in', run: ['scripts/importKoottTherapists.js'] }, // before the content, which looks for them
-  { what: 'free times for 45 days', run: ['scripts/seedDemoAvailability.js', '--domain', '@therapists.koott.invalid', '--add'] },
   { what: 'two therapists with a login', run: ['scripts/beta/therapistLogins.js'] },
   { what: 'where the API is told of a change', run: ['scripts/setListingWebhook.js'] },
   { what: 'the content, as a trial', run: ['scripts/wix-backup/new-load.js', 'report', '--target', target], keeps: /write --code (\w+)/ },
   { what: 'the content', run: ['scripts/wix-backup/new-load.js', 'write', '--target', target, '--code'], needs: true, later: 2 },
+  { what: 'the voice intros that were recorded', run: ['scripts/seedLiveVoiceIntros.js'] },
+  { what: 'what the therapists still lack', run: ['scripts/seedDemoGaps.js'] },
+  { what: 'their concerns, education and media, and who comes first', run: ['scripts/seedDemoTherapistData.js'] },
+  { what: 'the rest of their profiles', run: ['scripts/seedDemoProfileExtras.js'] },
+  { what: 'free times for 45 days', run: ['scripts/seedDemoAvailability.js', '--domain', '@therapists.koott.invalid', '--add', '--full', FULLY_BOOKED] },
+  { what: 'the API and the site are told', run: ['scripts/wix-backup/new-load.js', 'tell', '--target', target], later: 2 },
   { what: 'nobody real is in it', run: ['scripts/beta/checkMadeUp.js'] },
 ];
 
@@ -92,7 +104,7 @@ async function run({ argv, env, out, step = start, Client = require('pg').Client
   return later ? 2 : 0;
 }
 
-module.exports = { run, stepsFor, NEEDED };
+module.exports = { run, stepsFor, NEEDED, FULLY_BOOKED };
 
 if (require.main === module) {
   require('dotenv').config({ path: path.join(ROOT, '.env'), quiet: true });

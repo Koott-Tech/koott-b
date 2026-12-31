@@ -16,7 +16,7 @@ const { ROOT, REQUIRED_OK } = require('./support/envTestKit.cjs');
 
 const SCRIPTS = [
   'seed-initial-data', 'seedDemoUsers', 'seedDemoTherapists', 'seedDemoAvailability', 'seedDemoTherapistData',
-  'seedDemoProfileExtras', 'seedLiveVoiceIntros', 'seedFooterConfig', 'insert_events',
+  'seedDemoProfileExtras', 'seedDemoGaps', 'seedLiveVoiceIntros', 'seedFooterConfig', 'insert_events',
   'importKoottTherapists', ['importJobsEvents', '--all'], ['importWixContent', '--all'],
 ].map((s) => [].concat(s));
 /**

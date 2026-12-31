@@ -14,7 +14,7 @@ const pg = ({ said = 'koott environment: staging', real = 0, fails = false } = {
 };
 async function go({ env = ENV, db = {}, codes = {}, argv = [] } = {}) {
   const said = []; const ran = [];
-  const step = async (args) => { ran.push(args); return { code: codes[args[0] + (args[1] === 'write' ? ' write' : '')] || 0, text: args[1] === 'report' ? 'node new-load.js write --code abc123 …' : '' }; };
+  const step = async (args) => { ran.push(args); return { code: codes[args[0] + (['write', 'tell'].includes(args[1]) ? ` ${args[1]}` : '')] || 0, text: args[1] === 'report' ? 'node new-load.js write --code abc123 …' : '' }; };
   const code = await run({ argv, env, out: (l) => said.push(l), step, Client: pg(db) });
   return { code, ran, text: said.join('\n') };
 }
@@ -40,12 +40,26 @@ it('runs every step in order, hands the code of the trial on, and ends with 0', 
   expect(r.code).toBe(0);
   expect(r.ran.map((a) => a[0])).toEqual(stepsFor('staging').map((s) => s.run[0]));
   expect(r.ran.find((a) => a[1] === 'write').slice(-2)).toEqual(['--code', 'abc123']);
-  expect(r.ran.some((a) => /seedDemoTherapist|ProfileExtras|importWix|importJobs|seed-initial/.test(a[0]))).toBe(false);
+  expect(r.ran.some((a) => /seedDemoTherapists|importWix|importJobs|seed-initial/.test(a[0]))).toBe(false);
+});
+it('the demo content comes after the content of koott.in, in the order its scripts need, and the count of real people last', async () => {
+  const at = stepsFor('staging').map((s) => s.run.join(' '));
+  const order = ['new-load.js write', 'seedLiveVoiceIntros', 'seedDemoGaps', 'seedDemoTherapistData', 'seedDemoProfileExtras', 'seedDemoAvailability', 'new-load.js tell', 'checkMadeUp'].map((name) => at.findIndex((run) => run.includes(name)));
+  expect(order).toEqual([...order].sort((a, b) => a - b));
+  expect([order[0] > 0, order.at(-1)]).toEqual([true, at.length - 1]);
+  expect(at.some((run) => /--force/.test(run))).toBe(false); // what staff or the content wrote stays
+});
+it('no script of demo content is in production\'s image', () => {
+  const { IN_IMAGE, FILL_IMAGE } = require('../scripts/image-check/commands');
+  const demo = ['scripts/seedDemoGaps.js', 'scripts/seedDemoTherapistData.js', 'scripts/seedDemoProfileExtras.js', 'scripts/demo-therapist-data/demoReviews.js'];
+  expect(demo.filter((f) => IN_IMAGE.includes(f) || !FILL_IMAGE.includes(f))).toEqual([]);
 });
 it('stops at the step that fails; only "nobody was told" goes on, and ends with 2', async () => {
   const stopped = await go({ codes: { 'scripts/importKoottTherapists.js': 1 } });
   expect([stopped.code, stopped.ran.length]).toEqual([1, 2]);
-  expect(await go({ codes: { 'scripts/wix-backup/new-load.js write': 2 } })).toMatchObject({ code: 2, ran: { length: 8 } });
+  expect(await go({ codes: { 'scripts/wix-backup/new-load.js write': 2 } })).toMatchObject({ code: 2, ran: { length: stepsFor('staging').length } });
+  expect(await go({ codes: { 'scripts/wix-backup/new-load.js tell': 2 } })).toMatchObject({ code: 2, ran: { length: stepsFor('staging').length } });
+  expect((await go({ codes: { 'scripts/seedDemoGaps.js': 2 } })).code).toBe(1);
   expect((await go({ codes: { 'scripts/seedDemoUsers.js': 2 } })).code).toBe(1);
   expect((await go({ codes: { 'scripts/wix-backup/new-load.js write': 2, 'scripts/beta/checkMadeUp.js': 1 } })).code).toBe(1);
 });

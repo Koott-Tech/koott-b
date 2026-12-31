@@ -88,17 +88,18 @@ async function main() {
     const label = intro.slug.padEnd(20);
     if (!row) { process.stdout.write(`  ${label} no therapist with this slug, skipped\n`); continue; }
     const file = fileOf(intro);
-    if (intro.wix && !fs.existsSync(file)) { process.stdout.write(`  ${label} not fetched from Wix yet (scripts/wix-backup/import-files.js fetch)\n`); continue; }
-    const mime = MIME[path.extname(file)];
-    const buf = fs.readFileSync(file);
-    if (!mime || !audioMatches(mime, buf)) throw new Error(`${path.basename(file)} is not ${mime || 'a known audio type'}`);
-    if (buf.length > MAX_AUDIO_BYTES) throw new Error(`${path.basename(file)} is over the bucket's size limit`);
     const objectPath = objectPathOf(intro);
     const url = storage.proxyPath(VOICE_BUCKET, objectPath);
 
     const current = typeof row.voice_intro_url === 'string' ? row.voice_intro_url.trim() : '';
     if (current === url && !force) { process.stdout.write(`  ${label} already set\n`); continue; }
     if (current && voiceIntroAddress(current) !== url && !force) { process.stdout.write(`  ${label} has its own voice intro, left alone\n`); continue; }
+    // On the beta the content load has set it: the recordings are in the store and not beside this script.
+    if (!fs.existsSync(file)) { process.stdout.write(`  ${label} ${intro.wix ? 'not fetched from Wix yet (scripts/wix-backup/import-files.js fetch)' : 'no recording beside this script, skipped'}\n`); continue; }
+    const mime = MIME[path.extname(file)];
+    const buf = fs.readFileSync(file);
+    if (!mime || !audioMatches(mime, buf)) throw new Error(`${path.basename(file)} is not ${mime || 'a known audio type'}`);
+    if (buf.length > MAX_AUDIO_BYTES) throw new Error(`${path.basename(file)} is over the bucket's size limit`);
     if (dryRun) { process.stdout.write(`  ${label} would upload ${objectPath} and set voice_intro_url\n`); continue; }
 
     const put = await storage.put(VOICE_BUCKET, objectPath, buf, {

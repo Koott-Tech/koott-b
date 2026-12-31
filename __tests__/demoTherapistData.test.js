@@ -63,7 +63,7 @@ describe('priorityPlan', () => {
     const plan = D.priorityPlan(rows);
     expect(plan.map((p) => [p.target, p.place, p.id])).toEqual([
       ['Dr. Aswathi Raman', 1, id(1)], ['Irene', 2, id(2)], ['Sampath', 3, id(3)], ['Prijitha', 4, id(7)],
-      ['Balan', 5, id(4)], ['Irene', null, null], ['Shuhaima', 6, id(5)],
+      ['Balan', 5, id(4)], ['Irene', null, null], ['Madhuri', null, null], ['Shuhaima', 6, id(5)],
       ['Jalita', 7, id(8)], ['Dr. Sangeetha', 8, id(6)],
     ]);
   });

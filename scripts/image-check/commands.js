@@ -80,6 +80,7 @@ const MADE = {
  */
 const FILL_IMAGE = [
   ...['fill.js', 'checkMadeUp.js', 'therapistLogins.js'].map((f) => `scripts/beta/${f}`),
+  'scripts/seedDemoGaps.js', 'scripts/seedDemoTherapistData.js', 'scripts/seedDemoProfileExtras.js', ...['derive.js', 'demoReviews.js', 'mediaImages.js', 'profileExtras.js'].map((f) => `scripts/demo-therapist-data/${f}`),
   'scripts/seedDemoUsers.js', 'scripts/seedDemoAvailability.js', 'scripts/importKoottTherapists.js', 'data/koott-therapists.json',
 ];
 const isHere = (f) => fs.existsSync(path.join(__dirname, '..', '..', f));
@@ -98,8 +99,8 @@ const LEFT_OUT = {
   'SQL for the database\'s own window, read only': ['scripts/google-accounts-count.sql'],
   'fills the beta, in an image of its own (FILL_IMAGE)': FILL_IMAGE.filter((f) => f.startsWith('scripts/')),
   'made-up or first rows for a local or demo database': [
-    'scripts/createMarketingUser.js', 'scripts/demo-therapist-data/', 'scripts/footer/exportFooterDefault.js', 'scripts/footer/__tests__/', 'scripts/insert_events.js', 'scripts/seed-initial-data.js',
-    'scripts/seedDemoProfileExtras.js', 'scripts/seedDemoTherapistData.js', 'scripts/seedDemoTherapists.js', 'scripts/seedFooterConfig.js',
+    'scripts/createMarketingUser.js', 'scripts/footer/exportFooterDefault.js', 'scripts/footer/__tests__/', 'scripts/insert_events.js', 'scripts/seed-initial-data.js',
+    'scripts/seedDemoTherapists.js', 'scripts/seedFooterConfig.js',
   ],
   'one-time corrections of the old database, done': [
     'scripts/backfill-package-commissions.js', 'scripts/backfill-package-groups.js', 'scripts/backfill-session-commissions-from-july.js', 'scripts/check-package-types.js',

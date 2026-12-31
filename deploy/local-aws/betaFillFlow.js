@@ -95,13 +95,13 @@ async function main() {
     const refused = async (what, why, more) => {
       const r = await fill(more);
       const other = unlike(empty, await everything());
-      say(r.code === 1 && why.test(r.text) && !/1 of 8/.test(r.text) && !other.length, `1: refused, nothing written: ${what}`, [r.code, r.text, other]);
+      say(r.code === 1 && why.test(r.text) && !/1 of \d+:/.test(r.text) && !other.length, `1: refused, nothing written: ${what}`, [r.code, r.text, other]);
     };
     await mark(null);
     await refused('a database that says nothing', /does not say what it is/);
     await mark('production');
     for (const KOOTT_ENV of ['local', 'staging']) await refused(`one that says production, with KOOTT_ENV=${KOOTT_ENV}`, /says that it is production/, { KOOTT_ENV });
-    for (const s of ['seedDemoUsers', 'importKoottTherapists', 'seedDemoAvailability', 'beta/therapistLogins']) {
+    for (const s of ['seedDemoUsers', 'importKoottTherapists', 'seedDemoAvailability', 'beta/therapistLogins', 'seedLiveVoiceIntros', 'seedDemoGaps', 'seedDemoTherapistData', 'seedDemoProfileExtras']) {
       const r = await node([`scripts/${s}.js`], { KOOTT_ENV: 'local' });
       say(r.code === 1 && /says that it is production/.test(r.text) && !unlike(empty, await everything()).length, `1: ${s}.js by itself refuses it too`, r);
     }
@@ -119,7 +119,7 @@ async function main() {
     const s3 = createS3Client({ region: 'ap-south-1', endpoint: settings.S3_ENDPOINT, credentials: { accessKeyId: 'test', secretAccessKey: 'test' } });
     for (const Bucket of ['koott-private', 'koott-public']) await s3.send('CreateBucket', { Bucket, CreateBucketConfiguration: { LocationConstraint: 'ap-south-1' } });
     const without = await fill();
-    say(without.code === 1 && /STOPPED at step 6/.test(without.text) && /no such file in the store/.test(without.text) && await count('public.blogs') === 0, '2: without the files it stops at the content, and none of the content is in', without.text.slice(-1500));
+    say(without.code === 1 && /STOPPED at step 5/.test(without.text) && /no such file in the store/.test(without.text) && await count('public.blogs') === 0, '2: without the files it stops at the content, and none of the content is in', without.text.slice(-1500));
     const { uploadAll, listed, intros, readList } = require('../../scripts/wix-backup/import-files');
     const up = await uploadAll({ files: [...listed(readList(path.join(DATA, 'wix-files.json')), folder), ...intros(folder)], storage: require('../../utils/storage') });
     say(up.uploaded > 400 && !up.problems.length, `2: ${up.uploaded} files uploaded from the folder`, up);
@@ -133,7 +133,8 @@ async function main() {
     there = true; at = Date.now();
     const second = await fill();
     say(second.code === 0 && !unlike(full, await everything()).length, `3: the second run changed no row of ${Object.keys(full).length} tables (${((Date.now() - at) / 1000).toFixed(0)} s), exit 0`, [second.code, unlike(full, await everything()), second.code ? second.text.slice(-1500) : '']);
-    say(!told.length, '3: nothing changed, so nobody was told', told);
+    say(told.filter((u) => u.startsWith('/api/internal/listing-changed')).length === 1, '3: nothing changed, so the API was told once, by the step that always tells', told);
+    told.length = 0;
     const tell = await node(['scripts/wix-backup/new-load.js', 'tell', '--target', 'local']);
     say(tell.code === 0 && told.some((u) => u.startsWith('/api/internal/listing-changed')) && told.some((u) => u.startsWith('/api/revalidate')), '3: the command that the first run named tells the API and the site', [tell, told]);
 
@@ -145,7 +146,8 @@ async function main() {
       posts: await count('public.blogs'), categories: await count('public.blog_categories'), authors: await count('public.blog_authors'), events: await count('public.event_pages'), jobs: await count('public.careers'),
       pages: await count('public.psychologists where slug is not null and shown_on_site'), bookable: await count('public.psychologists where is_active'), people: await count('public.psychologists'),
     };
-    const want = { posts: size(backup('posts')), categories: size(backup('categories')), authors: size(backup('members')), events: size(backup('events')), jobs: size(backup('jobs')), pages: pages.length, bookable: json('koott-therapists.json').length, people: pages.length };
+    const want = { posts: size(backup('posts')), categories: size(backup('categories')), authors: size(backup('members')), events: size(backup('events')), jobs: size(backup('jobs')), pages: pages.length, bookable: json('koott-therapists.json').length + 1, // and Madhuri, with the prices of her page (seedDemoGaps.js)
+      people: pages.length };
     say(sha(have) === sha(want), `4: the numbers are the saved files': ${JSON.stringify(have)}`, { have, want });
     const { rows: prices } = await c.query('select p.slug, k.package_type as kind, k.price::float8 as price from public.packages k join public.psychologists p on p.id = k.psychologist_id where k.is_active');
     const shown = new Map(pages.map((p) => [p.slug, JSON.stringify(p).replace(/(\d),(?=\d)/g, '$1')]));
@@ -165,6 +167,27 @@ async function main() {
     const gaps = FIELDS.map((name) => `${name} ${people.filter(({ p }) => ['', '[]', '{}'].includes(typeof p[name] === 'string' ? p[name] : JSON.stringify(p[name] ?? '').replace('""', ''))).length}`);
     const TABLES = ['counselling_services', 'assessments', 'better_parenting', 'cms', 'coupons', 'therapist_groups', 'curated_reviews', 'plans'];
     const sizes = []; for (const t of TABLES) sizes.push(`${t} ${await count(`public.${t}`)}`);
+    // The demo content (31 December 2026).
+    const by = new Map(people.map(({ p }) => [p.slug, p]));
+    const places = people.map(({ p }) => p).filter((p) => p.listing_priority).sort((a, b) => a.listing_priority - b.listing_priority).map((p) => p.slug);
+    say(String(places) === 'dr-aswathi-usha-raman,irene-mariam,aswathy-sampath,prijitha,dr-aswathy-balan,madhuri-anil-pawar,shuhaima-katti,jalita-james,dr-sangeetha-o-s-1', `4: ${places.length} first places in the user's order`, places);
+    say(/Irene\s+— no match, skipped/.test(first.text), '4: the second Irene is said to have no match');
+    const WANT = ['languages', 'experience_years', 'qualifications', 'registration_number', 'concerns', 'therapy_kinds', 'card_tags', 'card_intro', 'approaches', 'faq_question_1', 'profile_videos', 'profile_media', 'session_modes', 'demo_reviews', 'individual_session_price', 'pg_college'];
+    const thin = places.flatMap((slug) => WANT.filter((k) => [null, '', '[]', '{}', 'null'].includes(typeof by.get(slug)[k] === 'string' ? by.get(slug)[k] : JSON.stringify(by.get(slug)[k] ?? null))).map((k) => `${slug} ${k}`));
+    say(!thin.length, `4: nothing of ${WANT.length} fields is missing for them`, thin);
+    const recorded = new Set(require('../../scripts/seedLiveVoiceIntros').INTROS.map((i) => i.slug));
+    say(people.every(({ p }) => !p.voice_intro_url || recorded.has(p.slug)), '4: a voice intro only where there is a recording');
+    say(people.every(({ p }) => (p.demo_reviews || []).every((r) => r.by && r.words)) && require('../../utils/demoReviews').demoReviewsOf(by.get(places[0]).demo_reviews).every((r) => r.demo === true), '4: the reviews stand in demo_reviews and are answered as demo');
+    say(people.filter(({ p }) => p.is_active && (p.session_modes || []).includes('offline') && /Kozhikode/.test(p.office_address || '')).length >= 3, '4: at least three meet in person in Calicut');
+    const { getBookableSlots } = require('../../utils/sessionSlots');
+    const [today, until] = [0, 28].map((d) => new Date(Date.now() + 330 * 60000 + d * 864e5).toISOString().slice(0, 10));
+    const { FULLY_BOOKED } = require('../../scripts/beta/fill');
+    say(!(await getBookableSlots(by.get(FULLY_BOOKED).id, today, until)).length && by.get(FULLY_BOOKED).is_active && by.get(FULLY_BOOKED).shown_on_site, `4: ${FULLY_BOOKED} is listed and fully booked`);
+    const part = (t) => (Number(t.slice(0, 2)) < 12 ? 'm' : Number(t.slice(0, 2)) < 17 ? 'a' : 'e');
+    for (const slug of places) {
+      const whole = (await getBookableSlots(by.get(slug).id, today, until)).filter((d) => new Set(d.slots.map((s) => part(s.time))).size === 3).length;
+      if (whole < 4) say(false, `4: ${slug} has days with a morning, an afternoon and an evening`, whole);
+    }
     console.log(`     still empty, of ${have.people} therapists: ${gaps.join(', ')}\n     rows: ${sizes.join(', ')}`);
   } finally {
     await c?.end().catch(() => {});
