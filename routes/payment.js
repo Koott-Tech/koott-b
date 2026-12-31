@@ -11,7 +11,8 @@ const {
 } = require('../controllers/paymentController');
 const { handleRazorpayWebhook } = require('../controllers/razorpayWebhookController');
 const { getBookingStatusByOrderId, verifyPaymentSignature } = require('../controllers/paymentStatusController');
-const { authenticateToken } = require('../middleware/auth');
+const { holdSlotForReview } = require('../controllers/holdSlotController');
+const { authenticateToken, requireClient } = require('../middleware/auth');
 const rateLimit = require('express-rate-limit');
 const { clientIp } = require('../utils/clientIp');
 
@@ -61,6 +62,18 @@ const paymentSuccessLimiter = rateLimit({
 
 // Create payment order (requires authentication)
 router.post('/create-order', authenticateToken, serializeByTherapist, createPaymentOrder);
+
+// Hold a time while the client reads Review: no order, no money (controllers/holdSlotController.js).
+// The general limit counts only what fails, as for create-order; this one counts every request of a client.
+const holdSlotLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 40,
+  message: { success: false, message: 'Too many requests. Please try again later.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `hold:${req.user.id}`
+});
+router.post('/hold-slot', authenticateToken, requireClient, holdSlotLimiter, serializeByTherapist, holdSlotForReview);
 
 // Create cash payment (requires authentication)
 router.post('/cash', authenticateToken, serializeByTherapist, createCashPayment);

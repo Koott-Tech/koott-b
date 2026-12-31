@@ -8,6 +8,8 @@
  * 2. Payment succeeds -> webhook updates lock to PAYMENT_SUCCESS
  * 3. Session created -> lock updated to SESSION_CREATED
  * 4. Expired locks -> automatically released by cleanup job
+ *
+ * Before 1, while the client reads Review: holdForReview(), a hold without an order. holdSlot() ends it.
  */
 
 const { supabaseAdmin } = require('../config/supabase');
@@ -110,6 +112,7 @@ const holdSlot = async ({ psychologistId, clientId, scheduledDate, scheduledTime
     }
 
     await replaceOwnHolds(overlapsIn([...replaced.values()], { date: scheduledDate, time: scheduledTime, minutes }));
+    await dropReviewHold(clientId);
     console.log('✅ Slot held successfully:', { lockId: claim.row.id, expiresAt: claim.row.slot_expires_at });
     return { success: true, data: claim.row };
   } catch (error) {
@@ -120,6 +123,81 @@ const holdSlot = async ({ psychologistId, clientId, scheduledDate, scheduledTime
     };
   }
 };
+
+/**
+ * Hold a time while the client reads Review, before any order (POST /api/payment/hold-slot).
+ *
+ * The same table and the same guard as holdSlot, so everybody else finds the time taken, but the row has
+ * no order_id: no payment belongs to it. It ends by itself after the usual time (releaseExpiredSlots), and
+ * nothing that starts from an order finds it. The client's own unpaid holds do not stand in its way, and
+ * those with an order are left as they are: their payment may still arrive.
+ *
+ * One per client: the newest stays and every other one ends, also when two requests come at once.
+ * Throws when it cannot be read or written.
+ *
+ * @returns {Promise<{ success: boolean, data?: Object, conflict?: boolean, error?: string }>}
+ */
+async function holdForReview({ psychologistId, clientId, scheduledDate, scheduledTime, packageType }) {
+  const minutes = bookedMinutes({ packageType });
+  const claim = await claimTime({
+    psychologistId,
+    date: scheduledDate,
+    time: scheduledTime,
+    minutes,
+    ignore: (b) => b.source === 'checkout_hold' && b.clientId === clientId && UNPAID.includes(b.status),
+    write: {
+      table: 'slot_locks',
+      row: {
+        psychologist_id: psychologistId,
+        client_id: clientId,
+        scheduled_date: scheduledDate,
+        scheduled_time: scheduledTime,
+        order_id: null,
+        status: 'SLOT_HELD',
+        session_minutes: minutes,
+        slot_expires_at: new Date(Date.now() + SLOT_HOLD_DURATION_MINUTES * 60000).toISOString()
+      }
+    }
+  });
+  if (!claim.ok) return { success: false, error: TAKEN, conflict: true };
+
+  try {
+    const { data, error } = await supabaseAdmin
+      .from('slot_locks').select('id, created_at').eq('client_id', clientId).is('order_id', null).in('status', UNPAID);
+    if (error) throw error;
+    const at = (lock) => Date.parse(lock.created_at) || 0;
+    const mine = data.find((lock) => lock.id === claim.row.id);
+    const newer = mine && data.some((lock) => at(lock) > at(mine));
+    await endHolds(newer ? [mine.id] : data.filter((lock) => lock.id !== claim.row.id).map((lock) => lock.id));
+    if (newer) return { success: false, error: TAKEN, conflict: true }; // they chose another time meanwhile
+  } catch (error) {
+    await endHolds([claim.row.id]).catch(() => {}); // never two
+    throw error;
+  }
+  return { success: true, data: claim.row };
+}
+
+async function endHolds(ids) {
+  if (!ids.length) return;
+  const { error } = await supabaseAdmin
+    .from('slot_locks')
+    .update({ status: 'EXPIRED', updated_at: new Date().toISOString() })
+    .in('id', ids)
+    .in('status', UNPAID);
+  if (error) throw error;
+}
+
+/** The client has an order or a booking now: what they held from Review is over. Never throws: it ends by itself too. */
+async function dropReviewHold(clientId) {
+  try {
+    const { data, error } = await supabaseAdmin
+      .from('slot_locks').select('id').eq('client_id', clientId).is('order_id', null).in('status', UNPAID);
+    if (error) throw error;
+    await endHolds((data || []).map((lock) => lock.id));
+  } catch (error) {
+    console.warn('⚠️ Could not end the hold from Review:', error.code || error.message);
+  }
+}
 
 /** The client's earlier unpaid holds on this time are over, and so are their orders' payments. */
 async function replaceOwnHolds(holds) {
@@ -797,6 +875,8 @@ const cleanupAbandonedPendingPayments = async () => {
 
 module.exports = {
   holdSlot,
+  holdForReview,
+  dropReviewHold,
   updateSlotLockStatus,
   getSlotLockByOrderId,
   releaseSlotLock,

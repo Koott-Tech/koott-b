@@ -33,6 +33,7 @@ const userInteractionLogger = require('../utils/userInteractionLogger');
 const { ensureBookableTherapist } = require('../utils/bookableTherapist');
 const { hasExpertise } = require('../utils/expertiseText');
 const { bookingForAnswer } = require('../utils/bookingFor');
+const { dropReviewHold } = require('../services/slotLockService');
 const { insertSessionRow, sessionOfPayment, recordPurchase, purchasedPackage, typeOfPaidSession, startWork } = require('../services/sessionCreationService');
 const { withValidityDays, clientPackageValidity } = require('../utils/packageValidity');
 const planPurchaseService = require('../services/planPurchaseService'); // story 8.2
@@ -3192,7 +3193,8 @@ const bookRemainingSession = async (req, res, _next, tries = 0) => {
       psychologistId,
       date: formatDate(scheduled_date),
       time: formatTime(scheduled_time),
-      packageType: remainingPackageType
+      packageType: remainingPackageType,
+      ignoreClientId: clientId // their own hold from Review
     });
     if (!slotCheck.ok) {
       return res.status(409).json(Object.assign(errorResponse(slotCheck.message), { code: slotCheck.code }));
@@ -3357,10 +3359,11 @@ const bookRemainingSession = async (req, res, _next, tries = 0) => {
       ? await require('../services/sessionCreationService').insertSessionRow(sessionData, {
         paidBy: { amount: planPurchaseService.perSessionPrice(clientPackage) },
         source: 'bookFromPlan',
+        ignoreClientId: clientId,
         place: { group: clientPackage.id, total: deriveSessionCount(clientPackage) },
         work,
       })
-      : await insertSessionRow(sessionData, { source: 'bookRemainingSession', work, ...(purchase ? { place: purchase } : {}) });
+      : await insertSessionRow(sessionData, { source: 'bookRemainingSession', ignoreClientId: clientId, work, ...(purchase ? { place: purchase } : {}) });
 
     if (sessionError) {
       console.error('Session creation failed:', sessionError);
@@ -3389,6 +3392,8 @@ const bookRemainingSession = async (req, res, _next, tries = 0) => {
         errorResponse('Failed to create session')
       );
     }
+
+    await dropReviewHold(clientId);
 
     // The session joins the purchase it was booked from (group id = purchase id). A plan
     // session was written in its group, and so was one without a catalogue package.
@@ -4135,6 +4140,8 @@ const bookSessionWithCredit = async (req, res) => {
         errorResponse('Failed to create session with existing payment. Please contact support.')
       );
     }
+
+    await dropReviewHold(clientId);
 
     if (meetData?._refreshedTokens) {
       try {
