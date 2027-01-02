@@ -110,7 +110,7 @@ const sourceLabel = (s) => String(s || 'manual').replace(/_/g, ' ');
  */
 async function inboxItems(userId, { detail = true, now = Date.now() } = {}) {
   const since = new Date(now - INBOX_DAYS * DAY_MS).toISOString();
-  const [safety, refunds, reschedules, leads, prices] = await Promise.all([
+  const [safety, refunds, reschedules, leads, prices, profiles] = await Promise.all([
     supabaseAdmin.from('safety_alerts')
       .select(detail ? 'id, client_ref, status, created_at' : 'id, created_at')
       .in('status', SAFETY_OPEN).gte('created_at', since)
@@ -130,10 +130,13 @@ async function inboxItems(userId, { detail = true, now = Date.now() } = {}) {
     fetchAll(() => supabaseAdmin.from('price_suggestions')
       .select(detail ? 'id, psychologist_id, suggested_at' : 'id, suggested_at')
       .eq('status', 'open').order('id')).then((data) => ({ data }), (error) => ({ error })),
+    // What therapists want changed in their profile, one item each (0098).
+    fetchAll(() => supabaseAdmin.from('profile_changes').select('id, psychologist_id, suggested_at')
+      .eq('status', 'open').order('id')).then((data) => ({ data }), (error) => ({ error })),
   ]);
   // A source that fails (or a table not created yet) leaves the others standing.
   const rows = (r, what) => {
-    if (r.error && what === 'price suggestions' && isMissingTable(r.error)) return []; // before 0096
+    if (r.error && ['price suggestions', 'profile changes'].includes(what) && isMissingTable(r.error)) return []; // before 0096, 0098
     if (r.error) { console.warn(`[adminShell] inbox: ${what} unavailable:`, r.error.code || r.error.message); return []; }
     return r.data || [];
   };
@@ -148,9 +151,12 @@ async function inboxItems(userId, { detail = true, now = Date.now() } = {}) {
     }
   }
   const priceRows = rows(prices, 'price suggestions');
+  // One item for each therapist: their newest change, so that another one rings again.
+  const profileRows = [...rows(profiles, 'profile changes').sort((a, b) => String(a.suggested_at).localeCompare(String(b.suggested_at)))
+    .reduce((newest, c) => newest.set(c.psychologist_id, c), new Map()).values()];
   let therapistsById = {};
-  if (detail && priceRows.length) {
-    const data = await fetchAllByIds([...new Set(priceRows.map((p) => p.psychologist_id))], (part) => supabaseAdmin.from('psychologists').select('id, first_name, last_name').in('id', part).order('id')).catch(() => []);
+  if (detail && (priceRows.length || profileRows.length)) {
+    const data = await fetchAllByIds([...new Set([...priceRows, ...profileRows].map((p) => p.psychologist_id))], (part) => supabaseAdmin.from('psychologists').select('id, first_name, last_name').in('id', part).order('id')).catch(() => []);
     therapistsById = Object.fromEntries(data.map((t) => [t.id, `${t.first_name || ''} ${t.last_name || ''}`.trim()]));
   }
 
@@ -194,8 +200,15 @@ async function inboxItems(userId, { detail = true, now = Date.now() } = {}) {
       subtitle: 'Suggested by staff. Clients pay the old price until you approve it.',
     }),
   }));
+  const openProfiles = profileRows.map((p) => ({
+    key: `profile:${p.id}`, type: 'profile', createdAt: p.suggested_at, href: '/admin/profile-changes',
+    ...(detail && {
+      title: `Profile change to approve${therapistsById[p.psychologist_id] ? ` · ${therapistsById[p.psychologist_id]}` : ''}`,
+      subtitle: 'Sent by the therapist. Clients see the old profile until it is approved.',
+    }),
+  }));
   const newestFirst = (a, b) => String(b.createdAt).localeCompare(String(a.createdAt));
-  return [...items.sort(newestFirst).slice(0, INBOX_MAX), ...openPrices].sort(newestFirst);
+  return [...items.sort(newestFirst).slice(0, INBOX_MAX), ...openPrices, ...openProfiles].sort(newestFirst);
 }
 
 /** The keys out of `keys` this person has already seen. Before migration 0038: none. */
@@ -258,7 +271,7 @@ async function getInbox(req, res) {
   }
 }
 
-const KEY_RE = /^(safety|refund|reschedule|lead|price):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const KEY_RE = /^(safety|refund|reschedule|lead|price|profile):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_KEYS = 200;
 
 /** POST /admin/inbox/seen  { keys: [...] } or { all: true } */

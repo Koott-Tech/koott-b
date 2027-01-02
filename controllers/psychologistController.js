@@ -197,52 +197,6 @@ const getProfile = async (req, res) => {
   }
 };
 
-// Update psychologist profile
-const updateProfile = async (req, res) => {
-  try {
-    const psychologistId = req.user.id;
-    
-    // HIGH-RISK FIX: Mass assignment protection - explicit allowlist
-    const allowedFields = [
-      'first_name', 'last_name', 'phone', 'ug_college', 'pg_college', 'mphil_college', 'phd_college',
-      'area_of_expertise', 'description', 'card_intro', 'experience_years', 'profile_picture_url',
-      'personality_traits', 'display_order', 'faq_question_1', 'faq_answer_1',
-      'faq_question_2', 'faq_answer_2', 'faq_question_3', 'faq_answer_3'
-    ];
-    const updateData = {};
-    allowedFields.forEach(field => {
-      if (req.body[field] !== undefined) {
-        updateData[field] = req.body[field];
-      }
-    });
-    updateData.updated_at = new Date().toISOString();
-
-    const { data: psychologist, error } = await supabaseAdmin
-      .from('psychologists')
-      .update(updateData)
-      .eq('id', psychologistId)
-      .select('*')
-      .single();
-
-    if (error) {
-      console.error('Update psychologist profile error:', error.code || error.message);
-      return res.status(500).json(
-        errorResponse('Failed to update psychologist profile')
-      );
-    }
-
-    res.json(
-      successResponse(psychologist, 'Profile updated successfully')
-    );
-
-  } catch (error) {
-    console.error('Update psychologist profile error:', error);
-    res.status(500).json(
-      errorResponse('Internal server error while updating profile')
-    );
-  }
-};
-
 // Get psychologist sessions
 const getSessions = async (req, res) => {
   try {
@@ -1825,7 +1779,6 @@ const resetPrivateNotePassword = async (req, res) => {
 module.exports = {
   getSessionCompletionPrefill,
   getProfile,
-  updateProfile,
   getSessions,
   updateSession,
   completeSession,

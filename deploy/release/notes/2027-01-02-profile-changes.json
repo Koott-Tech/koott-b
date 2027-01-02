@@ -1,0 +1,15 @@
+{
+  "story": "Therapists change their own public profile, HR or Admin approves it",
+  "why": "A therapist's login could change the public name, photo and bio at once, without anybody looking. Now only videos and articles are live at once; the photo, the card and the rest of the public profile wait until HR or Admin approves them (new table profile_changes). Prices, email, phone, clinic, ways to meet and the Google texts stay with the staff.",
+  "migrations": ["0098_profile_changes"],
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "site": {
+    "needs": "7faeaf6e",
+    "order": "together"
+  },
+  "after": [
+    "0098 goes first: without it a therapist cannot save anything on My profile, and the list of changes does not load.",
+    "After going back, changes that wait stay in the table unseen, and a therapist's login can change name, photo and bio directly again."
+  ]
+}

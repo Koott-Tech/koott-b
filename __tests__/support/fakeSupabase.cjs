@@ -49,6 +49,7 @@ const UNIQUE = {
 
 const sorted = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : Array.isArray(v) ? v.map(sorted) : v);
 const sameJson = (a, b) => JSON.stringify(sorted(a)) === JSON.stringify(sorted(b)); // as jsonb compares
+const profileValue = (v) => (v === undefined || v === '' || (Array.isArray(v) && !v.length) ? null : v);
 const clone = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
 const table = (name) => (tables[name] = tables[name] || []);
 
@@ -448,6 +449,35 @@ const RPC = {
     const t = table('psychologists').find((x) => x.id === s.psychologist_id);
     return { id: s.id, outdated: !sameJson(RPC.price_now(t, s.kind, s.package_id, s.plan), s.old_value), switches_off: RPC.plans_it_switches_off(t, s.kind, s.plan), also_changes: s.kind === 'therapist_price' ? RPC.plans_that_follow(t, s.new_value.price) : [] };
   }),
+  // 0098_profile_changes.sql
+  save_own_profile: ({ p_therapist, p_live, p_wanted }) => {
+    const t = table('psychologists').find((x) => x.id === p_therapist);
+    if (!t) return { saved: false, reason: 'therapist_gone' };
+    const at = new Date().toISOString();
+    Object.assign(t, clone(p_live));
+    const open = (field) => table('profile_changes').find((c) => c.psychologist_id === t.id && c.status === 'open' && (!field || c.field === field));
+    for (const [field, value] of Object.entries(p_wanted)) {
+      const stored = profileValue(t[field]);
+      const was = open(field);
+      if (was && sameJson(profileValue(was.new_value), profileValue(value)) && sameJson(profileValue(was.old_value), stored)) continue;
+      const same = sameJson(stored, profileValue(value));
+      if (was) Object.assign(was, { status: same ? 'withdrawn' : 'replaced', decided_at: at });
+      if (!same) table('profile_changes').push({ id: crypto.randomUUID(), psychologist_id: t.id, field, old_value: clone(t[field] ?? null), new_value: clone(value), status: 'open', suggested_at: at, decided_by: null, decided_at: null, note: null });
+    }
+    return { saved: true, waiting: table('profile_changes').filter((c) => c.psychologist_id === t.id && c.status === 'open').length };
+  },
+  decide_profile_changes: ({ p_ids, p_approve, p_by, p_note }) => {
+    const ids = [...new Set(p_ids)];
+    const rows = table('profile_changes').filter((c) => ids.includes(c.id) && c.status === 'open');
+    if (rows.length !== ids.length) return { done: false, reason: 'decided' };
+    const of = (c) => table('psychologists').find((t) => t.id === c.psychologist_id);
+    if (p_approve && rows.some((c) => !sameJson(profileValue(of(c)[c.field]), profileValue(c.old_value)))) return { done: false, reason: 'changed' };
+    rows.forEach((c) => {
+      if (p_approve) Object.assign(of(c), { [c.field]: clone(c.new_value) }, c.field === 'cover_image_url' && { profile_picture_url: c.new_value });
+      Object.assign(c, { status: p_approve ? 'approved' : 'refused', decided_by: p_by, decided_at: new Date().toISOString(), note: p_approve ? null : p_note });
+    });
+    return { done: true };
+  },
   // 0082_rates_and_missing_columns.sql
   save_therapist_rates: (a) => {
     const mine = table('doctor_commissions').filter((r) => r.psychologist_id === a.p_therapist);

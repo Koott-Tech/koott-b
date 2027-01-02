@@ -37,7 +37,7 @@ const validateUserLogin = [
 ];
 
 // Client profile validation
-// Partial update, like validatePsychologistProfile below: only the fields that are
+// Partial update, only the fields that are
 // actually sent are checked. The account screen saves one setting at a time — a time
 // zone, a language, a reminder switch — and required first_name/phone_number made every
 // one of those saves fail with "First name must be between 1 and 50 characters".
@@ -66,102 +66,6 @@ const validateClientProfile = [
     .withMessage('That time zone is not one we recognise'),
   // Child fields removed — not part of Koott therapy platform.
   // Any child_name/child_age in the request body is silently ignored downstream.
-  handleValidationErrors
-];
-
-// Psychologist profile validation
-// Normalize area_of_expertise: frontend may send comma-separated string; we accept string or array
-const normalizeAreaOfExpertise = (value) => {
-  if (Array.isArray(value)) return value;
-  if (typeof value === 'string') {
-    const arr = value.split(',').map(s => s.trim()).filter(Boolean);
-    return arr;
-  }
-  return [];
-};
-
-// Partial update: validate only fields that are present (PUT can send only changed fields)
-const validatePsychologistProfile = [
-  body('first_name')
-    .optional()
-    .trim()
-    .isLength({ min: 2, max: 50 })
-    .withMessage('First name must be between 2 and 50 characters'),
-  body('last_name')
-    .optional()
-    .trim()
-    .isLength({ min: 2, max: 50 })
-    .withMessage('Last name must be between 2 and 50 characters'),
-  body('phone')
-    .optional()
-    .trim()
-    .notEmpty()
-    .withMessage('Phone is required when provided'),
-  body('ug_college')
-    .optional()
-    .trim()
-    .notEmpty()
-    .withMessage('Undergraduate college is required when provided'),
-  body('pg_college')
-    .optional()
-    .trim()
-    .notEmpty()
-    .withMessage('Postgraduate college is required when provided'),
-  body('mphil_college')
-    .optional()
-    .trim(),
-  body('phd_college')
-    .optional()
-    .trim(),
-  body('designation')
-    .optional()
-    .isIn(['fulltime', 'parttime'])
-    .withMessage('Designation must be either fulltime or parttime'),
-  body('area_of_expertise')
-    .optional()
-    .custom((value) => {
-      const arr = normalizeAreaOfExpertise(value);
-      if (arr.length === 0) throw new Error('At least one area of expertise is required when provided');
-      return true;
-    })
-    .customSanitizer((value) => (value === undefined || value === null ? undefined : normalizeAreaOfExpertise(value))),
-  body('area_of_expertise.*')
-    .optional()
-    .trim()
-    .isLength({ min: 2, max: 100 })
-    .withMessage('Each expertise area must be between 2 and 100 characters'),
-  body('description')
-    .optional({ checkFalsy: true })
-    .trim()
-    .isLength({ min: 0, max: 1000 })
-    .withMessage('Description (about) must be at most 1000 characters'),
-  body('experience_years')
-    .optional(),
-  body('cover_image_url')
-    .optional()
-    .trim(),
-  body('personality_traits')
-    .optional(),
-  body('display_order')
-    .optional(),
-  body('faq_question_1')
-    .optional()
-    .trim(),
-  body('faq_answer_1')
-    .optional()
-    .trim(),
-  body('faq_question_2')
-    .optional()
-    .trim(),
-  body('faq_answer_2')
-    .optional()
-    .trim(),
-  body('faq_question_3')
-    .optional()
-    .trim(),
-  body('faq_answer_3')
-    .optional()
-    .trim(),
   handleValidationErrors
 ];
 
@@ -266,7 +170,6 @@ module.exports = {
   validateClientRegistration,
   validateUserLogin,
   validateClientProfile,
-  validatePsychologistProfile,
   validatePackage,
   validateSessionBooking,
   validateSessionUpdate,

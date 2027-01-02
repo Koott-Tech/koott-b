@@ -169,4 +169,4 @@ const upsertTag = async (req, res) => {
   }
 };
 
-module.exports = { publicTags, adminTags, upsertTag, checkConditions, PUBLIC_KINDS, ALL_KINDS, EXPERTISE };
+module.exports = { publicTags, adminTags, upsertTag, checkConditions, readTags, PUBLIC_KINDS, ALL_KINDS, EXPERTISE };

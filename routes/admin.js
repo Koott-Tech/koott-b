@@ -189,40 +189,7 @@ router.post('/upload/document', require('../utils/staffRoles').allowRoles('marke
 // first bytes must be that audio); stored under a generated name in the public `therapist-voice`
 // bucket (created public on first use, through utils/storage) and answered with its address on the site,
 // which the staff form saves as voice_intro_url. Any other type or a bigger file: 400, nothing stored.
-const voiceIntro = require('../utils/voiceIntro');
-const uploadAudio = multer({ storage: memoryStorage, limits: { fileSize: voiceIntro.MAX_AUDIO_BYTES, files: 1 } });
-const AUDIO_ONLY = 'Upload an MP3, M4A, AAC, OGG or WebM audio file.';
-router.post('/upload/audio', require('../utils/staffRoles').allowRoles('hr'),
-  (req, res, next) => uploadAudio.single('file')(req, res, (err) => {
-    if (!err) return next();
-    if (err.code === 'LIMIT_FILE_SIZE') return fail(res, 400, 'Audio files can be up to 10 MB.', 'FILE_TOO_LARGE');
-    return fail(res, 400, AUDIO_ONLY, 'UNSUPPORTED_FILE_TYPE');
-  }),
-  async (req, res) => {
-    try {
-      if (!req.file) return fail(res, 400, 'No file uploaded', 'NO_FILE');
-      const mimetype = String(req.file.mimetype || '').toLowerCase();
-      const ext = voiceIntro.AUDIO_TYPES[mimetype];
-      if (!ext || !voiceIntro.audioMatches(mimetype, req.file.buffer)) return fail(res, 400, AUDIO_ONLY, 'UNSUPPORTED_FILE_TYPE');
-
-      const bucket = voiceIntro.VOICE_BUCKET;
-      const objectPath = `${require('crypto').randomUUID()}${ext}`; // never the client's file name
-      const { error: uploadError, bucketCreateFailed } = await storage.put(bucket, objectPath, req.file.buffer, {
-        contentType: mimetype,
-        upsert: false,
-        cacheControl: '31536000', // a generated name is never reused
-        create: { public: true, allowedMimeTypes: Object.keys(voiceIntro.AUDIO_TYPES), fileSizeLimit: voiceIntro.MAX_AUDIO_BYTES },
-      });
-      if (bucketCreateFailed || uploadError) {
-        logger.error({ event: 'upload.audio-failed', bucket, err: uploadError || undefined }, 'Voice intro upload failed');
-        return fail(res, 500, 'The audio could not be uploaded. Please try again.');
-      }
-      return res.json({ success: true, url: storage.proxyPath(bucket, objectPath), bucket, path: objectPath });
-    } catch (error) {
-      logger.error({ event: 'upload.audio-failed', err: error }, 'Voice intro upload failed');
-      return fail(res, 500, 'The audio could not be uploaded. Please try again.');
-    }
-  });
+router.post('/upload/audio', require('../utils/staffRoles').allowRoles('hr'), ...require('../utils/profileUploads').audio);
 
 // The curated reviews on the public site (story 3.13, requirement 6; H3): admins and marketing
 // only, initials only, every write audited (REVIEW_*) and clearing koott-f's `pages` tag once it
@@ -373,6 +340,11 @@ const priceSuggestions = require('../controllers/priceSuggestionsController');
 router.get('/price-suggestions', priceSuggestions.list);
 router.post('/price-suggestions/:id/approve', requireAdmin, priceSuggestions.approve);
 router.post('/price-suggestions/:id/refuse', requireAdmin, priceSuggestions.refuse);
+
+// Therapists change their own public profile, HR or Admin approves it: utils/profileChanges.js
+const profileChanges = require('../controllers/profileChangesController');
+router.get('/profile-changes', profileChanges.list);
+router.post('/profile-changes/decide', clearsTherapists, profileChanges.decide);
 
 // Therapist groups (A, B, C …) — internal, for admin / finance reporting only
 const therapistGroupsController = require('../controllers/therapistGroupsController');

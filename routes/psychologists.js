@@ -5,7 +5,6 @@ const therapistBlocksController = require('../controllers/therapistBlocksControl
 const sessionController = require('../controllers/sessionController');
 const { authenticateToken, requirePsychologist } = require('../middleware/auth');
 const { 
-  validatePsychologistProfile,
   validateAvailability,
   validateAvailabilityChange
 } = require('../utils/validation');
@@ -81,9 +80,14 @@ router.post('/upload/file', upload.single('file'), async (req, res) => {
 });
 
 
-// Profile management
+// Profile management. Videos and articles go live at once, the rest waits for HR or Admin (utils/profileChanges.js).
+const profileChanges = require('../controllers/profileChangesController');
+const profileUploads = require('../utils/profileUploads');
 router.get('/profile', psychologistController.getProfile);
-router.put('/profile', validatePsychologistProfile, psychologistController.updateProfile);
+router.get('/profile/own', profileChanges.getOwn);
+router.put('/profile', require('../utils/revalidate').revalidateAfter(['therapists']), profileChanges.saveOwn);
+router.post('/profile/image', ...profileUploads.image);
+router.post('/profile/audio', ...profileUploads.audio);
 
 // Session management
 router.get('/sessions', psychologistController.getSessions);
