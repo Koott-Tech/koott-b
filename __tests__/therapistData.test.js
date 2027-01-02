@@ -370,6 +370,64 @@ describe('PUT /api/admin/psychologists/:id — voice_intro_url and concern_lines
   });
 });
 
+describe('PUT /api/admin/psychologists/:id — the photo, the media and the rest of the profile', () => {
+  const stored = (pid = T.empty) => fake.rows('psychologists').find((p) => p.id === pid);
+  const save = (body, who = 'hr', pid = T.empty) => call('put', `/api/admin/psychologists/${pid}`, who).send(body);
+
+  test.each(['hr', 'admin'])('%s changes all of it; the photo is stored for the dashboards too', async (who) => {
+    const body = {
+      cover_image_url: '/api/images/profile-pictures/new.jpg',
+      intro_video_url: 'https://youtu.be/abc', intro_video_thumb: '/api/images/profile-pictures/still.jpg',
+      profile_videos: 'Hello | /api/images/profile-pictures/a.jpg | https://youtu.be/x',
+      profile_media: 'article | Sleep | 5 min read | https://koott.in/post/sleep | ',
+      approaches: 'CBT | Thoughts and habits', registration_number: 'A123',
+      languages: ['Malayalam', 'Tamil'], therapy_methods: ['cbt'], concerns: ['grief-and-loss', 'anxiety-disorders'],
+      therapy_kinds: ['couple'], card_tags: ['Couples Therapist'], session_modes: ['offline', 'audio', 'online'],
+      pg_college: 'MSc Psychology – Calicut University', faq_question_1: 'How long?', faq_answer_1: '50 minutes.',
+    };
+    expect((await save(body, who)).status).toBe(200);
+    expect(stored()).toMatchObject({
+      ...body, profile_media: 'article | Sleep | 5 min read | https://koott.in/post/sleep |',
+      session_modes: ['online', 'audio', 'offline'], profile_picture_url: body.cover_image_url,
+    });
+  });
+
+  test('a file store\'s address becomes the one on the site; an emptied photo is removed in both places', async () => {
+    await save({ cover_image_url: 'https://any-old-project.supabase.co/storage/v1/object/public/profile-pictures/p.jpg' });
+    expect(stored()).toMatchObject({ cover_image_url: '/api/images/profile-pictures/p.jpg', profile_picture_url: '/api/images/profile-pictures/p.jpg' });
+    await save({ cover_image_url: '' });
+    expect(stored()).toMatchObject({ cover_image_url: null, profile_picture_url: null });
+  });
+
+  test.each([
+    ['a script as the photo', { cover_image_url: 'javascript:alert(1)' }, 'cover_image_url'],
+    ['another site without https', { intro_video_url: 'http://x.invalid/v' }, 'intro_video_url'],
+    ['a path that leaves the site', { intro_video_thumb: '//evil.invalid/x.jpg' }, 'intro_video_thumb'],
+    ['a script in a list of videos', { profile_videos: 'Hi | | javascript:alert(1)' }, 'profile_videos'],
+    ['a script in the media', { profile_media: 'article | Hi | | javascript:alert(1)' }, 'profile_media'],
+    ['four card tags', { card_tags: ['a', 'b', 'c', 'd'] }, 'card_tags'],
+    ['an unknown kind of therapy', { therapy_kinds: ['group'] }, 'therapy_kinds'],
+    ['languages that are no list', { languages: 'Malayalam' }, 'languages'],
+  ])('refuses %s with 400 and changes nothing', async (_label, body, field) => {
+    const before = stored(T.full);
+    const res = await save({ card_intro: 'changed', ...body }, 'hr', T.full);
+    expect(res.status).toBe(400);
+    expect(res.body).toMatchObject({ code: 'INVALID_THERAPIST_FIELD', field });
+    expect(stored(T.full)).toEqual(before);
+  });
+
+  test.each(['operations', 'marketing', 'finance', 'staff', 'therapist', 'client'])('%s may not save a profile', async (who) => {
+    const res = await save({ cover_image_url: '/api/images/profile-pictures/new.jpg' }, who);
+    expect(res.status).toBe(403);
+  });
+
+  test('HR can\'t change the price: the stored one stays', async () => {
+    const before = stored(T.full).individual_session_price;
+    await save({ price: 1, registration_number: 'A9' }, 'hr', T.full);
+    expect(stored(T.full).individual_session_price).toBe(before);
+  });
+});
+
 // ── requirement 2: the audio upload ───────────────────────────────────────────────────────
 const AUDIO = {
   'audio/mpeg': [Buffer.concat([Buffer.from('ID3'), Buffer.alloc(64, 1)]), '.mp3'],

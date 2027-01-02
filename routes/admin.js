@@ -292,8 +292,10 @@ router.get('/recent-bookings', adminController.getRecentBookings);
 // Moved to eventRegistrationsAdmin.js (Marketing and Operations use it too)
 
 // Psychologist management (GET moved above requireAdmin)
-router.post('/psychologists', adminController.createPsychologist);
-router.put('/psychologists/:psychologistId', adminController.updatePsychologist);
+// A save shows on the public pages at once (koott-f's `therapists` tag, utils/revalidate).
+const clearsTherapists = require('../utils/revalidate').revalidateAfter(['therapists']);
+router.post('/psychologists', clearsTherapists, adminController.createPsychologist);
+router.put('/psychologists/:psychologistId', clearsTherapists, adminController.updatePsychologist);
 router.post('/psychologists/:psychologistId/new-password', requireAdmin, staffPasswordController.giveTherapistPassword);
 router.delete('/psychologists/:psychologistId', adminController.deletePsychologist);
 router.get('/psychologists/:psychologistId/booking-details', adminController.getPsychologistBookingDetails);

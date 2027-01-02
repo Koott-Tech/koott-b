@@ -8,6 +8,7 @@ const { parseValidityDays } = require('../utils/packageValidity');
 const { isHttpsUrl } = require('../utils/helpers');
 const { voiceIntroUrlInput, concernLinesInput } = require('../utils/voiceIntro');
 const { qualificationsInput } = require('../utils/qualifications');
+const { checkProfile } = require('../utils/therapistProfileInput');
 const { 
   successResponse, 
   errorResponse,
@@ -1805,7 +1806,7 @@ const getRecentBookings = async (req, res) => {
 };
 
 /** How a therapist sees clients (tag_options kind 'mode'). Online is the default. */
-const SESSION_MODES = ['online', 'offline'];
+const SESSION_MODES = ['online', 'audio', 'chat', 'offline'];
 const cleanSessionModes = (input) => {
   const given = Array.isArray(input) ? input : [];
   const modes = SESSION_MODES.filter((m) => given.includes(m));
@@ -2041,7 +2042,6 @@ const createPsychologist = async (req, res) => {
       availability,
       packages, // New field for dynamic packages
       price, // Individual session price
-      cover_image_url, // Doctor's profile image
       personality_traits, // NEW: array of strings like ['Happy','Energetic']
       display_order, // Display order for sorting
       faq_question_1,
@@ -2068,6 +2068,8 @@ const createPsychologist = async (req, res) => {
     }
     const { priceBelowZero, refusePrice } = require('../utils/priceBelowZero');
     if (priceBelowZero(req.body)) return refusePrice(res);
+    const profile = checkProfile(req.body);
+    if (profile.error) return fail(res, 400, profile.error, { code: 'INVALID_THERAPIST_FIELD', field: profile.field });
     const therapistPlans = require('../utils/therapistPlans');
     const ownPrice = therapistPlans.priceInput(price);
     if (ownPrice.refused) return fail(res, 400, ownPrice.refused.message, ownPrice.refused.code);
@@ -2135,15 +2137,15 @@ const createPsychologist = async (req, res) => {
       card_intro: card_intro?.trim() || null,
       designation: designation?.trim() || null,
       experience_years: experience_years || 0,
-      cover_image_url: cover_image_url || null,
+      cover_image_url: profile.values.cover_image_url || null,
       session_modes: cleanSessionModes(session_modes),
     };
     // child_specialist_pricing exists on the table — include it only when provided.
     if (child_specialist_pricing != null) {
       psychInsert.child_specialist_pricing = child_specialist_pricing;
     }
-    for (const key of ['registration_number', 'intro_video_url', 'intro_video_thumb', 'approaches', 'profile_videos', 'profile_media']) {
-      if (typeof req.body[key] === 'string' && req.body[key].trim()) psychInsert[key] = req.body[key].trim();
+    for (const key of ['registration_number', 'intro_video_url', 'intro_video_thumb', 'approaches', 'profile_videos', 'profile_media', 'profile_picture_url']) {
+      if (profile.values[key]) psychInsert[key] = profile.values[key];
     }
     // The same as their plan for a single session, below: a later change of the one then finds the other.
     if (individualSessionPrice > 0) psychInsert.individual_session_price = individualSessionPrice;
@@ -2401,6 +2403,18 @@ const updatePsychologist = async (req, res) => {
     // The voice intro and the concern lines (story 3.13, requirement 2; migration 0048): an
     // https:// link (or the upload's own Supabase link) or empty → null, and text or empty → null.
     // A database without 0048 has neither column: an empty value is then left out, not written.
+    // The photo, the media, the texts and the lists of the public profile (utils/therapistProfileInput).
+    const profile = checkProfile(psychologistUpdateData);
+    if (profile.error) return fail(res, 400, profile.error, { code: 'INVALID_THERAPIST_FIELD', field: profile.field });
+    for (const [field, value] of Object.entries(profile.values)) {
+      // Empty, and a database without the column: left out, not written.
+      if ((value === null || (Array.isArray(value) && !value.length)) && !(field in psychologist)) delete psychologistUpdateData[field];
+      else psychologistUpdateData[field] = value;
+    }
+    // The form sends one text; where the column is still a list (before 0067) it is stored as one.
+    if (typeof psychologistUpdateData.area_of_expertise === 'string' && Array.isArray(psychologist.area_of_expertise)) {
+      psychologistUpdateData.area_of_expertise = psychologistUpdateData.area_of_expertise.split(',').map((v) => v.trim()).filter(Boolean);
+    }
     // Qualifications (0054; 18 Dec design update D0.1, F2): { roles: [], degrees: [] } or null,
     // checked and spelled canonically by utils/qualifications.
     for (const [field, check] of [['voice_intro_url', voiceIntroUrlInput], ['concern_lines', concernLinesInput], ['qualifications', qualificationsInput]]) {
