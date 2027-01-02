@@ -430,7 +430,7 @@ const NOT_CLIENT = {
   sign_in_limits: 'key tries until',
   staff_documents: 'id person_type person_id kind title file_path file_name expires_on uploaded_by created_at updated_at',
   staff_profiles: 'id person_type person_id job_title start_date salary_monthly phone notes offboarded_at offboarded_by created_by created_at updated_at',
-  tag_options: 'id kind value label sort_order is_active created_at conditions',
+  tag_options: 'id kind value label sort_order is_active created_at conditions keywords',
   tds_deposits: 'id period_month deposit_date amount section challan_no notes created_by created_at updated_at',
   team_members: 'id team_id person_type person_id created_at',
   teams: 'id name description lead_person_type lead_person_id created_at updated_at',

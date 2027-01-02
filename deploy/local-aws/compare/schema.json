@@ -11203,6 +11203,134 @@
    "triggers": null,
    "rls": true
   },
+  "profile_changes": {
+   "kind": "r",
+   "columns": [
+    {
+     "name": "id",
+     "type": "uuid",
+     "notNull": true,
+     "default": "gen_random_uuid()",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "psychologist_id",
+     "type": "uuid",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "field",
+     "type": "text",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "old_value",
+     "type": "jsonb",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "new_value",
+     "type": "jsonb",
+     "notNull": true,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "status",
+     "type": "text",
+     "notNull": true,
+     "default": "'open'::text",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "suggested_at",
+     "type": "timestamp with time zone",
+     "notNull": true,
+     "default": "now()",
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "decided_by",
+     "type": "uuid",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "decided_at",
+     "type": "timestamp with time zone",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    },
+    {
+     "name": "note",
+     "type": "text",
+     "notNull": false,
+     "default": null,
+     "generated": null,
+     "identity": null,
+     "collation": null
+    }
+   ],
+   "constraints": [
+    {
+     "name": "profile_changes_check",
+     "type": "c",
+     "def": "CHECK (((status = 'open'::text) = (decided_at IS NULL)))"
+    },
+    {
+     "name": "profile_changes_field_check",
+     "type": "c",
+     "def": "CHECK ((field = ANY (ARRAY['first_name'::text, 'last_name'::text, 'designation'::text, 'experience_years'::text, 'cover_image_url'::text, 'voice_intro_url'::text, 'intro_video_url'::text, 'intro_video_thumb'::text, 'card_intro'::text, 'description'::text, 'languages'::text, 'concerns'::text, 'card_tags'::text, 'therapy_kinds'::text, 'therapy_methods'::text, 'approaches'::text, 'registration_number'::text, 'ug_college'::text, 'pg_college'::text, 'mphil_college'::text, 'phd_college'::text, 'faq_question_1'::text, 'faq_answer_1'::text, 'faq_question_2'::text, 'faq_answer_2'::text, 'faq_question_3'::text, 'faq_answer_3'::text])))"
+    },
+    {
+     "name": "profile_changes_pkey",
+     "type": "p",
+     "def": "PRIMARY KEY (id)"
+    },
+    {
+     "name": "profile_changes_psychologist_id_fkey",
+     "type": "f",
+     "def": "FOREIGN KEY (psychologist_id) REFERENCES psychologists(id) ON DELETE CASCADE"
+    },
+    {
+     "name": "profile_changes_status_check",
+     "type": "c",
+     "def": "CHECK ((status = ANY (ARRAY['open'::text, 'approved'::text, 'refused'::text, 'replaced'::text, 'withdrawn'::text])))"
+    }
+   ],
+   "unique": [
+    "CREATE UNIQUE INDEX profile_changes_open_idx ON public.profile_changes USING btree (psychologist_id, field) WHERE (status = 'open'::text)",
+    "CREATE UNIQUE INDEX profile_changes_pkey ON public.profile_changes USING btree (id)"
+   ],
+   "triggers": null,
+   "rls": true
+  },
   "psychologist_date_blocks": {
    "kind": "r",
    "columns": [
@@ -14794,6 +14922,15 @@
      "generated": null,
      "identity": null,
      "collation": null
+    },
+    {
+     "name": "keywords",
+     "type": "text[]",
+     "notNull": true,
+     "default": "'{}'::text[]",
+     "generated": null,
+     "identity": null,
+     "collation": null
     }
    ],
    "constraints": [
@@ -17056,6 +17193,17 @@
    "volatile": "v"
   },
   {
+   "name": "decide_profile_changes",
+   "args": "p_ids uuid[], p_approve boolean, p_by uuid, p_note text",
+   "returns": "jsonb",
+   "definer": false,
+   "config": [
+    "search_path=public",
+    "lock_timeout=5s"
+   ],
+   "volatile": "v"
+  },
+  {
    "name": "email_holder",
    "args": "p_email text, p_but uuid[] DEFAULT '{}'::uuid[], p_same_therapist boolean DEFAULT true",
    "returns": "text",
@@ -17494,6 +17642,16 @@
    "volatile": "s"
   },
   {
+   "name": "profile_value",
+   "args": "p jsonb",
+   "returns": "jsonb",
+   "definer": false,
+   "config": [
+    "search_path=public"
+   ],
+   "volatile": "i"
+  },
+  {
    "name": "purchase_refunded",
    "args": "p_group uuid",
    "returns": "boolean",
@@ -17526,6 +17684,17 @@
   {
    "name": "save_and_remove_plans",
    "args": "p_therapist uuid, p_price jsonb, p_plans jsonb, p_remove uuid[]",
+   "returns": "jsonb",
+   "definer": false,
+   "config": [
+    "search_path=public",
+    "lock_timeout=5s"
+   ],
+   "volatile": "v"
+  },
+  {
+   "name": "save_own_profile",
+   "args": "p_therapist uuid, p_live jsonb, p_wanted jsonb",
    "returns": "jsonb",
    "definer": false,
    "config": [

@@ -13,7 +13,9 @@
  * mapped onto condition values in `conditions`. Its rows answer
  * { value, label, sortOrder, isActive, conditions }; every other kind's rows are unchanged
  * ({ value, label, sortOrder, isActive }). A save of an expertise row may send `conditions`
- * (one or more existing condition values; an unknown one refuses the save with 400).
+ * (one or more existing condition values; an unknown one refuses the save with 400); a new one
+ * without them is found by the therapists who tick it (psychologists.concerns, 0056).
+ * `keywords` (0099) are its sub-concerns, the words the site's search finds it by.
  *
  * The public read is open. It is a list of therapy topics and languages with no
  * one's data in it, the booking page needs it before anyone signs in, and the
@@ -29,6 +31,8 @@ const PUBLIC_KINDS = ['condition', 'language', 'method', 'type', 'mode', 'expert
 /** The kind whose rows map onto conditions (tag_options.conditions, 0048). */
 const EXPERTISE = 'expertise';
 const MAX_CONDITIONS = 50;
+const MAX_KEYWORDS = 100;
+const MAX_KEYWORD_LENGTH = 60;
 const ALL_KINDS = [...PUBLIC_KINDS, 'employment'];
 
 /** Before migration 0020 the table does not exist; the page should still load. */
@@ -50,7 +54,9 @@ async function readTags({ kinds, includeInactive = false }) {
     return q;
   };
 
-  let { data, error } = await run('kind, value, label, sort_order, is_active, conditions');
+  let { data, error } = await run('kind, value, label, sort_order, is_active, conditions, keywords');
+  // Before 0099 there is no `keywords` column: every concern answers keywords [].
+  if (error && error.code === '42703') ({ data, error } = await run('kind, value, label, sort_order, is_active, conditions'));
   // Before 0048 there is no `conditions` column: expertise rows (none yet) answer conditions [].
   if (error && error.code === '42703') ({ data, error } = await run('kind, value, label, sort_order, is_active'));
   if (error) {
@@ -61,7 +67,10 @@ async function readTags({ kinds, includeInactive = false }) {
   const tags = Object.fromEntries(kinds.map((k) => [k, []]));
   (data || []).forEach((r) => {
     const item = { value: r.value, label: r.label, sortOrder: r.sort_order, isActive: r.is_active };
-    if (r.kind === EXPERTISE) item.conditions = Array.isArray(r.conditions) ? r.conditions : [];
+    if (r.kind === EXPERTISE) {
+      item.conditions = Array.isArray(r.conditions) ? r.conditions : [];
+      item.keywords = Array.isArray(r.keywords) ? r.keywords : [];
+    }
     (tags[r.kind] ||= []).push(item);
   });
   return { tags, ready: true };
@@ -84,6 +93,19 @@ async function checkConditions(raw) {
   const unknown = conditions.filter((c) => !known.has(c));
   if (unknown.length) return { error: `Unknown condition: ${unknown.join(', ')}`, unknown };
   return { conditions };
+}
+
+/** A concern's sub-concerns, checked: { keywords } or { error }. undefined keeps the stored ones; [] clears them. */
+function checkKeywords(raw) {
+  if (raw === undefined) return { keywords: undefined };
+  if (!Array.isArray(raw) || raw.some((k) => typeof k !== 'string')) return { error: 'keywords must be a list of words' };
+  const byWord = new Map();
+  raw.map((k) => k.trim().replace(/\s+/g, ' ')).filter(Boolean).forEach((k) => { if (!byWord.has(k.toLowerCase())) byWord.set(k.toLowerCase(), k); });
+  const keywords = [...byWord.values()];
+  if (keywords.length > MAX_KEYWORDS) return { error: `Keep it to ${MAX_KEYWORDS} sub-concerns or fewer` };
+  const long = keywords.find((k) => k.length > MAX_KEYWORD_LENGTH);
+  if (long) return { error: `Keep a sub-concern to ${MAX_KEYWORD_LENGTH} characters: “${long.slice(0, 30)}…”` };
+  return { keywords };
 }
 
 /** The lists the booking filters are built from. */
@@ -138,15 +160,10 @@ const upsertTag = async (req, res) => {
     if (kind === EXPERTISE) {
       const checked = await checkConditions(req.body.conditions);
       if (checked.error) return fail(res, 400, checked.error, { code: 'INVALID_CONDITIONS', field: 'conditions' });
-      if (checked.conditions) {
-        row.conditions = checked.conditions;
-      } else {
-        // A new expertise row must name its conditions; an edit without them keeps the stored ones.
-        const { data: existing, error: readError } = await supabaseAdmin
-          .from('tag_options').select('value').eq('kind', EXPERTISE).eq('value', slug).maybeSingle();
-        if (readError && !notMigrated(readError)) throw readError;
-        if (!existing) return fail(res, 400, 'An Expertise row needs at least one condition', { code: 'INVALID_CONDITIONS', field: 'conditions' });
-      }
+      if (checked.conditions) row.conditions = checked.conditions; // not sent: the stored ones stay
+      const words = checkKeywords(req.body.keywords);
+      if (words.error) return fail(res, 400, words.error, { code: 'INVALID_KEYWORDS', field: 'keywords' });
+      if (words.keywords) row.keywords = words.keywords;
     }
     const { data, error } = await supabaseAdmin
       .from('tag_options')
@@ -156,6 +173,9 @@ const upsertTag = async (req, res) => {
     if (error) {
       if (notMigrated(error)) {
         return res.status(503).json(errorResponse('Run supabase/migrations/0020_therapist_tags.sql first.'));
+      }
+      if (row.keywords && /keywords/.test(error.message || '')) {
+        return fail(res, 503, 'Sub-concerns can’t be saved yet. The database is not up to date.'); // before 0099
       }
       if (error.code === '42703' && kind === EXPERTISE) {
         return fail(res, 503, 'Run supabase/migrations/0048_therapist_voice_expertise_reviews.sql first.');

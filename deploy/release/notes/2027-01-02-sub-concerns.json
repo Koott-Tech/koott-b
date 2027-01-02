@@ -1,0 +1,14 @@
+{
+  "story": "Sub-concerns: the site's search finds a concern by the words under it",
+  "why": "Somebody who searches for social anxiety should be shown the therapists for anxiety. HR and Admin now keep sub-concerns under each concern on the new page Concerns (tag_options.keywords), and the search reads them from GET /api/tags. Therapists stay tagged with the concern. A new concern needs no condition any more: it is found by the therapists who tick it.",
+  "migrations": ["0099_concern_keywords"],
+  "swap": "may run side by side",
+  "backIsSafe": true,
+  "site": {
+    "needs": "51f4607f",
+    "order": "together"
+  },
+  "after": [
+    "Without 0099 the site works as before, and a concern's sub-concerns cannot be saved (503)."
+  ]
+}

@@ -246,9 +246,9 @@ describe('GET /api/tags and /api/admin/tags', () => {
     expect(res.status).toBe(200);
     const { tags } = res.body.data;
     expect(tags.expertise).toEqual([
-      { value: 'anxiety-disorders', label: 'Anxiety disorders', sortOrder: 10, isActive: true, conditions: ['anxiety', 'social-anxiety', 'panic-attacks'] },
-      { value: 'depressive-disorders', label: 'Depressive disorders', sortOrder: 20, isActive: true, conditions: ['depression'] },
-      { value: 'grief-and-loss', label: 'Grief & loss', sortOrder: 70, isActive: true, conditions: ['grief'] },
+      { value: 'anxiety-disorders', label: 'Anxiety disorders', sortOrder: 10, isActive: true, conditions: ['anxiety', 'social-anxiety', 'panic-attacks'], keywords: [] },
+      { value: 'depressive-disorders', label: 'Depressive disorders', sortOrder: 20, isActive: true, conditions: ['depression'], keywords: [] },
+      { value: 'grief-and-loss', label: 'Grief & loss', sortOrder: 70, isActive: true, conditions: ['grief'], keywords: [] },
     ]);
     expect(tags.condition[0]).toEqual({ value: 'anxiety', label: 'Anxiety', sortOrder: 10, isActive: true });
     expect(tags.method).toEqual([{ value: 'cbt', label: 'CBT', sortOrder: 10, isActive: true }]);
@@ -279,14 +279,13 @@ describe('POST /api/admin/tags — an Expertise row\'s conditions', () => {
     expect(expertiseRow('grief-and-loss').conditions).toEqual(['grief', 'anxiety']);
   });
 
-  test('HR may save (the Tags rule); a new row needs at least one condition', async () => {
+  test('HR may save (the Tags rule); a new row with conditions or without', async () => {
     const ok = await call('post', '/api/admin/tags', 'hr').send({ kind: 'expertise', value: 'Panic help', label: 'Panic help', conditions: ['panic-attacks'] });
     expect(ok.status).toBe(200);
     expect(expertiseRow('panic-help')).toMatchObject({ label: 'Panic help', conditions: ['panic-attacks'] });
-    const none = await call('post', '/api/admin/tags', 'admin').send({ kind: 'expertise', value: 'no-conditions', label: 'No conditions' });
-    expect(none.status).toBe(400);
-    expect(none.body).toMatchObject({ success: false, code: 'INVALID_CONDITIONS', field: 'conditions' });
-    expect(expertiseRow('no-conditions')).toBeUndefined();
+    const none = await call('post', '/api/admin/tags', 'hr').send({ kind: 'expertise', value: 'exam-fear', label: 'Exam fear' });
+    expect(none.status).toBe(200); // found by the therapists who tick it
+    expect(expertiseRow('exam-fear')).toMatchObject({ label: 'Exam fear', is_active: true });
   });
 
   test('an edit without conditions keeps the stored ones', async () => {
@@ -306,6 +305,23 @@ describe('POST /api/admin/tags — an Expertise row\'s conditions', () => {
     expect(res.status).toBe(400);
     expect(res.body).toMatchObject({ success: false, code: 'INVALID_CONDITIONS', field: 'conditions' });
     expect(fake.rows('tag_options')).toEqual(before);
+  });
+
+  test('sub-concerns: trimmed, once each, public, kept by an edit without them, and cleared', async () => {
+    const send = (body) => call('post', '/api/admin/tags', 'hr').send({ kind: 'expertise', value: 'anxiety-disorders', label: 'Anxiety disorders', sortOrder: 10, ...body });
+    expect((await send({ keywords: [' Social  anxiety ', 'Family anxiety', 'social ANXIETY', ''] })).status).toBe(200);
+    const shown = async () => (await call('get', '/api/tags')).body.data.tags.expertise.find((e) => e.value === 'anxiety-disorders');
+    expect(await shown()).toMatchObject({ keywords: ['Social anxiety', 'Family anxiety'], conditions: ['anxiety', 'social-anxiety', 'panic-attacks'] });
+    await send({});
+    expect((await shown()).keywords).toEqual(['Social anxiety', 'Family anxiety']);
+    await send({ keywords: [] });
+    expect((await shown()).keywords).toEqual([]);
+  });
+
+  test.each([['not a list', 'social'], ['not words', [1]], ['too long', ['x'.repeat(61)]], ['too many', Array.from({ length: 101 }, (_, i) => `w${i}`)]])('sub-concerns %s: 400', async (_l, keywords) => {
+    const res = await call('post', '/api/admin/tags', 'hr').send({ kind: 'expertise', value: 'grief-and-loss', label: 'Changed', keywords });
+    expect([res.status, res.body.code, res.body.field]).toEqual([400, 'INVALID_KEYWORDS', 'keywords']);
+    expect(expertiseRow('grief-and-loss').label).toBe('Grief & loss');
   });
 
   test('another kind\'s save writes no conditions', async () => {
