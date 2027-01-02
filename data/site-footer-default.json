@@ -238,6 +238,11 @@
           "live": true
         },
         {
+          "label": "Pricing",
+          "href": "/plans-pricing",
+          "live": true
+        },
+        {
           "label": "Events",
           "href": "/event-list",
           "live": true
